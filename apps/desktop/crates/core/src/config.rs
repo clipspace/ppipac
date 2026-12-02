@@ -1,0 +1,244 @@
+//! Desktop configuration: server URL, session token, and local preferences.
+//!
+//! `desktop.json` is written `0600` on Unix. The vault DEK is never stored in
+//! this file, the cache, or anywhere on disk. Only the session token lives
+//! here so the app can restore a signed-in, locked session.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+
+use crate::error::{CoreError, Result};
+use crate::models::{User, Vault};
+
+pub const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:8080";
+pub const CONFIG_FILE: &str = "desktop.json";
+pub const CACHE_FILE: &str = "cache.sqlite3";
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct DesktopConfig {
+    #[serde(default = "default_server_url")]
+    pub server_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// The public vault document (wrapped DEK + verifier). This is not secret,
+    /// but it is what makes unlock possible after a restart. The DEK and PIN
+    /// are never written here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault: Option<Vault>,
+    /// Cached account identity for the unlock screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<User>,
+    #[serde(default)]
+    pub reduce_motion: bool,
+}
+
+impl std::fmt::Debug for DesktopConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DesktopConfig")
+            .field("server_url", &self.server_url)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("username", &self.username)
+            .field("vault", &self.vault.as_ref().map(|_| "<wrapped key only>"))
+            .field("user", &self.user.as_ref().map(|user| &user.username))
+            .field("reduce_motion", &self.reduce_motion)
+            .finish()
+    }
+}
+
+impl Default for DesktopConfig {
+    fn default() -> Self {
+        Self {
+            server_url: default_server_url(),
+            token: None,
+            username: None,
+            vault: None,
+            user: None,
+            reduce_motion: false,
+        }
+    }
+}
+
+fn default_server_url() -> String {
+    DEFAULT_SERVER_URL.to_owned()
+}
+
+/// A path-backed config store. Tests use an explicit path so they never touch
+/// the real user configuration.
+#[derive(Debug, Clone)]
+pub struct ConfigStore {
+    path: PathBuf,
+}
+
+impl ConfigStore {
+    #[must_use]
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    /// Platform config directory, for example `~/.config/ppipac/desktop.json`
+    /// on Linux, `%APPDATA%\ppipac\ppipac\desktop.json` on Windows, and
+    /// `~/Library/Application Support/dev.ppipac.ppipac/desktop.json` on macOS.
+    pub fn default_path() -> Result<PathBuf> {
+        project_dirs()
+            .map(|dirs| dirs.config_dir().join(CONFIG_FILE))
+            .ok_or_else(|| CoreError::Io("could not determine a config directory".to_owned()))
+    }
+
+    pub fn default_cache_path() -> Result<PathBuf> {
+        project_dirs()
+            .map(|dirs| dirs.data_dir().join(CACHE_FILE))
+            .ok_or_else(|| CoreError::Io("could not determine a data directory".to_owned()))
+    }
+
+    /// Media bytes are cached here after the first authenticated download.
+    pub fn default_media_dir() -> Result<PathBuf> {
+        project_dirs()
+            .map(|dirs| dirs.cache_dir().join("media"))
+            .ok_or_else(|| CoreError::Io("could not determine a cache directory".to_owned()))
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn load(&self) -> Result<DesktopConfig> {
+        if !self.path.exists() {
+            return Ok(DesktopConfig::default());
+        }
+        let bytes = fs::read(&self.path).map_err(|error| CoreError::Io(error.to_string()))?;
+        serde_json::from_slice(&bytes).map_err(|error| CoreError::Decode(error.to_string()))
+    }
+
+    pub fn save(&self, config: &DesktopConfig) -> Result<()> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent).map_err(|error| CoreError::Io(error.to_string()))?;
+        }
+        let bytes =
+            serde_json::to_vec_pretty(config).map_err(|error| CoreError::Io(error.to_string()))?;
+        let temp = self.path.with_extension("json.tmp");
+        write_private(&temp, &bytes)?;
+        // Windows does not replace an existing file with rename; Unix does.
+        if fs::rename(&temp, &self.path).is_err() {
+            let _ = fs::remove_file(&self.path);
+            fs::rename(&temp, &self.path).map_err(|error| CoreError::Io(error.to_string()))?;
+        }
+        set_private_permissions(&self.path)?;
+        Ok(())
+    }
+
+    pub fn clear(&self) -> Result<()> {
+        match fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(CoreError::Io(error.to_string())),
+        }
+    }
+}
+
+fn project_dirs() -> Option<ProjectDirs> {
+    ProjectDirs::from("dev", "ppipac", "ppipac")
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|error| CoreError::Io(error.to_string()))?;
+    file.write_all(bytes)
+        .map_err(|error| CoreError::Io(error.to_string()))?;
+    file.sync_all()
+        .map_err(|error| CoreError::Io(error.to_string()))?;
+    set_private_permissions(path)?;
+    Ok(())
+}
+
+fn set_private_permissions(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let permissions = fs::Permissions::from_mode(0o600);
+        fs::set_permissions(path, permissions).map_err(|error| CoreError::Io(error.to_string()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_load_and_clear() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = ConfigStore::new(dir.path().join("desktop.json"));
+        let config = DesktopConfig {
+            token: Some("pp_secret".to_owned()),
+            username: Some("alice".to_owned()),
+            reduce_motion: true,
+            ..DesktopConfig::default()
+        };
+
+        store.save(&config).expect("save");
+        let loaded = store.load().expect("load");
+        assert_eq!(loaded.server_url, DEFAULT_SERVER_URL);
+        assert_eq!(loaded.token.as_deref(), Some("pp_secret"));
+        assert_eq!(loaded.username.as_deref(), Some("alice"));
+        assert!(loaded.reduce_motion);
+
+        store.clear().expect("clear");
+        assert!(!store.path().exists());
+        assert_eq!(
+            store.load().expect("default").server_url,
+            DEFAULT_SERVER_URL
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn config_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = ConfigStore::new(dir.path().join("desktop.json"));
+        store.save(&DesktopConfig::default()).expect("save");
+        let mode = fs::metadata(store.path())
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "token file must not be group/world readable");
+    }
+
+    #[test]
+    fn debug_redacts_token() {
+        let config = DesktopConfig {
+            token: Some("pp_secret".to_owned()),
+            ..DesktopConfig::default()
+        };
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("pp_secret"));
+        assert!(debug.contains("<redacted>"));
+    }
+
+    #[test]
+    fn missing_file_returns_defaults() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = ConfigStore::new(dir.path().join("absent.json"));
+        assert_eq!(store.load().expect("load").server_url, DEFAULT_SERVER_URL);
+    }
+}

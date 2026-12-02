@@ -1,0 +1,156 @@
+/**
+ * Query cache with offline persistence.
+ *
+ * The cache is hydrated before the workspace renders, so a cold launch paints
+ * the last conversation list immediately and then revalidates in the
+ * background. Writes are debounced; nothing is polled.
+ */
+
+import { useSyncExternalStore } from "react";
+import {
+  QueryClient,
+  dehydrate,
+  hydrate,
+  type DehydratedState,
+  type QueryKey,
+} from "@tanstack/react-query";
+import { isApiError } from "@ppipac/client-core";
+
+import { kvStore } from "./settings";
+
+const CACHE_KEY = "ppipac.queryCache.v1";
+const CACHE_VERSION = 1;
+const MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** Top-level query keys whose successful data is worth keeping between launches. */
+const PERSISTED_KEYS = new Set(["chats", "chat", "messages", "bootstrap", "whatsapp"]);
+
+export const queryKeys = {
+  chats: ["chats"] as const,
+  chat: (id: string) => ["chat", id] as const,
+  messages: (chatId: string) => ["messages", chatId] as const,
+  bootstrap: ["bootstrap"] as const,
+  whatsapp: ["whatsapp"] as const,
+  contacts: ["contacts"] as const,
+};
+
+export const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 30_000,
+      gcTime: 7 * 24 * 60 * 60 * 1000,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+      retry: (attempt, error) => {
+        if (isApiError(error)) {
+          // Auth, lock, gone and validation errors never become success.
+          if (error.status === 401 || error.status === 423 || error.status === 410) {
+            return false;
+          }
+          if (error.status === 0 || error.status >= 500) return attempt < 2;
+          return false;
+        }
+        return attempt < 1;
+      },
+    },
+    mutations: { retry: 0 },
+  },
+});
+
+interface PersistedCache {
+  version: number;
+  savedAt: number;
+  state: DehydratedState;
+}
+
+function shouldKeepQuery(queryKey: readonly unknown[]): boolean {
+  return PERSISTED_KEYS.has(String(queryKey[0] ?? ""));
+}
+
+/** Load and hydrate the previous cache. Safe to call once at boot. */
+export async function hydrateQueryCache(): Promise<void> {
+  try {
+    const raw = await kvStore.getItem(CACHE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Partial<PersistedCache>;
+    if (parsed.version !== CACHE_VERSION || !parsed.state) {
+      await kvStore.removeItem(CACHE_KEY);
+      return;
+    }
+    if (typeof parsed.savedAt !== "number" || Date.now() - parsed.savedAt > MAX_AGE_MS) {
+      await kvStore.removeItem(CACHE_KEY);
+      return;
+    }
+    hydrate(queryClient, parsed.state);
+  } catch {
+    // A corrupt cache is disposable; the network is the source of truth.
+    try {
+      await kvStore.removeItem(CACHE_KEY);
+    } catch {
+      // Ignore.
+    }
+  }
+}
+
+export async function persistQueryCache(): Promise<void> {
+  try {
+    const state = dehydrate(queryClient, {
+      shouldDehydrateQuery: (query) =>
+        query.state.status === "success" && shouldKeepQuery(query.queryKey),
+      shouldDehydrateMutation: () => false,
+    });
+    if (state.queries.length === 0) {
+      await kvStore.removeItem(CACHE_KEY);
+      return;
+    }
+    const payload: PersistedCache = {
+      version: CACHE_VERSION,
+      savedAt: Date.now(),
+      state,
+    };
+    await kvStore.setItem(CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // Persistence is an optimisation, never a user-visible failure.
+  }
+}
+
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function scheduleQueryCacheSave(delayMs = 1_000): void {
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    void persistQueryCache();
+  }, delayMs);
+}
+
+/** Remove plaintext message bodies and media refs (used when the vault locks). */
+export function purgeMessageCache(): void {
+  queryClient.removeQueries({ queryKey: ["messages"] });
+  scheduleQueryCacheSave(0);
+}
+
+export function clearQueryCache(): void {
+  queryClient.clear();
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  void kvStore.removeItem(CACHE_KEY);
+}
+
+export function subscribeToQueryChanges(): () => void {
+  return queryClient.getQueryCache().subscribe(() => scheduleQueryCacheSave());
+}
+
+const subscribeToCache = (onChange: () => void) =>
+  queryClient.getQueryCache().subscribe(onChange);
+
+/** Read cached data without triggering a fetch. Sets are announced to React. */
+export function useCachedData<T>(key: QueryKey): T | undefined {
+  return useSyncExternalStore(
+    subscribeToCache,
+    () => queryClient.getQueryData<T>(key),
+    () => queryClient.getQueryData<T>(key),
+  );
+}

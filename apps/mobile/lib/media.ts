@@ -1,0 +1,154 @@
+/**
+ * Media helpers. Thumbnails and full images authenticate with an
+ * Authorization header (expo-image supports headers on native). Anything that
+ * cannot stream through expo-image is downloaded to the cache on demand.
+ */
+
+import { Platform } from "react-native";
+import * as DocumentPicker from "expo-document-picker";
+import * as FileSystem from "expo-file-system/legacy";
+import * as ImagePicker from "expo-image-picker";
+import type { MediaKind, MediaRef } from "@ppipac/contracts";
+
+import { api } from "./api";
+import type { UploadAsset } from "./types";
+
+export function kindForMime(mime: string): MediaKind {
+  const type = mime.toLowerCase();
+  if (type.startsWith("image/")) return "image";
+  if (type.startsWith("video/")) return "video";
+  if (type.startsWith("audio/")) return "audio";
+  return "document";
+}
+
+function extensionFor(mime: string): string {
+  if (mime.includes("jpeg")) return "jpg";
+  if (mime.includes("png")) return "png";
+  if (mime.includes("webp")) return "webp";
+  if (mime.includes("gif")) return "gif";
+  if (mime.includes("mp4")) return "mp4";
+  if (mime.includes("mp3")) return "mp3";
+  if (mime.includes("pdf")) return "pdf";
+  return "bin";
+}
+
+export async function pickImage(): Promise<UploadAsset | null> {
+  const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+  if (!permission.granted) {
+    throw new Error("Photo access is off. Enable it in system settings to attach a photo.");
+  }
+  const result = await ImagePicker.launchImageLibraryAsync({
+    mediaTypes: ["images"],
+    quality: 0.85,
+    allowsMultipleSelection: false,
+    exif: false,
+  });
+  if (result.canceled) return null;
+  const asset = result.assets[0];
+  if (!asset) return null;
+  const mime = asset.mimeType ?? "image/jpeg";
+  return {
+    uri: asset.uri,
+    name: asset.fileName ?? `photo-${Date.now()}.${extensionFor(mime)}`,
+    type: mime,
+    ...(asset.fileSize ? { size: asset.fileSize } : {}),
+    ...(asset.file ? { file: asset.file } : {}),
+  };
+}
+
+export async function pickDocument(): Promise<UploadAsset | null> {
+  const result = await DocumentPicker.getDocumentAsync({
+    type: "*/*",
+    multiple: false,
+    copyToCacheDirectory: true,
+  });
+  if (result.canceled) return null;
+  const asset = result.assets[0];
+  if (!asset) return null;
+  return {
+    uri: asset.uri,
+    name: asset.name,
+    type: asset.mimeType ?? "application/octet-stream",
+    ...(asset.size ? { size: asset.size } : {}),
+    ...(asset.file ? { file: asset.file } : {}),
+  };
+}
+
+export async function uploadAsset(
+  asset: UploadAsset,
+  options: {
+    viewOnce?: boolean;
+    kind?: MediaKind;
+    onProgress?: (percent: number) => void;
+  } = {},
+): Promise<MediaRef> {
+  return api.uploadMedia(asset, {
+    kind: options.kind ?? kindForMime(asset.type),
+    ...(options.viewOnce ? { viewOnce: true } : {}),
+    ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+  });
+}
+
+export function imageSource(
+  mediaId: string,
+  options: { thumbnail?: boolean; reveal?: boolean } = {},
+): { uri: string; headers: Record<string, string> } {
+  return {
+    uri: api.mediaUri(mediaId, options),
+    headers: api.mediaHeaders(),
+  };
+}
+
+/** Web cannot send headers from an <Image>; fetch an object URL instead. */
+export async function fetchMediaObjectUrl(
+  mediaId: string,
+  options: { thumbnail?: boolean; reveal?: boolean } = {},
+): Promise<string> {
+  const response = await fetch(api.mediaUri(mediaId, options), {
+    headers: api.mediaHeaders(),
+  });
+  if (!response.ok) {
+    throw new Error(
+      response.status === 410
+        ? "This view-once media has already been opened."
+        : "The media could not be loaded.",
+    );
+  }
+  const blob = await response.blob();
+  return URL.createObjectURL(blob);
+}
+
+/**
+ * Download to the cache directory so another app can open it. Used for
+ * documents, audio and video, where an inline player is not guaranteed.
+ */
+export async function downloadMedia(
+  media: MediaRef,
+  options: { reveal?: boolean } = {},
+): Promise<string> {
+  if (Platform.OS === "web") {
+    return fetchMediaObjectUrl(media.id, options);
+  }
+  const directory = FileSystem.cacheDirectory;
+  if (!directory) throw new Error("This device has no cache directory.");
+  const safeName = (media.file_name ?? `${media.id}.${extensionFor(media.mime_type)}`)
+    .replace(/[^a-zA-Z0-9._-]/g, "_")
+    .slice(-80);
+  const target = `${directory}${media.id}-${safeName}`;
+  const info = await FileSystem.getInfoAsync(target);
+  if (info.exists) return target;
+
+  const result = await FileSystem.downloadAsync(
+    api.mediaUri(media.id, options),
+    target,
+    { headers: api.mediaHeaders() },
+  );
+  if (result.status !== 200) {
+    throw new Error(
+      result.status === 410
+        ? "This view-once media has already been opened."
+        : "The media could not be downloaded.",
+    );
+  }
+  return result.uri;
+}

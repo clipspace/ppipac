@@ -9,16 +9,17 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::extract::multipart::Multipart;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
-use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
+use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, ETAG};
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
@@ -28,7 +29,7 @@ use crate::bridge::{BridgeMedia, BridgeStatus, SendMessageRequest};
 use crate::crypto;
 use crate::error::AppError;
 use crate::models::{
-    now, Chat, ChatKind, ChatWithLastMessage, DeliveryStatus, Direction, Media, MediaKind,
+    now, Chat, ChatKind, ChatWithLastMessage, Contact, DeliveryStatus, Direction, Media, MediaKind,
     MediaRef, Message, MessageKind, NewChat, NewContact, NewMedia, NewMessage,
     WhatsAppConnectionState, WhatsAppStatus,
 };
@@ -40,6 +41,10 @@ const DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
 const INTERNAL_BODY_LIMIT: usize = 5 * 1024 * 1024;
 const CREDS_MAX_BYTES: usize = 2 * 1024 * 1024;
 const BRIDGE_READ_LIMIT: u32 = 200;
+/// Bootstrap is the first chat-list page; clients use `/chats` for more.
+const BOOTSTRAP_CHAT_LIMIT: usize = 500;
+/// Maximum number of changed messages returned by one `/sync` call.
+const SYNC_MESSAGE_LIMIT: u32 = 500;
 
 /// Build the public HTTP router and the internal bridge router.
 pub fn router(state: Arc<AppState>) -> Router {
@@ -72,6 +77,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/auth/lock", post(lock))
         .route("/auth/logout", post(logout))
         .route("/auth/session", get(session))
+        .route("/bootstrap", get(bootstrap))
+        .route("/sync", get(sync))
         .route("/chats", get(list_chats))
         .route("/chats/{id}", get(get_chat))
         .route(
@@ -109,6 +116,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .nest("/api/v1", public)
         .nest("/internal", internal)
         .layer(DefaultBodyLimit::max(DEFAULT_BODY_LIMIT))
+        .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
         .layer(cors)
         .fallback(not_found)
@@ -365,6 +373,160 @@ async fn session(
     AuthUser(session): AuthUser,
 ) -> Json<auth::SessionResponse> {
     Json(state.auth.session_response(&session))
+}
+
+/* ------------------------------------------------------------------------- */
+/* Bootstrap and delta sync                                                  */
+/* ------------------------------------------------------------------------- */
+
+/// Chat plus its newest message, used by the bootstrap snapshot. The nested
+/// `chat` is the public chat shape (including `source` and
+/// `last_message_preview`).
+#[derive(Debug, Serialize)]
+struct ChatWithLastMessageDto {
+    chat: ChatDto,
+    last_message: Option<Message>,
+}
+
+#[derive(Debug, Serialize)]
+struct BootstrapResponse {
+    user: crate::models::User,
+    chats: Vec<ChatWithLastMessageDto>,
+    contacts: Vec<Contact>,
+    whatsapp: WhatsAppStatus,
+    cursor: String,
+    server_time: String,
+}
+
+#[derive(Debug, Serialize)]
+struct SyncResponse {
+    chats: Vec<ChatDto>,
+    messages: Vec<Message>,
+    contacts: Vec<Contact>,
+    whatsapp: WhatsAppStatus,
+    cursor: String,
+    has_more: bool,
+}
+
+fn rfc3339_ms(timestamp: DateTime<Utc>) -> String {
+    timestamp.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+async fn current_whatsapp_status(
+    state: &AppState,
+    user_id: Uuid,
+) -> Result<WhatsAppStatus, AppError> {
+    Ok(state
+        .db
+        .get_whatsapp_status(user_id)
+        .await?
+        .unwrap_or_else(|| {
+            WhatsAppStatus::new(WhatsAppConnectionState::Disconnected, None, None, now())
+        }))
+}
+
+/// One request that gives a fresh client everything needed to render the chat
+/// list: the user, up to 500 chats with their newest message, contacts, `WhatsApp`
+/// status, and a cursor for the first delta sync.
+async fn bootstrap(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+) -> Result<Json<BootstrapResponse>, AppError> {
+    let user_id = session.user.id;
+    let storage = state.storage_for(&session.user).await?;
+
+    let chats = storage
+        .list_chats_with_last_message()
+        .await?
+        .into_iter()
+        .take(BOOTSTRAP_CHAT_LIMIT)
+        .map(
+            |ChatWithLastMessage { chat, last_message }| ChatWithLastMessageDto {
+                chat: ChatDto::new(chat, last_message.as_ref()),
+                last_message,
+            },
+        )
+        .collect();
+    let contacts = storage.list_contacts().await?;
+    let whatsapp = current_whatsapp_status(&state, user_id).await?;
+
+    let cursor = rfc3339_ms(now());
+    Ok(Json(BootstrapResponse {
+        user: session.user,
+        chats,
+        contacts,
+        whatsapp,
+        server_time: cursor.clone(),
+        cursor,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+struct SyncQuery {
+    since: Option<String>,
+}
+
+/// Delta sync for reconnecting clients.
+///
+/// Uses `updated_at >= since` on purpose: updates that share the cursor
+/// millisecond are returned again, and clients merge idempotently by id.
+async fn sync(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Query(query): Query<SyncQuery>,
+) -> Result<Json<SyncResponse>, AppError> {
+    let raw_since = query
+        .since
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| AppError::bad_request("since is required"))?;
+    let since = DateTime::parse_from_rfc3339(raw_since)
+        .map_err(|_| AppError::bad_request("invalid since timestamp"))?
+        .with_timezone(&Utc);
+    let since_ms = since.timestamp_millis();
+
+    let storage = state.storage_for(&session.user).await?;
+
+    let mut messages = storage
+        .messages_since(since_ms, SYNC_MESSAGE_LIMIT + 1)
+        .await?;
+    let has_more = messages.len() > usize::try_from(SYNC_MESSAGE_LIMIT).unwrap_or(usize::MAX);
+    if has_more {
+        messages.truncate(usize::try_from(SYNC_MESSAGE_LIMIT).unwrap_or(usize::MAX));
+    }
+
+    let changed_chats = storage.chats_since(since_ms, SYNC_MESSAGE_LIMIT).await?;
+    let contacts = storage.contacts_since(since_ms, SYNC_MESSAGE_LIMIT).await?;
+    let whatsapp = current_whatsapp_status(&state, session.user.id).await?;
+
+    let mut chats = Vec::with_capacity(changed_chats.len());
+    for chat in changed_chats {
+        chats.push(chat_dto(&storage, chat).await?);
+    }
+
+    // When the message cap is hit, the cursor must stay on the newest message
+    // we actually returned so the next page does not skip changes.
+    let message_cursor = messages.iter().map(|message| message.updated_at).max();
+    let other_cursor = chats
+        .iter()
+        .map(|chat| chat.chat.updated_at)
+        .chain(contacts.iter().map(|contact| contact.updated_at))
+        .max();
+    let cursor_at = if has_more {
+        message_cursor
+    } else {
+        message_cursor.max(other_cursor)
+    }
+    .unwrap_or(since);
+
+    Ok(Json(SyncResponse {
+        chats,
+        messages,
+        contacts,
+        whatsapp,
+        cursor: rfc3339_ms(cursor_at),
+        has_more,
+    }))
 }
 
 /* ------------------------------------------------------------------------- */
@@ -945,11 +1107,28 @@ async fn download_media(
 }
 
 async fn media_thumbnail(
-    State(_state): State<Arc<AppState>>,
-    AuthUser(_session): AuthUser,
-    Path(_id): Path<Uuid>,
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
-    Err(AppError::not_found("thumbnails are not generated yet"))
+    let storage = state.storage_for(&session.user).await?;
+    let Some((mime_type, bytes)) = storage.read_media_thumbnail(id).await? else {
+        return Err(AppError::not_found("thumbnail not available"));
+    };
+
+    let etag = format!("\"{}\"", crypto::sha256_hex(&bytes));
+    let mut response = Body::from(bytes).into_response();
+    let content_type = HeaderValue::from_str(&mime_type)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+    response.headers_mut().insert(CONTENT_TYPE, content_type);
+    response.headers_mut().insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=86400"),
+    );
+    if let Ok(value) = HeaderValue::from_str(&etag) {
+        response.headers_mut().insert(ETAG, value);
+    }
+    Ok(response)
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1010,14 +1189,9 @@ async fn whatsapp_status(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
 ) -> Result<Json<WhatsAppStatus>, AppError> {
-    let status = state
-        .db
-        .get_whatsapp_status(session.user.id)
-        .await?
-        .unwrap_or_else(|| {
-            WhatsAppStatus::new(WhatsAppConnectionState::Disconnected, None, None, now())
-        });
-    Ok(Json(status))
+    Ok(Json(
+        current_whatsapp_status(&state, session.user.id).await?,
+    ))
 }
 
 async fn logout_whatsapp(
@@ -1732,6 +1906,7 @@ mod tests {
     use crate::config::Config;
     use crate::crypto::{self, UserKey};
     use crate::models::{User, Vault, VaultKdf};
+    use axum::http::header::{ACCEPT_ENCODING, CONTENT_ENCODING};
     use axum::http::HeaderMap;
     use tower::ServiceExt;
 
@@ -1798,12 +1973,32 @@ mod tests {
             .expect("request")
     }
 
+    fn get_request_accept(uri: &str, token: &str, encoding: &str) -> Request<Body> {
+        Request::builder()
+            .method(Method::GET)
+            .uri(uri)
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header(ACCEPT_ENCODING, encoding)
+            .body(Body::empty())
+            .expect("request")
+    }
+
     fn upload_request(uri: &str, token: &str, bytes: &[u8], view_once: bool) -> Request<Body> {
+        upload_request_mime(uri, token, bytes, "image/png", view_once)
+    }
+
+    fn upload_request_mime(
+        uri: &str,
+        token: &str,
+        bytes: &[u8],
+        mime_type: &str,
+        view_once: bool,
+    ) -> Request<Body> {
         let boundary = "ppipac-test-boundary";
         let mut body = Vec::new();
         body.extend_from_slice(
             format!(
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"photo.png\"\r\nContent-Type: image/png\r\n\r\n"
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"photo.png\"\r\nContent-Type: {mime_type}\r\n\r\n"
             )
             .as_bytes(),
         );
@@ -1827,6 +2022,55 @@ mod tests {
             .header(AUTHORIZATION, format!("Bearer {token}"))
             .body(Body::from(body))
             .expect("request")
+    }
+
+    fn tiny_png() -> Vec<u8> {
+        use image::ImageEncoder as _;
+        let mut bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut bytes)
+            .write_image(&[255, 0, 0, 255], 1, 1, image::ExtendedColorType::Rgba8)
+            .expect("png");
+        bytes
+    }
+
+    async fn seed_chat(storage: &UserStorage, title: &str) -> Chat {
+        storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: None,
+                title: title.to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+            })
+            .await
+            .expect("chat")
+    }
+
+    async fn seed_message(
+        storage: &UserStorage,
+        chat_id: Uuid,
+        remote_id: &str,
+        text: &str,
+    ) -> Message {
+        storage
+            .insert_message(NewMessage {
+                id: None,
+                chat_id,
+                remote_id: Some(remote_id.to_owned()),
+                sender_id: Some("bob".to_owned()),
+                sender_name: Some("Bob".to_owned()),
+                direction: Direction::Incoming,
+                kind: MessageKind::Text,
+                text: Some(text.to_owned()),
+                media_id: None,
+                timestamp: now(),
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Delivered,
+                raw_metadata: None,
+            })
+            .await
+            .expect("message")
     }
 
     async fn register_plain(server: &TestServer, username: &str) -> (String, User) {
@@ -2579,5 +2823,297 @@ mod tests {
 
         let (status, _body) = server.json(upgrade("/api/v1/ws?token=not-a-token")).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn bootstrap_returns_chat_snapshot_without_internal_fields() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "kate").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Kate's chat").await;
+        seed_message(&storage, chat.id, "remote-1", "hello").await;
+
+        let (status, body) = server.json(get_request("/api/v1/bootstrap", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["user"]["username"], "kate");
+        assert_eq!(body["chats"][0]["chat"]["title"], "Kate's chat");
+        assert_eq!(body["chats"][0]["chat"]["source"], "local");
+        assert_eq!(body["chats"][0]["last_message"]["text"], "hello");
+        assert!(body["chats"][0]["last_message"].get("updated_at").is_none());
+        assert_eq!(body["contacts"], json!([]));
+        assert_eq!(body["whatsapp"]["state"], "disconnected");
+        assert_eq!(body["cursor"], body["server_time"]);
+        let cursor = body["cursor"].as_str().expect("cursor");
+        assert!(DateTime::parse_from_rfc3339(cursor).is_ok());
+        assert!(cursor.contains('.'), "cursor must include milliseconds");
+    }
+
+    #[tokio::test]
+    async fn sync_returns_new_edited_deleted_messages_and_changed_chats() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "luke").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Luke's chat").await;
+        let first = seed_message(&storage, chat.id, "remote-1", "first").await;
+        let second = seed_message(&storage, chat.id, "remote-2", "second").await;
+
+        let (status, body) = server
+            .json(get_request(
+                "/api/v1/sync?since=1970-01-01T00:00:00Z",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["messages"].as_array().expect("messages").len(), 2);
+        let cursor = body["cursor"].as_str().expect("cursor").to_owned();
+        assert_eq!(body["has_more"], false);
+
+        storage
+            .update_message_text(first.id, "first edited", now())
+            .await
+            .expect("edit");
+        storage
+            .mark_deleted(second.id, Some("deleted_for_everyone"))
+            .await
+            .expect("delete");
+        storage.increment_unread(chat.id).await.expect("unread");
+
+        let (status, body) = server
+            .json(get_request(&format!("/api/v1/sync?since={cursor}"), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let messages = body["messages"].as_array().expect("messages");
+        let edited = messages
+            .iter()
+            .find(|message| message["id"] == first.id.to_string())
+            .expect("edited message");
+        assert_eq!(edited["text"], "first edited");
+
+        let tombstone = messages
+            .iter()
+            .find(|message| message["id"] == second.id.to_string())
+            .expect("deleted message");
+        assert_eq!(tombstone["deleted"], true);
+        assert!(tombstone["text"].is_null());
+        assert!(tombstone["media"].is_null());
+
+        let chats = body["chats"].as_array().expect("chats");
+        assert!(chats
+            .iter()
+            .any(|changed| changed["id"] == chat.id.to_string()));
+        assert_eq!(body["contacts"].as_array().expect("contacts").len(), 0);
+    }
+
+    #[tokio::test]
+    async fn sync_caps_messages_and_reports_has_more() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "mona").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Many messages").await;
+        let chat_id = chat.id.to_string();
+
+        for index in 0_i64..501 {
+            sqlx::query(
+                "INSERT INTO messages \
+                 (id, chat_id, direction, kind, timestamp, status, created_at, updated_at) \
+                 VALUES (?, ?, 'incoming', 'text', ?, 'delivered', ?, ?)",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(&chat_id)
+            .bind(index)
+            .bind(index)
+            .bind(1_000 + index)
+            .execute(storage.pool())
+            .await
+            .expect("insert message");
+        }
+
+        let (status, body) = server
+            .json(get_request(
+                "/api/v1/sync?since=1970-01-01T00:00:00Z",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["messages"].as_array().expect("messages").len(), 500);
+        assert_eq!(body["has_more"], true);
+        assert_eq!(body["cursor"], rfc3339_ms(crate::models::from_ms(1_499)));
+    }
+
+    #[tokio::test]
+    async fn bootstrap_and_sync_require_an_unlocked_vault() {
+        let server = TestServer::new().await;
+        let (token, _user, _key) = register_encrypted(&server, "nora").await;
+
+        let (status, body) = server.json(get_request("/api/v1/bootstrap", &token)).await;
+        assert_eq!(status, StatusCode::LOCKED, "{body}");
+
+        let (status, body) = server
+            .json(get_request(
+                "/api/v1/sync?since=1970-01-01T00:00:00Z",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::LOCKED, "{body}");
+    }
+
+    #[tokio::test]
+    async fn sync_rejects_missing_or_invalid_since() {
+        let server = TestServer::new().await;
+        let (token, _user) = register_plain(&server, "owen").await;
+
+        for uri in [
+            "/api/v1/sync",
+            "/api/v1/sync?since=",
+            "/api/v1/sync?since=not-a-date",
+        ] {
+            let (status, body) = server.json(get_request(uri, &token)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+            assert_eq!(body["error"]["code"], "bad_request");
+        }
+    }
+
+    #[tokio::test]
+    async fn image_upload_generates_a_private_thumbnail() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "pia").await;
+        let png = tiny_png();
+        let (status, body) = server
+            .json(upload_request("/api/v1/media", &token, &png, false))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["media"]["thumbnail_available"], true);
+        let media_id = body["media"]["id"].as_str().expect("media id").to_owned();
+
+        let (status, headers, thumbnail) = server
+            .raw(get_request_accept(
+                &format!("/api/v1/media/{media_id}/thumbnail"),
+                &token,
+                "gzip",
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_ne!(thumbnail, Vec::<u8>::new());
+        assert_eq!(headers[CONTENT_TYPE], "image/jpeg");
+        assert_eq!(headers[CACHE_CONTROL], "private, max-age=86400");
+        assert!(headers.contains_key(ETAG));
+        assert!(
+            headers.get(CONTENT_ENCODING).is_none(),
+            "thumbnails must not be compressed again"
+        );
+        assert!(thumbnail.starts_with(&[0xff, 0xd8, 0xff]));
+
+        let (status, headers, _media) = server
+            .raw(get_request_accept(
+                &format!("/api/v1/media/{media_id}"),
+                &token,
+                "gzip",
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            headers.get(CONTENT_ENCODING).is_none(),
+            "media must not be compressed"
+        );
+
+        // The plaintext upload is re-encoded, so its exact bytes are gone, but
+        // the generated file must still exist next to the media.
+        let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
+        assert!(paths
+            .media_thumbnail_file(&media_id)
+            .expect("thumb path")
+            .exists());
+    }
+
+    #[tokio::test]
+    async fn encrypted_thumbnail_file_is_encrypted_at_rest() {
+        let server = TestServer::new().await;
+        let (token, _user, key) = register_encrypted(&server, "quinn").await;
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/unlock",
+                &json!({"dek_b64": crypto::b64_encode(key.as_bytes())}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let png = tiny_png();
+        let (status, body) = server
+            .json(upload_request("/api/v1/media", &token, &png, false))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["media"]["thumbnail_available"], true);
+        let media_id = body["media"]["id"].as_str().expect("media id").to_owned();
+
+        let paths = UserPaths::new(&server.state.config.data_dir, "quinn").expect("paths");
+        let on_disk = std::fs::read(paths.media_thumbnail_file(&media_id).expect("thumb path"))
+            .expect("thumbnail file");
+        assert!(on_disk.starts_with(crypto::MEDIA_MAGIC));
+        assert!(!on_disk
+            .windows(b"\x89PNG".len())
+            .any(|window| window == b"\x89PNG"));
+        assert!(!on_disk
+            .windows(png.len())
+            .any(|window| window == png.as_slice()));
+
+        let (status, headers, thumbnail) = server
+            .raw(get_request(
+                &format!("/api/v1/media/{media_id}/thumbnail"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[CONTENT_TYPE], "image/jpeg");
+        assert!(thumbnail.starts_with(&[0xff, 0xd8, 0xff]));
+    }
+
+    #[tokio::test]
+    async fn non_image_uploads_have_no_thumbnail() {
+        let server = TestServer::new().await;
+        let (token, _user) = register_plain(&server, "rita").await;
+
+        for (mime_type, bytes) in [
+            ("application/pdf", b"%PDF-1.4 not an image".as_slice()),
+            (
+                "image/svg+xml",
+                b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".as_slice(),
+            ),
+        ] {
+            let (status, body) = server
+                .json(upload_request_mime(
+                    "/api/v1/media",
+                    &token,
+                    bytes,
+                    mime_type,
+                    false,
+                ))
+                .await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            assert_eq!(body["media"]["thumbnail_available"], false);
+            let media_id = body["media"]["id"].as_str().expect("media id").to_owned();
+
+            let (status, body) = server
+                .json(get_request(
+                    &format!("/api/v1/media/{media_id}/thumbnail"),
+                    &token,
+                ))
+                .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn json_responses_are_compressed_when_requested() {
+        let server = TestServer::new().await;
+        let (token, _user) = register_plain(&server, "sam").await;
+
+        let (status, headers, _body) = server
+            .raw(get_request_accept("/api/v1/bootstrap", &token, "gzip"))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[CONTENT_ENCODING], "gzip");
     }
 }

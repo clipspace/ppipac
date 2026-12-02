@@ -1,0 +1,117 @@
+import type { ReactNode } from "react";
+import {
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  View,
+} from "react-native";
+
+import { useAuth } from "@/lib/auth";
+import { colors, fonts } from "@/lib/theme";
+import { Screen } from "./ui/screen";
+import { AppText } from "./ui/app-text";
+import { Rule } from "./ui/rule";
+
+export function AuthShell({
+  title,
+  lede,
+  children,
+  aside,
+  letterhead = true,
+}: {
+  title: string;
+  lede?: string;
+  children: ReactNode;
+  aside?: ReactNode;
+  letterhead?: boolean;
+}) {
+  const { serverUrl } = useAuth();
+
+  return (
+    <Screen edges={["top", "bottom"]}>
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+      >
+        <ScrollView
+          contentContainerStyle={styles.content}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="interactive"
+          showsVerticalScrollIndicator={false}
+        >
+          <View>
+            <AppText variant="display" style={styles.wordmark}>
+              ppipac
+            </AppText>
+            {letterhead ? (
+              <AppText variant="statement" style={styles.statement}>
+                A control room for conversations that live on your machine.
+              </AppText>
+            ) : null}
+          </View>
+
+          <View style={styles.form}>
+            <Rule />
+            <View style={styles.formInner}>
+              <AppText variant="title" style={styles.title}>
+                {title}
+              </AppText>
+              {lede ? (
+                <AppText variant="body" color={colors.moss} style={styles.lede}>
+                  {lede}
+                </AppText>
+              ) : null}
+              <View style={styles.fields}>{children}</View>
+            </View>
+          </View>
+
+          {aside ? (
+            <View style={styles.aside}>
+              <Rule />
+              <View style={styles.asideInner}>{aside}</View>
+            </View>
+          ) : null}
+
+          <View style={styles.footer}>
+            <AppText variant="micro">
+              No cloud account. No telemetry. Your server.
+            </AppText>
+            {serverUrl ? (
+              <AppText variant="micro" color={colors.moss} numberOfLines={1}>
+                {serverUrl}
+              </AppText>
+            ) : null}
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  content: {
+    flexGrow: 1,
+    paddingHorizontal: 24,
+    paddingTop: 22,
+    paddingBottom: 28,
+    justifyContent: "space-between",
+    gap: 30,
+  },
+  wordmark: {
+    fontFamily: fonts.uiSemibold,
+    fontSize: 34,
+    lineHeight: 36,
+    letterSpacing: -1.5,
+  },
+  statement: { marginTop: 14, maxWidth: 290 },
+  form: { gap: 20 },
+  formInner: { gap: 8 },
+  title: { marginTop: 6 },
+  lede: { maxWidth: 340 },
+  fields: { marginTop: 18, gap: 18 },
+  aside: { gap: 14 },
+  asideInner: { gap: 12 },
+  footer: { gap: 4, paddingTop: 10 },
+});

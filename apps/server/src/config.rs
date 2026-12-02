@@ -12,6 +12,15 @@ use http::HeaderValue;
 /// Default maximum upload size: 50 MiB.
 pub const DEFAULT_MAX_UPLOAD_BYTES: usize = 52_428_800;
 
+/// Browser and native-client origins allowed by CORS out of the box.
+///
+/// Covers the web app (`:3000`), the Tauri Vite dev server (`:1420`) and its
+/// production origins, and the Expo dev server (`:8081`). Deployments can
+/// override the whole list with `WEB_ORIGIN`.
+pub const DEFAULT_WEB_ORIGINS: &str = "http://localhost:3000,http://127.0.0.1:3000,\
+http://localhost:1420,http://127.0.0.1:1420,tauri://localhost,http://tauri.localhost,\
+http://localhost:8081,http://127.0.0.1:8081";
+
 /// Runtime configuration, loaded once at startup from the environment.
 #[derive(Clone)]
 pub struct Config {
@@ -46,17 +55,8 @@ impl Config {
         let max_upload_bytes = parse_env("MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES)?;
         let rust_log = env::var("RUST_LOG").unwrap_or_else(|_| "info".to_owned());
 
-        let origins = env::var("WEB_ORIGIN")
-            .unwrap_or_else(|_| "http://localhost:3000,http://127.0.0.1:3000".to_owned());
-        let web_origins = origins
-            .split(',')
-            .map(str::trim)
-            .filter(|origin| !origin.is_empty())
-            .map(|origin| {
-                HeaderValue::from_str(origin)
-                    .with_context(|| format!("WEB_ORIGIN contains an invalid origin: {origin}"))
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let origins = env::var("WEB_ORIGIN").unwrap_or_else(|_| DEFAULT_WEB_ORIGINS.to_owned());
+        let web_origins = parse_web_origins(&origins)?;
 
         if bridge_token.trim().is_empty() {
             tracing::warn!(
@@ -171,6 +171,18 @@ impl fmt::Debug for Config {
     }
 }
 
+fn parse_web_origins(origins: &str) -> Result<Vec<HeaderValue>> {
+    origins
+        .split(',')
+        .map(str::trim)
+        .filter(|origin| !origin.is_empty())
+        .map(|origin| {
+            HeaderValue::from_str(origin)
+                .with_context(|| format!("WEB_ORIGIN contains an invalid origin: {origin}"))
+        })
+        .collect()
+}
+
 fn parse_env<T>(name: &str, default: T) -> Result<T>
 where
     T: FromStr,
@@ -200,5 +212,31 @@ mod tests {
             config.database_path(),
             PathBuf::from("/tmp/ppipac/server.db")
         );
+    }
+
+    #[test]
+    fn default_web_origins_are_parsed_for_all_clients() {
+        let origins = parse_web_origins(DEFAULT_WEB_ORIGINS).expect("defaults");
+        let values: Vec<&str> = origins
+            .iter()
+            .map(|value| value.to_str().unwrap())
+            .collect();
+        for expected in [
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+            "http://localhost:1420",
+            "http://127.0.0.1:1420",
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "http://localhost:8081",
+            "http://127.0.0.1:8081",
+        ] {
+            assert!(values.contains(&expected), "missing {expected}");
+        }
+    }
+
+    #[test]
+    fn invalid_web_origin_is_rejected() {
+        assert!(parse_web_origins("http://localhost:3000,bad\norigin").is_err());
     }
 }

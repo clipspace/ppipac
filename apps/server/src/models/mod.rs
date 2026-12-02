@@ -168,6 +168,10 @@ pub struct Chat {
     /// wire; used to match incoming bridge events to a local chat.
     #[serde(skip)]
     pub remote_id: Option<String>,
+    /// Internal sync cursor column. Never serialized; `/sync` uses it to find
+    /// chats changed since a client cursor.
+    #[serde(skip)]
+    pub updated_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,6 +218,10 @@ pub struct Message {
     pub text: Option<String>,
     pub media: Option<MediaRef>,
     pub timestamp: DateTime<Utc>,
+    /// Internal sync cursor column. Never serialized; `/sync` uses it to find
+    /// messages changed since a client cursor.
+    #[serde(skip)]
+    pub updated_at: DateTime<Utc>,
     pub edited_at: Option<DateTime<Utc>>,
     /// Derived flag; always `deleted_at.is_some()`.
     pub deleted: bool,
@@ -279,6 +287,9 @@ pub struct Contact {
     pub name: Option<String>,
     pub phone_number: Option<String>,
     pub avatar_url: Option<String>,
+    /// Internal sync cursor column. Never serialized.
+    #[serde(skip)]
+    pub updated_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -455,6 +466,7 @@ mod tests {
             text: None,
             media: None,
             timestamp: now(),
+            updated_at: now(),
             edited_at: None,
             deleted: deleted_at.is_some(),
             deleted_at,

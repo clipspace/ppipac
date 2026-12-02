@@ -42,7 +42,7 @@ async function jsonFetch(url, { method = "GET", token, body, raw = false } = {})
 }
 
 const PNG = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nWQAAAAASUVORK5CYII=",
+  "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAACXBIWXMAAAABAAAAAQBPJcTWAAAAF0lEQVR4nGP4y8BAEiJN9aiGUQ1DSgMAfsz9ATa/hGgAAAAASUVORK5CYII=",
   "base64",
 );
 
@@ -109,6 +109,13 @@ async function main() {
   assert(messages.status === 200 && messages.body.messages.length === 1, "one message stored");
   assert(messages.body.messages[0].text === "hello from e2e", "message text is returned");
 
+  const bootstrap = await jsonFetch(`${API}/bootstrap`, { token });
+  assert(bootstrap.status === 200, `bootstrap returns 200 (${bootstrap.status})`);
+  assert(bootstrap.body.chats.length === 1, "bootstrap returns the chat list");
+  assert(bootstrap.body.chats[0].last_message?.text === "hello from e2e", "bootstrap includes the last message");
+  assert(typeof bootstrap.body.cursor === "string" && bootstrap.body.cursor.length > 0, "bootstrap returns a sync cursor");
+  const bootstrapCursor = bootstrap.body.cursor;
+
   const read = await jsonFetch(`${API}/chats/${chat.id}/read`, { method: "POST", token, body: {} });
   assert(read.status === 200 && read.body.unread_count === 0, "mark read clears unread");
 
@@ -137,6 +144,14 @@ async function main() {
   if (!echo) console.error(JSON.stringify(after?.body?.messages ?? after, null, 2));
   assert(Boolean(echo), "mock bridge echoed the outgoing message");
 
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const sync = await jsonFetch(`${API}/sync?since=${encodeURIComponent(bootstrapCursor)}`, { token });
+  assert(sync.status === 200, `delta sync returns 200 (${sync.status})`);
+  assert(
+    sync.body.messages.some((message) => message.text === "reply from e2e"),
+    "delta sync includes messages created after the cursor",
+  );
+
   // View-once receive path.
   const form = new FormData();
   form.append("file", new Blob([PNG], { type: "image/png" }), "once.png");
@@ -146,6 +161,12 @@ async function main() {
   assert(upload.status === 201, `media upload returns 201 (${upload.status})`);
   const media = upload.body.media;
   assert(media.kind === "image" && media.mime_type === "image/png", "media metadata is stored");
+  assert(media.thumbnail_available === true, "image media reports a generated thumbnail");
+
+  const thumbnail = await jsonFetch(`${API}/media/${media.id}/thumbnail`, { token, raw: true });
+  assert(thumbnail.status === 200, `thumbnail returns 200 (${thumbnail.status})`);
+  assert((thumbnail.headers.get("content-type") ?? "").startsWith("image/"), "thumbnail has an image content type");
+  assert((await thumbnail.arrayBuffer()).byteLength > 0, "thumbnail has bytes");
 
   const onceEvent = await fetch(`${INTERNAL}/bridge/events`, {
     method: "POST",

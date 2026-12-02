@@ -5,6 +5,7 @@
   "description": "Self-hosted universal messaging hub",
   "workspaces": [
     "apps/web",
+    "apps/mobile",
     "services/whatsapp-bridge",
     "packages/*"
   ],

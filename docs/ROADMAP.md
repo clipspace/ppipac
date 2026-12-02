@@ -3,11 +3,13 @@
 Phases are sequential. Each has an exit criterion; do not start the next phase
 by silently abandoning unfinished security work from the previous one.
 
-> **Current status:** phase 1 MVP is implemented — Rust server, WhatsApp bridge,
-> encrypted/plain storage, deleted-message retention, view-once media, and the
-> Next.js web client. Real Baileys pairing still needs a phone; the mock bridge
-> covers the full stack. Desktop, mobile, thumbnails, historical media, and more
-> bridges are next.
+> **Current status:** phase 2 MVP is implemented — Rust server, WhatsApp bridge,
+> encrypted/plain storage, deleted-message retention, view-once media, bootstrap
+> + delta sync, thumbnails, the Next.js web client, a **pure Rust iced desktop**
+> client (no Tauri/webview), and an Expo/React Native mobile client. Real Baileys
+> pairing still needs a phone; the mock bridge covers the full stack. Remaining:
+> real-device QA, native mobile builds, push notifications, more bridges, and
+> true zero-knowledge E2E.
 
 ## Phase 0 — scaffold (done)
 
@@ -27,7 +29,7 @@ by silently abandoning unfinished security work from the previous one.
 Exit criteria: `cargo check`, `npm run build --workspaces --if-present`, and
 `docker compose config` pass. No real message feature is claimed.
 
-## Phase 1 — backend + bridge + web MVP
+## Phase 1 — backend + bridge + web MVP (done)
 
 **Goal:** pair WhatsApp, sync history, send and receive text/media, and lock the
 vault — end to end, on one machine.
@@ -81,9 +83,18 @@ text and media with a real phone, lock the vault, and verify that content is not
 readable at rest without the PIN. Security checklist in `SECURITY.md` is green
 for the implemented scope.
 
-## Phase 2 — desktop (Tauri)
+## Phase 2 — desktop (pure Rust, iced) — MVP done
 
 **Goal:** a native-feeling desktop client without a second backend.
+
+Implemented: a pure Rust `iced 0.14` client in `apps/desktop` (no Tauri, no
+webview), own HTTP/WS client, Rust vault, SQLite cache, bootstrap/delta sync,
+QR pairing, and iced animations. The token and wrapped vault live in a `0600`
+config file; the DEK is memory-only.
+
+Remaining for a later pass: OS keychain, native notifications, tray, launch at
+login, deep links, signed packages/appImage/dmg/MSI, auto-update, and a ciphertext
+cache policy.
 
 - Tauri shell around the web UI or a native client using `@ppipac/contracts`.
 - OS keychain for session token; secure storage for vault cache (never the PIN
@@ -98,9 +109,18 @@ for the implemented scope.
 Exit criteria: signed builds for at least Linux and macOS; session survives
 restart via OS keychain; no plaintext message cache on disk.
 
-## Phase 3 — mobile (React Native)
+## Phase 3 — mobile (React Native / Expo) — MVP done
 
 **Goal:** the third client on the same API.
+
+Implemented: an Expo 58 client in `apps/mobile` with Expo Router, FlashList,
+Reanimated, SecureStore, SQLite-backed query cache, bootstrap/delta sync, QR
+pairing, media, view-once, and the same vault format. Verified with typecheck,
+web export, Expo Doctor, and a Playwright web smoke test.
+
+Remaining: native EAS builds, push notifications without content in payloads,
+biometric unlock, an offline outgoing queue with idempotency keys, camera/voice
+notes, and an accessibility/RTL pass.
 
 - Expo or bare React Native (decide based on notification/push constraints).
 - Shared `@ppipac/contracts`; no duplicated API models.

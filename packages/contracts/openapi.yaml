@@ -196,6 +196,70 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/bootstrap:
+    get:
+      tags: [chats]
+      operationId: getBootstrap
+      summary: One-request client bootstrap
+      description: |
+        Returns the current user, up to 500 chats with their newest message,
+        synced contacts, WhatsApp status, and a `cursor` for the first delta
+        sync. This is the first page of the chat list; use `/chats` for more.
+        Encrypted accounts must be unlocked first (`423` otherwise).
+      responses:
+        "200":
+          description: Initial client snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BootstrapResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/sync:
+    get:
+      tags: [chats]
+      operationId: syncChanges
+      summary: Fetch changes since a cursor
+      description: |
+        Returns chats, messages, and contacts whose internal `updated_at` is at
+        or after `since`, plus the current WhatsApp status. Deleted messages are
+        tombstones (`deleted: true`, `text` and `media` null).
+
+        The comparison is `>=`, so rows updated in the same millisecond as the
+        cursor are returned again. Clients must merge idempotently by `id`;
+        re-applying a row is safe.
+
+        At most 500 messages are returned. When `has_more` is true, request the
+        next page with the returned `cursor` as `since`.
+      parameters:
+        - name: since
+          in: query
+          required: true
+          description: RFC 3339 timestamp, normally the previous response's `cursor`.
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          description: Changes since the cursor
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/v1/chats:
     get:
       tags: [chats]
@@ -577,12 +641,29 @@ paths:
       tags: [media]
       operationId: getMediaThumbnail
       summary: Download a generated thumbnail
+      description: |
+        Generated on upload for raster `image/*` media (SVG is skipped) and
+        stored encrypted with the same per-user key as the original. Fits within
+        512×512. Returns `404` when the media has no thumbnail. Deleted-message
+        tombstones do not affect thumbnail availability.
       parameters:
         - $ref: "#/components/parameters/MediaId"
       responses:
         "200":
           description: Thumbnail bytes
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: private, max-age=86400
+            ETag:
+              schema:
+                type: string
           content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
             image/webp:
               schema:
                 type: string
@@ -1048,6 +1129,9 @@ components:
 
     Chat:
       type: object
+      description: |
+        Public chat shape. The server tracks an internal `updated_at` column
+        for `/sync`, but it is not part of this payload; use the sync `cursor`.
       required:
         [id, title, kind, avatar_url, last_message_at, unread_count, archived, muted, source, last_message_preview]
       properties:
@@ -1091,6 +1175,88 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Chat"
+
+    ChatWithLastMessage:
+      type: object
+      description: Bootstrap chat entry. `chat` is the public chat shape.
+      required: [chat, last_message]
+      properties:
+        chat:
+          $ref: "#/components/schemas/Chat"
+        last_message:
+          oneOf:
+            - $ref: "#/components/schemas/Message"
+            - type: "null"
+
+    InternalUpdatedAt:
+      type: string
+      format: date-time
+      description: |
+        Internal sync cursor column (`chats.updated_at` and
+        `messages.updated_at`). It is not part of the public `Chat` or
+        `Message` payloads; clients page with the `cursor` fields on
+        `BootstrapResponse` and `SyncResponse` instead.
+      x-internal: true
+
+    BootstrapResponse:
+      type: object
+      required: [user, chats, contacts, whatsapp, cursor, server_time]
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+        chats:
+          type: array
+          maxItems: 500
+          description: First page of the chat list, newest activity first.
+          items:
+            $ref: "#/components/schemas/ChatWithLastMessage"
+        contacts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Contact"
+        whatsapp:
+          $ref: "#/components/schemas/WhatsAppStatus"
+        cursor:
+          type: string
+          format: date-time
+          description: RFC 3339 with milliseconds; pass as `since` to `/sync`.
+        server_time:
+          type: string
+          format: date-time
+
+    SyncResponse:
+      type: object
+      required: [chats, messages, contacts, whatsapp, cursor, has_more]
+      properties:
+        chats:
+          type: array
+          description: Chats with `updated_at >= since`.
+          items:
+            $ref: "#/components/schemas/Chat"
+        messages:
+          type: array
+          maxItems: 500
+          description: |
+            Messages with `updated_at >= since`, oldest first. Deleted messages
+            are tombstones. Merge by `id`.
+          items:
+            $ref: "#/components/schemas/Message"
+        contacts:
+          type: array
+          description: Contacts with `updated_at >= since`.
+          items:
+            $ref: "#/components/schemas/Contact"
+        whatsapp:
+          $ref: "#/components/schemas/WhatsAppStatus"
+        cursor:
+          type: string
+          format: date-time
+          description: |
+            RFC 3339 with milliseconds. Maximum `updated_at` among returned
+            rows, or `since` when nothing changed.
+        has_more:
+          type: boolean
+          description: True when the 500-message cap was hit; page with `cursor`.
 
     Direction:
       type: string
@@ -1158,6 +1324,8 @@ components:
         Content fields (`text`, `media`) are null when `deleted` is true unless
         the caller requested `include_deleted=1` or explicitly revealed the
         message. `raw_metadata` is bridge-specific and must not be relied on.
+        The server tracks an internal `updated_at` column for `/sync`; it is not
+        part of this payload.
       required:
         [id, chat_id, sender_id, direction, kind, text, media, timestamp, edited_at,
          deleted, deleted_at, deleted_reason, view_once, viewed_at, reply_to,

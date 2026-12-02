@@ -81,6 +81,7 @@ const MESSAGES_SCHEMA: &[&str] = &[
         text TEXT,
         text_enc INTEGER NOT NULL DEFAULT 0,
         timestamp INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL DEFAULT 0,
         edited_at INTEGER,
         deleted_at INTEGER,
         deleted_reason TEXT,
@@ -95,11 +96,6 @@ const MESSAGES_SCHEMA: &[&str] = &[
         media_id TEXT REFERENCES media(id),
         UNIQUE(chat_id, remote_id)
     )",
-    "CREATE INDEX IF NOT EXISTS idx_messages_chat_timestamp \
-        ON messages(chat_id, timestamp DESC)",
-    "CREATE INDEX IF NOT EXISTS idx_messages_media_id ON messages(media_id)",
-    "CREATE INDEX IF NOT EXISTS idx_chats_last_message_at ON chats(last_message_at DESC)",
-    "CREATE INDEX IF NOT EXISTS idx_media_viewed_at ON media(viewed_at)",
     "CREATE TABLE IF NOT EXISTS contacts (
         id TEXT PRIMARY KEY,
         remote_id TEXT UNIQUE,
@@ -114,14 +110,36 @@ const MESSAGES_SCHEMA: &[&str] = &[
     )",
 ];
 
+/// Indexes are created after [`migrate_messages_schema`] because older
+/// databases do not have the `updated_at` column yet.
+const MESSAGES_INDEXES: &[&str] = &[
+    "CREATE INDEX IF NOT EXISTS idx_messages_chat_timestamp \
+        ON messages(chat_id, timestamp DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_messages_media_id ON messages(media_id)",
+    "CREATE INDEX IF NOT EXISTS idx_messages_chat_updated \
+        ON messages(chat_id, updated_at)",
+    "CREATE INDEX IF NOT EXISTS idx_messages_updated ON messages(updated_at)",
+    "CREATE INDEX IF NOT EXISTS idx_chats_last_message_at ON chats(last_message_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_chats_updated ON chats(updated_at)",
+    "CREATE INDEX IF NOT EXISTS idx_media_viewed_at ON media(viewed_at)",
+    "CREATE INDEX IF NOT EXISTS idx_contacts_updated ON contacts(updated_at)",
+];
+
 const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.sender_id, m.sender_name, \
-    m.direction, m.kind, m.text, m.text_enc, m.timestamp, m.edited_at, m.deleted_at, \
-    m.deleted_reason, m.view_once, m.viewed_at, m.reply_to, m.reactions, m.status, \
-    m.raw_metadata, m.raw_metadata_enc, m.created_at, m.media_id, \
+    m.direction, m.kind, m.text, m.text_enc, m.timestamp, m.updated_at, m.edited_at, \
+    m.deleted_at, m.deleted_reason, m.view_once, m.viewed_at, m.reply_to, m.reactions, \
+    m.status, m.raw_metadata, m.raw_metadata_enc, m.created_at, m.media_id, \
     md.kind AS media_kind, md.mime_type AS media_mime_type, md.file_name AS media_file_name, \
     md.size_bytes AS media_size_bytes, md.width AS media_width, md.height AS media_height, \
     md.duration_ms AS media_duration_ms, md.thumbnail_available AS media_thumbnail_available \
     FROM messages m LEFT JOIN media md ON md.id = m.media_id";
+
+const CHAT_COLUMNS: &str = "id, remote_id, title, kind, avatar_url, last_message_at, \
+    unread_count, archived, muted, updated_at";
+
+/// Longest thumbnail edge in pixels.
+const THUMBNAIL_MAX_EDGE: u32 = 512;
+const THUMBNAIL_JPEG_QUALITY: u8 = 78;
 
 /* ------------------------------------------------------------------------- */
 /* Filesystem helpers                                                        */
@@ -279,6 +297,16 @@ impl UserPaths {
             return None;
         }
         Some(self.media_dir().join(media_id))
+    }
+
+    /// Path for the generated thumbnail of a media item. The `.thumb` suffix
+    /// is appended after validating the id as a safe file stem.
+    #[must_use]
+    pub fn media_thumbnail_file(&self, media_id: &str) -> Option<PathBuf> {
+        let stem = self.media_file(media_id)?;
+        let mut name = stem.file_name()?.to_os_string();
+        name.push(".thumb");
+        Some(self.media_dir().join(name))
     }
 
     #[must_use]
@@ -562,35 +590,29 @@ impl UserStorage {
     }
 
     pub async fn get_chat(&self, id: Uuid) -> Result<Option<Chat>, AppError> {
-        let row = sqlx::query(
-            "SELECT id, remote_id, title, kind, avatar_url, last_message_at, \
-             unread_count, archived, muted FROM chats WHERE id = ?",
-        )
-        .bind(id.to_string())
-        .fetch_optional(&self.pool)
-        .await?;
+        let query = format!("SELECT {CHAT_COLUMNS} FROM chats WHERE id = ?");
+        let row = sqlx::query(&query)
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
         row.as_ref().map(chat_from_row).transpose()
     }
 
     pub async fn get_chat_by_remote_id(&self, remote_id: &str) -> Result<Option<Chat>, AppError> {
-        let row = sqlx::query(
-            "SELECT id, remote_id, title, kind, avatar_url, last_message_at, \
-             unread_count, archived, muted FROM chats WHERE remote_id = ?",
-        )
-        .bind(remote_id)
-        .fetch_optional(&self.pool)
-        .await?;
+        let query = format!("SELECT {CHAT_COLUMNS} FROM chats WHERE remote_id = ?");
+        let row = sqlx::query(&query)
+            .bind(remote_id)
+            .fetch_optional(&self.pool)
+            .await?;
         row.as_ref().map(chat_from_row).transpose()
     }
 
     pub async fn list_chats_with_last_message(&self) -> Result<Vec<ChatWithLastMessage>, AppError> {
-        let rows = sqlx::query(
-            "SELECT id, remote_id, title, kind, avatar_url, last_message_at, \
-             unread_count, archived, muted FROM chats \
-             ORDER BY last_message_at IS NULL, last_message_at DESC, id ASC",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+        let query = format!(
+            "SELECT {CHAT_COLUMNS} FROM chats \
+             ORDER BY last_message_at IS NULL, last_message_at DESC, id ASC"
+        );
+        let rows = sqlx::query(&query).fetch_all(&self.pool).await?;
 
         let mut chats = Vec::with_capacity(rows.len());
         for row in &rows {
@@ -599,6 +621,21 @@ impl UserStorage {
             chats.push(ChatWithLastMessage { chat, last_message });
         }
         Ok(chats)
+    }
+
+    /// Chats updated at or after `since_ms`, oldest first. Used by `/sync`.
+    pub async fn chats_since(&self, since_ms: i64, limit: u32) -> Result<Vec<Chat>, AppError> {
+        let limit = i64::from(limit.clamp(1, 500));
+        let query = format!(
+            "SELECT {CHAT_COLUMNS} FROM chats WHERE updated_at >= ? \
+             ORDER BY updated_at ASC, id ASC LIMIT ?"
+        );
+        let rows = sqlx::query(&query)
+            .bind(since_ms)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter().map(chat_from_row).collect()
     }
 
     pub async fn increment_unread(&self, chat_id: Uuid) -> Result<Chat, AppError> {
@@ -704,8 +741,8 @@ impl UserStorage {
             "INSERT INTO messages \
              (id, chat_id, remote_id, sender_id, sender_name, direction, kind, text, text_enc, \
               timestamp, edited_at, deleted_at, deleted_reason, view_once, viewed_at, reply_to, \
-              reactions, status, raw_metadata, raw_metadata_enc, created_at, media_id) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL, ?, '[]', ?, ?, ?, ?, ?)",
+              reactions, status, raw_metadata, raw_metadata_enc, created_at, updated_at, media_id) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL, ?, '[]', ?, ?, ?, ?, ?, ?)",
         )
         .bind(id.to_string())
         .bind(new.chat_id.to_string())
@@ -722,6 +759,7 @@ impl UserStorage {
         .bind(new.status.as_str())
         .bind(raw_metadata.as_deref())
         .bind(raw_metadata_enc)
+        .bind(now)
         .bind(now)
         .bind(new.media_id.map(|id| id.to_string()))
         .execute(&self.pool)
@@ -865,6 +903,32 @@ impl UserStorage {
         Ok(Some(message))
     }
 
+    /// Messages updated at or after `since_ms`, oldest first. Deleted content is
+    /// hidden, so clients receive tombstones. Used by `/sync`.
+    pub async fn messages_since(
+        &self,
+        since_ms: i64,
+        limit: u32,
+    ) -> Result<Vec<Message>, AppError> {
+        let limit = i64::from(limit.clamp(1, 1000));
+        let query = format!(
+            "{MESSAGE_SELECT} WHERE m.updated_at >= ? \
+             ORDER BY m.updated_at ASC, m.id ASC LIMIT ?"
+        );
+        let rows = sqlx::query(&query)
+            .bind(since_ms)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?;
+        let mut messages = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let mut message = self.message_from_row(row)?;
+            hide_deleted_content(&mut message);
+            messages.push(message);
+        }
+        Ok(messages)
+    }
+
     pub async fn find_message_by_remote_id(
         &self,
         chat_id: Uuid,
@@ -905,14 +969,16 @@ impl UserStorage {
         edited_at: chrono::DateTime<chrono::Utc>,
     ) -> Result<Message, AppError> {
         let (encrypted, encrypted_flag) = self.encrypt_text("message.text", id, Some(text))?;
-        let result =
-            sqlx::query("UPDATE messages SET text = ?, text_enc = ?, edited_at = ? WHERE id = ?")
-                .bind(encrypted.as_deref())
-                .bind(encrypted_flag)
-                .bind(to_ms(edited_at))
-                .bind(id.to_string())
-                .execute(&self.pool)
-                .await?;
+        let result = sqlx::query(
+            "UPDATE messages SET text = ?, text_enc = ?, edited_at = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(encrypted.as_deref())
+        .bind(encrypted_flag)
+        .bind(to_ms(edited_at))
+        .bind(now_ms())
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
         if result.rows_affected() == 0 {
             return Err(AppError::not_found("message not found"));
         }
@@ -923,13 +989,15 @@ impl UserStorage {
 
     /// Soft-delete. Content stays at rest for an explicit reveal.
     pub async fn mark_deleted(&self, id: Uuid, reason: Option<&str>) -> Result<Message, AppError> {
-        let result =
-            sqlx::query("UPDATE messages SET deleted_at = ?, deleted_reason = ? WHERE id = ?")
-                .bind(now_ms())
-                .bind(reason)
-                .bind(id.to_string())
-                .execute(&self.pool)
-                .await?;
+        let result = sqlx::query(
+            "UPDATE messages SET deleted_at = ?, deleted_reason = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(now_ms())
+        .bind(reason)
+        .bind(now_ms())
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
         if result.rows_affected() == 0 {
             return Err(AppError::not_found("message not found"));
         }
@@ -943,8 +1011,9 @@ impl UserStorage {
         id: Uuid,
         at: chrono::DateTime<chrono::Utc>,
     ) -> Result<Message, AppError> {
-        let result = sqlx::query("UPDATE messages SET viewed_at = ? WHERE id = ?")
+        let result = sqlx::query("UPDATE messages SET viewed_at = ?, updated_at = ? WHERE id = ?")
             .bind(to_ms(at))
+            .bind(now_ms())
             .bind(id.to_string())
             .execute(&self.pool)
             .await?;
@@ -1007,8 +1076,9 @@ impl UserStorage {
     }
 
     pub async fn set_status(&self, id: Uuid, status: DeliveryStatus) -> Result<(), AppError> {
-        let result = sqlx::query("UPDATE messages SET status = ? WHERE id = ?")
+        let result = sqlx::query("UPDATE messages SET status = ?, updated_at = ? WHERE id = ?")
             .bind(status.as_str())
+            .bind(now_ms())
             .bind(id.to_string())
             .execute(&self.pool)
             .await?;
@@ -1024,8 +1094,9 @@ impl UserStorage {
         }
         let serialized = serde_json::to_string(reactions)
             .map_err(|error| AppError::bad_request(format!("invalid reactions: {error}")))?;
-        let result = sqlx::query("UPDATE messages SET reactions = ? WHERE id = ?")
+        let result = sqlx::query("UPDATE messages SET reactions = ?, updated_at = ? WHERE id = ?")
             .bind(serialized)
+            .bind(now_ms())
             .bind(id.to_string())
             .execute(&self.pool)
             .await?;
@@ -1039,13 +1110,15 @@ impl UserStorage {
         let serialized = serde_json::to_string(metadata)
             .map_err(|error| AppError::bad_request(format!("invalid raw_metadata: {error}")))?;
         let (encrypted, flag) = self.encrypt_text("message.raw_metadata", id, Some(&serialized))?;
-        let result =
-            sqlx::query("UPDATE messages SET raw_metadata = ?, raw_metadata_enc = ? WHERE id = ?")
-                .bind(encrypted.as_deref())
-                .bind(flag)
-                .bind(id.to_string())
-                .execute(&self.pool)
-                .await?;
+        let result = sqlx::query(
+            "UPDATE messages SET raw_metadata = ?, raw_metadata_enc = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(encrypted.as_deref())
+        .bind(flag)
+        .bind(now_ms())
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
         if result.rows_affected() == 0 {
             return Err(AppError::not_found("message not found"));
         }
@@ -1097,6 +1170,10 @@ impl UserStorage {
             return Err(error.into());
         }
 
+        if new.kind == MediaKind::Image {
+            self.store_thumbnail(id, &new.mime_type, bytes).await;
+        }
+
         self.get_media(id)
             .await?
             .ok_or_else(|| AppError::internal("media disappeared after insert"))
@@ -1140,6 +1217,74 @@ impl UserStorage {
         }
 
         Ok((media, plaintext))
+    }
+
+    /// Generate and persist a bounded thumbnail for an uploaded image. Failures
+    /// are non-fatal: the media row simply reports `thumbnail_available: false`.
+    async fn store_thumbnail(&self, id: Uuid, mime_type: &str, bytes: &[u8]) {
+        let Some(thumbnail) = generate_thumbnail(mime_type, bytes) else {
+            return;
+        };
+        let stored = match self.mode {
+            StorageMode::Plain => thumbnail,
+            StorageMode::Encrypted => {
+                let Ok(key) = self.key() else {
+                    return;
+                };
+                let aad = self.aad("media.thumbnail", id);
+                crypto::encrypt_file(key, &aad, &thumbnail)
+            }
+        };
+        let Some(path) = self.paths.media_thumbnail_file(&id.to_string()) else {
+            return;
+        };
+        if let Err(error) = atomic_write_private(&path, &stored) {
+            tracing::debug!(error = %error, "could not write media thumbnail");
+            return;
+        }
+        let result = sqlx::query("UPDATE media SET thumbnail_available = 1 WHERE id = ?")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await;
+        if let Err(error) = result {
+            tracing::debug!(error = %error, "could not mark thumbnail available");
+        }
+    }
+
+    /// Read and decrypt a generated thumbnail. `Ok(None)` means the media has
+    /// no thumbnail (non-image, SVG, or a failed generation).
+    pub async fn read_media_thumbnail(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<(String, Vec<u8>)>, AppError> {
+        let available: Option<i64> =
+            sqlx::query_scalar("SELECT thumbnail_available FROM media WHERE id = ?")
+                .bind(id.to_string())
+                .fetch_optional(&self.pool)
+                .await?;
+        if available.unwrap_or(0) == 0 {
+            return Ok(None);
+        }
+
+        let Some(path) = self.paths.media_thumbnail_file(&id.to_string()) else {
+            return Ok(None);
+        };
+        let stored = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let plaintext = match self.mode {
+            StorageMode::Plain => stored,
+            StorageMode::Encrypted => {
+                let aad = self.aad("media.thumbnail", id);
+                crypto::decrypt_file(self.key()?, &aad, &stored).map_err(|error| {
+                    AppError::internal(format_args!("could not decrypt thumbnail: {error}"))
+                })?
+            }
+        };
+        let mime = sniff_image_mime(&plaintext).unwrap_or("application/octet-stream");
+        Ok(Some((mime.to_owned(), plaintext)))
     }
 
     pub async fn mark_media_viewed(
@@ -1222,23 +1367,34 @@ impl UserStorage {
 
     pub async fn list_contacts(&self) -> Result<Vec<Contact>, AppError> {
         let rows = sqlx::query(
-            "SELECT id, remote_id, name, phone_number, avatar_url FROM contacts \
+            "SELECT id, remote_id, name, phone_number, avatar_url, updated_at FROM contacts \
              ORDER BY name COLLATE NOCASE ASC, id ASC",
         )
         .fetch_all(&self.pool)
         .await?;
         let mut contacts = Vec::with_capacity(rows.len());
         for row in &rows {
-            let id: String = row.try_get("id")?;
-            let remote_id: Option<String> = row.try_get("remote_id")?;
-            contacts.push(Contact {
-                id: remote_id.unwrap_or(id),
-                name: row.try_get("name")?,
-                phone_number: row.try_get("phone_number")?,
-                avatar_url: row.try_get("avatar_url")?,
-            });
+            contacts.push(contact_from_row(row)?);
         }
         Ok(contacts)
+    }
+
+    /// Contacts updated at or after `since_ms`, oldest first. Used by `/sync`.
+    pub async fn contacts_since(
+        &self,
+        since_ms: i64,
+        limit: u32,
+    ) -> Result<Vec<Contact>, AppError> {
+        let limit = i64::from(limit.clamp(1, 500));
+        let rows = sqlx::query(
+            "SELECT id, remote_id, name, phone_number, avatar_url, updated_at FROM contacts \
+             WHERE updated_at >= ? ORDER BY updated_at ASC, id ASC LIMIT ?",
+        )
+        .bind(since_ms)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(contact_from_row).collect()
     }
 
     pub async fn get_setting(&self, key: &str) -> Result<Option<String>, AppError> {
@@ -1315,6 +1471,7 @@ impl UserStorage {
         };
 
         let timestamp: i64 = row.try_get("timestamp")?;
+        let updated_at: i64 = row.try_get("updated_at")?;
         let edited_at: Option<i64> = row.try_get("edited_at")?;
         let deleted_at: Option<i64> = row.try_get("deleted_at")?;
         let deleted_reason: Option<String> = row.try_get("deleted_reason")?;
@@ -1353,6 +1510,7 @@ impl UserStorage {
             text,
             media,
             timestamp: from_ms(timestamp),
+            updated_at: from_ms(updated_at),
             edited_at: edited_at.map(from_ms),
             deleted: deleted_at.is_some(),
             deleted_at: deleted_at.map(from_ms),
@@ -1367,6 +1525,19 @@ impl UserStorage {
     }
 }
 
+fn contact_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Contact, AppError> {
+    let id: String = row.try_get("id")?;
+    let remote_id: Option<String> = row.try_get("remote_id")?;
+    let updated_at: i64 = row.try_get("updated_at")?;
+    Ok(Contact {
+        id: remote_id.unwrap_or(id),
+        name: row.try_get("name")?,
+        phone_number: row.try_get("phone_number")?,
+        avatar_url: row.try_get("avatar_url")?,
+        updated_at: from_ms(updated_at),
+    })
+}
+
 fn chat_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Chat, AppError> {
     let id: String = row.try_get("id")?;
     let id = Uuid::parse_str(&id)
@@ -1377,6 +1548,7 @@ fn chat_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Chat, AppError> {
     let unread_count: i64 = row.try_get("unread_count")?;
     let archived: i64 = row.try_get("archived")?;
     let muted: i64 = row.try_get("muted")?;
+    let updated_at: i64 = row.try_get("updated_at")?;
     Ok(Chat {
         id,
         remote_id: row.try_get("remote_id")?,
@@ -1387,6 +1559,7 @@ fn chat_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Chat, AppError> {
         unread_count: u32::try_from(unread_count).unwrap_or(0),
         archived: archived != 0,
         muted: muted != 0,
+        updated_at: from_ms(updated_at),
     })
 }
 
@@ -1428,6 +1601,45 @@ fn hide_deleted_content(message: &mut Message) {
     }
 }
 
+/// Decode an image and re-encode a JPEG thumbnail that fits within
+/// [`THUMBNAIL_MAX_EDGE`] on both axes. SVG and non-images are skipped.
+fn generate_thumbnail(mime_type: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+    use image::ImageEncoder as _;
+
+    if !mime_type.to_ascii_lowercase().starts_with("image/")
+        || mime_type.eq_ignore_ascii_case("image/svg+xml")
+    {
+        return None;
+    }
+    let image = image::load_from_memory(bytes).ok()?;
+    let thumbnail = image.thumbnail(THUMBNAIL_MAX_EDGE, THUMBNAIL_MAX_EDGE);
+    let rgb = thumbnail.to_rgb8();
+    let mut output = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, THUMBNAIL_JPEG_QUALITY)
+        .write_image(
+            rgb.as_raw(),
+            rgb.width(),
+            rgb.height(),
+            image::ExtendedColorType::Rgb8,
+        )
+        .ok()?;
+    Some(output)
+}
+
+fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        Some("image/png")
+    } else if bytes.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else if bytes.len() > 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
 fn is_unique_violation(error: &sqlx::Error) -> bool {
     matches!(error, sqlx::Error::Database(database) if database.is_unique_violation())
 }
@@ -1446,8 +1658,42 @@ async fn open_messages_pool(path: &Path) -> Result<SqlitePool, AppError> {
     for statement in MESSAGES_SCHEMA {
         sqlx::query(statement).execute(&pool).await?;
     }
+    migrate_messages_schema(&pool).await?;
+    for statement in MESSAGES_INDEXES {
+        sqlx::query(statement).execute(&pool).await?;
+    }
     harden_sqlite_permissions(path);
     Ok(pool)
+}
+
+/// Add the `updated_at` sync column to databases created before it existed.
+///
+/// New databases get the column from [`MESSAGES_SCHEMA`]; existing ones need an
+/// `ALTER TABLE`. The backfill uses the best available change time so clients
+/// that sync from an old cursor still see every row once.
+async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
+    let columns = sqlx::query("PRAGMA table_info(messages)")
+        .fetch_all(pool)
+        .await?;
+    let has_updated_at = columns.iter().any(|row| {
+        row.try_get::<String, _>("name")
+            .is_ok_and(|name| name == "updated_at")
+    });
+
+    if !has_updated_at {
+        sqlx::query("ALTER TABLE messages ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0")
+            .execute(pool)
+            .await?;
+    }
+
+    sqlx::query(
+        "UPDATE messages \
+         SET updated_at = COALESCE(edited_at, deleted_at, timestamp, created_at) \
+         WHERE updated_at = 0",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 fn verify_key_against_vault(
@@ -1476,6 +1722,17 @@ fn verify_key_against_vault(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiny_png_gets_a_jpeg_thumbnail() {
+        let png = crate::crypto::b64_decode(
+            "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAACXBIWXMAAAABAAAAAQBPJcTWAAAAF0lEQVR4nGP4y8BAEiJN9aiGUQ1DSgMAfsz9ATa/hGgAAAAASUVORK5CYII=",
+        )
+        .expect("png base64");
+        let thumbnail = generate_thumbnail("image/png", &png).expect("thumbnail");
+        assert_eq!(&thumbnail[..3], &[0xff, 0xd8, 0xff], "jpeg magic");
+    }
+
     use crate::crypto;
     use crate::models::{now, NewChat, NewContact, NewMedia, NewMessage};
     use chrono::TimeZone;
@@ -1767,5 +2024,73 @@ mod tests {
         let user = test_user(StorageMode::Encrypted, "alice");
         let error = manager.open(&user, None).await.expect_err("locked");
         assert_eq!(error.code(), "locked");
+    }
+
+    #[tokio::test]
+    async fn migrates_old_messages_table_and_backfills_updated_at() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("messages.db");
+
+        // Simulate a database created before the `updated_at` column existed.
+        {
+            let options = SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true);
+            let pool = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(options)
+                .await
+                .expect("old db");
+            sqlx::query(
+                "CREATE TABLE messages (
+                    id TEXT PRIMARY KEY,
+                    chat_id TEXT NOT NULL,
+                    timestamp INTEGER NOT NULL,
+                    edited_at INTEGER,
+                    deleted_at INTEGER,
+                    created_at INTEGER NOT NULL,
+                    media_id TEXT
+                )",
+            )
+            .execute(&pool)
+            .await
+            .expect("old schema");
+            for (id, timestamp, edited_at) in
+                [("m1", 1_000_i64, None), ("m2", 2_000_i64, Some(3_000_i64))]
+            {
+                sqlx::query(
+                    "INSERT INTO messages (id, chat_id, timestamp, edited_at, created_at) \
+                     VALUES (?, 'chat', ?, ?, 500)",
+                )
+                .bind(id)
+                .bind(timestamp)
+                .bind(edited_at)
+                .execute(&pool)
+                .await
+                .expect("old row");
+            }
+            pool.close().await;
+        }
+
+        let pool = open_messages_pool(&path).await.expect("migrated db");
+        let first: i64 = sqlx::query_scalar("SELECT updated_at FROM messages WHERE id = 'm1'")
+            .fetch_one(&pool)
+            .await
+            .expect("m1");
+        let second: i64 = sqlx::query_scalar("SELECT updated_at FROM messages WHERE id = 'm2'")
+            .fetch_one(&pool)
+            .await
+            .expect("m2");
+        assert_eq!(first, 1_000);
+        assert_eq!(second, 3_000);
+
+        let columns = sqlx::query("PRAGMA table_info(messages)")
+            .fetch_all(&pool)
+            .await
+            .expect("columns");
+        assert!(columns.iter().any(|row| {
+            row.try_get::<String, _>("name")
+                .is_ok_and(|name| name == "updated_at")
+        }));
     }
 }

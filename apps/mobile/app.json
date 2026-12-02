@@ -1,0 +1,56 @@
+{
+  "expo": {
+    "name": "ppipac",
+    "slug": "ppipac",
+    "scheme": "ppipac",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "backgroundColor": "#E8ECE4",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "dev.ppipac.mobile",
+      "infoPlist": {
+        "NSPhotoLibraryUsageDescription": "ppipac needs access to your photos so you can send them in a conversation."
+      }
+    },
+    "android": {
+      "package": "dev.ppipac.mobile",
+      "predictiveBackGestureEnabled": false,
+      "adaptiveIcon": {
+        "backgroundColor": "#E8ECE4",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      }
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "static",
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#E8ECE4",
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 128,
+          "resizeMode": "contain"
+        }
+      ],
+      "expo-font",
+      "expo-secure-store",
+      "expo-sqlite",
+      "expo-image",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "ppipac needs access to your photos so you can send them in a conversation."
+        }
+      ],
+      "expo-sharing"
+    ]
+  }
+}

@@ -30,6 +30,8 @@ bridge protocol (not part of the public API).
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
+| GET | `/api/v1/bootstrap` | yes | One-request client snapshot (chats, last messages, contacts, WhatsApp) |
+| GET | `/api/v1/sync?since=` | yes | Delta sync since an RFC 3339 cursor |
 | GET | `/api/v1/chats` | yes | List chats by recent activity |
 | GET | `/api/v1/chats/:id` | yes | Single chat |
 | GET | `/api/v1/chats/:id/messages` | yes | Page messages (`before`, `limit`, `include_deleted=1`) |
@@ -47,7 +49,7 @@ bridge protocol (not part of the public API).
 | --- | --- | --- | --- |
 | POST | `/api/v1/media` | yes | Multipart upload (`file`, optional `kind`, `view_once`) |
 | GET | `/api/v1/media/:id` | yes | Download bytes; view-once rules apply |
-| GET | `/api/v1/media/:id/thumbnail` | yes | Download thumbnail (WebP) |
+| GET | `/api/v1/media/:id/thumbnail` | yes | Download a generated thumbnail (JPEG, ≤512×512) |
 
 ### WhatsApp
 
@@ -214,6 +216,107 @@ image
 `201 { "media": { "id": "…", "kind": "image", "mime_type": "image/jpeg", … } }`.
 The id is used in `media_ids` when sending.
 
+### Bootstrap and delta sync
+
+Fresh clients should call `GET /api/v1/bootstrap` once instead of a chat-list
+request followed by an N+1 last-message fetch:
+
+```http
+GET /api/v1/bootstrap
+Authorization: Bearer pp_…
+```
+
+```json
+{
+  "user": { "id": "2f1c…", "username": "alice", "storage_mode": "plain", "created_at": "…" },
+  "chats": [
+    {
+      "chat": { "id": "8b2c…", "title": "Bob", "source": "whatsapp", "last_message_preview": "hi", "…": "…" },
+      "last_message": { "id": "4a9…", "text": "hi", "…": "…" }
+    }
+  ],
+  "contacts": [],
+  "whatsapp": { "state": "connected", "connected": true, "…": "…" },
+  "cursor": "2026-12-02T18:00:00.123Z",
+  "server_time": "2026-12-02T18:00:00.123Z"
+}
+```
+
+- `chats` is the first page, capped at 500, newest activity first. Use
+  `GET /chats` if a client needs every chat.
+- `last_message` already has deleted content hidden, matching the chat preview.
+- `cursor` is the server time with milliseconds. The client stores it and uses
+  it for its first `/sync` after reconnecting.
+- Encrypted accounts must unlock first; otherwise bootstrap and sync return
+  `423 Locked`.
+
+After a reconnect, or when the WebSocket was not connected, call:
+
+```http
+GET /api/v1/sync?since=2026-12-02T18:00:00.123Z
+Authorization: Bearer pp_…
+```
+
+```json
+{
+  "chats": [],
+  "messages": [],
+  "contacts": [],
+  "whatsapp": { "state": "connected", "connected": true, "…": "…" },
+  "cursor": "2026-12-02T18:00:00.123Z",
+  "has_more": false
+}
+```
+
+- `since` is required and must be RFC 3339. Anything else is `400`.
+- Chats, messages, and contacts with an internal `updated_at >= since` are
+  returned. `updated_at` itself is not exposed on `Chat` or `Message`; use
+  `cursor`.
+- Messages are oldest first and capped at 500. When the cap is hit,
+  `has_more: true`, and `cursor` is the newest returned message's `updated_at`.
+  Call the endpoint again with `since=<cursor>` until `has_more` is false.
+- When nothing changed, `cursor` echoes `since`.
+- Deleted messages are tombstones: `deleted: true`, `text: null`, `media: null`,
+  plus `deleted_at` and `deleted_reason`.
+- The comparison is `>=` on purpose. A row updated in the same millisecond as
+  the cursor can be returned again. **Merge idempotently by `id`**: replacing a
+  local row with the returned row is safe.
+- WebSocket events remain hints. Use `/sync` to fill any gap after a dropped
+  connection; do not treat the event stream as a durable log.
+
+### Thumbnails
+
+On upload, raster `image/*` media gets a thumbnail that fits within 512×512.
+SVG and non-image uploads are skipped. The thumbnail is generated once and
+reports `thumbnail_available: true` on the returned `MediaRef`; existing
+non-image media stays `false`.
+
+```http
+GET /api/v1/media/8b2c…/thumbnail
+Authorization: Bearer pp_…
+```
+
+- Requires an unlocked vault for encrypted accounts (`423`).
+- `200` with `Content-Type: image/jpeg` (or `image/webp` for future encoders),
+  `Cache-Control: private, max-age=86400`, and an `ETag`.
+- `404` when the media has no thumbnail.
+- Thumbnails are encrypted at rest with the same per-user DEK and a
+  `media.thumbnail` AAD binding. They are not double-compressed by the HTTP
+  compression layer.
+
+### Fast transport
+
+- HTTP responses are compressed with gzip, Brotli, or deflate when the client
+  sends `Accept-Encoding`. Media and thumbnail responses use image content
+  types, so `tower-http` leaves their bytes untouched.
+- Default CORS origins:
+  - web: `http://localhost:3000`, `http://127.0.0.1:3000`
+  - Tauri dev: `http://localhost:1420`, `http://127.0.0.1:1420`
+  - Tauri production: `tauri://localhost`, `http://tauri.localhost`
+  - Expo dev: `http://localhost:8081`, `http://127.0.0.1:8081`
+
+  Override the whole list with `WEB_ORIGIN` (comma-separated).
+
 ## WebSocket events
 
 Envelope:
@@ -246,8 +349,9 @@ First event after connecting:
 
 Rules:
 
-- Events are **hints, not a durable log**. Refetch chats/messages after
-  reconnect; no replay guarantee.
+- Events are **hints, not a durable log**. After a reconnect, call
+  `/api/v1/sync?since=<cursor>` (or `/bootstrap` on a cold start); there is no
+  replay guarantee.
 - Clients may send `{"type":"ping"}`; the server replies `{"type":"pong"}`.
   Transport-level ping/pong is used too.
 - Slow consumers are dropped rather than allowed to block the bridge pipeline.

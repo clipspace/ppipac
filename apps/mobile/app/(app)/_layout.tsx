@@ -1,0 +1,34 @@
+import { Redirect, Stack } from "expo-router";
+
+import { BootScreen } from "@/components/boot-screen";
+import { useAuth } from "@/lib/auth";
+import { colors } from "@/lib/theme";
+
+export default function WorkspaceLayout() {
+  const { status } = useAuth();
+
+  if (status === "booting") return <BootScreen message="Opening the workspace…" />;
+  if (status === "needs_setup") return <Redirect href="/setup" />;
+  if (status === "restore_failed") return <Redirect href="/" />;
+  if (status === "signed_out") return <Redirect href="/(auth)/login" />;
+  if (status === "locked") return <Redirect href="/(auth)/unlock" />;
+
+  return (
+    <Stack
+      screenOptions={{
+        headerShown: false,
+        contentStyle: { backgroundColor: colors.paper },
+        animation: "slide_from_right",
+        animationDuration: 220,
+      }}
+    >
+      <Stack.Screen name="index" options={{ animation: "fade" }} />
+      <Stack.Screen name="chat/[id]" />
+      <Stack.Screen name="settings" />
+      <Stack.Screen
+        name="connect"
+        options={{ presentation: "modal", animation: "slide_from_bottom" }}
+      />
+    </Stack>
+  );
+}

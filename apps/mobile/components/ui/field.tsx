@@ -1,0 +1,150 @@
+import { forwardRef, useState, type ComponentRef, type ReactNode } from "react";
+import {
+  Pressable,
+  StyleSheet,
+  TextInput,
+  View,
+  type TextInputProps,
+} from "react-native";
+
+import { colors, fonts, layout, type as scale } from "@/lib/theme";
+import { AppText } from "./app-text";
+
+interface FieldProps extends TextInputProps {
+  label: string;
+  hint?: string;
+  error?: string | null;
+  accessory?: ReactNode;
+}
+
+export const Field = forwardRef<ComponentRef<typeof TextInput>, FieldProps>(function Field(
+  { label, hint, error, accessory, style, onFocus, onBlur, ...rest },
+  ref,
+) {
+  const [focused, setFocused] = useState(false);
+  return (
+    <View style={styles.wrap}>
+      <AppText variant="label" style={styles.label}>
+        {label}
+      </AppText>
+      <View style={styles.row}>
+        <TextInput
+          ref={ref}
+          accessibilityLabel={label}
+          placeholderTextColor={colors.moss}
+          selectionColor={colors.signal}
+          {...rest}
+          onFocus={(event) => {
+            setFocused(true);
+            onFocus?.(event);
+          }}
+          onBlur={(event) => {
+            setFocused(false);
+            onBlur?.(event);
+          }}
+          style={[
+            styles.input,
+            {
+              borderBottomColor: error
+                ? colors.danger
+                : focused
+                  ? colors.signal
+                  : colors.edge,
+            },
+            style,
+          ]}
+        />
+        {accessory ? <View style={styles.accessory}>{accessory}</View> : null}
+      </View>
+      {error ? (
+        <AppText variant="micro" color={colors.danger} style={styles.helper} accessibilityLiveRegion="polite">
+          {error}
+        </AppText>
+      ) : hint ? (
+        <AppText variant="micro" style={styles.helper}>
+          {hint}
+        </AppText>
+      ) : null}
+    </View>
+  );
+});
+
+interface SegmentedProps<T extends string> {
+  options: Array<{ value: T; label: string }>;
+  value: T;
+  onChange: (value: T) => void;
+  label: string;
+}
+
+export function Segmented<T extends string>({
+  options,
+  value,
+  onChange,
+  label,
+}: SegmentedProps<T>) {
+  return (
+    <View style={styles.segmented} accessibilityRole="radiogroup" accessibilityLabel={label}>
+      {options.map((option) => {
+        const active = option.value === value;
+        return (
+          <Pressable
+            key={option.value}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: active }}
+            accessibilityLabel={option.label}
+            onPress={() => onChange(option.value)}
+            style={({ pressed }) => [
+              styles.segment,
+              active ? styles.segmentActive : null,
+              pressed ? { opacity: 0.7 } : null,
+            ]}
+          >
+            <AppText
+              variant="body"
+              color={active ? colors.paper : colors.ink}
+              style={{ fontFamily: active ? fonts.uiMedium : fonts.ui }}
+            >
+              {option.label}
+            </AppText>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  wrap: { gap: 6 },
+  label: { marginTop: 2 },
+  row: { flexDirection: "row", alignItems: "flex-end" },
+  input: {
+    flex: 1,
+    minHeight: layout.touch,
+    borderBottomWidth: 1,
+    paddingVertical: 10,
+    paddingHorizontal: 0,
+    color: colors.ink,
+    fontFamily: fonts.ui,
+    fontSize: 16,
+    lineHeight: 22,
+  },
+  accessory: { paddingBottom: 4, paddingLeft: 8 },
+  helper: { marginTop: 2 },
+  segmented: {
+    flexDirection: "row",
+    borderWidth: 1,
+    borderColor: colors.edge,
+    borderRadius: 2,
+    overflow: "hidden",
+  },
+  segment: {
+    flex: 1,
+    minHeight: layout.touch,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 10,
+  },
+  segmentActive: {
+    backgroundColor: colors.ink,
+  },
+});

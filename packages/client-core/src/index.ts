@@ -1,0 +1,57 @@
+export {
+  ApiClient,
+  ApiError,
+  isApiError,
+  serializeQuery,
+} from "./api.js";
+export type {
+  ApiClientOptions,
+  QueryParams,
+  QueryValue,
+  RequestOptions,
+  UploadOptions,
+} from "./api.js";
+
+export {
+  HEARTBEAT_INTERVAL_MS,
+  RECONNECT_MAX_MS,
+  RECONNECT_MIN_MS,
+  RealtimeClient,
+  deriveWebSocketUrl,
+  nextReconnectDelay,
+} from "./realtime.js";
+export type {
+  RealtimeEvent,
+  RealtimeOptions,
+  RealtimeStatus,
+} from "./realtime.js";
+
+export {
+  DEFAULT_KDF,
+  DEK_BYTES,
+  NONCE_BYTES,
+  PIN_MIN_LENGTH,
+  SALT_BYTES,
+  TAG_BYTES,
+  VaultUnlockError,
+  base64ToBytes,
+  bytesToBase64,
+  computeVerifier,
+  constantTimeEqual,
+  createVault,
+  pinMeetsMinimum,
+  pinStrength,
+  unlockVault,
+  vaultAad,
+  verifyDek,
+  verifierMessage,
+  zeroize,
+} from "./vault.js";
+export type {
+  CreatedVault,
+  KdfCost,
+  PinStrength,
+  VaultUnlockErrorCode,
+} from "./vault.js";
+
+export { applyMessagePatch, mergeById } from "./sync.js";

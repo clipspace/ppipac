@@ -1,0 +1,130 @@
+/**
+ * One bootstrap at launch, then the WebSocket. A delta sync runs after a
+ * reconnect and on foreground if the socket had been down. No polling.
+ */
+
+import type { Chat, Contact, WhatsAppStatus } from "@ppipac/contracts";
+
+import { api, isNotFound } from "./api";
+import {
+  mergeMessages,
+  normalizeChatRows,
+  readMessagePages,
+  upsertChatRow,
+} from "./message-cache";
+import { queryClient, queryKeys } from "./query";
+import { readSyncCursor, writeSyncCursor } from "./settings";
+import type { BootstrapPayload, ChatRow, SyncPayload } from "./types";
+
+function setWhatsapp(status: WhatsAppStatus | null | undefined): void {
+  if (status) queryClient.setQueryData(queryKeys.whatsapp, status);
+}
+
+function setContacts(contacts: Contact[] | undefined): void {
+  if (contacts) queryClient.setQueryData(queryKeys.contacts, contacts);
+}
+
+function mergeChats(incoming: ChatRow[]): void {
+  const current = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
+  let next = current;
+  for (const row of incoming) {
+    next = upsertChatRow(next, row.chat, row.last_message ?? null);
+  }
+  queryClient.setQueryData(queryKeys.chats, next);
+}
+
+function mergeDeltaMessages(payload: SyncPayload): void {
+  const byChat = new Map<string, typeof payload.messages>();
+  for (const message of payload.messages ?? []) {
+    const bucket = byChat.get(message.chat_id) ?? [];
+    bucket.push(message);
+    byChat.set(message.chat_id, bucket);
+  }
+  for (const [chatId, messages] of byChat) {
+    // Only patch chats the user has already opened. Delta sync must not
+    // silently pull an entire history into the persisted cache.
+    const data = readMessagePages(
+      queryClient.getQueryData(queryKeys.messages(chatId)),
+    );
+    if (!data) continue;
+    queryClient.setQueryData(queryKeys.messages(chatId), mergeMessages(data, messages));
+  }
+}
+
+export async function bootstrapAll(): Promise<BootstrapPayload | null> {
+  try {
+    const payload = await api.bootstrap();
+    const chats = normalizeChatRows(payload.chats);
+    queryClient.setQueryData<BootstrapPayload>(queryKeys.bootstrap, {
+      ...payload,
+      chats,
+    });
+    queryClient.setQueryData(queryKeys.chats, chats);
+    setContacts(payload.contacts);
+    setWhatsapp(payload.whatsapp);
+    void writeSyncCursor(payload.cursor);
+    return { ...payload, chats };
+  } catch (error) {
+    if (!isNotFound(error)) throw error;
+  }
+
+  // Older servers: two cheap reads instead of the fast endpoint.
+  const [chatsResponse, whatsapp] = await Promise.all([
+    api.chats(),
+    api.whatsappStatus().catch(() => null),
+  ]);
+  const chats = normalizeChatRows(chatsResponse.chats);
+  queryClient.setQueryData(queryKeys.chats, chats);
+  setWhatsapp(whatsapp);
+  void writeSyncCursor(null);
+  return null;
+}
+
+export async function syncDelta(): Promise<boolean> {
+  const since = await readSyncCursor();
+  if (!since) {
+    await bootstrapAll();
+    return false;
+  }
+
+  let cursor = since;
+  let applied = false;
+  for (let page = 0; page < 5; page += 1) {
+    let payload: SyncPayload;
+    try {
+      payload = await api.sync(cursor);
+    } catch (error) {
+      if (!isNotFound(error)) throw error;
+      // The server does not support /sync yet. Revalidate active views.
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.chats }),
+        queryClient.invalidateQueries({
+          queryKey: ["messages"],
+          refetchType: "active",
+        }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.whatsapp }),
+      ]);
+      return false;
+    }
+
+    mergeChats(normalizeChatRows(payload.chats));
+    mergeDeltaMessages(payload);
+    setContacts(payload.contacts);
+    setWhatsapp(payload.whatsapp);
+    applied = true;
+
+    if (payload.cursor) {
+      cursor = payload.cursor;
+      void writeSyncCursor(payload.cursor);
+    }
+    if (!payload.has_more) break;
+  }
+  return applied;
+}
+
+/** Merge a single chat returned by /chats/:id or a WS event. */
+export function updateChat(chat: Chat): void {
+  const current = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
+  queryClient.setQueryData(queryKeys.chats, upsertChatRow(current, chat));
+  queryClient.setQueryData(queryKeys.chat(chat.id), chat);
+}

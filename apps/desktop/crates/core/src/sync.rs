@@ -1,0 +1,476 @@
+//! Merge bootstrap, sync, and WebSocket payloads into the local cache.
+//!
+//! Every operation is idempotent by id: applying the same event twice is safe.
+//! Events are hints, so callers still run `GET /sync?since=<cursor>` after a
+//! reconnect.
+
+use chrono::{SecondsFormat, Utc};
+use uuid::Uuid;
+
+use crate::cache::Cache;
+use crate::error::Result;
+use crate::models::{BootstrapResponse, Chat, Message, SyncResponse, WhatsAppStatus, WsEvent};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SyncReport {
+    pub chats: usize,
+    pub messages: usize,
+    pub contacts: usize,
+    pub cursor_updated: bool,
+}
+
+impl SyncReport {
+    fn merge(&mut self, other: Self) {
+        self.chats += other.chats;
+        self.messages += other.messages;
+        self.contacts += other.contacts;
+        self.cursor_updated |= other.cursor_updated;
+    }
+}
+
+pub fn apply_bootstrap(cache: &Cache, bootstrap: &BootstrapResponse) -> Result<SyncReport> {
+    let mut report = SyncReport::default();
+
+    for entry in &bootstrap.chats {
+        cache.upsert_chat_with_last(entry)?;
+        report.chats += 1;
+        if let Some(last_message) = &entry.last_message {
+            cache.upsert_message(last_message)?;
+            report.messages += 1;
+        }
+    }
+    for contact in &bootstrap.contacts {
+        cache.upsert_contact(contact)?;
+        report.contacts += 1;
+    }
+    if let Some(whatsapp) = &bootstrap.whatsapp {
+        cache.set_whatsapp_status(whatsapp)?;
+    }
+    if let Some(cursor) = &bootstrap.cursor {
+        cache.set_cursor(cursor)?;
+        report.cursor_updated = true;
+    }
+
+    Ok(report)
+}
+
+pub fn apply_sync(cache: &Cache, sync: &SyncResponse) -> Result<SyncReport> {
+    let mut report = SyncReport::default();
+
+    for chat in &sync.chats {
+        cache.upsert_chat(chat)?;
+        report.chats += 1;
+    }
+    for message in &sync.messages {
+        cache.upsert_message(message)?;
+        report.messages += 1;
+    }
+    for contact in &sync.contacts {
+        cache.upsert_contact(contact)?;
+        report.contacts += 1;
+    }
+    if let Some(whatsapp) = &sync.whatsapp {
+        cache.set_whatsapp_status(whatsapp)?;
+    }
+    if let Some(cursor) = &sync.cursor {
+        cache.set_cursor(cursor)?;
+        report.cursor_updated = true;
+    }
+
+    Ok(report)
+}
+
+/// Apply a single WebSocket event. Returns `true` when cached content changed.
+pub fn apply_ws_event(cache: &Cache, event: &WsEvent) -> Result<bool> {
+    match event {
+        WsEvent::MessageNew(message) | WsEvent::MessageUpdated(message) => {
+            cache.upsert_message(message)?;
+            Ok(true)
+        }
+        WsEvent::MessageDeleted {
+            message_id,
+            deleted_at,
+            deleted_reason,
+            ..
+        } => {
+            cache.mark_message_deleted(message_id, deleted_at, deleted_reason.as_deref())?;
+            Ok(true)
+        }
+        WsEvent::ChatUpdated(chat) => {
+            cache.upsert_chat(chat)?;
+            Ok(true)
+        }
+        WsEvent::Receipt {
+            message_ids,
+            status,
+            ..
+        } => {
+            cache.set_message_status(message_ids, status)?;
+            Ok(true)
+        }
+        WsEvent::WhatsAppStatus(status) => {
+            cache.set_whatsapp_status(status)?;
+            Ok(true)
+        }
+        WsEvent::VaultLocked
+        | WsEvent::VaultUnlocked
+        | WsEvent::Ready { .. }
+        | WsEvent::Presence { .. }
+        | WsEvent::Typing { .. }
+        | WsEvent::WhatsAppQr { .. }
+        | WsEvent::Error { .. }
+        | WsEvent::Pong
+        | WsEvent::Unknown { .. } => Ok(false),
+    }
+}
+
+/// Build a pending outgoing message for optimistic rendering.
+#[must_use]
+pub fn optimistic_message(
+    chat_id: &str,
+    text: &str,
+    reply_to: Option<String>,
+    view_once: bool,
+) -> Message {
+    Message {
+        id: format!("local-{}", Uuid::new_v4()),
+        chat_id: chat_id.to_owned(),
+        sender_id: "you".to_owned(),
+        direction: "outgoing".to_owned(),
+        kind: "text".to_owned(),
+        text: Some(text.to_owned()),
+        media: None,
+        timestamp: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        edited_at: None,
+        deleted: false,
+        deleted_at: None,
+        deleted_reason: None,
+        view_once,
+        viewed_at: None,
+        reply_to,
+        reactions: Vec::new(),
+        status: "pending".to_owned(),
+        raw_metadata: Some(serde_json::json!({ "optimistic": true })),
+    }
+}
+
+/// Replace an optimistic row with the server's canonical message.
+pub fn reconcile_optimistic(cache: &Cache, local_id: &str, server_message: &Message) -> Result<()> {
+    cache.remove_message(local_id)?;
+    cache.upsert_message(server_message)?;
+    cache.refresh_chat_last(&server_message.chat_id)?;
+    Ok(())
+}
+
+/// Mark an optimistic message as failed, keeping it visible with a retry action.
+pub fn mark_optimistic_failed(cache: &Cache, local_id: &str) -> Result<Option<Message>> {
+    let Some(mut message) = cache.get_message(local_id)? else {
+        return Ok(None);
+    };
+    message.status = "failed".to_owned();
+    cache.upsert_message(&message)?;
+    Ok(Some(message))
+}
+
+/// Merge a page of messages (newest-first from the API) into the cache.
+pub fn merge_page(cache: &Cache, messages: &[Message]) -> Result<usize> {
+    cache.upsert_messages(messages)?;
+    Ok(messages.len())
+}
+
+/// Sort key used by the UI: oldest first, id as a deterministic tiebreaker.
+pub fn sort_messages(messages: &mut [Message]) {
+    messages.sort_by(|left, right| {
+        left.timestamp
+            .cmp(&right.timestamp)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+}
+
+/// Deduplicate messages by id, keeping the last occurrence.
+#[must_use]
+pub fn dedupe_messages(messages: Vec<Message>) -> Vec<Message> {
+    let mut seen = std::collections::HashSet::new();
+    let mut unique = Vec::with_capacity(messages.len());
+    for message in messages.into_iter().rev() {
+        if seen.insert(message.id.clone()) {
+            unique.push(message);
+        }
+    }
+    unique.reverse();
+    unique
+}
+
+#[must_use]
+pub fn is_optimistic(message: &Message) -> bool {
+    message.id.starts_with("local-")
+        || message
+            .raw_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("optimistic"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+}
+
+/// Preview text for a chat row, matching the server's rule.
+#[must_use]
+pub fn preview_for(message: Option<&Message>) -> Option<String> {
+    let message = message?;
+    if message.deleted {
+        return Some("Message deleted".to_owned());
+    }
+    if let Some(text) = &message.text {
+        return Some(text.clone());
+    }
+    if let Some(media) = &message.media {
+        return Some(
+            match media.kind.as_str() {
+                "image" => "Photo",
+                "video" => "Video",
+                "audio" => "Audio",
+                "sticker" => "Sticker",
+                _ => "Document",
+            }
+            .to_owned(),
+        );
+    }
+    None
+}
+
+impl SyncReport {
+    pub fn absorbed(self, other: Self) -> Self {
+        let mut merged = self;
+        merged.merge(other);
+        merged
+    }
+}
+
+/// Convenience for UI code that only needs a chat and its latest message.
+#[must_use]
+pub fn chat_summary(chat: &Chat, last: Option<&Message>) -> String {
+    preview_for(last)
+        .or_else(|| chat.last_message_preview.clone())
+        .unwrap_or_default()
+}
+
+#[must_use]
+pub fn status_went_down(previous: Option<&WhatsAppStatus>, next: &WhatsAppStatus) -> bool {
+    previous.is_some_and(|previous| previous.connected) && !next.connected
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{ChatWithLastMessage, Contact, User};
+
+    fn chat(id: &str) -> Chat {
+        Chat {
+            id: id.to_owned(),
+            title: format!("Chat {id}"),
+            kind: "direct".to_owned(),
+            avatar_url: None,
+            last_message_at: None,
+            unread_count: 0,
+            archived: false,
+            muted: false,
+            source: "whatsapp".to_owned(),
+            last_message_preview: None,
+        }
+    }
+
+    fn message(id: &str, chat_id: &str, timestamp: &str, text: &str) -> Message {
+        Message {
+            id: id.to_owned(),
+            chat_id: chat_id.to_owned(),
+            sender_id: "alice".to_owned(),
+            direction: "incoming".to_owned(),
+            kind: "text".to_owned(),
+            text: Some(text.to_owned()),
+            media: None,
+            timestamp: timestamp.to_owned(),
+            edited_at: None,
+            deleted: false,
+            deleted_at: None,
+            deleted_reason: None,
+            view_once: false,
+            viewed_at: None,
+            reply_to: None,
+            reactions: Vec::new(),
+            status: "sent".to_owned(),
+            raw_metadata: None,
+        }
+    }
+
+    fn bootstrap() -> BootstrapResponse {
+        BootstrapResponse {
+            user: User {
+                id: "u1".to_owned(),
+                username: "alice".to_owned(),
+                storage_mode: crate::models::StorageMode::Encrypted,
+                created_at: "2026-12-02T18:00:00Z".to_owned(),
+            },
+            chats: vec![ChatWithLastMessage {
+                chat: chat("c1"),
+                last_message: Some(message("m1", "c1", "2026-12-02T18:00:00Z", "hello")),
+            }],
+            contacts: vec![Contact {
+                id: "c@wa".to_owned(),
+                name: Some("Alice".to_owned()),
+                phone_number: None,
+                avatar_url: None,
+            }],
+            whatsapp: Some(WhatsAppStatus {
+                state: "connected".to_owned(),
+                connected: true,
+                phone_number: Some("+15551234567".to_owned()),
+                last_error: None,
+                updated_at: "2026-12-02T18:00:00Z".to_owned(),
+            }),
+            cursor: Some("2026-12-02T18:00:00Z".to_owned()),
+            server_time: None,
+        }
+    }
+
+    #[test]
+    fn bootstrap_is_idempotent() {
+        let cache = Cache::open_in_memory().expect("cache");
+        let bootstrap = bootstrap();
+        apply_bootstrap(&cache, &bootstrap).expect("first");
+        apply_bootstrap(&cache, &bootstrap).expect("second");
+
+        assert_eq!(cache.load_chats().expect("chats").len(), 1);
+        assert_eq!(cache.load_all_messages("c1").expect("messages").len(), 1);
+        assert_eq!(cache.load_contacts().expect("contacts").len(), 1);
+        assert_eq!(
+            cache.cursor().expect("cursor").as_deref(),
+            Some("2026-12-02T18:00:00Z")
+        );
+    }
+
+    #[test]
+    fn sync_merges_chats_messages_and_cursor() {
+        let cache = Cache::open_in_memory().expect("cache");
+        let sync = SyncResponse {
+            chats: vec![chat("c1")],
+            messages: vec![message("m2", "c1", "2026-12-02T18:01:00Z", "newer")],
+            contacts: Vec::new(),
+            whatsapp: None,
+            cursor: Some("2026-12-02T18:01:00Z".to_owned()),
+            has_more: false,
+        };
+        apply_sync(&cache, &sync).expect("sync");
+        apply_sync(&cache, &sync).expect("sync again");
+        assert_eq!(cache.load_all_messages("c1").expect("messages").len(), 1);
+        assert_eq!(
+            cache.cursor().expect("cursor").as_deref(),
+            Some("2026-12-02T18:01:00Z")
+        );
+    }
+
+    #[test]
+    fn ws_message_new_updates_cache() {
+        let cache = Cache::open_in_memory().expect("cache");
+        cache.upsert_chat(&chat("c1")).expect("chat");
+        let event = WsEvent::MessageNew(message("m1", "c1", "2026-12-02T18:00:00Z", "hi"));
+        assert!(apply_ws_event(&cache, &event).expect("apply"));
+        assert!(cache.get_message("m1").expect("get").is_some());
+        // Applying again must not duplicate.
+        apply_ws_event(&cache, &event).expect("apply");
+        assert_eq!(cache.load_all_messages("c1").expect("messages").len(), 1);
+    }
+
+    #[test]
+    fn receipt_updates_status() {
+        let cache = Cache::open_in_memory().expect("cache");
+        cache
+            .upsert_message(&message("m1", "c1", "2026-12-02T18:00:00Z", "hi"))
+            .expect("message");
+        let event = WsEvent::Receipt {
+            chat_id: "c1".to_owned(),
+            message_ids: vec!["m1".to_owned()],
+            status: "read".to_owned(),
+            timestamp: "2026-12-02T18:01:00Z".to_owned(),
+        };
+        apply_ws_event(&cache, &event).expect("apply");
+        assert_eq!(
+            cache.get_message("m1").expect("get").expect("some").status,
+            "read"
+        );
+    }
+
+    #[test]
+    fn deleted_event_redacts_content() {
+        let cache = Cache::open_in_memory().expect("cache");
+        cache
+            .upsert_message(&message("m1", "c1", "2026-12-02T18:00:00Z", "secret"))
+            .expect("message");
+        let event = WsEvent::MessageDeleted {
+            message_id: "m1".to_owned(),
+            chat_id: "c1".to_owned(),
+            deleted_at: "2026-12-02T18:02:00Z".to_owned(),
+            deleted_reason: Some("revoked".to_owned()),
+        };
+        apply_ws_event(&cache, &event).expect("apply");
+        let stored = cache.get_message("m1").expect("get").expect("some");
+        assert!(stored.deleted);
+        assert!(stored.text.is_none());
+    }
+
+    #[test]
+    fn optimistic_message_reconciles() {
+        let cache = Cache::open_in_memory().expect("cache");
+        cache.upsert_chat(&chat("c1")).expect("chat");
+        let local = optimistic_message("c1", "hello", None, false);
+        assert!(is_optimistic(&local));
+        cache.upsert_message(&local).expect("local");
+
+        let server = message("m1", "c1", "2026-12-02T18:00:01Z", "hello");
+        reconcile_optimistic(&cache, &local.id, &server).expect("reconcile");
+
+        let messages = cache.load_all_messages("c1").expect("messages");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].id, "m1");
+        let chats = cache.load_chats().expect("chats");
+        assert_eq!(
+            chats[0].last_message.as_ref().map(|m| m.id.as_str()),
+            Some("m1")
+        );
+    }
+
+    #[test]
+    fn failed_optimistic_message_stays_visible() {
+        let cache = Cache::open_in_memory().expect("cache");
+        let local = optimistic_message("c1", "hello", None, false);
+        cache.upsert_message(&local).expect("local");
+        let failed = mark_optimistic_failed(&cache, &local.id)
+            .expect("mark")
+            .expect("some");
+        assert_eq!(failed.status, "failed");
+    }
+
+    #[test]
+    fn dedupe_keeps_latest() {
+        let mut first = message("m1", "c1", "2026-12-02T18:00:00Z", "old");
+        let mut second = message("m1", "c1", "2026-12-02T18:00:00Z", "new");
+        first.status = "sent".to_owned();
+        second.status = "read".to_owned();
+        let deduped = dedupe_messages(vec![first, second]);
+        assert_eq!(deduped.len(), 1);
+        assert_eq!(deduped[0].status, "read");
+    }
+
+    #[test]
+    fn preview_matches_server_rules() {
+        assert_eq!(
+            preview_for(Some(&message("m1", "c1", "2026-12-02T18:00:00Z", "hi"))).as_deref(),
+            Some("hi")
+        );
+        let mut deleted = message("m2", "c1", "2026-12-02T18:00:00Z", "hi");
+        deleted.deleted = true;
+        deleted.text = None;
+        assert_eq!(
+            preview_for(Some(&deleted)).as_deref(),
+            Some("Message deleted")
+        );
+    }
+}

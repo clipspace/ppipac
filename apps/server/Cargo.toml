@@ -22,6 +22,7 @@ chrono.workspace = true
 futures-util.workspace = true
 hmac.workspace = true
 http.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 mime.workspace = true
 rand.workspace = true
 reqwest.workspace = true
@@ -33,7 +34,7 @@ subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tower.workspace = true
-tower-http.workspace = true
+tower-http = { workspace = true, features = ["compression-gzip", "compression-br", "compression-deflate"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true

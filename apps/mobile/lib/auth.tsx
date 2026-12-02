@@ -1,0 +1,441 @@
+/**
+ * Auth owns the session token and the one piece of key material the app holds:
+ * the DEK, in memory only. The server can read content while its vault is
+ * unlocked; this app must not pretend otherwise.
+ */
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  VaultUnlockError,
+  bytesToBase64,
+  createVault,
+  pinMeetsMinimum,
+  unlockVault,
+  zeroize,
+} from "@ppipac/client-core";
+import type { LoginResponse, StorageMode, User, Vault } from "@ppipac/contracts";
+
+import { api, setApiBaseUrl, setApiStatusHandlers, setApiToken } from "./api";
+import { success, warn } from "./haptics";
+import { clearQueryCache, purgeMessageCache } from "./query";
+import {
+  clearSession,
+  loadServerUrl,
+  readSession,
+  saveServerUrl,
+  writeSession,
+  type StoredSession,
+} from "./settings";
+
+export type AuthStatus =
+  | "booting"
+  | "needs_setup"
+  | "signed_out"
+  | "locked"
+  | "unlocked"
+  | "restore_failed";
+
+interface AuthContextValue {
+  status: AuthStatus;
+  user: User | null;
+  serverUrl: string | null;
+  storageMode: StorageMode | null;
+  restoreError: string | null;
+  /** Base64 DEK for the current session. Kept in a ref-like closure. */
+  sessionToken: string | null;
+  signIn: (username: string, password: string) => Promise<void>;
+  registerAccount: (input: {
+    username: string;
+    password: string;
+    mode: StorageMode;
+    pin?: string;
+  }) => Promise<void>;
+  unlock: (pin: string) => Promise<void>;
+  lock: () => Promise<void>;
+  lockFromServer: () => void;
+  logout: () => Promise<void>;
+  retryRestore: () => Promise<void>;
+  changeServer: (url: string) => Promise<void>;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+export function useAuth(): AuthContextValue {
+  const value = useContext(AuthContext);
+  if (!value) throw new Error("useAuth must be used inside AuthProvider");
+  return value;
+}
+
+function hasEncryptedVault(vault: Vault | null): vault is Extract<Vault, { mode: "encrypted" }> {
+  return Boolean(vault && vault.mode === "encrypted");
+}
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [status, setStatus] = useState<AuthStatus>("booting");
+  const [user, setUser] = useState<User | null>(null);
+  const [serverUrl, setServerUrl] = useState<string | null>(null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
+
+  const sessionRef = useRef<StoredSession | null>(null);
+  const dekRef = useRef<Uint8Array | null>(null);
+  const statusRef = useRef<AuthStatus>("booting");
+  const mountedRef = useRef(true);
+
+  const setAuthStatus = useCallback((next: AuthStatus) => {
+    statusRef.current = next;
+    if (mountedRef.current) setStatus(next);
+  }, []);
+
+  const adoptSession = useCallback(
+    (session: StoredSession, nextStatus: AuthStatus) => {
+      sessionRef.current = session;
+      setApiToken(session.token);
+      setSessionToken(session.token);
+      setUser(session.user);
+      setAuthStatus(nextStatus);
+      void writeSession(session);
+    },
+    [setAuthStatus],
+  );
+
+  const dropSession = useCallback(() => {
+    sessionRef.current = null;
+    zeroize(dekRef.current);
+    dekRef.current = null;
+    setApiToken(null);
+    setSessionToken(null);
+    setUser(null);
+    void clearSession();
+  }, []);
+
+  const lockLocally = useCallback(() => {
+    zeroize(dekRef.current);
+    dekRef.current = null;
+    purgeMessageCache();
+    setAuthStatus("locked");
+  }, [setAuthStatus]);
+
+  /* --------------------------------------------------------------- restore */
+
+  const restore = useCallback(async () => {
+    setAuthStatus("booting");
+    setRestoreError(null);
+    try {
+      const configured = await loadServerUrl();
+      if (!configured) {
+        setAuthStatus("needs_setup");
+        return;
+      }
+      setServerUrl(configured);
+      setApiBaseUrl(configured);
+
+      const stored = await readSession();
+      if (!stored) {
+        setAuthStatus("signed_out");
+        return;
+      }
+
+      sessionRef.current = stored;
+      setApiToken(stored.token);
+      setSessionToken(stored.token);
+      setUser(stored.user);
+
+      const snapshot = await api.session();
+      const merged: StoredSession = {
+        ...stored,
+        user: snapshot.user,
+        serverUrl: configured,
+      };
+      sessionRef.current = merged;
+      setUser(snapshot.user);
+      void writeSession(merged);
+
+      if (snapshot.user.storage_mode === "encrypted") {
+        if (!hasEncryptedVault(stored.vault)) {
+          dropSession();
+          setRestoreError("This session has no vault. Sign in again to restore access.");
+          setAuthStatus("signed_out");
+          return;
+        }
+        setAuthStatus("locked");
+      } else {
+        setAuthStatus("unlocked");
+      }
+    } catch (error) {
+      const code =
+        error && typeof error === "object" && "status" in error
+          ? Number((error as { status: unknown }).status)
+          : -1;
+      if (code === 401) {
+        dropSession();
+        setAuthStatus("signed_out");
+        return;
+      }
+      setRestoreError(
+        "The server could not be reached. Check that it is running and on the same network.",
+      );
+      setAuthStatus("restore_failed");
+    }
+  }, [dropSession, setAuthStatus]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    void restore();
+    return () => {
+      mountedRef.current = false;
+      zeroize(dekRef.current);
+      dekRef.current = null;
+    };
+  }, [restore]);
+
+  /* --------------------------------------------------- global 401 / 423 */
+
+  useEffect(() => {
+    setApiStatusHandlers({
+      onUnauthorized: () => {
+        if (statusRef.current === "booting" || statusRef.current === "signed_out") {
+          return;
+        }
+        dropSession();
+        setAuthStatus("signed_out");
+      },
+      onLocked: () => {
+        if (statusRef.current !== "unlocked") return;
+        lockLocally();
+        warn();
+      },
+    });
+    return () => setApiStatusHandlers({ onUnauthorized: null, onLocked: null });
+  }, [dropSession, lockLocally, setAuthStatus]);
+
+  /* ---------------------------------------------------------------- actions */
+
+  const signIn = useCallback(
+    async (username: string, password: string) => {
+      const origin = serverUrl ?? (await loadServerUrl());
+      if (!origin) {
+        setAuthStatus("needs_setup");
+        throw new Error("Choose a server first.");
+      }
+      setApiBaseUrl(origin);
+      const response: LoginResponse = await api.login({
+        username: username.trim(),
+        password,
+      });
+
+      if (!response.user || typeof response.user.username !== "string") {
+        throw new Error("The server sent an unexpected response.");
+      }
+
+      const session: StoredSession = {
+        token: response.token,
+        user: response.user,
+        vault: response.vault ?? null,
+        serverUrl: origin,
+      };
+      setRestoreError(null);
+      setServerUrl(origin);
+
+      if (response.user.storage_mode === "encrypted") {
+        if (!hasEncryptedVault(response.vault)) {
+          throw new Error("This encrypted account has no vault on the server.");
+        }
+        adoptSession(session, "locked");
+      } else {
+        adoptSession(session, "unlocked");
+      }
+      success();
+    },
+    [adoptSession, serverUrl, setAuthStatus],
+  );
+
+  const registerAccount = useCallback(
+    async (input: {
+      username: string;
+      password: string;
+      mode: StorageMode;
+      pin?: string;
+    }) => {
+      const origin = serverUrl ?? (await loadServerUrl());
+      if (!origin) {
+        setAuthStatus("needs_setup");
+        throw new Error("Choose a server first.");
+      }
+      setApiBaseUrl(origin);
+
+      const username = input.username.trim();
+      let dek: Uint8Array | null = null;
+
+      try {
+        let vault: Vault;
+        if (input.mode === "encrypted") {
+          if (!input.pin || !pinMeetsMinimum(input.pin)) {
+            throw new Error("The vault PIN needs at least 6 characters.");
+          }
+          const created = await createVault(username, input.pin);
+          vault = created.vault;
+          dek = created.dek;
+        } else {
+          vault = { version: 1, mode: "plain" };
+        }
+
+        const response = await api.register({
+          username,
+          password: input.password,
+          storage_mode: input.mode,
+          vault,
+        } as Parameters<typeof api.register>[0]);
+
+        const session: StoredSession = {
+          token: response.token,
+          user: response.user,
+          vault,
+          serverUrl: origin,
+        };
+        setRestoreError(null);
+        setServerUrl(origin);
+        adoptSession(session, input.mode === "encrypted" ? "locked" : "unlocked");
+
+        if (input.mode === "encrypted" && dek) {
+          await api.unlock(bytesToBase64(dek));
+          dekRef.current = dek;
+          dek = null;
+          setAuthStatus("unlocked");
+        }
+        success();
+      } catch (error) {
+        if (dek) {
+          zeroize(dek);
+          dek = null;
+        }
+        throw error;
+      }
+    },
+    [adoptSession, serverUrl, setAuthStatus],
+  );
+
+  const unlock = useCallback(
+    async (pin: string) => {
+      const session = sessionRef.current;
+      if (!session) throw new Error("Sign in first.");
+      const vault = session.vault;
+      if (!hasEncryptedVault(vault)) {
+        setAuthStatus("unlocked");
+        return;
+      }
+
+      const dek = await unlockVault(vault, pin, session.user.username);
+      try {
+        await api.unlock(bytesToBase64(dek));
+      } catch (error) {
+        zeroize(dek);
+        throw new VaultUnlockError(
+          "wrong_pin",
+          error instanceof Error
+            ? "The server did not accept that key. Check the PIN and try again."
+            : "The server did not accept that key.",
+        );
+      }
+
+      zeroize(dekRef.current);
+      dekRef.current = dek;
+      setAuthStatus("unlocked");
+      success();
+    },
+    [setAuthStatus],
+  );
+
+  const lock = useCallback(async () => {
+    const encrypted = sessionRef.current?.user.storage_mode === "encrypted";
+    lockLocally();
+    if (!encrypted) return;
+    try {
+      await api.lock();
+    } catch {
+      // The local lock already happened. The server will drop its key on idle.
+    }
+  }, [lockLocally]);
+
+  const lockFromServer = useCallback(() => {
+    if (statusRef.current === "unlocked") lockLocally();
+  }, [lockLocally]);
+
+  const logout = useCallback(async () => {
+    try {
+      await api.logout();
+    } catch {
+      // Revoking a token we are about to forget is best effort.
+    }
+    lockLocally();
+    dropSession();
+    clearQueryCache();
+    setRestoreError(null);
+    setAuthStatus("signed_out");
+  }, [dropSession, lockLocally, setAuthStatus]);
+
+  const retryRestore = useCallback(async () => {
+    await restore();
+  }, [restore]);
+
+  const changeServer = useCallback(
+    async (rawUrl: string) => {
+      const normalized = await saveServerUrl(rawUrl);
+      setApiBaseUrl(normalized);
+      setServerUrl(normalized);
+      if (sessionRef.current) {
+        lockLocally();
+        dropSession();
+        clearQueryCache();
+      }
+      setRestoreError(null);
+      setAuthStatus("signed_out");
+    },
+    [dropSession, lockLocally, setAuthStatus],
+  );
+
+  const value = useMemo<AuthContextValue>(
+    () => ({
+      status,
+      user,
+      serverUrl,
+      storageMode: user?.storage_mode ?? null,
+      restoreError,
+      sessionToken,
+      signIn,
+      registerAccount,
+      unlock,
+      lock,
+      lockFromServer,
+      logout,
+      retryRestore,
+      changeServer,
+    }),
+    [
+      changeServer,
+      lock,
+      lockFromServer,
+      logout,
+      registerAccount,
+      restoreError,
+      retryRestore,
+      serverUrl,
+      sessionToken,
+      signIn,
+      status,
+      unlock,
+      user,
+    ],
+  );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}

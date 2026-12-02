@@ -1,0 +1,376 @@
+import { useEffect, useState } from "react";
+import {
+  Pressable,
+  StyleSheet,
+  TextInput,
+  View,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import type { MediaRef, Message, MessageCreate } from "@ppipac/contracts";
+
+import { pickDocument, pickImage, uploadAsset } from "@/lib/media";
+import { formatBytes, messageSnippet } from "@/lib/format";
+import { colors, fonts, layout } from "@/lib/theme";
+import { AppText } from "./ui/app-text";
+import { Icon, type IconName } from "./ui/icons";
+import { IconButton, TextButton } from "./ui/button";
+import { Notice } from "./ui/notice";
+
+interface ComposerProps {
+  replyTo: Message | null;
+  editing: Message | null;
+  chatTitle: string;
+  onCancelReply: () => void;
+  onCancelEdit: () => void;
+  onSend: (body: MessageCreate) => void;
+  onEditSubmit: (text: string) => void;
+  onTyping: () => void;
+}
+
+interface Staged {
+  media: MediaRef;
+  name: string;
+}
+
+export function Composer({
+  replyTo,
+  editing,
+  chatTitle,
+  onCancelReply,
+  onCancelEdit,
+  onSend,
+  onEditSubmit,
+  onTyping,
+}: ComposerProps) {
+  const insets = useSafeAreaInsets();
+  const [text, setText] = useState("");
+  const [staged, setStaged] = useState<Staged | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [viewOnce, setViewOnce] = useState(false);
+  const [attachMenu, setAttachMenu] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (editing) {
+      setText(editing.text ?? "");
+      setStaged(null);
+      setViewOnce(false);
+      setAttachMenu(false);
+    }
+  }, [editing]);
+
+  const canSend =
+    !uploading && (text.trim().length > 0 || staged !== null) && !editing?.deleted;
+
+  async function attach(source: "photo" | "file") {
+    setAttachMenu(false);
+    setError(null);
+    setUploading(true);
+    setProgress(0);
+    try {
+      const asset = source === "photo" ? await pickImage() : await pickDocument();
+      if (!asset) return;
+      const media = await uploadAsset(asset, {
+        viewOnce,
+        onProgress: setProgress,
+      });
+      setStaged({ media, name: asset.name });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The attachment was not uploaded.");
+    } finally {
+      setUploading(false);
+      setProgress(0);
+    }
+  }
+
+  function submit() {
+    if (!canSend) return;
+    const trimmed = text.trim();
+    if (editing) {
+      if (!trimmed) return;
+      onEditSubmit(trimmed);
+      setText("");
+      return;
+    }
+
+    const body = {
+      ...(trimmed ? { text: trimmed } : {}),
+      ...(staged ? { media_ids: [staged.media.id] } : {}),
+      ...(replyTo ? { reply_to: replyTo.id } : {}),
+      ...(viewOnce ? { view_once: true } : {}),
+    } as MessageCreate;
+
+    onSend(body);
+    setText("");
+    setStaged(null);
+    setViewOnce(false);
+    setError(null);
+  }
+
+  const stagedIcon: IconName = staged?.media.kind === "video" ? "video" : "image";
+
+  return (
+    <View
+      style={[
+        styles.root,
+        { paddingBottom: Math.max(insets.bottom, 8) },
+      ]}
+    >
+      <View style={styles.rule} />
+
+      {replyTo ? (
+        <View style={styles.context}>
+          <View style={styles.contextBody}>
+            <AppText variant="micro" color={colors.ink} style={styles.contextTitle}>
+              Reply to {replyTo.direction === "outgoing" ? "your message" : chatTitle}
+            </AppText>
+            <AppText variant="micro" numberOfLines={1}>
+              {messageSnippet(replyTo)}
+            </AppText>
+          </View>
+          <IconButton
+            icon="close"
+            label="Cancel reply"
+            size={16}
+            color={colors.moss}
+            onPress={onCancelReply}
+          />
+        </View>
+      ) : null}
+
+      {editing ? (
+        <View style={styles.context}>
+          <View style={styles.contextBody}>
+            <AppText variant="micro" color={colors.ink} style={styles.contextTitle}>
+              Editing message
+            </AppText>
+            <AppText variant="micro" numberOfLines={1}>
+              {editing.text ?? ""}
+            </AppText>
+          </View>
+          <IconButton
+            icon="close"
+            label="Cancel editing"
+            size={16}
+            color={colors.moss}
+            onPress={() => {
+              onCancelEdit();
+              setText("");
+            }}
+          />
+        </View>
+      ) : null}
+
+      {staged ? (
+        <View style={styles.staged}>
+          <Icon name={stagedIcon} size={18} color={colors.ink} />
+          <View style={styles.stagedBody}>
+            <AppText variant="micro" color={colors.ink} numberOfLines={1}>
+              {staged.name}
+            </AppText>
+            <AppText variant="micro">
+              {formatBytes(staged.media.size_bytes)} · ready to send
+            </AppText>
+          </View>
+          {viewOnce ? (
+            <AppText variant="micro" color={colors.signal}>
+              once
+            </AppText>
+          ) : null}
+          <IconButton
+            icon="close"
+            label="Remove attachment"
+            size={15}
+            color={colors.moss}
+            onPress={() => {
+              setStaged(null);
+              setViewOnce(false);
+            }}
+          />
+        </View>
+      ) : null}
+
+      {uploading ? (
+        <View style={styles.upload}>
+          <View style={styles.uploadTrack}>
+            <View style={[styles.uploadFill, { width: `${Math.max(4, progress)}%` }]} />
+          </View>
+          <AppText variant="micro">Uploading {progress}%</AppText>
+        </View>
+      ) : null}
+
+      {attachMenu ? (
+        <View style={styles.attachMenu}>
+          <TextButton onPress={() => void attach("photo")}>Photo</TextButton>
+          <TextButton onPress={() => void attach("file")}>File</TextButton>
+          <TextButton onPress={() => setAttachMenu(false)} color={colors.moss}>
+            Cancel
+          </TextButton>
+        </View>
+      ) : null}
+
+      <View style={styles.inputRow}>
+        <IconButton
+          icon="attach"
+          label="Attach a photo or file"
+          color={colors.moss}
+          disabled={uploading || Boolean(editing)}
+          onPress={() => setAttachMenu((value) => !value)}
+        />
+        <TextInput
+          value={text}
+          onChangeText={(next) => {
+            setText(next);
+            if (next.length > 0) onTyping();
+          }}
+          placeholder={editing ? "Edit the message" : "Write a message"}
+          placeholderTextColor={colors.moss}
+          accessibilityLabel={editing ? "Edit message text" : "Message text"}
+          multiline
+          maxLength={8000}
+          style={styles.input}
+          textAlignVertical="top"
+          selectionColor={colors.signal}
+          editable={!uploading}
+        />
+        <Pressable
+          onPress={submit}
+          disabled={!canSend}
+          accessibilityRole="button"
+          accessibilityLabel={editing ? "Save edit" : "Send message"}
+          accessibilityState={{ disabled: !canSend }}
+          hitSlop={4}
+          style={({ pressed }) => [
+            styles.send,
+            canSend ? styles.sendEnabled : styles.sendDisabled,
+            pressed && canSend ? { opacity: 0.8 } : null,
+          ]}
+        >
+          <Icon
+            name={editing ? "check" : "arrowUp"}
+            size={19}
+            color={canSend ? colors.paper : colors.moss}
+          />
+        </Pressable>
+      </View>
+
+      {staged && !editing ? (
+        <Pressable
+          onPress={() => setViewOnce((value) => !value)}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: viewOnce }}
+          accessibilityLabel="Send as view once"
+          style={styles.onceRow}
+        >
+          <View style={[styles.checkbox, viewOnce ? styles.checkboxOn : null]}>
+            {viewOnce ? <Icon name="check" size={11} color={colors.paper} /> : null}
+          </View>
+          <AppText variant="micro">
+            View once · the server keeps an archived copy
+          </AppText>
+        </Pressable>
+      ) : null}
+
+      {error ? (
+        <View style={styles.error}>
+          <Notice tone="danger">{error}</Notice>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    backgroundColor: colors.paper,
+    paddingTop: 0,
+    gap: 4,
+  },
+  rule: { height: StyleSheet.hairlineWidth, backgroundColor: colors.edge },
+  context: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingLeft: 20,
+    paddingRight: 8,
+    paddingTop: 8,
+  },
+  contextBody: {
+    flex: 1,
+    borderLeftWidth: 2,
+    borderLeftColor: colors.signal,
+    paddingLeft: 8,
+    gap: 1,
+  },
+  contextTitle: { fontFamily: fonts.uiMedium },
+  staged: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 20,
+    paddingTop: 8,
+  },
+  stagedBody: { flex: 1, minWidth: 0, gap: 1 },
+  upload: { paddingHorizontal: 20, gap: 4, paddingTop: 4 },
+  uploadTrack: { height: 2, backgroundColor: colors.rule },
+  uploadFill: { height: 2, backgroundColor: colors.signal },
+  attachMenu: {
+    flexDirection: "row",
+    gap: 18,
+    paddingHorizontal: 20,
+    paddingTop: 2,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.rule,
+    paddingBottom: 2,
+  },
+  inputRow: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    gap: 2,
+    paddingLeft: 6,
+    paddingRight: 10,
+    paddingTop: 4,
+  },
+  input: {
+    flex: 1,
+    minHeight: layout.composerMinHeight,
+    maxHeight: 132,
+    paddingTop: 11,
+    paddingBottom: 10,
+    paddingHorizontal: 6,
+    color: colors.ink,
+    fontFamily: fonts.ui,
+    fontSize: 16,
+    lineHeight: 23,
+  },
+  send: {
+    width: layout.touch,
+    height: layout.touch,
+    borderRadius: 2,
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: 2,
+  },
+  sendEnabled: { backgroundColor: colors.ink },
+  sendDisabled: { backgroundColor: colors.paperSunk, borderWidth: 1, borderColor: colors.rule },
+  onceRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    minHeight: layout.touch,
+    paddingLeft: 20,
+    paddingRight: 20,
+  },
+  checkbox: {
+    width: 15,
+    height: 15,
+    borderWidth: 1,
+    borderColor: colors.edge,
+    borderRadius: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  checkboxOn: { backgroundColor: colors.ink, borderColor: colors.ink },
+  error: { paddingHorizontal: 20, paddingBottom: 4 },
+});

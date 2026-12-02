@@ -53,7 +53,7 @@ PORT="$PORT" \
 PUBLIC_URL="http://127.0.0.1:$PORT" \
 BRIDGE_URL="http://127.0.0.1:$BRIDGE_PORT" \
 BRIDGE_TOKEN="$TOKEN" \
-RUST_LOG=warn \
+RUST_LOG="${RUST_LOG:-warn}" \
   ./target/debug/ppipac-server >"$DATA_DIR/server.log" 2>&1 &
 SERVER_PID=$!
 

@@ -1,0 +1,515 @@
+/**
+ * One WebSocket for the whole app. Events are hints: we patch the query cache
+ * optimistically, dedupe message.new, and run a delta sync when the socket
+ * comes back. No polling anywhere.
+ */
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { AppState, type AppStateStatus } from "react-native";
+import {
+  RealtimeClient,
+  type RealtimeStatus,
+} from "@ppipac/client-core";
+import type { Message, WhatsAppStatus } from "@ppipac/contracts";
+
+import { api } from "./api";
+import { useAuth } from "./auth";
+import {
+  applyDeleted,
+  applyMessageToChats,
+  applyReceipt,
+  insertMessage,
+  patchMessage,
+  readMessagePages,
+  removeMessage,
+} from "./message-cache";
+import { queryClient, queryKeys, scheduleQueryCacheSave } from "./query";
+import { bootstrapAll, syncDelta, updateChat } from "./sync";
+import type { ChatRow, PairingQr, SyncPhase } from "./types";
+
+interface TypingState {
+  user_id: string;
+  at: number;
+}
+
+interface RealtimeContextValue {
+  connection: RealtimeStatus | "idle";
+  phase: SyncPhase;
+  readyCount: number;
+  whatsapp: WhatsAppStatus | null;
+  setWhatsapp: (status: WhatsAppStatus | null) => void;
+  qr: PairingQr | null;
+  clearQr: () => void;
+  typing: Record<string, TypingState>;
+  presence: Record<string, boolean>;
+  lastError: string | null;
+  reconnect: () => void;
+  syncNow: () => Promise<void>;
+  setActiveChat: (chatId: string | null) => void;
+  markSynced: () => void;
+}
+
+const RealtimeContext = createContext<RealtimeContextValue | null>(null);
+
+export function useRealtime(): RealtimeContextValue {
+  const value = useContext(RealtimeContext);
+  if (!value) throw new Error("useRealtime must be used inside RealtimeProvider");
+  return value;
+}
+
+export function useTyping(chatId: string): boolean {
+  const { typing } = useRealtime();
+  const entry = typing[chatId];
+  if (!entry) return false;
+  return Date.now() - entry.at < 6_000;
+}
+
+const SEEN_LIMIT = 1_000;
+
+export function RealtimeProvider({ children }: { children: ReactNode }) {
+  const { status, sessionToken, serverUrl, lockFromServer } = useAuth();
+  const enabled = status === "unlocked" && Boolean(sessionToken) && Boolean(serverUrl);
+
+  const [connection, setConnection] = useState<RealtimeStatus | "idle">("idle");
+  const [phase, setPhase] = useState<SyncPhase>("idle");
+  const [readyCount, setReadyCount] = useState(0);
+  const [whatsapp, setWhatsappState] = useState<WhatsAppStatus | null>(null);
+  const [qr, setQr] = useState<PairingQr | null>(null);
+  const [typing, setTyping] = useState<Record<string, TypingState>>({});
+  const [presence, setPresence] = useState<Record<string, boolean>>({});
+  const [lastError, setLastError] = useState<string | null>(null);
+  const [reconnectNonce, setReconnectNonce] = useState(0);
+
+  const activeChatRef = useRef<string | null>(null);
+  const seenRef = useRef<Set<string>>(new Set());
+  const typingTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const clientRef = useRef<RealtimeClient | null>(null);
+  const readyRef = useRef(0);
+  const bootOkRef = useRef(false);
+  const backgroundAtRef = useRef(0);
+  const syncInFlight = useRef(false);
+
+  const setWhatsapp = useCallback((next: WhatsAppStatus | null) => {
+    setWhatsappState(next);
+    if (next) queryClient.setQueryData(queryKeys.whatsapp, next);
+  }, []);
+
+  const clearQr = useCallback(() => setQr(null), []);
+  const setActiveChat = useCallback((chatId: string | null) => {
+    activeChatRef.current = chatId;
+  }, []);
+  const markSynced = useCallback(() => setPhase("live"), []);
+  const reconnect = useCallback(() => setReconnectNonce((value) => value + 1), []);
+
+  const runDelta = useCallback(async () => {
+    if (syncInFlight.current) return;
+    syncInFlight.current = true;
+    setPhase("syncing");
+    try {
+      await syncDelta();
+      setPhase(clientRef.current?.isOpen() ? "live" : "offline");
+    } catch {
+      setPhase("offline");
+      setLastError("The delta sync could not complete. It will retry when the connection returns.");
+    } finally {
+      syncInFlight.current = false;
+    }
+  }, []);
+
+  const remember = useCallback((key: string): boolean => {
+    const seen = seenRef.current;
+    if (seen.has(key)) return true;
+    seen.add(key);
+    if (seen.size > SEEN_LIMIT) {
+      const first = seen.values().next().value;
+      if (first) seen.delete(first);
+    }
+    return false;
+  }, []);
+
+  const forgetTyping = useCallback((chatId: string) => {
+    setTyping((current) => {
+      if (!(chatId in current)) return current;
+      const next = { ...current };
+      delete next[chatId];
+      return next;
+    });
+  }, []);
+
+  const handleEvent = useCallback(
+    (type: string, data: unknown) => {
+      switch (type) {
+        case "ready": {
+          readyRef.current += 1;
+          setReadyCount(readyRef.current);
+          setConnection("open");
+          setPhase((current) =>
+            current === "syncing" ? current : bootOkRef.current ? "live" : "offline",
+          );
+          // The first connection follows the launch bootstrap. Only a
+          // reconnect needs a delta.
+          if (readyRef.current > 1) void runDelta();
+          return;
+        }
+        case "message.new": {
+          const message = (data as { message?: Message } | null)?.message;
+          if (!message?.id) return;
+          if (remember(`new:${message.id}`)) return;
+
+          const cache = readMessagePages(
+            queryClient.getQueryData(queryKeys.messages(message.chat_id)),
+          );
+          if (cache) {
+            queryClient.setQueryData(
+              queryKeys.messages(message.chat_id),
+              insertMessage(cache, message),
+            );
+          }
+          const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
+          queryClient.setQueryData(
+            queryKeys.chats,
+            applyMessageToChats(rows, message, activeChatRef.current),
+          );
+          scheduleQueryCacheSave();
+          return;
+        }
+        case "message.updated": {
+          const message = (data as { message?: Message } | null)?.message;
+          if (!message?.id) return;
+          const cache = readMessagePages(
+            queryClient.getQueryData(queryKeys.messages(message.chat_id)),
+          );
+          if (cache) {
+            const exists = cache.pages.some((page) =>
+              page.messages.some((item) => item.id === message.id),
+            );
+            queryClient.setQueryData(
+              queryKeys.messages(message.chat_id),
+              exists ? patchMessage(cache, message.id, message) : insertMessage(cache, message),
+            );
+          }
+          return;
+        }
+        case "message.deleted": {
+          const event = data as {
+            message_id: string;
+            chat_id: string;
+            deleted_at: string;
+            deleted_reason: string | null;
+          } | null;
+          if (!event?.message_id) return;
+          const cache = readMessagePages(
+            queryClient.getQueryData(queryKeys.messages(event.chat_id)),
+          );
+          if (cache) {
+            queryClient.setQueryData(
+              queryKeys.messages(event.chat_id),
+              applyDeleted(cache, event),
+            );
+          }
+          const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
+          queryClient.setQueryData(
+            queryKeys.chats,
+            rows.map((row) =>
+              row.chat.id === event.chat_id &&
+              row.last_message?.id === event.message_id
+                ? {
+                    ...row,
+                    chat: { ...row.chat, last_message_preview: "Message deleted" },
+                    last_message: row.last_message
+                      ? {
+                          ...row.last_message,
+                          deleted: true,
+                          text: null,
+                          media: null,
+                        }
+                      : null,
+                  }
+                : row,
+            ),
+          );
+          return;
+        }
+        case "chat.updated": {
+          const chat = (data as { chat?: ChatRow["chat"] } | null)?.chat;
+          if (chat?.id) {
+            updateChat(chat);
+            scheduleQueryCacheSave();
+          }
+          return;
+        }
+        case "receipt": {
+          const event = data as {
+            chat_id: string;
+            message_ids: string[];
+            status: "sent" | "delivered" | "read";
+          } | null;
+          if (!event?.chat_id || !Array.isArray(event.message_ids)) return;
+          const cache = readMessagePages(
+            queryClient.getQueryData(queryKeys.messages(event.chat_id)),
+          );
+          if (cache) {
+            queryClient.setQueryData(
+              queryKeys.messages(event.chat_id),
+              applyReceipt(cache, event.message_ids, event.status),
+            );
+          }
+          return;
+        }
+        case "typing": {
+          const event = data as {
+            chat_id: string;
+            user_id: string;
+            is_typing: boolean;
+          } | null;
+          if (!event?.chat_id) return;
+          const existing = typingTimers.current.get(event.chat_id);
+          if (existing) clearTimeout(existing);
+
+          if (!event.is_typing) {
+            typingTimers.current.delete(event.chat_id);
+            forgetTyping(event.chat_id);
+            return;
+          }
+
+          setTyping((current) => ({
+            ...current,
+            [event.chat_id]: { user_id: event.user_id, at: Date.now() },
+          }));
+          const timer = setTimeout(() => {
+            typingTimers.current.delete(event.chat_id);
+            forgetTyping(event.chat_id);
+          }, 5_000);
+          typingTimers.current.set(event.chat_id, timer);
+          return;
+        }
+        case "presence": {
+          const event = data as {
+            chat_id: string;
+            status: "online" | "offline";
+          } | null;
+          if (!event?.chat_id) return;
+          setPresence((current) => ({
+            ...current,
+            [event.chat_id]: event.status === "online",
+          }));
+          return;
+        }
+        case "whatsapp.qr": {
+          const event = data as PairingQr | null;
+          if (!event?.qr) return;
+          if (remember(`qr:${event.qr}:${event.expires_at}`)) return;
+          setQr({ qr: event.qr, expires_at: event.expires_at });
+          return;
+        }
+        case "whatsapp.status": {
+          const next = data as WhatsAppStatus | null;
+          if (!next) return;
+          setWhatsapp(next);
+          if (next.state === "connected" || next.state === "disconnected") {
+            setQr(null);
+          }
+          return;
+        }
+        case "vault.locked": {
+          lockFromServer();
+          return;
+        }
+        case "error": {
+          const event = data as { message?: string } | null;
+          if (event?.message) setLastError(event.message);
+          return;
+        }
+        default:
+          return;
+      }
+    },
+    [forgetTyping, lockFromServer, remember, runDelta, setWhatsapp],
+  );
+
+  /* ------------------------------------------------------------ bootstrap */
+
+  useEffect(() => {
+    if (!enabled) {
+      setConnection("idle");
+      setPhase("idle");
+      readyRef.current = 0;
+      return;
+    }
+
+    let cancelled = false;
+    bootOkRef.current = false;
+    setPhase("syncing");
+    void (async () => {
+      try {
+        const payload = await bootstrapAll();
+        if (cancelled) return;
+        bootOkRef.current = true;
+        if (payload?.whatsapp) setWhatsapp(payload.whatsapp);
+        setPhase("live");
+      } catch {
+        if (cancelled) return;
+        bootOkRef.current = false;
+        setPhase("offline");
+        setLastError("The first sync failed. The app will use the cached view and retry.");
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled, serverUrl, sessionToken, setWhatsapp]);
+
+  /* ---------------------------------------------------------- socket life */
+
+  useEffect(() => {
+    if (!enabled || !serverUrl || !sessionToken) return;
+
+    const client = new RealtimeClient({
+      baseUrl: serverUrl,
+      getToken: () => sessionToken,
+      onEvent: (event) => handleEvent(event.type, event.data),
+      onStatus: (next) => {
+        setConnection(next);
+        if (next === "open") {
+          setPhase((current) => (current === "syncing" ? current : "live"));
+        } else if (next === "connecting") {
+          setPhase((current) => (current === "syncing" ? current : "offline"));
+        } else {
+          setPhase((current) => (current === "syncing" ? current : "offline"));
+        }
+      },
+    });
+    clientRef.current = client;
+    client.connect();
+
+    return () => {
+      client.close();
+      if (clientRef.current === client) clientRef.current = null;
+      setConnection("idle");
+    };
+  }, [enabled, serverUrl, sessionToken, handleEvent, reconnectNonce]);
+
+  useEffect(() => {
+    return () => {
+      for (const timer of typingTimers.current.values()) clearTimeout(timer);
+      typingTimers.current.clear();
+    };
+  }, []);
+
+  /* ------------------------------------------------------------- app state */
+
+  useEffect(() => {
+    if (!enabled) return;
+
+    const onChange = (next: AppStateStatus) => {
+      if (next === "background" || next === "inactive") {
+        backgroundAtRef.current = Date.now();
+        return;
+      }
+      if (next !== "active") return;
+      if (backgroundAtRef.current === 0) return;
+
+      const away = Date.now() - backgroundAtRef.current;
+      backgroundAtRef.current = 0;
+      if (away > 30_000) {
+        // The OS may have suspended the socket without firing close.
+        if (clientRef.current?.isOpen()) {
+          void runDelta();
+        } else {
+          setReconnectNonce((value) => value + 1);
+        }
+      }
+    };
+
+    const subscription = AppState.addEventListener("change", onChange);
+    return () => subscription.remove();
+  }, [enabled, runDelta]);
+
+  /* ------------------------------------------------------------ query sync */
+
+  useEffect(() => {
+    if (!enabled) return;
+    const cached = queryClient.getQueryData<WhatsAppStatus>(queryKeys.whatsapp);
+    if (cached) setWhatsappState(cached);
+
+    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated") return;
+      const key = event.query.queryKey;
+      if (key[0] === "whatsapp" && event.query.state.data) {
+        setWhatsappState(event.query.state.data as WhatsAppStatus);
+      }
+    });
+    return unsubscribe;
+  }, [enabled]);
+
+  const value = useMemo<RealtimeContextValue>(
+    () => ({
+      connection,
+      phase,
+      readyCount,
+      whatsapp,
+      setWhatsapp,
+      qr,
+      clearQr,
+      typing,
+      presence,
+      lastError,
+      reconnect,
+      syncNow: runDelta,
+      setActiveChat,
+      markSynced,
+    }),
+    [
+      clearQr,
+      runDelta,
+      connection,
+      lastError,
+      markSynced,
+      phase,
+      presence,
+      qr,
+      readyCount,
+      reconnect,
+      setActiveChat,
+      setWhatsapp,
+      typing,
+      whatsapp,
+    ],
+  );
+
+  return <RealtimeContext.Provider value={value}>{children}</RealtimeContext.Provider>;
+}
+
+/** Used by the connect screen when it opens; one request, not a poll. */
+export async function readWhatsAppStatusOnce(): Promise<WhatsAppStatus> {
+  const status = await api.whatsappStatus();
+  queryClient.setQueryData(queryKeys.whatsapp, status);
+  return status;
+}
+
+export function replaceCachedMessage(message: Message): void {
+  const cache = readMessagePages(
+    queryClient.getQueryData(queryKeys.messages(message.chat_id)),
+  );
+  if (!cache) return;
+  queryClient.setQueryData(
+    queryKeys.messages(message.chat_id),
+    insertMessage(cache, message),
+  );
+}
+
+export function removeCachedMessage(chatId: string, messageId: string): void {
+  const cache = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
+  if (!cache) return;
+  queryClient.setQueryData(queryKeys.messages(chatId), removeMessage(cache, messageId));
+}

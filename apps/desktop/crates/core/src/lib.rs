@@ -1,0 +1,10 @@
+//! ppipac desktop core.
+
+pub mod api;
+pub mod cache;
+pub mod config;
+pub mod error;
+pub mod models;
+pub mod realtime;
+pub mod sync;
+pub mod vault;

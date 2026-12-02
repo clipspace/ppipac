@@ -1,0 +1,250 @@
+import Svg, { Circle, Line, Path, Rect } from "react-native-svg";
+
+import { colors } from "@/lib/theme";
+
+export type IconName =
+  | "back"
+  | "chevronRight"
+  | "chevronDown"
+  | "close"
+  | "search"
+  | "send"
+  | "attach"
+  | "more"
+  | "lock"
+  | "unlock"
+  | "eye"
+  | "reply"
+  | "edit"
+  | "trash"
+  | "retry"
+  | "check"
+  | "checks"
+  | "qr"
+  | "wifi"
+  | "wifiOff"
+  | "image"
+  | "video"
+  | "audio"
+  | "document"
+  | "play"
+  | "download"
+  | "settings"
+  | "server"
+  | "user"
+  | "logout"
+  | "alert"
+  | "copy"
+  | "arrowUp"
+  | "chat"
+  | "status";
+
+export function Icon({
+  name,
+  size = 20,
+  color = colors.ink,
+  strokeWidth = 1.6,
+}: {
+  name: IconName;
+  size?: number;
+  color?: string;
+  strokeWidth?: number;
+}) {
+  const stroke = {
+    stroke: color,
+    strokeWidth,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    fill: "none" as const,
+  };
+
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" accessible={false}>
+      {name === "back" ? <Path d="M15 5 8 12l7 7" {...stroke} /> : null}
+      {name === "chevronRight" ? <Path d="m9 5 7 7-7 7" {...stroke} /> : null}
+      {name === "chevronDown" ? <Path d="m5 9 7 7 7-7" {...stroke} /> : null}
+      {name === "close" ? <Path d="m6 6 12 12M18 6 6 18" {...stroke} /> : null}
+      {name === "search" ? (
+        <>
+          <Circle cx={11} cy={11} r={6.5} {...stroke} />
+          <Line x1={16} y1={16} x2={21} y2={21} {...stroke} />
+        </>
+      ) : null}
+      {name === "send" ? (
+        <Path d="M4 12 20 4l-6 16-3-7-7-1Z" {...stroke} />
+      ) : null}
+      {name === "attach" ? (
+        <Path
+          d="m20 11-7.5 7.5a4.5 4.5 0 0 1-6.4-6.4L14 4a3 3 0 0 1 4.3 4.3l-8.2 8.2a1.5 1.5 0 0 1-2.1-2.1l7.4-7.4"
+          {...stroke}
+        />
+      ) : null}
+      {name === "more" ? (
+        <>
+          <Circle cx={5} cy={12} r={1.4} fill={color} />
+          <Circle cx={12} cy={12} r={1.4} fill={color} />
+          <Circle cx={19} cy={12} r={1.4} fill={color} />
+        </>
+      ) : null}
+      {name === "lock" || name === "unlock" ? (
+        <>
+          <Rect x={5} y={11} width={14} height={9.5} rx={1.5} {...stroke} />
+          <Path
+            d={
+              name === "lock"
+                ? "M8 11V8a4 4 0 0 1 8 0v3"
+                : "M8 11V8a4 4 0 0 1 7-2.6"
+            }
+            {...stroke}
+          />
+        </>
+      ) : null}
+      {name === "eye" ? (
+        <>
+          <Path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" {...stroke} />
+          <Circle cx={12} cy={12} r={3} {...stroke} />
+        </>
+      ) : null}
+      {name === "reply" ? (
+        <>
+          <Path d="M9 8 4 12l5 4" {...stroke} />
+          <Path d="M4 12h9a6 6 0 0 1 6 6v1" {...stroke} />
+        </>
+      ) : null}
+      {name === "edit" ? (
+        <>
+          <Path d="M4 20h4L20 8l-4-4L4 16v4Z" {...stroke} />
+          <Path d="m14 6 4 4" {...stroke} />
+        </>
+      ) : null}
+      {name === "trash" ? (
+        <>
+          <Path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" {...stroke} />
+        </>
+      ) : null}
+      {name === "retry" ? (
+        <>
+          <Path d="M20 12a8 8 0 1 1-2.3-5.7" {...stroke} />
+          <Path d="M20 4v5h-5" {...stroke} />
+        </>
+      ) : null}
+      {name === "check" ? <Path d="m5 12 4.5 4.5L19 7" {...stroke} /> : null}
+      {name === "checks" ? (
+        <>
+          <Path d="m2 12 4 4L14 8" {...stroke} />
+          <Path d="m10 15 1 1L21 6" {...stroke} />
+        </>
+      ) : null}
+      {name === "qr" ? (
+        <>
+          <Rect x={4} y={4} width={6} height={6} rx={1} {...stroke} />
+          <Rect x={14} y={4} width={6} height={6} rx={1} {...stroke} />
+          <Rect x={4} y={14} width={6} height={6} rx={1} {...stroke} />
+          <Path d="M14 14h2v2h-2Zm4 0h2v6h-6v-2" {...stroke} />
+        </>
+      ) : null}
+      {name === "wifi" ? (
+        <>
+          <Path d="M3 9a13 13 0 0 1 18 0" {...stroke} />
+          <Path d="M6.5 12.5a8.5 8.5 0 0 1 11 0" {...stroke} />
+          <Path d="M10 16a4 4 0 0 1 4 0" {...stroke} />
+          <Circle cx={12} cy={19} r={1} fill={color} />
+        </>
+      ) : null}
+      {name === "wifiOff" ? (
+        <>
+          <Path d="M3 9a13 13 0 0 1 18 0" {...stroke} />
+          <Path d="M6.5 12.5a8.5 8.5 0 0 1 11 0" {...stroke} />
+          <Path d="M10 16a4 4 0 0 1 4 0" {...stroke} />
+          <Line x1={3} y1={3} x2={21} y2={21} {...stroke} />
+        </>
+      ) : null}
+      {name === "image" ? (
+        <>
+          <Rect x={3} y={4} width={18} height={16} rx={2} {...stroke} />
+          <Circle cx={8.5} cy={9.5} r={1.5} {...stroke} />
+          <Path d="m4 18 5-5 4 4 3-3 4 4" {...stroke} />
+        </>
+      ) : null}
+      {name === "video" ? (
+        <>
+          <Rect x={3} y={6} width={13} height={12} rx={2} {...stroke} />
+          <Path d="m16 10 5-3v10l-5-3" {...stroke} />
+        </>
+      ) : null}
+      {name === "audio" ? (
+        <>
+          <Path d="M9 17V7l10-2v10" {...stroke} />
+          <Circle cx={6} cy={17} r={3} {...stroke} />
+          <Circle cx={16} cy={15} r={3} {...stroke} />
+        </>
+      ) : null}
+      {name === "document" ? (
+        <>
+          <Path d="M6 3h8l4 4v14H6Z" {...stroke} />
+          <Path d="M14 3v5h5M9 13h6M9 17h6" {...stroke} />
+        </>
+      ) : null}
+      {name === "play" ? <Path d="m8 5 11 7-11 7Z" {...stroke} /> : null}
+      {name === "download" ? (
+        <>
+          <Path d="M12 3v12m0 0 5-5m-5 5-5-5" {...stroke} />
+          <Path d="M5 21h14" {...stroke} />
+        </>
+      ) : null}
+      {name === "settings" ? (
+        <>
+          <Path d="M4 7h16M4 12h16M4 17h16" {...stroke} />
+          <Circle cx={9} cy={7} r={2} {...stroke} fill={colors.paper} />
+          <Circle cx={15} cy={12} r={2} {...stroke} fill={colors.paper} />
+          <Circle cx={8} cy={17} r={2} {...stroke} fill={colors.paper} />
+        </>
+      ) : null}
+      {name === "server" ? (
+        <>
+          <Rect x={3} y={4} width={18} height={7} rx={1.5} {...stroke} />
+          <Rect x={3} y={13} width={18} height={7} rx={1.5} {...stroke} />
+          <Circle cx={7} cy={7.5} r={1} fill={color} />
+          <Circle cx={7} cy={16.5} r={1} fill={color} />
+        </>
+      ) : null}
+      {name === "user" ? (
+        <>
+          <Circle cx={12} cy={8} r={4} {...stroke} />
+          <Path d="M4 21a8 8 0 0 1 16 0" {...stroke} />
+        </>
+      ) : null}
+      {name === "logout" ? (
+        <>
+          <Path d="M10 4H5v16h5" {...stroke} />
+          <Path d="M13 8l4 4-4 4M9 12h16" {...stroke} />
+        </>
+      ) : null}
+      {name === "alert" ? (
+        <>
+          <Path d="M12 3 22 20H2Z" {...stroke} />
+          <Path d="M12 9v5" {...stroke} />
+          <Circle cx={12} cy={17} r={0.9} fill={color} />
+        </>
+      ) : null}
+      {name === "copy" ? (
+        <>
+          <Rect x={9} y={9} width={11} height={11} rx={1.5} {...stroke} />
+          <Path d="M15 9V5H4v11h5" {...stroke} />
+        </>
+      ) : null}
+      {name === "arrowUp" ? <Path d="M12 20V4m0 0-6 6m6-6 6 6" {...stroke} /> : null}
+      {name === "chat" ? (
+        <Path d="M4 5h16v11H9l-5 4V5Z" {...stroke} />
+      ) : null}
+      {name === "status" ? (
+        <>
+          <Path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M18 18h2" {...stroke} />
+          <Circle cx={16} cy={6} r={2} {...stroke} />
+          <Circle cx={10} cy={12} r={2} {...stroke} />
+          <Circle cx={16} cy={18} r={2} {...stroke} />
+        </>
+      ) : null}
+    </Svg>
+  );
+}

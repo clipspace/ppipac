@@ -1,0 +1,2713 @@
+//! ppipac desktop — native iced application state and update loop.
+
+mod view;
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Local, SecondsFormat, Utc};
+use futures_util::{SinkExt, Stream};
+use iced::animation::Easing;
+use iced::widget::{image, text_editor};
+use iced::{window, Animation, Subscription, Task};
+use ppipac_desktop_core::api::ApiClient;
+use ppipac_desktop_core::cache::Cache;
+use ppipac_desktop_core::config::{ConfigStore, DesktopConfig};
+use ppipac_desktop_core::models::{
+    AuthResponse, BootstrapResponse, Chat, ChatWithLastMessage, Contact, Health, LoginResponse,
+    MediaRef, MediaResponse, Message as WireMessage, MessageCreate, MessagePage, SessionResponse,
+    StorageMode, SyncResponse, User, Vault, WhatsAppStatus, WsEvent,
+};
+use ppipac_desktop_core::realtime::{RealtimeEvent, RealtimeHandle};
+use ppipac_desktop_core::sync;
+use ppipac_desktop_core::vault::{self, SecretDek, VaultError};
+
+use crate::qr::QrCanvas;
+
+const TYPING_DEBOUNCE: Duration = Duration::from_millis(1500);
+const TYPING_TTL: Duration = Duration::from_secs(4);
+const TOAST_TTL: Duration = Duration::from_secs(7);
+
+/* ------------------------------------------------------------------------- */
+/* Types                                                                     */
+/* ------------------------------------------------------------------------- */
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Loading,
+    Setup,
+    Login,
+    Register,
+    Unlock,
+    Workspace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceView {
+    Conversation,
+    WhatsApp,
+    Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filter {
+    All,
+    Unread,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncState {
+    Idle,
+    Syncing,
+    Live,
+    Offline,
+    Reconnecting,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WsState {
+    Connecting,
+    Live,
+    Reconnecting(u32),
+    Offline,
+    Fatal(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TestState {
+    Idle,
+    Testing,
+    Ok(String),
+    Failed(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum MediaState {
+    Loading,
+    Thumb(image::Handle),
+    Ready(image::Handle),
+    Gone(String),
+    Failed(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastTone {
+    Info,
+    Success,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct Toast {
+    pub text: String,
+    pub tone: ToastTone,
+    pub at: Instant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Confirm {
+    Lock,
+    Logout,
+    Reveal { message_id: String, view_once: bool },
+    DeleteMessage { message_id: String, view_once: bool },
+    WhatsAppLogout,
+}
+
+#[derive(Debug, Clone)]
+pub struct Attachment {
+    pub bytes: Vec<u8>,
+    pub file_name: String,
+    pub mime_type: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RegisterOutcome {
+    pub auth: AuthResponse,
+    pub vault: Vault,
+    pub dek: Option<SecretDek>,
+}
+
+type RevealPayload = (WireMessage, Option<(String, Vec<u8>)>);
+
+#[derive(Debug, Clone)]
+pub struct QrState {
+    pub expires_at: Option<DateTime<Utc>>,
+    pub modules: Vec<bool>,
+    pub side: usize,
+}
+
+/* ------------------------------------------------------------------------- */
+/* Messages                                                                  */
+/* ------------------------------------------------------------------------- */
+
+#[allow(clippy::enum_variant_names)]
+#[derive(Debug, Clone)]
+pub enum Message {
+    // Setup
+    ServerUrlChanged(String),
+    TestConnection,
+    ConnectionTested(Result<Health, String>),
+    SaveServer,
+    // Auth
+    ShowLogin,
+    ShowSetup,
+    ShowRegister,
+    LoginUsername(String),
+    LoginPassword(String),
+    SubmitLogin,
+    LoginDone(Result<LoginResponse, String>),
+    RegisterUsername(String),
+    RegisterPassword(String),
+    RegisterPin(String),
+    RegisterPinConfirm(String),
+    RegisterMode(StorageMode),
+    SubmitRegister,
+    RegisterDone(Result<RegisterOutcome, String>),
+    PinInput(String),
+    SubmitUnlock,
+    UnlockDone(Result<SecretDek, String>),
+    SessionRestored(Result<SessionResponse, String>),
+    // Workspace data
+    BootstrapDone(Result<BootstrapResponse, String>),
+    SyncDone(Result<SyncResponse, String>),
+    SelectChat(String),
+    MessagesDone {
+        chat_id: String,
+        older: bool,
+        result: Result<MessagePage, String>,
+    },
+    LoadOlder,
+    SearchChanged(String),
+    SetFilter(Filter),
+    // Composer
+    ComposerAction(text_editor::Action),
+    Send,
+    SendDone {
+        local_id: String,
+        result: Result<WireMessage, String>,
+    },
+    RetrySend(String),
+    Reply(String),
+    CancelReply,
+    Edit(String),
+    CancelEdit,
+    SubmitEdit,
+    EditDone {
+        message_id: String,
+        result: Result<WireMessage, String>,
+    },
+    ToggleViewOnce,
+    AttachmentPathChanged(String),
+    ToggleAttach,
+    AddAttachment,
+    FileDropped(PathBuf),
+    AttachmentLoaded(Result<Attachment, String>),
+    UploadProgress(f32),
+    UploadDone(Result<MediaResponse, String>),
+    ClearAttachment,
+    // Media and content
+    MediaThumb {
+        id: String,
+        result: Result<Option<Vec<u8>>, String>,
+    },
+    MediaFull {
+        id: String,
+        result: Result<Vec<u8>, String>,
+    },
+    OpenOnce {
+        message_id: String,
+        media_id: String,
+    },
+    OpenOnceDone {
+        message_id: String,
+        media_id: String,
+        result: Result<Vec<u8>, String>,
+    },
+    CloseOnce(String),
+    // Layout and panels
+    ToggleDetails,
+    ToggleRail,
+    OpenSettings,
+    OpenConversation,
+    OpenWhatsApp,
+    SetReduceMotion(bool),
+    SettingsServerUrl(String),
+    SaveSettingsServer,
+    // Session
+    LockNow,
+    Locked(Result<(), String>),
+    Logout,
+    LoggedOut(Result<(), String>),
+    RequestConfirm(Confirm),
+    CancelConfirm,
+    ConfirmAction,
+    DeleteMessage {
+        message_id: String,
+        for_everyone: bool,
+    },
+    Revealed {
+        message_id: String,
+        view_once: bool,
+        result: Result<RevealPayload, String>,
+    },
+    DeleteDone {
+        message_id: String,
+        result: Result<(), String>,
+    },
+    CopyText(String),
+    Noop,
+    // WhatsApp
+    WhatsAppConnect,
+    WhatsAppLogoutConfirmed,
+    WhatsAppDone(Result<WhatsAppStatus, String>),
+    ForceSync,
+    // Realtime / clock / input
+    Realtime(RealtimeEvent),
+    Frame(Instant),
+    Tick(Instant),
+    KeyPressed {
+        key: iced::keyboard::Key,
+        modifiers: iced::keyboard::Modifiers,
+    },
+    WindowEvent(window::Event),
+    DismissToast,
+}
+
+/* ------------------------------------------------------------------------- */
+/* App                                                                       */
+/* ------------------------------------------------------------------------- */
+
+pub struct App {
+    // Persistence
+    pub config: DesktopConfig,
+    pub store: ConfigStore,
+    pub cache: Cache,
+    pub api: Option<ApiClient>,
+    pub media_dir: Option<PathBuf>,
+
+    // Session
+    pub screen: Screen,
+    pub user: Option<User>,
+    pub vault: Option<Vault>,
+    pub dek: Option<SecretDek>,
+
+    // Setup form
+    pub server_input: String,
+    pub test_state: TestState,
+
+    // Auth forms
+    pub login_username: String,
+    pub login_password: String,
+    pub register_username: String,
+    pub register_password: String,
+    pub register_pin: String,
+    pub register_pin_confirm: String,
+    pub register_mode: StorageMode,
+    pub pin_input: String,
+    pub auth_error: Option<String>,
+    pub auth_busy: bool,
+
+    // Workspace
+    pub workspace_view: WorkspaceView,
+    pub chats: Vec<ChatWithLastMessage>,
+    pub contacts: Vec<Contact>,
+    pub selected_chat: Option<String>,
+    pub messages: Vec<WireMessage>,
+    pub has_more: bool,
+    pub loading_messages: bool,
+    pub search: String,
+    pub filter: Filter,
+    pub search_focused: bool,
+    pub presence: HashMap<String, bool>,
+
+    // Composer
+    pub composer: text_editor::Content,
+    pub reply_to: Option<WireMessage>,
+    pub editing: Option<WireMessage>,
+    pub view_once: bool,
+    pub attach_open: bool,
+    pub attach_path: String,
+    pub pending_attachment: Option<MediaRef>,
+    pub uploading: Option<(String, f32)>,
+    pub last_composer_at: Option<Instant>,
+    pub typing_sent_at: Option<Instant>,
+
+    // Panels
+    pub details_open: bool,
+    pub confirm: Option<Confirm>,
+    pub toast: Option<Toast>,
+
+    // Status
+    pub whatsapp: WhatsAppStatus,
+    pub ws_state: WsState,
+    pub sync_state: SyncState,
+    pub cursor: Option<String>,
+    pub remote_typing: HashMap<String, Instant>,
+
+    // WhatsApp pairing
+    pub qr: Option<QrState>,
+    pub qr_error: Option<String>,
+    pub whatsapp_busy: bool,
+
+    // Media
+    pub media: HashMap<String, MediaState>,
+    pub view_once_open: HashSet<String>,
+    pub view_once_opened: HashSet<String>,
+    pub revealed: HashSet<String>,
+    pub view_once_reveal: HashMap<String, Animation<f32>>,
+
+    // Layout
+    pub window_size: iced::Size,
+
+    // Motion
+    pub now: Instant,
+    pub anim_origin: Instant,
+    pub reduce_motion: bool,
+    pub rail: Animation<f32>,
+    pub drawer: Animation<f32>,
+    pub screen_fade: Animation<f32>,
+    pub qr_anim: Animation<f32>,
+    pub arrivals: HashMap<String, Animation<f32>>,
+}
+
+impl App {
+    pub fn boot() -> (Self, Task<Message>) {
+        let store_path =
+            ConfigStore::default_path().unwrap_or_else(|_| PathBuf::from("ppipac-desktop.json"));
+        let store = ConfigStore::new(store_path.clone());
+        let config = store.load().unwrap_or_default();
+
+        let cache = ConfigStore::default_cache_path()
+            .and_then(Cache::open)
+            .or_else(|_| Cache::open_in_memory())
+            .expect("cache");
+        let _ = cache.set_setting("server_url", &config.server_url);
+
+        let api = ApiClient::new(&config.server_url)
+            .ok()
+            .map(|client| client.with_token(config.token.clone()));
+
+        let reduce_motion = config.reduce_motion;
+        let has_config = store.path().exists();
+        let screen = if api.is_none() {
+            Screen::Setup
+        } else if config.token.is_some() {
+            Screen::Loading
+        } else if has_config {
+            Screen::Login
+        } else {
+            Screen::Setup
+        };
+
+        let mut app = Self {
+            server_input: config.server_url.clone(),
+            config,
+            store,
+            cache,
+            api,
+            media_dir: ConfigStore::default_media_dir().ok(),
+            screen,
+            user: None,
+            vault: None,
+            dek: None,
+            test_state: TestState::Idle,
+            login_username: String::new(),
+            login_password: String::new(),
+            register_username: String::new(),
+            register_password: String::new(),
+            register_pin: String::new(),
+            register_pin_confirm: String::new(),
+            register_mode: StorageMode::Encrypted,
+            pin_input: String::new(),
+            auth_error: None,
+            auth_busy: false,
+            workspace_view: WorkspaceView::Conversation,
+            chats: Vec::new(),
+            contacts: Vec::new(),
+            selected_chat: None,
+            messages: Vec::new(),
+            has_more: false,
+            loading_messages: false,
+            search: String::new(),
+            filter: Filter::All,
+            search_focused: false,
+            presence: HashMap::new(),
+            composer: text_editor::Content::new(),
+            reply_to: None,
+            editing: None,
+            view_once: false,
+            attach_open: false,
+            attach_path: String::new(),
+            pending_attachment: None,
+            uploading: None,
+            last_composer_at: None,
+            typing_sent_at: None,
+            details_open: false,
+            confirm: None,
+            toast: None,
+            whatsapp: WhatsAppStatus::default(),
+            ws_state: WsState::Offline,
+            sync_state: SyncState::Idle,
+            cursor: None,
+            remote_typing: HashMap::new(),
+            qr: None,
+            qr_error: None,
+            whatsapp_busy: false,
+            media: HashMap::new(),
+            view_once_open: HashSet::new(),
+            view_once_opened: HashSet::new(),
+            revealed: HashSet::new(),
+            view_once_reveal: HashMap::new(),
+            window_size: iced::Size::new(1280.0, 800.0),
+            now: Instant::now(),
+            anim_origin: Instant::now(),
+            reduce_motion,
+            rail: Animation::new(0.0)
+                .easing(Easing::EaseOutCubic)
+                .duration(Duration::from_millis(240)),
+            drawer: Animation::new(0.0)
+                .easing(Easing::EaseOutCubic)
+                .duration(Duration::from_millis(220)),
+            screen_fade: Animation::new(0.0)
+                .easing(Easing::EaseOut)
+                .duration(Duration::from_millis(260)),
+            qr_anim: Animation::new(0.0)
+                .easing(Easing::EaseOutCubic)
+                .duration(Duration::from_millis(320)),
+            arrivals: HashMap::new(),
+        };
+        app.reduce_motion = app.config.reduce_motion;
+        app.user = app.config.user.clone();
+        app.vault = app.config.vault.clone();
+
+        let task = if app.config.token.is_some() {
+            if let Some(api) = app.api.clone() {
+                Task::perform(
+                    async move { api.session().await.map_err(|error| error.user_message()) },
+                    Message::SessionRestored,
+                )
+            } else {
+                Task::none()
+            }
+        } else {
+            Task::none()
+        };
+
+        (app, task)
+    }
+
+    pub fn title(&self) -> String {
+        match self.screen {
+            Screen::Workspace => {
+                let name = self
+                    .selected_chat
+                    .as_ref()
+                    .and_then(|id| self.chats.iter().find(|entry| &entry.chat.id == id))
+                    .map(|entry| entry.chat.title.as_str())
+                    .unwrap_or("Workspace");
+                format!("{name} · ppipac")
+            }
+            Screen::Unlock => "Unlock · ppipac".to_owned(),
+            Screen::Setup => "Server · ppipac".to_owned(),
+            Screen::Login | Screen::Register => "Sign in · ppipac".to_owned(),
+            Screen::Loading => "Connecting · ppipac".to_owned(),
+        }
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Subscription                                                          */
+    /* --------------------------------------------------------------------- */
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        let mut subscriptions = vec![iced::event::listen_with(global_event)];
+
+        if self.needs_frames() {
+            subscriptions.push(iced::window::frames().map(Message::Frame));
+        }
+
+        if self.screen == Screen::Workspace {
+            subscriptions.push(iced::time::every(Duration::from_secs(1)).map(Message::Tick));
+
+            if let (Some(token), true) = (self.config.token.clone(), self.api.is_some()) {
+                subscriptions.push(
+                    Subscription::run_with(
+                        RealtimeKey {
+                            base_url: self.config.server_url.clone(),
+                            token,
+                        },
+                        realtime_stream,
+                    )
+                    .map(Message::Realtime),
+                );
+            }
+        }
+
+        Subscription::batch(subscriptions)
+    }
+
+    pub fn needs_frames(&self) -> bool {
+        if self.reduce_motion {
+            return false;
+        }
+        let typing = self
+            .remote_typing
+            .values()
+            .any(|at| at.elapsed() < TYPING_TTL);
+        let arriving = self
+            .arrivals
+            .values()
+            .any(|animation| animation.is_animating(self.now));
+        let view_once = self
+            .view_once_reveal
+            .values()
+            .any(|animation| animation.is_animating(self.now));
+        let connecting = matches!(
+            self.ws_state,
+            WsState::Connecting | WsState::Reconnecting(_)
+        );
+        typing
+            || arriving
+            || view_once
+            || connecting
+            || self.rail.is_animating(self.now)
+            || self.drawer.is_animating(self.now)
+            || self.screen_fade.is_animating(self.now)
+            || self.qr_anim.is_animating(self.now)
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Update                                                               */
+    /* --------------------------------------------------------------------- */
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::ServerUrlChanged(value) => {
+                self.server_input = value;
+                self.test_state = TestState::Idle;
+                Task::none()
+            }
+            Message::TestConnection => {
+                let url = self.server_input.trim().to_owned();
+                self.test_state = TestState::Testing;
+                Task::perform(
+                    async move {
+                        let client = ApiClient::new(&url).map_err(|error| error.user_message())?;
+                        client.health().await.map_err(|error| error.user_message())
+                    },
+                    Message::ConnectionTested,
+                )
+            }
+            Message::ConnectionTested(result) => {
+                self.test_state = match result {
+                    Ok(health) => TestState::Ok(format!("ppipac {}", health.version)),
+                    Err(error) => TestState::Failed(error),
+                };
+                Task::none()
+            }
+            Message::SaveServer => {
+                let url = self.server_input.trim().to_owned();
+                match ApiClient::new(&url) {
+                    Ok(client) => {
+                        self.config.server_url = url;
+                        self.config.token = None;
+                        self.config.vault = None;
+                        self.config.user = None;
+                        self.api = Some(client);
+                        let _ = self.cache.clear();
+                        let _ = self
+                            .cache
+                            .set_setting("server_url", &self.config.server_url);
+                        self.chats.clear();
+                        self.contacts.clear();
+                        self.messages.clear();
+                        self.selected_chat = None;
+                        let _ = self.store.save(&self.config);
+                        self.screen = Screen::Login;
+                        self.start_screen_fade();
+                        self.toast("Server saved. Sign in to this server.", ToastTone::Success);
+                    }
+                    Err(error) => {
+                        self.toast(error.user_message(), ToastTone::Error);
+                    }
+                }
+                Task::none()
+            }
+            Message::ShowLogin => {
+                self.screen = Screen::Login;
+                self.auth_error = None;
+                self.start_screen_fade();
+                Task::none()
+            }
+            Message::ShowSetup => {
+                self.screen = Screen::Setup;
+                self.server_input = self.config.server_url.clone();
+                self.auth_error = None;
+                self.start_screen_fade();
+                Task::none()
+            }
+            Message::ShowRegister => {
+                self.screen = Screen::Register;
+                self.auth_error = None;
+                self.start_screen_fade();
+                Task::none()
+            }
+            Message::LoginUsername(value) => {
+                self.login_username = value;
+                Task::none()
+            }
+            Message::LoginPassword(value) => {
+                self.login_password = value;
+                Task::none()
+            }
+            Message::SubmitLogin => {
+                if self.auth_busy {
+                    return Task::none();
+                }
+                let Some(api) = self.api.clone() else {
+                    self.toast("Set a server URL first.", ToastTone::Error);
+                    return Task::none();
+                };
+                let username = self.login_username.trim().to_owned();
+                let password = self.login_password.clone();
+                if username.is_empty() || password.is_empty() {
+                    self.auth_error = Some("Enter your username and password.".to_owned());
+                    return Task::none();
+                }
+                self.auth_busy = true;
+                self.auth_error = None;
+                Task::perform(
+                    async move {
+                        api.login(&username, &password)
+                            .await
+                            .map_err(|error| error.user_message())
+                    },
+                    Message::LoginDone,
+                )
+            }
+            Message::LoginDone(result) => {
+                self.auth_busy = false;
+                match result {
+                    Ok(login) => {
+                        self.login_password.clear();
+                        self.user = Some(login.user.clone());
+                        self.vault = Some(login.vault.clone());
+                        self.config.token = Some(login.token.clone());
+                        self.config.username = Some(login.user.username.clone());
+                        self.config.vault = Some(login.vault.clone());
+                        self.config.user = Some(login.user.clone());
+                        if let Some(api) = &self.api {
+                            api.set_token(Some(login.token.clone()));
+                        }
+                        let _ = self.store.save(&self.config);
+                        let task = if login.vault.is_encrypted() {
+                            self.screen = Screen::Unlock;
+                            self.pin_input.clear();
+                            self.auth_error = None;
+                            self.start_screen_fade();
+                            Task::none()
+                        } else {
+                            self.enter_workspace()
+                        };
+                        return task;
+                    }
+                    Err(error) => {
+                        self.auth_error = Some(error);
+                    }
+                }
+                Task::none()
+            }
+            Message::RegisterUsername(value) => {
+                self.register_username = value;
+                Task::none()
+            }
+            Message::RegisterPassword(value) => {
+                self.register_password = value;
+                Task::none()
+            }
+            Message::RegisterPin(value) => {
+                self.register_pin = value;
+                Task::none()
+            }
+            Message::RegisterPinConfirm(value) => {
+                self.register_pin_confirm = value;
+                Task::none()
+            }
+            Message::RegisterMode(mode) => {
+                self.register_mode = mode;
+                Task::none()
+            }
+            Message::SubmitRegister => {
+                if self.auth_busy {
+                    return Task::none();
+                }
+                let Some(api) = self.api.clone() else {
+                    self.toast("Set a server URL first.", ToastTone::Error);
+                    return Task::none();
+                };
+                let username = self.register_username.trim().to_owned();
+                let password = self.register_password.clone();
+                let mode = self.register_mode;
+                if username.is_empty() || password.is_empty() {
+                    self.auth_error = Some("Choose a username and password.".to_owned());
+                    return Task::none();
+                }
+                if mode == StorageMode::Encrypted {
+                    if !vault::pin_meets_minimum(&self.register_pin) {
+                        self.auth_error =
+                            Some("Use a vault PIN of at least six characters.".to_owned());
+                        return Task::none();
+                    }
+                    if self.register_pin != self.register_pin_confirm {
+                        self.auth_error = Some("The vault PINs do not match.".to_owned());
+                        return Task::none();
+                    }
+                }
+                let pin = self.register_pin.clone();
+                self.auth_busy = true;
+                self.auth_error = None;
+                Task::perform(
+                    async move {
+                        let created = if mode == StorageMode::Encrypted {
+                            let username = username.clone();
+                            Some(
+                                tokio::task::spawn_blocking(move || {
+                                    vault::create_vault(
+                                        &username,
+                                        &pin,
+                                        vault::KdfCost::default_cost(),
+                                    )
+                                })
+                                .await
+                                .map_err(|error| format!("Vault creation failed: {error}"))?
+                                .map_err(|error| error.to_string())?,
+                            )
+                        } else {
+                            None
+                        };
+
+                        let request = ppipac_desktop_core::models::RegisterRequest {
+                            username: username.clone(),
+                            password,
+                            storage_mode: mode,
+                            vault: created.as_ref().map(|created| created.vault.clone()),
+                        };
+                        let auth = api
+                            .register(&request)
+                            .await
+                            .map_err(|error| error.user_message())?;
+
+                        if let Some(created) = &created {
+                            let encoded = created.dek.to_base64();
+                            api.unlock(encoded.as_str())
+                                .await
+                                .map_err(|error| error.user_message())?;
+                        }
+
+                        Ok(RegisterOutcome {
+                            vault: created
+                                .as_ref()
+                                .map(|created| created.vault.clone())
+                                .unwrap_or_else(Vault::plain),
+                            dek: created.map(|created| created.dek),
+                            auth,
+                        })
+                    },
+                    Message::RegisterDone,
+                )
+            }
+            Message::RegisterDone(result) => {
+                self.auth_busy = false;
+                match result {
+                    Ok(outcome) => {
+                        self.register_pin.clear();
+                        self.register_pin_confirm.clear();
+                        self.register_password.clear();
+                        self.user = Some(outcome.auth.user.clone());
+                        self.vault = Some(outcome.vault.clone());
+                        self.dek = outcome.dek;
+                        self.config.token = Some(outcome.auth.token.clone());
+                        self.config.username = Some(outcome.auth.user.username.clone());
+                        self.config.vault = Some(outcome.vault);
+                        self.config.user = Some(outcome.auth.user.clone());
+                        if let Some(api) = &self.api {
+                            api.set_token(Some(outcome.auth.token));
+                        }
+                        let _ = self.store.save(&self.config);
+                        self.start_screen_fade();
+                        self.enter_workspace()
+                    }
+                    Err(error) => {
+                        self.auth_error = Some(error);
+                        Task::none()
+                    }
+                }
+            }
+            Message::PinInput(value) => {
+                self.pin_input = value;
+                Task::none()
+            }
+            Message::SubmitUnlock => {
+                if self.auth_busy {
+                    return Task::none();
+                }
+                let (Some(api), Some(vault), Some(user)) =
+                    (self.api.clone(), self.vault.clone(), self.user.clone())
+                else {
+                    self.auth_error = Some("Sign in again to fetch your vault.".to_owned());
+                    return Task::none();
+                };
+                let pin = self.pin_input.clone();
+                self.pin_input.clear();
+                self.auth_busy = true;
+                self.auth_error = None;
+                Task::perform(
+                    async move {
+                        let username = user.username.clone();
+                        let dek = tokio::task::spawn_blocking(move || {
+                            vault::unlock_vault(&vault, &pin, &username)
+                        })
+                        .await
+                        .map_err(|error| format!("Unlock failed: {error}"))?
+                        .map_err(|error| match error {
+                            VaultError::WrongPin | VaultError::VerifierMismatch => {
+                                "That PIN did not unlock the vault.".to_owned()
+                            }
+                            other => other.to_string(),
+                        })?;
+
+                        let encoded = dek.to_base64();
+                        api.unlock(encoded.as_str())
+                            .await
+                            .map_err(|error| error.user_message())?;
+                        Ok(dek)
+                    },
+                    Message::UnlockDone,
+                )
+            }
+            Message::UnlockDone(result) => {
+                self.auth_busy = false;
+                match result {
+                    Ok(dek) => {
+                        self.dek = Some(dek);
+                        self.auth_error = None;
+                        self.start_screen_fade();
+                        self.enter_workspace()
+                    }
+                    Err(error) => {
+                        self.auth_error = Some(error);
+                        Task::none()
+                    }
+                }
+            }
+            Message::SessionRestored(result) => match result {
+                Ok(session) => {
+                    self.user = Some(session.user.clone());
+                    self.config.user = Some(session.user.clone());
+                    let _ = self.store.save(&self.config);
+                    if session.user.storage_mode == StorageMode::Encrypted {
+                        if self.vault.as_ref().is_some_and(Vault::is_encrypted) {
+                            self.screen = Screen::Unlock;
+                            self.auth_error = None;
+                            self.start_screen_fade();
+                            Task::none()
+                        } else {
+                            self.config.token = None;
+                            self.config.vault = None;
+                            let _ = self.store.save(&self.config);
+                            if let Some(api) = &self.api {
+                                api.set_token(None);
+                            }
+                            self.screen = Screen::Login;
+                            self.auth_error =
+                                Some("Sign in to fetch your encrypted vault.".to_owned());
+                            Task::none()
+                        }
+                    } else {
+                        self.enter_workspace()
+                    }
+                }
+                Err(error) => {
+                    self.screen = Screen::Login;
+                    self.auth_error = Some(error);
+                    self.start_screen_fade();
+                    Task::none()
+                }
+            },
+            /* ------------------------------------------------------------- */
+            /* Workspace data                                                */
+            /* ------------------------------------------------------------- */
+            Message::BootstrapDone(result) => match result {
+                Ok(bootstrap) => {
+                    let _ = sync::apply_bootstrap(&self.cache, &bootstrap);
+                    self.user = Some(bootstrap.user.clone());
+                    self.config.user = Some(bootstrap.user);
+                    if let Some(whatsapp) = bootstrap.whatsapp {
+                        self.whatsapp = whatsapp.clone();
+                        let _ = self.cache.set_whatsapp_status(&whatsapp);
+                    }
+                    if let Some(cursor) = bootstrap.cursor.clone() {
+                        self.cursor = Some(cursor.clone());
+                        let _ = self.cache.set_cursor(&cursor);
+                    }
+                    self.reload_contacts();
+                    self.reload_chats();
+                    self.sync_state = SyncState::Live;
+                    if self.selected_chat.is_none() {
+                        if let Some(first) = self.filtered_chats().first() {
+                            return self.select_chat(first.chat.id.clone());
+                        }
+                    } else {
+                        self.reload_selected_messages();
+                    }
+                    let _ = self.store.save(&self.config);
+                    Task::none()
+                }
+                Err(error) => {
+                    self.sync_state = SyncState::Offline;
+                    self.report_error(error);
+                    Task::none()
+                }
+            },
+            Message::SyncDone(result) => match result {
+                Ok(page) => {
+                    let _ = sync::apply_sync(&self.cache, &page);
+                    if let Some(cursor) = page.cursor.clone() {
+                        self.cursor = Some(cursor.clone());
+                        let _ = self.cache.set_cursor(&cursor);
+                    }
+                    if let Some(whatsapp) = page.whatsapp.clone() {
+                        self.whatsapp = whatsapp.clone();
+                        let _ = self.cache.set_whatsapp_status(&whatsapp);
+                    }
+                    self.reload_chats();
+                    self.reload_selected_messages();
+                    self.sync_state = SyncState::Live;
+                    if page.has_more {
+                        if let Some(api) = self.api.clone() {
+                            let since = self.cursor.clone();
+                            return Task::perform(
+                                async move {
+                                    api.sync(since.as_deref())
+                                        .await
+                                        .map_err(|error| error.user_message())
+                                },
+                                Message::SyncDone,
+                            );
+                        }
+                    }
+                    Task::none()
+                }
+                Err(error) => {
+                    self.sync_state = SyncState::Offline;
+                    self.report_error(error);
+                    Task::none()
+                }
+            },
+            Message::SelectChat(chat_id) => self.select_chat(chat_id),
+            Message::MessagesDone {
+                chat_id,
+                older,
+                result,
+            } => {
+                if self.selected_chat.as_deref() != Some(chat_id.as_str()) {
+                    return Task::none();
+                }
+                self.loading_messages = false;
+                match result {
+                    Ok(page) => {
+                        let _ = self.cache.upsert_messages(&page.messages);
+                        let _ = older;
+                        self.has_more = page.has_more;
+                        self.reload_selected_messages();
+                        let task = self.ensure_media();
+                        let read = self.mark_read_if_needed();
+                        return Task::batch([task, read]);
+                    }
+                    Err(error) => {
+                        self.report_error(error);
+                    }
+                }
+                Task::none()
+            }
+            Message::LoadOlder => {
+                let (Some(chat_id), Some(api), true) = (
+                    self.selected_chat.clone(),
+                    self.api.clone(),
+                    self.has_more && !self.loading_messages,
+                ) else {
+                    return Task::none();
+                };
+                let before = self
+                    .messages
+                    .iter()
+                    .find(|message| !sync::is_optimistic(message))
+                    .map(|message| message.id.clone());
+                let Some(before) = before else {
+                    return Task::none();
+                };
+                self.loading_messages = true;
+                let requested_chat = chat_id.clone();
+                Task::perform(
+                    async move {
+                        api.messages(&chat_id, Some(&before), 50, false)
+                            .await
+                            .map_err(|error| error.user_message())
+                    },
+                    move |result| Message::MessagesDone {
+                        chat_id: requested_chat,
+                        older: true,
+                        result,
+                    },
+                )
+            }
+            Message::SearchChanged(value) => {
+                self.search = value;
+                self.search_focused = true;
+                Task::none()
+            }
+            Message::SetFilter(filter) => {
+                self.filter = filter;
+                Task::none()
+            }
+            /* ------------------------------------------------------------- */
+            /* Composer                                                      */
+            /* ------------------------------------------------------------- */
+            Message::ComposerAction(action) => {
+                self.composer.perform(action);
+                self.search_focused = false;
+                self.last_composer_at = Some(Instant::now());
+                self.typing_task()
+            }
+            Message::Send => self.send_current(),
+            Message::SendDone { local_id, result } => match result {
+                Ok(message) => {
+                    let _ = sync::reconcile_optimistic(&self.cache, &local_id, &message);
+                    self.reload_selected_messages();
+                    self.reload_chats();
+                    self.typing_sent_at = None;
+                    self.ensure_media()
+                }
+                Err(error) => {
+                    let _ = sync::mark_optimistic_failed(&self.cache, &local_id);
+                    self.reload_selected_messages();
+                    let message =
+                        format!("{error} The message is marked failed; retry from the row.");
+                    self.report_error(message);
+                    Task::none()
+                }
+            },
+            Message::RetrySend(message_id) => {
+                let Some(local) = self.cache.get_message(&message_id).ok().flatten() else {
+                    return Task::none();
+                };
+                let Some(chat_id) = self.selected_chat.clone() else {
+                    return Task::none();
+                };
+                let Some(api) = self.api.clone() else {
+                    return Task::none();
+                };
+                let text = local.text.unwrap_or_default();
+                let reply = local.reply_to.clone();
+                let view_once = local.view_once;
+                let media = local.media.clone();
+                let _ = self.cache.remove_message(&message_id);
+                let _ = self.cache.refresh_chat_last(&chat_id);
+                self.reload_selected_messages();
+
+                self.composer = text_editor::Content::with_text(&text);
+                self.reply_to = reply
+                    .as_ref()
+                    .and_then(|id| self.cache.get_message(id).ok().flatten());
+                self.view_once = view_once;
+                self.pending_attachment = media;
+                let _ = api;
+                self.send_current()
+            }
+            Message::Reply(message_id) => {
+                if let Some(message) =
+                    self.cache
+                        .get_message(&message_id)
+                        .ok()
+                        .flatten()
+                        .or_else(|| {
+                            self.messages
+                                .iter()
+                                .find(|message| message.id == message_id)
+                                .cloned()
+                        })
+                {
+                    if !sync::is_optimistic(&message) {
+                        self.reply_to = Some(message);
+                        self.editing = None;
+                        self.search_focused = false;
+                    }
+                }
+                Task::none()
+            }
+            Message::CancelReply => {
+                self.reply_to = None;
+                Task::none()
+            }
+            Message::Edit(message_id) => {
+                if let Some(message) = self
+                    .messages
+                    .iter()
+                    .find(|message| message.id == message_id)
+                    .cloned()
+                {
+                    if message.is_outgoing() && !message.deleted {
+                        self.composer =
+                            text_editor::Content::with_text(message.text.as_deref().unwrap_or(""));
+                        self.editing = Some(message);
+                        self.reply_to = None;
+                        self.view_once = false;
+                    }
+                }
+                Task::none()
+            }
+            Message::CancelEdit => {
+                self.editing = None;
+                self.composer = text_editor::Content::new();
+                Task::none()
+            }
+            Message::SubmitEdit => self.submit_edit(),
+            Message::EditDone { message_id, result } => match result {
+                Ok(message) => {
+                    let _ = self.cache.upsert_message(&message);
+                    self.reload_selected_messages();
+                    self.reload_chats();
+                    self.editing = None;
+                    self.composer = text_editor::Content::new();
+                    let _ = message_id;
+                    self.toast("Message edited.", ToastTone::Success);
+                    Task::none()
+                }
+                Err(error) => {
+                    self.report_error(error);
+                    self.editing = None;
+                    Task::none()
+                }
+            },
+            Message::ToggleViewOnce => {
+                if self.pending_attachment.is_none() && self.uploading.is_none() {
+                    self.view_once = false;
+                    self.toast("Attach media before choosing view once.", ToastTone::Info);
+                } else {
+                    self.view_once = !self.view_once;
+                }
+                Task::none()
+            }
+            Message::AttachmentPathChanged(value) => {
+                self.attach_path = value;
+                Task::none()
+            }
+            Message::ToggleAttach => {
+                self.attach_open = !self.attach_open;
+                Task::none()
+            }
+            Message::AddAttachment => {
+                let path = PathBuf::from(self.attach_path.trim());
+                if path.as_os_str().is_empty() {
+                    return Task::none();
+                }
+                self.attach_open = false;
+                self.load_attachment(path)
+            }
+            Message::FileDropped(path) => {
+                if self.screen == Screen::Workspace {
+                    self.load_attachment(path)
+                } else {
+                    Task::none()
+                }
+            }
+            Message::AttachmentLoaded(result) => match result {
+                Ok(attachment) => self.upload_attachment(attachment),
+                Err(error) => {
+                    self.toast(error, ToastTone::Error);
+                    Task::none()
+                }
+            },
+            Message::UploadProgress(progress) => {
+                if let Some((_, current)) = &mut self.uploading {
+                    *current = progress;
+                }
+                Task::none()
+            }
+            Message::UploadDone(result) => {
+                self.uploading = None;
+                match result {
+                    Ok(response) => {
+                        self.pending_attachment = Some(response.media);
+                        self.toast("File ready. Send it with a message.", ToastTone::Success);
+                    }
+                    Err(error) => {
+                        self.pending_attachment = None;
+                        self.toast(format!("Upload failed. {error}"), ToastTone::Error);
+                    }
+                }
+                Task::none()
+            }
+            Message::ClearAttachment => {
+                self.pending_attachment = None;
+                self.uploading = None;
+                self.view_once = false;
+                Task::none()
+            }
+            /* ------------------------------------------------------------- */
+            /* Media                                                         */
+            /* ------------------------------------------------------------- */
+            Message::MediaThumb { id, result } => {
+                match result {
+                    Ok(Some(bytes)) => {
+                        let handle = image::Handle::from_bytes(bytes);
+                        match self.media.get(&id) {
+                            Some(MediaState::Ready(_)) => {}
+                            _ => {
+                                self.media.insert(id, MediaState::Thumb(handle));
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        if let Some(MediaState::Loading) = self.media.get(&id) {
+                            let _ = error;
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::MediaFull { id, result } => {
+                match result {
+                    Ok(bytes) => {
+                        let handle = image::Handle::from_bytes(bytes);
+                        self.media.insert(id, MediaState::Ready(handle));
+                    }
+                    Err(error) => {
+                        let gone = error.to_lowercase().contains("gone")
+                            || error.contains("already opened");
+                        self.media.insert(
+                            id,
+                            if gone {
+                                MediaState::Gone(error)
+                            } else {
+                                MediaState::Failed(error)
+                            },
+                        );
+                    }
+                }
+                Task::none()
+            }
+            Message::OpenOnce {
+                message_id,
+                media_id,
+            } => {
+                let Some(api) = self.api.clone() else {
+                    return Task::none();
+                };
+                self.view_once_open.insert(message_id.clone());
+                self.media.insert(media_id.clone(), MediaState::Loading);
+                let message = message_id.clone();
+                let media = media_id.clone();
+                Task::perform(
+                    async move {
+                        // The media endpoint marks incoming view-once content
+                        // as viewed when it serves it. Recording the view first
+                        // would make the endpoint return 410.
+                        let bytes = api
+                            .download_media(&media_id, false)
+                            .await
+                            .map_err(|error| error.user_message())?;
+                        let _ = api.mark_viewed(&message_id).await;
+                        Ok(bytes)
+                    },
+                    move |result| Message::OpenOnceDone {
+                        message_id: message,
+                        media_id: media,
+                        result,
+                    },
+                )
+            }
+            Message::OpenOnceDone {
+                message_id,
+                media_id,
+                result,
+            } => {
+                match result {
+                    Ok(bytes) => {
+                        let handle = image::Handle::from_bytes(bytes);
+                        self.media
+                            .insert(media_id.clone(), MediaState::Ready(handle));
+                        if let Some(message) = self
+                            .messages
+                            .iter_mut()
+                            .find(|message| message.id == message_id)
+                        {
+                            message.viewed_at =
+                                Some(Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true));
+                            let _ = self.cache.upsert_message(message);
+                        }
+                        if let Some(message) = self.cache.get_message(&message_id).ok().flatten() {
+                            let _ = self.cache.upsert_message(&message);
+                        }
+                        let now = Instant::now();
+                        self.now = now;
+                        let mut animation = Animation::new(0.0)
+                            .easing(Easing::EaseOutCubic)
+                            .duration(Duration::from_millis(300));
+                        animation.go_mut(1.0, now);
+                        self.view_once_reveal.insert(message_id, animation);
+                    }
+                    Err(error) => {
+                        self.view_once_open.remove(&message_id);
+                        self.view_once_opened.insert(message_id.clone());
+                        self.media.insert(media_id, MediaState::Gone(error.clone()));
+                        self.toast(error, ToastTone::Error);
+                    }
+                }
+                Task::none()
+            }
+            Message::Noop => Task::none(),
+            Message::CloseOnce(message_id) => {
+                self.view_once_open.remove(&message_id);
+                self.view_once_opened.insert(message_id);
+                Task::none()
+            }
+            /* ------------------------------------------------------------- */
+            /* Layout and settings                                           */
+            /* ------------------------------------------------------------- */
+            Message::ToggleDetails => {
+                self.details_open = !self.details_open;
+                let now = Instant::now();
+                self.now = now;
+                let target = if self.details_open { 1.0 } else { 0.0 };
+                animate(&mut self.drawer, target, self.reduce_motion, now);
+                Task::none()
+            }
+            Message::ToggleRail => {
+                let current = self.rail.value();
+                let target = if current > 0.5 { 0.0 } else { 1.0 };
+                let now = Instant::now();
+                self.now = now;
+                animate(&mut self.rail, target, self.reduce_motion, now);
+                Task::none()
+            }
+            Message::OpenSettings => {
+                self.workspace_view = WorkspaceView::Settings;
+                self.close_drawer();
+                self.attach_open = false;
+                Task::none()
+            }
+            Message::OpenWhatsApp => {
+                self.workspace_view = WorkspaceView::WhatsApp;
+                self.close_drawer();
+                self.attach_open = false;
+                self.refresh_whatsapp_status()
+            }
+            Message::OpenConversation => {
+                self.workspace_view = WorkspaceView::Conversation;
+                Task::none()
+            }
+            Message::SetReduceMotion(value) => {
+                self.reduce_motion = value;
+                self.config.reduce_motion = value;
+                let _ = self.store.save(&self.config);
+                if value {
+                    self.rail = Animation::new(self.rail.value());
+                    self.drawer = Animation::new(self.drawer.value());
+                    self.screen_fade = Animation::new(1.0);
+                    self.qr_anim = Animation::new(1.0);
+                    self.arrivals.clear();
+                    self.view_once_reveal.clear();
+                }
+                Task::none()
+            }
+            Message::SettingsServerUrl(value) => {
+                self.server_input = value;
+                Task::none()
+            }
+            Message::SaveSettingsServer => {
+                let url = self.server_input.trim().to_owned();
+                match ApiClient::new(&url) {
+                    Ok(client) => {
+                        self.config.server_url = url;
+                        self.config.token = None;
+                        self.config.vault = None;
+                        self.config.user = None;
+                        let _ = self.store.save(&self.config);
+                        self.api = Some(client);
+                        self.dek = None;
+                        self.user = None;
+                        self.vault = None;
+                        let _ = self.cache.clear();
+                        let _ = self
+                            .cache
+                            .set_setting("server_url", &self.config.server_url);
+                        self.chats.clear();
+                        self.contacts.clear();
+                        self.messages.clear();
+                        self.selected_chat = None;
+                        self.screen = Screen::Login;
+                        self.start_screen_fade();
+                        self.toast("Server changed. Sign in again.", ToastTone::Info);
+                    }
+                    Err(error) => self.toast(error.user_message(), ToastTone::Error),
+                }
+                Task::none()
+            }
+            /* ------------------------------------------------------------- */
+            /* Session                                                       */
+            /* ------------------------------------------------------------- */
+            Message::LockNow => {
+                if self
+                    .user
+                    .as_ref()
+                    .is_some_and(|user| user.storage_mode == StorageMode::Plain)
+                {
+                    self.toast("Plain mode has no vault to lock.", ToastTone::Info);
+                    return Task::none();
+                }
+                let Some(api) = self.api.clone() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move { api.lock().await.map_err(|error| error.user_message()) },
+                    Message::Locked,
+                )
+            }
+            Message::Locked(result) => {
+                self.dek = None;
+                self.screen = Screen::Unlock;
+                self.pin_input.clear();
+                self.selected_chat = None;
+                self.messages.clear();
+                self.close_drawer();
+                self.start_screen_fade();
+                match result {
+                    Ok(()) => self.toast("Vault locked.", ToastTone::Info),
+                    Err(error) => self.toast(
+                        format!("Locked on this device. The server did not confirm: {error}"),
+                        ToastTone::Error,
+                    ),
+                }
+                Task::none()
+            }
+            Message::Logout => {
+                let Some(api) = self.api.clone() else {
+                    self.clear_local_session();
+                    return Task::none();
+                };
+                Task::perform(
+                    async move { api.logout().await.map_err(|error| error.user_message()) },
+                    Message::LoggedOut,
+                )
+            }
+            Message::LoggedOut(result) => {
+                if let Err(error) = result {
+                    self.toast(
+                        format!("Session cleared locally. {error}"),
+                        ToastTone::Error,
+                    );
+                }
+                self.clear_local_session();
+                Task::none()
+            }
+            Message::RequestConfirm(confirm) => {
+                self.confirm = Some(confirm);
+                Task::none()
+            }
+            Message::CancelConfirm => {
+                self.confirm = None;
+                Task::none()
+            }
+            Message::ConfirmAction => {
+                let Some(confirm) = self.confirm.take() else {
+                    return Task::none();
+                };
+                match confirm {
+                    Confirm::Lock => self.update(Message::LockNow),
+                    Confirm::Logout => self.update(Message::Logout),
+                    Confirm::WhatsAppLogout => self.update(Message::WhatsAppLogoutConfirmed),
+                    Confirm::Reveal {
+                        message_id,
+                        view_once,
+                    } => self.reveal_message(message_id.to_string(), view_once),
+                    Confirm::DeleteMessage { message_id, .. } => {
+                        // The dialog exposes both delete scopes directly.
+                        let _ = message_id;
+                        Task::none()
+                    }
+                }
+            }
+            Message::DeleteMessage {
+                message_id,
+                for_everyone,
+            } => {
+                let Some(api) = self.api.clone() else {
+                    return Task::none();
+                };
+                self.confirm = None;
+                let task_id = message_id.clone();
+                Task::perform(
+                    async move {
+                        api.delete_message(&message_id, for_everyone)
+                            .await
+                            .map_err(|error| error.user_message())
+                    },
+                    move |result| Message::DeleteDone {
+                        message_id: task_id,
+                        result,
+                    },
+                )
+            }
+            Message::DeleteDone { message_id, result } => {
+                match result {
+                    Ok(()) => {
+                        let _ = self.cache.mark_message_deleted(
+                            &message_id,
+                            &Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+                            Some("deleted"),
+                        );
+                        self.reload_selected_messages();
+                        self.reload_chats();
+                        self.toast("Message deleted.", ToastTone::Info);
+                    }
+                    Err(error) => self.report_error(error),
+                }
+                Task::none()
+            }
+            Message::Revealed {
+                message_id,
+                view_once,
+                result,
+            } => {
+                match result {
+                    Ok((message, media)) => {
+                        let _ = self.cache.upsert_message(&message);
+                        self.revealed.insert(message_id.clone());
+                        if let Some((media_id, bytes)) = media {
+                            let handle = image::Handle::from_bytes(bytes);
+                            self.media.insert(media_id, MediaState::Ready(handle));
+                        }
+                        self.reload_selected_messages();
+                        let now = Instant::now();
+                        self.now = now;
+                        let mut animation = Animation::new(0.0)
+                            .easing(Easing::EaseOutCubic)
+                            .duration(Duration::from_millis(300));
+                        animation.go_mut(1.0, now);
+                        self.view_once_reveal.insert(message_id.clone(), animation);
+                        if view_once {
+                            self.view_once_opened.insert(message_id);
+                        }
+                        self.toast("Archived content revealed.", ToastTone::Info);
+                    }
+                    Err(error) => self.report_error(error),
+                }
+                Task::none()
+            }
+            Message::CopyText(value) => iced::clipboard::write::<Message>(value),
+            /* ------------------------------------------------------------- */
+            /* WhatsApp                                                      */
+            /* ------------------------------------------------------------- */
+            Message::WhatsAppConnect => {
+                let Some(api) = self.api.clone() else {
+                    return Task::none();
+                };
+                self.whatsapp_busy = true;
+                self.qr_error = None;
+                Task::perform(
+                    async move {
+                        api.start_whatsapp()
+                            .await
+                            .map_err(|error| error.user_message())
+                    },
+                    Message::WhatsAppDone,
+                )
+            }
+            Message::WhatsAppLogoutConfirmed => {
+                let Some(api) = self.api.clone() else {
+                    return Task::none();
+                };
+                self.whatsapp_busy = true;
+                self.qr = None;
+                Task::perform(
+                    async move {
+                        api.logout_whatsapp()
+                            .await
+                            .map_err(|error| error.user_message())?;
+                        api.whatsapp_status()
+                            .await
+                            .map_err(|error| error.user_message())
+                    },
+                    Message::WhatsAppDone,
+                )
+            }
+            Message::WhatsAppDone(result) => {
+                self.whatsapp_busy = false;
+                match result {
+                    Ok(status) => {
+                        self.whatsapp = status.clone();
+                        let _ = self.cache.set_whatsapp_status(&status);
+                        if status.connected {
+                            self.qr = None;
+                            self.qr_error = None;
+                            self.toast("WhatsApp connected.", ToastTone::Success);
+                        }
+                    }
+                    Err(error) => {
+                        self.qr_error = Some(error.clone());
+                        self.toast(error, ToastTone::Error);
+                    }
+                }
+                Task::none()
+            }
+            Message::ForceSync => {
+                let Some(api) = self.api.clone() else {
+                    return Task::none();
+                };
+                let since = self.cursor.clone();
+                self.sync_state = SyncState::Syncing;
+                Task::perform(
+                    async move {
+                        api.sync(since.as_deref())
+                            .await
+                            .map_err(|error| error.user_message())
+                    },
+                    Message::SyncDone,
+                )
+            }
+            /* ------------------------------------------------------------- */
+            /* Realtime and clocks                                           */
+            /* ------------------------------------------------------------- */
+            Message::Realtime(event) => self.handle_realtime(event),
+            Message::Frame(now) => {
+                self.now = now;
+                self.prune_ephemeral();
+                Task::none()
+            }
+            Message::Tick(now) => {
+                self.now = now;
+                self.prune_ephemeral();
+                self.typing_stop_task()
+            }
+            Message::KeyPressed { key, modifiers } => self.handle_key(key, modifiers),
+            Message::WindowEvent(event) => match event {
+                window::Event::Resized(size) => {
+                    self.window_size = size;
+                    Task::none()
+                }
+                window::Event::Opened { size, .. } => {
+                    self.window_size = size;
+                    Task::none()
+                }
+                window::Event::FileDropped(path) => self.update(Message::FileDropped(path)),
+                window::Event::Focused => {
+                    if self.screen == Screen::Workspace {
+                        self.mark_read_if_needed()
+                    } else {
+                        Task::none()
+                    }
+                }
+                _ => Task::none(),
+            },
+            Message::DismissToast => {
+                self.toast = None;
+                Task::none()
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Realtime key and stream                                                   */
+/* ------------------------------------------------------------------------- */
+
+#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+struct RealtimeKey {
+    base_url: String,
+    token: String,
+}
+
+fn realtime_stream(key: &RealtimeKey) -> impl Stream<Item = RealtimeEvent> {
+    let base_url = key.base_url.clone();
+    let token = key.token.clone();
+    iced::stream::channel(128, async move |mut output| {
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let handle: RealtimeHandle = ppipac_desktop_core::realtime::spawn(base_url, token, sender);
+        while let Some(event) = receiver.recv().await {
+            if output.send(event).await.is_err() {
+                break;
+            }
+        }
+        handle.stop();
+    })
+}
+
+fn global_event(
+    event: iced::Event,
+    _status: iced::event::Status,
+    _window: window::Id,
+) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+            Some(Message::KeyPressed { key, modifiers })
+        }
+        iced::Event::Window(event) => Some(Message::WindowEvent(event)),
+        _ => None,
+    }
+}
+
+fn animate(animation: &mut Animation<f32>, target: f32, reduce_motion: bool, now: Instant) {
+    if reduce_motion {
+        *animation = Animation::new(target);
+    } else {
+        animation.go_mut(target, now);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Helpers                                                                   */
+/* ------------------------------------------------------------------------- */
+
+impl App {
+    fn start_screen_fade(&mut self) {
+        self.screen_fade = Animation::new(0.0)
+            .easing(Easing::EaseOut)
+            .duration(Duration::from_millis(260));
+        if !self.reduce_motion {
+            let now = Instant::now();
+            self.now = now;
+            self.screen_fade.go_mut(1.0, now);
+        } else {
+            self.screen_fade = Animation::new(1.0);
+        }
+    }
+
+    fn toast(&mut self, text: impl Into<String>, tone: ToastTone) {
+        self.toast = Some(Toast {
+            text: text.into(),
+            tone,
+            at: Instant::now(),
+        });
+    }
+
+    /// Route typed API failures to the right state instead of leaving the UI
+    /// pretending a locked or ended session is still usable.
+    fn report_error(&mut self, error: String) {
+        if error.contains("vault is locked") || error.contains("Unlock to continue") {
+            self.dek = None;
+            self.screen = Screen::Unlock;
+            self.pin_input.clear();
+            self.start_screen_fade();
+            self.toast(error, ToastTone::Info);
+        } else if error.contains("session ended") || error.contains("Sign in again") {
+            self.session_lost();
+        } else {
+            self.toast(error, ToastTone::Error);
+        }
+    }
+
+    fn prune_ephemeral(&mut self) {
+        self.remote_typing.retain(|_, at| at.elapsed() < TYPING_TTL);
+        if let Some(toast) = &self.toast {
+            if toast.at.elapsed() > TOAST_TTL {
+                self.toast = None;
+            }
+        }
+        if let Some(qr) = &self.qr {
+            if qr.expires_at.is_some_and(|expires| expires <= Utc::now()) {
+                self.qr = None;
+                self.qr_error =
+                    Some("The pairing code expired. Connect again for a new one.".to_owned());
+            }
+        }
+        let finished: Vec<String> = self
+            .arrivals
+            .iter()
+            .filter(|(_, animation)| !animation.is_animating(self.now))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in finished {
+            self.arrivals.remove(&id);
+        }
+    }
+
+    fn session_lost(&mut self) {
+        self.dek = None;
+        self.config.token = None;
+        self.config.vault = None;
+        self.config.user = None;
+        let _ = self.store.save(&self.config);
+        if let Some(api) = &self.api {
+            api.set_token(None);
+        }
+        self.screen = Screen::Login;
+        self.auth_error = Some("Your session ended. Sign in again.".to_owned());
+        self.start_screen_fade();
+    }
+
+    fn clear_local_session(&mut self) {
+        self.dek = None;
+        self.user = None;
+        self.vault = None;
+        self.config.token = None;
+        self.config.vault = None;
+        self.config.user = None;
+        let _ = self.store.save(&self.config);
+        let _ = self.cache.clear();
+        if let Some(api) = &self.api {
+            api.set_token(None);
+        }
+        self.chats.clear();
+        self.contacts.clear();
+        self.messages.clear();
+        self.selected_chat = None;
+        self.qr = None;
+        self.screen = Screen::Login;
+        self.auth_error = None;
+        self.start_screen_fade();
+    }
+
+    fn close_drawer(&mut self) {
+        self.details_open = false;
+        let now = Instant::now();
+        self.now = now;
+        animate(&mut self.drawer, 0.0, self.reduce_motion, now);
+    }
+
+    fn enter_workspace(&mut self) -> Task<Message> {
+        self.screen = Screen::Workspace;
+        self.details_open = false;
+        self.drawer = Animation::new(0.0);
+        self.workspace_view = WorkspaceView::Conversation;
+        self.whatsapp = self
+            .cache
+            .whatsapp_status()
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        self.cursor = self.cache.cursor().ok().flatten();
+        self.reload_contacts();
+        self.reload_chats();
+        self.sync_state = SyncState::Syncing;
+        self.start_screen_fade();
+
+        let Some(api) = self.api.clone() else {
+            return Task::none();
+        };
+        Task::batch([
+            Task::perform(
+                async move { api.bootstrap().await.map_err(|error| error.user_message()) },
+                Message::BootstrapDone,
+            ),
+            self.mark_read_if_needed(),
+        ])
+    }
+
+    fn reload_chats(&mut self) {
+        self.chats = self.cache.load_chats().unwrap_or_default();
+    }
+
+    fn reload_contacts(&mut self) {
+        self.contacts = self.cache.load_contacts().unwrap_or_default();
+    }
+
+    pub fn filtered_chats(&self) -> Vec<&ChatWithLastMessage> {
+        let query = self.search.trim().to_lowercase();
+        self.chats
+            .iter()
+            .filter(|entry| match self.filter {
+                Filter::All => true,
+                Filter::Unread => entry.chat.unread_count > 0,
+            })
+            .filter(|entry| {
+                if query.is_empty() {
+                    return true;
+                }
+                entry.chat.title.to_lowercase().contains(&query)
+                    || entry
+                        .chat
+                        .last_message_preview
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&query)
+                    || entry
+                        .last_message
+                        .as_ref()
+                        .and_then(|message| message.text.as_deref())
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&query)
+            })
+            .collect()
+    }
+
+    fn select_chat(&mut self, chat_id: String) -> Task<Message> {
+        self.selected_chat = Some(chat_id.clone());
+        self.workspace_view = WorkspaceView::Conversation;
+        self.close_drawer();
+        self.search_focused = false;
+        self.reply_to = None;
+        self.editing = None;
+        self.messages = self.cache.load_all_messages(&chat_id).unwrap_or_default();
+        sync::sort_messages(&mut self.messages);
+        self.has_more = true;
+        self.loading_messages = true;
+        let task = self.ensure_media();
+        let read = self.mark_read_if_needed();
+        let focus = Task::none();
+
+        let Some(api) = self.api.clone() else {
+            return Task::batch([task, read, focus]);
+        };
+        let requested_chat = chat_id.clone();
+        let load = Task::perform(
+            async move {
+                api.messages(&chat_id, None, 50, false)
+                    .await
+                    .map_err(|error| error.user_message())
+            },
+            move |result| Message::MessagesDone {
+                chat_id: requested_chat,
+                older: false,
+                result,
+            },
+        );
+        Task::batch([task, read, focus, load])
+    }
+
+    fn reload_selected_messages(&mut self) {
+        let Some(chat_id) = self.selected_chat.clone() else {
+            self.messages.clear();
+            return;
+        };
+        self.messages = self.cache.load_all_messages(&chat_id).unwrap_or_default();
+        sync::sort_messages(&mut self.messages);
+    }
+
+    fn mark_read_if_needed(&mut self) -> Task<Message> {
+        let (Some(chat_id), Some(api)) = (self.selected_chat.clone(), self.api.clone()) else {
+            return Task::none();
+        };
+        let has_unread = self
+            .chats
+            .iter()
+            .find(|entry| entry.chat.id == chat_id)
+            .is_some_and(|entry| entry.chat.unread_count > 0);
+        if let Some(entry) = self.chats.iter_mut().find(|entry| entry.chat.id == chat_id) {
+            entry.chat.unread_count = 0;
+        }
+        let _ = self.cache.set_unread(&chat_id, 0);
+        let _ = has_unread;
+        Task::perform(async move { api.mark_read(&chat_id).await }, |_| {
+            Message::Noop
+        })
+    }
+
+    fn typing_task(&mut self) -> Task<Message> {
+        let (Some(chat_id), Some(api)) = (self.selected_chat.clone(), self.api.clone()) else {
+            return Task::none();
+        };
+        let should_send = self
+            .typing_sent_at
+            .is_none_or(|at| at.elapsed() > TYPING_DEBOUNCE);
+        if !should_send {
+            return Task::none();
+        }
+        self.typing_sent_at = Some(Instant::now());
+        Task::perform(async move { api.typing(&chat_id, true).await }, |_| {
+            Message::Noop
+        })
+    }
+
+    fn typing_stop_task(&mut self) -> Task<Message> {
+        let Some(sent_at) = self.typing_sent_at else {
+            return Task::none();
+        };
+        let idle = self
+            .last_composer_at
+            .is_none_or(|at| at.elapsed() > TYPING_TTL);
+        if !idle || sent_at.elapsed() < TYPING_DEBOUNCE {
+            return Task::none();
+        }
+        let (Some(chat_id), Some(api)) = (self.selected_chat.clone(), self.api.clone()) else {
+            return Task::none();
+        };
+        self.typing_sent_at = None;
+        Task::perform(async move { api.typing(&chat_id, false).await }, |_| {
+            Message::Noop
+        })
+    }
+
+    fn send_current(&mut self) -> Task<Message> {
+        if self.editing.is_some() {
+            return self.submit_edit();
+        }
+        let text = self.composer.text().trim().to_owned();
+        let attachment = self.pending_attachment.clone();
+        if text.is_empty() && attachment.is_none() {
+            return Task::none();
+        }
+        if self.uploading.is_some() {
+            self.toast("Wait for the file to finish uploading.", ToastTone::Info);
+            return Task::none();
+        }
+        let (Some(chat_id), Some(api)) = (self.selected_chat.clone(), self.api.clone()) else {
+            self.toast("Open a conversation first.", ToastTone::Error);
+            return Task::none();
+        };
+
+        let reply_to = self.reply_to.as_ref().map(|message| message.id.clone());
+        let view_once = self.view_once && attachment.is_some();
+        let media_ids: Vec<String> = attachment
+            .as_ref()
+            .map(|media| vec![media.id.clone()])
+            .unwrap_or_default();
+        let kind = attachment
+            .as_ref()
+            .map(|media| media.kind.clone())
+            .unwrap_or_else(|| "text".to_owned());
+
+        let mut optimistic = sync::optimistic_message(&chat_id, &text, reply_to.clone(), view_once);
+        optimistic.kind = kind;
+        optimistic.media = attachment.clone();
+
+        let local_id = optimistic.id.clone();
+        let _ = self.cache.upsert_message(&optimistic);
+        self.messages = self.cache.load_all_messages(&chat_id).unwrap_or_default();
+        sync::sort_messages(&mut self.messages);
+        let now = Instant::now();
+        self.now = now;
+        let mut arrival = Animation::new(0.0)
+            .easing(Easing::EaseOutCubic)
+            .duration(Duration::from_millis(220));
+        arrival.go_mut(1.0, now);
+        self.arrivals.insert(local_id.clone(), arrival);
+
+        self.composer = text_editor::Content::new();
+        self.pending_attachment = None;
+        self.reply_to = None;
+        self.view_once = false;
+        self.attach_open = false;
+        self.last_composer_at = None;
+        self.typing_sent_at = None;
+
+        let input = MessageCreate {
+            text: if text.is_empty() { None } else { Some(text) },
+            media_ids,
+            reply_to,
+            view_once,
+        };
+        let stop_typing = {
+            let api2 = api.clone();
+            let chat = chat_id.clone();
+            Task::perform(async move { api2.typing(&chat, false).await }, |_| {
+                Message::Noop
+            })
+        };
+        let send = Task::perform(
+            async move {
+                api.send_message(&chat_id, &input)
+                    .await
+                    .map_err(|error| error.user_message())
+            },
+            move |result| Message::SendDone { local_id, result },
+        );
+        Task::batch([send, stop_typing])
+    }
+
+    fn submit_edit(&mut self) -> Task<Message> {
+        let Some(editing) = self.editing.clone() else {
+            return Task::none();
+        };
+        let text = self.composer.text().trim().to_owned();
+        if text.is_empty() {
+            self.toast("An edited message needs text.", ToastTone::Info);
+            return Task::none();
+        }
+        let Some(api) = self.api.clone() else {
+            return Task::none();
+        };
+        let message_id = editing.id;
+        let task_id = message_id.clone();
+        Task::perform(
+            async move {
+                api.edit_message(&message_id, &text)
+                    .await
+                    .map_err(|error| error.user_message())
+            },
+            move |result| Message::EditDone {
+                message_id: task_id,
+                result,
+            },
+        )
+    }
+
+    fn load_attachment(&mut self, path: PathBuf) -> Task<Message> {
+        Task::perform(
+            async move {
+                let bytes = tokio::fs::read(&path)
+                    .await
+                    .map_err(|error| format!("Could not read that file: {error}"))?;
+                if bytes.len() > 25 * 1024 * 1024 {
+                    return Err("That file is larger than 25 MB.".to_owned());
+                }
+                let file_name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "attachment".to_owned());
+                let (mime_type, kind) = mime_for_path(&path);
+                Ok(Attachment {
+                    bytes,
+                    file_name,
+                    mime_type,
+                    kind,
+                })
+            },
+            Message::AttachmentLoaded,
+        )
+    }
+
+    fn upload_attachment(&mut self, attachment: Attachment) -> Task<Message> {
+        let Some(api) = self.api.clone() else {
+            return Task::none();
+        };
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<f32>();
+        self.uploading = Some((attachment.file_name.clone(), 0.0));
+        let file_name = attachment.file_name.clone();
+        let mime = attachment.mime_type.clone();
+        let kind = attachment.kind.clone();
+        let view_once = self.view_once;
+        let bytes_len = attachment.bytes.len();
+
+        let upload = Task::perform(
+            async move {
+                let _ = sender.send(0.02);
+                let result = api
+                    .upload_media_with_progress(
+                        attachment.bytes,
+                        &file_name,
+                        &mime,
+                        Some(&kind),
+                        view_once,
+                        sender,
+                    )
+                    .await;
+                result.map_err(|error| {
+                    let _ = bytes_len;
+                    error.user_message()
+                })
+            },
+            Message::UploadDone,
+        );
+        let progress = Task::run(
+            tokio_stream::wrappers::UnboundedReceiverStream::new(receiver),
+            Message::UploadProgress,
+        );
+        Task::batch([upload, progress])
+    }
+
+    fn ensure_media(&mut self) -> Task<Message> {
+        let Some(api) = self.api.clone() else {
+            return Task::none();
+        };
+        let mut tasks = Vec::new();
+
+        for message in &self.messages {
+            let Some(media) = &message.media else {
+                continue;
+            };
+            if !matches!(media.kind.as_str(), "image" | "sticker") {
+                continue;
+            }
+            if !media.mime_type.starts_with("image/") {
+                continue;
+            }
+            let is_view_once = message.view_once;
+            let opened = self.view_once_open.contains(&message.id);
+            let revealed = self.revealed.contains(&message.id);
+            if is_view_once && !opened && !revealed && !message.is_outgoing() {
+                continue;
+            }
+            if self.media.contains_key(&media.id) {
+                continue;
+            }
+
+            self.media.insert(media.id.clone(), MediaState::Loading);
+
+            if media.thumbnail_available {
+                let api = api.clone();
+                let id = media.id.clone();
+                let task_id = id.clone();
+                tasks.push(Task::perform(
+                    async move {
+                        api.download_thumbnail(&id)
+                            .await
+                            .map_err(|error| error.user_message())
+                    },
+                    move |result| Message::MediaThumb {
+                        id: task_id,
+                        result,
+                    },
+                ));
+            }
+
+            let api = api.clone();
+            let id = media.id.clone();
+            let task_id = id.clone();
+            let media_dir = self.media_dir.clone();
+            tasks.push(Task::perform(
+                async move { load_media_bytes(&api, &id, revealed, media_dir.as_deref()).await },
+                move |result| Message::MediaFull {
+                    id: task_id,
+                    result,
+                },
+            ));
+        }
+
+        Task::batch(tasks)
+    }
+
+    fn refresh_whatsapp_status(&mut self) -> Task<Message> {
+        let Some(api) = self.api.clone() else {
+            return Task::none();
+        };
+        Task::perform(
+            async move {
+                api.whatsapp_status()
+                    .await
+                    .map_err(|error| error.user_message())
+            },
+            Message::WhatsAppDone,
+        )
+    }
+
+    fn reveal_message(&mut self, message_id: String, view_once: bool) -> Task<Message> {
+        let Some(api) = self.api.clone() else {
+            return Task::none();
+        };
+        let task_id = message_id.clone();
+        Task::perform(
+            async move {
+                let message = api
+                    .reveal_message(&message_id)
+                    .await
+                    .map_err(|error| error.user_message())?;
+                let media_id = message.media.as_ref().map(|media| media.id.clone());
+                if let Some(media_id) = media_id {
+                    let bytes = api
+                        .download_media(&media_id, true)
+                        .await
+                        .map_err(|error| error.user_message())?;
+                    Ok((message, Some((media_id, bytes))))
+                } else {
+                    Ok((message, None))
+                }
+            },
+            move |result| Message::Revealed {
+                message_id: task_id,
+                view_once,
+                result,
+            },
+        )
+    }
+
+    fn handle_realtime(&mut self, event: RealtimeEvent) -> Task<Message> {
+        match event {
+            RealtimeEvent::Connecting { .. } => {
+                self.ws_state = WsState::Connecting;
+                self.sync_state = SyncState::Reconnecting;
+                Task::none()
+            }
+            RealtimeEvent::Connected => {
+                self.ws_state = WsState::Live;
+                self.sync_state = SyncState::Syncing;
+                let Some(api) = self.api.clone() else {
+                    return Task::none();
+                };
+                let since = self.cursor.clone();
+                Task::perform(
+                    async move {
+                        api.sync(since.as_deref())
+                            .await
+                            .map_err(|error| error.user_message())
+                    },
+                    Message::SyncDone,
+                )
+            }
+            RealtimeEvent::Disconnected { .. } => {
+                self.ws_state = WsState::Offline;
+                self.sync_state = SyncState::Offline;
+                Task::none()
+            }
+            RealtimeEvent::Reconnecting { attempt, .. } => {
+                self.ws_state = WsState::Reconnecting(attempt);
+                self.sync_state = SyncState::Reconnecting;
+                Task::none()
+            }
+            RealtimeEvent::Fatal { reason } => {
+                self.ws_state = WsState::Fatal(reason.clone());
+                self.sync_state = SyncState::Offline;
+                if reason.contains("session") {
+                    self.session_lost();
+                } else {
+                    self.toast(reason, ToastTone::Error);
+                }
+                Task::none()
+            }
+            RealtimeEvent::Event(event) => self.handle_ws_event(*event),
+        }
+    }
+
+    fn handle_ws_event(&mut self, event: WsEvent) -> Task<Message> {
+        if let Err(error) = sync::apply_ws_event(&self.cache, &event) {
+            self.toast(format!("Cache update failed: {error}"), ToastTone::Error);
+        }
+
+        match event {
+            WsEvent::MessageNew(message) => {
+                let selected = self.selected_chat.as_deref() == Some(message.chat_id.as_str());
+                if selected {
+                    self.reload_selected_messages();
+                    if !sync::is_optimistic(&message) {
+                        let now = Instant::now();
+                        self.now = now;
+                        let animation = Animation::new(0.0)
+                            .easing(Easing::EaseOutCubic)
+                            .duration(Duration::from_millis(240));
+                        self.arrivals.insert(message.id.clone(), animation);
+                        if let Some(anim) = self.arrivals.get_mut(&message.id) {
+                            anim.go_mut(1.0, now);
+                        }
+                    }
+                    self.reload_chats();
+                    let media = self.ensure_media();
+                    let read = self.mark_read_if_needed();
+                    return Task::batch([media, read]);
+                }
+                self.reload_chats();
+                Task::none()
+            }
+            WsEvent::MessageUpdated(_)
+            | WsEvent::MessageDeleted { .. }
+            | WsEvent::Receipt { .. } => {
+                self.reload_selected_messages();
+                self.reload_chats();
+                self.ensure_media()
+            }
+            WsEvent::ChatUpdated(_) => {
+                self.reload_chats();
+                self.reload_selected_messages();
+                Task::none()
+            }
+            WsEvent::Typing {
+                chat_id, is_typing, ..
+            } => {
+                if is_typing {
+                    self.remote_typing.insert(chat_id, Instant::now());
+                } else {
+                    self.remote_typing.remove(&chat_id);
+                }
+                Task::none()
+            }
+            WsEvent::Presence {
+                chat_id, status, ..
+            } => {
+                self.presence.insert(chat_id, status == "online");
+                Task::none()
+            }
+            WsEvent::WhatsAppQr { qr, expires_at } => {
+                let expires = DateTime::parse_from_rfc3339(&expires_at)
+                    .ok()
+                    .map(|value| value.with_timezone(&Utc));
+                let canvas = QrCanvas::new(&qr);
+                self.qr = Some(QrState {
+                    expires_at: expires,
+                    modules: canvas
+                        .as_ref()
+                        .map(|qr| qr.modules.clone())
+                        .unwrap_or_default(),
+                    side: canvas.as_ref().map(|qr| qr.side).unwrap_or(0),
+                });
+                self.qr_error = None;
+                let now = Instant::now();
+                self.now = now;
+                self.qr_anim = Animation::new(0.0)
+                    .easing(Easing::EaseOutCubic)
+                    .duration(Duration::from_millis(320));
+                self.qr_anim.go_mut(1.0, now);
+                Task::none()
+            }
+            WsEvent::WhatsAppStatus(status) => {
+                if status.connected {
+                    self.qr = None;
+                }
+                self.whatsapp = status.clone();
+                let _ = self.cache.set_whatsapp_status(&status);
+                Task::none()
+            }
+            WsEvent::VaultLocked => {
+                self.dek = None;
+                if self
+                    .user
+                    .as_ref()
+                    .is_some_and(|user| user.storage_mode == StorageMode::Encrypted)
+                {
+                    self.screen = Screen::Unlock;
+                    self.pin_input.clear();
+                    self.start_screen_fade();
+                    self.toast(
+                        "The vault locked. Unlock to read and send messages.",
+                        ToastTone::Info,
+                    );
+                }
+                Task::none()
+            }
+            WsEvent::VaultUnlocked => {
+                self.toast(
+                    "The vault was unlocked elsewhere. Enter your PIN here to continue.",
+                    ToastTone::Info,
+                );
+                Task::none()
+            }
+            WsEvent::Error { message, .. } => {
+                self.toast(message, ToastTone::Error);
+                Task::none()
+            }
+            WsEvent::Ready { .. } | WsEvent::Pong | WsEvent::Unknown { .. } => Task::none(),
+        }
+    }
+
+    fn handle_key(
+        &mut self,
+        key: iced::keyboard::Key,
+        modifiers: iced::keyboard::Modifiers,
+    ) -> Task<Message> {
+        use iced::keyboard::Key;
+
+        match key {
+            Key::Named(iced::keyboard::key::Named::Escape) => {
+                if self.confirm.is_some() {
+                    self.confirm = None;
+                } else if self.details_open {
+                    self.details_open = false;
+                    let now = Instant::now();
+                    self.now = now;
+                    animate(&mut self.drawer, 0.0, self.reduce_motion, now);
+                } else if self.reply_to.is_some() || self.editing.is_some() {
+                    self.reply_to = None;
+                    self.editing = None;
+                    self.composer = text_editor::Content::new();
+                } else if self.screen == Screen::Workspace
+                    && self.workspace_view != WorkspaceView::Conversation
+                {
+                    self.workspace_view = WorkspaceView::Conversation;
+                } else if self.attach_open {
+                    self.attach_open = false;
+                }
+                Task::none()
+            }
+            Key::Named(iced::keyboard::key::Named::Enter)
+                if self.screen == Screen::Workspace
+                    && self.workspace_view == WorkspaceView::Conversation
+                    && self.confirm.is_none()
+                    && !self.search_focused
+                    && !self.attach_open
+                    && !modifiers.shift() =>
+            {
+                self.send_current()
+            }
+            Key::Character(value) => {
+                let text = value.as_str();
+                if self.screen == Screen::Workspace && (modifiers.command() || modifiers.control())
+                {
+                    match text.to_lowercase().as_str() {
+                        "l" => return self.update(Message::LockNow),
+                        "k" => {
+                            self.search_focused = true;
+                            return Task::none();
+                        }
+                        _ => {}
+                    }
+                }
+                Task::none()
+            }
+            Key::Named(iced::keyboard::key::Named::ArrowDown)
+                if self.screen == Screen::Workspace
+                    && self.confirm.is_none()
+                    && self.search_focused =>
+            {
+                self.move_chat_selection(1)
+            }
+            Key::Named(iced::keyboard::key::Named::ArrowUp)
+                if self.screen == Screen::Workspace
+                    && self.confirm.is_none()
+                    && self.search_focused =>
+            {
+                self.move_chat_selection(-1)
+            }
+            _ => Task::none(),
+        }
+    }
+
+    fn move_chat_selection(&mut self, delta: i32) -> Task<Message> {
+        let filtered = self.filtered_chats();
+        if filtered.is_empty() {
+            return Task::none();
+        }
+        let current = self
+            .selected_chat
+            .as_ref()
+            .and_then(|id| filtered.iter().position(|entry| &entry.chat.id == id));
+        let next = match (current, delta.is_negative()) {
+            (Some(index), true) => index.saturating_sub(1),
+            (Some(index), false) => (index + 1).min(filtered.len() - 1),
+            (None, _) => 0,
+        };
+        let id = filtered[next].chat.id.clone();
+        self.select_chat(id)
+    }
+
+    pub fn selected_chat(&self) -> Option<&Chat> {
+        let id = self.selected_chat.as_ref()?;
+        self.chats
+            .iter()
+            .find(|entry| &entry.chat.id == id)
+            .map(|entry| &entry.chat)
+    }
+
+    pub fn selected_contact(&self) -> Option<&Contact> {
+        let chat = self.selected_chat()?;
+        self.contacts.iter().find(|contact| {
+            contact
+                .name
+                .as_deref()
+                .is_some_and(|name| name == chat.title)
+                || contact
+                    .phone_number
+                    .as_deref()
+                    .is_some_and(|phone| chat.title.contains(phone))
+        })
+    }
+
+    pub fn typing_now(&self, chat_id: &str) -> bool {
+        self.remote_typing
+            .get(chat_id)
+            .is_some_and(|at| at.elapsed() < TYPING_TTL)
+    }
+
+    pub fn composer_height(&self) -> f32 {
+        let lines = self.composer.text().lines().count().clamp(1, 8);
+        34.0 + lines as f32 * 18.0
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Free helpers                                                              */
+/* ------------------------------------------------------------------------- */
+
+async fn load_media_bytes(
+    api: &ApiClient,
+    media_id: &str,
+    reveal: bool,
+    media_dir: Option<&std::path::Path>,
+) -> Result<Vec<u8>, String> {
+    if let Some(dir) = media_dir {
+        let suffix = if reveal { "reveal" } else { "normal" };
+        let path = dir.join(format!("{media_id}.{suffix}"));
+        if let Ok(bytes) = tokio::fs::read(&path).await {
+            return Ok(bytes);
+        }
+        let bytes = api
+            .download_media(media_id, reveal)
+            .await
+            .map_err(|error| error.user_message())?;
+        if tokio::fs::create_dir_all(dir).await.is_ok() {
+            let _ = tokio::fs::write(&path, &bytes).await;
+        }
+        return Ok(bytes);
+    }
+
+    api.download_media(media_id, reveal)
+        .await
+        .map_err(|error| error.user_message())
+}
+
+fn mime_for_path(path: &std::path::Path) -> (String, String) {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let (mime, kind) = match extension.as_str() {
+        "png" => ("image/png", "image"),
+        "jpg" | "jpeg" => ("image/jpeg", "image"),
+        "gif" => ("image/gif", "image"),
+        "webp" => ("image/webp", "image"),
+        "svg" => ("image/svg+xml", "image"),
+        "mp4" | "m4v" => ("video/mp4", "video"),
+        "mov" => ("video/quicktime", "video"),
+        "webm" => ("video/webm", "video"),
+        "mp3" => ("audio/mpeg", "audio"),
+        "m4a" => ("audio/mp4", "audio"),
+        "ogg" | "oga" => ("audio/ogg", "audio"),
+        "wav" => ("audio/wav", "audio"),
+        "pdf" => ("application/pdf", "document"),
+        "txt" => ("text/plain", "document"),
+        "webp_sticker" => ("image/webp", "sticker"),
+        _ => ("application/octet-stream", "document"),
+    };
+    (mime.to_owned(), kind.to_owned())
+}
+
+pub fn format_time(value: &str) -> String {
+    DateTime::parse_from_rfc3339(value)
+        .map(|time| time.with_timezone(&Local).format("%H:%M").to_string())
+        .unwrap_or_default()
+}
+
+pub fn format_day(value: &str) -> String {
+    DateTime::parse_from_rfc3339(value)
+        .map(|time| {
+            let local = time.with_timezone(&Local);
+            local.format("%A, %-d %B").to_string()
+        })
+        .unwrap_or_default()
+}
+
+pub fn day_key(value: &str) -> String {
+    DateTime::parse_from_rfc3339(value)
+        .map(|time| time.with_timezone(&Local).format("%Y-%m-%d").to_string())
+        .unwrap_or_default()
+}
+
+pub fn format_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.1} kB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+pub fn initials(name: &str) -> String {
+    let mut chars = name.chars().filter(|c| c.is_alphanumeric());
+    let first = chars.next().unwrap_or('?');
+    let second = chars.next().unwrap_or(' ');
+    if second == ' ' {
+        first.to_uppercase().to_string()
+    } else {
+        format!("{}{}", first.to_uppercase(), second.to_uppercase())
+    }
+}
+
+pub fn storage_label(mode: StorageMode) -> &'static str {
+    match mode {
+        StorageMode::Encrypted => "Encrypted at rest",
+        StorageMode::Plain => "Plain storage",
+    }
+}

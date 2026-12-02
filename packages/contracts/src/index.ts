@@ -150,6 +150,10 @@ export interface SessionResponse {
 
 export type ChatKind = "direct" | "group" | "channel" | "unknown";
 
+/**
+ * Public chat shape. The server tracks an internal `updated_at` column for
+ * `/sync`, but it is not part of this payload; use the sync `cursor`.
+ */
 export interface Chat {
   id: string;
   title: string;
@@ -171,6 +175,53 @@ export interface Chat {
 
 export interface ChatsResponse {
   chats: Chat[];
+}
+
+/** Bootstrap chat entry; `chat` is the public chat shape. */
+export interface ChatWithLastMessage {
+  chat: Chat;
+  last_message: Message | null;
+}
+
+/**
+ * Internal sync cursor column (`chats.updated_at`, `messages.updated_at`).
+ *
+ * Not part of the public `Chat` or `Message` payloads. Clients page with the
+ * `cursor` fields on `BootstrapResponse` and `SyncResponse` instead.
+ */
+export type InternalUpdatedAt = string;
+
+/** One-request client bootstrap. `chats` holds at most the first 500 entries. */
+export interface BootstrapResponse {
+  user: User;
+  chats: ChatWithLastMessage[];
+  contacts: Contact[];
+  whatsapp: WhatsAppStatus;
+  /** RFC 3339 with milliseconds; pass as `since` to `/sync`. */
+  cursor: string;
+  server_time: string;
+}
+
+/**
+ * Delta sync result.
+ *
+ * Rows are selected with `updated_at >= since`, so updates that share the
+ * cursor millisecond appear again. Merge idempotently by `id`.
+ */
+export interface SyncResponse {
+  chats: Chat[];
+  messages: Message[];
+  contacts: Contact[];
+  whatsapp: WhatsAppStatus;
+  /** Max `updated_at` among returned rows, or `since` when nothing changed. */
+  cursor: string;
+  /** True when the 500-message cap was hit; page with `cursor`. */
+  has_more: boolean;
+}
+
+export interface SyncQuery {
+  /** RFC 3339 timestamp, normally the previous response's `cursor`. */
+  since: string;
 }
 
 export type Direction = "incoming" | "outgoing";
