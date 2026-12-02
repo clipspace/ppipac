@@ -185,6 +185,18 @@ mobile client is React Native. Both will reuse `@ppipac/contracts` and the same
 vault format; the web client is the reference implementation for the PIN/DEK
 flow. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
+## CI
+
+The GitHub Actions workflow is kept as [`docs/ci.yml.example`](docs/ci.yml.example)
+until the `gh` token has the `workflow` scope. To enable it:
+
+```sh
+gh auth refresh -h github.com -s workflow
+mkdir -p .github/workflows
+cp docs/ci.yml.example .github/workflows/ci.yml
+git add .github/workflows/ci.yml && git commit -m "ci: add workflow" && git push
+```
+
 ## License
 
 AGPL-3.0-or-later. See `LICENSE` (added before the first public release).
