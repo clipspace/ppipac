@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = ["apps/server"]
+default-members = ["apps/server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/ppipac/ppipac"
+
+[workspace.dependencies]
+anyhow = "1.0"
+argon2 = { version = "0.5", features = ["std"] }
+axum = { version = "0.8", features = ["macros", "ws"] }
+base64 = "0.22"
+chacha20poly1305 = "0.10"
+chrono = { version = "0.4", features = ["serde"] }
+http = "1.1"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "multipart"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "chrono", "uuid", "json"] }
+thiserror = "2.0"
+tokio = { version = "1.40", features = ["full"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors", "trace", "limit", "request-id"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+uuid = { version = "1.10", features = ["v4", "serde"] }
+zeroize = { version = "1.8", features = ["derive"] }
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+codegen-units = 1
+panic = "abort"

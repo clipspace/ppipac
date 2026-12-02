@@ -1,0 +1,78 @@
+name: ppipac
+
+# Local self-hosted stack. TLS is expected to terminate in front of the web and
+# server ports (Caddy/nginx/Traefik/VPN). The bridge is never published.
+#
+# The default BRIDGE_TOKEN is for development only. Generate one with
+# `openssl rand -hex 32`, put it in .env, and restart both services.
+services:
+  server:
+    build:
+      context: .
+      dockerfile: apps/server/Dockerfile
+    environment:
+      PORT: "8080"
+      BIND_ADDR: 0.0.0.0
+      DATA_DIR: /data
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+      BRIDGE_URL: http://bridge:3001
+      BRIDGE_TOKEN: ${BRIDGE_TOKEN:-dev-only-insecure-token}
+      SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-30}
+      UNLOCK_IDLE_MINUTES: ${UNLOCK_IDLE_MINUTES:-15}
+      RUST_LOG: ${RUST_LOG:-info}
+      WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:3000}
+    volumes:
+      - ppipac-data:/data
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      bridge:
+        condition: service_healthy
+    restart: unless-stopped
+
+  bridge:
+    build:
+      context: .
+      dockerfile: services/whatsapp-bridge/Dockerfile
+    environment:
+      BRIDGE_PORT: "3001"
+      # Binds all interfaces *inside the container network only*. No port is
+      # published to the host. Local (non-Docker) runs bind 127.0.0.1.
+      BRIDGE_BIND_ADDR: 0.0.0.0
+      BRIDGE_TOKEN: ${BRIDGE_TOKEN:-dev-only-insecure-token}
+      LOG_LEVEL: ${BRIDGE_LOG_LEVEL:-info}
+      # Direct server address for internal events/creds. Never the public URL.
+      PUBLIC_URL: http://server:8080
+    expose:
+      - "3001"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3001/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080}
+    environment:
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - server
+    restart: unless-stopped
+
+volumes:
+  ppipac-data:

@@ -1,0 +1,13 @@
+.git
+target
+node_modules
+**/node_modules
+**/.next
+**/dist
+data
+.env
+.env.*
+*.db
+*.db-shm
+*.db-wal
+.DS_Store

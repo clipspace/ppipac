@@ -1,0 +1,1485 @@
+openapi: 3.1.0
+info:
+  title: ppipac API
+  version: 0.1.0
+  summary: Self-hosted universal messaging hub
+  description: |
+    Stable REST and WebSocket contract shared by the web, desktop, and mobile
+    clients.
+
+    Everything public lives under `/api/v1`. Requests and responses are JSON
+    unless noted. All endpoints except `register`, `login`, `health`, and the
+    WebSocket handshake require `Authorization: Bearer <token>`.
+
+    **Encryption note.** ppipac provides encryption at rest, not end-to-end
+    encryption. In encrypted mode the client generates the vault and unwraps
+    the DEK locally; the server receives the DEK only on `/auth/unlock`, keeps
+    it in memory, and can read plaintext while unlocked. See `docs/SECURITY.md`.
+  license:
+    name: AGPL-3.0-or-later
+    identifier: AGPL-3.0-or-later
+servers:
+  - url: http://localhost:8080
+    description: Local development
+  - url: https://ppipac.example.com
+    description: Self-hosted production (replace with your origin)
+security:
+  - bearerAuth: []
+tags:
+  - name: system
+    description: Health and protocol information
+  - name: auth
+    description: Accounts, sessions, and vault unlock
+  - name: chats
+    description: Conversations and messages
+  - name: media
+    description: Media upload and retrieval
+  - name: whatsapp
+    description: WhatsApp connection management
+  - name: websocket
+    description: Real-time events
+
+paths:
+  /api/v1/health:
+    get:
+      tags: [system]
+      operationId: getHealth
+      summary: Liveness probe
+      security: []
+      responses:
+        "200":
+          description: Server is running
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/auth/register:
+    post:
+      tags: [auth]
+      operationId: register
+      summary: Create an account
+      description: |
+        In `encrypted` mode the client generates the vault. The PIN, KEK, and
+        unwrapped DEK never reach the server during registration. In `plain`
+        mode no vault key material is used; the server stores data unencrypted.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+      responses:
+        "201":
+          description: Account created and session issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Authenticate and fetch the vault
+      description: |
+        Returns the vault so the client can derive the KEK from the PIN and
+        unwrap the DEK locally. The server never sees the PIN or KEK.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Authenticated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/auth/unlock:
+    post:
+      tags: [auth]
+      operationId: unlock
+      summary: Unlock the current session
+      description: |
+        The client sends the unwrapped DEK over TLS. The server verifies it
+        against `verifier_b64`, keeps a copy in memory, and auto-locks after
+        `UNLOCK_IDLE_MINUTES` of inactivity. Plain-mode users are always unlocked.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UnlockRequest"
+      responses:
+        "200":
+          description: Vault unlocked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UnlockResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/auth/lock:
+    post:
+      tags: [auth]
+      operationId: lock
+      summary: Lock the current session immediately
+      description: Zeroizes the in-memory DEK. Pending message content becomes unreadable until unlocked again.
+      responses:
+        "200":
+          description: Vault locked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LockResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: Invalidate the session token and lock the vault
+      responses:
+        "200":
+          description: Logged out
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/auth/session:
+    get:
+      tags: [auth]
+      operationId: getSession
+      summary: Current session and lock state
+      responses:
+        "200":
+          description: Session details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/chats:
+    get:
+      tags: [chats]
+      operationId: listChats
+      summary: List chats visible to the current user
+      responses:
+        "200":
+          description: Chats ordered by most recent activity
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/chats/{id}:
+    get:
+      tags: [chats]
+      operationId: getChat
+      summary: Get a single chat
+      parameters:
+        - $ref: "#/components/parameters/ChatId"
+      responses:
+        "200":
+          description: Chat
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Chat"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/chats/{id}/messages:
+    get:
+      tags: [chats]
+      operationId: listMessages
+      summary: List messages in a chat, newest first
+      description: |
+        `before` is an opaque cursor (a message id) for backwards pagination.
+        Messages that were deleted keep their encrypted content at rest; the API
+        returns `deleted: true` with `text` and `media` nulled unless
+        `include_deleted=1`, and view-once media only after an explicit reveal.
+      parameters:
+        - $ref: "#/components/parameters/ChatId"
+        - name: before
+          in: query
+          required: false
+          description: Return messages older than this message id.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: include_deleted
+          in: query
+          required: false
+          description: Include deleted content. Owner-only; returns 403 for other members.
+          schema:
+            type: string
+            enum: ["1"]
+      responses:
+        "200":
+          description: Page of messages
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessagePage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      tags: [chats]
+      operationId: sendMessage
+      summary: Send a text and/or media message
+      description: |
+        Upload media with `POST /media` first, then reference the returned ids in
+        `media_ids`. At least one of `text` or `media_ids` is required. The server
+        forwards outgoing messages through the bridge when WhatsApp is connected.
+      parameters:
+        - $ref: "#/components/parameters/ChatId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MessageCreate"
+      responses:
+        "201":
+          description: Message accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/messages/{id}:
+    patch:
+      tags: [chats]
+      operationId: editMessage
+      summary: Edit an outgoing text message
+      parameters:
+        - $ref: "#/components/parameters/MessageId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MessagePatch"
+      responses:
+        "200":
+          description: Updated message
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      tags: [chats]
+      operationId: deleteMessage
+      summary: Delete a message
+      description: |
+        Always a soft delete locally. `for_everyone=true` also asks WhatsApp to
+        revoke the message for all participants. Deleted content remains in
+        encrypted storage and can be revealed by the owner.
+      parameters:
+        - $ref: "#/components/parameters/MessageId"
+        - name: for_everyone
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: Message marked deleted; content hidden in the response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/messages/{id}/reveal:
+    post:
+      tags: [chats]
+      operationId: revealMessage
+      summary: Explicitly reveal deleted or view-once content
+      description: |
+        Owner-only. Returns the message with `text` / `media` populated and
+        `deleted: true` retained. Reveals are audited in `raw_metadata`.
+      parameters:
+        - $ref: "#/components/parameters/MessageId"
+      responses:
+        "200":
+          description: Revealed message
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/messages/{id}/viewed:
+    post:
+      tags: [chats]
+      operationId: markMessageViewed
+      summary: Mark a view-once message as viewed
+      description: |
+        Records `viewed_at`. After this call, view-once media is returned only
+        once and then becomes 410 unless the owner reveals it. Idempotent.
+      parameters:
+        - $ref: "#/components/parameters/MessageId"
+      responses:
+        "200":
+          description: View recorded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ViewedResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/media:
+    post:
+      tags: [media]
+      operationId: uploadMedia
+      summary: Upload media
+      description: |
+        Multipart upload. Files are encrypted on receipt in encrypted mode, with
+        the magic `PPIPAC1` and a per-file nonce. The response metadata is
+        embedded in messages via `media_ids`.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: The media file. Maximum size is server-configured.
+                kind:
+                  $ref: "#/components/schemas/MediaKind"
+                view_once:
+                  type: boolean
+                  default: false
+                  description: Archive and mark as view-once immediately.
+      responses:
+        "201":
+          description: Stored media metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MediaResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/media/{id}:
+    get:
+      tags: [media]
+      operationId: getMedia
+      summary: Download media
+      description: |
+        Returns decrypted bytes with the stored content type. View-once media is
+        served once after `POST /messages/{id}/viewed`; further requests return
+        410 until the owner reveals it.
+      parameters:
+        - $ref: "#/components/parameters/MediaId"
+      responses:
+        "200":
+          description: Media bytes
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/Gone"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/media/{id}/thumbnail:
+    get:
+      tags: [media]
+      operationId: getMediaThumbnail
+      summary: Download a generated thumbnail
+      parameters:
+        - $ref: "#/components/parameters/MediaId"
+      responses:
+        "200":
+          description: Thumbnail bytes
+          content:
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/whatsapp/session:
+    post:
+      tags: [whatsapp]
+      operationId: startWhatsAppSession
+      summary: Start the WhatsApp pairing flow
+      description: |
+        Asks the bridge to open (or resume) the Baileys session. Pairing QR data
+        arrives as a `whatsapp.qr` WebSocket event. Idempotent while pairing.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: Pairing started or already in progress
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WhatsAppStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/whatsapp/status:
+    get:
+      tags: [whatsapp]
+      operationId: getWhatsAppStatus
+      summary: WhatsApp connection status
+      responses:
+        "200":
+          description: Current bridge state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WhatsAppStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/whatsapp/logout:
+    post:
+      tags: [whatsapp]
+      operationId: logoutWhatsApp
+      summary: Unlink the WhatsApp account
+      description: Stops the bridge session and deletes stored encrypted credentials.
+      responses:
+        "200":
+          description: Disconnected and credentials removed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WhatsAppStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/whatsapp/contacts:
+    get:
+      tags: [whatsapp]
+      operationId: listWhatsAppContacts
+      summary: List synced WhatsApp contacts
+      responses:
+        "200":
+          description: Synced contacts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WhatsAppContactsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/ws:
+    get:
+      tags: [websocket]
+      operationId: connectWebSocket
+      summary: Real-time event stream
+      description: |
+        Upgrade to a WebSocket. Authenticate with `?token=<session-token>`
+        because browsers cannot set an `Authorization` header on WebSocket
+        handshakes. The server sends a `ready` event first, then the events
+        listed in `x-websocket-events`. The client may send `{"type":"ping"}`;
+        the server replies with `{"type":"pong"}` (transport-level ping/pong is
+        also used).
+
+        Reconnect with exponential backoff. Events carry no replay guarantee;
+        refetch chats/messages after reconnecting.
+      security: []
+      parameters:
+        - name: token
+          in: query
+          required: true
+          description: Session token from login/register.
+          schema:
+            type: string
+      responses:
+        "101":
+          description: Switching protocols
+          headers:
+            Upgrade:
+              schema:
+                type: string
+                const: websocket
+            Connection:
+              schema:
+                type: string
+                const: Upgrade
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+      x-websocket-events:
+        - ready
+        - message.new
+        - message.updated
+        - message.deleted
+        - chat.updated
+        - receipt
+        - presence
+        - typing
+        - whatsapp.qr
+        - whatsapp.status
+        - error
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
+      description: Opaque session token from register/login. Never put it in a URL except the WebSocket query parameter.
+
+  parameters:
+    ChatId:
+      name: id
+      in: path
+      required: true
+      description: Chat id
+      schema:
+        type: string
+        format: uuid
+    MessageId:
+      name: id
+      in: path
+      required: true
+      description: Message id
+      schema:
+        type: string
+        format: uuid
+    MediaId:
+      name: id
+      in: path
+      required: true
+      description: Media id
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    BadRequest:
+      description: Invalid request payload or parameters
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Unauthorized:
+      description: Missing, invalid, or expired session token
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Forbidden:
+      description: Authenticated but not allowed to perform this action
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    NotFound:
+      description: Resource does not exist or is not visible to this user
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Conflict:
+      description: Resource conflict, such as a taken username
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Locked:
+      description: Vault is locked; unlock before reading or writing content
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Gone:
+      description: View-once content has already been consumed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    PayloadTooLarge:
+      description: Upload exceeds the configured size limit
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    BadGateway:
+      description: The WhatsApp bridge is unavailable or returned an error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    InternalError:
+      description: Unexpected server error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+
+  schemas:
+    Health:
+      type: object
+      required: [status, version]
+      properties:
+        status:
+          type: string
+          const: ok
+        version:
+          type: string
+          description: Server version.
+
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: Stable machine-readable error code.
+              examples: [unauthorized, not_found, bad_request, conflict, locked, not_implemented, internal_error]
+            message:
+              type: string
+              description: Human-readable message safe to display or log.
+
+    StorageMode:
+      type: string
+      enum: [encrypted, plain]
+      description: |
+        `encrypted` means client-generated vault and encryption at rest.
+        `plain` stores chat content unencrypted.
+
+    User:
+      type: object
+      required: [id, username, storage_mode, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        username:
+          type: string
+        storage_mode:
+          $ref: "#/components/schemas/StorageMode"
+        created_at:
+          type: string
+          format: date-time
+
+    VaultKdf:
+      type: object
+      required: [algo, salt_b64, m_cost, t_cost, p_cost]
+      properties:
+        algo:
+          type: string
+          const: argon2id
+        salt_b64:
+          type: string
+          description: Base64-encoded Argon2id salt generated by the client.
+        m_cost:
+          type: integer
+          minimum: 8192
+          description: Memory cost in KiB (Argon2id `m`).
+        t_cost:
+          type: integer
+          minimum: 1
+          description: Iterations (Argon2id `t`).
+        p_cost:
+          type: integer
+          minimum: 1
+          description: Parallelism (Argon2id `p`).
+
+    EncryptedVault:
+      type: object
+      required: [version, mode, kdf, wrapped_dek_b64, verifier_b64]
+      properties:
+        version:
+          type: integer
+          const: 1
+        mode:
+          type: string
+          const: encrypted
+        kdf:
+          $ref: "#/components/schemas/VaultKdf"
+        wrapped_dek_b64:
+          type: string
+          description: Base64 of the 32-byte DEK wrapped with the PIN-derived KEK using XChaCha20-Poly1305.
+        verifier_b64:
+          type: string
+          description: Base64 of a client-generated verifier value used by the server to check a submitted DEK.
+
+    PlainVault:
+      type: object
+      required: [version, mode]
+      properties:
+        version:
+          type: integer
+          const: 1
+        mode:
+          type: string
+          const: plain
+
+    Vault:
+      oneOf:
+        - $ref: "#/components/schemas/EncryptedVault"
+        - $ref: "#/components/schemas/PlainVault"
+      discriminator:
+        propertyName: mode
+
+    RegisterRequest:
+      type: object
+      required: [username, password, storage_mode]
+      properties:
+        username:
+          type: string
+          minLength: 3
+          maxLength: 64
+          pattern: "^(?!\\.)[A-Za-z0-9._-]+$"
+          description: Used as a directory name; case-sensitive.
+        password:
+          type: string
+          minLength: 8
+          maxLength: 256
+          description: Hashed server-side with Argon2id. This is the account password, separate from the vault PIN.
+        storage_mode:
+          $ref: "#/components/schemas/StorageMode"
+        vault:
+          $ref: "#/components/schemas/Vault"
+      allOf:
+        - if:
+            properties:
+              storage_mode:
+                const: encrypted
+            required: [storage_mode]
+          then:
+            required: [vault]
+            properties:
+              vault:
+                $ref: "#/components/schemas/EncryptedVault"
+
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+
+    AuthResponse:
+      type: object
+      required: [user, token]
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+        token:
+          type: string
+          description: Opaque bearer token. Expires after `SESSION_TTL_DAYS`.
+
+    LoginResponse:
+      type: object
+      required: [user, token, vault]
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+        token:
+          type: string
+        vault:
+          $ref: "#/components/schemas/Vault"
+
+    UnlockRequest:
+      type: object
+      required: [dek_b64]
+      properties:
+        dek_b64:
+          type: string
+          contentEncoding: base64
+          description: Raw 32-byte DEK, base64-encoded. Sent over TLS only.
+
+    UnlockResponse:
+      type: object
+      required: [unlocked]
+      properties:
+        unlocked:
+          type: boolean
+          const: true
+
+    LockResponse:
+      type: object
+      required: [locked]
+      properties:
+        locked:
+          type: boolean
+          const: true
+
+    OkResponse:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+          const: true
+
+    SessionResponse:
+      type: object
+      required: [user, expires_at, locked]
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+        expires_at:
+          type: string
+          format: date-time
+        locked:
+          type: boolean
+          description: Always false in plain mode.
+
+    Chat:
+      type: object
+      required:
+        [id, title, kind, avatar_url, last_message_at, unread_count, archived, muted]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        kind:
+          type: string
+          enum: [direct, group, channel, unknown]
+        avatar_url:
+          type: [string, "null"]
+          format: uri
+        last_message_at:
+          type: [string, "null"]
+          format: date-time
+        unread_count:
+          type: integer
+          minimum: 0
+        archived:
+          type: boolean
+        muted:
+          type: boolean
+
+    ChatsResponse:
+      type: object
+      required: [chats]
+      properties:
+        chats:
+          type: array
+          items:
+            $ref: "#/components/schemas/Chat"
+
+    Direction:
+      type: string
+      enum: [incoming, outgoing]
+
+    MessageKind:
+      type: string
+      enum: [text, image, video, audio, document, sticker, system]
+
+    MediaKind:
+      type: string
+      enum: [image, video, audio, document, sticker]
+
+    DeliveryStatus:
+      type: string
+      enum: [pending, sent, delivered, read, failed]
+
+    MediaRef:
+      type: object
+      required:
+        [id, kind, mime_type, file_name, size_bytes, width, height, duration_ms, thumbnail_available]
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: "#/components/schemas/MediaKind"
+        mime_type:
+          type: string
+        file_name:
+          type: [string, "null"]
+        size_bytes:
+          type: integer
+          minimum: 0
+        width:
+          type: [integer, "null"]
+          minimum: 0
+        height:
+          type: [integer, "null"]
+          minimum: 0
+        duration_ms:
+          type: [integer, "null"]
+          minimum: 0
+        thumbnail_available:
+          type: boolean
+
+    Reaction:
+      type: object
+      required: [emoji, sender_id, timestamp]
+      properties:
+        emoji:
+          type: string
+          minLength: 1
+          maxLength: 16
+        sender_id:
+          type: string
+          format: uuid
+        timestamp:
+          type: string
+          format: date-time
+
+    Message:
+      type: object
+      description: |
+        Content fields (`text`, `media`) are null when `deleted` is true unless
+        the caller requested `include_deleted=1` or explicitly revealed the
+        message. `raw_metadata` is bridge-specific and must not be relied on.
+      required:
+        [id, chat_id, sender_id, direction, kind, text, media, timestamp, edited_at,
+         deleted, deleted_at, deleted_reason, view_once, viewed_at, reply_to,
+         reactions, status, raw_metadata]
+      properties:
+        id:
+          type: string
+          format: uuid
+        chat_id:
+          type: string
+          format: uuid
+        sender_id:
+          type: string
+          format: uuid
+        direction:
+          $ref: "#/components/schemas/Direction"
+        kind:
+          $ref: "#/components/schemas/MessageKind"
+        text:
+          type: [string, "null"]
+        media:
+          oneOf:
+            - $ref: "#/components/schemas/MediaRef"
+            - type: "null"
+        timestamp:
+          type: string
+          format: date-time
+        edited_at:
+          type: [string, "null"]
+          format: date-time
+        deleted:
+          type: boolean
+          description: Derived flag; true whenever `deleted_at` is set.
+        deleted_at:
+          type: [string, "null"]
+          format: date-time
+        deleted_reason:
+          type: [string, "null"]
+          examples: [deleted_for_everyone]
+        view_once:
+          type: boolean
+        viewed_at:
+          type: [string, "null"]
+          format: date-time
+        reply_to:
+          type: [string, "null"]
+          format: uuid
+        reactions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Reaction"
+        status:
+          $ref: "#/components/schemas/DeliveryStatus"
+        raw_metadata:
+          type: [object, "null"]
+          additionalProperties: true
+
+    MessagePage:
+      type: object
+      required: [messages, has_more, next_cursor]
+      properties:
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/Message"
+        has_more:
+          type: boolean
+        next_cursor:
+          type: [string, "null"]
+          description: Pass as `before` to fetch the next page.
+
+    MessageCreate:
+      type: object
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 65536
+        media_ids:
+          type: array
+          maxItems: 16
+          items:
+            type: string
+            format: uuid
+        reply_to:
+          type: string
+          format: uuid
+        view_once:
+          type: boolean
+          default: false
+      anyOf:
+        - required: [text]
+        - required: [media_ids]
+          properties:
+            media_ids:
+              minItems: 1
+
+    MessagePatch:
+      type: object
+      required: [text]
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 65536
+
+    ViewedResponse:
+      type: object
+      required: [viewed]
+      properties:
+        viewed:
+          type: boolean
+          const: true
+
+    MediaResponse:
+      type: object
+      required: [media]
+      properties:
+        media:
+          $ref: "#/components/schemas/MediaRef"
+
+    WhatsAppConnectionState:
+      type: string
+      enum: [disconnected, pairing, connected, error]
+
+    WhatsAppStatus:
+      type: object
+      required: [state, connected, phone_number, last_error, updated_at]
+      properties:
+        state:
+          $ref: "#/components/schemas/WhatsAppConnectionState"
+        connected:
+          type: boolean
+        phone_number:
+          type: [string, "null"]
+          description: E.164 phone number once paired.
+        last_error:
+          type: [string, "null"]
+        updated_at:
+          type: string
+          format: date-time
+
+    Contact:
+      type: object
+      required: [id, name, phone_number, avatar_url]
+      properties:
+        id:
+          type: string
+          description: WhatsApp JID or equivalent stable contact id.
+        name:
+          type: [string, "null"]
+        phone_number:
+          type: [string, "null"]
+        avatar_url:
+          type: [string, "null"]
+          format: uri
+
+    WhatsAppContactsResponse:
+      type: object
+      required: [contacts]
+      properties:
+        contacts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Contact"
+
+    ReadyEvent:
+      type: object
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          const: ready
+        data:
+          type: object
+          required: [version, protocol]
+          properties:
+            version:
+              type: string
+            protocol:
+              type: integer
+              const: 1
+            user_id:
+              type: [string, "null"]
+              format: uuid
+
+    MessageNewEvent:
+      type: object
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          const: message.new
+        data:
+          type: object
+          required: [message]
+          properties:
+            message:
+              $ref: "#/components/schemas/Message"
+
+    MessageUpdatedEvent:
+      type: object
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          const: message.updated
+        data:
+          type: object
+          required: [message]
+          properties:
+            message:
+              $ref: "#/components/schemas/Message"
+
+    MessageDeletedEvent:
+      type: object
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          const: message.deleted
+        data:
+          type: object
+          required: [message_id, chat_id, deleted_at, deleted_reason]
+          properties:
+            message_id:
+              type: string
+              format: uuid
+            chat_id:
+              type: string
+              format: uuid
+            deleted_at:
+              type: string
+              format: date-time
+            deleted_reason:
+              type: [string, "null"]
+
+    ChatUpdatedEvent:
+      type: object
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          const: chat.updated
+        data:
+          type: object
+          required: [chat]
+          properties:
+            chat:
+              $ref: "#/components/schemas/Chat"
+
+    ReceiptEvent:
+      type: object
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          const: receipt
+        data:
+          type: object
+          required: [chat_id, message_ids, status, timestamp]
+          properties:
+            chat_id:
+              type: string
+              format: uuid
+            message_ids:
+              type: array
+              minItems: 1
+              items:
+                type: string
+                format: uuid
+            status:
+              type: string
+              enum: [sent, delivered, read]
+            timestamp:
+              type: string
+              format: date-time
+
+    PresenceEvent:
+      type: object
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          const: presence
+        data:
+          type: object
+          required: [chat_id, user_id, status, timestamp]
+          properties:
+            chat_id:
+              type: string
+              format: uuid
+            user_id:
+              type: string
+              format: uuid
+            status:
+              type: string
+              enum: [online, offline]
+            timestamp:
+              type: string
+              format: date-time
+
+    TypingEvent:
+      type: object
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          const: typing
+        data:
+          type: object
+          required: [chat_id, user_id, is_typing, timestamp]
+          properties:
+            chat_id:
+              type: string
+              format: uuid
+            user_id:
+              type: string
+              format: uuid
+            is_typing:
+              type: boolean
+            timestamp:
+              type: string
+              format: date-time
+
+    WhatsAppQrEvent:
+      type: object
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          const: whatsapp.qr
+        data:
+          type: object
+          required: [qr, expires_at]
+          properties:
+            qr:
+              type: string
+              description: Raw pairing payload; render as a QR code client-side.
+            expires_at:
+              type: string
+              format: date-time
+
+    WhatsAppStatusEvent:
+      type: object
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          const: whatsapp.status
+        data:
+          $ref: "#/components/schemas/WhatsAppStatus"
+
+    WsErrorEvent:
+      type: object
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          const: error
+        data:
+          type: object
+          required: [code, message, request_id]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            request_id:
+              type: [string, "null"]
+
+    WsEvent:
+      oneOf:
+        - $ref: "#/components/schemas/ReadyEvent"
+        - $ref: "#/components/schemas/MessageNewEvent"
+        - $ref: "#/components/schemas/MessageUpdatedEvent"
+        - $ref: "#/components/schemas/MessageDeletedEvent"
+        - $ref: "#/components/schemas/ChatUpdatedEvent"
+        - $ref: "#/components/schemas/ReceiptEvent"
+        - $ref: "#/components/schemas/PresenceEvent"
+        - $ref: "#/components/schemas/TypingEvent"
+        - $ref: "#/components/schemas/WhatsAppQrEvent"
+        - $ref: "#/components/schemas/WhatsAppStatusEvent"
+        - $ref: "#/components/schemas/WsErrorEvent"
+      discriminator:
+        propertyName: type
+
+x-websocket-events:
+  envelope: "WsEvent"
+  path: /api/v1/ws
+  auth: session token as `?token=`
+  notes: |
+    Events are server-pushed. Clients may send `{"type":"ping"}` and receive
+    `{"type":"pong"}`. No replay: refetch state after reconnecting.

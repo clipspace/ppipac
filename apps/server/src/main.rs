@@ -1,0 +1,91 @@
+//! ppipac server entrypoint.
+//!
+//! Phase 0 exposes only the health endpoint and a WebSocket stub. The module
+//! layout mirrors the planned architecture so feature work can land without
+//! reorganising the crate.
+
+mod api;
+mod auth;
+mod bridge;
+mod config;
+mod crypto;
+mod db;
+mod error;
+mod models;
+mod state;
+mod storage;
+mod ws;
+
+use std::sync::Arc;
+
+use tokio::net::TcpListener;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+
+use crate::config::Config;
+use crate::state::AppState;
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let config = Config::from_env()?;
+    init_tracing(&config.rust_log);
+
+    let bind_addr = config.bind_addr.clone();
+    let port = config.port;
+    let data_dir = config.data_dir.clone();
+
+    let state = Arc::new(AppState::new(config)?);
+    let app = api::router(state.clone());
+
+    let listener = TcpListener::bind((bind_addr.as_str(), port)).await?;
+    tracing::info!(
+        addr = %listener.local_addr()?,
+        data_dir = %data_dir.display(),
+        "ppipac server listening"
+    );
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+
+    state.shutdown().await;
+    tracing::info!("ppipac server stopped");
+    Ok(())
+}
+
+fn init_tracing(filter: &str) {
+    let env_filter = tracing_subscriber::EnvFilter::try_new(filter)
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    tracing_subscriber::registry()
+        .with(env_filter)
+        .with(tracing_subscriber::fmt::layer().compact())
+        .init();
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        if let Err(error) = tokio::signal::ctrl_c().await {
+            tracing::error!(%error, "failed to listen for Ctrl+C");
+        }
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(error) => tracing::error!(%error, "failed to listen for SIGTERM"),
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+
+    tracing::info!("shutdown signal received");
+}
