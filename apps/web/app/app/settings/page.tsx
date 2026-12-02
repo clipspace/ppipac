@@ -5,6 +5,7 @@ import { useState } from "react";
 
 import { RequireAuth } from "@/components/auth/require-auth";
 import { ControlRoom, useControlRoom } from "@/components/control-room";
+import { InstanceSettings } from "@/components/instance-settings";
 import { useAuth } from "@/components/providers";
 import { useRealtime } from "@/components/realtime-provider";
 import { Button } from "@/components/ui/button";
@@ -81,6 +82,8 @@ function SettingsBody() {
               client.
             </p>
           </section>
+
+          <InstanceSettings />
 
           <section className="py-6">
             <h2 className="text-md font-semibold text-ink">Storage and encryption</h2>

@@ -8,8 +8,9 @@ info:
     clients.
 
     Everything public lives under `/api/v1`. Requests and responses are JSON
-    unless noted. All endpoints except `register`, `login`, `health`, and the
-    WebSocket handshake require `Authorization: Bearer <token>`.
+    unless noted. All endpoints except `GET /instance`, `POST /setup`,
+    `register`, `login`, `health`, and the WebSocket handshake require
+    `Authorization: Bearer <token>`. `PATCH /instance` is owner-only.
 
     **Encryption note.** ppipac provides encryption at rest, not end-to-end
     encryption. In encrypted mode the client generates the vault and unwraps
@@ -28,6 +29,8 @@ security:
 tags:
   - name: system
     description: Health and protocol information
+  - name: instance
+    description: First-run setup and instance-wide settings
   - name: auth
     description: Accounts, sessions, and vault unlock
   - name: chats
@@ -56,6 +59,85 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/instance:
+    get:
+      tags: [instance]
+      operationId: getInstance
+      summary: Public first-run state
+      description: |
+        Unauthenticated and secret-free. `registration_open` is true while
+        `user_count < max_users`. Clients use `setup_complete` to decide whether
+        to show first-run setup.
+      security: []
+      responses:
+        "200":
+          description: Instance settings and registration availability
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstanceResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      tags: [instance]
+      operationId: updateInstance
+      summary: Update instance settings (owner only)
+      description: |
+        Only the user whose `role` is `owner` may call this. Omitted fields keep
+        their current value. Raising `max_users` re-opens registration.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InstancePatch"
+      responses:
+        "200":
+          description: Updated instance settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstanceResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/setup:
+    post:
+      tags: [instance]
+      operationId: setupInstance
+      summary: First-run setup
+      description: |
+        Available only while the instance has no users and `setup_complete` is
+        false. Creates the first account as `owner`, stores the public URL and
+        user limit, and returns a session. Repeat calls return 409
+        `already_setup`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetupRequest"
+      responses:
+        "201":
+          description: Owner account created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/v1/auth/register:
     post:
       tags: [auth]
@@ -65,6 +147,9 @@ paths:
         In `encrypted` mode the client generates the vault. The PIN, KEK, and
         unwrapped DEK never reach the server during registration. In `plain`
         mode no vault key material is used; the server stores data unencrypted.
+
+        The first account on an empty instance becomes `owner`. Registration is
+        closed with 403 `registration_closed` once `user_count >= max_users`.
       security: []
       requestBody:
         required: true
@@ -81,6 +166,8 @@ paths:
                 $ref: "#/components/schemas/AuthResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
         "500":
@@ -685,6 +772,9 @@ paths:
       description: |
         Asks the bridge to open (or resume) the Baileys session. Pairing QR data
         arrives as a `whatsapp.qr` WebSocket event. Idempotent while pairing.
+
+        The bridge receives `INTERNAL_URL` (direct server address, bypassing the
+        reverse proxy), never the instance `public_url`.
       requestBody:
         required: false
         content:
@@ -933,10 +1023,49 @@ components:
             code:
               type: string
               description: Stable machine-readable error code.
-              examples: [unauthorized, not_found, bad_request, conflict, locked, not_implemented, internal_error]
+              examples: [unauthorized, not_found, bad_request, conflict, locked, registration_closed, already_setup, not_implemented, internal_error]
             message:
               type: string
               description: Human-readable message safe to display or log.
+
+    InstanceResponse:
+      type: object
+      required: [setup_complete, public_url, max_users, user_count, registration_open, version]
+      properties:
+        setup_complete:
+          type: boolean
+          description: True once first-run setup ran or any user exists.
+        public_url:
+          type: string
+          format: uri
+          description: Public web origin used for display and links. No secrets.
+        max_users:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          description: Hard server-side account limit.
+        user_count:
+          type: integer
+          minimum: 0
+          description: Current number of accounts.
+        registration_open:
+          type: boolean
+          description: True while `user_count < max_users`.
+        version:
+          type: string
+          description: Server version.
+
+    InstancePatch:
+      type: object
+      properties:
+        public_url:
+          type: string
+          format: uri
+          description: Absolute http(s) URL; normalized without a trailing slash.
+        max_users:
+          type: integer
+          minimum: 1
+          maximum: 1000
 
     StorageMode:
       type: string
@@ -945,9 +1074,14 @@ components:
         `encrypted` means client-generated vault and encryption at rest.
         `plain` stores chat content unencrypted.
 
+    UserRole:
+      type: string
+      enum: [owner, user]
+      description: The first account on an instance is `owner`; later accounts are `user`.
+
     User:
       type: object
-      required: [id, username, storage_mode, created_at]
+      required: [id, username, storage_mode, role, created_at]
       properties:
         id:
           type: string
@@ -956,6 +1090,8 @@ components:
           type: string
         storage_mode:
           $ref: "#/components/schemas/StorageMode"
+        role:
+          $ref: "#/components/schemas/UserRole"
         created_at:
           type: string
           format: date-time
@@ -1035,6 +1171,47 @@ components:
           minLength: 8
           maxLength: 256
           description: Hashed server-side with Argon2id. This is the account password, separate from the vault PIN.
+        storage_mode:
+          $ref: "#/components/schemas/StorageMode"
+        vault:
+          $ref: "#/components/schemas/Vault"
+      allOf:
+        - if:
+            properties:
+              storage_mode:
+                const: encrypted
+            required: [storage_mode]
+          then:
+            required: [vault]
+            properties:
+              vault:
+                $ref: "#/components/schemas/EncryptedVault"
+
+    SetupRequest:
+      type: object
+      required: [public_url, username, password, storage_mode]
+      properties:
+        public_url:
+          type: string
+          format: uri
+          description: |
+            Public web origin people use, absolute `http`/`https`, without a
+            trailing slash, query, or fragment. Stored for display and links.
+        max_users:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 1
+          description: Initial account limit. The owner can raise it later.
+        username:
+          type: string
+          minLength: 3
+          maxLength: 32
+          pattern: "^[a-z0-9_-]+$"
+        password:
+          type: string
+          minLength: 8
+          maxLength: 256
         storage_mode:
           $ref: "#/components/schemas/StorageMode"
         vault:

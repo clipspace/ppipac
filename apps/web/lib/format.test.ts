@@ -41,6 +41,8 @@ function message(overrides: Partial<Message> = {}): Message {
 }
 
 function chat(overrides: Partial<Chat> = {}): Chat {
+  // Older servers omit these; the helper keeps them out so the defensive
+  // fallbacks in chatSource/chatPreview are what the tests exercise.
   return {
     id: "10000000-0000-4000-8000-000000000001",
     title: "Alice",
@@ -51,7 +53,7 @@ function chat(overrides: Partial<Chat> = {}): Chat {
     archived: false,
     muted: false,
     ...overrides,
-  };
+  } as unknown as Chat;
 }
 
 describe("conversation grouping", () => {
@@ -97,7 +99,7 @@ describe("chat helpers", () => {
       ...chat(),
       source: "WhatsApp",
       last_message_preview: "The photos are in the shared folder.",
-    };
+    } as unknown as Chat;
     expect(chatSource(extended)).toBe("WhatsApp");
     expect(chatPreview(extended)).toBe("The photos are in the shared folder.");
   });

@@ -47,16 +47,37 @@ export interface Health {
   version: string;
 }
 
+/** First-run state of a self-hosted instance. Contains no secrets. */
+export interface InstanceResponse {
+  setup_complete: boolean;
+  public_url: string;
+  max_users: number;
+  user_count: number;
+  registration_open: boolean;
+  version: string;
+}
+
+/** Owner-only instance settings update. Omitted fields keep their value. */
+export interface InstancePatch {
+  public_url?: string;
+  max_users?: number;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Auth and vault                                                            */
 /* ------------------------------------------------------------------------- */
 
 export type StorageMode = "encrypted" | "plain";
 
+/** The first account on an instance is its owner. */
+export type UserRole = "owner" | "user";
+
 export interface User {
   id: string;
   username: string;
   storage_mode: StorageMode;
+  /** Optional in client fixtures; the server always returns it. */
+  role?: UserRole;
   created_at: string;
 }
 
@@ -106,6 +127,22 @@ export interface RegisterRequestEncrypted {
 }
 
 export type RegisterRequest = RegisterRequestPlain | RegisterRequestEncrypted;
+
+interface SetupRequestBase {
+  /** Public web origin, absolute http(s), no trailing slash. */
+  public_url: string;
+  /** Defaults to 1 and must be 1-1000. */
+  max_users?: number;
+  username: string;
+  password: string;
+}
+
+/** First-run setup. The created account is the instance owner. */
+export type SetupRequest = SetupRequestBase &
+  (
+    | { storage_mode: "plain"; vault?: PlainVault }
+    | { storage_mode: "encrypted"; vault: EncryptedVault }
+  );
 
 export interface LoginRequest {
   username: string;

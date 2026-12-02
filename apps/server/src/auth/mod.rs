@@ -18,14 +18,15 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use chrono::{DateTime, Utc};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Mutex as AsyncMutex, RwLock as AsyncRwLock};
+use url::Url;
 use uuid::Uuid;
 
-use crate::config::Config;
+use crate::config::{Config, DEFAULT_MAX_USERS, MAX_USERS_LIMIT};
 use crate::crypto::{self, UserKey};
 use crate::db::Database;
 use crate::error::AppError;
-use crate::models::{now, now_ms, StorageMode, User, Vault};
+use crate::models::{now, now_ms, InstanceSettings, StorageMode, User, UserRole, Vault};
 use crate::storage::{self, UserPaths};
 
 const TOKEN_PREFIX: &str = "pp_";
@@ -282,6 +283,22 @@ pub struct LoginInput {
     pub password: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct SetupInput {
+    pub public_url: String,
+    #[serde(default = "default_max_users")]
+    pub max_users: u32,
+    pub username: String,
+    pub password: String,
+    pub storage_mode: StorageMode,
+    #[serde(default)]
+    pub vault: Option<Vault>,
+}
+
+const fn default_max_users() -> u32 {
+    DEFAULT_MAX_USERS
+}
+
 #[derive(Debug, Serialize)]
 pub struct AuthResponse {
     pub user: User,
@@ -313,6 +330,9 @@ pub struct AuthService {
     db: Arc<Database>,
     config: Config,
     unlocks: Arc<UnlockRegistry>,
+    instance: Arc<AsyncRwLock<InstanceSettings>>,
+    /// Serializes registration and setup so the user limit cannot be raced.
+    registration: AsyncMutex<()>,
     limiter: RateLimiter,
 }
 
@@ -326,11 +346,18 @@ impl std::fmt::Debug for AuthService {
 }
 
 impl AuthService {
-    pub fn new(db: Arc<Database>, config: Config, unlocks: Arc<UnlockRegistry>) -> Self {
+    pub fn new(
+        db: Arc<Database>,
+        config: Config,
+        unlocks: Arc<UnlockRegistry>,
+        instance: Arc<AsyncRwLock<InstanceSettings>>,
+    ) -> Self {
         Self {
             db,
             config,
             unlocks,
+            instance,
+            registration: AsyncMutex::new(()),
             limiter: RateLimiter::new(20, Duration::from_secs(60)),
         }
     }
@@ -343,6 +370,115 @@ impl AuthService {
         }
         validate_username(&input.username)?;
         validate_password(&input.password)?;
+
+        let _registration = self.registration.lock().await;
+        let mut instance = self.instance.read().await.clone();
+        let user_count = self.db.count_users().await?;
+
+        // Migration edge: a user exists but the flag was never flipped.
+        if user_count > 0 && !instance.setup_complete {
+            instance = self
+                .db
+                .update_instance(&instance.public_url, instance.max_users, true)
+                .await?;
+            *self.instance.write().await = instance.clone();
+        }
+
+        let role = if user_count == 0 {
+            UserRole::Owner
+        } else if user_count >= instance.max_users {
+            return Err(registration_closed());
+        } else {
+            UserRole::User
+        };
+
+        let response = self.create_account(input, role).await?;
+        if role == UserRole::Owner {
+            let updated = self
+                .db
+                .update_instance(&instance.public_url, instance.max_users, true)
+                .await?;
+            *self.instance.write().await = updated;
+        }
+        Ok(response)
+    }
+
+    /// First-run setup: create the owner and persist the instance settings.
+    ///
+    /// The user is created first. If the instance update fails, the user row,
+    /// its sessions (ON DELETE CASCADE), and its storage directory are removed.
+    pub async fn setup(&self, input: SetupInput) -> Result<AuthResponse, AppError> {
+        let _registration = self.registration.lock().await;
+        let stored = self.db.get_instance().await?;
+        let runtime = self.instance.read().await.clone();
+        let user_count = self.db.count_users().await?;
+        if user_count != 0 || stored.setup_complete || runtime.setup_complete {
+            return Err(AppError::conflict_code(
+                "already_setup",
+                "this instance has already been set up",
+            ));
+        }
+
+        validate_username(&input.username)?;
+        validate_password(&input.password)?;
+        let public_url = validate_public_url(&input.public_url)?;
+        validate_max_users(input.max_users)?;
+
+        let response = self
+            .create_account(
+                RegisterInput {
+                    username: input.username,
+                    password: input.password,
+                    storage_mode: input.storage_mode,
+                    vault: input.vault,
+                },
+                UserRole::Owner,
+            )
+            .await?;
+
+        match self
+            .db
+            .update_instance(&public_url, input.max_users, true)
+            .await
+        {
+            Ok(updated) => {
+                *self.instance.write().await = updated;
+                Ok(response)
+            }
+            Err(error) => {
+                let _ = self.db.delete_user(response.user.id).await;
+                if let Ok(paths) = UserPaths::new(&self.config.data_dir, &response.user.username) {
+                    let _ = std::fs::remove_dir_all(paths.root());
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Persist owner-edited instance settings and refresh the runtime copy.
+    /// Callers are responsible for the owner authorization check.
+    pub async fn update_instance_settings(
+        &self,
+        public_url: Option<String>,
+        max_users: Option<u32>,
+    ) -> Result<InstanceSettings, AppError> {
+        let _registration = self.registration.lock().await;
+        let current = self.instance.read().await.clone();
+        let public_url = public_url.unwrap_or(current.public_url);
+        let max_users = max_users.unwrap_or(current.max_users);
+        let updated = self
+            .db
+            .update_instance(&public_url, max_users, current.setup_complete)
+            .await?;
+        *self.instance.write().await = updated.clone();
+        Ok(updated)
+    }
+
+    async fn create_account(
+        &self,
+        input: RegisterInput,
+        role: UserRole,
+    ) -> Result<AuthResponse, AppError> {
         let vault = validate_vault(input.storage_mode, input.vault)?;
 
         let password_hash = hash_password(&input.password)
@@ -354,6 +490,7 @@ impl AuthService {
                 &input.username,
                 &password_hash,
                 input.storage_mode,
+                role,
                 now_ms(),
             )
             .await?;
@@ -542,6 +679,53 @@ pub fn validate_password(password: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+pub fn validate_max_users(max_users: u32) -> Result<(), AppError> {
+    if !(1..=MAX_USERS_LIMIT).contains(&max_users) {
+        return Err(AppError::bad_request(format!(
+            "max_users must be between 1 and {MAX_USERS_LIMIT}"
+        )));
+    }
+    Ok(())
+}
+
+/// Validate and normalize the address people use to reach the web app.
+///
+/// The URL must be absolute `http`/`https`, contain a host, and carry no
+/// credentials, query, or fragment. Trailing slashes are trimmed before it is
+/// stored, so links built from it never double up.
+pub fn validate_public_url(value: &str) -> Result<String, AppError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::bad_request("public_url must not be empty"));
+    }
+    let parsed = Url::parse(trimmed)
+        .map_err(|_| AppError::bad_request("public_url must be an absolute http or https URL"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(AppError::bad_request("public_url must use http or https"));
+    }
+    if parsed.host_str().is_none() {
+        return Err(AppError::bad_request("public_url must include a host"));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(AppError::bad_request(
+            "public_url must not contain credentials",
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(AppError::bad_request(
+            "public_url must not contain a query or fragment",
+        ));
+    }
+    Ok(trimmed.trim_end_matches('/').to_owned())
+}
+
+fn registration_closed() -> AppError {
+    AppError::forbidden_code(
+        "registration_closed",
+        "Registration is closed. Ask the owner to raise the user limit.",
+    )
+}
+
 fn validate_vault(mode: StorageMode, vault: Option<Vault>) -> Result<Vault, AppError> {
     match mode {
         StorageMode::Plain => match vault {
@@ -637,9 +821,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let config = Config::test(dir.path());
         let db = Arc::new(Database::connect(&config).await.expect("db"));
+        let instance = Arc::new(AsyncRwLock::new(db.get_instance().await.expect("instance")));
         let (events, _) = broadcast::channel(16);
         let unlocks = Arc::new(UnlockRegistry::new(Duration::from_mins(15), events));
-        let service = Arc::new(AuthService::new(db, config, unlocks));
+        let service = Arc::new(AuthService::new(db, config, unlocks, instance));
         (dir, service)
     }
 
@@ -683,6 +868,7 @@ mod tests {
             .await
             .expect("register");
         assert_eq!(response.user.username, "alice");
+        assert_eq!(response.user.role, UserRole::Owner);
 
         let login = service
             .login(LoginInput {
@@ -745,5 +931,86 @@ mod tests {
         assert!(
             validate_vault(StorageMode::Encrypted, Some(encrypted_vault(&key, "alice"))).is_ok()
         );
+    }
+
+    #[test]
+    fn validates_and_normalizes_public_urls() {
+        assert_eq!(
+            validate_public_url("https://chat.example.com/").expect("url"),
+            "https://chat.example.com"
+        );
+        assert_eq!(
+            validate_public_url("http://127.0.0.1:8080").expect("url"),
+            "http://127.0.0.1:8080"
+        );
+        for invalid in [
+            "",
+            "chat.example.com",
+            "ftp://chat.example.com",
+            "https://chat.example.com/?x=1",
+            "https://chat.example.com/#frag",
+            "https://user:pass@chat.example.com",
+        ] {
+            assert!(validate_public_url(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn validates_the_user_limit() {
+        assert!(validate_max_users(1).is_ok());
+        assert!(validate_max_users(1000).is_ok());
+        assert!(validate_max_users(0).is_err());
+        assert!(validate_max_users(1001).is_err());
+    }
+
+    #[tokio::test]
+    async fn setup_can_only_run_once() {
+        let (_dir, service) = service().await;
+        let setup = SetupInput {
+            public_url: "https://chat.example.com".to_owned(),
+            max_users: 2,
+            username: "admin".to_owned(),
+            password: "correct horse".to_owned(),
+            storage_mode: StorageMode::Plain,
+            vault: None,
+        };
+        let response = service.setup(setup).await.expect("setup");
+        assert_eq!(response.user.role, UserRole::Owner);
+
+        let again = SetupInput {
+            public_url: "https://other.example.com".to_owned(),
+            max_users: 2,
+            username: "other".to_owned(),
+            password: "correct horse".to_owned(),
+            storage_mode: StorageMode::Plain,
+            vault: None,
+        };
+        let error = service.setup(again).await.expect_err("second setup");
+        assert_eq!(error.code(), "already_setup");
+    }
+
+    #[tokio::test]
+    async fn registration_stops_at_the_user_limit() {
+        let (_dir, service) = service().await;
+        service
+            .register(RegisterInput {
+                username: "first".to_owned(),
+                password: "correct horse".to_owned(),
+                storage_mode: StorageMode::Plain,
+                vault: None,
+            })
+            .await
+            .expect("first");
+
+        let error = service
+            .register(RegisterInput {
+                username: "second".to_owned(),
+                password: "correct horse".to_owned(),
+                storage_mode: StorageMode::Plain,
+                vault: None,
+            })
+            .await
+            .expect_err("second registration");
+        assert_eq!(error.code(), "registration_closed");
     }
 }

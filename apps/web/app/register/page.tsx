@@ -7,13 +7,19 @@ import type { StorageMode } from "@ppipac/contracts";
 
 import { AuthShell } from "@/components/auth/auth-shell";
 import { GuestOnly } from "@/components/auth/require-auth";
+import { StorageModeFieldset } from "@/components/auth/storage-mode-fieldset";
+import { useInstance } from "@/components/instance-provider";
 import { authErrorMessage, useAuth } from "@/components/providers";
-import { Button } from "@/components/ui/button";
+import { Button, buttonClass } from "@/components/ui/button";
 import { Field, inputClass } from "@/components/ui/field";
+import { isApiError } from "@/lib/api";
 import { PIN_MIN_LENGTH, pinStrength } from "@/lib/crypto";
+import {
+  REGISTRATION_CLOSED_MESSAGE,
+  registrationGate,
+  validateUsername,
+} from "@/lib/instance";
 import { consumeReturnTo } from "@/lib/storage";
-
-const USERNAME_PATTERN = /^(?!\.)[A-Za-z0-9._-]+$/;
 
 export default function RegisterPage() {
   return (
@@ -26,6 +32,7 @@ export default function RegisterPage() {
 function RegisterForm() {
   const { register } = useAuth();
   const router = useRouter();
+  const { instance, refresh } = useInstance();
   const [mode, setMode] = useState<StorageMode>("encrypted");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -34,17 +41,15 @@ function RegisterForm() {
   const [pinConfirm, setPinConfirm] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [raceClosed, setRaceClosed] = useState(false);
 
   const strength = useMemo(() => pinStrength(pin), [pin]);
+  const gate = registrationGate(instance);
+  const closed = gate === "closed" || raceClosed;
 
   function validate(): string | null {
-    const name = username.trim();
-    if (name.length < 3 || name.length > 64) {
-      return "Use a username between 3 and 64 characters.";
-    }
-    if (!USERNAME_PATTERN.test(name)) {
-      return "Use letters, numbers, dots, dashes, or underscores. Do not start with a dot.";
-    }
+    const nameProblem = validateUsername(username);
+    if (nameProblem) return nameProblem;
     if (password.length < 8) return "Use a password of at least 8 characters.";
     if (password !== passwordConfirm) return "The passwords do not match.";
     if (mode === "encrypted") {
@@ -77,9 +82,45 @@ function RegisterForm() {
       const returnTo = consumeReturnTo();
       router.replace(result.locked ? "/unlock" : (returnTo ?? "/app"));
     } catch (cause) {
+      if (
+        isApiError(cause) &&
+        (cause.code === "registration_closed" || cause.status === 403)
+      ) {
+        setRaceClosed(true);
+        void refresh();
+        return;
+      }
       setError(authErrorMessage(cause));
       setPending(false);
     }
+  }
+
+  if (closed) {
+    return (
+      <AuthShell
+        title="Registration closed"
+        lede="This ppipac server is not accepting new accounts right now."
+        aside={
+          <p>
+            Existing accounts can still sign in. The owner can raise the limit
+            from Settings.
+          </p>
+        }
+      >
+        <div className="space-y-5">
+          <p className="border-l-2 border-signal pl-3 text-sm leading-6 text-ink">
+            {REGISTRATION_CLOSED_MESSAGE}
+          </p>
+          <p className="text-xs leading-5 text-moss">
+            Only new registrations are paused. Existing accounts can still sign
+            in and use the server.
+          </p>
+          <Link href="/login" className={buttonClass("primary", "md", "w-full")}>
+            Go to sign in
+          </Link>
+        </div>
+      </AuthShell>
+    );
   }
 
   return (
@@ -150,74 +191,7 @@ function RegisterForm() {
           />
         </Field>
 
-        <div className="border-t border-rule pt-5">
-          <p className="text-sm leading-6 text-ink">
-            Choose how this server stores your messages.
-          </p>
-          <p className="mt-1 text-xs leading-5 text-moss">
-            Encrypted mode encrypts content at rest. While the vault is unlocked,
-            the server can read messages to sync them with WhatsApp. Plain mode
-            does not encrypt stored content at all.
-          </p>
-
-          <fieldset className="mt-4">
-            <legend className="text-xs font-semibold text-ink">Storage</legend>
-            <div className="mt-2 space-y-2">
-              <label
-                className={`flex cursor-pointer items-start gap-3 border px-3 py-3 transition-colors ${
-                  mode === "encrypted"
-                    ? "border-ink bg-paper"
-                    : "border-rule hover:bg-paper"
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="storage-mode"
-                  value="encrypted"
-                  checked={mode === "encrypted"}
-                  onChange={() => setMode("encrypted")}
-                  className="mt-1 h-4 w-4 accent-ink"
-                />
-                <span className="min-w-0">
-                  <span className="block text-sm font-semibold text-ink">
-                    Encrypted at rest
-                  </span>
-                  <span className="mt-0.5 block text-xs leading-5 text-moss">
-                    A PIN you choose derives the key on this device. There is no
-                    recovery if you lose it. The server holds the key in memory
-                    while unlocked.
-                  </span>
-                </span>
-              </label>
-
-              <label
-                className={`flex cursor-pointer items-start gap-3 border px-3 py-3 transition-colors ${
-                  mode === "plain"
-                    ? "border-ink bg-paper"
-                    : "border-rule hover:bg-paper"
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="storage-mode"
-                  value="plain"
-                  checked={mode === "plain"}
-                  onChange={() => setMode("plain")}
-                  className="mt-1 h-4 w-4 accent-ink"
-                />
-                <span className="min-w-0">
-                  <span className="block text-sm font-semibold text-ink">
-                    Plain, unencrypted
-                  </span>
-                  <span className="mt-0.5 block text-xs leading-5 text-moss">
-                    Anyone who can read the server files can read your messages.
-                    No PIN is needed, and there is no vault to lock.
-                  </span>
-                </span>
-              </label>
-            </div>
-          </fieldset>
-        </div>
+        <StorageModeFieldset mode={mode} onChange={setMode} />
 
         {mode === "encrypted" ? (
           <div className="space-y-5 border-t border-rule pt-5">

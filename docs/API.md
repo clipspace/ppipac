@@ -7,8 +7,9 @@ bridge protocol (not part of the public API).
 
 - Base URL: `http://localhost:8080` (dev), `/api/v1` prefix.
 - Content type: `application/json`, except media upload/download.
-- Auth: `Authorization: Bearer <token>`; only `register`, `login`, `health`, and
-  the WebSocket handshake are unauthenticated.
+- Auth: `Authorization: Bearer <token>`; only `GET /instance`, `POST /setup`,
+  `register`, `login`, `health`, and the WebSocket handshake are unauthenticated.
+  `PATCH /instance` is owner-only.
 - Timestamps: RFC 3339. Ids: UUID strings.
 - Errors: `{ "error": { "code": "…", "message": "…" } }`.
 
@@ -19,6 +20,9 @@ bridge protocol (not part of the public API).
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
 | GET | `/api/v1/health` | no | Liveness; `{status,version}` |
+| GET | `/api/v1/instance` | no | First-run state, public URL, user limit, registration availability |
+| POST | `/api/v1/setup` | no | First-run setup; creates the owner and stores instance settings |
+| PATCH | `/api/v1/instance` | owner | Change `public_url` and/or `max_users` |
 | POST | `/api/v1/auth/register` | no | Create account; client-generated vault for encrypted mode |
 | POST | `/api/v1/auth/login` | no | Password login; returns user, token, and vault |
 | POST | `/api/v1/auth/unlock` | yes | Send DEK over TLS; verifies and caches it in memory |
@@ -68,6 +72,97 @@ Browsers cannot set an `Authorization` header on a WebSocket handshake, hence
 the query token. Keep session lifetimes short and redact the query from proxy
 logs.
 
+## First-run setup and instance settings
+
+A fresh database starts with `setup_complete = false`, `user_count = 0`, and
+`registration_open = true`. The web app calls the public endpoint first:
+
+```http
+GET /api/v1/instance
+```
+
+```json
+{
+  "setup_complete": false,
+  "public_url": "http://127.0.0.1:8080",
+  "max_users": 1,
+  "user_count": 0,
+  "registration_open": true,
+  "version": "0.1.0"
+}
+```
+
+`GET /api/v1/instance` is public and contains no secrets. `registration_open`
+is `user_count < max_users`. `PUBLIC_URL` seeds `public_url` before setup;
+`MAX_USERS` seeds the limit (default `1`, allowed range `1..=1000`). Once setup
+runs, the database values win.
+
+When `setup_complete` is false and no users exist, the web app posts:
+
+```http
+POST /api/v1/setup
+Content-Type: application/json
+
+{
+  "public_url": "https://chat.example.com",
+  "max_users": 1,
+  "username": "admin",
+  "password": "…",
+  "storage_mode": "encrypted",
+  "vault": { "…": "same client-generated vault as /auth/register" }
+}
+```
+
+`201` returns the normal auth shape, with `"role": "owner"` on the user and a
+session token. The first account is always the owner.
+
+- `public_url` must be an absolute `http` or `https` URL with a host. It must
+  not contain credentials, a query, or a fragment; trailing slashes are trimmed
+  before it is stored. It is the address people use for display and links.
+- `max_users` must be `1..=1000`.
+- Setup can run only once. A second call returns `409` with
+  `error.code = "already_setup"`.
+
+The owner changes settings later:
+
+```http
+PATCH /api/v1/instance
+Authorization: Bearer pp_…
+
+{ "max_users": 3 }
+```
+
+Both fields are optional; omitted fields keep their value. Non-owners get `403`.
+The response is the same shape as `GET /api/v1/instance`.
+
+### Registration limit
+
+Desktop and mobile clients keep using `POST /api/v1/auth/register`; they do not
+need `/setup`. The web app uses `/setup` because it also needs to collect the
+domain and user limit.
+
+The server enforces the limit on every registration:
+
+- `user_count == 0`: the first account is created as `owner`.
+- `user_count >= max_users`: `403` with `error.code = "registration_closed"`
+  and a message telling the user to ask the owner to raise the limit. No user
+  row or directory is created.
+- Otherwise: the account is created as `user`.
+
+The owner can raise `max_users` from the web settings to re-open registration.
+
+### Public URL vs internal URL
+
+`public_url` is the address people use (for example
+`https://chat.example.com`). It is stored per instance and exposed by
+`GET /api/v1/instance`.
+
+`INTERNAL_URL` is a server-only setting for the WhatsApp bridge
+(`http://127.0.0.1:8080` locally, `http://server:8080` in Docker Compose). The
+bridge must call the server directly because reverse proxies block
+`/internal/*`; it must never use `public_url`. `POST /api/v1/whatsapp/session`
+sends `{INTERNAL_URL}/internal/bridge/events` and `INTERNAL_URL` to the bridge.
+
 ## Examples
 
 ### Register (encrypted mode)
@@ -104,6 +199,7 @@ Content-Type: application/json
     "id": "2f1c…",
     "username": "alice",
     "storage_mode": "encrypted",
+    "role": "owner",
     "created_at": "2026-12-02T18:00:00Z"
   },
   "token": "pp_…"
@@ -446,10 +542,11 @@ an unlocked vault.
 
 ### Bridge → server
 
-Base URL: the bridge's `PUBLIC_URL`, which must point directly at the server
-(`http://127.0.0.1:8080` locally, `http://server:8080` in Compose). It is
-deliberately not the public internet origin; the reverse proxy must block
-`/internal/*` from outside. Broadcast events:
+Base URL: the server sends `INTERNAL_URL` in `StartSessionRequest`
+(`http://127.0.0.1:8080` locally, `http://server:8080` in Compose). It must
+point directly at the server and is deliberately not the public internet
+origin; the reverse proxy must block `/internal/*` from outside. Broadcast
+events:
 
 ```http
 POST /internal/bridge/events

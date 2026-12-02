@@ -29,14 +29,17 @@ const username = `ui${Date.now().toString(36)}`;
 const password = "correct horse battery";
 const pin = "correct horse battery staple";
 
-await page.goto(`${WEB}/register`, { waitUntil: "networkidle" });
-await page.screenshot({ path: `${SHOTS}/register-1280.png`, fullPage: true });
-await page.fill("#register-username", username);
-await page.fill("#register-password", password);
-await page.fill("#register-password-confirm", password);
-await page.fill("#register-pin", pin);
-await page.fill("#register-pin-confirm", pin);
-await page.getByRole("button", { name: "Create account" }).click();
+await page.goto(`${WEB}/setup`, { waitUntil: "networkidle" });
+await page.locator("#setup-username").waitFor({ timeout: 30_000 });
+await page.screenshot({ path: `${SHOTS}/setup-1280.png`, fullPage: true });
+await page.fill("#setup-public-url", WEB);
+await page.fill("#setup-max-users", "1");
+await page.fill("#setup-username", username);
+await page.fill("#setup-password", password);
+await page.fill("#setup-password-confirm", password);
+await page.fill("#setup-pin", pin);
+await page.fill("#setup-pin-confirm", pin);
+await page.getByRole("button", { name: "Finish setup" }).click();
 await page.waitForURL((url) => url.pathname === "/app" || url.pathname === "/unlock", {
   timeout: 60_000,
 });
@@ -45,7 +48,7 @@ if (new URL(page.url()).pathname === "/unlock") {
   await page.getByRole("button", { name: /unlock/i }).click();
   await page.waitForURL("**/app", { timeout: 30_000 });
 }
-assert(new URL(page.url()).pathname === "/app", "encrypted registration unlocks and lands in the workspace");
+assert(new URL(page.url()).pathname === "/app", "first-run setup creates the owner and opens the workspace");
 await page.getByText("No conversations yet.").first().waitFor({ timeout: 15_000 });
 console.log("ok - empty workspace state is rendered");
 
@@ -58,7 +61,12 @@ const apiSession = await fetch(`${API}/auth/session`, {
   headers: { authorization: `Bearer ${token}` },
 }).then((response) => response.json());
 assert(apiSession.locked === false, "server reports the vault unlocked");
+assert(apiSession.user.role === "owner", "the first user is the instance owner");
 const userId = apiSession.user.id;
+
+const instance = await fetch(`${API}/instance`).then((response) => response.json());
+assert(instance.setup_complete === true, "instance is marked as set up");
+assert(instance.max_users === 1 && instance.user_count === 1, "user limit is 1 with one owner");
 
 const start = await fetch(`${API}/whatsapp/session`, {
   method: "POST",
@@ -126,13 +134,29 @@ await page.screenshot({ path: `${SHOTS}/workspace-768.png`, fullPage: true });
 await page.setViewportSize({ width: 360, height: 780 });
 await page.screenshot({ path: `${SHOTS}/workspace-360.png`, fullPage: true });
 
+// Owner-only instance settings: raise the limit, then close registration again.
+await page.setViewportSize({ width: 1280, height: 900 });
+await page.goto(`${WEB}/app/settings`, { waitUntil: "networkidle" });
+await page.getByText("Instance").first().waitFor({ timeout: 15_000 });
+assert(await page.locator("#instance-max-users").isVisible(), "owner sees instance settings");
+await page.fill("#instance-max-users", "2");
+await page.getByRole("button", { name: "Save instance settings" }).click();
+await page.waitForTimeout(1_000);
+const raised = await fetch(`${API}/instance`).then((response) => response.json());
+assert(raised.max_users === 2, "owner raises the user limit to 2");
+await page.fill("#instance-max-users", "1");
+await page.getByRole("button", { name: "Save instance settings" }).click();
+await page.waitForTimeout(1_000);
+const closed = await fetch(`${API}/instance`).then((response) => response.json());
+assert(closed.max_users === 1 && closed.registration_open === false, "owner closes registration again");
+await page.screenshot({ path: `${SHOTS}/settings-1280.png`, fullPage: true });
+
 // Lock and unlock state.
 await fetch(`${API}/auth/lock`, {
   method: "POST",
   headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
   body: "{}",
 });
-await page.setViewportSize({ width: 1280, height: 900 });
 await page.goto(`${WEB}/app`, { waitUntil: "networkidle" });
 await page.waitForURL("**/unlock", { timeout: 15_000 }).catch(() => {});
 await page.screenshot({ path: `${SHOTS}/unlock-1280.png`, fullPage: true });
@@ -142,6 +166,15 @@ if (new URL(page.url()).pathname === "/unlock") {
   await page.waitForURL("**/app", { timeout: 30_000 });
   assert(true, "locked vault unlocks again from the PIN screen");
 }
+
+// Registration is closed at the user limit: clear the session and try to register.
+await page.evaluate(() => sessionStorage.clear());
+await page.goto(`${WEB}/register`, { waitUntil: "networkidle" });
+await page.getByText("Registration is closed. Ask the owner to raise the user limit.").first().waitFor({
+  timeout: 15_000,
+});
+assert(true, "registration is closed at the user limit");
+await page.screenshot({ path: `${SHOTS}/register-closed-1280.png`, fullPage: true });
 
 await page.goto(`${WEB}/login`, { waitUntil: "networkidle" });
 await page.screenshot({ path: `${SHOTS}/login-1280.png`, fullPage: true });

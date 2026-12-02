@@ -5,6 +5,8 @@ import {
   type ChatsResponse,
   type ErrorEnvelope,
   type Health,
+  type InstancePatch,
+  type InstanceResponse,
   type LockResponse,
   type LoginRequest,
   type LoginResponse,
@@ -19,6 +21,7 @@ import {
   type OkResponse,
   type RegisterRequest,
   type SessionResponse,
+  type SetupRequest,
   type UnlockRequest,
   type UnlockResponse,
   type ViewedResponse,
@@ -233,6 +236,30 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 export const api = {
   health(): Promise<Health> {
     return request<Health>("/health", { auth: false, quiet: true });
+  },
+
+  /** Public: whether this server has an owner yet, and its user limit. */
+  instance(signal?: AbortSignal): Promise<InstanceResponse> {
+    return request<InstanceResponse>("/instance", {
+      auth: false,
+      quiet: true,
+      signal,
+    });
+  },
+
+  /** Public first-run setup. Only succeeds while no account exists. */
+  setup(body: SetupRequest): Promise<AuthResponse> {
+    return request<AuthResponse>("/setup", {
+      method: "POST",
+      body,
+      auth: false,
+      quiet: true,
+    });
+  },
+
+  /** Owner only. Raising the limit reopens registration. */
+  updateInstance(body: InstancePatch): Promise<InstanceResponse> {
+    return request<InstanceResponse>("/instance", { method: "PATCH", body });
   },
 
   register(body: RegisterRequest): Promise<AuthResponse> {

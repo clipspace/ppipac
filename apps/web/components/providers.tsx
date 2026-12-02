@@ -10,26 +10,41 @@ import {
   useState,
 } from "react";
 import type {
+  AuthResponse,
   RegisterRequest,
+  SetupRequest,
   StorageMode,
   User,
   Vault,
 } from "@ppipac/contracts";
 
-import { ApiError, api, configureApi, isApiError, setApiToken } from "@/lib/api";
+import {
+  ApiError,
+  api,
+  configureApi,
+  isApiError,
+  setApiToken,
+} from "@/lib/api";
 import {
   bytesToBase64,
   createVault,
   unlockVault,
   VaultUnlockError,
   zeroize,
+  type CreatedVault,
 } from "@/lib/crypto";
+import {
+  normalizePublicUrl,
+  parseMaxUsers,
+  REGISTRATION_CLOSED_MESSAGE,
+} from "@/lib/instance";
 import {
   clearStoredSession,
   readStoredSession,
   writeStoredSession,
 } from "@/lib/storage";
 import { ToastProvider, useToast } from "@/components/ui/toast";
+import { InstanceProvider } from "@/components/instance-provider";
 import { RealtimeProvider } from "@/components/realtime-provider";
 
 export type AuthStatus = "loading" | "signedOut" | "locked" | "unlocked";
@@ -49,6 +64,15 @@ interface RegisterInput {
   pin?: string;
 }
 
+interface SetupInput {
+  publicUrl: string;
+  maxUsers: number;
+  username: string;
+  password: string;
+  mode: StorageMode;
+  pin?: string;
+}
+
 interface LoginResult {
   locked: boolean;
 }
@@ -56,6 +80,7 @@ interface LoginResult {
 interface AuthContextValue extends AuthState {
   storageMode: StorageMode | null;
   register: (input: RegisterInput) => Promise<LoginResult>;
+  setup: (input: SetupInput) => Promise<LoginResult>;
   login: (username: string, password: string) => Promise<LoginResult>;
   unlock: (pin: string) => Promise<void>;
   lock: () => Promise<void>;
@@ -86,11 +111,26 @@ export function useAuth(): AuthContextValue {
 export function Providers({ children }: { children: React.ReactNode }) {
   return (
     <ToastProvider>
-      <AuthProvider>
-        <RealtimeProvider>{children}</RealtimeProvider>
-      </AuthProvider>
+      <InstanceProvider>
+        <AuthProvider>
+          <RealtimeProvider>{children}</RealtimeProvider>
+        </AuthProvider>
+      </InstanceProvider>
     </ToastProvider>
   );
+}
+
+async function prepareVault(
+  username: string,
+  mode: StorageMode,
+  pin?: string,
+): Promise<{ vault: Vault; created: CreatedVault | null }> {
+  if (mode !== "encrypted") {
+    return { vault: { version: 1, mode: "plain" }, created: null };
+  }
+  if (!pin) throw new Error("Choose a vault PIN.");
+  const created = await createVault(username, pin);
+  return { vault: created.vault, created };
 }
 
 function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -286,52 +326,24 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [clearLocal, commit, invalidateSession, persist, pushToast]);
 
-  const register = useCallback(
-    async (input: RegisterInput): Promise<LoginResult> => {
-      const username = input.username.trim();
-      let created: Awaited<ReturnType<typeof createVault>> | null = null;
-      let vault: Vault = { version: 1, mode: "plain" };
-
-      if (input.mode === "encrypted") {
-        if (!input.pin) throw new Error("Choose a vault PIN.");
-        created = await createVault(username, input.pin);
-        vault = created.vault;
-      }
-
-      const request: RegisterRequest =
-        input.mode === "encrypted" && created
-          ? {
-              username,
-              password: input.password,
-              storage_mode: "encrypted",
-              vault: created.vault,
-            }
-          : {
-              username,
-              password: input.password,
-              storage_mode: "plain",
-              vault: { version: 1, mode: "plain" },
-            };
-
-      let result;
-      try {
-        result = await api.register(request);
-      } catch (error) {
-        zeroize(created?.dek);
-        throw error;
-      }
-
+  const establishSession = useCallback(
+    async (
+      result: AuthResponse,
+      vault: Vault,
+      mode: StorageMode,
+      created: CreatedVault | null,
+    ): Promise<LoginResult> => {
       const base: AuthState = {
-        status: input.mode === "encrypted" ? "locked" : "unlocked",
+        status: mode === "encrypted" ? "locked" : "unlocked",
         user: result.user,
         token: result.token,
         vault,
-        locked: input.mode === "encrypted",
+        locked: mode === "encrypted",
       };
       commit(base);
       persist(base);
 
-      if (input.mode !== "encrypted" || !created) {
+      if (mode !== "encrypted" || !created) {
         return { locked: false };
       }
 
@@ -354,6 +366,89 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [commit, persist, pushToast],
+  );
+
+  const register = useCallback(
+    async (input: RegisterInput): Promise<LoginResult> => {
+      const username = input.username.trim();
+      const { vault, created } = await prepareVault(
+        username,
+        input.mode,
+        input.pin,
+      );
+
+      const request: RegisterRequest =
+        input.mode === "encrypted" && created
+          ? {
+              username,
+              password: input.password,
+              storage_mode: "encrypted",
+              vault: created.vault,
+            }
+          : {
+              username,
+              password: input.password,
+              storage_mode: "plain",
+              vault: { version: 1, mode: "plain" },
+            };
+
+      let result: AuthResponse;
+      try {
+        result = await api.register(request);
+      } catch (error) {
+        zeroize(created?.dek);
+        throw error;
+      }
+
+      return establishSession(result, vault, input.mode, created);
+    },
+    [establishSession],
+  );
+
+  const setup = useCallback(
+    async (input: SetupInput): Promise<LoginResult> => {
+      const domain = normalizePublicUrl(input.publicUrl);
+      if (!domain.ok) throw new Error(domain.message);
+      const limit = parseMaxUsers(input.maxUsers);
+      if (!limit.ok) throw new Error(limit.message);
+
+      const username = input.username.trim();
+      const { vault, created } = await prepareVault(
+        username,
+        input.mode,
+        input.pin,
+      );
+
+      const request: SetupRequest =
+        input.mode === "encrypted" && created
+          ? {
+              public_url: domain.url,
+              max_users: limit.value,
+              username,
+              password: input.password,
+              storage_mode: "encrypted",
+              vault: created.vault,
+            }
+          : {
+              public_url: domain.url,
+              max_users: limit.value,
+              username,
+              password: input.password,
+              storage_mode: "plain",
+              vault: { version: 1, mode: "plain" },
+            };
+
+      let result: AuthResponse;
+      try {
+        result = await api.setup(request);
+      } catch (error) {
+        zeroize(created?.dek);
+        throw error;
+      }
+
+      return establishSession(result, vault, input.mode, created);
+    },
+    [establishSession],
   );
 
   const login = useCallback(
@@ -472,6 +567,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
       ...state,
       storageMode: state.user?.storage_mode ?? null,
       register,
+      setup,
       login,
       unlock,
       lock,
@@ -484,6 +580,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     [
       state,
       register,
+      setup,
       login,
       unlock,
       lock,
@@ -503,6 +600,9 @@ export function authErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 401) {
       return "The username or password did not match.";
+    }
+    if (error.status === 403 && error.code === "registration_closed") {
+      return REGISTRATION_CLOSED_MESSAGE;
     }
     return error.displayMessage;
   }

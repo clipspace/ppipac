@@ -2,14 +2,14 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use serde_json::json;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, RwLock};
 
 use crate::auth::{AuthService, UnlockEvent, UnlockRegistry};
 use crate::bridge::BridgeClient;
 use crate::config::Config;
 use crate::db::Database;
 use crate::error::AppError;
-use crate::models::{StorageMode, User};
+use crate::models::{InstanceSettings, StorageMode, User};
 use crate::storage::{StorageManager, UserStorage};
 use crate::ws::WsHub;
 
@@ -23,6 +23,8 @@ pub struct AppState {
     pub storage: Arc<StorageManager>,
     pub bridge: BridgeClient,
     pub ws: WsHub,
+    /// Runtime copy of the singleton instance row. Updated by setup and PATCH.
+    pub instance: Arc<RwLock<InstanceSettings>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -35,6 +37,7 @@ impl std::fmt::Debug for AppState {
             .field("storage", &"<storage>")
             .field("bridge", &self.bridge)
             .field("ws", &self.ws)
+            .field("instance", &"<instance>")
             .finish()
     }
 }
@@ -44,6 +47,7 @@ impl AppState {
         config.ensure_data_dirs()?;
 
         let db = Arc::new(Database::connect(&config).await?);
+        let instance = Arc::new(RwLock::new(db.get_instance().await?));
 
         let (unlock_events, _) = broadcast::channel(256);
         let unlocks = Arc::new(UnlockRegistry::new(config.unlock_idle(), unlock_events));
@@ -55,6 +59,7 @@ impl AppState {
             Arc::clone(&db),
             config.clone(),
             Arc::clone(&unlocks),
+            Arc::clone(&instance),
         ));
         let ws = WsHub::new(1024);
 
@@ -66,6 +71,7 @@ impl AppState {
             storage,
             bridge,
             ws,
+            instance,
         };
         state.spawn_unlock_listener();
         Ok(state)

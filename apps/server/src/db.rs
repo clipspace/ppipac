@@ -15,9 +15,15 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 use uuid::Uuid;
 
-use crate::config::Config;
+use crate::config::{Config, DEFAULT_MAX_USERS};
 use crate::error::AppError;
-use crate::models::{from_ms, now_ms, StorageMode, User, WhatsAppConnectionState, WhatsAppStatus};
+use crate::models::{
+    from_ms, now_ms, InstanceSettings, StorageMode, User, UserRole, WhatsAppConnectionState,
+    WhatsAppStatus,
+};
+
+/// Fallback public URL used by `connect_path` (tests and local tooling).
+const DEFAULT_PUBLIC_URL: &str = "http://127.0.0.1:8080";
 
 /// Handle to the server database.
 #[derive(Clone)]
@@ -30,11 +36,24 @@ impl Database {
     /// embedded schema migrations.
     pub async fn connect(config: &Config) -> anyhow::Result<Self> {
         config.ensure_data_dirs()?;
-        Self::connect_path(&config.database_path()).await
+        Self::connect_with_defaults(
+            &config.database_path(),
+            &config.public_url,
+            config.max_users,
+        )
+        .await
     }
 
     /// Open a database at an explicit path. Used by tests and by [`connect`].
     pub async fn connect_path(path: &Path) -> anyhow::Result<Self> {
+        Self::connect_with_defaults(path, DEFAULT_PUBLIC_URL, DEFAULT_MAX_USERS).await
+    }
+
+    async fn connect_with_defaults(
+        path: &Path,
+        public_url: &str,
+        max_users: u32,
+    ) -> anyhow::Result<Self> {
         let options = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(true)
@@ -46,14 +65,87 @@ impl Database {
             .connect_with(options)
             .await?;
         let database = Self { pool };
-        database.migrate().await?;
+        database.migrate(public_url, max_users).await?;
         harden_sqlite_permissions(path);
         Ok(database)
     }
 
-    async fn migrate(&self) -> Result<(), sqlx::Error> {
+    async fn migrate(&self, public_url: &str, max_users: u32) -> Result<(), sqlx::Error> {
         for statement in SERVER_SCHEMA {
             sqlx::query(statement).execute(&self.pool).await?;
+        }
+        self.ensure_user_role_column().await?;
+        self.ensure_owner().await?;
+        self.initialize_instance(public_url, max_users).await?;
+        Ok(())
+    }
+
+    /// Existing databases predate the `role` column; add it in place.
+    async fn ensure_user_role_column(&self) -> Result<(), sqlx::Error> {
+        let columns = sqlx::query("PRAGMA table_info(users)")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut has_role = false;
+        for column in columns {
+            let name: String = column.try_get("name")?;
+            if name == "role" {
+                has_role = true;
+            }
+        }
+        if !has_role {
+            sqlx::query("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Backfill ownership for databases created before roles existed.
+    async fn ensure_owner(&self) -> Result<(), sqlx::Error> {
+        let owners: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE role = 'owner'")
+            .fetch_one(&self.pool)
+            .await?;
+        if owners == 0 {
+            sqlx::query(
+                "UPDATE users SET role = 'owner' \
+                 WHERE id = (SELECT id FROM users ORDER BY created_at ASC, rowid ASC LIMIT 1)",
+            )
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Create the singleton instance row, preserving any existing settings.
+    async fn initialize_instance(
+        &self,
+        public_url: &str,
+        max_users: u32,
+    ) -> Result<(), sqlx::Error> {
+        let now = now_ms();
+        sqlx::query(
+            "INSERT OR IGNORE INTO instance \
+             (id, public_url, max_users, setup_complete, created_at, updated_at) \
+             VALUES (1, ?, ?, 0, ?, ?)",
+        )
+        .bind(public_url)
+        .bind(i64::from(max_users))
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+
+        let user_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&self.pool)
+            .await?;
+        if user_count > 0 {
+            sqlx::query(
+                "UPDATE instance SET setup_complete = 1, updated_at = ? \
+                 WHERE id = 1 AND setup_complete = 0",
+            )
+            .bind(now)
+            .execute(&self.pool)
+            .await?;
         }
         Ok(())
     }
@@ -76,17 +168,19 @@ impl Database {
         username: &str,
         password_hash: &str,
         storage_mode: StorageMode,
+        role: UserRole,
         created_at: i64,
     ) -> Result<User, AppError> {
         let id = Uuid::new_v4();
         let result = sqlx::query(
-            "INSERT INTO users (id, username, password_hash, storage_mode, created_at) \
-             VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO users (id, username, password_hash, storage_mode, role, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?)",
         )
         .bind(id.to_string())
         .bind(username)
         .bind(password_hash)
         .bind(storage_mode.as_str())
+        .bind(role.as_str())
         .bind(created_at)
         .execute(&self.pool)
         .await;
@@ -102,13 +196,33 @@ impl Database {
             id,
             username: username.to_owned(),
             storage_mode,
+            role,
             created_at: from_ms(created_at),
         })
     }
 
+    pub async fn count_users(&self) -> Result<u32, AppError> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&self.pool)
+            .await?;
+        u32::try_from(count).map_err(|_| AppError::internal("user count overflows u32"))
+    }
+
+    pub async fn set_user_role(&self, id: Uuid, role: UserRole) -> Result<(), AppError> {
+        let result = sqlx::query("UPDATE users SET role = ? WHERE id = ?")
+            .bind(role.as_str())
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("user not found"));
+        }
+        Ok(())
+    }
+
     pub async fn find_user_by_username(&self, username: &str) -> Result<Option<User>, AppError> {
         let row = sqlx::query(
-            "SELECT id, username, storage_mode, created_at FROM users WHERE username = ?",
+            "SELECT id, username, storage_mode, role, created_at FROM users WHERE username = ?",
         )
         .bind(username)
         .fetch_optional(&self.pool)
@@ -117,11 +231,12 @@ impl Database {
     }
 
     pub async fn find_user_by_id(&self, id: Uuid) -> Result<Option<User>, AppError> {
-        let row =
-            sqlx::query("SELECT id, username, storage_mode, created_at FROM users WHERE id = ?")
-                .bind(id.to_string())
-                .fetch_optional(&self.pool)
-                .await?;
+        let row = sqlx::query(
+            "SELECT id, username, storage_mode, role, created_at FROM users WHERE id = ?",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
         row.as_ref().map(user_from_row).transpose()
     }
 
@@ -132,7 +247,7 @@ impl Database {
         username: &str,
     ) -> Result<Option<(User, String)>, AppError> {
         let row = sqlx::query(
-            "SELECT id, username, storage_mode, created_at, password_hash \
+            "SELECT id, username, storage_mode, role, created_at, password_hash \
              FROM users WHERE username = ?",
         )
         .bind(username)
@@ -156,6 +271,45 @@ impl Database {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Instance settings                                                     */
+    /* --------------------------------------------------------------------- */
+
+    pub async fn get_instance(&self) -> Result<InstanceSettings, AppError> {
+        let row =
+            sqlx::query("SELECT public_url, max_users, setup_complete FROM instance WHERE id = 1")
+                .fetch_optional(&self.pool)
+                .await?
+                .ok_or_else(|| AppError::internal("instance settings are missing"))?;
+        instance_from_row(&row)
+    }
+
+    pub async fn update_instance(
+        &self,
+        public_url: &str,
+        max_users: u32,
+        setup_complete: bool,
+    ) -> Result<InstanceSettings, AppError> {
+        let result = sqlx::query(
+            "UPDATE instance SET public_url = ?, max_users = ?, setup_complete = ?, updated_at = ? \
+             WHERE id = 1",
+        )
+        .bind(public_url)
+        .bind(i64::from(max_users))
+        .bind(i64::from(setup_complete))
+        .bind(now_ms())
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::internal("instance settings are missing"));
+        }
+        Ok(InstanceSettings {
+            public_url: public_url.to_owned(),
+            max_users,
+            setup_complete,
+        })
     }
 
     /* --------------------------------------------------------------------- */
@@ -187,7 +341,7 @@ impl Database {
     /// Join a session to its user. The caller checks `expires_at`.
     pub async fn find_session(&self, token_hash: &[u8]) -> Result<Option<(User, i64)>, AppError> {
         let row = sqlx::query(
-            "SELECT u.id, u.username, u.storage_mode, u.created_at, s.expires_at \
+            "SELECT u.id, u.username, u.storage_mode, u.role, u.created_at, s.expires_at \
              FROM sessions s JOIN users u ON u.id = s.user_id \
              WHERE s.token_hash = ?",
         )
@@ -335,16 +489,33 @@ fn user_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<User, AppError> {
     let id: String = row.try_get("id")?;
     let username: String = row.try_get("username")?;
     let storage_mode: String = row.try_get("storage_mode")?;
+    let role: String = row.try_get("role")?;
     let created_at: i64 = row.try_get("created_at")?;
     let id = Uuid::parse_str(&id)
         .map_err(|error| AppError::internal(format_args!("invalid user uuid: {error}")))?;
     let storage_mode = StorageMode::parse(&storage_mode)
         .ok_or_else(|| AppError::internal("invalid storage mode in database"))?;
+    let role = UserRole::parse(&role)
+        .ok_or_else(|| AppError::internal("invalid user role in database"))?;
     Ok(User {
         id,
         username,
         storage_mode,
+        role,
         created_at: from_ms(created_at),
+    })
+}
+
+fn instance_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<InstanceSettings, AppError> {
+    let public_url: String = row.try_get("public_url")?;
+    let max_users: i64 = row.try_get("max_users")?;
+    let setup_complete: i64 = row.try_get("setup_complete")?;
+    let max_users = u32::try_from(max_users)
+        .map_err(|_| AppError::internal("invalid max_users in database"))?;
+    Ok(InstanceSettings {
+        public_url,
+        max_users,
+        setup_complete: setup_complete != 0,
     })
 }
 
@@ -376,7 +547,16 @@ const SERVER_SCHEMA: &[&str] = &[
         username TEXT NOT NULL UNIQUE,
         password_hash TEXT NOT NULL,
         storage_mode TEXT NOT NULL CHECK(storage_mode IN ('encrypted','plain')),
+        role TEXT NOT NULL DEFAULT 'user',
         created_at INTEGER NOT NULL
+    )",
+    "CREATE TABLE IF NOT EXISTS instance (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        public_url TEXT NOT NULL,
+        max_users INTEGER NOT NULL DEFAULT 1,
+        setup_complete INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
     )",
     "CREATE TABLE IF NOT EXISTS sessions (
         token_hash BLOB PRIMARY KEY,
@@ -422,12 +602,14 @@ mod tests {
                 "alice",
                 "phc-hash",
                 StorageMode::Encrypted,
+                UserRole::Owner,
                 1_700_000_000_000,
             )
             .await
             .expect("create");
         assert_eq!(user.username, "alice");
         assert_eq!(user.storage_mode, StorageMode::Encrypted);
+        assert_eq!(user.role, UserRole::Owner);
 
         let by_name = db
             .find_user_by_username("alice")
@@ -452,7 +634,7 @@ mod tests {
         assert_eq!(hash, "phc-hash");
 
         let duplicate = db
-            .create_user("alice", "other", StorageMode::Plain, 1)
+            .create_user("alice", "other", StorageMode::Plain, UserRole::User, 1)
             .await;
         assert_eq!(duplicate.expect_err("duplicate").code(), "conflict");
     }
@@ -461,7 +643,7 @@ mod tests {
     async fn sessions_join_users_and_can_be_deleted() {
         let (_dir, db) = database().await;
         let user = db
-            .create_user("alice", "hash", StorageMode::Plain, 10)
+            .create_user("alice", "hash", StorageMode::Plain, UserRole::User, 10)
             .await
             .expect("user");
         let token_hash = [7_u8; 32];
@@ -492,7 +674,7 @@ mod tests {
     async fn bridge_events_are_idempotent_and_prunable() {
         let (_dir, db) = database().await;
         let user = db
-            .create_user("alice", "hash", StorageMode::Plain, 10)
+            .create_user("alice", "hash", StorageMode::Plain, UserRole::User, 10)
             .await
             .expect("user");
 
@@ -514,10 +696,115 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fresh_database_starts_with_open_setup() {
+        let (_dir, db) = database().await;
+
+        let instance = db.get_instance().await.expect("instance");
+        assert_eq!(instance.public_url, "http://127.0.0.1:0");
+        assert_eq!(instance.max_users, 1);
+        assert!(!instance.setup_complete);
+        assert_eq!(db.count_users().await.expect("count"), 0);
+
+        let updated = db
+            .update_instance("https://chat.example.com", 5, true)
+            .await
+            .expect("update");
+        assert_eq!(updated.public_url, "https://chat.example.com");
+        assert_eq!(updated.max_users, 5);
+        assert!(updated.setup_complete);
+        assert_eq!(db.get_instance().await.expect("reload"), updated);
+    }
+
+    #[tokio::test]
+    async fn roles_and_user_counts_roundtrip() {
+        let (_dir, db) = database().await;
+        let first = db
+            .create_user("alice", "hash", StorageMode::Plain, UserRole::Owner, 1)
+            .await
+            .expect("first");
+        let second = db
+            .create_user("bob", "hash", StorageMode::Plain, UserRole::User, 2)
+            .await
+            .expect("second");
+        assert_eq!(db.count_users().await.expect("count"), 2);
+
+        db.set_user_role(second.id, UserRole::Owner)
+            .await
+            .expect("set role");
+        let reloaded = db
+            .find_user_by_id(second.id)
+            .await
+            .expect("find")
+            .expect("user");
+        assert_eq!(reloaded.role, UserRole::Owner);
+        assert_eq!(first.username, "alice");
+    }
+
+    #[tokio::test]
+    async fn legacy_database_gains_role_and_owner() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("server.db");
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("legacy pool");
+        sqlx::query(
+            "CREATE TABLE users (
+                id TEXT PRIMARY KEY,
+                username TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                storage_mode TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .expect("legacy schema");
+        for (id, username, created_at) in [
+            (Uuid::new_v4(), "legacy", 1_i64),
+            (Uuid::new_v4(), "newer", 2_i64),
+        ] {
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, storage_mode, created_at) \
+                 VALUES (?, ?, 'hash', 'plain', ?)",
+            )
+            .bind(id.to_string())
+            .bind(username)
+            .bind(created_at)
+            .execute(&pool)
+            .await
+            .expect("legacy user");
+        }
+        pool.close().await;
+
+        let db = Database::connect_path(&path).await.expect("migrate");
+        let oldest = db
+            .find_user_by_username("legacy")
+            .await
+            .expect("find")
+            .expect("user");
+        let newer = db
+            .find_user_by_username("newer")
+            .await
+            .expect("find")
+            .expect("user");
+        assert_eq!(oldest.role, UserRole::Owner);
+        assert_eq!(newer.role, UserRole::User);
+
+        let instance = db.get_instance().await.expect("instance");
+        assert!(instance.setup_complete);
+        assert_eq!(db.count_users().await.expect("count"), 2);
+    }
+
+    #[tokio::test]
     async fn whatsapp_status_upserts() {
         let (_dir, db) = database().await;
         let user = db
-            .create_user("alice", "hash", StorageMode::Plain, 10)
+            .create_user("alice", "hash", StorageMode::Plain, UserRole::User, 10)
             .await
             .expect("user");
 

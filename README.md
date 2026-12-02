@@ -1,13 +1,15 @@
 # ppipac
 
 A self-hosted, Beeper-like universal messaging hub. One calm place for your
-conversations, running on hardware you control.
+conversations, running on hardware you control. Open source under
+AGPL-3.0-or-later.
 
-**Status: phase 2 MVP.** A Rust server, a WhatsApp bridge, a Next.js web client,
+**Status: self-hosted MVP.** A Rust server, a WhatsApp bridge, a Next.js web client,
 a native Rust desktop client, and an Expo/React Native mobile client are
-implemented. Encryption at rest, deleted-message retention, view-once media, and
-fast bootstrap/delta sync work end to end. Real Baileys pairing still needs a
-phone; the mock bridge covers the full stack without one.
+implemented. Encryption at rest, deleted-message retention, view-once media, fast
+bootstrap/delta sync, and first-run instance setup (domain + owner + user limit)
+work end to end. Real Baileys pairing still needs a phone; the mock bridge covers
+the full stack without one.
 
 ## What works today
 
@@ -17,6 +19,10 @@ phone; the mock bridge covers the full stack without one.
   bridge API.
 - **Fast client protocol**: one `GET /bootstrap`, then WebSocket updates, and
   `GET /sync?since=` on reconnect. One request is enough to paint the chat list.
+- **Instance setup and limits**: a fresh instance asks for the public domain,
+  owner account, and maximum users (default **1**) via `POST /setup`. The owner
+  can raise the limit and change the domain later; registration closes at the
+  limit (`403 registration_closed`).
 - **WhatsApp bridge** (Fastify + Baileys 7): QR pairing, text and media send,
   receive, edit/revoke/reaction/receipt events, credential persistence, and a
   mock adapter for testing without a phone.
@@ -47,9 +53,13 @@ display. See [docs/SECURITY.md](docs/SECURITY.md) for the honest tradeoff.
 
 ## Screenshots
 
-| Web conversation | Mobile setup | Mobile register |
-| --- | --- | --- |
-| ![Web conversation](apps/web/screenshots/conversation-1280.png) | ![Mobile setup](apps/mobile/screenshots/setup-390.png) | ![Mobile register](apps/mobile/screenshots/register-390.png) |
+| Web first run | Web conversation |
+| --- | --- |
+| ![Web first run](apps/web/screenshots/setup-1280.png) | ![Web conversation](apps/web/screenshots/conversation-1280.png) |
+
+| Mobile setup | Registration closed |
+| --- | --- |
+| ![Mobile setup](apps/mobile/screenshots/setup-390.png) | ![Registration closed](apps/web/screenshots/register-closed-1280.png) |
 
 More in [`apps/web/screenshots/`](apps/web/screenshots/) and
 [`apps/mobile/screenshots/`](apps/mobile/screenshots/). The desktop client is a
@@ -155,6 +165,24 @@ npm run e2e
 | Server (Axum) | 8080 | `127.0.0.1` |
 | WhatsApp bridge (Fastify) | 3001 | `127.0.0.1` (loopback only) |
 | Desktop / Mobile | — | connect to the server URL |
+
+### First run and self-hosting
+
+On a fresh data directory, open the web app. It asks for:
+
+- the **public domain** people will use (for example `https://chat.example.com`),
+- the **owner account** (username/password, encrypted or plain, vault PIN),
+- the **maximum number of users** (default **1**).
+
+The first account is the owner. Registration closes when the user count reaches
+the limit; the owner can change the limit and the public domain later in the web
+settings. Desktop and mobile ask for the server URL first; the first account they
+create becomes the owner too.
+
+`PUBLIC_URL` is the address people use. `INTERNAL_URL` is the direct address the
+WhatsApp bridge uses for `/internal/*` events and media; keep it loopback (or the
+Compose service name) and never expose it through the reverse proxy. `MAX_USERS`
+sets the initial limit; the owner can raise it at runtime (1–1000).
 
 ## Performance and motion
 
@@ -283,4 +311,6 @@ git add .github/workflows/ci.yml && git commit -m "ci: add workflow" && git push
 
 ## License
 
-AGPL-3.0-or-later. See `LICENSE` (added before the first public release).
+ppipac is free software under the **GNU Affero General Public License v3.0 or
+later**. See [LICENSE](LICENSE). Contributions are accepted under the same
+license; see [CONTRIBUTING.md](CONTRIBUTING.md).

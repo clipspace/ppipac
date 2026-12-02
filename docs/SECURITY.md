@@ -323,6 +323,22 @@ datacenter DEK. That is phase 5 and out of scope now.
 - Rotate `BRIDGE_TOKEN` if it leaks and restart both services.
 - If the host is compromised while unlocked, assume all content is compromised.
 
+## Instance ownership and registration
+
+- The first account on an instance is its **owner** (`users.role = 'owner'`).
+  Existing databases are backfilled so the oldest account becomes owner.
+- Only one owner exists in phase 1; there is no role-management API. The owner
+  may change `public_url` and `max_users` through `PATCH /api/v1/instance`.
+- `max_users` is enforced server-side on every `POST /auth/register` and on
+  first-run `POST /setup` (allowed range `1..=1000`). When the count is reached,
+  registration fails with `403 registration_closed`; no user row or directory
+  is created.
+- Setup can run only once. A second attempt fails with `409 already_setup`,
+  even if the first request created a user but failed to persist settings.
+- `public_url` is the address people use. The bridge receives a separate
+  `INTERNAL_URL` because `/internal/*` is blocked at the reverse proxy; never
+  point the bridge at the public HTTPS origin.
+
 ## Known limitations and future work
 
 | Limitation | Status / plan |
@@ -359,6 +375,7 @@ datacenter DEK. That is phase 5 and out of scope now.
 
 ## Reporting a vulnerability
 
-Do not open a public issue for a security report. Contact the maintainer
-privately (add a security contact before public release) and allow time for a
-fix. Include reproduction steps, affected version, and impact.
+Do not open a public issue for a security report. Use GitHub's **private
+vulnerability reporting** on the repository's Security tab
+(`Security` → `Report a vulnerability`). Include reproduction steps, affected
+version, and impact. Allow time for a fix before disclosure.

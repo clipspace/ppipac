@@ -29,9 +29,9 @@ use crate::bridge::{BridgeMedia, BridgeStatus, SendMessageRequest};
 use crate::crypto;
 use crate::error::AppError;
 use crate::models::{
-    now, Chat, ChatKind, ChatWithLastMessage, Contact, DeliveryStatus, Direction, Media, MediaKind,
-    MediaRef, Message, MessageKind, NewChat, NewContact, NewMedia, NewMessage,
-    WhatsAppConnectionState, WhatsAppStatus,
+    now, Chat, ChatKind, ChatWithLastMessage, Contact, DeliveryStatus, Direction, InstanceSettings,
+    Media, MediaKind, MediaRef, Message, MessageKind, NewChat, NewContact, NewMedia, NewMessage,
+    UserRole, WhatsAppConnectionState, WhatsAppStatus,
 };
 use crate::state::AppState;
 use crate::storage::{atomic_write_private, UserPaths, UserStorage};
@@ -71,6 +71,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/health", get(health))
         .route("/ws", get(ws::handler))
         .merge(media_routes)
+        .route("/instance", get(get_instance).patch(patch_instance))
+        .route("/setup", post(setup_instance))
         .route("/auth/register", post(register))
         .route("/auth/login", post(login))
         .route("/auth/unlock", post(unlock))
@@ -329,6 +331,79 @@ async fn register(
 ) -> Result<(StatusCode, Json<auth::AuthResponse>), AppError> {
     let response = state.auth.register(input).await?;
     Ok((StatusCode::CREATED, Json(response)))
+}
+
+#[derive(Debug, Serialize)]
+struct InstanceResponse {
+    setup_complete: bool,
+    public_url: String,
+    max_users: u32,
+    user_count: u32,
+    registration_open: bool,
+    version: &'static str,
+}
+
+#[derive(Debug, Deserialize)]
+struct InstancePatch {
+    public_url: Option<String>,
+    max_users: Option<u32>,
+}
+
+async fn instance_response(
+    state: &AppState,
+    settings: InstanceSettings,
+) -> Result<Json<InstanceResponse>, AppError> {
+    let user_count = state.db.count_users().await?;
+    let registration_open = settings.registration_open(user_count);
+    Ok(Json(InstanceResponse {
+        setup_complete: settings.setup_complete,
+        public_url: settings.public_url,
+        max_users: settings.max_users,
+        user_count,
+        registration_open,
+        version: env!("CARGO_PKG_VERSION"),
+    }))
+}
+
+async fn get_instance(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<InstanceResponse>, AppError> {
+    let settings = state.instance.read().await.clone();
+    instance_response(&state, settings).await
+}
+
+async fn setup_instance(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<auth::SetupInput>,
+) -> Result<(StatusCode, Json<auth::AuthResponse>), AppError> {
+    let response = state.auth.setup(input).await?;
+    Ok((StatusCode::CREATED, Json(response)))
+}
+
+async fn patch_instance(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Json(input): Json<InstancePatch>,
+) -> Result<Json<InstanceResponse>, AppError> {
+    if session.user.role != UserRole::Owner {
+        return Err(AppError::forbidden(
+            "only the instance owner can change these settings",
+        ));
+    }
+
+    let public_url = input
+        .public_url
+        .map(|value| auth::validate_public_url(&value))
+        .transpose()?;
+    if let Some(max_users) = input.max_users {
+        auth::validate_max_users(max_users)?;
+    }
+
+    let updated = state
+        .auth
+        .update_instance_settings(public_url, input.max_users)
+        .await?;
+    instance_response(&state, updated).await
 }
 
 async fn login(
@@ -1170,7 +1245,9 @@ async fn start_whatsapp(
     // Opening storage enforces the unlock requirement for encrypted accounts
     // before the bridge is allowed to hold plaintext credentials.
     let _storage = state.storage_for(&session.user).await?;
-    let base = state.config.public_url.trim_end_matches('/').to_owned();
+    // `/internal/*` is blocked at the reverse proxy, so the bridge must reach
+    // the server over its direct internal address, not the public domain.
+    let base = state.config.internal_url.trim_end_matches('/').to_owned();
     let event_url = format!("{base}/internal/bridge/events");
     let bridge_status = state
         .bridge
@@ -1905,7 +1982,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::crypto::{self, UserKey};
-    use crate::models::{User, Vault, VaultKdf};
+    use crate::models::{User, UserRole, Vault, VaultKdf};
     use axum::http::header::{ACCEPT_ENCODING, CONTENT_ENCODING};
     use axum::http::HeaderMap;
     use tower::ServiceExt;
@@ -2092,6 +2169,32 @@ mod tests {
         (token, user)
     }
 
+    async fn setup_plain(
+        server: &TestServer,
+        public_url: &str,
+        max_users: u32,
+        username: &str,
+    ) -> (String, User) {
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/setup",
+                &json!({
+                    "public_url": public_url,
+                    "max_users": max_users,
+                    "username": username,
+                    "password": "correct horse battery",
+                    "storage_mode": "plain"
+                }),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let token = body["token"].as_str().expect("token").to_owned();
+        let user = serde_json::from_value(body["user"].clone()).expect("user");
+        (token, user)
+    }
+
     async fn register_encrypted(server: &TestServer, username: &str) -> (String, User, UserKey) {
         let key = UserKey::generate();
         let vault = Vault::Encrypted {
@@ -2208,6 +2311,36 @@ mod tests {
         format!("http://{addr}")
     }
 
+    async fn mock_bridge_capturing_start() -> (String, Arc<std::sync::Mutex<Option<Value>>>) {
+        let captured: Arc<std::sync::Mutex<Option<Value>>> = Arc::new(std::sync::Mutex::new(None));
+        let sink = Arc::clone(&captured);
+        let app = Router::new().route(
+            "/sessions/{user}/start",
+            post(move |Json(body): Json<Value>| {
+                let sink = Arc::clone(&sink);
+                async move {
+                    *sink.lock().expect("capture bridge body") = Some(body);
+                    Json(json!({
+                        "state": "connected",
+                        "connected": true,
+                        "phone_number": "+15551234567",
+                        "last_error": null,
+                        "updated_at": "2026-12-02T18:00:00Z",
+                    }))
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), captured)
+    }
+
     #[tokio::test]
     async fn register_login_session_and_logout_flow() {
         let server = TestServer::new().await;
@@ -2247,6 +2380,135 @@ mod tests {
             .json(get_request("/api/v1/auth/session", &token))
             .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    }
+
+    #[tokio::test]
+    async fn instance_setup_creates_the_owner_once() {
+        let server = TestServer::new().await;
+
+        let (status, body) = server
+            .json(get_request("/api/v1/instance", "ignored"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["setup_complete"], false);
+        assert_eq!(body["user_count"], 0);
+        assert_eq!(body["registration_open"], true);
+        assert_eq!(body["max_users"], 1);
+        assert_eq!(body["version"], "0.1.0");
+
+        for (public_url, max_users) in [
+            ("chat.example.com", 1),
+            ("ftp://chat.example.com", 1),
+            ("https://chat.example.com/?q=1", 1),
+            ("https://chat.example.com", 0),
+            ("https://chat.example.com", 1001),
+        ] {
+            let (status, body) = server
+                .json(json_request(
+                    Method::POST,
+                    "/api/v1/setup",
+                    &json!({
+                        "public_url": public_url,
+                        "max_users": max_users,
+                        "username": "admin",
+                        "password": "correct horse battery",
+                        "storage_mode": "plain"
+                    }),
+                    None,
+                ))
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{public_url}: {body}");
+        }
+
+        let (_token, user) = setup_plain(&server, "https://chat.example.com/", 3, "admin").await;
+        assert_eq!(user.role, UserRole::Owner);
+
+        let (status, body) = server
+            .json(get_request("/api/v1/instance", "ignored"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["setup_complete"], true);
+        assert_eq!(body["public_url"], "https://chat.example.com");
+        assert_eq!(body["max_users"], 3);
+        assert_eq!(body["user_count"], 1);
+        assert_eq!(body["registration_open"], true);
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/setup",
+                &json!({
+                    "public_url": "https://other.example.com",
+                    "max_users": 1,
+                    "username": "other",
+                    "password": "correct horse battery",
+                    "storage_mode": "plain"
+                }),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "already_setup");
+    }
+
+    #[tokio::test]
+    async fn registration_is_capped_and_the_owner_can_raise_the_limit() {
+        let server = TestServer::new().await;
+
+        let (owner_token, owner) = register_plain(&server, "first").await;
+        assert_eq!(owner.role, UserRole::Owner);
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/register",
+                &json!({
+                    "username": "second",
+                    "password": "correct horse battery",
+                    "storage_mode": "plain"
+                }),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"]["code"], "registration_closed");
+        assert_eq!(server.state.db.count_users().await.expect("count"), 1);
+        assert!(!server.state.config.user_dir("second").exists());
+
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/instance",
+                &json!({"max_users": 2}),
+                Some(&owner_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["max_users"], 2);
+        assert_eq!(body["user_count"], 1);
+        assert_eq!(body["registration_open"], true);
+
+        let (user_token, second) = register_plain(&server, "second").await;
+        assert_eq!(second.role, UserRole::User);
+
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/instance",
+                &json!({"max_users": 5}),
+                Some(&user_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"]["code"], "forbidden");
+
+        let (status, body) = server
+            .json(get_request("/api/v1/instance", "ignored"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["user_count"], 2);
+        assert_eq!(body["max_users"], 2);
+        assert_eq!(body["registration_open"], false);
     }
 
     #[tokio::test]
@@ -2801,6 +3063,40 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["state"], "disconnected");
+    }
+
+    #[tokio::test]
+    async fn whatsapp_start_uses_the_internal_url_not_the_public_url() {
+        let (bridge_url, captured) = mock_bridge_capturing_start().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+            config.public_url = "https://public.example.com".to_owned();
+            config.internal_url = "http://server:8080".to_owned();
+        })
+        .await;
+        let (token, _user) = register_plain(&server, "bridgeuser").await;
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/session",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+
+        let request = captured
+            .lock()
+            .expect("capture lock")
+            .clone()
+            .expect("start request");
+        assert_eq!(
+            request["event_url"],
+            "http://server:8080/internal/bridge/events"
+        );
+        assert_eq!(request["internal_base_url"], "http://server:8080");
+        assert_ne!(request["internal_base_url"], "https://public.example.com");
     }
 
     #[tokio::test]

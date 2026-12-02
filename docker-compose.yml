@@ -15,8 +15,11 @@ services:
       BIND_ADDR: 0.0.0.0
       DATA_DIR: /data
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+      # The bridge is inside the Compose network; this must stay internal.
+      INTERNAL_URL: http://server:8080
       BRIDGE_URL: http://bridge:3001
       BRIDGE_TOKEN: ${BRIDGE_TOKEN:-dev-only-insecure-token}
+      MAX_USERS: ${MAX_USERS:-1}
       SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-30}
       UNLOCK_IDLE_MINUTES: ${UNLOCK_IDLE_MINUTES:-15}
       RUST_LOG: ${RUST_LOG:-info}

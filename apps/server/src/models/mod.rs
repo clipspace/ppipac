@@ -44,6 +44,11 @@ wire_enum!(StorageMode {
     Plain => "plain",
 });
 
+wire_enum!(UserRole {
+    Owner => "owner",
+    User => "user",
+});
+
 wire_enum!(ChatKind {
     Direct => "direct",
     Group => "group",
@@ -98,7 +103,23 @@ pub struct User {
     pub id: Uuid,
     pub username: String,
     pub storage_mode: StorageMode,
+    pub role: UserRole,
     pub created_at: DateTime<Utc>,
+}
+
+/// Instance-wide settings stored in the singleton `instance` row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceSettings {
+    pub public_url: String,
+    pub max_users: u32,
+    pub setup_complete: bool,
+}
+
+impl InstanceSettings {
+    #[must_use]
+    pub fn registration_open(&self, user_count: u32) -> bool {
+        user_count < self.max_users
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -425,6 +446,9 @@ mod tests {
             WhatsAppConnectionState::parse("pairing"),
             Some(WhatsAppConnectionState::Pairing)
         );
+        for role in [UserRole::Owner, UserRole::User] {
+            assert_eq!(UserRole::parse(role.as_str()), Some(role));
+        }
     }
 
     #[test]

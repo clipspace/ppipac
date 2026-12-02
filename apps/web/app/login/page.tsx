@@ -6,12 +6,14 @@ import { useState, type FormEvent } from "react";
 
 import { AuthShell } from "@/components/auth/auth-shell";
 import { GuestOnly } from "@/components/auth/require-auth";
-import {
-  authErrorMessage,
-  useAuth,
-} from "@/components/providers";
+import { useInstance } from "@/components/instance-provider";
+import { authErrorMessage, useAuth } from "@/components/providers";
 import { Button } from "@/components/ui/button";
 import { Field, inputClass } from "@/components/ui/field";
+import {
+  REGISTRATION_CLOSED_MESSAGE,
+  registrationGate,
+} from "@/lib/instance";
 import { consumeReturnTo } from "@/lib/storage";
 
 export default function LoginPage() {
@@ -24,11 +26,13 @@ export default function LoginPage() {
 
 function LoginForm() {
   const { login } = useAuth();
+  const { instance } = useInstance();
   const router = useRouter();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const registrationClosed = registrationGate(instance) === "closed";
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -50,16 +54,20 @@ function LoginForm() {
       title="Sign in"
       lede="Use the account password for this ppipac server."
       aside={
-        <p>
-          New here?{" "}
-          <Link
-            href="/register"
-            className="font-medium text-ink underline decoration-edge underline-offset-4 hover:decoration-signal"
-          >
-            Create an account
-          </Link>
-          .
-        </p>
+        registrationClosed ? (
+          <p>{REGISTRATION_CLOSED_MESSAGE}</p>
+        ) : (
+          <p>
+            New here?{" "}
+            <Link
+              href="/register"
+              className="font-medium text-ink underline decoration-edge underline-offset-4 hover:decoration-signal"
+            >
+              Create an account
+            </Link>
+            .
+          </p>
+        )
       }
     >
       <form onSubmit={handleSubmit} className="space-y-5" noValidate>

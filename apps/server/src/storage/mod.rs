@@ -1734,7 +1734,7 @@ mod tests {
     }
 
     use crate::crypto;
-    use crate::models::{now, NewChat, NewContact, NewMedia, NewMessage};
+    use crate::models::{now, NewChat, NewContact, NewMedia, NewMessage, UserRole};
     use chrono::TimeZone;
 
     fn test_user(mode: StorageMode, username: &str) -> User {
@@ -1742,6 +1742,7 @@ mod tests {
             id: Uuid::new_v4(),
             username: username.to_owned(),
             storage_mode: mode,
+            role: UserRole::User,
             created_at: now(),
         }
     }

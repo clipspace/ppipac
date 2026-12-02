@@ -1,0 +1,237 @@
+"use client";
+
+import { useState, type FormEvent } from "react";
+
+import { useInstance } from "@/components/instance-provider";
+import { useAuth } from "@/components/providers";
+import { Button } from "@/components/ui/button";
+import { Field, inputClass } from "@/components/ui/field";
+import { api, isApiError } from "@/lib/api";
+import {
+  normalizePublicUrl,
+  parseMaxUsers,
+  userRole,
+  type InstanceResponse,
+} from "@/lib/instance";
+
+/**
+ * Owner-only instance controls. Older sessions may not carry `role`, so a
+ * missing role is treated as "not the owner" rather than guessed.
+ */
+export function InstanceSettings() {
+  const { user } = useAuth();
+  const { instance, status, refresh, replace } = useInstance();
+
+  if (userRole(user) !== "owner") return null;
+
+  return (
+    <section className="py-6" aria-labelledby="instance-settings-title">
+      <h2 id="instance-settings-title" className="text-md font-semibold text-ink">
+        Instance
+      </h2>
+      <p className="mt-1 text-xs leading-5 text-moss">
+        These controls are visible only to the owner account.
+      </p>
+
+      {instance ? (
+        <InstanceForm instance={instance} onSaved={replace} />
+      ) : status === "loading" ? (
+        <p className="mt-3 text-sm leading-6 text-moss">
+          Reading this server&apos;s settings…
+        </p>
+      ) : (
+        <div className="mt-3 space-y-3">
+          <p className="text-sm leading-6 text-moss">
+            The instance settings could not be read. The server may be
+            unreachable.
+          </p>
+          <Button variant="secondary" onClick={() => void refresh()}>
+            Try again
+          </Button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function InstanceForm({
+  instance,
+  onSaved,
+}: {
+  instance: InstanceResponse;
+  onSaved: (next: InstanceResponse) => void;
+}) {
+  const [publicUrl, setPublicUrl] = useState(instance.public_url ?? "");
+  const [maxUsers, setMaxUsers] = useState(String(instance.max_users));
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{
+    publicUrl?: string;
+    maxUsers?: string;
+  }>({});
+
+  const registrationLabel = instance.registration_open ? "Open" : "Closed";
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+
+    const domain = normalizePublicUrl(publicUrl);
+    const limit = parseMaxUsers(maxUsers);
+    if (!domain.ok || !limit.ok) {
+      setFieldErrors({
+        publicUrl: domain.ok ? undefined : domain.message,
+        maxUsers: limit.ok ? undefined : limit.message,
+      });
+      setSuccess(null);
+      setError(null);
+      return;
+    }
+
+    setFieldErrors({});
+    setError(null);
+    setSuccess(null);
+    setPending(true);
+
+    try {
+      const next = await api.updateInstance({
+        public_url: domain.url,
+        max_users: limit.value,
+      });
+      onSaved(next);
+      setPublicUrl(next.public_url ?? domain.url);
+      setMaxUsers(String(next.max_users));
+      setSuccess(
+        next.registration_open
+          ? "Saved. New accounts can register up to the limit."
+          : next.user_count >= next.max_users
+            ? "Saved. The limit is at the current account count, so registration is closed. No accounts were removed."
+            : "Saved. Registration is currently closed. No accounts were removed.",
+      );
+    } catch (cause) {
+      setError(updateErrorMessage(cause));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <div className="mt-3 space-y-5">
+      <dl className="space-y-2 text-sm">
+        <div className="flex flex-wrap justify-between gap-2">
+          <dt className="text-moss">Accounts</dt>
+          <dd className="text-ink">
+            {instance.user_count} of {instance.max_users}
+          </dd>
+        </div>
+        <div className="flex flex-wrap justify-between gap-2">
+          <dt className="text-moss">Registration</dt>
+          <dd className="text-ink">{registrationLabel}</dd>
+        </div>
+        {instance.version ? (
+          <div className="flex flex-wrap justify-between gap-2">
+            <dt className="text-moss">Server version</dt>
+            <dd className="text-ink">{instance.version}</dd>
+          </div>
+        ) : null}
+      </dl>
+
+      <p className="text-xs leading-5 text-moss">
+        Raising the limit allows new registrations. Lowering it below the
+        current count blocks new registrations; it does not remove anyone.
+      </p>
+
+      <form onSubmit={handleSubmit} className="space-y-5" noValidate>
+        <Field
+          label="Public domain"
+          htmlFor="instance-public-url"
+          error={fieldErrors.publicUrl ?? null}
+          hint="The address people use to reach this server. WhatsApp pairing and message links use it."
+        >
+          <input
+            id="instance-public-url"
+            name="public-url"
+            type="url"
+            inputMode="url"
+            autoComplete="url"
+            autoCapitalize="none"
+            spellCheck={false}
+            required
+            placeholder="https://chat.example.com"
+            value={publicUrl}
+            onChange={(event) => setPublicUrl(event.target.value)}
+            className={inputClass}
+            aria-invalid={Boolean(fieldErrors.publicUrl) || undefined}
+            aria-describedby={
+              fieldErrors.publicUrl
+                ? "instance-public-url-error"
+                : "instance-public-url-hint"
+            }
+          />
+        </Field>
+
+        <Field
+          label="Max users"
+          htmlFor="instance-max-users"
+          error={fieldErrors.maxUsers ?? null}
+          hint="Between 1 and 1000. The owner counts as one account."
+        >
+          <input
+            id="instance-max-users"
+            name="max-users"
+            type="number"
+            inputMode="numeric"
+            min={1}
+            max={1000}
+            step={1}
+            required
+            value={maxUsers}
+            onChange={(event) => setMaxUsers(event.target.value)}
+            className={inputClass}
+            aria-invalid={Boolean(fieldErrors.maxUsers) || undefined}
+            aria-describedby={
+              fieldErrors.maxUsers
+                ? "instance-max-users-error"
+                : "instance-max-users-hint"
+            }
+          />
+        </Field>
+
+        {success ? (
+          <p role="status" className="border-l-2 border-ink pl-3 text-sm leading-6 text-ink">
+            {success}
+          </p>
+        ) : null}
+
+        {error ? (
+          <p role="alert" className="border-l-2 border-danger pl-3 text-sm leading-6 text-danger">
+            {error}
+          </p>
+        ) : null}
+
+        <Button
+          type="submit"
+          variant="primary"
+          disabled={pending || !publicUrl.trim() || !maxUsers.trim()}
+        >
+          {pending ? "Saving instance settings…" : "Save instance settings"}
+        </Button>
+      </form>
+    </div>
+  );
+}
+
+function updateErrorMessage(error: unknown): string {
+  if (isApiError(error)) {
+    if (error.status === 403) {
+      return "Only the owner account can change instance settings.";
+    }
+    if (error.status === 400) {
+      return error.message || "Check the public domain and the user limit.";
+    }
+    return error.displayMessage;
+  }
+  if (error instanceof Error) return error.message;
+  return "The instance settings were not saved. Try again.";
+}

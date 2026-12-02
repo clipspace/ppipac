@@ -12,6 +12,11 @@ use http::HeaderValue;
 /// Default maximum upload size: 50 MiB.
 pub const DEFAULT_MAX_UPLOAD_BYTES: usize = 52_428_800;
 
+/// Default number of accounts a fresh instance allows.
+pub const DEFAULT_MAX_USERS: u32 = 1;
+/// Hard upper bound for the configurable instance user limit.
+pub const MAX_USERS_LIMIT: u32 = 1000;
+
 /// Browser and native-client origins allowed by CORS out of the box.
 ///
 /// Covers the web app (`:3000`), the Tauri Vite dev server (`:1420`) and its
@@ -28,6 +33,10 @@ pub struct Config {
     pub bind_addr: String,
     pub data_dir: PathBuf,
     pub public_url: String,
+    /// Direct server address for the loopback bridge. Must bypass any reverse
+    /// proxy because `/internal/*` is blocked there.
+    pub internal_url: String,
+    pub max_users: u32,
     pub bridge_url: String,
     pub bridge_token: String,
     pub session_ttl_days: u32,
@@ -42,8 +51,18 @@ impl Config {
         let port = parse_env("PORT", 8080_u16)?;
         let bind_addr = env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".to_owned());
         let data_dir = PathBuf::from(env::var("DATA_DIR").unwrap_or_else(|_| "./data".to_owned()));
-        let public_url =
-            env::var("PUBLIC_URL").unwrap_or_else(|_| format!("http://{bind_addr}:{port}"));
+        let public_url = env::var("PUBLIC_URL")
+            .unwrap_or_else(|_| format!("http://{bind_addr}:{port}"))
+            .trim_end_matches('/')
+            .to_owned();
+        let internal_url = env::var("INTERNAL_URL")
+            .unwrap_or_else(|_| format!("http://127.0.0.1:{port}"))
+            .trim_end_matches('/')
+            .to_owned();
+        let max_users = parse_env("MAX_USERS", DEFAULT_MAX_USERS)?;
+        if !(1..=MAX_USERS_LIMIT).contains(&max_users) {
+            anyhow::bail!("MAX_USERS must be between 1 and {MAX_USERS_LIMIT}");
+        }
 
         let bridge_url = env::var("BRIDGE_URL")
             .unwrap_or_else(|_| "http://127.0.0.1:3001".to_owned())
@@ -79,6 +98,8 @@ impl Config {
             bind_addr,
             data_dir,
             public_url,
+            internal_url,
+            max_users,
             bridge_url,
             bridge_token,
             session_ttl_days,
@@ -142,6 +163,8 @@ impl Config {
             bind_addr: "127.0.0.1".to_owned(),
             data_dir: data_dir.to_path_buf(),
             public_url: "http://127.0.0.1:0".to_owned(),
+            internal_url: "http://127.0.0.1:0".to_owned(),
+            max_users: DEFAULT_MAX_USERS,
             bridge_url: "http://127.0.0.1:3001".to_owned(),
             bridge_token: "test-bridge-token".to_owned(),
             session_ttl_days: 30,
@@ -160,6 +183,8 @@ impl fmt::Debug for Config {
             .field("bind_addr", &self.bind_addr)
             .field("data_dir", &self.data_dir)
             .field("public_url", &self.public_url)
+            .field("internal_url", &self.internal_url)
+            .field("max_users", &self.max_users)
             .field("bridge_url", &self.bridge_url)
             .field("bridge_token", &"<redacted>")
             .field("session_ttl_days", &self.session_ttl_days)
