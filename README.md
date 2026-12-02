@@ -179,6 +179,11 @@ the limit; the owner can change the limit and the public domain later in the web
 settings. Desktop and mobile ask for the server URL first; the first account they
 create becomes the owner too.
 
+**Complete the first-run setup before exposing a fresh instance to the internet.**
+`POST /setup` is unauthenticated until the first account exists, so the first
+person who reaches it becomes the owner. Run the initial setup over loopback, a
+VPN, or behind a firewall, then expose the server.
+
 `PUBLIC_URL` is the address people use. `INTERNAL_URL` is the direct address the
 WhatsApp bridge uses for `/internal/*` events and media; keep it loopback (or the
 Compose service name) and never expose it through the reverse proxy. `MAX_USERS`

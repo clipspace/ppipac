@@ -333,6 +333,9 @@ datacenter DEK. That is phase 5 and out of scope now.
   first-run `POST /setup` (allowed range `1..=1000`). When the count is reached,
   registration fails with `403 registration_closed`; no user row or directory
   is created.
+- First-run setup is unauthenticated by design: the first caller becomes the
+  owner. Complete setup over loopback/VPN, or keep the host firewalled until the
+  owner account exists, then expose the instance.
 - Setup can run only once. A second attempt fails with `409 already_setup`,
   even if the first request created a user but failed to persist settings.
 - `public_url` is the address people use. The bridge receives a separate
