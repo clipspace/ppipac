@@ -318,6 +318,65 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/chats/{id}/read:
+    post:
+      tags: [chats]
+      operationId: markChatRead
+      summary: Mark a chat as read
+      description: |
+        Clears the unread counter and, for WhatsApp chats, acknowledges the
+        recent incoming messages through the bridge.
+      parameters:
+        - $ref: "#/components/parameters/ChatId"
+      responses:
+        "200":
+          description: Updated chat
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Chat"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/chats/{id}/typing:
+    post:
+      tags: [chats]
+      operationId: setChatTyping
+      summary: Forward a typing indicator to the bridge
+      parameters:
+        - $ref: "#/components/parameters/ChatId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [is_typing]
+              properties:
+                is_typing:
+                  type: boolean
+      responses:
+        "200":
+          description: Indicator forwarded (or ignored for local chats)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/v1/messages/{id}:
     patch:
       tags: [chats]
@@ -990,7 +1049,7 @@ components:
     Chat:
       type: object
       required:
-        [id, title, kind, avatar_url, last_message_at, unread_count, archived, muted]
+        [id, title, kind, avatar_url, last_message_at, unread_count, archived, muted, source, last_message_preview]
       properties:
         id:
           type: string
@@ -1013,6 +1072,16 @@ components:
           type: boolean
         muted:
           type: boolean
+        source:
+          type: string
+          enum: [whatsapp, local]
+          description: Where the chat originated.
+        last_message_preview:
+          type: [string, "null"]
+          description: |
+            Short preview of the newest message. Deleted messages render as
+            `Message deleted`; media without a caption renders as `Photo`,
+            `Video`, `Audio`, `Document`, or `Sticker`.
 
     ChatsResponse:
       type: object
@@ -1169,7 +1238,8 @@ components:
           maxLength: 65536
         media_ids:
           type: array
-          maxItems: 16
+          maxItems: 1
+          description: At most one attachment per message.
           items:
             type: string
             format: uuid
@@ -1442,6 +1512,27 @@ components:
         data:
           $ref: "#/components/schemas/WhatsAppStatus"
 
+    VaultLockedEvent:
+      type: object
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          const: vault.locked
+        data:
+          type: object
+      description: The in-memory DEK was dropped; refetch only public metadata until unlocked.
+
+    VaultUnlockedEvent:
+      type: object
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          const: vault.unlocked
+        data:
+          type: object
+
     WsErrorEvent:
       type: object
       required: [type, data]
@@ -1472,6 +1563,8 @@ components:
         - $ref: "#/components/schemas/TypingEvent"
         - $ref: "#/components/schemas/WhatsAppQrEvent"
         - $ref: "#/components/schemas/WhatsAppStatusEvent"
+        - $ref: "#/components/schemas/VaultLockedEvent"
+        - $ref: "#/components/schemas/VaultUnlockedEvent"
         - $ref: "#/components/schemas/WsErrorEvent"
       discriminator:
         propertyName: type

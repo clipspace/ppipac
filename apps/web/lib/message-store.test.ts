@@ -1,0 +1,119 @@
+import { describe, expect, it } from "vitest";
+import type { Message } from "@ppipac/contracts";
+
+import {
+  applyDeleted,
+  applyReceipt,
+  isOptimisticId,
+  markOptimisticFailed,
+  markOptimisticPending,
+  mergeOlderMessages,
+  removeMessage,
+  replaceOptimistic,
+  sortMessages,
+  upsertMessage,
+} from "@/lib/message-store";
+
+export function message(overrides: Partial<Message> = {}): Message {
+  return {
+    id: "00000000-0000-4000-8000-000000000001",
+    chat_id: "10000000-0000-4000-8000-000000000001",
+    sender_id: "20000000-0000-4000-8000-000000000001",
+    direction: "incoming",
+    kind: "text",
+    text: "Hello",
+    media: null,
+    timestamp: "2026-12-02T12:00:00.000Z",
+    edited_at: null,
+    deleted: false,
+    deleted_at: null,
+    deleted_reason: null,
+    view_once: false,
+    viewed_at: null,
+    reply_to: null,
+    reactions: [],
+    status: "sent",
+    raw_metadata: null,
+    ...overrides,
+  };
+}
+
+describe("message store", () => {
+  it("sorts oldest first and keeps insertion stable by id", () => {
+    const late = message({ id: "b", timestamp: "2026-12-02T12:02:00.000Z" });
+    const early = message({ id: "c", timestamp: "2026-12-02T12:00:00.000Z" });
+    const mid = message({ id: "a", timestamp: "2026-12-02T12:01:00.000Z" });
+    expect(sortMessages([late, early, mid]).map((item) => item.id)).toEqual([
+      "c",
+      "a",
+      "b",
+    ]);
+  });
+
+  it("upserts by id instead of duplicating", () => {
+    const first = message();
+    const edited = { ...first, text: "Edited", edited_at: new Date().toISOString() };
+    const result = upsertMessage([first], edited);
+    expect(result).toHaveLength(1);
+    expect(result[0]?.text).toBe("Edited");
+  });
+
+  it("replaces an optimistic row and drops it if the server row already arrived", () => {
+    const temp = message({ id: "local:abc", status: "pending" });
+    const saved = message({ id: "saved" });
+    expect(replaceOptimistic([temp], "local:abc", saved).map((item) => item.id)).toEqual([
+      "saved",
+    ]);
+    expect(
+      replaceOptimistic([temp, saved], "local:abc", saved).map((item) => item.id),
+    ).toEqual(["saved"]);
+  });
+
+  it("marks optimistic rows failed, pending, and removable", () => {
+    const temp = message({ id: "local:abc", status: "pending" });
+    expect(markOptimisticFailed([temp], temp.id)[0]?.status).toBe("failed");
+    expect(markOptimisticPending([temp], temp.id)[0]?.status).toBe("pending");
+    expect(removeMessage([temp], temp.id)).toHaveLength(0);
+    expect(isOptimisticId(temp.id)).toBe(true);
+  });
+
+  it("applies a soft delete and hides the content", () => {
+    const result = applyDeleted([message({ deleted: false, text: "secret" })], {
+      message_id: "00000000-0000-4000-8000-000000000001",
+      chat_id: "10000000-0000-4000-8000-000000000001",
+      deleted_at: "2026-12-02T13:00:00.000Z",
+      deleted_reason: "deleted_for_everyone",
+    });
+    expect(result[0]).toMatchObject({
+      deleted: true,
+      text: null,
+      media: null,
+      deleted_reason: "deleted_for_everyone",
+    });
+  });
+
+  it("upgrades receipt status but never downgrades", () => {
+    const read = message({ id: "read", status: "read" });
+    const pending = message({ id: "pending", status: "pending" });
+    const sent = message({ id: "sent", status: "sent" });
+
+    const afterDowngrade = applyReceipt([read], ["read"], "delivered");
+    expect(afterDowngrade[0]?.status).toBe("read");
+
+    const afterUpgrade = applyReceipt([pending, sent], ["pending", "sent"], "delivered");
+    expect(afterUpgrade.map((item) => item.status)).toEqual(["delivered", "delivered"]);
+  });
+
+  it("merges an older page without overwriting loaded messages", () => {
+    const existing = message({ id: "new", timestamp: "2026-12-02T12:05:00.000Z", text: "new" });
+    const duplicate = message({
+      id: "new",
+      timestamp: "2026-12-02T12:05:00.000Z",
+      text: "stale",
+    });
+    const older = message({ id: "old", timestamp: "2026-12-02T11:55:00.000Z" });
+    const merged = mergeOlderMessages([existing], [duplicate, older]);
+    expect(merged.map((item) => item.id)).toEqual(["old", "new"]);
+    expect(merged[1]?.text).toBe("new");
+  });
+});

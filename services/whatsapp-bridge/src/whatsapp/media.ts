@@ -1,0 +1,67 @@
+import type { FetchedMedia, ServerClient } from "../server-client.js";
+import type { MediaKind, MediaRef } from "../types.js";
+import type { ExtractedMediaInfo } from "./normalize.js";
+
+export interface IncomingMediaUpload {
+  buffer: Buffer;
+  info: ExtractedMediaInfo;
+  viewOnce: boolean;
+}
+
+/** Prefer a concrete response content type over the generic fallback. */
+export function resolveMimeType(
+  fallback: string,
+  responseContentType: string | null | undefined,
+): string {
+  const contentType = responseContentType?.split(";")[0]?.trim();
+  if (
+    contentType !== undefined &&
+    contentType !== "" &&
+    contentType !== "application/octet-stream"
+  ) {
+    return contentType;
+  }
+  return fallback;
+}
+
+export async function uploadIncomingMedia(
+  server: ServerClient,
+  internalBaseUrl: string,
+  userId: string,
+  media: IncomingMediaUpload,
+): Promise<MediaRef> {
+  return server.uploadMedia(internalBaseUrl, userId, {
+    buffer: media.buffer,
+    kind: media.info.kind,
+    mimeType: media.info.mimeType,
+    fileName: media.info.fileName,
+    width: media.info.width,
+    height: media.info.height,
+    durationMs: media.info.durationMs,
+    viewOnce: media.viewOnce,
+  });
+}
+
+/** Fetch bytes for an outgoing message and prefer the server's content type. */
+export async function fetchOutgoingMedia(
+  server: ServerClient,
+  internalBaseUrl: string,
+  userId: string,
+  mediaId: string,
+  fallbackMimeType: string,
+): Promise<{ buffer: Buffer; mimeType: string; fetched: FetchedMedia }> {
+  const fetched = await server.fetchMedia(internalBaseUrl, userId, mediaId);
+  return {
+    buffer: fetched.buffer,
+    mimeType: resolveMimeType(fallbackMimeType, fetched.contentType),
+    fetched,
+  };
+}
+
+export function mediaKindFromMimeType(mimeType: string): MediaKind {
+  const normalized = mimeType.toLowerCase();
+  if (normalized.startsWith("image/")) return "image";
+  if (normalized.startsWith("video/")) return "video";
+  if (normalized.startsWith("audio/")) return "audio";
+  return "document";
+}

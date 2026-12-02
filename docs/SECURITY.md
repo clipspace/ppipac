@@ -18,7 +18,7 @@ In scope:
 - transport and deployment guidance;
 - the web, desktop, and mobile client model.
 
-Out of scope for phase 0 (documented for phase 1+):
+Out of scope for this build (documented for later phases):
 
 - implementation of the flows below (only the contract and scaffolding exist);
 - end-to-end encryption between ppipac clients;
@@ -33,7 +33,7 @@ Out of scope for phase 0 (documented for phase 1+):
 | --- | --- | --- |
 | Message text and media | High | Encrypted per-user DB / media files |
 | WhatsApp auth credentials | Critical | `whatsapp/creds.enc` (encrypted) |
-| Data-encryption key (DEK) | Critical | Client memory; server/bridge memory only while unlocked |
+| Data-encryption key (DEK) | Critical | Client memory; server memory only while unlocked |
 | Vault PIN / KEK | Critical | Client only; never sent to the server |
 | Account password | High | Argon2id hash in `server.db` |
 | Session tokens | High | Client; hash stored in `server.db` |
@@ -104,9 +104,9 @@ PIN ──Argon2id(salt, m, t, p)──► KEK (32 bytes)
 - `wrapped_dek_b64` is the DEK sealed with the KEK (XChaCha20-Poly1305, random
   nonce prepended). Only the client unwraps it.
 - `verifier_b64` lets the server reject a wrong DEK without storing the DEK.
-  It must not be usable to recover the DEK. Phase 1 will define it as
+  It must not be usable to recover the DEK. It is
   `HMAC-SHA256(DEK, "ppipac:v1:verifier:" || username)`, stored base64. The
-  client computes it at registration.
+  client computes it at registration; the server recomputes it on unlock.
 - **Plain mode** stores `{"version":1,"mode":"plain"}` in `vault.json`; no DEK
   exists. This is an explicit, visible choice, not a silent fallback.
 
@@ -159,8 +159,9 @@ Honesty about `zeroize`:
 - Disable core dumps for the server process in production (`ulimit -c 0`,
   systemd `LimitCORE=0`).
 - Memory encryption/swap protection is the host's responsibility.
-- The DEK is also sent to the bridge over loopback when a WhatsApp session
-  starts (see below). That process must zeroize it too.
+- The server decrypts WhatsApp credentials and outbound media and passes them
+  to the bridge over loopback while a session is active. The bridge never
+  receives the DEK.
 
 ### Wrong-PIN and offline guessing
 
@@ -254,11 +255,13 @@ The bridge must run on the same host (default) or a trusted private network.
   unknown event types.
 - Phase 1 must add replay protection to bridge events (monotonic event id or
   timestamp window) and bind each event to a known `userId`.
-- The bridge fetches the encrypted credential blob from
-  `GET /internal/users/:userId/whatsapp/creds` and decrypts it with the DEK that
-  the server passes at session start over loopback. That means the DEK exists in
-  two processes while a session is active. This is a deliberate tradeoff, not an
-  oversight.
+- The bridge asks the server for decrypted credentials at
+  `GET /internal/users/:userId/whatsapp/creds`. The server checks that the vault
+  is unlocked, decrypts `whatsapp/creds.enc`, and returns the JSON over
+  loopback. The bridge never receives the DEK; the DEK stays in the server
+  process. Outbound media is served the same way. The bridge is trusted with
+  plaintext while a session is active, which is why it binds loopback and uses a
+  shared token.
 - Baileys is an unofficial client. Account bans are possible. Do not use a
   primary WhatsApp number without accepting that risk.
 
@@ -271,9 +274,9 @@ hold the DEK. Two honest options:
    bridge session; WhatsApp keeps messages on its servers until reconnect. The
    server can serve stored content only after the next unlock. View-once items
    may expire unseen.
-2. **Always-on (opt-in, later).** The bridge keeps the DEK in memory and the
-   server keeps a sealed queue or remains unlocked for the bridge's lifetime.
-   This weakens the lock guarantee and must be labeled clearly in the UI.
+2. **Always-on (opt-in, later).** The server keeps the DEK in memory for the
+   bridge's lifetime and keeps a sealed event queue. This weakens the lock
+   guarantee and must be labeled clearly in the UI.
 
 A future **bridge on a trusted device** (phone or home server) can hold keys
 where the server cannot, enabling true background sync without giving the

@@ -3,7 +3,13 @@
 Phases are sequential. Each has an exit criterion; do not start the next phase
 by silently abandoning unfinished security work from the previous one.
 
-## Phase 0 — scaffold (current)
+> **Current status:** phase 1 MVP is implemented — Rust server, WhatsApp bridge,
+> encrypted/plain storage, deleted-message retention, view-once media, and the
+> Next.js web client. Real Baileys pairing still needs a phone; the mock bridge
+> covers the full stack. Desktop, mobile, thumbnails, historical media, and more
+> bridges are next.
+
+## Phase 0 — scaffold (done)
 
 **Goal:** a repository that builds and a contract everyone can code against.
 

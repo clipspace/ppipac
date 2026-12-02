@@ -1,39 +1,132 @@
-use anyhow::Result;
+use std::sync::Arc;
 
-use crate::auth::UnlockRegistry;
+use anyhow::Result;
+use serde_json::json;
+use tokio::sync::broadcast;
+
+use crate::auth::{AuthService, UnlockEvent, UnlockRegistry};
 use crate::bridge::BridgeClient;
 use crate::config::Config;
 use crate::db::Database;
+use crate::error::AppError;
+use crate::models::{StorageMode, User};
+use crate::storage::{StorageManager, UserStorage};
+use crate::ws::WsHub;
 
 /// Shared application state. Cloned as an `Arc`, so individual handles are
 /// cheap to move into Axum handlers.
 pub struct AppState {
     pub config: Config,
-    /// SQLite pool handle. Disabled in phase 0; phase 1 opens it lazily.
-    pub db: Database,
-    pub unlocks: UnlockRegistry,
-    /// Phase 0 exposes no handler that calls the bridge yet; the client is
-    /// wired into state so route work can use it without changing `AppState`.
-    #[allow(dead_code)]
+    pub db: Arc<Database>,
+    pub unlocks: Arc<UnlockRegistry>,
+    pub auth: Arc<AuthService>,
+    pub storage: Arc<StorageManager>,
     pub bridge: BridgeClient,
+    pub ws: WsHub,
+}
+
+impl std::fmt::Debug for AppState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppState")
+            .field("config", &self.config)
+            .field("db", &"<database>")
+            .field("unlocks", &self.unlocks)
+            .field("auth", &self.auth)
+            .field("storage", &"<storage>")
+            .field("bridge", &self.bridge)
+            .field("ws", &self.ws)
+            .finish()
+    }
 }
 
 impl AppState {
-    /// Build state without opening a database connection. Phase 1 will replace
-    /// the disabled database with a lazily connected pool.
-    pub fn new(config: Config) -> Result<Self> {
+    pub async fn new(config: Config) -> Result<Self> {
+        config.ensure_data_dirs()?;
+
+        let db = Arc::new(Database::connect(&config).await?);
+
+        let (unlock_events, _) = broadcast::channel(256);
+        let unlocks = Arc::new(UnlockRegistry::new(config.unlock_idle(), unlock_events));
+        unlocks.spawn_reaper();
+
+        let storage = Arc::new(StorageManager::new(config.data_dir.clone()));
         let bridge = BridgeClient::new(&config.bridge_url, &config.bridge_token)?;
-        let unlock_idle = config.unlock_idle();
-        Ok(Self {
+        let auth = Arc::new(AuthService::new(
+            Arc::clone(&db),
+            config.clone(),
+            Arc::clone(&unlocks),
+        ));
+        let ws = WsHub::new(1024);
+
+        let state = Self {
             config,
-            db: Database::disabled(),
-            unlocks: UnlockRegistry::new(unlock_idle),
+            db,
+            unlocks,
+            auth,
+            storage,
             bridge,
-        })
+            ws,
+        };
+        state.spawn_unlock_listener();
+        Ok(state)
+    }
+
+    /// React to vault lock/unlock by dropping cached per-user handles, stopping
+    /// the bridge session (which holds plaintext), and telling the UI.
+    fn spawn_unlock_listener(&self) {
+        let mut events = self.unlocks.subscribe();
+        let storage = Arc::clone(&self.storage);
+        let bridge = self.bridge.clone();
+        let ws = self.ws.clone();
+
+        tokio::spawn(async move {
+            loop {
+                match events.recv().await {
+                    Ok(UnlockEvent::Locked(user_id)) => {
+                        storage.invalidate(user_id).await;
+                        if let Err(error) = bridge.stop_session(user_id).await {
+                            tracing::debug!(
+                                kind = %bridge_error_kind(&error),
+                                "could not stop bridge session after lock"
+                            );
+                        }
+                        ws.broadcast(user_id, json!({"type": "vault.locked", "data": {}}));
+                    }
+                    Ok(UnlockEvent::Unlocked(user_id)) => {
+                        ws.broadcast(user_id, json!({"type": "vault.unlocked", "data": {}}));
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+
+    /// Open a user's storage, requiring the in-memory DEK for encrypted users.
+    pub async fn storage_for(&self, user: &User) -> Result<Arc<UserStorage>, AppError> {
+        match user.storage_mode {
+            StorageMode::Plain => self.storage.open_plain(user).await,
+            StorageMode::Encrypted => {
+                let key = self
+                    .unlocks
+                    .key(user.id)
+                    .ok_or_else(|| AppError::locked("vault is locked; unlock to continue"))?;
+                self.storage.open(user, Some(key)).await
+            }
+        }
     }
 
     pub async fn shutdown(&self) {
         self.unlocks.lock_all();
+        self.storage.clear().await;
         self.db.close().await;
+    }
+}
+
+fn bridge_error_kind(error: &crate::bridge::BridgeError) -> &'static str {
+    match error {
+        crate::bridge::BridgeError::Config(_) => "config",
+        crate::bridge::BridgeError::Transport(_) => "transport",
+        crate::bridge::BridgeError::Status { .. } => "status",
     }
 }

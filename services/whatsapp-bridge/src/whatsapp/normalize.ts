@@ -1,0 +1,357 @@
+import type {
+  ChatKind,
+  DeliveryStatus,
+  MediaKind,
+  MessageKind,
+  ReceiptStatus,
+} from "../types.js";
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+type AnyRecord = Record<string, any>;
+
+const WRAPPER_KEYS = [
+  "ephemeralMessage",
+  "viewOnceMessage",
+  "documentWithCaptionMessage",
+  "viewOnceMessageV2",
+  "viewOnceMessageV2Extension",
+  "editedMessage",
+  "associatedChildMessage",
+  "groupStatusMessage",
+  "groupStatusMessageV2",
+] as const;
+
+const MEDIA_KIND_BY_TYPE: Record<string, MediaKind> = {
+  imageMessage: "image",
+  videoMessage: "video",
+  audioMessage: "audio",
+  documentMessage: "document",
+  stickerMessage: "sticker",
+};
+
+function isRecord(value: unknown): value is AnyRecord {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Baileys' `getContentType` without importing the library. */
+export function getContentType(content: unknown): string | undefined {
+  if (!isRecord(content)) return undefined;
+  return Object.keys(content).find(
+    (key) =>
+      (key === "conversation" || key.includes("Message")) &&
+      key !== "senderKeyDistributionMessage",
+  );
+}
+
+/** Unwrap ephemeral, view-once, document-with-caption, and edit envelopes. */
+export function normalizeContent(content: unknown): AnyRecord | undefined {
+  let current = isRecord(content) ? content : undefined;
+  for (let index = 0; index < 5; index += 1) {
+    if (current === undefined) return undefined;
+    let wrapper: AnyRecord | undefined;
+    for (const key of WRAPPER_KEYS) {
+      const candidate = current[key];
+      if (isRecord(candidate)) {
+        wrapper = candidate;
+        break;
+      }
+    }
+    if (wrapper === undefined || !isRecord(wrapper["message"])) return current;
+    current = wrapper["message"];
+  }
+  return current;
+}
+
+export function detectViewOnce(content: unknown): boolean {
+  let current = isRecord(content) ? content : undefined;
+  for (let index = 0; index < 5; index += 1) {
+    if (current === undefined) break;
+    if (
+      isRecord(current["viewOnceMessage"]) ||
+      isRecord(current["viewOnceMessageV2"]) ||
+      isRecord(current["viewOnceMessageV2Extension"])
+    ) {
+      return true;
+    }
+    let wrapper: AnyRecord | undefined;
+    for (const key of WRAPPER_KEYS) {
+      const candidate = current[key];
+      if (isRecord(candidate)) {
+        wrapper = candidate;
+        break;
+      }
+    }
+    if (wrapper === undefined || !isRecord(wrapper["message"])) break;
+    current = wrapper["message"];
+  }
+
+  const normalized = normalizeContent(content);
+  const type = getContentType(normalized);
+  if (normalized === undefined || type === undefined) return false;
+  const inner = normalized[type];
+  return isRecord(inner) && inner["viewOnce"] === true;
+}
+
+export function messageKindFromContent(content: unknown): MessageKind {
+  const normalized = normalizeContent(content);
+  const type = getContentType(normalized);
+  if (type === undefined) return "system";
+  const mediaKind = MEDIA_KIND_BY_TYPE[type];
+  if (mediaKind !== undefined) return mediaKind;
+  if (type === "conversation" || type === "extendedTextMessage") return "text";
+  return "system";
+}
+
+export function extractText(content: unknown): string | null {
+  const normalized = normalizeContent(content);
+  if (normalized === undefined) return null;
+  const type = getContentType(normalized);
+  if (type === undefined) return null;
+  const inner = normalized[type];
+
+  if (type === "conversation" && typeof inner === "string") {
+    return inner.length > 0 ? inner : null;
+  }
+  if (!isRecord(inner)) return null;
+
+  const candidates = [
+    inner["text"],
+    inner["caption"],
+    inner["name"],
+    inner["selectedDisplayText"],
+    inner["title"],
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === "string" && candidate.length > 0) return candidate;
+  }
+
+  if (isRecord(inner["body"]) && typeof inner["body"]["text"] === "string") {
+    const text = inner["body"]["text"];
+    return text.length > 0 ? text : null;
+  }
+  if (isRecord(inner["singleSelectReply"]) && typeof inner["singleSelectReply"]["selectedRowId"] === "string") {
+    return inner["singleSelectReply"]["selectedRowId"];
+  }
+  if (isRecord(inner["editedMessage"])) {
+    return extractText(inner["editedMessage"]);
+  }
+  return null;
+}
+
+export function extractReplyTo(content: unknown): string | null {
+  const normalized = normalizeContent(content);
+  if (normalized === undefined) return null;
+  const type = getContentType(normalized);
+  if (type === undefined) return null;
+  const inner = normalized[type];
+  if (!isRecord(inner)) return null;
+  const contextInfo = inner["contextInfo"];
+  if (!isRecord(contextInfo)) return null;
+  const stanzaId = contextInfo["stanzaId"];
+  return typeof stanzaId === "string" && stanzaId.length > 0 ? stanzaId : null;
+}
+
+export interface ExtractedMediaInfo {
+  kind: MediaKind;
+  mimeType: string;
+  fileName: string | null;
+  width: number | null;
+  height: number | null;
+  durationMs: number | null;
+}
+
+function numberOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function durationMsOrNull(seconds: unknown): number | null {
+  const value = numberOrNull(seconds);
+  return value === null ? null : Math.round(value * 1000);
+}
+
+export function extractMediaInfo(content: unknown): ExtractedMediaInfo | null {
+  const normalized = normalizeContent(content);
+  const type = getContentType(normalized);
+  if (normalized === undefined || type === undefined) return null;
+  const inner = normalized[type];
+  if (!isRecord(inner)) return null;
+  const kind = MEDIA_KIND_BY_TYPE[type];
+  if (kind === undefined) return null;
+
+  const mimeType =
+    typeof inner["mimetype"] === "string" && inner["mimetype"].length > 0
+      ? inner["mimetype"]
+      : defaultMimeType(kind);
+  const fileName =
+    typeof inner["fileName"] === "string"
+      ? inner["fileName"]
+      : typeof inner["title"] === "string"
+        ? inner["title"]
+        : null;
+
+  return {
+    kind,
+    mimeType,
+    fileName,
+    width: numberOrNull(inner["width"]),
+    height: numberOrNull(inner["height"]),
+    durationMs: durationMsOrNull(inner["seconds"]),
+  };
+}
+
+function defaultMimeType(kind: MediaKind): string {
+  switch (kind) {
+    case "image":
+      return "image/jpeg";
+    case "video":
+      return "video/mp4";
+    case "audio":
+      return "audio/ogg";
+    case "sticker":
+      return "image/webp";
+    case "document":
+      return "application/octet-stream";
+  }
+}
+
+export interface ProtocolInfo {
+  type: number | null;
+  targetId: string | null;
+  editedMessage: AnyRecord | null;
+  timestampMs: number | null;
+}
+
+export function extractProtocolInfo(content: unknown): ProtocolInfo | null {
+  const normalized = normalizeContent(content);
+  if (normalized === undefined || !isRecord(normalized["protocolMessage"])) {
+    return null;
+  }
+  const protocol = normalized["protocolMessage"];
+  const key = isRecord(protocol["key"]) ? protocol["key"] : undefined;
+  return {
+    type: typeof protocol["type"] === "number" ? protocol["type"] : null,
+    targetId: typeof key?.["id"] === "string" ? key["id"] : null,
+    editedMessage: isRecord(protocol["editedMessage"])
+      ? protocol["editedMessage"]
+      : null,
+    timestampMs:
+      protocol["timestampMs"] === null || protocol["timestampMs"] === undefined
+        ? null
+        : timestampToMs(protocol["timestampMs"]),
+  };
+}
+
+export function isProtocolOnly(content: unknown): boolean {
+  const normalized = normalizeContent(content);
+  if (normalized === undefined) return true;
+  const type = getContentType(normalized);
+  if (type === undefined) return true;
+  return type === "protocolMessage";
+}
+
+/* ------------------------------------------------------------------------- */
+/* Timestamps                                                                */
+/* ------------------------------------------------------------------------- */
+
+function normalizeUnixTimestamp(value: number): number {
+  if (!Number.isFinite(value)) return Date.now();
+  // WhatsApp sends seconds; API timestamps are milliseconds. Values above
+  // 1e12 are already milliseconds (2001-09-09 onwards).
+  return value < 1_000_000_000_000 ? Math.round(value * 1000) : Math.round(value);
+}
+
+export function timestampToMs(value: unknown): number {
+  if (value === null || value === undefined) return Date.now();
+  if (typeof value === "number") return normalizeUnixTimestamp(value);
+  if (typeof value === "bigint") return normalizeUnixTimestamp(Number(value));
+  if (typeof value === "string") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return normalizeUnixTimestamp(parsed);
+    return Date.now();
+  }
+  if (isRecord(value)) {
+    if (typeof value["toNumber"] === "function") {
+      try {
+        return normalizeUnixTimestamp(Number(value["toNumber"]()));
+      } catch {
+        return Date.now();
+      }
+    }
+    if (typeof value["low"] === "number" && typeof value["high"] === "number") {
+      const combined = value["high"] * 2 ** 32 + (value["low"] >>> 0);
+      return normalizeUnixTimestamp(combined);
+    }
+  }
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? normalizeUnixTimestamp(numeric) : Date.now();
+}
+
+export function timestampToRfc3339(value: unknown): string {
+  return new Date(timestampToMs(value)).toISOString();
+}
+
+export function nowRfc3339(): string {
+  return new Date().toISOString();
+}
+
+/* ------------------------------------------------------------------------- */
+/* JIDs and statuses                                                         */
+/* ------------------------------------------------------------------------- */
+
+export function phoneFromJid(jid: string | null | undefined): string {
+  if (typeof jid !== "string" || jid.length === 0) return "";
+  const user = jid.split("@")[0]?.split(":")[0] ?? "";
+  return /^\d+$/.test(user) ? user : "";
+}
+
+export function toE164(jid: string | null | undefined): string | null {
+  const phone = phoneFromJid(jid);
+  return phone === "" ? null : `+${phone}`;
+}
+
+export function chatKindFromJid(jid: string): ChatKind {
+  if (jid.endsWith("@g.us")) return "group";
+  if (jid.endsWith("@newsletter")) return "channel";
+  if (jid.endsWith("@s.whatsapp.net") || jid.endsWith("@lid")) return "direct";
+  return "unknown";
+}
+
+export function isStatusBroadcast(jid: string): boolean {
+  return jid === "status@broadcast";
+}
+
+export function isNewsletterJid(jid: string): boolean {
+  return jid.endsWith("@newsletter");
+}
+
+export function mapMessageStatus(status: unknown): DeliveryStatus | undefined {
+  switch (status) {
+    case 0:
+      return "failed";
+    case 1:
+      return "pending";
+    case 2:
+      return "sent";
+    case 3:
+      return "delivered";
+    case 4:
+    case 5:
+      return "read";
+    default:
+      return undefined;
+  }
+}
+
+export function mapReceiptStatus(status: unknown): ReceiptStatus | null {
+  switch (status) {
+    case 2:
+      return "sent";
+    case 3:
+      return "delivered";
+    case 4:
+    case 5:
+      return "read";
+    default:
+      return null;
+  }
+}

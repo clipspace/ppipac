@@ -159,6 +159,14 @@ export interface Chat {
   unread_count: number;
   archived: boolean;
   muted: boolean;
+  /** Where the chat originated. */
+  source: "whatsapp" | "local";
+  /**
+   * Short preview of the newest message. Deleted messages render as
+   * `Message deleted`; media without a caption renders as `Photo`, `Video`,
+   * `Audio`, `Document`, or `Sticker`.
+   */
+  last_message_preview: string | null;
 }
 
 export interface ChatsResponse {
@@ -313,6 +321,8 @@ export const WS_EVENT_TYPES = [
   "typing",
   "whatsapp.qr",
   "whatsapp.status",
+  "vault.locked",
+  "vault.unlocked",
   "error",
 ] as const;
 
@@ -396,6 +406,16 @@ export interface WhatsAppStatusEvent {
   data: WhatsAppStatus;
 }
 
+export interface VaultLockedEvent {
+  type: "vault.locked";
+  data: Record<string, never>;
+}
+
+export interface VaultUnlockedEvent {
+  type: "vault.unlocked";
+  data: Record<string, never>;
+}
+
 export interface WsErrorEvent {
   type: "error";
   data: {
@@ -416,6 +436,8 @@ export type WsEvent =
   | TypingEvent
   | WhatsAppQrEvent
   | WhatsAppStatusEvent
+  | VaultLockedEvent
+  | VaultUnlockedEvent
   | WsErrorEvent;
 
 /** Client-to-server WebSocket frame in the phase 0 protocol. */

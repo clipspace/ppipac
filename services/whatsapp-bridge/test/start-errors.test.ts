@@ -1,0 +1,119 @@
+import { afterEach, describe, expect, it } from "vitest";
+import type { FastifyInstance } from "fastify";
+
+import { BridgeUnavailableError, LockedError } from "../src/errors.js";
+import { buildServer } from "../src/server.js";
+import type { ServerClient } from "../src/server-client.js";
+import type {
+  WhatsAppAdapter,
+  WhatsAppSession,
+} from "../src/whatsapp/adapter.js";
+import { testConfig } from "./helpers.js";
+
+const TOKEN = "test-bridge-token";
+const USER_ID = "2f1c0000-0000-4000-8000-000000000020";
+const START_BODY = {
+  event_url: "http://127.0.0.1:8080/internal/bridge/events",
+  internal_base_url: "http://127.0.0.1:8080",
+};
+
+const apps: FastifyInstance[] = [];
+
+afterEach(async () => {
+  await Promise.all(apps.splice(0).map((app) => app.close()));
+});
+
+function fakeSession(): WhatsAppSession {
+  return {
+    start: async () => {},
+    stop: async () => {},
+    status: () => ({
+      state: "connected",
+      connected: true,
+      phone_number: null,
+      last_error: null,
+      updated_at: new Date().toISOString(),
+    }),
+    send: async () => ({
+      remote_message_id: "fake",
+      timestamp: new Date().toISOString(),
+    }),
+    edit: async () => {},
+    delete: async () => {},
+    read: async () => {},
+    typing: async () => {},
+    logout: async () => {},
+  };
+}
+
+const fakeAdapter: WhatsAppAdapter = {
+  name: "baileys",
+  createSession: () => fakeSession(),
+};
+
+function fakeServer(getCreds: ServerClient["getCreds"]): ServerClient {
+  return {
+    getCreds,
+    saveCreds: async () => {},
+    deleteCreds: async () => {},
+    fetchMedia: async () => {
+      throw new BridgeUnavailableError("unused");
+    },
+    uploadMedia: async () => {
+      throw new BridgeUnavailableError("unused");
+    },
+  };
+}
+
+async function startWith(
+  getCreds: ServerClient["getCreds"],
+): Promise<FastifyInstance> {
+  const app = buildServer(testConfig(), {
+    server: fakeServer(getCreds),
+    adapter: fakeAdapter,
+  });
+  apps.push(app);
+  return app;
+}
+
+describe("start credential handling", () => {
+  it("maps a locked vault to 423", async () => {
+    const app = await startWith(async () => {
+      throw new LockedError();
+    });
+    const response = await app.inject({
+      method: "POST",
+      url: `/sessions/${USER_ID}/start`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: START_BODY,
+    });
+    expect(response.statusCode).toBe(423);
+    expect(response.json().error.code).toBe("locked");
+  });
+
+  it("maps an unreachable server to 502", async () => {
+    const app = await startWith(async () => {
+      throw new BridgeUnavailableError("failed to load WhatsApp credentials");
+    });
+    const response = await app.inject({
+      method: "POST",
+      url: `/sessions/${USER_ID}/start`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: START_BODY,
+    });
+    expect(response.statusCode).toBe(502);
+    expect(response.json().error.code).toBe("bridge_unavailable");
+  });
+
+  it("starts with fresh credentials when the server returns 404", async () => {
+    const app = await startWith(async () => null);
+    const response = await app.inject({
+      method: "POST",
+      url: `/sessions/${USER_ID}/start`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: START_BODY,
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().state).toBe("connected");
+  });
+});

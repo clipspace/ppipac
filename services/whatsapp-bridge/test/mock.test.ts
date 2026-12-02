@@ -1,0 +1,131 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { buildServer } from "../src/server.js";
+import type { BridgeEventDataMap, EventEnvelope } from "../src/types.js";
+import { startEventCollector, testConfig, waitFor } from "./helpers.js";
+
+const TOKEN = "test-bridge-token";
+const USER_ID = "2f1c0000-0000-4000-8000-000000000010";
+
+let app: ReturnType<typeof buildServer>;
+let collector: Awaited<ReturnType<typeof startEventCollector>>;
+
+beforeAll(async () => {
+  app = buildServer(testConfig());
+  collector = await startEventCollector();
+});
+
+afterAll(async () => {
+  await app?.close();
+  await collector?.close();
+});
+
+function isType<T extends keyof BridgeEventDataMap>(
+  event: EventEnvelope,
+  type: T,
+): event is EventEnvelope<T> {
+  return event.type === type;
+}
+
+describe("mock adapter through Fastify inject", () => {
+  it("pairs, reports connected, and echoes a sent message", async () => {
+    const start = await app.inject({
+      method: "POST",
+      url: `/sessions/${USER_ID}/start`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: {
+        event_url: collector.url,
+        internal_base_url: collector.url,
+      },
+    });
+    expect(start.statusCode).toBe(200);
+    expect(start.json().state).toBe("pairing");
+
+    await waitFor(() => collector.events.some((event) => isType(event, "qr")));
+
+    await waitFor(() =>
+      collector.events.some(
+        (event) => isType(event, "connection") && event.data.state === "connected",
+      ),
+    );
+
+    const status = await app.inject({
+      method: "GET",
+      url: `/sessions/${USER_ID}/status`,
+      headers: { "x-bridge-token": TOKEN },
+    });
+    expect(status.statusCode).toBe(200);
+    expect(status.json()).toMatchObject({
+      state: "connected",
+      connected: true,
+      phone_number: "+15550000000",
+    });
+
+    const send = await app.inject({
+      method: "POST",
+      url: `/sessions/${USER_ID}/send`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: {
+        remote_id: "15551234567@s.whatsapp.net",
+        text: "hello from the mock",
+        reply_to_remote_id: null,
+        view_once: false,
+        media: null,
+      },
+    });
+    expect(send.statusCode).toBe(200);
+    expect(send.json().remote_message_id).toMatch(/^mock-/);
+    expect(send.json().timestamp).toEqual(expect.any(String));
+
+    await waitFor(() =>
+      collector.events.some(
+        (event) =>
+          isType(event, "message") &&
+          event.data.message.text === "hello from the mock",
+      ),
+    );
+
+    const echo = collector.events.find(
+      (event) =>
+        isType(event, "message") &&
+        event.data.message.text === "hello from the mock",
+    );
+    expect(echo).toBeDefined();
+    if (echo === undefined || !isType(echo, "message")) {
+      throw new Error("missing echo event");
+    }
+    expect(echo.user_id).toBe(USER_ID);
+    expect(echo.event_id).toEqual(expect.any(String));
+    expect(echo.data.message).toMatchObject({
+      direction: "incoming",
+      kind: "text",
+      view_once: false,
+      sender_remote_id: "15551234567@s.whatsapp.net",
+    });
+
+    const stop = await app.inject({
+      method: "POST",
+      url: `/sessions/${USER_ID}/stop`,
+      headers: { "x-bridge-token": TOKEN },
+    });
+    expect(stop.statusCode).toBe(200);
+    expect(stop.json().state).toBe("disconnected");
+  });
+
+  it("returns not_found when sending on an inactive session", async () => {
+    const response = await app.inject({
+      method: "POST",
+      url: `/sessions/${USER_ID}/send`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: {
+        remote_id: "15551234567@s.whatsapp.net",
+        text: "nobody home",
+        reply_to_remote_id: null,
+        view_once: false,
+        media: null,
+      },
+    });
+    expect(response.statusCode).toBe(404);
+    expect(response.json().error.code).toBe("not_found");
+  });
+});

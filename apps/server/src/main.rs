@@ -1,8 +1,7 @@
 //! ppipac server entrypoint.
 //!
-//! Phase 0 exposes only the health endpoint and a WebSocket stub. The module
-//! layout mirrors the planned architecture so feature work can land without
-//! reorganising the crate.
+//! Wires configuration, shared state, the public API, and the internal bridge
+//! protocol together. Route details live in `api`; real-time events in `ws`.
 
 mod api;
 mod auth;
@@ -34,7 +33,7 @@ async fn main() -> anyhow::Result<()> {
     let port = config.port;
     let data_dir = config.data_dir.clone();
 
-    let state = Arc::new(AppState::new(config)?);
+    let state = Arc::new(AppState::new(config).await?);
     let app = api::router(state.clone());
 
     let listener = TcpListener::bind((bind_addr.as_str(), port)).await?;

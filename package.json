@@ -18,6 +18,7 @@
     "dev:bridge": "npm run dev --workspace @ppipac/whatsapp-bridge",
     "start:web": "npm run start --workspace @ppipac/web",
     "start:bridge": "npm run start --workspace @ppipac/whatsapp-bridge",
+    "e2e": "./scripts/e2e.sh",
     "typecheck": "npm run build --workspace @ppipac/contracts && npm run typecheck --workspaces --if-present",
     "clean": "npm run clean --workspaces --if-present"
   }

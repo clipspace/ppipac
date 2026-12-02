@@ -1,0 +1,129 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  chatKindFromJid,
+  detectViewOnce,
+  extractMediaInfo,
+  extractProtocolInfo,
+  extractReplyTo,
+  extractText,
+  getContentType,
+  mapReceiptStatus,
+  messageKindFromContent,
+  normalizeContent,
+  phoneFromJid,
+  timestampToMs,
+  timestampToRfc3339,
+  toE164,
+} from "../src/whatsapp/normalize.js";
+
+describe("content normalization", () => {
+  it("reads plain conversation text", () => {
+    const content = { conversation: "hello" };
+    expect(getContentType(content)).toBe("conversation");
+    expect(extractText(content)).toBe("hello");
+    expect(messageKindFromContent(content)).toBe("text");
+  });
+
+  it("unwraps ephemeral and extended text messages", () => {
+    const content = {
+      ephemeralMessage: {
+        message: {
+          extendedTextMessage: {
+            text: "disappearing",
+            contextInfo: { stanzaId: "quoted-id" },
+          },
+        },
+      },
+    };
+    expect(normalizeContent(content)).toEqual({
+      extendedTextMessage: {
+        text: "disappearing",
+        contextInfo: { stanzaId: "quoted-id" },
+      },
+    });
+    expect(extractText(content)).toBe("disappearing");
+    expect(extractReplyTo(content)).toBe("quoted-id");
+  });
+
+  it("detects and unwraps view-once wrappers", () => {
+    const content = {
+      viewOnceMessageV2: {
+        message: {
+          imageMessage: {
+            mimetype: "image/jpeg",
+            viewOnce: true,
+            width: 640,
+            height: 480,
+          },
+        },
+      },
+    };
+    expect(detectViewOnce(content)).toBe(true);
+    expect(extractMediaInfo(content)).toEqual({
+      kind: "image",
+      mimeType: "image/jpeg",
+      fileName: null,
+      width: 640,
+      height: 480,
+      durationMs: null,
+    });
+    expect(messageKindFromContent(content)).toBe("image");
+  });
+
+  it("does not flag ordinary media as view-once", () => {
+    const content = {
+      documentMessage: {
+        mimetype: "application/pdf",
+        fileName: "report.pdf",
+        viewOnce: false,
+      },
+    };
+    expect(detectViewOnce(content)).toBe(false);
+    expect(extractMediaInfo(content)).toMatchObject({
+      kind: "document",
+      fileName: "report.pdf",
+    });
+  });
+
+  it("extracts protocol metadata for revokes and edits", () => {
+    const content = {
+      protocolMessage: {
+        type: 0,
+        key: { id: "target-message" },
+      },
+    };
+    expect(extractProtocolInfo(content)).toMatchObject({
+      type: 0,
+      targetId: "target-message",
+    });
+  });
+});
+
+describe("timestamp and JID helpers", () => {
+  it("normalizes seconds and milliseconds", () => {
+    expect(timestampToMs(1_700_000_000)).toBe(1_700_000_000_000);
+    expect(timestampToMs(1_700_000_000_000)).toBe(1_700_000_000_000);
+    expect(timestampToRfc3339(1_700_000_000)).toBe(
+      new Date(1_700_000_000_000).toISOString(),
+    );
+  });
+
+  it("formats phone numbers and chat kinds", () => {
+    expect(phoneFromJid("15551234567:3@s.whatsapp.net")).toBe("15551234567");
+    expect(toE164("15551234567@s.whatsapp.net")).toBe("+15551234567");
+    expect(toE164("1203630@g.us")).toBe("+1203630");
+    expect(toE164(undefined)).toBeNull();
+    expect(chatKindFromJid("15551234567@s.whatsapp.net")).toBe("direct");
+    expect(chatKindFromJid("1203630@g.us")).toBe("group");
+    expect(chatKindFromJid("1203630@newsletter")).toBe("channel");
+    expect(chatKindFromJid("status@broadcast")).toBe("unknown");
+  });
+
+  it("maps delivery statuses", () => {
+    expect(mapReceiptStatus(2)).toBe("sent");
+    expect(mapReceiptStatus(3)).toBe("delivered");
+    expect(mapReceiptStatus(4)).toBe("read");
+    expect(mapReceiptStatus(99)).toBeNull();
+  });
+});

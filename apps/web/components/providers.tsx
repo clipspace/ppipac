@@ -1,0 +1,511 @@
+"use client";
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type {
+  RegisterRequest,
+  StorageMode,
+  User,
+  Vault,
+} from "@ppipac/contracts";
+
+import { ApiError, api, configureApi, isApiError, setApiToken } from "@/lib/api";
+import {
+  bytesToBase64,
+  createVault,
+  unlockVault,
+  VaultUnlockError,
+  zeroize,
+} from "@/lib/crypto";
+import {
+  clearStoredSession,
+  readStoredSession,
+  writeStoredSession,
+} from "@/lib/storage";
+import { ToastProvider, useToast } from "@/components/ui/toast";
+import { RealtimeProvider } from "@/components/realtime-provider";
+
+export type AuthStatus = "loading" | "signedOut" | "locked" | "unlocked";
+
+interface AuthState {
+  status: AuthStatus;
+  user: User | null;
+  token: string | null;
+  vault: Vault | null;
+  locked: boolean;
+}
+
+interface RegisterInput {
+  username: string;
+  password: string;
+  mode: StorageMode;
+  pin?: string;
+}
+
+interface LoginResult {
+  locked: boolean;
+}
+
+interface AuthContextValue extends AuthState {
+  storageMode: StorageMode | null;
+  register: (input: RegisterInput) => Promise<LoginResult>;
+  login: (username: string, password: string) => Promise<LoginResult>;
+  unlock: (pin: string) => Promise<void>;
+  lock: () => Promise<void>;
+  logout: () => Promise<void>;
+  refreshSession: () => Promise<void>;
+  /** Used by the WebSocket provider and guards. */
+  invalidateSession: () => void;
+  serverLocked: () => void;
+  serverUnlocked: () => void;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+const SIGNED_OUT: AuthState = {
+  status: "signedOut",
+  user: null,
+  token: null,
+  vault: null,
+  locked: false,
+};
+
+export function useAuth(): AuthContextValue {
+  const value = useContext(AuthContext);
+  if (!value) throw new Error("useAuth must be used inside AuthProvider");
+  return value;
+}
+
+export function Providers({ children }: { children: React.ReactNode }) {
+  return (
+    <ToastProvider>
+      <AuthProvider>
+        <RealtimeProvider>{children}</RealtimeProvider>
+      </AuthProvider>
+    </ToastProvider>
+  );
+}
+
+function AuthProvider({ children }: { children: React.ReactNode }) {
+  const { pushToast } = useToast();
+  const [state, setState] = useState<AuthState>({
+    status: "loading",
+    user: null,
+    token: null,
+    vault: null,
+    locked: false,
+  });
+
+  const stateRef = useRef<AuthState>(state);
+  const tokenRef = useRef<string | null>(null);
+  const dekRef = useRef<Uint8Array | null>(null);
+  const lastUnauthorizedRef = useRef(0);
+  const lastLockNoticeRef = useRef(0);
+
+  const commit = useCallback((next: AuthState) => {
+    stateRef.current = next;
+    tokenRef.current = next.token;
+    setApiToken(next.token);
+    setState(next);
+  }, []);
+
+  const persist = useCallback((next: AuthState) => {
+    if (!next.token || !next.user) return;
+    writeStoredSession({
+      token: next.token,
+      username: next.user.username,
+      vault: next.vault,
+      user: next.user,
+      locked: next.locked,
+    });
+  }, []);
+
+  const clearLocal = useCallback(() => {
+    zeroize(dekRef.current);
+    dekRef.current = null;
+    tokenRef.current = null;
+    setApiToken(null);
+    clearStoredSession();
+  }, []);
+
+  const invalidateSession = useCallback(() => {
+    const now = Date.now();
+    const shouldNotify = now - lastUnauthorizedRef.current > 2000;
+    lastUnauthorizedRef.current = now;
+    clearLocal();
+    commit(SIGNED_OUT);
+    if (shouldNotify) {
+      pushToast({
+        message: "Your session ended. Sign in again.",
+        tone: "error",
+      });
+    }
+  }, [clearLocal, commit, pushToast]);
+
+  const serverLocked = useCallback(() => {
+    const current = stateRef.current;
+    if (!current.user || current.user.storage_mode === "plain") return;
+    if (current.locked) return;
+    zeroize(dekRef.current);
+    dekRef.current = null;
+    const next: AuthState = { ...current, status: "locked", locked: true };
+    commit(next);
+    persist(next);
+    const now = Date.now();
+    if (now - lastLockNoticeRef.current > 2000) {
+      lastLockNoticeRef.current = now;
+      pushToast({
+        message: "The vault is locked. Unlock to read and send messages.",
+        tone: "info",
+      });
+    }
+  }, [commit, persist, pushToast]);
+
+  const serverUnlocked = useCallback(() => {
+    const current = stateRef.current;
+    if (!current.user || current.user.storage_mode === "plain") return;
+    if (!current.locked) return;
+    const next: AuthState = { ...current, status: "unlocked", locked: false };
+    commit(next);
+    persist(next);
+  }, [commit, persist]);
+
+  // Wire the non-React API helper to this provider. Declared before the boot
+  // effect below so restore calls have their handlers in place.
+  useEffect(() => {
+    configureApi({
+      getToken: () => tokenRef.current,
+      onUnauthorized: invalidateSession,
+      onLocked: serverLocked,
+    });
+    return () => {
+      configureApi({
+        getToken: () => null,
+        onUnauthorized: null,
+        onLocked: null,
+      });
+    };
+  }, [invalidateSession, serverLocked]);
+
+  const refreshSession = useCallback(async () => {
+    const current = stateRef.current;
+    if (!current.token) return;
+    try {
+      const session = await api.session();
+      const locked =
+        session.user.storage_mode === "encrypted" ? session.locked : false;
+      const next: AuthState = {
+        ...current,
+        user: session.user,
+        locked,
+        status: locked ? "locked" : "unlocked",
+      };
+      commit(next);
+      persist(next);
+    } catch (error) {
+      if (isApiError(error) && error.status === 401) {
+        invalidateSession();
+        return;
+      }
+      throw error;
+    }
+  }, [commit, invalidateSession, persist]);
+
+  // Restore a tab session once on mount.
+  useEffect(() => {
+    let cancelled = false;
+    const stored = readStoredSession();
+    if (!stored) {
+      commit(SIGNED_OUT);
+      return;
+    }
+
+    tokenRef.current = stored.token;
+    setApiToken(stored.token);
+
+    void api
+      .session()
+      .then((session) => {
+        if (cancelled) return;
+        const locked =
+          session.user.storage_mode === "encrypted" ? session.locked : false;
+        const next: AuthState = {
+          status: locked ? "locked" : "unlocked",
+          user: session.user,
+          token: stored.token,
+          vault: stored.vault,
+          locked,
+        };
+        commit(next);
+        persist(next);
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        if (isApiError(error) && error.status === 401) {
+          invalidateSession();
+          return;
+        }
+        // The server is unreachable. Keep the last known session so the
+        // workspace can show its own unreachable state instead of dumping the
+        // person back to a login form that cannot submit.
+        const fallbackUser = stored.user ?? null;
+        if (!fallbackUser) {
+          clearLocal();
+          commit(SIGNED_OUT);
+          return;
+        }
+        const locked =
+          stored.locked ??
+          (fallbackUser.storage_mode === "encrypted" ||
+            stored.vault?.mode === "encrypted");
+        const next: AuthState = {
+          status: locked ? "locked" : "unlocked",
+          user: fallbackUser,
+          token: stored.token,
+          vault: stored.vault,
+          locked,
+        };
+        commit(next);
+        persist(next);
+        pushToast({
+          message:
+            "The server cannot be reached. Showing your last session; actions will retry when it is back.",
+          tone: "error",
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [clearLocal, commit, invalidateSession, persist, pushToast]);
+
+  const register = useCallback(
+    async (input: RegisterInput): Promise<LoginResult> => {
+      const username = input.username.trim();
+      let created: Awaited<ReturnType<typeof createVault>> | null = null;
+      let vault: Vault = { version: 1, mode: "plain" };
+
+      if (input.mode === "encrypted") {
+        if (!input.pin) throw new Error("Choose a vault PIN.");
+        created = await createVault(username, input.pin);
+        vault = created.vault;
+      }
+
+      const request: RegisterRequest =
+        input.mode === "encrypted" && created
+          ? {
+              username,
+              password: input.password,
+              storage_mode: "encrypted",
+              vault: created.vault,
+            }
+          : {
+              username,
+              password: input.password,
+              storage_mode: "plain",
+              vault: { version: 1, mode: "plain" },
+            };
+
+      let result;
+      try {
+        result = await api.register(request);
+      } catch (error) {
+        zeroize(created?.dek);
+        throw error;
+      }
+
+      const base: AuthState = {
+        status: input.mode === "encrypted" ? "locked" : "unlocked",
+        user: result.user,
+        token: result.token,
+        vault,
+        locked: input.mode === "encrypted",
+      };
+      commit(base);
+      persist(base);
+
+      if (input.mode !== "encrypted" || !created) {
+        return { locked: false };
+      }
+
+      try {
+        await api.unlock(bytesToBase64(created.dek));
+        zeroize(dekRef.current);
+        dekRef.current = created.dek;
+        const next: AuthState = { ...base, status: "unlocked", locked: false };
+        commit(next);
+        persist(next);
+        return { locked: false };
+      } catch {
+        zeroize(created.dek);
+        pushToast({
+          message:
+            "Account created, but the vault was not unlocked automatically. Unlock with your PIN.",
+          tone: "error",
+        });
+        return { locked: true };
+      }
+    },
+    [commit, persist, pushToast],
+  );
+
+  const login = useCallback(
+    async (username: string, password: string): Promise<LoginResult> => {
+      const result = await api.login({ username: username.trim(), password });
+      const locked =
+        result.user.storage_mode === "encrypted" ||
+        result.vault?.mode === "encrypted";
+      const next: AuthState = {
+        status: locked ? "locked" : "unlocked",
+        user: result.user,
+        token: result.token,
+        vault: result.vault ?? null,
+        locked,
+      };
+      commit(next);
+      persist(next);
+      return { locked };
+    },
+    [commit, persist],
+  );
+
+  const unlock = useCallback(
+    async (pin: string): Promise<void> => {
+      const current = stateRef.current;
+      if (!current.user) throw new Error("Sign in again to fetch your vault.");
+      if (current.user.storage_mode === "plain") {
+        const next: AuthState = { ...current, status: "unlocked", locked: false };
+        commit(next);
+        persist(next);
+        return;
+      }
+      if (!current.vault || current.vault.mode !== "encrypted") {
+        throw new Error("This tab has no vault to unlock. Sign in again.");
+      }
+
+      let dek: Uint8Array;
+      try {
+        dek = await unlockVault(current.vault, pin, current.user.username);
+      } catch (error) {
+        if (error instanceof VaultUnlockError) {
+          throw new Error(
+            error.code === "wrong_pin" || error.code === "verifier_mismatch"
+              ? "That PIN did not unlock the vault."
+              : "The stored vault could not be read.",
+          );
+        }
+        throw error;
+      }
+
+      try {
+        await api.unlock(bytesToBase64(dek));
+      } catch (error) {
+        zeroize(dek);
+        if (isApiError(error) && error.status === 401) {
+          try {
+            await api.session();
+          } catch (sessionError) {
+            if (isApiError(sessionError) && sessionError.status === 401) {
+              invalidateSession();
+              throw new Error("Your session ended. Sign in again.");
+            }
+          }
+          throw new Error(
+            "The server rejected the unlocked key. Check the PIN and try again.",
+          );
+        }
+        throw error;
+      }
+
+      zeroize(dekRef.current);
+      dekRef.current = dek;
+      const next: AuthState = { ...current, status: "unlocked", locked: false };
+      commit(next);
+      persist(next);
+    },
+    [commit, persist],
+  );
+
+  const lock = useCallback(async () => {
+    const current = stateRef.current;
+    try {
+      await api.lock();
+    } catch (error) {
+      if (isApiError(error) && error.status === 401) {
+        invalidateSession();
+        return;
+      }
+      pushToast({
+        message:
+          "Locked on this device, but the server did not confirm the lock. Check the connection.",
+        tone: "error",
+      });
+    }
+    zeroize(dekRef.current);
+    dekRef.current = null;
+    if (!current.user) return;
+    const next: AuthState = { ...current, status: "locked", locked: true };
+    commit(next);
+    persist(next);
+  }, [commit, invalidateSession, persist, pushToast]);
+
+  const logout = useCallback(async () => {
+    try {
+      await api.logout();
+    } catch {
+      // The token may already be invalid, or the server may be down. Local
+      // state is cleared either way.
+    }
+    clearLocal();
+    commit(SIGNED_OUT);
+  }, [clearLocal, commit]);
+
+  const value = useMemo<AuthContextValue>(
+    () => ({
+      ...state,
+      storageMode: state.user?.storage_mode ?? null,
+      register,
+      login,
+      unlock,
+      lock,
+      logout,
+      refreshSession,
+      invalidateSession,
+      serverLocked,
+      serverUnlocked,
+    }),
+    [
+      state,
+      register,
+      login,
+      unlock,
+      lock,
+      logout,
+      refreshSession,
+      invalidateSession,
+      serverLocked,
+      serverUnlocked,
+    ],
+  );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+/** A short, specific error line for auth forms. */
+export function authErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 401) {
+      return "The username or password did not match.";
+    }
+    return error.displayMessage;
+  }
+  if (error instanceof Error) return error.message;
+  return "That did not work. Try again.";
+}

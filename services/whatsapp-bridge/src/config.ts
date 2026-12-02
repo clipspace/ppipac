@@ -3,7 +3,29 @@ export interface BridgeConfig {
   bindAddr: string;
   bridgeToken: string;
   logLevel: string;
+  /** Use the in-process fake adapter instead of Baileys. */
+  mockWhatsapp: boolean;
+  /** Number of retries after the initial event delivery attempt. */
+  eventRetryAttempts: number;
+  /** Download and archive media found in history sync messages. */
+  downloadHistoryMedia: boolean;
+  /** Emit text messages found during history sync. */
+  importHistoryMessages: boolean;
+  /** Maximum concurrent event deliveries. */
+  eventConcurrency: number;
+  /** Maximum queued + in-flight events before new events are dropped. */
+  eventQueueLimit: number;
+  /** Hard JSON body limit for the internal HTTP API (2 MiB). */
+  bodyLimitBytes: number;
+  /** Timeout for calls from the bridge to the server. */
+  serverRequestTimeoutMs: number;
+  /** Timeout for posting one event to the server. */
+  eventRequestTimeoutMs: number;
+  /** Debounce for persisting Baileys auth state. */
+  credentialSaveDebounceMs: number;
 }
+
+export const DEFAULT_BODY_LIMIT_BYTES = 2 * 1024 * 1024;
 
 function parsePort(raw: string | undefined): number {
   if (raw === undefined || raw.trim() === "") return 3001;
@@ -14,11 +36,78 @@ function parsePort(raw: string | undefined): number {
   return parsed;
 }
 
-export function loadConfig(): BridgeConfig {
+function parseBoolean(raw: string | undefined, fallback: boolean): boolean {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  switch (raw.trim().toLowerCase()) {
+    case "1":
+    case "true":
+    case "yes":
+    case "on":
+      return true;
+    case "0":
+    case "false":
+    case "no":
+    case "off":
+      return false;
+    default:
+      throw new Error(`expected a boolean, got: ${raw}`);
+  }
+}
+
+function parseInteger(
+  name: string,
+  raw: string | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+    throw new Error(`${name} must be an integer between ${min} and ${max}, got: ${raw}`);
+  }
+  return parsed;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
   return {
-    port: parsePort(process.env["BRIDGE_PORT"]),
-    bindAddr: process.env["BRIDGE_BIND_ADDR"] ?? "127.0.0.1",
-    bridgeToken: process.env["BRIDGE_TOKEN"] ?? "",
-    logLevel: process.env["LOG_LEVEL"] ?? "info",
+    port: parsePort(env["BRIDGE_PORT"]),
+    bindAddr: env["BRIDGE_BIND_ADDR"] ?? "127.0.0.1",
+    bridgeToken: env["BRIDGE_TOKEN"] ?? "",
+    logLevel: env["LOG_LEVEL"] ?? env["BRIDGE_LOG_LEVEL"] ?? "info",
+    mockWhatsapp: parseBoolean(env["MOCK_WHATSAPP"], false),
+    eventRetryAttempts: parseInteger(
+      "EVENT_RETRY_ATTEMPTS",
+      env["EVENT_RETRY_ATTEMPTS"],
+      5,
+      0,
+      10,
+    ),
+    downloadHistoryMedia: parseBoolean(env["DOWNLOAD_HISTORY_MEDIA"], false),
+    importHistoryMessages: parseBoolean(env["IMPORT_HISTORY_MESSAGES"], true),
+    eventConcurrency: parseInteger("EVENT_CONCURRENCY", env["EVENT_CONCURRENCY"], 4, 1, 32),
+    eventQueueLimit: parseInteger("EVENT_QUEUE_LIMIT", env["EVENT_QUEUE_LIMIT"], 1000, 1, 100_000),
+    bodyLimitBytes: DEFAULT_BODY_LIMIT_BYTES,
+    serverRequestTimeoutMs: parseInteger(
+      "SERVER_REQUEST_TIMEOUT_MS",
+      env["SERVER_REQUEST_TIMEOUT_MS"],
+      15_000,
+      1_000,
+      120_000,
+    ),
+    eventRequestTimeoutMs: parseInteger(
+      "EVENT_REQUEST_TIMEOUT_MS",
+      env["EVENT_REQUEST_TIMEOUT_MS"],
+      10_000,
+      1_000,
+      120_000,
+    ),
+    credentialSaveDebounceMs: parseInteger(
+      "CREDENTIAL_SAVE_DEBOUNCE_MS",
+      env["CREDENTIAL_SAVE_DEBOUNCE_MS"],
+      500,
+      0,
+      10_000,
+    ),
   };
 }

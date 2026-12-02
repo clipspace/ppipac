@@ -1,56 +1,140 @@
+//! Application error type and the public JSON error envelope.
+//!
+//! Internal errors (SQL, I/O, crypto) are logged with their real cause but the
+//! client only ever sees a stable code and a generic message. Never put
+//! secrets, SQL, or message content in an `AppError` message.
+
+#![allow(dead_code)]
+
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Serialize;
 
-/// Application error with the public JSON envelope used across the API.
-///
-/// Some variants are intentionally unused in the phase 0 scaffold; they define
-/// the error surface handlers will use in phase 1.
-#[allow(dead_code)]
-#[derive(Debug, thiserror::Error)]
-pub enum AppError {
-    #[error("not found")]
-    NotFound,
-    #[error("unauthorized")]
-    Unauthorized,
-    #[error("invalid request: {0}")]
-    BadRequest(String),
-    #[error("conflict: {0}")]
-    Conflict(String),
-    #[error("not implemented")]
-    NotImplemented,
-    #[error("locked")]
-    Locked,
-    #[error(transparent)]
-    Database(#[from] sqlx::Error),
-    #[error(transparent)]
-    Internal(#[from] anyhow::Error),
+/// Application error with the public JSON envelope used across the API:
+/// `{"error":{"code":"...","message":"..."}}`.
+#[derive(Debug)]
+pub struct AppError {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
 }
 
 impl AppError {
-    pub const fn code(&self) -> &'static str {
-        match self {
-            Self::NotFound => "not_found",
-            Self::Unauthorized => "unauthorized",
-            Self::BadRequest(_) => "bad_request",
-            Self::Conflict(_) => "conflict",
-            Self::NotImplemented => "not_implemented",
-            Self::Locked => "locked",
-            Self::Database(_) | Self::Internal(_) => "internal_error",
+    fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
         }
     }
 
+    #[must_use]
+    pub fn bad_request(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "bad_request", message)
+    }
+
+    #[must_use]
+    pub fn unauthorized(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::UNAUTHORIZED, "unauthorized", message)
+    }
+
+    #[must_use]
+    pub fn forbidden(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::FORBIDDEN, "forbidden", message)
+    }
+
+    #[must_use]
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, "not_found", message)
+    }
+
+    #[must_use]
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, "conflict", message)
+    }
+
+    #[must_use]
+    pub fn locked(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::LOCKED, "locked", message)
+    }
+
+    #[must_use]
+    pub fn gone(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::GONE, "gone", message)
+    }
+
+    #[must_use]
+    pub fn payload_too_large(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", message)
+    }
+
+    #[must_use]
+    pub fn too_many_requests(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::TOO_MANY_REQUESTS, "too_many_requests", message)
+    }
+
+    #[must_use]
+    pub fn not_implemented(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_IMPLEMENTED, "not_implemented", message)
+    }
+
+    #[must_use]
+    pub fn bad_gateway(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_GATEWAY, "bad_gateway", message)
+    }
+
+    /// Log the real cause and return a generic 500. The detail is never sent to
+    /// the client.
+    #[must_use]
+    pub fn internal(detail: impl std::fmt::Display) -> Self {
+        tracing::error!(error = %detail, "internal server error");
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "internal server error",
+        )
+    }
+
+    #[must_use]
     pub const fn status(&self) -> StatusCode {
-        match self {
-            Self::NotFound => StatusCode::NOT_FOUND,
-            Self::Unauthorized => StatusCode::UNAUTHORIZED,
-            Self::BadRequest(_) => StatusCode::BAD_REQUEST,
-            Self::Conflict(_) => StatusCode::CONFLICT,
-            Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
-            Self::Locked => StatusCode::LOCKED,
-            Self::Database(_) | Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
-        }
+        self.status
+    }
+
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        self.code
+    }
+
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl std::fmt::Display for AppError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for AppError {}
+
+impl From<sqlx::Error> for AppError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::internal(format_args!("sqlx error: {error}"))
+    }
+}
+
+impl From<anyhow::Error> for AppError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::internal(format_args!("{error:#}"))
+    }
+}
+
+impl From<std::io::Error> for AppError {
+    fn from(error: std::io::Error) -> Self {
+        Self::internal(format_args!("io error: {error}"))
     }
 }
 
@@ -67,30 +151,59 @@ pub struct ApiErrorDetail {
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        let status = self.status();
-        let code = self.code();
-        // Internal details are logged, never returned to the client.
-        let message = match &self {
-            Self::Internal(error) => {
-                tracing::error!(%error, "internal server error");
-                "internal server error".to_owned()
-            }
-            Self::Database(error) => {
-                tracing::error!(%error, "database error");
-                "internal server error".to_owned()
-            }
-            other => other.to_string(),
+        let body = ApiErrorBody {
+            error: ApiErrorDetail {
+                code: self.code,
+                message: self.message,
+            },
         };
-
-        (
-            status,
-            Json(ApiErrorBody {
-                error: ApiErrorDetail { code, message },
-            }),
-        )
-            .into_response()
+        (self.status, Json(body)).into_response()
     }
 }
 
-#[allow(dead_code)]
 pub type ApiResult<T> = Result<T, AppError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_statuses_and_codes() {
+        assert_eq!(AppError::bad_request("x").status(), StatusCode::BAD_REQUEST);
+        assert_eq!(AppError::bad_request("x").code(), "bad_request");
+        assert_eq!(
+            AppError::unauthorized("x").status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(AppError::forbidden("x").status(), StatusCode::FORBIDDEN);
+        assert_eq!(AppError::not_found("x").status(), StatusCode::NOT_FOUND);
+        assert_eq!(AppError::conflict("x").status(), StatusCode::CONFLICT);
+        assert_eq!(AppError::locked("x").status(), StatusCode::LOCKED);
+        assert_eq!(AppError::gone("x").status(), StatusCode::GONE);
+        assert_eq!(
+            AppError::payload_too_large("x").status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        assert_eq!(AppError::bad_gateway("x").status(), StatusCode::BAD_GATEWAY);
+    }
+
+    #[test]
+    fn internal_does_not_leak_details() {
+        let error = AppError::internal("secret sql detail");
+        assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(error.code(), "internal_error");
+        assert_eq!(error.message(), "internal server error");
+    }
+
+    #[tokio::test]
+    async fn serializes_error_envelope() {
+        let response = AppError::not_found("no such chat").into_response();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let value: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(value["error"]["code"], "not_found");
+        assert_eq!(value["error"]["message"], "no such chat");
+    }
+}

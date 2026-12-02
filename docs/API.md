@@ -34,6 +34,8 @@ bridge protocol (not part of the public API).
 | GET | `/api/v1/chats/:id` | yes | Single chat |
 | GET | `/api/v1/chats/:id/messages` | yes | Page messages (`before`, `limit`, `include_deleted=1`) |
 | POST | `/api/v1/chats/:id/messages` | yes | Send text and/or media |
+| POST | `/api/v1/chats/:id/read` | yes | Clear unread and acknowledge via bridge |
+| POST | `/api/v1/chats/:id/typing` | yes | Forward a typing indicator |
 | PATCH | `/api/v1/messages/:id` | yes | Edit outgoing text |
 | DELETE | `/api/v1/messages/:id` | yes | Soft delete; `for_everyone=true` revokes on WhatsApp |
 | POST | `/api/v1/messages/:id/reveal` | yes | Owner reveal of deleted/view-once content |
@@ -152,8 +154,10 @@ Content-Type: application/json
 }
 ```
 
-Response `201` is the stored `Message` with `status: "pending"`. Delivery
-updates arrive as WebSocket `receipt` / `message.updated` events.
+Response `201` is the stored `Message`. For WhatsApp chats the server forwards
+it synchronously: `status` is `sent` on success and `failed` when the bridge is
+unavailable (the UI offers retry). Local chats are always `sent`. Later
+delivery updates arrive as WebSocket `receipt` / `message.updated` events.
 
 ### Message history
 
@@ -221,7 +225,7 @@ Envelope:
 First event after connecting:
 
 ```json
-{ "type": "ready", "data": { "version": "0.1.0", "protocol": 1 } }
+{ "type": "ready", "data": { "version": "0.1.0", "protocol": 1, "user_id": "2f1c…" } }
 ```
 
 | Type | Data | Meaning |
@@ -236,6 +240,8 @@ First event after connecting:
 | `typing` | `chat_id`, `user_id`, `is_typing`, `timestamp` | Typing indicator |
 | `whatsapp.qr` | `qr`, `expires_at` | Pairing QR payload |
 | `whatsapp.status` | WhatsApp status object | Bridge connection changed |
+| `vault.locked` | `{}` | DEK dropped; data routes return `423` until unlocked |
+| `vault.unlocked` | `{}` | DEK available again |
 | `error` | `code`, `message`, `request_id` | Recoverable stream error |
 
 Rules:
@@ -257,41 +263,82 @@ session is active. Full rationale in `SECURITY.md`.
 ### Server → bridge
 
 Base URL: `BRIDGE_URL` (default `http://127.0.0.1:3001`).
-Every request: `x-bridge-token: $BRIDGE_TOKEN`. JSON bodies.
+Every request: `x-bridge-token: $BRIDGE_TOKEN`. JSON bodies. The server uses a
+10 second timeout per call.
 
-| Method | Path | Purpose |
-| --- | --- | --- |
-| GET | `/health` | `{status,service,version}` (no token in phase 0) |
-| POST | `/sessions/:userId/start` | Start or resume Baileys |
-| POST | `/sessions/:userId/stop` | Stop the socket, keep credentials |
-| GET | `/sessions/:userId/status` | Connection state |
-| POST | `/sessions/:userId/send` | Send an outgoing message |
-| POST | `/sessions/:userId/logout` | Unlink and discard credentials |
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| GET | `/health` | — | `{status,service,version}` (no token) |
+| POST | `/sessions/:userId/start` | `StartSessionRequest` | `BridgeStatus` |
+| POST | `/sessions/:userId/stop` | `{}` | any 2xx |
+| GET | `/sessions/:userId/status` | — | `BridgeStatus` |
+| POST | `/sessions/:userId/send` | `SendRequest` | `SendResult` |
+| POST | `/sessions/:userId/messages/edit` | `EditRequest` | any 2xx |
+| POST | `/sessions/:userId/messages/delete` | `DeleteRequest` | any 2xx |
+| POST | `/sessions/:userId/messages/read` | `ReadRequest` | any 2xx |
+| POST | `/sessions/:userId/typing` | `TypingRequest` | any 2xx |
+| POST | `/sessions/:userId/logout` | `{}` | any 2xx |
 
 `userId` is the server's UUID, not the username.
 
-Start body:
-
 ```json
+// StartSessionRequest
 {
-  "dek_b64": "base64 DEK; loopback only; zeroize after session",
-  "event_url": "http://127.0.0.1:8080/internal/bridge/events"
+  "event_url": "http://127.0.0.1:8080/internal/bridge/events",
+  "internal_base_url": "http://127.0.0.1:8080"
+}
+
+// SendRequest
+{
+  "remote_id": "1203…@s.whatsapp.net",
+  "text": "hello",
+  "reply_to_remote_id": null,
+  "view_once": false,
+  "media": {
+    "id": "8b2c…",
+    "kind": "image",
+    "mime_type": "image/jpeg",
+    "file_name": "photo.jpg",
+    "view_once": false
+  }
+}
+
+// SendResult
+{ "remote_message_id": "3EB0…", "timestamp": "2026-12-02T18:00:00Z" }
+
+// EditRequest
+{ "remote_id": "…", "message_remote_id": "…", "text": "edited" }
+
+// DeleteRequest
+{ "remote_id": "…", "message_remote_id": "…", "for_everyone": true }
+
+// ReadRequest
+{ "remote_id": "…", "message_remote_ids": ["…", "…"] }
+
+// TypingRequest
+{ "remote_id": "…", "is_typing": true }
+
+// BridgeStatus
+{
+  "state": "connected",
+  "connected": true,
+  "phone_number": "+15551234567",
+  "last_error": null,
+  "updated_at": "2026-12-02T18:00:00Z"
 }
 ```
 
-The bridge then loads credentials with
-`GET /internal/users/:userId/whatsapp/creds`, decrypts them with the DEK, and
-opens the Baileys socket. On auth-state changes it encrypts the new state and
-`PUT`s it back. If the vault is locked, the server must not start a session.
+The bridge loads credentials with
+`GET /internal/users/:userId/whatsapp/creds`. The server returns plaintext JSON
+to the loopback bridge (no DEK is sent over HTTP); the bridge stores updated
+state with `PUT` and discards credentials with `DELETE`. If the vault is locked
+the server answers `423` and must not start a session.
 
-Send body:
-
-```json
-{ "chat_id": "…", "text": "hello", "reply_to": null }
-```
-
-Media sending (`media_b64`, MIME type, file name) is phase 1.1; text is the phase
-1 MVP.
+Media is uploaded by the bridge before the `message` event:
+`POST /internal/users/:userId/media` returns a `MediaRef` whose `id` is then
+used in the event and in `SendRequest.media`. The bridge downloads existing
+media with `GET /internal/users/:userId/media/:mediaId`. Both routes require
+an unlocked vault.
 
 ### Bridge → server
 
@@ -320,12 +367,16 @@ Event types and data:
 | --- | --- |
 | `qr` | `qr`, `expires_at` |
 | `connection` | `state` (`disconnected\|pairing\|connected\|error`), `phone_number?`, `last_error?` |
-| `message` | `chat` (`remote_id`, `title`, `kind`), `message` (`remote_id`, `sender_remote_id`, `sender_name`, `timestamp`, `direction`, `kind`, `text?`, `media?`, `view_once`, `reply_to?`), `raw_metadata?` |
-| `message_update` | `chat_remote_id`, `message_remote_id`, `text?`, `edited_at?`, `status?` |
+| `chat` | `remote_id`, `title`, `kind` |
+| `message` | `chat` (`remote_id`, `title`, `kind`), `message` (`remote_id`, `sender_remote_id`, `sender_name`, `timestamp`, `direction`, `kind`, `text?`, `media?`, `view_once`, `reply_to_remote_id?`, `status?`, `historical?`), `raw_metadata?` |
+| `message_update` | `chat_remote_id`, `message_remote_id`, `text?`, `edited_at?`, `status?`, `reactions?` |
+| `message_delete` | `chat_remote_id`, `message_remote_id`, `deleted_at`, `reason?` |
+| `reaction` | `chat_remote_id`, `message_remote_id`, `emoji`, `sender_remote_id`, `timestamp`, `remove?` |
 | `receipt` | `chat_remote_id`, `message_remote_ids[]`, `status` (`sent\|delivered\|read`), `timestamp` |
 | `presence` | `chat_remote_id`, `sender_remote_id`, `status` (`online\|offline`), `timestamp` |
 | `typing` | `chat_remote_id`, `sender_remote_id`, `is_typing`, `timestamp` |
-| `contacts` | `contacts[]` (`remote_id`, `name?`, `phone_number?`) |
+| `contacts` | `contacts[]` (`remote_id`, `name?`, `phone_number?`, `avatar_url?`) |
+| `history` | `chats[]`, `contacts[]`; messages are ignored and delivered individually |
 
 Requirements:
 
@@ -333,20 +384,26 @@ Requirements:
 - Apply a body limit; reject unknown types; validate that `user_id` exists.
 - Events are at-least-once. `event_id` is the idempotency key; the server must
   deduplicate.
-- Phase 1 adds replay protection (timestamp window plus event id).
+- Delivered event ids are recorded in `bridge_events`; replays are acknowledged
+  without applying the event twice.
 - The bridge must never log message content, credentials, DEK, or token.
 
-Credential storage:
+Internal endpoint summary:
 
 | Method | Path | Body | Response |
 | --- | --- | --- | --- |
-| GET | `/internal/users/:userId/whatsapp/creds` | — | `{creds_b64, updated_at}` |
-| PUT | `/internal/users/:userId/whatsapp/creds` | `{creds_b64}` | `{saved: true}` |
+| POST | `/internal/bridge/events` | event envelope | `{ok:true}` (or `{ok:true,duplicate:true}`) |
+| GET | `/internal/users/:userId/whatsapp/creds` | — | `{creds, updated_at}` |
+| PUT | `/internal/users/:userId/whatsapp/creds` | `{creds}` | `{saved:true}` |
+| DELETE | `/internal/users/:userId/whatsapp/creds` | — | `{ok:true}` |
+| GET | `/internal/users/:userId/media/:mediaId` | — | raw bytes |
+| POST | `/internal/users/:userId/media` | multipart `file`, `kind`, `mime_type`, `file_name`, `width`, `height`, `duration_ms`, `view_once` | `201 {media: MediaRef}` |
 
-`creds_b64` is the contents of `whatsapp/creds.enc` base64-encoded, encrypted
-with the user's DEK and AAD bound to the user + `whatsapp.creds`. `404` when no
-credentials exist. The bridge must validate the user id as a UUID and the blob
-size before decrypting.
+`creds` is WhatsApp auth-state JSON, at most 2 MiB. In encrypted mode the server
+encrypts it with the user's DEK and AAD bound to the user + `whatsapp.creds`
+before writing `whatsapp/creds.enc`; in plain mode the JSON is written directly.
+`404` when no credentials exist and `423` while the vault is locked. The bridge
+must validate the user id as a UUID and the blob size before using it.
 
 ### Internal errors
 

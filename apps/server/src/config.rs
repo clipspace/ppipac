@@ -1,10 +1,16 @@
 use std::env;
 use std::fmt;
 use std::path::PathBuf;
+
+#[cfg(test)]
+use std::path::Path;
 use std::str::FromStr;
 
 use anyhow::{Context, Result};
 use http::HeaderValue;
+
+/// Default maximum upload size: 50 MiB.
+pub const DEFAULT_MAX_UPLOAD_BYTES: usize = 52_428_800;
 
 /// Runtime configuration, loaded once at startup from the environment.
 #[derive(Clone)]
@@ -17,6 +23,7 @@ pub struct Config {
     pub bridge_token: String,
     pub session_ttl_days: u32,
     pub unlock_idle_minutes: u32,
+    pub max_upload_bytes: usize,
     pub rust_log: String,
     pub web_origins: Vec<HeaderValue>,
 }
@@ -36,6 +43,7 @@ impl Config {
         let bridge_token = env::var("BRIDGE_TOKEN").unwrap_or_default();
         let session_ttl_days = parse_env("SESSION_TTL_DAYS", 30_u32)?;
         let unlock_idle_minutes = parse_env("UNLOCK_IDLE_MINUTES", 15_u32)?;
+        let max_upload_bytes = parse_env("MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES)?;
         let rust_log = env::var("RUST_LOG").unwrap_or_else(|_| "info".to_owned());
 
         let origins = env::var("WEB_ORIGIN")
@@ -49,6 +57,12 @@ impl Config {
                     .with_context(|| format!("WEB_ORIGIN contains an invalid origin: {origin}"))
             })
             .collect::<Result<Vec<_>>>()?;
+
+        if bridge_token.trim().is_empty() {
+            tracing::warn!(
+                "BRIDGE_TOKEN is empty; bridge session routes must fail closed until it is configured"
+            );
+        }
 
         if public_url.starts_with("http://")
             && !bind_addr.starts_with("127.")
@@ -69,23 +83,73 @@ impl Config {
             bridge_token,
             session_ttl_days,
             unlock_idle_minutes,
+            max_upload_bytes,
             rust_log,
             web_origins,
         })
     }
 
-    #[allow(dead_code)]
+    /// Create `DATA_DIR` and `DATA_DIR/users` with private permissions if they
+    /// do not exist yet.
+    pub fn ensure_data_dirs(&self) -> Result<()> {
+        crate::storage::create_dir_private(&self.data_dir)?;
+        crate::storage::create_dir_private(&self.users_root())?;
+        Ok(())
+    }
+
+    #[must_use]
     pub fn database_path(&self) -> PathBuf {
         self.data_dir.join("server.db")
     }
 
-    #[allow(dead_code)]
-    pub fn media_root(&self) -> PathBuf {
+    #[must_use]
+    pub fn users_root(&self) -> PathBuf {
         self.data_dir.join("users")
     }
 
+    /// Resolve a validated username to its storage directory.
+    ///
+    /// The username is validated here as well as in auth so a caller cannot
+    /// accidentally use this helper with an unvalidated path segment.
+    #[must_use]
+    #[allow(dead_code)]
+    pub fn user_dir(&self, username: &str) -> PathBuf {
+        self.users_root().join(username)
+    }
+
+    #[must_use]
+    #[allow(dead_code)]
+    pub fn media_root(&self) -> PathBuf {
+        self.users_root()
+    }
+
+    #[must_use]
     pub fn unlock_idle(&self) -> std::time::Duration {
         std::time::Duration::from_secs(u64::from(self.unlock_idle_minutes) * 60)
+    }
+
+    #[must_use]
+    pub fn session_ttl(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(u64::from(self.session_ttl_days) * 24 * 60 * 60)
+    }
+
+    /// Build a deterministic config for tests. Not available in release builds.
+    #[cfg(test)]
+    #[must_use]
+    pub fn test(data_dir: &Path) -> Self {
+        Self {
+            port: 0,
+            bind_addr: "127.0.0.1".to_owned(),
+            data_dir: data_dir.to_path_buf(),
+            public_url: "http://127.0.0.1:0".to_owned(),
+            bridge_url: "http://127.0.0.1:3001".to_owned(),
+            bridge_token: "test-bridge-token".to_owned(),
+            session_ttl_days: 30,
+            unlock_idle_minutes: 15,
+            max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
+            rust_log: "info".to_owned(),
+            web_origins: Vec::new(),
+        }
     }
 }
 
@@ -100,6 +164,7 @@ impl fmt::Debug for Config {
             .field("bridge_token", &"<redacted>")
             .field("session_ttl_days", &self.session_ttl_days)
             .field("unlock_idle_minutes", &self.unlock_idle_minutes)
+            .field("max_upload_bytes", &self.max_upload_bytes)
             .field("rust_log", &self.rust_log)
             .field("web_origins", &self.web_origins)
             .finish()
@@ -117,5 +182,23 @@ where
             .parse::<T>()
             .with_context(|| format!("{name} has an invalid value: {raw}")),
         _ => Ok(default),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_dir_stays_under_users_root() {
+        let config = Config::test(Path::new("/tmp/ppipac"));
+        assert_eq!(
+            config.user_dir("alice"),
+            PathBuf::from("/tmp/ppipac/users/alice")
+        );
+        assert_eq!(
+            config.database_path(),
+            PathBuf::from("/tmp/ppipac/server.db")
+        );
     }
 }

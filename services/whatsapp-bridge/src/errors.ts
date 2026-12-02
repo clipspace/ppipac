@@ -1,0 +1,62 @@
+import type { BridgeErrorCode } from "./types.js";
+
+/** An error that maps directly onto the internal error envelope. */
+export class BridgeError extends Error {
+  constructor(
+    readonly code: BridgeErrorCode,
+    message: string,
+    readonly statusCode: number,
+  ) {
+    super(message);
+    this.name = "BridgeError";
+  }
+}
+
+export class BadRequestError extends BridgeError {
+  constructor(message = "invalid request") {
+    super("bad_request", message, 400);
+    this.name = "BadRequestError";
+  }
+}
+
+export class UnauthorizedError extends BridgeError {
+  constructor(message = "invalid or missing bridge token") {
+    super("unauthorized", message, 401);
+    this.name = "UnauthorizedError";
+  }
+}
+
+export class NotFoundError extends BridgeError {
+  constructor(message = "not found") {
+    super("not_found", message, 404);
+    this.name = "NotFoundError";
+  }
+}
+
+export class LockedError extends BridgeError {
+  constructor(message = "vault is locked") {
+    super("locked", message, 423);
+    this.name = "LockedError";
+  }
+}
+
+export class BridgeUnavailableError extends BridgeError {
+  constructor(message = "bridge is unavailable", statusCode = 502) {
+    super("bridge_unavailable", message, statusCode);
+    this.name = "BridgeUnavailableError";
+  }
+}
+
+export class InternalError extends BridgeError {
+  constructor(message = "internal bridge error") {
+    super("internal_error", message, 500);
+    this.name = "InternalError";
+  }
+}
+
+/** Never include credentials, message content, or tokens in error logs. */
+export function safeErrorMessage(error: unknown): string {
+  if (error instanceof BridgeError) return `${error.code}: ${error.message}`;
+  if (error instanceof Error) return error.message;
+  return "unknown error";
+}

@@ -1,0 +1,391 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import type { Message } from "@ppipac/contracts";
+
+import { MediaView } from "@/components/media-view";
+import { useToast } from "@/components/ui/toast";
+import { Button } from "@/components/ui/button";
+import { Modal } from "@/components/ui/dialog";
+import {
+  AlertIcon,
+  CheckIcon,
+  DoubleCheckIcon,
+  EyeIcon,
+  MoreIcon,
+  PencilIcon,
+  ReplyIcon,
+  RetryIcon,
+  TrashIcon,
+} from "@/components/ui/icons";
+import { formatFullTimestamp, formatTime, linkify, messageSnippet } from "@/lib/format";
+import { isOptimisticId } from "@/lib/message-store";
+
+interface MessageItemProps {
+  message: Message;
+  chatTitle: string;
+  senderLabel: string;
+  replyMessage: Message | null;
+  showDelivery: boolean;
+  onReply: (message: Message) => void;
+  onEdit: (message: Message) => void;
+  onDelete: (message: Message, forEveryone: boolean) => Promise<void>;
+  onReveal: (message: Message) => Promise<void>;
+  onRetry: (message: Message) => void;
+  onUpdated: (message: Message) => void;
+}
+
+const STATUS_COPY = {
+  pending: "Sending",
+  sent: "Sent",
+  delivered: "Delivered",
+  read: "Read",
+  failed: "Not sent",
+} as const;
+
+export function MessageItem({
+  message,
+  chatTitle,
+  senderLabel,
+  replyMessage,
+  showDelivery,
+  onReply,
+  onEdit,
+  onDelete,
+  onReveal,
+  onRetry,
+  onUpdated,
+}: MessageItemProps) {
+  const { pushToast } = useToast();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState<"me" | "everyone" | null>(null);
+  const [revealing, setRevealing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointer = (event: PointerEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
+
+  if (message.kind === "system") {
+    return (
+      <li className="my-3 flex items-center gap-3 text-center text-2xs text-moss">
+        <span className="h-px flex-1 bg-rule" aria-hidden="true" />
+        <span className="max-w-[48ch]">
+          {message.text ?? "System notice"}
+          <span className="ml-2 text-moss/80">{formatTime(message.timestamp)}</span>
+        </span>
+        <span className="h-px flex-1 bg-rule" aria-hidden="true" />
+      </li>
+    );
+  }
+
+  const outgoing = message.direction === "outgoing";
+  const hidden = message.deleted && !message.text && !message.media;
+  const failed = message.status === "failed";
+  const canEdit =
+    outgoing && !message.deleted && Boolean(message.text) && message.kind === "text";
+
+  async function copyText() {
+    if (!message.text) return;
+    try {
+      await navigator.clipboard.writeText(message.text);
+      pushToast({ message: "Message copied.", tone: "success" });
+    } catch {
+      pushToast({ message: "The browser did not allow copying.", tone: "error" });
+    }
+    setMenuOpen(false);
+  }
+
+  async function handleDelete(forEveryone: boolean) {
+    setDeleting(forEveryone ? "everyone" : "me");
+    setError(null);
+    try {
+      await onDelete(message, forEveryone);
+      setDeleteOpen(false);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The message was not deleted.");
+    } finally {
+      setDeleting(null);
+    }
+  }
+
+  async function handleReveal() {
+    setRevealing(true);
+    setError(null);
+    try {
+      await onReveal(message);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The message could not be revealed.");
+    } finally {
+      setRevealing(false);
+    }
+  }
+
+  return (
+    <li className="group/message relative py-1">
+      {message.reply_to ? (
+        <div className="mb-1 border-l-2 border-rule pl-2.5 text-2xs leading-5 text-moss">
+          <span className="font-medium text-ink">
+            {replyMessage
+              ? replyMessage.direction === "outgoing"
+                ? "You"
+                : chatTitle
+              : "Earlier message"}
+          </span>
+          <span className="mx-1.5" aria-hidden="true">
+            /
+          </span>
+          <span>
+            {replyMessage ? messageSnippet(replyMessage) : "This reply points to a message outside the loaded history."}
+          </span>
+        </div>
+      ) : null}
+
+      {hidden ? (
+        <div className="border-l-2 border-rule py-1 pl-3">
+          <p className="text-sm text-moss">Message deleted</p>
+          <p className="mt-0.5 text-2xs leading-5 text-moss">
+            {message.deleted_reason === "deleted_for_everyone"
+              ? "Deleted for everyone. A copy stays on your server."
+              : "Hidden here. A copy stays on your server."}
+          </p>
+          <Button
+            variant="quiet"
+            size="sm"
+            className="mt-1 -ml-2"
+            onClick={handleReveal}
+            disabled={revealing}
+          >
+            <EyeIcon className="h-3.5 w-3.5" />
+            {revealing ? "Revealing…" : "Reveal archived copy"}
+          </Button>
+        </div>
+      ) : (
+        <>
+          {message.media ? (
+            <div className={outgoing ? "max-w-[min(28rem,100%)]" : "max-w-[min(28rem,100%)]"}>
+              <MediaView
+                message={message}
+                senderLabel={senderLabel}
+                onUpdated={onUpdated}
+              />
+            </div>
+          ) : null}
+
+          {message.text ? (
+            <div className="message-body">
+              {linkify(message.text).map((part, index) =>
+                part.type === "link" ? (
+                  <a
+                    key={`${part.value}-${index}`}
+                    href={part.href}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                  >
+                    {part.value}
+                  </a>
+                ) : (
+                  <span key={`text-${index}`}>{part.value}</span>
+                ),
+              )}
+            </div>
+          ) : null}
+        </>
+      )}
+
+      {message.reactions.length > 0 ? (
+        <div className="mt-1.5 flex flex-wrap gap-1">
+          {Object.entries(
+            message.reactions.reduce<Record<string, number>>((groups, reaction) => {
+              groups[reaction.emoji] = (groups[reaction.emoji] ?? 0) + 1;
+              return groups;
+            }, {}),
+          ).map(([emoji, count]) => (
+            <span
+              key={emoji}
+              className="inline-flex items-center gap-1 border border-rule bg-paper px-1.5 py-0.5 text-xs"
+            >
+              <span aria-hidden="true">{emoji}</span>
+              <span className="text-2xs text-moss">{count}</span>
+            </span>
+          ))}
+        </div>
+      ) : null}
+
+      <div className="mt-1 flex min-h-6 items-center gap-2 text-2xs text-moss">
+        {message.deleted && !hidden ? (
+          <span className="text-danger">Deleted · revealed</span>
+        ) : null}
+        {message.edited_at ? <span>Edited</span> : null}
+
+        {outgoing && showDelivery ? (
+          failed ? (
+            <span className="inline-flex items-center gap-1 text-danger">
+              <AlertIcon className="h-3 w-3" />
+              {STATUS_COPY.failed}
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1" title={formatFullTimestamp(message.timestamp)}>
+              {message.status === "read" || message.status === "delivered" ? (
+                <DoubleCheckIcon className="h-3.5 w-3.5" />
+              ) : (
+                <CheckIcon className="h-3.5 w-3.5" />
+              )}
+              {STATUS_COPY[message.status]}
+            </span>
+          )
+        ) : null}
+
+        {failed && isOptimisticId(message.id) ? (
+          <button
+            type="button"
+            onClick={() => onRetry(message)}
+            className="inline-flex min-h-6 items-center gap-1 text-danger underline decoration-danger/50 underline-offset-2 hover:decoration-danger"
+          >
+            <RetryIcon className="h-3 w-3" />
+            Retry
+          </button>
+        ) : null}
+
+        <div ref={menuRef} className="relative ml-auto">
+          <button
+            type="button"
+            onClick={() => setMenuOpen((value) => !value)}
+            className="grid h-7 w-7 place-items-center rounded-control text-moss opacity-0 transition-opacity hover:bg-paper-sunk hover:text-ink focus-visible:opacity-100 group-hover/message:opacity-100 max-md:h-11 max-md:w-11 max-md:opacity-100"
+            aria-label="Message actions"
+            aria-expanded={menuOpen}
+            aria-haspopup="menu"
+          >
+            <MoreIcon className="h-4 w-4" />
+          </button>
+
+          {menuOpen ? (
+            <div
+              role="menu"
+              className="absolute right-0 top-full z-20 mt-1 w-44 border border-edge bg-paper-raised py-1 shadow-none"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
+                onClick={() => {
+                  onReply(message);
+                  setMenuOpen(false);
+                }}
+              >
+                <ReplyIcon className="h-3.5 w-3.5" />
+                Reply
+              </button>
+              {message.text ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
+                  onClick={copyText}
+                >
+                  Copy text
+                </button>
+              ) : null}
+              {canEdit ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
+                  onClick={() => {
+                    onEdit(message);
+                    setMenuOpen(false);
+                  }}
+                >
+                  <PencilIcon className="h-3.5 w-3.5" />
+                  Edit
+                </button>
+              ) : null}
+              <button
+                type="button"
+                role="menuitem"
+                className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-danger hover:bg-paper-sunk max-md:min-h-11"
+                onClick={() => {
+                  setDeleteOpen(true);
+                  setMenuOpen(false);
+                }}
+              >
+                <TrashIcon className="h-3.5 w-3.5" />
+                Delete
+              </button>
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      {error && !deleteOpen ? (
+        <p role="alert" className="mt-1 text-2xs text-danger">
+          {error}
+        </p>
+      ) : null}
+
+      <Modal
+        open={deleteOpen}
+        onClose={() => (deleting ? undefined : setDeleteOpen(false))}
+        title="Delete message?"
+        description="Deleting hides the message here. A copy stays on your server and can be revealed by the owner."
+      >
+        <div className="space-y-3">
+          <button
+            type="button"
+            onClick={() => void handleDelete(false)}
+            disabled={deleting !== null}
+            className="w-full border border-edge px-3 py-3 text-left hover:bg-paper disabled:opacity-50"
+          >
+            <span className="block text-sm font-medium text-ink">
+              {deleting === "me" ? "Deleting…" : "Delete for me"}
+            </span>
+            <span className="mt-0.5 block text-xs leading-5 text-moss">
+              Hides it in ppipac. A copy stays on your server.
+            </span>
+          </button>
+
+          {outgoing ? (
+            <button
+              type="button"
+              onClick={() => void handleDelete(true)}
+              disabled={deleting !== null}
+              className="w-full border border-danger/60 px-3 py-3 text-left hover:bg-[color-mix(in_srgb,var(--color-danger)_8%,transparent)] disabled:opacity-50"
+            >
+              <span className="block text-sm font-medium text-danger">
+                {deleting === "everyone"
+                  ? "Deleting for everyone…"
+                  : "Delete for everyone"}
+              </span>
+              <span className="mt-0.5 block text-xs leading-5 text-moss">
+                Also asks WhatsApp to revoke it for other people. A copy stays
+                on your server.
+              </span>
+            </button>
+          ) : null}
+
+          {error ? (
+            <p role="alert" className="text-xs leading-5 text-danger">
+              {error}
+            </p>
+          ) : null}
+        </div>
+      </Modal>
+    </li>
+  );
+}

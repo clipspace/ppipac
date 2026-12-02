@@ -7,9 +7,16 @@
 
 use std::time::Duration;
 
-use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
+use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use uuid::Uuid;
+
+use crate::error::AppError;
+
+/// Every bridge call is bounded so a hung sidecar cannot pin an API request.
+pub const BRIDGE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Error)]
 pub enum BridgeError {
@@ -17,8 +24,8 @@ pub enum BridgeError {
     Config(String),
     #[error("bridge request failed: {0}")]
     Transport(#[from] reqwest::Error),
-    #[error("bridge returned HTTP {status}: {body}")]
-    Status { status: u16, body: String },
+    #[error("bridge returned HTTP {status}")]
+    Status { status: u16 },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -29,9 +36,72 @@ pub struct BridgeHealth {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct SendMessageRequest<'a> {
-    pub chat_id: &'a str,
-    pub text: &'a str,
+pub struct StartSessionRequest {
+    pub event_url: String,
+    pub internal_base_url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SendMessageRequest {
+    pub remote_id: String,
+    pub text: Option<String>,
+    pub reply_to_remote_id: Option<String>,
+    pub view_once: bool,
+    pub media: Option<BridgeMedia>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BridgeMedia {
+    pub id: Uuid,
+    pub kind: String,
+    pub mime_type: String,
+    pub file_name: Option<String>,
+    pub view_once: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SendResult {
+    pub remote_message_id: String,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BridgeStatus {
+    pub state: String,
+    #[serde(default)]
+    pub connected: bool,
+    #[serde(default)]
+    pub phone_number: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Serialize)]
+struct EditRequest<'a> {
+    remote_id: &'a str,
+    message_remote_id: &'a str,
+    text: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+struct DeleteRequest<'a> {
+    remote_id: &'a str,
+    message_remote_id: &'a str,
+    for_everyone: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct ReadRequest<'a> {
+    remote_id: &'a str,
+    message_remote_ids: &'a [String],
+}
+
+#[derive(Debug, Serialize)]
+struct TypingRequest<'a> {
+    remote_id: &'a str,
+    is_typing: bool,
 }
 
 /// Shared-secret HTTP client. The bridge binds loopback only and expects
@@ -63,7 +133,7 @@ impl BridgeClient {
 
         let http = reqwest::Client::builder()
             .default_headers(headers)
-            .timeout(Duration::from_secs(10))
+            .timeout(BRIDGE_TIMEOUT)
             .user_agent(concat!("ppipac-server/", env!("CARGO_PKG_VERSION")))
             .build()?;
 
@@ -74,31 +144,199 @@ impl BridgeClient {
         })
     }
 
+    #[must_use]
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
 
     /// Token is exposed only for internal signing/health checks; never log it.
+    #[must_use]
     pub fn token(&self) -> &str {
         &self.token
     }
 
     pub async fn health(&self) -> Result<BridgeHealth, BridgeError> {
-        let response = self
-            .http
-            .get(format!("{}/health", self.base_url))
-            .header(AUTHORIZATION, format!("Bearer {}", self.token))
-            .send()
-            .await?;
+        self.get(&format!("{}/health", self.base_url)).await
+    }
 
+    pub async fn start_session(
+        &self,
+        user_id: Uuid,
+        event_url: &str,
+        internal_base_url: &str,
+    ) -> Result<BridgeStatus, BridgeError> {
+        let body = StartSessionRequest {
+            event_url: event_url.to_owned(),
+            internal_base_url: internal_base_url.to_owned(),
+        };
+        self.post(&self.session_path(user_id, "start"), &body).await
+    }
+
+    pub async fn stop_session(&self, user_id: Uuid) -> Result<(), BridgeError> {
+        self.post_empty(&self.session_path(user_id, "stop"), &serde_json::json!({}))
+            .await
+    }
+
+    pub async fn session_status(&self, user_id: Uuid) -> Result<BridgeStatus, BridgeError> {
+        self.get(&self.session_path(user_id, "status")).await
+    }
+
+    pub async fn send_message(
+        &self,
+        user_id: Uuid,
+        request: &SendMessageRequest,
+    ) -> Result<SendResult, BridgeError> {
+        self.post(&self.session_path(user_id, "send"), request)
+            .await
+    }
+
+    pub async fn edit_message(
+        &self,
+        user_id: Uuid,
+        remote_id: &str,
+        message_remote_id: &str,
+        text: &str,
+    ) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.session_path(user_id, "messages/edit"),
+            &EditRequest {
+                remote_id,
+                message_remote_id,
+                text,
+            },
+        )
+        .await
+    }
+
+    pub async fn delete_message(
+        &self,
+        user_id: Uuid,
+        remote_id: &str,
+        message_remote_id: &str,
+        for_everyone: bool,
+    ) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.session_path(user_id, "messages/delete"),
+            &DeleteRequest {
+                remote_id,
+                message_remote_id,
+                for_everyone,
+            },
+        )
+        .await
+    }
+
+    pub async fn read_messages(
+        &self,
+        user_id: Uuid,
+        remote_id: &str,
+        ids: &[String],
+    ) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.session_path(user_id, "messages/read"),
+            &ReadRequest {
+                remote_id,
+                message_remote_ids: ids,
+            },
+        )
+        .await
+    }
+
+    pub async fn typing(
+        &self,
+        user_id: Uuid,
+        remote_id: &str,
+        is_typing: bool,
+    ) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.session_path(user_id, "typing"),
+            &TypingRequest {
+                remote_id,
+                is_typing,
+            },
+        )
+        .await
+    }
+
+    pub async fn logout(&self, user_id: Uuid) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.session_path(user_id, "logout"),
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
+    fn session_path(&self, user_id: Uuid, action: &str) -> String {
+        format!("{}/sessions/{user_id}/{action}", self.base_url)
+    }
+
+    async fn get<R>(&self, url: &str) -> Result<R, BridgeError>
+    where
+        R: DeserializeOwned,
+    {
+        let response = self.http.get(url).send().await?;
         let status = response.status();
         if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
             return Err(BridgeError::Status {
                 status: status.as_u16(),
-                body,
             });
         }
-        Ok(response.json::<BridgeHealth>().await?)
+        response.json::<R>().await.map_err(BridgeError::Transport)
+    }
+
+    async fn post<B, R>(&self, url: &str, body: &B) -> Result<R, BridgeError>
+    where
+        B: Serialize + ?Sized,
+        R: DeserializeOwned,
+    {
+        let response = self.http.post(url).json(body).send().await?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(BridgeError::Status {
+                status: status.as_u16(),
+            });
+        }
+        response.json::<R>().await.map_err(BridgeError::Transport)
+    }
+
+    async fn post_empty<B>(&self, url: &str, body: &B) -> Result<(), BridgeError>
+    where
+        B: Serialize + ?Sized,
+    {
+        let response = self.http.post(url).json(body).send().await?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(BridgeError::Status {
+                status: status.as_u16(),
+            });
+        }
+        Ok(())
+    }
+}
+
+impl From<BridgeError> for AppError {
+    fn from(error: BridgeError) -> Self {
+        match error {
+            BridgeError::Status { status: 423 } => {
+                AppError::locked("the WhatsApp session is locked")
+            }
+            BridgeError::Status { status: 401 } => {
+                AppError::unauthorized("the bridge rejected the request")
+            }
+            other => {
+                // The sidecar can echo request fragments in its body; never log
+                // the raw error text or response body.
+                tracing::warn!(kind = bridge_error_kind(&other), "bridge request failed");
+                AppError::bad_gateway("WhatsApp bridge is unavailable")
+            }
+        }
+    }
+}
+
+const fn bridge_error_kind(error: &BridgeError) -> &'static str {
+    match error {
+        BridgeError::Config(_) => "config",
+        BridgeError::Transport(_) => "transport",
+        BridgeError::Status { .. } => "status",
     }
 }

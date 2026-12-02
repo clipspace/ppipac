@@ -1,38 +1,42 @@
-#![allow(dead_code)]
-//! SQLite access layer.
+//! SQLite access layer for the server database (`data/server.db`).
 //!
-//! Phase 0 intentionally does not open a database at startup. All queries in
-//! later phases must use sqlx's runtime API (`sqlx::query`, `query_as`) rather
-//! than the compile-time `query!` macros, so builds do not need a live DB.
+//! All queries use sqlx's runtime API (`sqlx::query`); the compile-time
+//! `query!` macros are forbidden because builds must not need a live database.
+//!
+//! SQL errors are converted to a generic [`AppError`] by `From<sqlx::Error>`;
+//! callers never see raw SQL text or driver messages.
 
+#![allow(dead_code)]
+
+use std::path::Path;
 use std::time::Duration;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-use sqlx::SqlitePool;
+use sqlx::{Row, SqlitePool};
+use uuid::Uuid;
 
-/// Handle to the server database. `None` means the database is not wired up
-/// yet; handlers that need storage must return an error instead of panicking.
-#[derive(Clone, Default)]
+use crate::config::Config;
+use crate::error::AppError;
+use crate::models::{from_ms, now_ms, StorageMode, User, WhatsAppConnectionState, WhatsAppStatus};
+
+/// Handle to the server database.
+#[derive(Clone)]
 pub struct Database {
-    pool: Option<SqlitePool>,
+    pool: SqlitePool,
 }
 
 impl Database {
-    pub const fn disabled() -> Self {
-        Self { pool: None }
+    /// Open (or create) `data/server.db`, enable WAL/foreign keys, and run the
+    /// embedded schema migrations.
+    pub async fn connect(config: &Config) -> anyhow::Result<Self> {
+        config.ensure_data_dirs()?;
+        Self::connect_path(&config.database_path()).await
     }
 
-    pub fn from_pool(pool: SqlitePool) -> Self {
-        Self { pool: Some(pool) }
-    }
-
-    pub fn pool(&self) -> Option<&SqlitePool> {
-        self.pool.as_ref()
-    }
-
-    pub async fn connect(url: &str) -> Result<Self, sqlx::Error> {
+    /// Open a database at an explicit path. Used by tests and by [`connect`].
+    pub async fn connect_path(path: &Path) -> anyhow::Result<Self> {
         let options = SqliteConnectOptions::new()
-            .filename(url)
+            .filename(path)
             .create_if_missing(true)
             .foreign_keys(true)
             .busy_timeout(Duration::from_secs(5))
@@ -41,15 +45,515 @@ impl Database {
             .max_connections(5)
             .connect_with(options)
             .await?;
-        Ok(Self::from_pool(pool))
+        let database = Self { pool };
+        database.migrate().await?;
+        harden_sqlite_permissions(path);
+        Ok(database)
+    }
+
+    async fn migrate(&self) -> Result<(), sqlx::Error> {
+        for statement in SERVER_SCHEMA {
+            sqlx::query(statement).execute(&self.pool).await?;
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
     }
 
     pub async fn close(&self) {
-        if let Some(pool) = &self.pool {
-            pool.close().await;
+        self.pool.close().await;
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Users                                                                 */
+    /* --------------------------------------------------------------------- */
+
+    pub async fn create_user(
+        &self,
+        username: &str,
+        password_hash: &str,
+        storage_mode: StorageMode,
+        created_at: i64,
+    ) -> Result<User, AppError> {
+        let id = Uuid::new_v4();
+        let result = sqlx::query(
+            "INSERT INTO users (id, username, password_hash, storage_mode, created_at) \
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(id.to_string())
+        .bind(username)
+        .bind(password_hash)
+        .bind(storage_mode.as_str())
+        .bind(created_at)
+        .execute(&self.pool)
+        .await;
+
+        if let Err(error) = result {
+            if is_unique_violation(&error) {
+                return Err(AppError::conflict("username is already taken"));
+            }
+            return Err(error.into());
+        }
+
+        Ok(User {
+            id,
+            username: username.to_owned(),
+            storage_mode,
+            created_at: from_ms(created_at),
+        })
+    }
+
+    pub async fn find_user_by_username(&self, username: &str) -> Result<Option<User>, AppError> {
+        let row = sqlx::query(
+            "SELECT id, username, storage_mode, created_at FROM users WHERE username = ?",
+        )
+        .bind(username)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(user_from_row).transpose()
+    }
+
+    pub async fn find_user_by_id(&self, id: Uuid) -> Result<Option<User>, AppError> {
+        let row =
+            sqlx::query("SELECT id, username, storage_mode, created_at FROM users WHERE id = ?")
+                .bind(id.to_string())
+                .fetch_optional(&self.pool)
+                .await?;
+        row.as_ref().map(user_from_row).transpose()
+    }
+
+    /// Login needs the password hash; the public [`User`] type intentionally
+    /// never carries it. Kept separate so it cannot be serialized by accident.
+    pub async fn find_user_credentials(
+        &self,
+        username: &str,
+    ) -> Result<Option<(User, String)>, AppError> {
+        let row = sqlx::query(
+            "SELECT id, username, storage_mode, created_at, password_hash \
+             FROM users WHERE username = ?",
+        )
+        .bind(username)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let user = user_from_row(&row)?;
+        let password_hash: String = row.try_get("password_hash")?;
+        Ok(Some((user, password_hash)))
+    }
+
+    pub async fn delete_user(&self, id: Uuid) -> Result<(), AppError> {
+        sqlx::query("DELETE FROM bridge_events WHERE user_id = ?")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("DELETE FROM users WHERE id = ?")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Sessions                                                              */
+    /* --------------------------------------------------------------------- */
+
+    pub async fn create_session(
+        &self,
+        token_hash: &[u8],
+        user_id: Uuid,
+        created_at: i64,
+        expires_at: i64,
+    ) -> Result<(), AppError> {
+        sqlx::query(
+            "INSERT INTO sessions \
+             (token_hash, user_id, created_at, expires_at, last_seen_at) \
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(token_hash)
+        .bind(user_id.to_string())
+        .bind(created_at)
+        .bind(expires_at)
+        .bind(created_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Join a session to its user. The caller checks `expires_at`.
+    pub async fn find_session(&self, token_hash: &[u8]) -> Result<Option<(User, i64)>, AppError> {
+        let row = sqlx::query(
+            "SELECT u.id, u.username, u.storage_mode, u.created_at, s.expires_at \
+             FROM sessions s JOIN users u ON u.id = s.user_id \
+             WHERE s.token_hash = ?",
+        )
+        .bind(token_hash)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let user = user_from_row(&row)?;
+        let expires_at: i64 = row.try_get("expires_at")?;
+        Ok(Some((user, expires_at)))
+    }
+
+    pub async fn touch_session(
+        &self,
+        token_hash: &[u8],
+        last_seen_at: i64,
+    ) -> Result<(), AppError> {
+        sqlx::query("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?")
+            .bind(last_seen_at)
+            .bind(token_hash)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn delete_session(&self, token_hash: &[u8]) -> Result<(), AppError> {
+        sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+            .bind(token_hash)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn delete_user_sessions(&self, user_id: Uuid) -> Result<(), AppError> {
+        sqlx::query("DELETE FROM sessions WHERE user_id = ?")
+            .bind(user_id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn prune_expired_sessions(&self, now: i64) -> Result<u64, AppError> {
+        let result = sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
+            .bind(now)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected())
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Bridge replay protection                                              */
+    /* --------------------------------------------------------------------- */
+
+    /// Record a bridge event id. Returns `true` when the event is new, `false`
+    /// when it was already seen (a replay).
+    pub async fn record_bridge_event(
+        &self,
+        event_id: &str,
+        user_id: Uuid,
+    ) -> Result<bool, AppError> {
+        let result = sqlx::query(
+            "INSERT OR IGNORE INTO bridge_events (event_id, user_id, received_at) \
+             VALUES (?, ?, ?)",
+        )
+        .bind(event_id)
+        .bind(user_id.to_string())
+        .bind(now_ms())
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    pub async fn prune_bridge_events(&self, older_than_ms: i64) -> Result<u64, AppError> {
+        let result = sqlx::query("DELETE FROM bridge_events WHERE received_at < ?")
+            .bind(older_than_ms)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected())
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* WhatsApp status                                                       */
+    /* --------------------------------------------------------------------- */
+
+    pub async fn get_whatsapp_status(
+        &self,
+        user_id: Uuid,
+    ) -> Result<Option<WhatsAppStatus>, AppError> {
+        let row = sqlx::query(
+            "SELECT state, phone_number, last_error, updated_at \
+             FROM whatsapp_status WHERE user_id = ?",
+        )
+        .bind(user_id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let state: String = row.try_get("state")?;
+        let state = WhatsAppConnectionState::parse(&state)
+            .ok_or_else(|| AppError::internal("invalid whatsapp state in database"))?;
+        let phone_number: Option<String> = row.try_get("phone_number")?;
+        let last_error: Option<String> = row.try_get("last_error")?;
+        let updated_at: i64 = row.try_get("updated_at")?;
+        Ok(Some(WhatsAppStatus::new(
+            state,
+            phone_number,
+            last_error,
+            from_ms(updated_at),
+        )))
+    }
+
+    pub async fn upsert_whatsapp_status(
+        &self,
+        user_id: Uuid,
+        state: WhatsAppConnectionState,
+        phone_number: Option<&str>,
+        last_error: Option<&str>,
+        updated_at: i64,
+    ) -> Result<(), AppError> {
+        sqlx::query(
+            "INSERT INTO whatsapp_status \
+             (user_id, state, phone_number, last_error, updated_at) \
+             VALUES (?, ?, ?, ?, ?) \
+             ON CONFLICT(user_id) DO UPDATE SET \
+               state = excluded.state, \
+               phone_number = excluded.phone_number, \
+               last_error = excluded.last_error, \
+               updated_at = excluded.updated_at",
+        )
+        .bind(user_id.to_string())
+        .bind(state.as_str())
+        .bind(phone_number)
+        .bind(last_error)
+        .bind(updated_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+}
+
+fn user_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<User, AppError> {
+    let id: String = row.try_get("id")?;
+    let username: String = row.try_get("username")?;
+    let storage_mode: String = row.try_get("storage_mode")?;
+    let created_at: i64 = row.try_get("created_at")?;
+    let id = Uuid::parse_str(&id)
+        .map_err(|error| AppError::internal(format_args!("invalid user uuid: {error}")))?;
+    let storage_mode = StorageMode::parse(&storage_mode)
+        .ok_or_else(|| AppError::internal("invalid storage mode in database"))?;
+    Ok(User {
+        id,
+        username,
+        storage_mode,
+        created_at: from_ms(created_at),
+    })
+}
+
+fn is_unique_violation(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Database(database) if database.is_unique_violation())
+}
+
+#[cfg(unix)]
+fn harden_sqlite_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    for candidate in [
+        path.to_path_buf(),
+        path.with_extension("db-wal"),
+        path.with_extension("db-shm"),
+    ] {
+        if candidate.exists() {
+            let _ = std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o600));
         }
     }
 }
 
-/// Migrations will be embedded here once the schema stabilises.
-pub const MIGRATION_DIR: &str = "./migrations";
+#[cfg(not(unix))]
+fn harden_sqlite_permissions(_path: &Path) {}
+
+const SERVER_SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        storage_mode TEXT NOT NULL CHECK(storage_mode IN ('encrypted','plain')),
+        created_at INTEGER NOT NULL
+    )",
+    "CREATE TABLE IF NOT EXISTS sessions (
+        token_hash BLOB PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)",
+    "CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)",
+    "CREATE TABLE IF NOT EXISTS bridge_events (
+        event_id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        received_at INTEGER NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_bridge_events_received_at ON bridge_events(received_at)",
+    "CREATE TABLE IF NOT EXISTS whatsapp_status (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        state TEXT NOT NULL,
+        phone_number TEXT,
+        last_error TEXT,
+        updated_at INTEGER NOT NULL
+    )",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    async fn database() -> (tempfile::TempDir, Database) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = Config::test(dir.path());
+        let db = Database::connect(&config).await.expect("connect");
+        (dir, db)
+    }
+
+    #[tokio::test]
+    async fn creates_and_finds_users() {
+        let (_dir, db) = database().await;
+        let user = db
+            .create_user(
+                "alice",
+                "phc-hash",
+                StorageMode::Encrypted,
+                1_700_000_000_000,
+            )
+            .await
+            .expect("create");
+        assert_eq!(user.username, "alice");
+        assert_eq!(user.storage_mode, StorageMode::Encrypted);
+
+        let by_name = db
+            .find_user_by_username("alice")
+            .await
+            .expect("find")
+            .expect("user");
+        assert_eq!(by_name.id, user.id);
+
+        let by_id = db
+            .find_user_by_id(user.id)
+            .await
+            .expect("find")
+            .expect("user");
+        assert_eq!(by_id.username, "alice");
+
+        let (credentials, hash) = db
+            .find_user_credentials("alice")
+            .await
+            .expect("credentials")
+            .expect("user");
+        assert_eq!(credentials.id, user.id);
+        assert_eq!(hash, "phc-hash");
+
+        let duplicate = db
+            .create_user("alice", "other", StorageMode::Plain, 1)
+            .await;
+        assert_eq!(duplicate.expect_err("duplicate").code(), "conflict");
+    }
+
+    #[tokio::test]
+    async fn sessions_join_users_and_can_be_deleted() {
+        let (_dir, db) = database().await;
+        let user = db
+            .create_user("alice", "hash", StorageMode::Plain, 10)
+            .await
+            .expect("user");
+        let token_hash = [7_u8; 32];
+        db.create_session(&token_hash, user.id, 100, 200)
+            .await
+            .expect("session");
+
+        let (session_user, expires_at) = db
+            .find_session(&token_hash)
+            .await
+            .expect("find")
+            .expect("session");
+        assert_eq!(session_user.id, user.id);
+        assert_eq!(expires_at, 200);
+
+        db.touch_session(&token_hash, 150).await.expect("touch");
+        db.delete_session(&token_hash).await.expect("delete");
+        assert!(db.find_session(&token_hash).await.expect("find").is_none());
+
+        db.create_session(&[8_u8; 32], user.id, 1, 2)
+            .await
+            .expect("session");
+        db.delete_user_sessions(user.id).await.expect("delete all");
+        assert!(db.find_session(&[8_u8; 32]).await.expect("find").is_none());
+    }
+
+    #[tokio::test]
+    async fn bridge_events_are_idempotent_and_prunable() {
+        let (_dir, db) = database().await;
+        let user = db
+            .create_user("alice", "hash", StorageMode::Plain, 10)
+            .await
+            .expect("user");
+
+        assert!(db
+            .record_bridge_event("event-1", user.id)
+            .await
+            .expect("record"));
+        assert!(!db
+            .record_bridge_event("event-1", user.id)
+            .await
+            .expect("replay"));
+        assert!(db
+            .record_bridge_event("event-2", user.id)
+            .await
+            .expect("record"));
+
+        let pruned = db.prune_bridge_events(now_ms() + 1).await.expect("prune");
+        assert_eq!(pruned, 2);
+    }
+
+    #[tokio::test]
+    async fn whatsapp_status_upserts() {
+        let (_dir, db) = database().await;
+        let user = db
+            .create_user("alice", "hash", StorageMode::Plain, 10)
+            .await
+            .expect("user");
+
+        assert!(db
+            .get_whatsapp_status(user.id)
+            .await
+            .expect("status")
+            .is_none());
+
+        db.upsert_whatsapp_status(user.id, WhatsAppConnectionState::Pairing, None, None, 100)
+            .await
+            .expect("insert");
+        let status = db
+            .get_whatsapp_status(user.id)
+            .await
+            .expect("status")
+            .expect("some");
+        assert_eq!(status.state, WhatsAppConnectionState::Pairing);
+        assert!(!status.connected);
+
+        db.upsert_whatsapp_status(
+            user.id,
+            WhatsAppConnectionState::Connected,
+            Some("+15551234567"),
+            None,
+            200,
+        )
+        .await
+        .expect("update");
+        let status = db
+            .get_whatsapp_status(user.id)
+            .await
+            .expect("status")
+            .expect("some");
+        assert_eq!(status.state, WhatsAppConnectionState::Connected);
+        assert!(status.connected);
+        assert_eq!(status.phone_number.as_deref(), Some("+15551234567"));
+    }
+}

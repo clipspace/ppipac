@@ -6,8 +6,9 @@ ppipac is a self-hosted messaging hub. It owns the user experience, storage,
 and sync; bridges connect it to external networks. Clients are thin: web,
 desktop, and mobile all speak the same versioned REST + WebSocket API.
 
-Phase 0 is scaffolding. This document describes the target architecture so
-phase 1 work does not paint the project into a corner.
+The current build implements the phase 1 MVP: the Rust server, the WhatsApp
+bridge, and the web client are connected end to end. This document describes
+the implemented architecture and the parts intentionally left for later phases.
 
 ## Component diagram
 
@@ -77,11 +78,13 @@ Baileys 7. It is intentionally replaceable:
   with `Authorization: Bearer $BRIDGE_TOKEN`. Set the bridge's `PUBLIC_URL` to a
   direct server address (loopback or the Compose service name), not the public
   internet origin; the reverse proxy blocks external `/internal/*`.
-- Credential blobs arrive from the server encrypted; the bridge decrypts only
-  while the user is unlocked (see the tradeoff in `SECURITY.md`).
+- The bridge asks the server for credentials and outbound media over loopback;
+  the server decrypts them while the user is unlocked and never sends the DEK to
+  the bridge (see the tradeoff in `SECURITY.md`).
 
-Phase 1 implements `start|stop|status|send|logout` and the event pipeline.
-Phase 0 returns `501` from the session routes.
+The bridge implements `start|stop|status|send|edit|delete|read|typing|logout`
+and the event pipeline, including revoke, edit, reaction, receipt, presence,
+typing, contact, chat, and history events.
 
 ### Web (`apps/web`)
 
@@ -195,8 +198,7 @@ uses `?token=` because browser APIs cannot set headers on upgrade.
 
 ## WebSocket hub
 
-`GET /api/v1/ws?token=…` upgrades to a per-user broadcast channel. Phase 0 only
-sends `ready`. Phase 1 adds:
+`GET /api/v1/ws?token=…` upgrades to a per-user broadcast channel. The hub:
 
 - token verification before upgrade;
 - one broadcast channel per user, many sockets per channel;
@@ -268,9 +270,11 @@ Requirements:
 - `BRIDGE_TOKEN` shared only by server and bridge, rotated on compromise.
 - Reverse proxy must allow WebSocket upgrades on `/api/v1/ws`.
 
-## Non-goals for phase 0
+## Current non-goals
 
-- No database connection at startup, no migrations, no real handlers.
-- No WhatsApp connection, no Baileys socket.
-- No UI beyond a health link.
 - No end-to-end encryption. Do not describe ppipac as E2E.
+- No desktop (Tauri) or mobile (React Native) client yet; the API and vault
+  format are ready for them.
+- No thumbnails, no historical-media download, and no multi-user sharing.
+- No physical deletion: deleted messages are retained and revealable.
+- No bridges beyond WhatsApp yet.

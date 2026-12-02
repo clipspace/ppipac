@@ -1,10 +1,302 @@
 @import "tailwindcss";
 
-:root {
-  color-scheme: light dark;
+@theme {
+  /* Six core colours, plus tints. Light is the primary theme. */
+  --color-paper: #e8ece4;
+  --color-paper-sunk: #e1e7dd;
+  --color-paper-raised: #f2f4ee;
+  --color-ink: #17211a;
+  --color-moss: #55645a;
+  --color-rule: #c2ccbd;
+  --color-edge: #6f7f70;
+  --color-signal: #a8500f;
+  --color-wash: #dfe7dc;
+  --color-danger: #9b2c1f;
+  --color-spine: #16241b;
+  --color-spine-ink: #e6ebdd;
+  --color-spine-soft: #a9b8a9;
+  --color-spine-signal: #f0a35f;
+
+  --font-sans: var(--font-ui), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-reading), Georgia, "Times New Roman", serif;
+  --radius-control: 2px;
+
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.125rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.5rem;
+  --text-md: 0.9375rem;
+  --text-md--line-height: 1.5rem;
+  --text-lg: 1.0625rem;
+  --text-lg--line-height: 1.7;
+  --text-xl: 1.25rem;
+  --text-xl--line-height: 1.5rem;
+  --text-2xl: 1.625rem;
+  --text-2xl--line-height: 1.2;
+  --text-3xl: 2.5rem;
+  --text-3xl--line-height: 1.05;
+  --text-4xl: 3.25rem;
+  --text-4xl--line-height: 1;
 }
 
-html,
-body {
-  min-height: 100%;
+:root {
+  color-scheme: light;
+  --focus-ring: var(--color-signal);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --color-paper: #111711;
+    --color-paper-sunk: #0d130e;
+    --color-paper-raised: #172017;
+    --color-ink: #e3e9df;
+    --color-moss: #a3b0a5;
+    --color-rule: #2e3b31;
+    --color-edge: #7c8b7c;
+    --color-signal: #e39a5c;
+    --color-wash: #1b261c;
+    --color-danger: #e88978;
+    --color-spine: #0b100c;
+    --color-spine-ink: #dce5d8;
+    --color-spine-soft: #93a394;
+    --color-spine-signal: #f0a35f;
+  }
+}
+
+@layer base {
+  * {
+    border-color: var(--color-rule);
+  }
+
+  html {
+    background: var(--color-paper);
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    background: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 0.875rem;
+    line-height: 1.5rem;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  ::selection {
+    background: var(--color-signal);
+    color: var(--color-paper);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  button,
+  input,
+  textarea,
+  select {
+    font: inherit;
+    color: inherit;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  a {
+    color: inherit;
+  }
+
+  hr {
+    border: 0;
+    border-top: 1px solid var(--color-rule);
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-rule) transparent;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--color-rule);
+    border: 3px solid var(--color-paper);
+    border-radius: 999px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+@layer components {
+  .skip-link {
+    position: fixed;
+    top: 0.75rem;
+    left: 0.75rem;
+    z-index: 100;
+    transform: translateY(-200%);
+    background: var(--color-ink);
+    color: var(--color-paper);
+    padding: 0.625rem 0.875rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    border-radius: var(--radius-control);
+  }
+
+  .skip-link:focus {
+    transform: translateY(0);
+  }
+
+  .app-shell {
+    display: flex;
+    height: 100dvh;
+    min-height: 100dvh;
+    overflow: hidden;
+    background: var(--color-paper);
+  }
+
+  .workspace-grid {
+    display: grid;
+    grid-template-columns: 20rem minmax(0, 1fr) 18.75rem;
+    height: 100%;
+    min-height: 0;
+  }
+
+  @media (max-width: 1279px) {
+    .workspace-grid {
+      grid-template-columns: 18.75rem minmax(0, 1fr);
+    }
+  }
+
+  @media (max-width: 767px) {
+    .workspace-grid {
+      display: flex;
+      flex-direction: column;
+    }
+  }
+
+  .spine-hairline {
+    position: absolute;
+    top: 4.5rem;
+    bottom: 5rem;
+    left: 1.6875rem;
+    width: 1px;
+    background: color-mix(in srgb, var(--color-spine-ink) 16%, transparent);
+    pointer-events: none;
+  }
+
+  @media (min-width: 1280px) {
+    .spine-hairline {
+      left: 2.1875rem;
+    }
+  }
+
+  .status-node {
+    position: relative;
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    background: var(--color-spine);
+  }
+
+  .message-body {
+    font-family: var(--font-serif);
+    font-size: 1.0625rem;
+    line-height: 1.7;
+    letter-spacing: -0.006em;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+
+  .message-body a {
+    text-decoration: underline;
+    text-decoration-color: var(--color-edge);
+    text-underline-offset: 0.18em;
+  }
+
+  .message-body a:hover {
+    text-decoration-color: var(--color-signal);
+  }
+
+  .dialog-panel {
+    margin: auto;
+    width: min(30rem, calc(100vw - 2rem));
+    max-height: min(44rem, calc(100dvh - 2rem));
+    overflow: auto;
+    background: var(--color-paper-raised);
+    color: var(--color-ink);
+    border: 1px solid var(--color-edge);
+    border-radius: var(--radius-control);
+    padding: 0;
+  }
+
+  dialog::backdrop {
+    background: color-mix(in srgb, #0a120c 55%, transparent);
+  }
+
+  .qr-frame {
+    background: #ffffff;
+    padding: 0.75rem;
+    border: 1px solid var(--color-edge);
+    line-height: 0;
+  }
+
+  .skeleton {
+    background: color-mix(in srgb, var(--color-rule) 55%, transparent);
+    border-radius: 1px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (pointer: coarse) {
+  button,
+  a,
+  input,
+  textarea,
+  select {
+    touch-action: manipulation;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]),
+  select {
+    min-height: 2.75rem;
+  }
 }
