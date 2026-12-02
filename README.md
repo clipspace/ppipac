@@ -67,6 +67,11 @@ npm run dev:web
 Open <http://localhost:3000>. The server answers at
 <http://localhost:8080/api/v1/health>.
 
+If those ports are already taken (common on a shared host), change `PORT`,
+`PORT_WEB`, and `BRIDGE_PORT` in `.env` together, and update
+`NEXT_PUBLIC_API_URL` and `WEB_ORIGIN` to match. `scripts/dev.sh` reads
+`PORT_WEB` for the Next.js dev server.
+
 Or run server + bridge + web together (loads `.env` automatically):
 
 ```sh
