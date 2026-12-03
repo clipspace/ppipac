@@ -147,17 +147,34 @@ entrance and loop animation; there are no ambient background loops.
 
 ## Native builds
 
-This folder intentionally has no `ios/` or `android/` directory. Expo Go can run
-everything used here. A standalone APK/IPA needs EAS or a local native toolchain:
+This folder intentionally has no committed `ios/` or `android/` directory. Expo Go
+can run everything used here. A standalone APK/IPA needs EAS or a local native
+toolchain.
+
+EAS (cloud, easiest):
 
 ```sh
 npx eas-cli@latest build --platform android --profile preview   # APK
 npx eas-cli@latest build --platform ios --profile production
 ```
 
-`eas.json` has `development`, `preview` (Android APK) and `production` profiles.
-A local `expo run:android` requires Java and the Android SDK; neither is present
-in the build environment used for this app, so native builds were not run.
+Local Android release APK (JDK 17, Android SDK 36, NDK 27.1.12297006, CMake
+3.22.1):
+
+```sh
+npx expo prebuild --platform android --no-install
+cd android
+printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+./gradlew assembleRelease
+# app/build/outputs/apk/release/app-release.apk
+```
+
+The project enables the New Architecture (`newArchEnabled`) because Reanimated 4
+requires it. For testing against a local `http://` server, the generated release
+manifest must allow cleartext traffic (the test build script patches
+`android:usesCleartextTraffic="true"`); for anything beyond a trusted LAN use
+HTTPS and leave cleartext disabled. `eas.json` has `development`, `preview`
+(Android APK) and `production` profiles.
 
 ## Known gaps
 

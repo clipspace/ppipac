@@ -51,6 +51,7 @@
         }
       ],
       "expo-sharing"
-    ]
+    ],
+    "newArchEnabled": true
   }
 }
