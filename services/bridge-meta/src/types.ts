@@ -1,0 +1,336 @@
+/**
+ * Internal protocol types shared by the HTTP routes, session manager, and
+ * adapters. All wire objects use snake_case so they can be serialized directly.
+ */
+
+export const SERVICE_NAME = "bridge-meta";
+export const SERVICE_VERSION = "0.1.0";
+
+export type MetaSource = "facebook" | "instagram";
+
+export type ConnectionState =
+  | "disconnected"
+  | "connecting"
+  | "connected"
+  | "error";
+
+export interface Capabilities {
+  text: boolean;
+  media: boolean;
+  attachments: boolean;
+  reactions: boolean;
+  replies: boolean;
+  threads: boolean;
+  edits: boolean;
+  deletes: boolean;
+  native_polls: boolean;
+  local_polls: boolean;
+  read_receipts: boolean;
+  typing: boolean;
+  presence: boolean;
+  voice: boolean;
+  stickers: boolean;
+  mentions: boolean;
+}
+
+export interface MetaCredentials {
+  /** ppipac user that owns the account. Supplied at start when available. */
+  user_id: string | null;
+  app_id: string | null;
+  app_secret: string;
+  verify_token: string;
+  page_id: string | null;
+  page_access_token: string | null;
+  ig_user_id: string | null;
+  access_token: string | null;
+  graph_api_version: string | null;
+  graph_base_url: string | null;
+  display_name: string | null;
+  resolve_profiles: boolean;
+}
+
+export interface StartRequest {
+  source: MetaSource;
+  user_id: string | null;
+  event_url: string;
+  internal_base_url: string;
+  credentials: MetaCredentials;
+}
+
+export interface MetaStatus {
+  state: ConnectionState;
+  connected: boolean;
+  source: MetaSource | null;
+  remote_account_id: string | null;
+  display_name: string | null;
+  last_error: string | null;
+  capabilities: Capabilities | null;
+  updated_at: string;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Send / mutation requests                                                  */
+/* ------------------------------------------------------------------------- */
+
+export type MediaKind = "image" | "video" | "audio" | "document" | "sticker";
+
+export interface SendMediaInput {
+  id: string;
+  kind: MediaKind;
+  mime_type: string;
+  file_name: string | null;
+  view_once: boolean;
+}
+
+export interface QuickReply {
+  title: string;
+  payload: string;
+  image_url: string | null;
+}
+
+export interface PollOptionInput {
+  id: string;
+  text: string;
+}
+
+export interface PollTotalsInput {
+  option_id: string;
+  count: number;
+}
+
+export interface PollInput {
+  id: string | null;
+  question: string;
+  options: PollOptionInput[];
+  multiple: boolean;
+  anonymous: boolean;
+  expires_at: string | null;
+  closed: boolean;
+  native: boolean;
+  totals: PollTotalsInput[];
+}
+
+export interface SendRequest {
+  remote_id: string;
+  kind: string | null;
+  text: string | null;
+  media: SendMediaInput | null;
+  poll: PollInput | null;
+  reply_to: string | null;
+  thread_id: string | null;
+  quick_replies: QuickReply[] | null;
+  template: Record<string, unknown> | null;
+}
+
+export interface EditRequest {
+  remote_id: string;
+  message_remote_id: string;
+  text: string;
+}
+
+export interface DeleteRequest {
+  remote_id: string;
+  message_remote_id: string;
+  for_everyone: boolean;
+}
+
+export interface ReadRequest {
+  remote_id: string;
+  message_remote_ids: string[];
+}
+
+export interface TypingRequest {
+  remote_id: string;
+  is_typing: boolean;
+}
+
+export interface ReactRequest {
+  remote_id: string;
+  message_remote_id: string;
+  emoji: string;
+  remove: boolean;
+}
+
+export interface VoteRequest {
+  remote_id: string;
+  message_remote_id: string | null;
+  option_ids: string[];
+}
+
+export interface PollCloseRequest {
+  remote_id: string;
+  message_remote_id: string | null;
+}
+
+export interface PollActionResult {
+  local: boolean;
+  synced_to_meta: boolean;
+}
+
+export interface SendResult {
+  remote_message_id: string;
+  timestamp: string;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Media and events                                                          */
+/* ------------------------------------------------------------------------- */
+
+export interface MediaRef {
+  id: string;
+  kind: MediaKind;
+  mime_type: string;
+  file_name: string | null;
+  size_bytes: number;
+  width: number | null;
+  height: number | null;
+  duration_ms: number | null;
+  thumbnail_available: boolean;
+}
+
+export type ChatKind = "direct" | "group" | "channel" | "unknown";
+
+export interface MessageChatRef {
+  remote_id: string;
+  title: string;
+  kind: ChatKind;
+  avatar_url?: string;
+}
+
+export interface BridgeMessage {
+  remote_id: string;
+  sender_remote_id: string;
+  sender_name: string;
+  timestamp: string;
+  direction: "incoming" | "outgoing";
+  kind: MediaKind | "text" | "system";
+  text?: string;
+  media?: MediaRef;
+  view_once: boolean;
+  reply_to_remote_id?: string;
+  status?: "pending" | "sent" | "delivered" | "read" | "failed";
+  historical?: boolean;
+}
+
+export interface MessageEventData {
+  chat: MessageChatRef;
+  message: BridgeMessage;
+  raw_metadata?: Record<string, unknown>;
+}
+
+export interface ConnectionEventData {
+  state: ConnectionState;
+  remote_account_id?: string;
+  display_name?: string;
+  last_error?: string;
+}
+
+export interface MessageDeleteEventData {
+  chat_remote_id: string;
+  message_remote_id: string;
+  deleted_at: string;
+  reason?: string;
+}
+
+export interface ReactionEventData {
+  chat_remote_id: string;
+  message_remote_id: string;
+  emoji: string;
+  sender_remote_id: string;
+  timestamp: string;
+  remove?: boolean;
+}
+
+export interface ReceiptEventData {
+  chat_remote_id: string;
+  message_remote_ids: string[];
+  status: "sent" | "delivered" | "read";
+  timestamp: string;
+}
+
+export interface TypingEventData {
+  chat_remote_id: string;
+  sender_remote_id: string;
+  is_typing: boolean;
+  timestamp: string;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Local polls                                                               */
+/* ------------------------------------------------------------------------- */
+
+export interface PollOption {
+  id: string;
+  text: string;
+}
+
+export interface PollVote {
+  option_id: string;
+  voter_id: string;
+  voter_name?: string;
+  at: string;
+}
+
+export interface PollTotal {
+  option_id: string;
+  count: number;
+}
+
+export interface PollState {
+  id: string;
+  question: string;
+  options: PollOption[];
+  multiple: boolean;
+  anonymous: boolean;
+  expires_at: string | null;
+  closed: boolean;
+  /** Always false: Meta has no native DM poll API. */
+  native: false;
+  votes: PollVote[];
+  totals: PollTotal[];
+}
+
+export interface PollEventData {
+  chat_remote_id: string;
+  message_remote_id: string;
+  poll: PollState;
+}
+
+export interface BridgeEventDataMap {
+  connection: ConnectionEventData;
+  message: MessageEventData;
+  message_delete: MessageDeleteEventData;
+  reaction: ReactionEventData;
+  receipt: ReceiptEventData;
+  typing: TypingEventData;
+  poll: PollEventData;
+  poll_update: PollEventData;
+}
+
+export type BridgeEventType = keyof BridgeEventDataMap;
+
+export type BridgeEventPayload = {
+  [K in BridgeEventType]: { type: K; data: BridgeEventDataMap[K] };
+}[BridgeEventType];
+
+export interface EventEnvelope<T extends BridgeEventType = BridgeEventType> {
+  type: T;
+  user_id: string;
+  account_id: string;
+  source: MetaSource;
+  event_id: string;
+  timestamp: string;
+  data: BridgeEventDataMap[T];
+}
+
+/* ------------------------------------------------------------------------- */
+/* Errors                                                                    */
+/* ------------------------------------------------------------------------- */
+
+export type BridgeErrorCode =
+  | "unauthorized"
+  | "bad_request"
+  | "not_found"
+  | "bridge_unavailable"
+  | "unsupported_capability"
+  | "internal_error";

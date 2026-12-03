@@ -1,0 +1,495 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+import type { MetaConfig } from "../config.js";
+import { timingSafeStringEqual } from "../auth.js";
+import { BadRequestError, NotFoundError, safeErrorMessage } from "../errors.js";
+import {
+  EventDispatcher,
+  createEventEnvelope,
+  type LoggerLike,
+} from "../events.js";
+import { HttpServerClient, type ServerClient } from "../server-client.js";
+import type {
+  BridgeEventPayload,
+  Capabilities,
+  DeleteRequest,
+  EditRequest,
+  MetaCredentials,
+  MetaSource,
+  MetaStatus,
+  PollActionResult,
+  PollCloseRequest,
+  ReactRequest,
+  ReadRequest,
+  SendRequest,
+  SendResult,
+  StartRequest,
+  TypingRequest,
+  VoteRequest,
+} from "../types.js";
+import { normalizeWebhookPayload } from "../meta/normalize.js";
+import type { MetaAdapter, MetaSession } from "../meta/session.js";
+import { FacebookMessengerAdapter } from "../meta/facebook.js";
+import { InstagramMessagingAdapter } from "../meta/instagram.js";
+import { MockMetaAdapter } from "../meta/mock.js";
+
+export interface MetaSessionManagerOptions {
+  config: MetaConfig;
+  logger: LoggerLike;
+  server?: ServerClient;
+  adapters?: Partial<Record<MetaSource, MetaAdapter>>;
+}
+
+interface SessionEntry {
+  readonly accountId: string;
+  readonly source: MetaSource;
+  readonly userId: string;
+  eventUrl: string;
+  internalBaseUrl: string;
+  readonly session: MetaSession;
+  readonly dispatcher: EventDispatcher;
+  remoteIds: string[];
+}
+
+interface EntryRef {
+  current: SessionEntry | null;
+}
+
+function credentialsEqual(
+  left: MetaCredentials,
+  right: MetaCredentials,
+): boolean {
+  // Tokens stay in memory; this comparison is never logged.
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+export function disconnectedStatus(
+  source: MetaSource | null,
+  capabilities: Capabilities | null = null,
+): MetaStatus {
+  return {
+    state: "disconnected",
+    connected: false,
+    source,
+    remote_account_id: null,
+    display_name: null,
+    last_error: null,
+    capabilities,
+    updated_at: new Date().toISOString(),
+  };
+}
+
+/**
+ * Owns one Meta session per ppipac account. Credentials only live in memory
+ * for the lifetime of the started session and are never written to disk.
+ */
+export class MetaSessionManager {
+  private readonly config: MetaConfig;
+  private readonly logger: LoggerLike;
+  private readonly server: ServerClient;
+  private readonly adapters: Record<MetaSource, MetaAdapter>;
+  private readonly sessions = new Map<string, SessionEntry>();
+  private readonly remoteIndex = new Map<string, string>();
+  private shuttingDown = false;
+
+  constructor(options: MetaSessionManagerOptions) {
+    this.config = options.config;
+    this.logger = options.logger;
+    this.server =
+      options.server ??
+      new HttpServerClient({
+        token: options.config.bridgeToken,
+        timeoutMs: options.config.serverRequestTimeoutMs,
+      });
+
+    const mock = options.config.mockBridges;
+    this.adapters = {
+      facebook:
+        options.adapters?.facebook ??
+        (mock
+          ? new MockMetaAdapter("facebook")
+          : new FacebookMessengerAdapter()),
+      instagram:
+        options.adapters?.instagram ??
+        (mock
+          ? new MockMetaAdapter("instagram")
+          : new InstagramMessagingAdapter()),
+    };
+  }
+
+  async start(
+    accountId: string,
+    request: StartRequest,
+  ): Promise<MetaStatus> {
+    if (this.shuttingDown) {
+      throw new NotFoundError("bridge is shutting down");
+    }
+
+    const existing = this.sessions.get(accountId);
+    if (existing !== undefined) {
+      const status = existing.session.status();
+      if (
+        status.state === "connected" &&
+        existing.source === request.source &&
+        existing.internalBaseUrl === request.internal_base_url &&
+        credentialsEqual(existing.session.credentials(), request.credentials)
+      ) {
+        existing.eventUrl = request.event_url;
+        return status;
+      }
+      await this.detach(existing, true);
+    }
+
+    const adapter = this.adapters[request.source];
+    if (adapter === undefined) {
+      throw new BadRequestError(`unsupported Meta source: ${request.source}`);
+    }
+
+    const userId =
+      request.user_id ?? request.credentials.user_id ?? accountId;
+    const dispatcher = new EventDispatcher({
+      token: this.config.bridgeToken,
+      retryAttempts: this.config.eventRetryAttempts,
+      concurrency: this.config.eventConcurrency,
+      queueLimit: this.config.eventQueueLimit,
+      requestTimeoutMs: this.config.eventRequestTimeoutMs,
+      logger: this.logger,
+    });
+
+    const entryRef: EntryRef = { current: null };
+    const session = adapter.createSession({
+      accountId,
+      userId,
+      source: request.source,
+      eventUrl: request.event_url,
+      internalBaseUrl: request.internal_base_url,
+      credentials: request.credentials,
+      config: this.config,
+      logger: this.logger,
+      server: this.server,
+      callbacks: {
+        onEvent: (event) => this.handleAdapterEvent(entryRef, event),
+        onStatus: () => {
+          // `status()` is authoritative; the manager indexes after start.
+        },
+      },
+    });
+
+    const entry: SessionEntry = {
+      accountId,
+      source: request.source,
+      userId,
+      eventUrl: request.event_url,
+      internalBaseUrl: request.internal_base_url,
+      session,
+      dispatcher,
+      remoteIds: [],
+    };
+    entryRef.current = entry;
+    this.sessions.set(accountId, entry);
+
+    try {
+      await session.start();
+    } catch (error) {
+      await this.detach(entry, true);
+      throw error;
+    }
+
+    try {
+      this.indexEntry(entry);
+    } catch (error) {
+      await this.detach(entry, true);
+      throw error;
+    }
+    this.logger.info(
+      {
+        accountId,
+        source: request.source,
+        adapter: adapter.name,
+        state: session.status().state,
+      },
+      "Meta account session start requested",
+    );
+    return session.status();
+  }
+
+  async stop(accountId: string): Promise<MetaStatus> {
+    const entry = this.sessions.get(accountId);
+    if (entry === undefined) return disconnectedStatus(null);
+    const status = await this.detach(entry, true);
+    this.logger.info({ accountId }, "Meta account session stopped");
+    return status;
+  }
+
+  async logout(accountId: string): Promise<MetaStatus> {
+    const entry = this.sessions.get(accountId);
+    if (entry === undefined) return disconnectedStatus(null);
+
+    let failure: unknown = null;
+    try {
+      await entry.session.logout();
+    } catch (error) {
+      failure = error;
+    }
+    const status = await this.detach(entry, false);
+    this.logger.info({ accountId }, "Meta account logged out");
+    if (failure !== null) throw failure;
+    return status;
+  }
+
+  status(accountId: string): MetaStatus {
+    const entry = this.sessions.get(accountId);
+    return entry === undefined
+      ? disconnectedStatus(null)
+      : entry.session.status();
+  }
+
+  async send(accountId: string, request: SendRequest): Promise<SendResult> {
+    return this.requireEntry(accountId).session.send(request);
+  }
+
+  async edit(accountId: string, request: EditRequest): Promise<void> {
+    await this.requireEntry(accountId).session.edit(request);
+  }
+
+  async delete(accountId: string, request: DeleteRequest): Promise<void> {
+    await this.requireEntry(accountId).session.delete(request);
+  }
+
+  async read(accountId: string, request: ReadRequest): Promise<void> {
+    await this.requireEntry(accountId).session.read(request);
+  }
+
+  async typing(accountId: string, request: TypingRequest): Promise<void> {
+    await this.requireEntry(accountId).session.typing(request);
+  }
+
+  async react(accountId: string, request: ReactRequest): Promise<void> {
+    await this.requireEntry(accountId).session.react(request);
+  }
+
+  async vote(
+    accountId: string,
+    request: VoteRequest,
+  ): Promise<PollActionResult> {
+    return this.requireEntry(accountId).session.vote(request);
+  }
+
+  async closePoll(
+    accountId: string,
+    request: PollCloseRequest,
+  ): Promise<PollActionResult> {
+    return this.requireEntry(accountId).session.closePoll(request);
+  }
+
+  verifyWebhookToken(token: string | undefined): boolean {
+    if (token === undefined || token === "") return false;
+    for (const entry of this.sessions.values()) {
+      const expected = entry.session.credentials().verify_token;
+      if (timingSafeStringEqual(token, expected)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Verify `X-Hub-Signature-256` over the exact raw body and return the account
+   * ids whose app secret produced the signature. The caller MUST route only to
+   * accounts in this set: a valid signature for tenant A's app must never be
+   * accepted for a payload that claims tenant B's page/IG id.
+   */
+  verifySignature(
+    rawBody: Buffer,
+    header: string | undefined,
+  ): Set<string> {
+    const signed = new Set<string>();
+    if (header === undefined || rawBody.length === 0) return signed;
+    const match = /^sha256=([0-9a-f]{64})$/i.exec(header.trim());
+    if (match === null) return signed;
+    const providedHex = match[1];
+    if (providedHex === undefined) return signed;
+    const provided = Buffer.from(providedHex, "hex");
+    if (provided.length !== 32) return signed;
+
+    for (const entry of this.sessions.values()) {
+      const secret = entry.session.credentials().app_secret;
+      if (secret === "") continue;
+      const expected = createHmac("sha256", secret)
+        .update(rawBody)
+        .digest();
+      if (timingSafeEqual(provided, expected)) {
+        signed.add(entry.accountId);
+      }
+    }
+    return signed;
+  }
+
+  async handleWebhook(
+    payload: unknown,
+    signedAccountIds: ReadonlySet<string>,
+  ): Promise<{
+    processed: number;
+    ignored: number;
+  }> {
+    if (
+      typeof payload !== "object" ||
+      payload === null ||
+      Array.isArray(payload)
+    ) {
+      throw new BadRequestError("webhook payload must be an object");
+    }
+    const object = (payload as Record<string, unknown>)["object"];
+    let source: MetaSource;
+    if (object === "page") {
+      source = "facebook";
+    } else if (object === "instagram") {
+      source = "instagram";
+    } else {
+      throw new BadRequestError("unsupported Meta webhook object");
+    }
+
+    const entries = normalizeWebhookPayload(payload, source);
+    let processed = 0;
+    let ignored = 0;
+
+    for (const normalized of entries) {
+      const accountId = this.remoteIndex.get(
+        `${source}:${normalized.remote_id}`,
+      );
+      if (accountId === undefined) {
+        ignored += 1;
+        continue;
+      }
+      const entry = this.sessions.get(accountId);
+      if (entry === undefined || !signedAccountIds.has(accountId)) {
+        // Never trust the payload's claimed page/IG id on its own.
+        ignored += 1;
+        continue;
+      }
+      try {
+        await entry.session.handleWebhookEntry(normalized);
+        processed += 1;
+      } catch (error) {
+        this.logger.warn(
+          {
+            accountId,
+            source,
+            error: safeErrorMessage(error),
+          },
+          "failed to process Meta webhook entry",
+        );
+        ignored += 1;
+      }
+    }
+
+    return { processed, ignored };
+  }
+
+  async shutdown(): Promise<void> {
+    this.shuttingDown = true;
+    const entries = [...this.sessions.values()];
+    this.sessions.clear();
+    this.remoteIndex.clear();
+    await Promise.all(
+      entries.map(async (entry) => {
+        try {
+          await entry.session.stop();
+        } catch (error) {
+          this.logger.debug(
+            { accountId: entry.accountId, error: safeErrorMessage(error) },
+            "error while stopping Meta session during shutdown",
+          );
+        } finally {
+          entry.dispatcher.close();
+        }
+      }),
+    );
+  }
+
+  private requireEntry(accountId: string): SessionEntry {
+    const entry = this.sessions.get(accountId);
+    if (entry === undefined) {
+      throw new NotFoundError("Meta account session is not active");
+    }
+    return entry;
+  }
+
+  private handleAdapterEvent(
+    entryRef: EntryRef,
+    event: BridgeEventPayload,
+  ): void {
+    const entry = entryRef.current;
+    if (entry === undefined || entry === null) return;
+    const envelope = createEventEnvelope(
+      entry.accountId,
+      entry.userId,
+      entry.source,
+      event.type,
+      event.data as never,
+    );
+    entry.dispatcher.enqueue(entry.eventUrl, envelope);
+  }
+
+  private indexEntry(entry: SessionEntry): void {
+    this.unindexEntry(entry);
+    const credentials = entry.session.credentials();
+    // Exactly one account may own a page/IG id. Do not silently shadow an
+    // existing account with the same id.
+    const ids =
+      entry.source === "facebook"
+        ? [credentials.page_id]
+        : [credentials.ig_user_id];
+    const keys: string[] = [];
+    for (const id of ids) {
+      if (id === null || id === "") continue;
+      const key = `${entry.source}:${id}`;
+      const existing = this.remoteIndex.get(key);
+      if (existing !== undefined && existing !== entry.accountId) {
+        throw new BadRequestError(
+          "this Page/Instagram id is already connected to another account",
+        );
+      }
+      keys.push(key);
+    }
+    for (const key of keys) {
+      this.remoteIndex.set(key, entry.accountId);
+    }
+    entry.remoteIds = keys.map((key) => key.slice(entry.source.length + 1));
+  }
+
+  private unindexEntry(entry: SessionEntry): void {
+    for (const id of entry.remoteIds) {
+      const key = `${entry.source}:${id}`;
+      if (this.remoteIndex.get(key) === entry.accountId) {
+        this.remoteIndex.delete(key);
+      }
+    }
+    entry.remoteIds = [];
+  }
+
+  private async detach(
+    entry: SessionEntry,
+    stopSession: boolean,
+  ): Promise<MetaStatus> {
+    const status = stopSession
+      ? await this.stopSession(entry)
+      : entry.session.status();
+    this.unindexEntry(entry);
+    entry.dispatcher.close();
+    if (this.sessions.get(entry.accountId) === entry) {
+      this.sessions.delete(entry.accountId);
+    }
+    return status;
+  }
+
+  private async stopSession(entry: SessionEntry): Promise<MetaStatus> {
+    try {
+      await entry.session.stop();
+    } catch (error) {
+      this.logger.debug(
+        { accountId: entry.accountId, error: safeErrorMessage(error) },
+        "error while stopping Meta session",
+      );
+    }
+    return entry.session.status();
+  }
+}

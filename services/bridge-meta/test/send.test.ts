@@ -1,0 +1,484 @@
+import { describe, expect, it } from "vitest";
+
+import { parseCredentials } from "../src/credentials.js";
+import { UnsupportedCapabilityError } from "../src/errors.js";
+import type {
+  GraphAttachmentInput,
+  GraphClient,
+  GraphMessageResponse,
+} from "../src/graph/client.js";
+import { FacebookMessengerAdapter } from "../src/meta/facebook.js";
+import { InstagramMessagingAdapter } from "../src/meta/instagram.js";
+import type {
+  AdapterSessionContext,
+  MetaSession,
+} from "../src/meta/session.js";
+import type { ServerClient } from "../src/server-client.js";
+import type {
+  BridgeEventPayload,
+  MediaRef,
+  MetaStatus,
+  PollInput,
+  SendRequest,
+} from "../src/types.js";
+import {
+  CHAT_ID,
+  FACEBOOK_ACCOUNT_ID,
+  IG_USER_ID,
+  INSTAGRAM_ACCOUNT_ID,
+  PAGE_ID,
+  USER_ID,
+  facebookCredentials,
+  instagramCredentials,
+  testConfig,
+} from "./helpers.js";
+
+interface SentCall {
+  actorId: string;
+  token: string;
+  body: Record<string, unknown>;
+}
+
+class FakeGraph implements GraphClient {
+  readonly sends: SentCall[] = [];
+  readonly actions: SentCall[] = [];
+  readonly uploads: GraphAttachmentInput[] = [];
+  readonly deleted: string[] = [];
+  private nextId = 1;
+
+  async sendMessage(
+    actorId: string,
+    accessToken: string,
+    body: Record<string, unknown>,
+  ): Promise<GraphMessageResponse> {
+    this.sends.push({ actorId, token: accessToken, body });
+    return {
+      message_id: `mid-out-${this.nextId++}`,
+      recipient_id: CHAT_ID,
+    };
+  }
+
+  async senderAction(
+    actorId: string,
+    accessToken: string,
+    body: Record<string, unknown>,
+  ): Promise<void> {
+    this.actions.push({ actorId, token: accessToken, body });
+  }
+
+  async uploadAttachment(
+    _actorId: string,
+    _accessToken: string,
+    input: GraphAttachmentInput,
+  ): Promise<string> {
+    this.uploads.push(input);
+    return `attachment-${this.uploads.length}`;
+  }
+
+  async deleteMessage(messageId: string): Promise<void> {
+    this.deleted.push(messageId);
+  }
+
+  async getNode(
+    nodeId: string,
+    _fields: string,
+  ): Promise<Record<string, unknown>> {
+    return {
+      id: nodeId,
+      name: nodeId === PAGE_ID ? "Fake Facebook Page" : "Fake Instagram User",
+      username: "fake_user",
+      profile_pic: null,
+    };
+  }
+}
+
+function fakeServer(): ServerClient {
+  return {
+    async fetchMedia() {
+      return {
+        buffer: Buffer.from("image-bytes"),
+        contentType: "image/png",
+      };
+    },
+    async uploadMedia(
+      _baseUrl,
+      _userId,
+      input,
+    ): Promise<MediaRef> {
+      return {
+        id: "media-in-1",
+        kind: input.kind,
+        mime_type: input.mimeType,
+        file_name: input.fileName,
+        size_bytes: input.buffer.byteLength,
+        width: null,
+        height: null,
+        duration_ms: null,
+        thumbnail_available: false,
+      };
+    },
+  };
+}
+
+function makeSession(
+  adapter: FacebookMessengerAdapter | InstagramMessagingAdapter,
+  source: "facebook" | "instagram",
+  accountId: string,
+  credentialsRaw: Record<string, unknown>,
+): {
+  session: MetaSession;
+  events: BridgeEventPayload[];
+  statuses: MetaStatus[];
+} {
+  const config = testConfig({ mockBridges: false });
+  const events: BridgeEventPayload[] = [];
+  const statuses: MetaStatus[] = [];
+  const context: AdapterSessionContext = {
+    accountId,
+    userId: USER_ID,
+    source,
+    eventUrl: "http://127.0.0.1:9/events",
+    internalBaseUrl: "http://127.0.0.1:9",
+    credentials: parseCredentials(credentialsRaw, config),
+    config,
+    logger: {
+      debug() {},
+      info() {},
+      warn() {},
+      error() {},
+    },
+    server: fakeServer(),
+    callbacks: {
+      onEvent: (event) => events.push(event),
+      onStatus: (status) => statuses.push(status),
+    },
+  };
+  return { session: adapter.createSession(context), events, statuses };
+}
+
+function textRequest(
+  overrides: Partial<SendRequest> = {},
+): SendRequest {
+  return {
+    remote_id: CHAT_ID,
+    kind: "text",
+    text: "hello",
+    media: null,
+    poll: null,
+    reply_to: null,
+    thread_id: null,
+    quick_replies: null,
+    template: null,
+    ...overrides,
+  };
+}
+
+const POLL: PollInput = {
+  id: "local-poll-1",
+  question: "Lunch?",
+  options: [
+    { id: "opt-1", text: "Pizza" },
+    { id: "opt-2", text: "Sushi" },
+  ],
+  multiple: false,
+  anonymous: false,
+  expires_at: null,
+  closed: false,
+  native: false,
+  totals: [],
+};
+
+describe("Facebook Messenger send adapter", () => {
+  it("starts, sends text, and records the remote id", async () => {
+    const graph = new FakeGraph();
+    const adapter = new FacebookMessengerAdapter({
+      graphFactory: () => graph,
+    });
+    const { session, statuses } = makeSession(
+      adapter,
+      "facebook",
+      FACEBOOK_ACCOUNT_ID,
+      facebookCredentials(),
+    );
+
+    await session.start();
+    expect(session.status()).toMatchObject({
+      state: "connected",
+      connected: true,
+      remote_account_id: PAGE_ID,
+      display_name: "Fake Facebook Page",
+    });
+    expect(statuses.at(-1)?.state).toBe("connected");
+
+    const result = await session.send(textRequest());
+    expect(result.remote_message_id).toBe("mid-out-1");
+    expect(graph.sends[0]).toMatchObject({
+      actorId: PAGE_ID,
+      body: {
+        recipient: { id: CHAT_ID },
+        messaging_type: "RESPONSE",
+        message: { text: "hello" },
+      },
+    });
+  });
+
+  it("uploads outgoing media and sends an attachment", async () => {
+    const graph = new FakeGraph();
+    const adapter = new FacebookMessengerAdapter({ graphFactory: () => graph });
+    const { session } = makeSession(
+      adapter,
+      "facebook",
+      FACEBOOK_ACCOUNT_ID,
+      facebookCredentials(),
+    );
+    await session.start();
+
+    await session.send(
+      textRequest({
+        text: null,
+        media: {
+          id: "media-1",
+          kind: "image",
+          mime_type: "image/png",
+          file_name: "photo.png",
+          view_once: false,
+        },
+      }),
+    );
+
+    expect(graph.uploads).toHaveLength(1);
+    expect(graph.sends[0]?.body["message"]).toMatchObject({
+      attachment: {
+        type: "image",
+        payload: { attachment_id: "attachment-1" },
+      },
+    });
+  });
+
+  it("sends quick replies and templates", async () => {
+    const graph = new FakeGraph();
+    const adapter = new FacebookMessengerAdapter({ graphFactory: () => graph });
+    const { session } = makeSession(
+      adapter,
+      "facebook",
+      FACEBOOK_ACCOUNT_ID,
+      facebookCredentials(),
+    );
+    await session.start();
+
+    await session.send(
+      textRequest({
+        quick_replies: [
+          { title: "Yes", payload: "yes", image_url: null },
+          { title: "No", payload: "no", image_url: null },
+        ],
+      }),
+    );
+    expect(graph.sends[0]?.body["message"]).toMatchObject({
+      text: "hello",
+      quick_replies: [
+        { content_type: "text", title: "Yes", payload: "yes" },
+        { content_type: "text", title: "No", payload: "no" },
+      ],
+    });
+
+    await session.send(
+      textRequest({
+        text: null,
+        quick_replies: null,
+        template: {
+          template_type: "button",
+          text: "Choose",
+          buttons: [{ type: "postback", title: "Go", payload: "GO" }],
+        },
+      }),
+    );
+    expect(graph.sends[1]?.body["message"]).toMatchObject({
+      attachment: {
+        type: "template",
+        payload: { template_type: "button" },
+      },
+    });
+  });
+
+  it("sends a readable local poll card with quick replies", async () => {
+    const graph = new FakeGraph();
+    const adapter = new FacebookMessengerAdapter({ graphFactory: () => graph });
+    const { session } = makeSession(
+      adapter,
+      "facebook",
+      FACEBOOK_ACCOUNT_ID,
+      facebookCredentials(),
+    );
+    await session.start();
+
+    await session.send(
+      textRequest({ text: null, poll: POLL }),
+    );
+
+    const message = graph.sends[0]?.body["message"] as Record<string, unknown>;
+    expect(message["text"]).toContain("ppipac local poll");
+    expect(message["text"]).toContain("1. Pizza");
+    expect(message["text"]).toContain("never synced to Meta");
+    expect(message["quick_replies"]).toMatchObject([
+      { payload: "ppipac-poll:local-poll-1:opt-1" },
+      { payload: "ppipac-poll:local-poll-1:opt-2" },
+    ]);
+  });
+
+  it("maps reactions, sender actions, reads, and deletes", async () => {
+    const graph = new FakeGraph();
+    const adapter = new FacebookMessengerAdapter({ graphFactory: () => graph });
+    const { session } = makeSession(
+      adapter,
+      "facebook",
+      FACEBOOK_ACCOUNT_ID,
+      facebookCredentials(),
+    );
+    await session.start();
+
+    await session.react({
+      remote_id: CHAT_ID,
+      message_remote_id: "mid-1",
+      emoji: "❤️",
+      remove: false,
+    });
+    expect(graph.actions[0]?.body).toMatchObject({
+      sender_action: "react",
+      payload: { message_id: "mid-1", reaction: "love" },
+    });
+
+    await session.typing({ remote_id: CHAT_ID, is_typing: true });
+    expect(graph.actions[1]?.body).toMatchObject({
+      sender_action: "typing_on",
+    });
+
+    await session.read({
+      remote_id: CHAT_ID,
+      message_remote_ids: ["mid-1"],
+    });
+    expect(graph.actions[2]?.body).toMatchObject({
+      sender_action: "mark_seen",
+    });
+
+    await session.delete({
+      remote_id: CHAT_ID,
+      message_remote_id: "mid-1",
+      for_everyone: true,
+    });
+    expect(graph.deleted).toEqual(["mid-1"]);
+
+    await expect(
+      session.edit({
+        remote_id: CHAT_ID,
+        message_remote_id: "mid-1",
+        text: "edited",
+      }),
+    ).rejects.toBeInstanceOf(UnsupportedCapabilityError);
+  });
+
+  it("rejects unknown Messenger reaction emoji instead of faking one", async () => {
+    const graph = new FakeGraph();
+    const adapter = new FacebookMessengerAdapter({ graphFactory: () => graph });
+    const { session } = makeSession(
+      adapter,
+      "facebook",
+      FACEBOOK_ACCOUNT_ID,
+      facebookCredentials(),
+    );
+    await session.start();
+
+    await expect(
+      session.react({
+        remote_id: CHAT_ID,
+        message_remote_id: "mid-1",
+        emoji: "🦄",
+        remove: false,
+      }),
+    ).rejects.toBeInstanceOf(UnsupportedCapabilityError);
+  });
+});
+
+describe("Instagram Messaging send adapter", () => {
+  it("starts and sends text with the Instagram user id", async () => {
+    const graph = new FakeGraph();
+    const adapter = new InstagramMessagingAdapter({ graphFactory: () => graph });
+    const { session } = makeSession(
+      adapter,
+      "instagram",
+      INSTAGRAM_ACCOUNT_ID,
+      instagramCredentials(),
+    );
+    await session.start();
+    expect(session.status()).toMatchObject({
+      state: "connected",
+      remote_account_id: IG_USER_ID,
+      display_name: "Fake Instagram User",
+    });
+
+    await session.send(textRequest({ text: "ig hello" }));
+    expect(graph.sends[0]).toMatchObject({
+      actorId: IG_USER_ID,
+      body: {
+        recipient: { id: CHAT_ID },
+        message: { text: "ig hello" },
+      },
+    });
+    expect(graph.sends[0]?.body["messaging_type"]).toBeUndefined();
+  });
+
+  it("uses raw emoji reactions and unreact", async () => {
+    const graph = new FakeGraph();
+    const adapter = new InstagramMessagingAdapter({ graphFactory: () => graph });
+    const { session } = makeSession(
+      adapter,
+      "instagram",
+      INSTAGRAM_ACCOUNT_ID,
+      instagramCredentials(),
+    );
+    await session.start();
+
+    await session.react({
+      remote_id: CHAT_ID,
+      message_remote_id: "mid-1",
+      emoji: "🔥",
+      remove: false,
+    });
+    expect(graph.actions[0]?.body).toMatchObject({
+      sender_action: "react",
+      payload: { message_id: "mid-1", reaction: "🔥" },
+    });
+
+    await session.react({
+      remote_id: CHAT_ID,
+      message_remote_id: "mid-1",
+      emoji: "",
+      remove: true,
+    });
+    expect(graph.actions[1]?.body).toMatchObject({
+      sender_action: "unreact",
+      payload: { message_id: "mid-1" },
+    });
+  });
+
+  it("refuses Messenger templates", async () => {
+    const graph = new FakeGraph();
+    const adapter = new InstagramMessagingAdapter({ graphFactory: () => graph });
+    const { session } = makeSession(
+      adapter,
+      "instagram",
+      INSTAGRAM_ACCOUNT_ID,
+      instagramCredentials(),
+    );
+    await session.start();
+
+    await expect(
+      session.send(
+        textRequest({
+          text: null,
+          template: { template_type: "button" },
+        }),
+      ),
+    ).rejects.toBeInstanceOf(UnsupportedCapabilityError);
+  });
+});
