@@ -50,6 +50,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker compose config --quiet
+        env:
+          BRIDGE_TOKEN: ci-test-token
 
   contract:
     name: OpenAPI lint

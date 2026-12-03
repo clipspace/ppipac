@@ -3,8 +3,8 @@ name: ppipac
 # Local self-hosted stack. TLS is expected to terminate in front of the web and
 # server ports (Caddy/nginx/Traefik/VPN). The bridge is never published.
 #
-# The default BRIDGE_TOKEN is for development only. Generate one with
-# `openssl rand -hex 32`, put it in .env, and restart both services.
+# BRIDGE_TOKEN is required. Generate one with `openssl rand -hex 32`, put it
+# in .env, and restart both services.
 services:
   server:
     build:
@@ -18,7 +18,7 @@ services:
       # The bridge is inside the Compose network; this must stay internal.
       INTERNAL_URL: http://server:8080
       BRIDGE_URL: http://bridge:3001
-      BRIDGE_TOKEN: ${BRIDGE_TOKEN:-dev-only-insecure-token}
+      BRIDGE_TOKEN: ${BRIDGE_TOKEN:?set BRIDGE_TOKEN in .env}
       MAX_USERS: ${MAX_USERS:-1}
       SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-30}
       UNLOCK_IDLE_MINUTES: ${UNLOCK_IDLE_MINUTES:-15}
@@ -42,7 +42,7 @@ services:
       # Binds all interfaces *inside the container network only*. No port is
       # published to the host. Local (non-Docker) runs bind 127.0.0.1.
       BRIDGE_BIND_ADDR: 0.0.0.0
-      BRIDGE_TOKEN: ${BRIDGE_TOKEN:-dev-only-insecure-token}
+      BRIDGE_TOKEN: ${BRIDGE_TOKEN:?set BRIDGE_TOKEN in .env}
       LOG_LEVEL: ${BRIDGE_LOG_LEVEL:-info}
       # Direct server address for internal events/creds. Never the public URL.
       PUBLIC_URL: http://server:8080
