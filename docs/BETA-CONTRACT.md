@@ -1,0 +1,212 @@
+# Beta multi-bridge contract
+
+Status: experimental `beta` branch. The `main` branch stays the WhatsApp-first MVP.
+This document is the shared contract for the beta agents. The foundation agent may
+refine it, but every client/bridge must agree on the shapes below.
+
+## Goal
+
+Turn ppipac from a WhatsApp client into a unified, self-hosted inbox for:
+
+- WhatsApp (existing bridge)
+- Telegram
+- Discord
+- Slack
+- Matrix
+- Instagram (professional accounts, Meta Graph API)
+- Facebook Messenger (Pages, Meta Graph API)
+
+"All possible features" means a **capability matrix**, not pretending every
+network supports everything. The UI shows only actions a source advertises.
+
+## Source capability matrix
+
+`yes` = implemented in beta; `partial` = API-limited, document the limit;
+`no` = not exposed by the network/API.
+
+| Feature | WhatsApp | Telegram | Discord | Slack | Matrix | Instagram | Facebook |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| text | yes | yes | yes | yes | yes | yes | yes |
+| media | yes | yes | yes | yes | yes | yes | yes |
+| attachments | yes | yes | yes | yes | yes | partial | partial |
+| reactions | yes | partial | yes | yes | yes | partial | yes |
+| replies | yes | yes | yes | yes | yes | partial | partial |
+| threads | no | no | yes | yes | yes | no | no |
+| edits | yes | yes | yes | yes | yes | no | no |
+| deletes | yes | yes | yes | yes | yes | partial | partial |
+| native polls | yes | yes | yes | no (Block Kit) | yes (MSC3381) | no | no |
+| local polls | yes | yes | yes | yes | yes | yes | yes |
+| read receipts | yes | no | partial | partial | yes | yes | yes |
+| typing | yes | yes | yes | no | yes | yes | yes |
+| presence | partial | no | yes | yes | yes | no | no |
+| voice notes | yes | yes | partial | partial | yes | partial | partial |
+| stickers | yes | yes | yes | no | yes | no | no |
+| mentions | yes | yes | yes | yes | yes | partial | partial |
+
+`local polls` are ppipac-owned polls rendered as a normal message on networks
+without a poll API; votes are stored in ppipac and the bridge posts a readable
+summary. `native polls` use the network's poll object and receive votes from the
+network where the API allows it. A bot usually cannot vote as a human; the UI
+must not imply otherwise.
+
+## Data model
+
+```text
+Source = whatsapp | telegram | discord | slack | matrix | instagram | facebook
+
+BridgeAccount {
+  id: uuid
+  source: Source
+  display_name: string
+  remote_account_id: string | null
+  status: disconnected | connecting | connected | error
+  last_error: string | null
+  capabilities: Capabilities
+  created_at, updated_at
+}
+
+Capabilities {
+  text, media, attachments, reactions, replies, threads, edits, deletes,
+  native_polls, local_polls, read_receipts, typing, presence, voice, stickers,
+  mentions: boolean
+}
+
+Poll {
+  id: uuid
+  question: string
+  options: [{ id: string, text: string }]
+  multiple: boolean
+  anonymous: boolean
+  expires_at: string | null
+  closed: boolean
+  native: boolean
+  votes: [{ option_id, voter_id, voter_name?, at }]
+  totals: [{ option_id, count }]
+}
+
+Message additions:
+  kind includes "poll"
+  poll: Poll | null
+  thread_id: string | null
+  source: Source (denormalized for the UI)
+  account_id: uuid | null
+
+Chat additions:
+  source: Source
+  account_id: uuid | null
+```
+
+Existing WhatsApp chats keep `source: "whatsapp"` and `account_id: null` until
+migrated. New sources always have an account.
+
+## Public API (additive; do not break `/whatsapp/*`)
+
+- `GET /api/v1/sources` — static source metadata: id, label, capabilities,
+  credential fields (names/types/required, no secrets), docs URL.
+- `GET /api/v1/accounts` — the user's bridge accounts (never credentials).
+- `POST /api/v1/accounts` `{ source, display_name, credentials }` — validate,
+  store credentials encrypted at rest, start the bridge; return the account.
+- `POST /api/v1/accounts/:id/start|stop|logout`
+- `PATCH /api/v1/accounts/:id` `{ display_name? }`
+- `DELETE /api/v1/accounts/:id` — stop and delete credentials.
+- `GET /api/v1/chats?source=&account_id=` — filter the unified inbox.
+- `POST /api/v1/chats/:id/polls` `{ question, options: string[], multiple,
+  anonymous, expires_at? }` — create a native or local poll depending on source
+  capability; returns the stored message with `poll`.
+- `POST /api/v1/messages/:id/vote` `{ option_ids: string[] }` — vote on a local
+  poll; for native polls this is `409` unless the source supports bot voting.
+- `POST /api/v1/messages/:id/poll/close` — close a local poll / native poll where
+  supported.
+- `GET /api/v1/messages/:id/poll` — current poll state (or use message fetch).
+- Message send gains optional `poll` (same shape as create) and `thread_id`.
+- WS events add: `account.updated`, `poll.updated`, `connection` (per account),
+  `qr` (WhatsApp only). Existing events keep working.
+
+Errors: same envelope. New codes: `unsupported_capability`, `account_not_found`,
+`bridge_unavailable`, `poll_closed`, `already_voted`.
+
+## Internal bridge protocol
+
+The server routes by source:
+
+- WhatsApp: existing `services/whatsapp-bridge` on `BRIDGE_URL` (3001).
+- Chat sources (Telegram/Discord/Slack/Matrix): `services/bridge-chat` on
+  `BRIDGE_CHAT_URL` (3101).
+- Meta sources (Instagram/Facebook): `services/bridge-meta` on
+  `BRIDGE_META_URL` (3102).
+
+All use the same authenticated protocol (`x-bridge-token`):
+
+- `POST /accounts/:accountId/start` `{ source, event_url, internal_base_url,
+  credentials }` — credentials are plaintext over loopback, never logged.
+- `POST /accounts/:accountId/stop`
+- `GET /accounts/:accountId/status`
+- `POST /accounts/:accountId/send` `{ remote_id, kind, text?, media?, poll?,
+  reply_to?, thread_id? }`
+- `POST /accounts/:accountId/edit|delete|read|typing|react|vote|poll/close`
+- `POST /accounts/:accountId/logout`
+
+Bridge → server events:
+
+```json
+{ "type": "message", "user_id": "...", "account_id": "...", "source": "discord",
+  "event_id": "...", "timestamp": "...", "data": { ... } }
+```
+
+Event types: `connection`, `qr`, `chat`, `message`, `message_update`,
+`message_delete`, `reaction`, `receipt`, `presence`, `typing`, `poll`,
+`poll_update`, `contacts`, `history`. The server deduplicates by `event_id`.
+
+Media: incoming media is uploaded to
+`POST /internal/users/:userId/media`; outgoing media is fetched from
+`GET /internal/users/:userId/media/:id`. Credentials are stored encrypted at
+rest by the server and passed to the bridge at start.
+
+## Credentials
+
+Each account stores a JSON credential blob encrypted with the user's DEK under
+`data/users/<username>/accounts/<account_id>/credentials.enc` (AAD binds user,
+account, source). The public API never returns credentials. The bridge receives
+them only over loopback at start; no logging. Tokens must be revocable from the
+UI (`logout`/delete).
+
+## UI requirements (web is the beta reference)
+
+- Unified inbox: source rail/filter, account switcher, source badges, unread,
+  search; WhatsApp remains one source among many.
+- Connect accounts: one flow per source, credential fields driven by
+  `GET /sources`; test/start; status; error; delete.
+- Capability-aware composer and message actions: only show poll, reaction,
+  thread, edit, delete, voice, sticker when the source supports it.
+- Polls: create (question, 2–10 options, multiple, anonymous, expiry), render
+  native/local state, vote, close, show totals and who voted where the API
+  allows. Do not imply bot voting on networks where it is impossible.
+- Threads: thread view/reply for Discord/Slack/Matrix.
+- Reactions: picker and chips; counts; who reacted where available.
+- Account status: per-account connection state, reconnect, logout, error text.
+- Honest limits: Instagram/Facebook need Meta apps/permissions/app review;
+  Discord/Slack/Telegram need bot/app tokens; Matrix needs a homeserver token.
+  No fake "connected" states; a mock mode is clearly labelled.
+- Design: follow `docs/DESIGN.md`, `apps/web/DESIGN-NOTES.md`, and the
+  `frontend-design` skill. The brand agent provides a logo/design language in
+  `brand/` and `apps/web/public/brand/`; the UI agent may use it.
+
+## Agent ownership (avoid conflicts)
+
+- Foundation: `apps/server/**`, `packages/contracts/**`, `docs/API.md`,
+  root `Cargo.toml/lock`.
+- Chat bridges: `services/bridge-chat/**` only.
+- Meta bridges: `services/bridge-meta/**` only.
+- WhatsApp: `services/whatsapp-bridge/**` only.
+- Web UI: `apps/web/**` only.
+- Brand/design: `brand/**`, `apps/web/public/brand/**`,
+  `docs/DESIGN-LANGUAGE.md` only.
+- Desktop: `apps/desktop/**` only.
+- Mobile: `apps/mobile/**` only.
+- DevOps/docs: root `README.md`, `docker-compose.yml`, `.env.example`,
+  `docs/BRIDGES.md`, `scripts/**` only.
+- Security: `docs/SECURITY-REVIEW.md` only (read-only review).
+
+No agent runs `git`. No agent edits files outside its scope. Bridge services are
+standalone packages; do not edit the root `package.json`/lock from a bridge
+agent. The final integration run will reconcile dependencies.
