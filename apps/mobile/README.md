@@ -176,6 +176,24 @@ manifest must allow cleartext traffic (the test build script patches
 HTTPS and leave cleartext disabled. `eas.json` has `development`, `preview`
 (Android APK) and `production` profiles.
 
+## Testing on a phone
+
+1. Start the server on an address the phone can reach. On a Tailscale/LAN host,
+   set `BIND_ADDR=0.0.0.0` (or the Tailscale IP) and a free port, for example
+   `PORT=18090`, `INTERNAL_URL=http://127.0.0.1:18090`, `MAX_USERS=1`.
+2. Start the bridge with the same `BRIDGE_TOKEN`. Use `MOCK_WHATSAPP=1` for a UI
+   test without WhatsApp, or `MOCK_WHATSAPP=0` for real pairing.
+3. Install the APK (allow installation from unknown sources) and open the app.
+4. Enter the server URL in the setup screen, e.g.
+   `http://100.x.y.z:18090`, and press **Test connection**.
+5. Create the first account. It becomes the owner; registration is limited by
+   `MAX_USERS` (default 1).
+6. For real WhatsApp, open **Connect WhatsApp**, scan the QR, and test text,
+   media, edit/delete, deleted reveal, and view-once.
+
+The test APK allows cleartext HTTP for a local/Tailscale server. For anything
+beyond a trusted LAN, use HTTPS and leave cleartext disabled.
+
 ## Known gaps
 
 - No inline video/audio player; those download to the cache and open through the

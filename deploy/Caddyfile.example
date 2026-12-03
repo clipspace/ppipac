@@ -1,0 +1,22 @@
+# Add this block to an existing Caddyfile. Replace the domain and upstream ports
+# with the ones in deploy/.env. If your Caddy does not use on-demand TLS, remove
+# the tls block and let Caddy obtain the certificate normally.
+#
+#Co-created by ai DeepSeek V4.1 Flash 1017
+ppipac.example.com {
+	encode zstd gzip
+	header Strict-Transport-Security "max-age=31536000"
+	tls {
+		on_demand
+	}
+
+	handle /api/* {
+		reverse_proxy 127.0.0.1:18090
+	}
+	handle /internal/* {
+		respond 404
+	}
+	handle {
+		reverse_proxy 127.0.0.1:18092
+	}
+}

@@ -38,3 +38,6 @@ apps/mobile/AGENTS.md
 
 # Local Android/JDK build tools
 .tools/
+
+# Test deployment runtime
+.run/
