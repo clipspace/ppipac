@@ -1,0 +1,7 @@
+{
+  "version": "0.1.2",
+  "versionCode": 3,
+  "apk_url": "https://chat.example.com/downloads/ppipac-mobile-0.1.2.apk",
+  "sha256": "replace-with-sha256",
+  "notes": "What changed in this build."
+}

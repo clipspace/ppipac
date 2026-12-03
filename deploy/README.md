@@ -36,6 +36,26 @@ first owner account exists, the setup endpoint is unauthenticated; do not leave 
 fresh instance exposed. The setup form asks for the public domain, the owner
 account, the vault PIN, and the maximum number of users (default 1).
 
+## Android self-update
+
+The Android app fetches `<PUBLIC_URL>/downloads/latest.json` on launch and when
+it returns to the foreground. If `versionCode` is newer than the installed app,
+it downloads `apk_url` and opens Android's package installer. The APK and
+manifest must be served from the same public origin.
+
+1. Build a new APK with a higher `expo.android.versionCode` and the same signing
+   key (the debug key is fine for testing; use a real release keystore before
+   distributing widely).
+2. Copy the APK and a `latest.json` (see `latest.json.example`) to the directory
+   served at `/downloads/`. On this host that is `/home/jachym/web/site/downloads`
+   (mounted as `/srv` in the Caddy container).
+3. Keep `/dl` pointing at the APK, or update the redirect.
+4. Android will ask the user to allow "install unknown apps" for ppipac the first
+   time. The app shows that note in the update sheet.
+
+The app never contacts a third-party update service; the manifest and APK stay on
+the ppipac server.
+
 ## Current deployment on this host
 
 - Domain: `https://pipac.solta.tech`

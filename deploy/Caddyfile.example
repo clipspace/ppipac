@@ -16,6 +16,16 @@ ppipac.example.com {
 	handle /internal/* {
 		respond 404
 	}
+	# Android self-update: put the APK and latest.json in /srv/downloads, or
+	# change root to the directory that is mounted into the Caddy container.
+	handle /dl {
+		header Location /downloads/ppipac-mobile-latest.apk
+		respond 302
+	}
+	handle /downloads/* {
+		root * /srv
+		file_server
+	}
 	handle {
 		reverse_proxy 127.0.0.1:18092
 	}

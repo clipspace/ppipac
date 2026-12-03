@@ -20,6 +20,7 @@ import {
 } from "@expo-google-fonts/literata";
 
 import { AuthProvider } from "@/lib/auth";
+import { UpdateGate } from "@/components/update-gate";
 import {
   hydrateQueryCache,
   queryClient,
@@ -89,6 +90,7 @@ export default function RootLayout() {
                     <Stack.Screen name="(app)" />
                   </Stack>
                 </View>
+                <UpdateGate />
             </RealtimeProvider>
           </AuthProvider>
         </QueryClientProvider>
