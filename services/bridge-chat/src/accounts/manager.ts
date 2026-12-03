@@ -1,0 +1,407 @@
+import type { BridgeConfig } from "../config.js";
+import { verifyBridgeToken } from "../auth.js";
+import { BadRequestError, NotFoundError, safeErrorMessage } from "../errors.js";
+import {
+  EventDispatcher,
+  createEventEnvelope,
+  type LoggerLike,
+} from "../events.js";
+import { HttpMediaClient, type MediaClient } from "../media.js";
+import { parseAllowedOrigins, originOf, requireAllowedServerUrl, type ServerUrlPolicy } from "../url-policy.js";
+import type {
+  AccountStatus,
+  BridgeEventDataMap,
+  BridgeEventType,
+  Capabilities,
+  DeleteRequest,
+  EditRequest,
+  PollCloseRequest,
+  ReactRequest,
+  ReadRequest,
+  SendRequest,
+  SendResult,
+  Source,
+  StartAccountRequest,
+  TypingRequest,
+  VoteRequest,
+} from "../types.js";
+import { nowRfc3339 } from "../util.js";
+import type { AdapterContext, ChatAdapter, ChatSession } from "../adapters/base.js";
+import { DiscordAdapter } from "../adapters/discord.js";
+import { MatrixAdapter } from "../adapters/matrix.js";
+import { MockAdapter } from "../adapters/mock.js";
+import { SlackAdapter } from "../adapters/slack.js";
+import { TelegramAdapter } from "../adapters/telegram.js";
+
+export interface AccountManagerOptions {
+  config: BridgeConfig;
+  logger: LoggerLike;
+  media?: MediaClient;
+  /** Test overrides selected by source. */
+  adapters?: Partial<Record<Source, ChatAdapter>>;
+}
+
+interface AccountEntry {
+  readonly accountId: string;
+  readonly source: Source;
+  userId: string;
+  eventUrl: string;
+  internalBaseUrl: string;
+  readonly session: ChatSession;
+  readonly dispatcher: EventDispatcher;
+  readonly token: string;
+  running: boolean;
+}
+
+const EMPTY_CAPABILITIES: Capabilities = {
+  text: false,
+  media: false,
+  attachments: false,
+  reactions: false,
+  replies: false,
+  threads: false,
+  edits: false,
+  deletes: false,
+  native_polls: false,
+  local_polls: false,
+  read_receipts: false,
+  typing: false,
+  presence: false,
+  voice: false,
+  stickers: false,
+  mentions: false,
+};
+
+export function disconnectedStatus(accountId: string): AccountStatus {
+  return {
+    account_id: accountId,
+    source: null,
+    state: "disconnected",
+    connected: false,
+    remote_account_id: null,
+    display_name: null,
+    last_error: null,
+    capabilities: { ...EMPTY_CAPABILITIES },
+    updated_at: nowRfc3339(),
+  };
+}
+
+/**
+ * Owns one adapter session per bridge account. The bridge never stores
+ * credentials; they live only in the in-memory session for the account's
+ * lifetime.
+ */
+export class AccountManager {
+  private readonly config: BridgeConfig;
+  private readonly logger: LoggerLike;
+  private readonly media: MediaClient;
+  private readonly mediaOverride: MediaClient | null;
+  private readonly urlPolicy: ServerUrlPolicy;
+  private readonly adapters = new Map<Source, ChatAdapter>();
+  private readonly accounts = new Map<string, AccountEntry>();
+  private readonly accountTokens = new Map<string, string>();
+  private shuttingDown = false;
+
+  constructor(options: AccountManagerOptions) {
+    this.config = options.config;
+    this.logger = options.logger;
+    this.mediaOverride = options.media ?? null;
+    this.media =
+      options.media ??
+      new HttpMediaClient({
+        token: options.config.bridgeToken,
+        timeoutMs: options.config.serverRequestTimeoutMs,
+        maxBytes: options.config.mediaMaxBytes,
+      });
+    this.urlPolicy = {
+      allowedOrigins: parseAllowedOrigins(options.config.allowedServerOrigins.join(",")),
+      allowLoopback: options.config.allowLoopbackServerUrls,
+    };
+    if (options.config.mockBridges) {
+      for (const source of ["telegram", "discord", "slack", "matrix"] as const) {
+        this.adapters.set(source, new MockAdapter(source));
+      }
+    } else {
+      this.adapters.set("telegram", new TelegramAdapter());
+      this.adapters.set("discord", new DiscordAdapter());
+      this.adapters.set("slack", new SlackAdapter());
+      this.adapters.set("matrix", new MatrixAdapter());
+    }
+    if (options.adapters !== undefined) {
+      for (const [source, adapter] of Object.entries(options.adapters)) {
+        if (adapter !== undefined) this.adapters.set(source as Source, adapter);
+      }
+    }
+  }
+
+  adapterFor(source: Source): ChatAdapter {
+    const adapter = this.adapters.get(source);
+    if (adapter === undefined) throw new BadRequestError(`unsupported source: ${source}`);
+    return adapter;
+  }
+
+  async start(accountId: string, request: StartAccountRequest): Promise<AccountStatus> {
+    if (this.shuttingDown) throw new NotFoundError("bridge is shutting down");
+
+    // Validate both caller-supplied URLs before any token can be attached or
+    // any socket/event delivery is created. This is the SSRF/token-exfiltration
+    // boundary from the security review (B-3).
+    const eventUrl = requireAllowedServerUrl(request.event_url, this.urlPolicy);
+    const internalBaseUrl = requireAllowedServerUrl(
+      request.internal_base_url,
+      this.urlPolicy,
+    );
+
+    const adapter = this.adapterFor(request.source);
+
+    const existing = this.accounts.get(accountId);
+    if (existing !== undefined) {
+      if (existing.source !== request.source) {
+        throw new BadRequestError("account is already running with a different source");
+      }
+      if (existing.running) {
+        // A running session may only update paths on the same origin. It may
+        // never be redirected to a different host/port.
+        if (originOf(existing.eventUrl) !== originOf(eventUrl)) {
+          throw new BadRequestError("cannot change event_url origin for a running account");
+        }
+        if (originOf(existing.internalBaseUrl) !== originOf(internalBaseUrl)) {
+          throw new BadRequestError("cannot change internal_base_url origin for a running account");
+        }
+        if (
+          request.account_token !== undefined &&
+          request.account_token !== existing.token
+        ) {
+          // Token rotation requires a fresh session so every helper uses it.
+          this.closeEntry(existing);
+          this.accounts.delete(accountId);
+        } else {
+          existing.eventUrl = eventUrl;
+          existing.internalBaseUrl = internalBaseUrl;
+          existing.userId = request.user_id ?? existing.userId;
+          this.logger.info(
+            { accountId, source: request.source },
+            "account start is idempotent",
+          );
+          return existing.session.status();
+        }
+      } else {
+        this.closeEntry(existing);
+        this.accounts.delete(accountId);
+      }
+    }
+
+    const token = request.account_token ?? this.config.bridgeToken;
+    const dispatcher = new EventDispatcher({
+      token,
+      retryAttempts: this.config.eventRetryAttempts,
+      concurrency: this.config.eventConcurrency,
+      queueLimit: this.config.eventQueueLimit,
+      requestTimeoutMs: this.config.eventRequestTimeoutMs,
+      maxBytes: this.config.eventMaxBytes,
+      logger: this.logger,
+    });
+
+    const userId = request.user_id ?? "";
+    const emit = <T extends BridgeEventType>(
+      type: T,
+      data: BridgeEventDataMap[T],
+    ): void => {
+      const entry = this.accounts.get(accountId);
+      if (entry === undefined) return;
+      dispatcher.enqueue(
+        entry.eventUrl,
+        createEventEnvelope({
+          userId: entry.userId === "" ? accountId : entry.userId,
+          accountId,
+          source: entry.source,
+          type,
+          data,
+        }),
+      );
+    };
+
+    const context: AdapterContext = {
+      accountId,
+      userId,
+      source: request.source,
+      credentials: request.credentials,
+      eventUrl,
+      internalBaseUrl,
+      config: this.config,
+      logger: this.logger,
+      media:
+        this.mediaOverride ??
+        (request.account_token === undefined
+          ? this.media
+          : new HttpMediaClient({
+              token: request.account_token,
+              timeoutMs: this.config.serverRequestTimeoutMs,
+              maxBytes: this.config.mediaMaxBytes,
+            })),
+      emit,
+    };
+
+    let session: ChatSession;
+    try {
+      session = adapter.createSession(context);
+    } catch (error) {
+      dispatcher.close();
+      if (error instanceof Error && error.message.includes("credentials require")) {
+        throw new BadRequestError(error.message);
+      }
+      throw new BadRequestError("invalid credentials for source");
+    }
+
+    const entry: AccountEntry = {
+      accountId,
+      source: request.source,
+      userId,
+      eventUrl,
+      internalBaseUrl,
+      session,
+      dispatcher,
+      token,
+      running: true,
+    };
+    this.accounts.set(accountId, entry);
+    if (request.account_token !== undefined) {
+      this.accountTokens.set(accountId, request.account_token);
+    } else {
+      this.accountTokens.delete(accountId);
+    }
+
+    try {
+      await session.start();
+    } catch (error) {
+      entry.running = false;
+      dispatcher.close();
+      this.logger.warn(
+        {
+          accountId,
+          source: request.source,
+          error: safeErrorMessage(error),
+        },
+        "account start failed",
+      );
+      throw error;
+    }
+
+    this.logger.info({ accountId, source: request.source }, "account started");
+    return session.status();
+  }
+
+  async stop(accountId: string): Promise<AccountStatus> {
+    const entry = this.accounts.get(accountId);
+    if (entry === undefined) return disconnectedStatus(accountId);
+    if (!entry.running) return entry.session.status();
+    entry.running = false;
+    try {
+      await entry.session.stop();
+    } finally {
+      entry.dispatcher.close();
+    }
+    return entry.session.status();
+  }
+
+  status(accountId: string): AccountStatus {
+    return this.accounts.get(accountId)?.session.status() ?? disconnectedStatus(accountId);
+  }
+
+  async send(accountId: string, request: SendRequest): Promise<SendResult> {
+    return this.requireActive(accountId).session.send(request);
+  }
+
+  async edit(accountId: string, request: EditRequest): Promise<void> {
+    await this.requireActive(accountId).session.edit(request);
+  }
+
+  async delete(accountId: string, request: DeleteRequest): Promise<void> {
+    await this.requireActive(accountId).session.delete(request);
+  }
+
+  async read(accountId: string, request: ReadRequest): Promise<void> {
+    await this.requireActive(accountId).session.read(request);
+  }
+
+  async typing(accountId: string, request: TypingRequest): Promise<void> {
+    await this.requireActive(accountId).session.typing(request);
+  }
+
+  async react(accountId: string, request: ReactRequest): Promise<void> {
+    await this.requireActive(accountId).session.react(request);
+  }
+
+  async vote(accountId: string, request: VoteRequest): Promise<void> {
+    await this.requireActive(accountId).session.vote(request);
+  }
+
+  async closePoll(accountId: string, request: PollCloseRequest): Promise<void> {
+    await this.requireActive(accountId).session.closePoll(request);
+  }
+
+  async logout(accountId: string): Promise<void> {
+    const entry = this.accounts.get(accountId);
+    if (entry === undefined) throw new NotFoundError("account not found");
+    entry.running = false;
+    let failure: unknown = null;
+    try {
+      await entry.session.logout();
+    } catch (error) {
+      failure = error;
+    } finally {
+      entry.dispatcher.close();
+      this.accounts.delete(accountId);
+      this.accountTokens.delete(accountId);
+    }
+    this.logger.info({ accountId, source: entry.source }, "account logged out");
+    if (failure !== null) throw failure;
+  }
+
+  async shutdown(): Promise<void> {
+    this.shuttingDown = true;
+    const entries = [...this.accounts.values()];
+    this.accounts.clear();
+    this.accountTokens.clear();
+    await Promise.all(
+      entries.map(async (entry) => {
+        entry.running = false;
+        try {
+          await entry.session.stop();
+        } catch (error) {
+          this.logger.debug(
+            { accountId: entry.accountId, error: safeErrorMessage(error) },
+            "error stopping account during shutdown",
+          );
+        } finally {
+          entry.dispatcher.close();
+        }
+      }),
+    );
+  }
+
+  /**
+   * Accept the shared bridge token or (when the server minted one) this
+   * account's token. Constant-time comparison is used for every candidate.
+   */
+  authorize(accountId: string | undefined, provided: string | undefined): boolean {
+    if (verifyBridgeToken(provided, this.config.bridgeToken)) return true;
+    if (accountId === undefined) return false;
+    const accountToken = this.accountTokens.get(accountId);
+    return accountToken !== undefined && verifyBridgeToken(provided, accountToken);
+  }
+
+  private requireActive(accountId: string): AccountEntry {
+    const entry = this.accounts.get(accountId);
+    if (entry === undefined || !entry.running) {
+      throw new NotFoundError("account is not active");
+    }
+    return entry;
+  }
+
+  private closeEntry(entry: AccountEntry): void {
+    entry.running = false;
+    entry.dispatcher.close();
+    void entry.session.stop().catch(() => undefined);
+  }
+}
