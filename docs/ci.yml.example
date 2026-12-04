@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, beta]
   pull_request:
 
 permissions:
@@ -43,6 +43,42 @@ jobs:
       - run: npm ci
       - run: npm run build --workspaces --if-present
       - run: npm run typecheck --workspaces --if-present
+
+  bridge-chat:
+    name: Chat bridge build and test
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: services/bridge-chat
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20.19"
+          cache: npm
+          cache-dependency-path: services/bridge-chat/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm test
+
+  bridge-meta:
+    name: Meta bridge build and test
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: services/bridge-meta
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20.19"
+          cache: npm
+          cache-dependency-path: services/bridge-meta/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm test
 
   compose:
     name: Compose config

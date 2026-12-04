@@ -4,12 +4,22 @@ A self-hosted, Beeper-like universal messaging hub. One calm place for your
 conversations, running on hardware you control. Open source under
 AGPL-3.0-or-later.
 
-**Status: self-hosted MVP.** A Rust server, a WhatsApp bridge, a Next.js web client,
-a native Rust desktop client, and an Expo/React Native mobile client are
-implemented. Encryption at rest, deleted-message retention, view-once media, fast
-bootstrap/delta sync, and first-run instance setup (domain + owner + user limit)
-work end to end. Real Baileys pairing still needs a phone; the mock bridge covers
-the full stack without one.
+**Status: beta — multi-source.** The stable WhatsApp MVP lives on `main`. The
+`beta` branch adds a multi-source account model, Telegram/Discord/Slack/Matrix
+and Instagram/Facebook bridge services, local ppipac polls, statuses, richer
+voice/view-once metadata, and the matching web/mobile/desktop UI.
+
+A Rust server, a WhatsApp bridge, a Next.js web client, a native Rust desktop
+client, and an Expo/React Native mobile client are implemented. Encryption at
+rest, deleted-message retention, view-once media, fast bootstrap/delta sync, and
+first-run instance setup (domain + owner + user limit) work end to end. Real
+Baileys pairing still needs a phone; the mock bridge covers the full stack
+without one.
+
+The beta bridge services are real adapters, not fake network support: each
+source advertises a capability matrix, and the clients only show actions the
+source actually supports. Provider credentials and, for Meta, App Review are
+still required for live accounts.
 
 ## What works today
 
@@ -24,8 +34,17 @@ the full stack without one.
   can raise the limit and change the domain later; registration closes at the
   limit (`403 registration_closed`).
 - **WhatsApp bridge** (Fastify + Baileys 7): QR pairing, text and media send,
-  receive, edit/revoke/reaction/receipt events, credential persistence, and a
-  mock adapter for testing without a phone.
+  receive, edit/revoke/reaction/receipt events, native polls, statuses,
+  view-once archive metadata, credential persistence, and a mock adapter for
+  testing without a phone.
+- **Chat bridges** (Fastify): Telegram, Discord, Slack and Matrix, with a
+  capability matrix, local ppipac polls, reactions, replies/threads where the
+  provider allows them, per-account tokens, and SSRF/redirect hardening.
+- **Meta bridge** (Fastify): Facebook Messenger Pages and Instagram professional
+  accounts through the Graph API, HMAC-verified webhooks, local polls parsed from
+  replies/reactions, and honest limits for native polls and personal DMs.
+- **Accounts and sources API**: `GET /sources` and `/accounts` CRUD/start/stop/
+  logout, account-scoped chats/messages/media, and bridge event deduplication.
 - **Web client** (Next.js 16): register/login, PIN unlock, responsive workspace,
   optimistic send, media, view-once, deleted-message reveal, WhatsApp pairing,
   settings, and honest lock/bridge status.
@@ -47,9 +66,12 @@ the full stack without one.
   returns `410`, and an explicit owner reveal makes it available again.
 - **OpenAPI 3.1 contract** in `@ppipac/contracts` for every client.
 
-Still needs: real-device Baileys pairing, bridges beyond WhatsApp, true
-zero-knowledge E2E, native mobile builds via EAS, and desktop visual QA on a real
-display. See [docs/SECURITY.md](docs/SECURITY.md) for the honest tradeoff.
+Still needs: real-device Baileys pairing, provider credentials/App Review for
+live chat and Meta accounts, true zero-knowledge E2E, native mobile builds via
+EAS, and desktop visual QA on a real display. Native polls are only available
+where the provider exposes them; elsewhere ppipac uses local poll cards. See
+[docs/SECURITY.md](docs/SECURITY.md) and
+[docs/FEATURE-PARITY.md](docs/FEATURE-PARITY.md) for the honest tradeoff.
 
 ## Screenshots
 
@@ -112,6 +134,16 @@ Or run server + bridge + web together (loads `.env` automatically):
 ./scripts/dev.sh
 ```
 
+To also start the beta chat and Meta bridges on `:3101` / `:3102`:
+
+```sh
+START_BETA_BRIDGES=1 ./scripts/dev.sh
+```
+
+The beta bridge services are not part of the root npm workspace. Install their
+dependencies once with `npm ci --prefix services/bridge-chat` and
+`npm ci --prefix services/bridge-meta`.
+
 ### Desktop (native Rust)
 
 The desktop is an independent Cargo workspace. It needs the native window/GL
@@ -164,6 +196,8 @@ npm run e2e
 | Web (Next.js) | 3000 | `localhost` |
 | Server (Axum) | 8080 | `127.0.0.1` |
 | WhatsApp bridge (Fastify) | 3001 | `127.0.0.1` (loopback only) |
+| Chat bridge (Telegram/Discord/Slack/Matrix) | 3101 | `127.0.0.1` (loopback only) |
+| Meta bridge (Instagram/Facebook) | 3102 | `127.0.0.1` (loopback only) |
 | Desktop / Mobile | — | connect to the server URL |
 
 ### First run and self-hosting
@@ -185,9 +219,11 @@ person who reaches it becomes the owner. Run the initial setup over loopback, a
 VPN, or behind a firewall, then expose the server.
 
 `PUBLIC_URL` is the address people use. `INTERNAL_URL` is the direct address the
-WhatsApp bridge uses for `/internal/*` events and media; keep it loopback (or the
-Compose service name) and never expose it through the reverse proxy. `MAX_USERS`
-sets the initial limit; the owner can raise it at runtime (1–1000).
+bridges use for `/internal/*` events and media; keep it loopback (or the Compose
+service name) and never expose it through the reverse proxy. The beta chat and
+Meta bridges use `BRIDGE_CHAT_URL` / `BRIDGE_META_URL` and can be given separate
+tokens with `BRIDGE_TOKEN_CHAT` / `BRIDGE_TOKEN_META`. `MAX_USERS` sets the
+initial limit; the owner can raise it at runtime (1–1000).
 
 ## Performance and motion
 
@@ -231,6 +267,8 @@ apps/
   mobile/                 Expo 58 · React Native · Reanimated · FlashList
 services/
   whatsapp-bridge/        Node 20 · TypeScript · Fastify 5 · baileys 7
+  bridge-chat/            Telegram · Discord · Slack · Matrix
+  bridge-meta/            Instagram · Facebook Messenger (Meta Graph API)
 packages/
   contracts/              OpenAPI 3.1 + shared TypeScript types
   client-core/            API client, reconnecting WS, vault crypto
@@ -243,7 +281,8 @@ docs/
 scripts/
   dev.sh                  run server + bridge + web locally
   e2e.sh / e2e.mjs        end-to-end smoke test with the mock bridge
-docker-compose.yml        server + bridge + web (TLS terminated externally)
+brand/                    logo, app icons, source marks, tokens, design handoff
+docker-compose.yml        server + all three bridges + web (TLS external)
 ```
 
 ## Useful commands

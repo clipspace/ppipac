@@ -18,7 +18,11 @@ services:
       # The bridge is inside the Compose network; this must stay internal.
       INTERNAL_URL: http://server:8080
       BRIDGE_URL: http://bridge:3001
+      BRIDGE_CHAT_URL: http://bridge-chat:3101
+      BRIDGE_META_URL: http://bridge-meta:3102
       BRIDGE_TOKEN: ${BRIDGE_TOKEN:?set BRIDGE_TOKEN in .env}
+      BRIDGE_TOKEN_CHAT: ${BRIDGE_TOKEN_CHAT:-}
+      BRIDGE_TOKEN_META: ${BRIDGE_TOKEN_META:-}
       MAX_USERS: ${MAX_USERS:-1}
       SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-30}
       UNLOCK_IDLE_MINUTES: ${UNLOCK_IDLE_MINUTES:-15}
@@ -55,6 +59,67 @@ services:
           "node",
           "-e",
           "fetch('http://127.0.0.1:3001/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  bridge-chat:
+    build:
+      context: services/bridge-chat
+      dockerfile: Dockerfile
+    environment:
+      BRIDGE_PORT: "3101"
+      BRIDGE_BIND_ADDR: 0.0.0.0
+      BRIDGE_TOKEN: ${BRIDGE_TOKEN:?set BRIDGE_TOKEN in .env}
+      BRIDGE_LOG_LEVEL: ${BRIDGE_LOG_LEVEL:-info}
+      # The server is the only origin allowed to receive bridge events/media.
+      INTERNAL_URL: http://server:8080
+      BRIDGE_ALLOWED_ORIGINS: http://server:8080
+      BRIDGE_ALLOW_LOOPBACK_SERVER_URLS: "0"
+      LOG_LEVEL: ${BRIDGE_LOG_LEVEL:-info}
+    expose:
+      - "3101"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3101/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  bridge-meta:
+    build:
+      context: services/bridge-meta
+      dockerfile: Dockerfile
+    environment:
+      BRIDGE_PORT: "3102"
+      BRIDGE_BIND_ADDR: 0.0.0.0
+      BRIDGE_TOKEN: ${BRIDGE_TOKEN:?set BRIDGE_TOKEN in .env}
+      BRIDGE_LOG_LEVEL: ${BRIDGE_LOG_LEVEL:-info}
+      INTERNAL_URL: http://server:8080
+      BRIDGE_ALLOWED_ORIGINS: http://server:8080
+      # Optional instance-wide Meta app secret. Per-account secrets are
+      # preferred and can be supplied through the account credentials.
+      META_APP_SECRET: ${META_APP_SECRET:-}
+      LOG_LEVEL: ${BRIDGE_LOG_LEVEL:-info}
+    expose:
+      - "3102"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3102/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
         ]
       interval: 15s
       timeout: 5s

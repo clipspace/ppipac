@@ -26,8 +26,10 @@ npm run build --workspace @ppipac/contracts >/dev/null
 npm run build --workspace @ppipac/client-core >/dev/null
 NEXT_PUBLIC_API_URL="$PUBLIC_URL" npm run build --workspace @ppipac/web >/dev/null
 npm run build --workspace @ppipac/whatsapp-bridge >/dev/null
+npm --prefix services/bridge-chat run build >/dev/null
+npm --prefix services/bridge-meta run build >/dev/null
 
-for pidfile in .run/server.pid .run/bridge.pid .run/web.pid; do
+for pidfile in .run/server.pid .run/bridge.pid .run/bridge-chat.pid .run/bridge-meta.pid .run/web.pid; do
   if [[ -f "$pidfile" ]]; then
     kill "$(cat "$pidfile")" 2>/dev/null || true
     rm -f "$pidfile"
@@ -43,6 +45,27 @@ echo "starting bridge on 127.0.0.1:$BRIDGE_PORT (MOCK_WHATSAPP=$MOCK_WHATSAPP)"
 nohup node services/whatsapp-bridge/dist/index.js > .run/bridge.log 2>&1 &
 echo $! > .run/bridge.pid
 
+echo "starting chat bridge on 127.0.0.1:${BRIDGE_CHAT_PORT:-18101} (MOCK_BRIDGES=${MOCK_BRIDGES:-0})"
+BRIDGE_PORT="${BRIDGE_CHAT_PORT:-18101}" \
+BRIDGE_BIND_ADDR=127.0.0.1 \
+BRIDGE_TOKEN="$BRIDGE_TOKEN" \
+INTERNAL_URL="$INTERNAL_URL" \
+BRIDGE_ALLOWED_ORIGINS="$INTERNAL_URL" \
+BRIDGE_ALLOW_LOOPBACK_SERVER_URLS=0 \
+MOCK_BRIDGES="${MOCK_BRIDGES:-0}" \
+nohup node services/bridge-chat/dist/index.js > .run/bridge-chat.log 2>&1 &
+echo $! > .run/bridge-chat.pid
+
+echo "starting Meta bridge on 127.0.0.1:${BRIDGE_META_PORT:-18102}"
+BRIDGE_PORT="${BRIDGE_META_PORT:-18102}" \
+BRIDGE_BIND_ADDR=127.0.0.1 \
+BRIDGE_TOKEN="$BRIDGE_TOKEN" \
+INTERNAL_URL="$INTERNAL_URL" \
+BRIDGE_ALLOWED_ORIGINS="$INTERNAL_URL" \
+MOCK_BRIDGES="${MOCK_BRIDGES:-0}" \
+nohup node services/bridge-meta/dist/index.js > .run/bridge-meta.log 2>&1 &
+echo $! > .run/bridge-meta.pid
+
 echo "starting web on 127.0.0.1:$WEB_PORT"
 (
   cd apps/web
@@ -52,5 +75,7 @@ echo "starting web on 127.0.0.1:$WEB_PORT"
 
 sleep 2
 curl -fsS "http://127.0.0.1:$PORT/api/v1/health" && echo
+curl -fsS "http://127.0.0.1:${BRIDGE_CHAT_PORT:-18101}/health" >/dev/null && echo "chat bridge ok"
+curl -fsS "http://127.0.0.1:${BRIDGE_META_PORT:-18102}/health" >/dev/null && echo "Meta bridge ok"
 curl -fsS "http://127.0.0.1:$WEB_PORT/" >/dev/null && echo "web ok"
-echo "logs: .run/server.log .run/bridge.log .run/web.log"
+echo "logs: .run/server.log .run/bridge.log .run/bridge-chat.log .run/bridge-meta.log .run/web.log"

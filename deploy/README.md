@@ -6,8 +6,9 @@ use Docker Compose or a systemd unit.
 
 ## Files
 
-- `run.sh` — builds the server, bridge and web, then starts them with `nohup`.
-  PIDs and logs live in `../.run/`; data lives in `../data/`.
+- `run.sh` — builds the server, WhatsApp bridge, chat bridge, Meta bridge and
+  web, then starts them with `nohup`. PIDs and logs live in `../.run/`; data
+  lives in `../data/`.
 - `.env.example` — copy to `.env` and set a real `BRIDGE_TOKEN` and your domain.
 - `Caddyfile.example` — the site block to add to an existing Caddy. The web is
   served from the Next.js port; `/api/*` goes to the Rust server; `/internal/*`
@@ -22,8 +23,19 @@ cp deploy/.env.example deploy/.env
 ```
 
 `PUBLIC_URL` is the address people use (e.g. `https://pipac.solta.tech`).
-`INTERNAL_URL` is the direct loopback address the WhatsApp bridge uses for
-`/internal/*`; never expose it through the proxy.
+`INTERNAL_URL` is the direct loopback address the bridges use for `/internal/*`;
+never expose it through the proxy.
+
+The beta stack starts three bridge processes on loopback:
+
+- WhatsApp (Baileys) on `18091`
+- chat bridge (Telegram, Discord, Slack, Matrix) on `18101`
+- Meta bridge (Instagram, Facebook Messenger) on `18102`
+
+They share `BRIDGE_TOKEN` by default. Set `BRIDGE_TOKEN_CHAT` or
+`BRIDGE_TOKEN_META` on the server and the matching bridge to separate them.
+Set `MOCK_BRIDGES=1` to run the chat/Meta bridges with in-process mock
+transports; never use mock mode for a real deployment.
 
 The host Caddy must proxy the domain to the web port (default `18092`) and
 `/api/*` to the server (default `18090`), and return `404` for `/internal/*`.
@@ -60,9 +72,10 @@ the ppipac server.
 
 - Domain: `https://pipac.solta.tech`
 - Web/API behind the host Caddy (on-demand TLS), `/internal/*` blocked
-- Server `127.0.0.1:18090`, bridge `127.0.0.1:18091`, web `127.0.0.1:18092`
+- Server `127.0.0.1:18090`, WhatsApp bridge `127.0.0.1:18091`, chat bridge
+  `127.0.0.1:18101`, Meta bridge `127.0.0.1:18102`, web `127.0.0.1:18092`
 - Real WhatsApp bridge (`MOCK_WHATSAPP=0`); set `MOCK_WHATSAPP=1` for a UI-only
-  test without a phone.
+  test without a phone. Chat/Meta bridges use `MOCK_BRIDGES=0` in production.
 
 The DNS record for this domain is currently IPv6-only. If a phone/network has no
 IPv6, add an A record for the domain to the server's public IPv4.

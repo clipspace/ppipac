@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run the server, WhatsApp bridge, and web app together for local development.
-# Loads .env when present. Stop everything with Ctrl+C.
+# Set START_BETA_BRIDGES=1 to also run the Telegram/Discord/Slack/Matrix and
+# Instagram/Facebook bridges. Loads .env when present. Stop with Ctrl+C.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -44,6 +45,30 @@ pids+=("$!")
 echo "Starting WhatsApp bridge on :${BRIDGE_PORT:-3001}"
 npm run dev:bridge &
 pids+=("$!")
+
+if [[ "${START_BETA_BRIDGES:-0}" == "1" ]]; then
+  echo "Starting chat bridge on :${BRIDGE_CHAT_PORT:-3101}"
+  (
+    cd services/bridge-chat
+    BRIDGE_PORT="${BRIDGE_CHAT_PORT:-3101}" \
+    BRIDGE_BIND_ADDR=127.0.0.1 \
+    BRIDGE_TOKEN="${BRIDGE_TOKEN:-dev-only-insecure-token}" \
+    INTERNAL_URL="${INTERNAL_URL:-http://127.0.0.1:${PORT:-8080}}" \
+    npm run dev
+  ) &
+  pids+=("$!")
+
+  echo "Starting Meta bridge on :${BRIDGE_META_PORT:-3102}"
+  (
+    cd services/bridge-meta
+    BRIDGE_PORT="${BRIDGE_META_PORT:-3102}" \
+    BRIDGE_BIND_ADDR=127.0.0.1 \
+    BRIDGE_TOKEN="${BRIDGE_TOKEN:-dev-only-insecure-token}" \
+    INTERNAL_URL="${INTERNAL_URL:-http://127.0.0.1:${PORT:-8080}}" \
+    npm run dev
+  ) &
+  pids+=("$!")
+fi
 
 echo "Starting web on :${PORT_WEB:-3000} (Next.js default)"
 PORT="${PORT_WEB:-3000}" npm run dev:web &
