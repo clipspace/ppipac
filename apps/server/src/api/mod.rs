@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::multipart::Multipart;
+use axum::extract::Extension;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, ETAG};
 use axum::http::request::Parts;
@@ -25,12 +26,16 @@ use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
 use crate::auth::{self, ValidSession};
-use crate::bridge::{BridgeMedia, BridgeStatus, SendMessageRequest};
+use crate::bridge::{
+    AccountSendRequest, AccountStartRequest, BridgeMedia, BridgeStatus, SendMessageRequest,
+};
 use crate::crypto;
+use crate::db::BridgeAccountUpdate;
 use crate::error::AppError;
 use crate::models::{
-    now, Chat, ChatKind, ChatWithLastMessage, Contact, DeliveryStatus, Direction, InstanceSettings,
-    Media, MediaKind, MediaRef, Message, MessageKind, NewChat, NewContact, NewMedia, NewMessage,
+    now, AccountStatus, BridgeAccount, Capabilities, Chat, ChatKind, ChatWithLastMessage, Contact,
+    DeliveryStatus, Direction, InstanceSettings, Media, MediaKind, MediaRef, Message, MessageKind,
+    NewChat, NewContact, NewMedia, NewMessage, NewPoll, Poll, PollOption, Source, StorageMode,
     UserRole, WhatsAppConnectionState, WhatsAppStatus,
 };
 use crate::state::AppState;
@@ -81,20 +86,38 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/auth/session", get(session))
         .route("/bootstrap", get(bootstrap))
         .route("/sync", get(sync))
+        .route("/sources", get(list_sources))
+        .route("/accounts", get(list_accounts).post(create_account))
+        .route(
+            "/accounts/{id}",
+            get(get_account).patch(patch_account).delete(delete_account),
+        )
+        .route("/accounts/{id}/start", post(start_account))
+        .route("/accounts/{id}/stop", post(stop_account))
+        .route("/accounts/{id}/logout", post(logout_account))
         .route("/chats", get(list_chats))
-        .route("/chats/{id}", get(get_chat))
+        .route("/chats/{id}", get(get_chat).patch(patch_chat))
         .route(
             "/chats/{id}/messages",
             get(list_messages).post(send_message),
         )
         .route("/chats/{id}/read", post(read_chat))
         .route("/chats/{id}/typing", post(chat_typing))
+        .route("/chats/{id}/polls", post(create_chat_poll))
+        .route("/chats/{id}/export", get(export_chat))
+        .route("/search", get(search_messages))
         .route(
             "/messages/{id}",
             axum::routing::patch(edit_message).delete(delete_message),
         )
         .route("/messages/{id}/reveal", post(reveal_message))
         .route("/messages/{id}/viewed", post(mark_viewed))
+        .route("/messages/{id}/star", post(star_message))
+        .route("/messages/{id}/forward", post(forward_message))
+        .route("/messages/{id}/transcript", get(message_transcript))
+        .route("/messages/{id}/poll", get(get_message_poll))
+        .route("/messages/{id}/vote", post(vote_message))
+        .route("/messages/{id}/poll/close", post(close_message_poll))
         .route("/whatsapp/session", post(start_whatsapp))
         .route("/whatsapp/status", get(whatsapp_status))
         .route("/whatsapp/logout", post(logout_whatsapp))
@@ -108,6 +131,14 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/users/{user_id}/media", post(internal_upload_media))
         .route("/users/{user_id}/media/{media_id}", get(internal_get_media))
+        .route(
+            "/accounts/{account_id}/media",
+            post(internal_account_upload_media),
+        )
+        .route(
+            "/accounts/{account_id}/media/{media_id}",
+            get(internal_account_get_media),
+        )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_bridge_token,
@@ -119,7 +150,16 @@ pub fn router(state: Arc<AppState>) -> Router {
         .nest("/internal", internal)
         .layer(DefaultBodyLimit::max(DEFAULT_BODY_LIMIT))
         .layer(CompressionLayer::new())
-        .layer(TraceLayer::new_for_http())
+        .layer(
+            TraceLayer::new_for_http().make_span_with(|request: &Request| {
+                // Never log the query string: the WS handshake carries ?token=.
+                tracing::info_span!(
+                    "http",
+                    method = %request.method(),
+                    path = %request.uri().path()
+                )
+            }),
+        )
         .layer(cors)
         .fallback(not_found)
         .with_state(state)
@@ -165,10 +205,15 @@ struct ChatDto {
 
 impl ChatDto {
     fn new(chat: Chat, last_message: Option<&Message>) -> Self {
-        let source = if chat.remote_id.is_some() {
-            "whatsapp"
-        } else {
+        // Preserve the pre-beta `local` label for chats created before the
+        // multi-bridge model (no remote id, no account).
+        let source = if chat.account_id.is_none()
+            && chat.remote_id.is_none()
+            && chat.source == Source::Whatsapp
+        {
             "local"
+        } else {
+            chat.source.as_str()
         };
         Self {
             chat,
@@ -191,6 +236,9 @@ fn message_preview(message: &Message) -> Option<String> {
         MessageKind::Audio => Some("Audio".to_owned()),
         MessageKind::Document => Some("Document".to_owned()),
         MessageKind::Sticker => Some("Sticker".to_owned()),
+        MessageKind::Voice => Some("Voice message".to_owned()),
+        MessageKind::Call => Some("Call".to_owned()),
+        MessageKind::Poll => Some("Poll".to_owned()),
         MessageKind::Text | MessageKind::System => None,
     }
 }
@@ -235,6 +283,144 @@ async fn broadcast_chat(
     Ok(dto)
 }
 
+fn broadcast_account(state: &AppState, user_id: Uuid, account: &BridgeAccount) {
+    state.ws.broadcast(
+        user_id,
+        json!({"type": "account.updated", "data": {"account": account}}),
+    );
+}
+
+fn broadcast_poll(state: &AppState, user_id: Uuid, message: &Message, poll: &Poll) {
+    state.ws.broadcast(
+        user_id,
+        json!({
+            "type": "poll.updated",
+            "data": {
+                "message_id": message.id,
+                "chat_id": message.chat_id,
+                "poll": poll,
+            }
+        }),
+    );
+}
+
+/// Resolve the capabilities that apply to a chat. Account-backed chats use the
+/// account's stored snapshot; legacy chats fall back to the static source matrix.
+async fn chat_capabilities(
+    state: &AppState,
+    user_id: Uuid,
+    chat: &Chat,
+) -> Result<(Source, Option<BridgeAccount>, Capabilities), AppError> {
+    if let Some(account_id) = chat.account_id {
+        let account = state
+            .db
+            .get_bridge_account(user_id, account_id)
+            .await?
+            .ok_or_else(|| AppError::account_not_found("chat account not found"))?;
+        Ok((account.source, Some(account.clone()), account.capabilities))
+    } else {
+        Ok((chat.source, None, chat.source.capabilities()))
+    }
+}
+
+fn parse_poll_draft(input: &PollCreateInput) -> Result<NewPoll, AppError> {
+    let question = input.question.trim();
+    if question.is_empty() || question.chars().count() > 500 {
+        return Err(AppError::bad_request(
+            "poll question must be 1-500 characters",
+        ));
+    }
+    let mut options = Vec::new();
+    for option in &input.options {
+        let text = option.trim();
+        if text.is_empty() || text.chars().count() > 200 {
+            return Err(AppError::bad_request(
+                "poll options must be 1-200 characters",
+            ));
+        }
+        if options.iter().any(|existing: &String| existing == text) {
+            return Err(AppError::bad_request("poll options must be unique"));
+        }
+        options.push(text.to_owned());
+    }
+    if !(2..=10).contains(&options.len()) {
+        return Err(AppError::bad_request("a poll needs 2-10 options"));
+    }
+    let expires_at = match input.expires_at.as_deref() {
+        Some(value) if !value.trim().is_empty() => {
+            let parsed = DateTime::parse_from_rfc3339(value)
+                .map_err(|_| AppError::bad_request("invalid poll expires_at"))?
+                .with_timezone(&Utc);
+            if parsed <= now() {
+                return Err(AppError::bad_request(
+                    "poll expires_at must be in the future",
+                ));
+            }
+            Some(parsed)
+        }
+        _ => None,
+    };
+    Ok(NewPoll {
+        question: question.to_owned(),
+        options,
+        multiple: input.multiple,
+        anonymous: input.anonymous,
+        expires_at,
+    })
+}
+
+fn build_poll(draft: NewPoll, native: bool) -> Poll {
+    let mut poll = Poll {
+        id: Uuid::new_v4(),
+        question: draft.question,
+        options: draft
+            .options
+            .into_iter()
+            .map(|text| PollOption {
+                id: Uuid::new_v4().to_string(),
+                text,
+            })
+            .collect(),
+        multiple: draft.multiple,
+        anonymous: draft.anonymous,
+        expires_at: draft.expires_at,
+        closed: false,
+        native,
+        votes: Vec::new(),
+        totals: Vec::new(),
+    };
+    poll.recompute_totals();
+    poll
+}
+
+async fn refresh_account_status(
+    state: &AppState,
+    user_id: Uuid,
+    account: &BridgeAccount,
+    status: &BridgeStatus,
+) -> Result<BridgeAccount, AppError> {
+    let account_status = AccountStatus::from_bridge_state(&status.state);
+    let updated = state
+        .db
+        .update_bridge_account(
+            user_id,
+            account.id,
+            BridgeAccountUpdate {
+                status: Some(account_status),
+                last_error: Some(status.last_error.clone()),
+                remote_account_id: status
+                    .phone_number
+                    .clone()
+                    .map(Some)
+                    .or(Some(account.remote_account_id.clone())),
+                ..BridgeAccountUpdate::default()
+            },
+        )
+        .await?;
+    broadcast_account(state, user_id, &updated);
+    Ok(updated)
+}
+
 fn parse_timestamp(value: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(value).map_or_else(|_| now(), |parsed| parsed.with_timezone(&Utc))
 }
@@ -257,15 +443,6 @@ fn media_kind_to_message_kind(kind: MediaKind) -> MessageKind {
     }
 }
 
-fn infer_media_kind(mime_type: &str) -> MediaKind {
-    match mime_type.split('/').next() {
-        Some("image") => MediaKind::Image,
-        Some("video") => MediaKind::Video,
-        Some("audio") => MediaKind::Audio,
-        _ => MediaKind::Document,
-    }
-}
-
 fn bytes_response(media: &Media, bytes: Vec<u8>) -> Response {
     let mut response = Body::from(bytes).into_response();
     let content_type = HeaderValue::from_str(&media.mime_type)
@@ -274,6 +451,24 @@ fn bytes_response(media: &Media, bytes: Vec<u8>) -> Response {
     response
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+        .headers_mut()
+        .insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    // Only render media types that are safe inline; everything else is a
+    // download so the API origin cannot serve HTML/script content.
+    let safe_inline = media.mime_type.starts_with("image/")
+        || media.mime_type.starts_with("video/")
+        || media.mime_type.starts_with("audio/");
+    if !safe_inline {
+        response.headers_mut().insert(
+            "content-disposition",
+            HeaderValue::from_static("attachment"),
+        );
+    }
     response
 }
 
@@ -287,20 +482,71 @@ fn bridge_token_matches(expected: &str, provided: &str) -> bool {
     crypto::constant_time_eq(&expected, &provided)
 }
 
+/// Trust domain of a bridge sidecar. Each group gets its own token so a
+/// compromised webhook-facing bridge cannot reach WhatsApp credentials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BridgeGroup {
+    Whatsapp,
+    Chat,
+    Meta,
+}
+
+impl BridgeGroup {
+    #[allow(dead_code)]
+    fn source(self) -> Source {
+        match self {
+            Self::Whatsapp => Source::Whatsapp,
+            Self::Chat => Source::Telegram,
+            Self::Meta => Source::Instagram,
+        }
+    }
+}
+
+const fn bridge_group_for_source(source: Source) -> BridgeGroup {
+    match source {
+        Source::Whatsapp => BridgeGroup::Whatsapp,
+        Source::Telegram | Source::Discord | Source::Slack | Source::Matrix => BridgeGroup::Chat,
+        Source::Instagram | Source::Facebook => BridgeGroup::Meta,
+    }
+}
+
+fn bridge_group_for_token(state: &AppState, provided: &str) -> Option<BridgeGroup> {
+    if bridge_token_matches(&state.config.bridge_token, provided) {
+        Some(BridgeGroup::Whatsapp)
+    } else if bridge_token_matches(&state.config.bridge_token_chat, provided) {
+        Some(BridgeGroup::Chat)
+    } else if bridge_token_matches(&state.config.bridge_token_meta, provided) {
+        Some(BridgeGroup::Meta)
+    } else {
+        None
+    }
+}
+
+fn require_group(group: BridgeGroup, expected: BridgeGroup) -> Result<(), AppError> {
+    if group == expected {
+        Ok(())
+    } else {
+        Err(AppError::forbidden(
+            "bridge token is not valid for this resource",
+        ))
+    }
+}
+
 async fn require_bridge_token(
     State(state): State<Arc<AppState>>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Result<Response, AppError> {
     let provided = request
         .headers()
-        .get(AUTHORIZATION)
+        .get("x-bridge-token")
+        .or_else(|| request.headers().get(AUTHORIZATION))
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(|value| value.strip_prefix("Bearer ").unwrap_or(value))
         .unwrap_or_default();
-    if !bridge_token_matches(&state.config.bridge_token, provided) {
-        return Err(AppError::unauthorized("invalid bridge token"));
-    }
+    let group = bridge_group_for_token(&state, provided)
+        .ok_or_else(|| AppError::unauthorized("invalid bridge token"))?;
+    request.extensions_mut().insert(group);
     Ok(next.run(request).await)
 }
 
@@ -432,6 +678,7 @@ async fn lock(
     AuthUser(session): AuthUser,
 ) -> Result<Json<Value>, AppError> {
     state.auth.lock(&session.user);
+    state.ws.revoke_session(session.user.id, session.token_hash);
     Ok(Json(json!({"locked": true})))
 }
 
@@ -440,6 +687,7 @@ async fn logout(
     AuthUser(session): AuthUser,
 ) -> Result<Json<Value>, AppError> {
     state.auth.logout(&session).await?;
+    state.ws.revoke_session(session.user.id, session.token_hash);
     Ok(Json(json!({"ok": true})))
 }
 
@@ -613,12 +861,30 @@ struct ChatsResponse {
     chats: Vec<ChatDto>,
 }
 
+#[derive(Debug, Deserialize)]
+struct ChatsQuery {
+    source: Option<String>,
+    account_id: Option<Uuid>,
+}
+
 async fn list_chats(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
+    Query(query): Query<ChatsQuery>,
 ) -> Result<Json<ChatsResponse>, AppError> {
+    let source = query
+        .source
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| {
+            Source::parse(value.trim())
+                .ok_or_else(|| AppError::bad_request("unknown source filter"))
+        })
+        .transpose()?;
     let storage = state.storage_for(&session.user).await?;
-    let summaries = storage.list_chats_with_last_message().await?;
+    let summaries = storage
+        .list_chats_with_last_message_filtered(source, query.account_id)
+        .await?;
     let chats = summaries
         .into_iter()
         .map(|ChatWithLastMessage { chat, last_message }| ChatDto::new(chat, last_message.as_ref()))
@@ -634,6 +900,50 @@ async fn get_chat(
     let storage = state.storage_for(&session.user).await?;
     let chat = load_chat(&storage, id).await?;
     Ok(Json(chat_dto(&storage, chat).await?))
+}
+
+#[derive(Debug, Deserialize)]
+struct ChatPatch {
+    title: Option<String>,
+    archived: Option<bool>,
+    muted: Option<bool>,
+    pinned: Option<bool>,
+    labels: Option<Vec<String>>,
+    draft: Option<Option<String>>,
+}
+
+async fn patch_chat(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<ChatPatch>,
+) -> Result<Json<ChatDto>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    if let Some(title) = input.title.as_deref() {
+        if title.trim().is_empty() || title.chars().count() > 200 {
+            return Err(AppError::bad_request("chat title must be 1-200 characters"));
+        }
+    }
+    if let Some(labels) = &input.labels {
+        if labels.len() > 20 || labels.iter().any(|label| label.chars().count() > 40) {
+            return Err(AppError::bad_request("too many or too-long labels"));
+        }
+    }
+    let chat = storage
+        .update_chat_meta(
+            id,
+            input.title.as_deref().map(str::trim),
+            None,
+            input.archived,
+            input.muted,
+            input.pinned,
+            input.labels,
+            input.draft,
+        )
+        .await?;
+    Ok(Json(
+        broadcast_chat(&state, &storage, session.user.id, chat).await?,
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -663,6 +973,18 @@ async fn list_messages(
 }
 
 #[derive(Debug, Deserialize)]
+struct PollCreateInput {
+    question: String,
+    options: Vec<String>,
+    #[serde(default)]
+    multiple: bool,
+    #[serde(default)]
+    anonymous: bool,
+    #[serde(default)]
+    expires_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct SendMessageInput {
     #[serde(default)]
     text: Option<String>,
@@ -672,6 +994,10 @@ struct SendMessageInput {
     reply_to: Option<Uuid>,
     #[serde(default)]
     view_once: bool,
+    #[serde(default)]
+    poll: Option<PollCreateInput>,
+    #[serde(default)]
+    thread_id: Option<String>,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -683,12 +1009,29 @@ async fn send_message(
 ) -> Result<(StatusCode, Json<Message>), AppError> {
     let storage = state.storage_for(&session.user).await?;
     let chat = load_chat(&storage, id).await?;
+    let (source, account, capabilities) = chat_capabilities(&state, session.user.id, &chat).await?;
 
     if input.media_ids.len() > 1 {
         return Err(AppError::bad_request(
             "only one media attachment is supported",
         ));
     }
+    if input.thread_id.is_some() && !capabilities.threads {
+        return Err(AppError::unsupported_capability(
+            "this source does not support threads",
+        ));
+    }
+    if let Some(thread_id) = input.thread_id.as_deref() {
+        if thread_id.trim().is_empty() || thread_id.chars().count() > 256 {
+            return Err(AppError::bad_request("invalid thread_id"));
+        }
+    }
+    if input.poll.is_some() && !capabilities.supports_polls() {
+        return Err(AppError::unsupported_capability(
+            "this source does not support polls",
+        ));
+    }
+
     let text = input
         .text
         .filter(|text| !text.trim().is_empty())
@@ -704,7 +1047,17 @@ async fn send_message(
         None => None,
     };
 
-    if text.is_none() && media.is_none() {
+    // Native polls are only possible when a real bridge account owns the chat.
+    // Legacy WhatsApp chats and sources without a poll API get local polls.
+    let native = capabilities.native_polls && account.is_some();
+    let poll = input
+        .poll
+        .as_ref()
+        .map(parse_poll_draft)
+        .transpose()?
+        .map(|draft| build_poll(draft, native));
+
+    if poll.is_none() && text.is_none() && media.is_none() {
         return Err(AppError::bad_request("a message needs text or media"));
     }
     if input.view_once && media.is_none() {
@@ -723,9 +1076,18 @@ async fn send_message(
         ));
     }
 
-    let kind = media.as_ref().map_or(MessageKind::Text, |media| {
-        media_kind_to_message_kind(media.kind)
-    });
+    let kind = if poll.is_some() {
+        MessageKind::Poll
+    } else {
+        media.as_ref().map_or(MessageKind::Text, |media| {
+            media_kind_to_message_kind(media.kind)
+        })
+    };
+    let message_text = if poll.is_some() {
+        text.or_else(|| poll.as_ref().map(|poll| poll.question.clone()))
+    } else {
+        text
+    };
     let reply_to_remote_id = match input.reply_to {
         Some(reply_to) => storage.get_remote_id(reply_to).await?,
         None => None,
@@ -740,56 +1102,94 @@ async fn send_message(
             sender_name: Some(session.user.username.clone()),
             direction: Direction::Outgoing,
             kind,
-            text,
+            text: message_text.clone(),
             media_id: media.as_ref().map(|media| media.id),
             timestamp: now(),
             view_once: input.view_once,
             reply_to: input.reply_to,
             status: DeliveryStatus::Pending,
             raw_metadata: None,
+            poll: poll.clone(),
+            thread_id: input.thread_id.clone(),
+            source,
+            account_id: chat.account_id,
         })
         .await?;
 
-    let message = if let Some(remote_id) = chat.remote_id.as_deref() {
-        let request = SendMessageRequest {
-            remote_id: remote_id.to_owned(),
-            text: message.text.clone(),
-            reply_to_remote_id,
-            view_once: message.view_once,
-            media: media.as_ref().map(|media| BridgeMedia {
-                id: media.id,
-                kind: media.kind.as_str().to_owned(),
-                mime_type: media.mime_type.clone(),
-                file_name: media.file_name.clone(),
-                view_once: media.view_once,
-            }),
+    // A local poll is mirrored as readable text on the network; a native poll
+    // is sent as the network poll object.
+    let bridge_text = match &poll {
+        Some(poll) if poll.native => Some(poll.question.clone()),
+        Some(poll) => Some(UserStorage::poll_summary(poll)),
+        None => message.text.clone(),
+    };
+    let media_payload = media.as_ref().map(|media| BridgeMedia {
+        id: media.id,
+        kind: media.kind.as_str().to_owned(),
+        mime_type: media.mime_type.clone(),
+        file_name: media.file_name.clone(),
+        view_once: media.view_once,
+    });
+
+    let poll_payload = poll.as_ref().filter(|poll| poll.native).cloned();
+    let delivery =
+        if let (Some(account), Some(remote_id)) = (account.as_ref(), chat.remote_id.as_deref()) {
+            let request = AccountSendRequest {
+                remote_id: remote_id.to_owned(),
+                kind: kind.as_str().to_owned(),
+                text: bridge_text,
+                media: media_payload,
+                poll: poll_payload,
+                reply_to: reply_to_remote_id,
+                thread_id: input.thread_id.clone(),
+            };
+            state
+                .bridge_for(account.source)
+                .send_account(account.id, &request)
+                .await
+        } else if let Some(remote_id) = chat.remote_id.as_deref() {
+            let request = SendMessageRequest {
+                remote_id: remote_id.to_owned(),
+                text: bridge_text,
+                reply_to_remote_id,
+                view_once: message.view_once,
+                media: media_payload,
+            };
+            state.bridge.send_message(session.user.id, &request).await
+        } else {
+            Ok(crate::bridge::SendResult {
+                remote_message_id: String::new(),
+                timestamp: now().to_rfc3339(),
+            })
         };
-        match state.bridge.send_message(session.user.id, &request).await {
-            Ok(result) => {
+
+    let message = match delivery {
+        Ok(result) => {
+            if !result.remote_message_id.is_empty() {
                 storage
                     .set_remote_id(message.id, &result.remote_message_id)
                     .await?;
-                storage.set_status(message.id, DeliveryStatus::Sent).await?;
-                load_message(&storage, message.id).await?
             }
-            Err(error) => {
-                let error: AppError = error.into();
-                tracing::debug!(
-                    code = error.code(),
-                    "bridge send failed; message kept as failed"
-                );
-                storage
-                    .set_status(message.id, DeliveryStatus::Failed)
-                    .await?;
-                load_message(&storage, message.id).await?
-            }
+            storage.set_status(message.id, DeliveryStatus::Sent).await?;
+            load_message(&storage, message.id).await?
         }
-    } else {
-        storage.set_status(message.id, DeliveryStatus::Sent).await?;
-        load_message(&storage, message.id).await?
+        Err(error) => {
+            let error: AppError = error.into();
+            tracing::debug!(
+                code = error.code(),
+                "bridge send failed; message kept as failed"
+            );
+            storage
+                .set_status(message.id, DeliveryStatus::Failed)
+                .await?;
+            load_message(&storage, message.id).await?
+        }
     };
 
     broadcast_message(&state, session.user.id, "message.new", &message);
+    if let Some(poll) = &message.poll {
+        broadcast_poll(&state, session.user.id, &message, poll);
+    }
     broadcast_chat(&state, &storage, session.user.id, chat).await?;
     Ok((StatusCode::CREATED, Json(message)))
 }
@@ -820,13 +1220,26 @@ async fn edit_message(
     }
 
     let chat = load_chat(&storage, message.chat_id).await?;
+    let (source, account, capabilities) = chat_capabilities(&state, session.user.id, &chat).await?;
+    if !capabilities.edits {
+        return Err(AppError::unsupported_capability(
+            "this source does not support message edits",
+        ));
+    }
     if let (Some(remote_id), Some(message_remote_id)) =
         (chat.remote_id.as_deref(), storage.get_remote_id(id).await?)
     {
-        state
-            .bridge
-            .edit_message(session.user.id, remote_id, &message_remote_id, text)
-            .await?;
+        if let Some(account) = account.as_ref() {
+            state
+                .bridge_for(source)
+                .edit_account(account.id, remote_id, &message_remote_id, text)
+                .await?;
+        } else {
+            state
+                .bridge
+                .edit_message(session.user.id, remote_id, &message_remote_id, text)
+                .await?;
+        }
     }
 
     let updated = storage.update_message_text(id, text, now()).await?;
@@ -850,15 +1263,28 @@ async fn delete_message(
     let message = load_message(&storage, id).await?;
     let chat = load_chat(&storage, message.chat_id).await?;
     let for_everyone = parse_optional_flag(query.for_everyone.as_deref());
+    let (source, account, capabilities) = chat_capabilities(&state, session.user.id, &chat).await?;
 
+    if for_everyone && !capabilities.deletes {
+        return Err(AppError::unsupported_capability(
+            "this source does not support deleting for everyone",
+        ));
+    }
     if for_everyone && message.direction == Direction::Outgoing {
         if let (Some(remote_id), Some(message_remote_id)) =
             (chat.remote_id.as_deref(), storage.get_remote_id(id).await?)
         {
-            state
-                .bridge
-                .delete_message(session.user.id, remote_id, &message_remote_id, true)
-                .await?;
+            if let Some(account) = account.as_ref() {
+                state
+                    .bridge_for(source)
+                    .delete_account_message(account.id, remote_id, &message_remote_id, true)
+                    .await?;
+            } else {
+                state
+                    .bridge
+                    .delete_message(session.user.id, remote_id, &message_remote_id, true)
+                    .await?;
+            }
         }
     }
 
@@ -895,7 +1321,9 @@ async fn reveal_message(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Message>, AppError> {
     let storage = state.storage_for(&session.user).await?;
-    Ok(Json(load_message(&storage, id).await?))
+    let message = storage.mark_revealed(id, now()).await?;
+    broadcast_message(&state, session.user.id, "message.updated", &message);
+    Ok(Json(message))
 }
 
 async fn mark_viewed(
@@ -916,17 +1344,25 @@ async fn read_chat(
 ) -> Result<Json<ChatDto>, AppError> {
     let storage = state.storage_for(&session.user).await?;
     let chat = storage.mark_read(id).await?;
+    let (source, account, capabilities) = chat_capabilities(&state, session.user.id, &chat).await?;
 
-    if let Some(remote_id) = chat.remote_id.as_deref() {
+    if let (Some(remote_id), true) = (chat.remote_id.as_deref(), capabilities.read_receipts) {
         let ids = storage
             .remote_ids_for_direction(chat.id, Direction::Incoming, BRIDGE_READ_LIMIT)
             .await?;
         if !ids.is_empty() {
-            if let Err(error) = state
-                .bridge
-                .read_messages(session.user.id, remote_id, &ids)
-                .await
-            {
+            let result = if let Some(account) = account.as_ref() {
+                state
+                    .bridge_for(source)
+                    .read_account(account.id, remote_id, &ids)
+                    .await
+            } else {
+                state
+                    .bridge
+                    .read_messages(session.user.id, remote_id, &ids)
+                    .await
+            };
+            if let Err(error) = result {
                 let error: AppError = error.into();
                 tracing::debug!(code = error.code(), "bridge read receipt failed");
             }
@@ -951,17 +1387,822 @@ async fn chat_typing(
 ) -> Result<Json<Value>, AppError> {
     let storage = state.storage_for(&session.user).await?;
     let chat = load_chat(&storage, id).await?;
+    let (source, account, capabilities) = chat_capabilities(&state, session.user.id, &chat).await?;
+    if !capabilities.typing {
+        return Err(AppError::unsupported_capability(
+            "this source does not support typing indicators",
+        ));
+    }
     if let Some(remote_id) = chat.remote_id.as_deref() {
-        if let Err(error) = state
-            .bridge
-            .typing(session.user.id, remote_id, input.is_typing)
-            .await
-        {
+        let result = if let Some(account) = account.as_ref() {
+            state
+                .bridge_for(source)
+                .typing_account(account.id, remote_id, input.is_typing)
+                .await
+        } else {
+            state
+                .bridge
+                .typing(session.user.id, remote_id, input.is_typing)
+                .await
+        };
+        if let Err(error) = result {
             let error: AppError = error.into();
             tracing::debug!(code = error.code(), "bridge typing update failed");
         }
     }
     Ok(Json(json!({"ok": true})))
+}
+
+/* ------------------------------------------------------------------------- */
+/* Sources and bridge accounts                                               */
+/* ------------------------------------------------------------------------- */
+
+async fn list_sources(AuthUser(_session): AuthUser) -> Json<Vec<crate::models::SourceMetadata>> {
+    Json(Source::ALL.iter().map(|source| source.metadata()).collect())
+}
+
+#[derive(Debug, Serialize)]
+struct AccountsResponse {
+    accounts: Vec<BridgeAccount>,
+}
+
+async fn list_accounts(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+) -> Result<Json<AccountsResponse>, AppError> {
+    let accounts = state.db.list_bridge_accounts(session.user.id).await?;
+    Ok(Json(AccountsResponse { accounts }))
+}
+
+async fn get_account(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<BridgeAccount>, AppError> {
+    let account = state
+        .db
+        .get_bridge_account(session.user.id, id)
+        .await?
+        .ok_or_else(|| AppError::account_not_found("account not found"))?;
+    Ok(Json(account))
+}
+
+fn validate_credentials(source: Source, credentials: &Value) -> Result<(), AppError> {
+    let object = credentials
+        .as_object()
+        .ok_or_else(|| AppError::bad_request("credentials must be a JSON object"))?;
+    for field in source.credential_fields() {
+        if field.required
+            && object
+                .get(field.name)
+                .and_then(Value::as_str)
+                .is_none_or(|value| value.trim().is_empty())
+        {
+            return Err(AppError::bad_request(format!(
+                "{} is required",
+                field.label
+            )));
+        }
+    }
+    if credentials.to_string().len() >= CREDS_MAX_BYTES {
+        return Err(AppError::payload_too_large("credentials are too large"));
+    }
+    Ok(())
+}
+
+fn account_start_request(
+    state: &AppState,
+    account: &BridgeAccount,
+    credentials: Value,
+) -> AccountStartRequest {
+    let base = state.config.internal_url.trim_end_matches('/').to_owned();
+    AccountStartRequest {
+        source: account.source.as_str().to_owned(),
+        event_url: format!("{base}/internal/bridge/events"),
+        internal_base_url: base,
+        credentials,
+    }
+}
+
+async fn start_account_bridge(
+    state: &AppState,
+    user: &crate::models::User,
+    account: &BridgeAccount,
+) -> Result<BridgeAccount, AppError> {
+    let storage = state.storage_for(user).await?;
+    let credentials = storage.read_account_credentials(account.id, account.source)?;
+    let request = account_start_request(state, account, credentials);
+    match state
+        .bridge_for(account.source)
+        .start_account(account.id, &request)
+        .await
+    {
+        Ok(status) => refresh_account_status(state, user.id, account, &status).await,
+        Err(error) => {
+            let kind = match error {
+                crate::bridge::BridgeError::Config(_) => "config",
+                crate::bridge::BridgeError::Transport(_) => "transport",
+                crate::bridge::BridgeError::Status { .. } => "status",
+            };
+            tracing::warn!(kind, "bridge start failed");
+            let updated = state
+                .db
+                .update_bridge_account(
+                    user.id,
+                    account.id,
+                    BridgeAccountUpdate {
+                        status: Some(AccountStatus::Error),
+                        last_error: Some(Some("bridge unavailable".to_owned())),
+                        ..BridgeAccountUpdate::default()
+                    },
+                )
+                .await?;
+            broadcast_account(state, user.id, &updated);
+            Ok(updated)
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateAccountInput {
+    source: Source,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    credentials: Value,
+}
+
+async fn create_account(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Json(input): Json<CreateAccountInput>,
+) -> Result<(StatusCode, Json<BridgeAccount>), AppError> {
+    // Opening storage also enforces the unlock requirement for encrypted users
+    // before credentials are written to disk.
+    let storage = state.storage_for(&session.user).await?;
+    // Plain-mode users have no DEK. Bridge credentials are high-value provider
+    // tokens; refusing is safer than silently writing them in plaintext.
+    if session.user.storage_mode == StorageMode::Plain {
+        return Err(AppError::forbidden_code(
+            "plain_mode_unsupported",
+            "bridge accounts require encrypted storage so credentials can be encrypted at rest",
+        ));
+    }
+    let credentials = if input.credentials.is_null() {
+        json!({})
+    } else {
+        input.credentials
+    };
+    validate_credentials(input.source, &credentials)?;
+    let display_name = input
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| input.source.label().to_owned(), |value| value.to_owned());
+    if display_name.chars().count() > 100 {
+        return Err(AppError::bad_request(
+            "display_name must be at most 100 characters",
+        ));
+    }
+
+    let account = state
+        .db
+        .create_bridge_account(
+            session.user.id,
+            input.source,
+            &display_name,
+            None,
+            AccountStatus::Connecting,
+            input.source.capabilities(),
+            None,
+        )
+        .await?;
+    if let Err(error) = storage.write_account_credentials(account.id, account.source, &credentials)
+    {
+        let _ = state
+            .db
+            .delete_bridge_account(session.user.id, account.id)
+            .await;
+        return Err(error);
+    }
+
+    let account = start_account_bridge(&state, &session.user, &account).await?;
+    broadcast_account(&state, session.user.id, &account);
+    Ok((StatusCode::CREATED, Json(account)))
+}
+
+async fn start_account(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<BridgeAccount>, AppError> {
+    let account = state
+        .db
+        .get_bridge_account(session.user.id, id)
+        .await?
+        .ok_or_else(|| AppError::account_not_found("account not found"))?;
+    let account = start_account_bridge(&state, &session.user, &account).await?;
+    Ok(Json(account))
+}
+
+async fn stop_account(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<BridgeAccount>, AppError> {
+    let account = state
+        .db
+        .get_bridge_account(session.user.id, id)
+        .await?
+        .ok_or_else(|| AppError::account_not_found("account not found"))?;
+    if let Err(error) = state
+        .bridge_for(account.source)
+        .stop_account(account.id)
+        .await
+    {
+        tracing::debug!(kind = ?error, "bridge stop failed");
+    }
+    let account = state
+        .db
+        .update_bridge_account(
+            session.user.id,
+            id,
+            BridgeAccountUpdate {
+                status: Some(AccountStatus::Disconnected),
+                last_error: Some(None),
+                ..BridgeAccountUpdate::default()
+            },
+        )
+        .await?;
+    broadcast_account(&state, session.user.id, &account);
+    Ok(Json(account))
+}
+
+async fn logout_account(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<BridgeAccount>, AppError> {
+    let account = state
+        .db
+        .get_bridge_account(session.user.id, id)
+        .await?
+        .ok_or_else(|| AppError::account_not_found("account not found"))?;
+    if let Err(error) = state
+        .bridge_for(account.source)
+        .logout_account(account.id)
+        .await
+    {
+        tracing::debug!(kind = ?error, "bridge logout failed");
+    }
+    let storage = state.storage_for(&session.user).await?;
+    storage.delete_account_credentials(account.id)?;
+    let account = state
+        .db
+        .update_bridge_account(
+            session.user.id,
+            id,
+            BridgeAccountUpdate {
+                status: Some(AccountStatus::Disconnected),
+                remote_account_id: Some(None),
+                last_error: Some(None),
+                ..BridgeAccountUpdate::default()
+            },
+        )
+        .await?;
+    broadcast_account(&state, session.user.id, &account);
+    Ok(Json(account))
+}
+
+#[derive(Debug, Deserialize)]
+struct AccountPatch {
+    display_name: Option<String>,
+}
+
+async fn patch_account(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<AccountPatch>,
+) -> Result<Json<BridgeAccount>, AppError> {
+    let display_name = input
+        .display_name
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| AppError::bad_request("display_name cannot be empty"))?;
+    if display_name.chars().count() > 100 {
+        return Err(AppError::bad_request(
+            "display_name must be at most 100 characters",
+        ));
+    }
+    let account = state
+        .db
+        .update_bridge_account(
+            session.user.id,
+            id,
+            BridgeAccountUpdate {
+                display_name: Some(display_name),
+                ..BridgeAccountUpdate::default()
+            },
+        )
+        .await?;
+    broadcast_account(&state, session.user.id, &account);
+    Ok(Json(account))
+}
+
+async fn delete_account(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let account = state.db.delete_bridge_account(session.user.id, id).await?;
+    if let Err(error) = state
+        .bridge_for(account.source)
+        .stop_account(account.id)
+        .await
+    {
+        tracing::debug!(kind = ?error, "bridge stop failed during account delete");
+    }
+    let storage = state.storage_for(&session.user).await?;
+    storage.delete_account_credentials(account.id)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+/* ------------------------------------------------------------------------- */
+/* Polls, search, export, and message actions                                */
+/* ------------------------------------------------------------------------- */
+
+#[allow(clippy::too_many_lines)]
+async fn create_chat_poll(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<PollCreateInput>,
+) -> Result<(StatusCode, Json<Message>), AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let chat = load_chat(&storage, id).await?;
+    let (source, account, capabilities) = chat_capabilities(&state, session.user.id, &chat).await?;
+    if !capabilities.supports_polls() {
+        return Err(AppError::unsupported_capability(
+            "this source does not support polls",
+        ));
+    }
+    let draft = parse_poll_draft(&input)?;
+    let native = capabilities.native_polls && account.is_some();
+    let poll = build_poll(draft, native);
+
+    let message = storage
+        .insert_message(NewMessage {
+            id: None,
+            chat_id: chat.id,
+            remote_id: None,
+            sender_id: Some(session.user.id.to_string()),
+            sender_name: Some(session.user.username.clone()),
+            direction: Direction::Outgoing,
+            kind: MessageKind::Poll,
+            text: Some(poll.question.clone()),
+            media_id: None,
+            timestamp: now(),
+            view_once: false,
+            reply_to: None,
+            status: DeliveryStatus::Pending,
+            raw_metadata: None,
+            poll: Some(poll.clone()),
+            thread_id: None,
+            source,
+            account_id: chat.account_id,
+        })
+        .await?;
+
+    let summary = if poll.native {
+        poll.question.clone()
+    } else {
+        UserStorage::poll_summary(&poll)
+    };
+    let delivery =
+        if let (Some(account), Some(remote_id)) = (account.as_ref(), chat.remote_id.as_deref()) {
+            let request = AccountSendRequest {
+                remote_id: remote_id.to_owned(),
+                kind: MessageKind::Poll.as_str().to_owned(),
+                text: Some(summary),
+                media: None,
+                poll: if poll.native { Some(poll) } else { None },
+                reply_to: None,
+                thread_id: None,
+            };
+            state
+                .bridge_for(source)
+                .send_account(account.id, &request)
+                .await
+        } else if let Some(remote_id) = chat.remote_id.as_deref() {
+            let request = SendMessageRequest {
+                remote_id: remote_id.to_owned(),
+                text: Some(summary),
+                reply_to_remote_id: None,
+                view_once: false,
+                media: None,
+            };
+            state.bridge.send_message(session.user.id, &request).await
+        } else {
+            Ok(crate::bridge::SendResult {
+                remote_message_id: String::new(),
+                timestamp: now().to_rfc3339(),
+            })
+        };
+
+    let message = match delivery {
+        Ok(result) => {
+            if !result.remote_message_id.is_empty() {
+                storage
+                    .set_remote_id(message.id, &result.remote_message_id)
+                    .await?;
+            }
+            storage.set_status(message.id, DeliveryStatus::Sent).await?;
+            load_message(&storage, message.id).await?
+        }
+        Err(error) => {
+            tracing::debug!(kind = ?error, "bridge poll send failed");
+            storage
+                .set_status(message.id, DeliveryStatus::Failed)
+                .await?;
+            load_message(&storage, message.id).await?
+        }
+    };
+
+    broadcast_message(&state, session.user.id, "message.new", &message);
+    if let Some(poll) = &message.poll {
+        broadcast_poll(&state, session.user.id, &message, poll);
+    }
+    broadcast_chat(&state, &storage, session.user.id, chat).await?;
+    Ok((StatusCode::CREATED, Json(message)))
+}
+
+async fn get_message_poll(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Poll>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let poll = storage
+        .get_poll(id)
+        .await?
+        .ok_or_else(|| AppError::not_found("message has no poll"))?;
+    Ok(Json(poll))
+}
+
+#[derive(Debug, Deserialize)]
+struct VoteInput {
+    option_ids: Vec<String>,
+}
+
+async fn vote_message(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<VoteInput>,
+) -> Result<Json<Poll>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let message = load_message(&storage, id).await?;
+    let chat = load_chat(&storage, message.chat_id).await?;
+    let (source, account, _capabilities) =
+        chat_capabilities(&state, session.user.id, &chat).await?;
+    let native_vote_supported = source.supports_bot_voting();
+    let (message, poll) = storage
+        .vote_poll(
+            id,
+            &input.option_ids,
+            &session.user.id.to_string(),
+            Some(&session.user.username),
+            native_vote_supported,
+        )
+        .await?;
+
+    if native_vote_supported {
+        if let (Some(account), Some(remote_id), Some(message_remote_id)) = (
+            account.as_ref(),
+            chat.remote_id.as_deref(),
+            storage.get_remote_id(id).await?,
+        ) {
+            if let Err(error) = state
+                .bridge_for(source)
+                .vote_account(account.id, remote_id, &message_remote_id, &input.option_ids)
+                .await
+            {
+                tracing::debug!(kind = ?error, "bridge vote failed");
+            }
+        }
+    }
+
+    broadcast_message(&state, session.user.id, "message.updated", &message);
+    broadcast_poll(&state, session.user.id, &message, &poll);
+    Ok(Json(poll))
+}
+
+async fn close_message_poll(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Poll>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let message = load_message(&storage, id).await?;
+    let chat = load_chat(&storage, message.chat_id).await?;
+    let (source, account, _capabilities) =
+        chat_capabilities(&state, session.user.id, &chat).await?;
+
+    if let Some(poll) = &message.poll {
+        if poll.native {
+            if let (Some(account), Some(remote_id), Some(message_remote_id)) = (
+                account.as_ref(),
+                chat.remote_id.as_deref(),
+                storage.get_remote_id(id).await?,
+            ) {
+                if let Err(error) = state
+                    .bridge_for(source)
+                    .close_poll_account(account.id, remote_id, &message_remote_id)
+                    .await
+                {
+                    tracing::debug!(kind = ?error, "bridge poll close failed");
+                }
+            }
+        }
+    }
+
+    let (message, poll) = storage.close_poll(id).await?;
+    broadcast_message(&state, session.user.id, "message.updated", &message);
+    broadcast_poll(&state, session.user.id, &message, &poll);
+    Ok(Json(poll))
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchQuery {
+    q: String,
+    source: Option<String>,
+    account_id: Option<Uuid>,
+    limit: Option<u32>,
+    include_deleted: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct SearchResponse {
+    messages: Vec<Message>,
+}
+
+async fn search_messages(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Query(query): Query<SearchQuery>,
+) -> Result<Json<SearchResponse>, AppError> {
+    if session.user.role != UserRole::Owner {
+        return Err(AppError::forbidden(
+            "only the instance owner can search message content",
+        ));
+    }
+    let source = query
+        .source
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| {
+            Source::parse(value.trim())
+                .ok_or_else(|| AppError::bad_request("unknown source filter"))
+        })
+        .transpose()?;
+    let storage = state.storage_for(&session.user).await?;
+    let messages = storage
+        .search_messages(
+            &query.q,
+            source,
+            query.account_id,
+            query.limit.unwrap_or(50),
+            parse_optional_flag(query.include_deleted.as_deref()),
+        )
+        .await?;
+    Ok(Json(SearchResponse { messages }))
+}
+
+#[derive(Debug, Deserialize)]
+struct ExportQuery {
+    format: Option<String>,
+    include_deleted: Option<String>,
+}
+
+fn escape_html(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+async fn export_chat(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Query(query): Query<ExportQuery>,
+) -> Result<Response, AppError> {
+    if session.user.role != UserRole::Owner {
+        return Err(AppError::forbidden(
+            "only the instance owner can export chats",
+        ));
+    }
+    let storage = state.storage_for(&session.user).await?;
+    let chat = load_chat(&storage, id).await?;
+    let messages = storage
+        .export_messages(id, parse_optional_flag(query.include_deleted.as_deref()))
+        .await?;
+    let format = query.format.as_deref().unwrap_or("json");
+    match format {
+        "json" => Ok(Json(json!({"chat": chat, "messages": messages})).into_response()),
+        "html" => {
+            let mut body = String::from(
+                "<!doctype html><html><head><meta charset=\"utf-8\"><title>ppipac export</title></head><body>",
+            );
+            body.push_str(&format!("<h1>{}</h1><ol>", escape_html(&chat.title)));
+            for message in &messages {
+                let text = message.text.as_deref().unwrap_or("[non-text message]");
+                body.push_str(&format!(
+                    "<li><strong>{}</strong> <time>{}</time><p>{}</p></li>",
+                    escape_html(&message.sender_id),
+                    escape_html(&message.timestamp.to_rfc3339()),
+                    escape_html(text),
+                ));
+            }
+            body.push_str("</ol></body></html>");
+            let mut response = body.into_response();
+            response.headers_mut().insert(
+                CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            );
+            response
+                .headers_mut()
+                .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            Ok(response)
+        }
+        _ => Err(AppError::bad_request("format must be json or html")),
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct StarInput {
+    #[serde(default)]
+    starred: Option<bool>,
+}
+
+async fn star_message(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<StarInput>,
+) -> Result<Json<Message>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let message = load_message(&storage, id).await?;
+    let starred = input.starred.unwrap_or(!message.starred);
+    let message = storage.set_starred(id, starred).await?;
+    broadcast_message(&state, session.user.id, "message.updated", &message);
+    Ok(Json(message))
+}
+
+#[derive(Debug, Deserialize)]
+struct ForwardInput {
+    chat_id: Uuid,
+}
+
+async fn forward_message(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<ForwardInput>,
+) -> Result<(StatusCode, Json<Message>), AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let source_message = load_message(&storage, id).await?;
+    if source_message.deleted {
+        return Err(AppError::bad_request(
+            "deleted messages cannot be forwarded",
+        ));
+    }
+    if source_message.poll.is_some() {
+        return Err(AppError::bad_request(
+            "forwarding polls is not supported; create a new poll instead",
+        ));
+    }
+    let target = load_chat(&storage, input.chat_id).await?;
+    let (source, account, _capabilities) =
+        chat_capabilities(&state, session.user.id, &target).await?;
+    let kind = source_message.kind;
+    let message = storage
+        .insert_message(NewMessage {
+            id: None,
+            chat_id: target.id,
+            remote_id: None,
+            sender_id: Some(session.user.id.to_string()),
+            sender_name: Some(session.user.username.clone()),
+            direction: Direction::Outgoing,
+            kind,
+            text: source_message.text.clone(),
+            media_id: source_message.media.as_ref().map(|media| media.id),
+            timestamp: now(),
+            view_once: false,
+            reply_to: None,
+            status: DeliveryStatus::Pending,
+            raw_metadata: Some(json!({"forwarded_from": source_message.id})),
+            poll: None,
+            thread_id: None,
+            source,
+            account_id: target.account_id,
+        })
+        .await?;
+
+    let media_payload = source_message.media.as_ref().map(|media| BridgeMedia {
+        id: media.id,
+        kind: media.kind.as_str().to_owned(),
+        mime_type: media.mime_type.clone(),
+        file_name: media.file_name.clone(),
+        view_once: media.view_once,
+    });
+    let delivery =
+        if let (Some(account), Some(remote_id)) = (account.as_ref(), target.remote_id.as_deref()) {
+            let request = AccountSendRequest {
+                remote_id: remote_id.to_owned(),
+                kind: kind.as_str().to_owned(),
+                text: message.text.clone(),
+                media: media_payload,
+                poll: None,
+                reply_to: None,
+                thread_id: None,
+            };
+            state
+                .bridge_for(source)
+                .send_account(account.id, &request)
+                .await
+        } else if let Some(remote_id) = target.remote_id.as_deref() {
+            let request = SendMessageRequest {
+                remote_id: remote_id.to_owned(),
+                text: message.text.clone(),
+                reply_to_remote_id: None,
+                view_once: false,
+                media: media_payload,
+            };
+            state.bridge.send_message(session.user.id, &request).await
+        } else {
+            Ok(crate::bridge::SendResult {
+                remote_message_id: String::new(),
+                timestamp: now().to_rfc3339(),
+            })
+        };
+
+    let message = match delivery {
+        Ok(result) => {
+            if !result.remote_message_id.is_empty() {
+                storage
+                    .set_remote_id(message.id, &result.remote_message_id)
+                    .await?;
+            }
+            storage.set_status(message.id, DeliveryStatus::Sent).await?;
+            load_message(&storage, message.id).await?
+        }
+        Err(error) => {
+            tracing::debug!(kind = ?error, "bridge forward failed");
+            storage
+                .set_status(message.id, DeliveryStatus::Failed)
+                .await?;
+            load_message(&storage, message.id).await?
+        }
+    };
+    broadcast_message(&state, session.user.id, "message.new", &message);
+    broadcast_chat(&state, &storage, session.user.id, target).await?;
+    Ok((StatusCode::CREATED, Json(message)))
+}
+
+#[derive(Debug, Serialize)]
+struct TranscriptResponse {
+    message_id: Uuid,
+    status: String,
+    text: Option<String>,
+}
+
+async fn message_transcript(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<TranscriptResponse>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let message = load_message(&storage, id).await?;
+    let Some(media) = message.media.as_ref() else {
+        return Err(AppError::not_found("message has no media"));
+    };
+    if message.kind != MessageKind::Voice && media.kind != MediaKind::Audio {
+        return Err(AppError::bad_request("message is not a voice note"));
+    }
+    let status = media
+        .transcription_status
+        .clone()
+        .unwrap_or_else(|| "unavailable".to_owned());
+    Ok(Json(TranscriptResponse {
+        message_id: id,
+        status,
+        text: media.transcription.clone(),
+    }))
 }
 
 /* ------------------------------------------------------------------------- */
@@ -982,6 +2223,11 @@ struct UploadParts {
     height: Option<u32>,
     duration_ms: Option<u64>,
     view_once: bool,
+    ephemeral: bool,
+    expires_at: Option<DateTime<Utc>>,
+    waveform: Option<Vec<u32>>,
+    transcription: Option<String>,
+    transcription_status: Option<String>,
 }
 
 fn multipart_error(error: &axum::extract::multipart::MultipartError) -> AppError {
@@ -1006,6 +2252,11 @@ async fn parse_upload(mut multipart: Multipart) -> Result<UploadParts, AppError>
         height: None,
         duration_ms: None,
         view_once: false,
+        ephemeral: false,
+        expires_at: None,
+        waveform: None,
+        transcription: None,
+        transcription_status: None,
     };
     let mut saw_file = false;
 
@@ -1086,6 +2337,55 @@ async fn parse_upload(mut multipart: Multipart) -> Result<UploadParts, AppError>
                         .map_err(|error| multipart_error(&error))?,
                 );
             }
+            "ephemeral" => {
+                parts.ephemeral = parse_flag(
+                    &field
+                        .text()
+                        .await
+                        .map_err(|error| multipart_error(&error))?,
+                );
+            }
+            "expires_at" => {
+                let value = field
+                    .text()
+                    .await
+                    .map_err(|error| multipart_error(&error))?;
+                if !value.trim().is_empty() {
+                    parts.expires_at = Some(
+                        DateTime::parse_from_rfc3339(value.trim())
+                            .map_err(|_| AppError::bad_request("invalid expires_at"))?
+                            .with_timezone(&Utc),
+                    );
+                }
+            }
+            "waveform" => {
+                let value = field
+                    .text()
+                    .await
+                    .map_err(|error| multipart_error(&error))?;
+                if !value.trim().is_empty() {
+                    parts.waveform = Some(
+                        serde_json::from_str::<Vec<u32>>(&value)
+                            .map_err(|_| AppError::bad_request("invalid waveform JSON"))?,
+                    );
+                }
+            }
+            "transcription" => {
+                parts.transcription = Some(
+                    field
+                        .text()
+                        .await
+                        .map_err(|error| multipart_error(&error))?,
+                );
+            }
+            "transcription_status" => {
+                parts.transcription_status = Some(
+                    field
+                        .text()
+                        .await
+                        .map_err(|error| multipart_error(&error))?,
+                );
+            }
             _ => {}
         }
     }
@@ -1096,13 +2396,34 @@ async fn parse_upload(mut multipart: Multipart) -> Result<UploadParts, AppError>
     Ok(parts)
 }
 
-fn resolve_kind(parts: &UploadParts) -> Result<MediaKind, AppError> {
-    match parts.kind.as_deref() {
-        Some(kind) => {
-            MediaKind::parse(kind.trim()).ok_or_else(|| AppError::bad_request("unknown media kind"))
+fn resolve_kind(parts: &mut UploadParts) -> Result<MediaKind, AppError> {
+    let mime = parts.mime_type.trim().to_ascii_lowercase();
+    let (kind, mime) = match mime.as_str() {
+        "image/jpeg" | "image/png" | "image/gif" | "image/webp" => {
+            let sniffed = crate::storage::sniff_image_mime(&parts.bytes)
+                .ok_or_else(|| AppError::bad_request("image bytes do not match the MIME type"))?;
+            (MediaKind::Image, sniffed.to_owned())
         }
-        None => Ok(infer_media_kind(&parts.mime_type)),
+        "video/mp4" | "video/webm" | "video/quicktime" => (MediaKind::Video, mime),
+        "audio/mpeg" | "audio/ogg" | "audio/opus" | "audio/wav" | "audio/webm" => {
+            (MediaKind::Audio, mime)
+        }
+        "application/pdf" | "text/plain" => (MediaKind::Document, mime),
+        _ => {
+            return Err(AppError::bad_request(
+                "unsupported media type; allowed: jpeg/png/gif/webp, mp4/webm/mov, mp3/ogg/opus/wav, pdf, text",
+            ))
+        }
+    };
+    if let Some(requested) = parts.kind.as_deref() {
+        if requested.trim() != kind.as_str() {
+            return Err(AppError::bad_request(
+                "media kind does not match the MIME type",
+            ));
+        }
     }
+    parts.mime_type = mime;
+    Ok(kind)
 }
 
 async fn upload_media(
@@ -1111,8 +2432,8 @@ async fn upload_media(
     multipart: Multipart,
 ) -> Result<(StatusCode, Json<MediaResponse>), AppError> {
     let storage = state.storage_for(&session.user).await?;
-    let parts = parse_upload(multipart).await?;
-    let kind = resolve_kind(&parts)?;
+    let mut parts = parse_upload(multipart).await?;
+    let kind = resolve_kind(&mut parts)?;
     let media = storage
         .insert_media(
             NewMedia {
@@ -1124,6 +2445,11 @@ async fn upload_media(
                 height: parts.height,
                 duration_ms: parts.duration_ms,
                 view_once: parts.view_once,
+                ephemeral: parts.ephemeral,
+                expires_at: parts.expires_at,
+                waveform: parts.waveform,
+                transcription: parts.transcription,
+                transcription_status: parts.transcription_status,
             },
             &parts.bytes,
         )
@@ -1185,8 +2511,20 @@ async fn media_thumbnail(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
     Path(id): Path<Uuid>,
+    Query(query): Query<MediaQuery>,
 ) -> Result<Response, AppError> {
     let storage = state.storage_for(&session.user).await?;
+    let media = storage
+        .get_media(id)
+        .await?
+        .ok_or_else(|| AppError::not_found("media not found"))?;
+    // Thumbnails must not bypass the one-time view. They are only served for
+    // view-once media after an explicit owner reveal.
+    if media.view_once && !parse_optional_flag(query.reveal.as_deref()) {
+        return Err(AppError::gone(
+            "view-once thumbnails require an explicit reveal",
+        ));
+    }
     let Some((mime_type, bytes)) = storage.read_media_thumbnail(id).await? else {
         return Err(AppError::not_found("thumbnail not available"));
     };
@@ -1200,6 +2538,13 @@ async fn media_thumbnail(
         CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=86400"),
     );
+    response.headers_mut().insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+        .headers_mut()
+        .insert("referrer-policy", HeaderValue::from_static("no-referrer"));
     if let Ok(value) = HeaderValue::from_str(&etag) {
         response.headers_mut().insert(ETAG, value);
     }
@@ -1306,8 +2651,20 @@ struct BridgeEventEnvelope {
     #[serde(rename = "type")]
     kind: String,
     user_id: Uuid,
+    #[serde(default)]
+    account_id: Option<Uuid>,
+    #[serde(default)]
+    source: Option<Source>,
     event_id: String,
+    #[serde(default)]
+    timestamp: Option<String>,
     data: Value,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct EventContext {
+    source: Source,
+    account_id: Option<Uuid>,
 }
 
 fn parse_event_data<T: serde::de::DeserializeOwned>(
@@ -1349,6 +2706,10 @@ struct BridgeMessage {
     status: Option<DeliveryStatus>,
     #[serde(default)]
     historical: bool,
+    #[serde(default)]
+    poll: Option<Poll>,
+    #[serde(default)]
+    thread_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1441,7 +2802,28 @@ struct HistoryEvent {
     contacts: Vec<ContactEvent>,
 }
 
-async fn upsert_chat_event(storage: &UserStorage, event: &ChatEvent) -> Result<Chat, AppError> {
+#[derive(Debug, Deserialize)]
+struct PollEvent {
+    chat_remote_id: String,
+    message_remote_id: String,
+    poll: Poll,
+}
+
+async fn find_chat_scoped(
+    storage: &UserStorage,
+    remote_id: &str,
+    context: EventContext,
+) -> Result<Option<Chat>, AppError> {
+    storage
+        .get_chat_by_remote_id_scoped(remote_id, context.account_id)
+        .await
+}
+
+async fn upsert_chat_event(
+    storage: &UserStorage,
+    event: &ChatEvent,
+    context: EventContext,
+) -> Result<Chat, AppError> {
     storage
         .upsert_chat(NewChat {
             id: None,
@@ -1449,6 +2831,8 @@ async fn upsert_chat_event(storage: &UserStorage, event: &ChatEvent) -> Result<C
             title: event.title.clone(),
             kind: event.kind,
             avatar_url: event.avatar_url.clone(),
+            source: context.source,
+            account_id: context.account_id,
         })
         .await
 }
@@ -1469,20 +2853,97 @@ async fn upsert_contacts_event(
     storage.upsert_contacts(contacts).await
 }
 
+fn validate_event_id(event_id: &str) -> Result<(), AppError> {
+    let valid = (8..=200).contains(&event_id.len())
+        && event_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'));
+    if valid {
+        Ok(())
+    } else {
+        Err(AppError::bad_request("invalid event_id"))
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 async fn bridge_events(
     State(state): State<Arc<AppState>>,
+    Extension(group): Extension<BridgeGroup>,
     Json(envelope): Json<BridgeEventEnvelope>,
 ) -> Result<Json<Value>, AppError> {
+    validate_event_id(&envelope.event_id)?;
+    if let Some(timestamp) = envelope.timestamp.as_deref() {
+        let timestamp = DateTime::parse_from_rfc3339(timestamp)
+            .map_err(|_| AppError::bad_request("invalid event timestamp"))?
+            .with_timezone(&Utc);
+        if timestamp > now() + chrono::Duration::minutes(10) {
+            return Err(AppError::bad_request(
+                "event timestamp is too far in the future",
+            ));
+        }
+    }
+
     let user = state
         .db
         .find_user_by_id(envelope.user_id)
         .await?
         .ok_or_else(|| AppError::not_found("unknown user"))?;
 
-    if !state
+    let (context, scope_key) = match envelope.account_id {
+        Some(account_id) => {
+            let account = state
+                .db
+                .get_bridge_account(user.id, account_id)
+                .await?
+                .ok_or_else(|| AppError::account_not_found("unknown account"))?;
+            let source = envelope
+                .source
+                .ok_or_else(|| AppError::bad_request("source is required for account events"))?;
+            if source != account.source {
+                return Err(AppError::bad_request(
+                    "event source does not match the account",
+                ));
+            }
+            if bridge_group_for_source(source) != group {
+                return Err(AppError::forbidden(
+                    "bridge token is not valid for this account",
+                ));
+            }
+            (
+                EventContext {
+                    source,
+                    account_id: Some(account_id),
+                },
+                account_id.to_string(),
+            )
+        }
+        None => {
+            // Legacy user-level WhatsApp events remain supported, but only the
+            // WhatsApp bridge token may send them.
+            if group != BridgeGroup::Whatsapp {
+                return Err(AppError::forbidden(
+                    "account_id and source are required for this bridge",
+                ));
+            }
+            if envelope
+                .source
+                .is_some_and(|source| source != Source::Whatsapp)
+            {
+                return Err(AppError::bad_request("legacy events are WhatsApp-only"));
+            }
+            (
+                EventContext {
+                    source: Source::Whatsapp,
+                    account_id: None,
+                },
+                String::new(),
+            )
+        }
+    };
+
+    if state
         .db
-        .record_bridge_event(&envelope.event_id, user.id)
+        .bridge_event_exists(&scope_key, &envelope.event_id)
         .await?
     {
         return Ok(Json(json!({"ok": true, "duplicate": true})));
@@ -1494,52 +2955,103 @@ async fn bridge_events(
     match envelope.kind.as_str() {
         "qr" => {
             let data = parse_event_data::<QrEvent>(envelope.data, "qr")?;
-            let status = WhatsAppStatus::new(WhatsAppConnectionState::Pairing, None, None, now());
-            store_whatsapp_status(&state, user_id, &status).await?;
-            state.ws.broadcast(
-                user_id,
-                json!({"type": "whatsapp.qr", "data": {"qr": data.qr, "expires_at": data.expires_at}}),
-            );
+            if let Some(account_id) = context.account_id {
+                state.ws.broadcast(
+                    user_id,
+                    json!({
+                        "type": "qr",
+                        "data": {
+                            "account_id": account_id,
+                            "source": context.source,
+                            "qr": data.qr,
+                            "expires_at": data.expires_at,
+                        }
+                    }),
+                );
+            } else {
+                let status =
+                    WhatsAppStatus::new(WhatsAppConnectionState::Pairing, None, None, now());
+                store_whatsapp_status(&state, user_id, &status).await?;
+                state.ws.broadcast(
+                    user_id,
+                    json!({"type": "whatsapp.qr", "data": {"qr": data.qr, "expires_at": data.expires_at}}),
+                );
+            }
         }
         "connection" => {
             let data = parse_event_data::<ConnectionEvent>(envelope.data, "connection")?;
-            let connection_state = WhatsAppConnectionState::parse(&data.state)
-                .ok_or_else(|| AppError::bad_request("unknown WhatsApp connection state"))?;
-            let status =
-                WhatsAppStatus::new(connection_state, data.phone_number, data.last_error, now());
-            store_whatsapp_status(&state, user_id, &status).await?;
-            state
-                .ws
-                .broadcast(user_id, json!({"type": "whatsapp.status", "data": &status}));
+            if let Some(account_id) = context.account_id {
+                let status = AccountStatus::from_bridge_state(&data.state);
+                let updated = state
+                    .db
+                    .update_bridge_account(
+                        user_id,
+                        account_id,
+                        BridgeAccountUpdate {
+                            status: Some(status),
+                            last_error: Some(data.last_error.clone()),
+                            remote_account_id: Some(data.phone_number.clone()),
+                            ..BridgeAccountUpdate::default()
+                        },
+                    )
+                    .await?;
+                state.ws.broadcast(
+                    user_id,
+                    json!({
+                        "type": "connection",
+                        "data": {
+                            "account_id": account_id,
+                            "source": context.source,
+                            "status": status,
+                            "last_error": data.last_error,
+                            "remote_account_id": data.phone_number,
+                        }
+                    }),
+                );
+                broadcast_account(&state, user_id, &updated);
+            } else {
+                let connection_state = WhatsAppConnectionState::parse(&data.state)
+                    .ok_or_else(|| AppError::bad_request("unknown WhatsApp connection state"))?;
+                let status = WhatsAppStatus::new(
+                    connection_state,
+                    data.phone_number,
+                    data.last_error,
+                    now(),
+                );
+                store_whatsapp_status(&state, user_id, &status).await?;
+                state
+                    .ws
+                    .broadcast(user_id, json!({"type": "whatsapp.status", "data": &status}));
+            }
         }
         "chat" => {
             let data = parse_event_data::<ChatEvent>(envelope.data, "chat")?;
-            let chat = upsert_chat_event(&storage, &data).await?;
+            let chat = upsert_chat_event(&storage, &data, context).await?;
             broadcast_chat(&state, &storage, user_id, chat).await?;
         }
         "message" => {
             let data = parse_event_data::<MessageEvent>(envelope.data, "message")?;
-            handle_bridge_message(&state, &storage, user_id, data).await?;
+            handle_bridge_message(&state, &storage, user_id, data, context).await?;
         }
         "message_update" => {
             let data = parse_event_data::<MessageUpdateEvent>(envelope.data, "message_update")?;
-            handle_message_update(&state, &storage, user_id, data).await?;
+            handle_message_update(&state, &storage, user_id, data, context).await?;
         }
         "message_delete" => {
             let data = parse_event_data::<MessageDeleteEvent>(envelope.data, "message_delete")?;
-            handle_message_delete(&state, &storage, user_id, data).await?;
+            handle_message_delete(&state, &storage, user_id, data, context).await?;
         }
         "reaction" => {
             let data = parse_event_data::<ReactionEvent>(envelope.data, "reaction")?;
-            handle_reaction(&state, &storage, user_id, data).await?;
+            handle_reaction(&state, &storage, user_id, data, context).await?;
         }
         "receipt" => {
             let data = parse_event_data::<ReceiptEvent>(envelope.data, "receipt")?;
-            handle_receipt(&state, &storage, user_id, data).await?;
+            handle_receipt(&state, &storage, user_id, data, context).await?;
         }
         "presence" => {
             let data = parse_event_data::<PresenceEvent>(envelope.data, "presence")?;
-            if let Some(chat) = storage.get_chat_by_remote_id(&data.chat_remote_id).await? {
+            if let Some(chat) = find_chat_scoped(&storage, &data.chat_remote_id, context).await? {
                 state.ws.broadcast(
                     user_id,
                     json!({
@@ -1556,7 +3068,7 @@ async fn bridge_events(
         }
         "typing" => {
             let data = parse_event_data::<TypingEvent>(envelope.data, "typing")?;
-            if let Some(chat) = storage.get_chat_by_remote_id(&data.chat_remote_id).await? {
+            if let Some(chat) = find_chat_scoped(&storage, &data.chat_remote_id, context).await? {
                 state.ws.broadcast(
                     user_id,
                     json!({
@@ -1571,6 +3083,10 @@ async fn bridge_events(
                 );
             }
         }
+        "poll" | "poll_update" => {
+            let data = parse_event_data::<PollEvent>(envelope.data, "poll")?;
+            handle_poll_event(&state, &storage, user_id, data, context).await?;
+        }
         "contacts" => {
             let data = parse_event_data::<ContactsEvent>(envelope.data, "contacts")?;
             upsert_contacts_event(&storage, data.contacts).await?;
@@ -1578,7 +3094,7 @@ async fn bridge_events(
         "history" => {
             let data = parse_event_data::<HistoryEvent>(envelope.data, "history")?;
             for chat_event in &data.chats {
-                let chat = upsert_chat_event(&storage, chat_event).await?;
+                let chat = upsert_chat_event(&storage, chat_event, context).await?;
                 broadcast_chat(&state, &storage, user_id, chat).await?;
             }
             upsert_contacts_event(&storage, data.contacts).await?;
@@ -1590,6 +3106,12 @@ async fn bridge_events(
         }
     }
 
+    // Record only after the event applied successfully. A failed event can be
+    // retried instead of being swallowed as a duplicate.
+    let _ = state
+        .db
+        .record_bridge_event(&scope_key, &envelope.event_id, user_id)
+        .await?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -1613,8 +3135,9 @@ async fn handle_bridge_message(
     storage: &UserStorage,
     user_id: Uuid,
     event: MessageEvent,
+    context: EventContext,
 ) -> Result<(), AppError> {
-    let chat = upsert_chat_event(storage, &event.chat).await?;
+    let chat = upsert_chat_event(storage, &event.chat, context).await?;
 
     if storage
         .find_message_by_remote_id(chat.id, &event.message.remote_id)
@@ -1675,6 +3198,10 @@ async fn handle_bridge_message(
                 }
             }),
             raw_metadata,
+            poll: event.message.poll,
+            thread_id: event.message.thread_id,
+            source: context.source,
+            account_id: context.account_id,
         })
         .await?;
 
@@ -1684,6 +3211,9 @@ async fn handle_bridge_message(
             storage.increment_unread(chat.id).await?;
         }
         broadcast_message(state, user_id, "message.new", &message);
+        if let Some(poll) = &message.poll {
+            broadcast_poll(state, user_id, &message, poll);
+        }
         let chat = load_chat(storage, chat.id).await?;
         broadcast_chat(state, storage, user_id, chat).await?;
     }
@@ -1695,9 +3225,9 @@ async fn handle_message_update(
     storage: &UserStorage,
     user_id: Uuid,
     event: MessageUpdateEvent,
+    context: EventContext,
 ) -> Result<(), AppError> {
-    let chat = storage
-        .get_chat_by_remote_id(&event.chat_remote_id)
+    let chat = find_chat_scoped(storage, &event.chat_remote_id, context)
         .await?
         .ok_or_else(|| AppError::not_found("chat not found"))?;
     let message = storage
@@ -1731,9 +3261,9 @@ async fn handle_message_delete(
     storage: &UserStorage,
     user_id: Uuid,
     event: MessageDeleteEvent,
+    context: EventContext,
 ) -> Result<(), AppError> {
-    let chat = storage
-        .get_chat_by_remote_id(&event.chat_remote_id)
+    let chat = find_chat_scoped(storage, &event.chat_remote_id, context)
         .await?
         .ok_or_else(|| AppError::not_found("chat not found"))?;
     let message = storage
@@ -1763,9 +3293,9 @@ async fn handle_reaction(
     storage: &UserStorage,
     user_id: Uuid,
     event: ReactionEvent,
+    context: EventContext,
 ) -> Result<(), AppError> {
-    let chat = storage
-        .get_chat_by_remote_id(&event.chat_remote_id)
+    let chat = find_chat_scoped(storage, &event.chat_remote_id, context)
         .await?
         .ok_or_else(|| AppError::not_found("chat not found"))?;
     let message = storage
@@ -1798,9 +3328,9 @@ async fn handle_receipt(
     storage: &UserStorage,
     user_id: Uuid,
     event: ReceiptEvent,
+    context: EventContext,
 ) -> Result<(), AppError> {
-    let chat = storage
-        .get_chat_by_remote_id(&event.chat_remote_id)
+    let chat = find_chat_scoped(storage, &event.chat_remote_id, context)
         .await?
         .ok_or_else(|| AppError::not_found("chat not found"))?;
     let status = DeliveryStatus::parse(&event.status)
@@ -1839,6 +3369,30 @@ async fn handle_receipt(
     Ok(())
 }
 
+async fn handle_poll_event(
+    state: &AppState,
+    storage: &UserStorage,
+    user_id: Uuid,
+    event: PollEvent,
+    context: EventContext,
+) -> Result<(), AppError> {
+    let chat = find_chat_scoped(storage, &event.chat_remote_id, context)
+        .await?
+        .ok_or_else(|| AppError::not_found("chat not found"))?;
+    let message = storage
+        .find_message_by_remote_id(chat.id, &event.message_remote_id)
+        .await?
+        .ok_or_else(|| AppError::not_found("message not found"))?;
+    let message = storage.set_poll(message.id, &event.poll).await?;
+    let poll = message
+        .poll
+        .clone()
+        .ok_or_else(|| AppError::internal("poll disappeared after update"))?;
+    broadcast_message(state, user_id, "message.updated", &message);
+    broadcast_poll(state, user_id, &message, &poll);
+    Ok(())
+}
+
 #[derive(Debug, Deserialize)]
 struct CredsInput {
     creds: Value,
@@ -1859,8 +3413,10 @@ async fn internal_user(state: &AppState, user_id: Uuid) -> Result<crate::models:
 
 async fn get_creds(
     State(state): State<Arc<AppState>>,
+    Extension(group): Extension<BridgeGroup>,
     Path(user_id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
+    require_group(group, BridgeGroup::Whatsapp)?;
     let user = internal_user(&state, user_id).await?;
     let path = user_paths(&state, &user)?.whatsapp_creds();
     let stored = match std::fs::read(&path) {
@@ -1892,9 +3448,11 @@ async fn get_creds(
 
 async fn put_creds(
     State(state): State<Arc<AppState>>,
+    Extension(group): Extension<BridgeGroup>,
     Path(user_id): Path<Uuid>,
     Json(input): Json<CredsInput>,
 ) -> Result<Json<Value>, AppError> {
+    require_group(group, BridgeGroup::Whatsapp)?;
     let user = internal_user(&state, user_id).await?;
     let paths = user_paths(&state, &user)?;
     let plaintext = serde_json::to_vec(&input.creds)
@@ -1919,8 +3477,10 @@ async fn put_creds(
 
 async fn delete_creds(
     State(state): State<Arc<AppState>>,
+    Extension(group): Extension<BridgeGroup>,
     Path(user_id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
+    require_group(group, BridgeGroup::Whatsapp)?;
     let user = internal_user(&state, user_id).await?;
     let path = user_paths(&state, &user)?.whatsapp_creds();
     match std::fs::remove_file(&path) {
@@ -1933,8 +3493,10 @@ async fn delete_creds(
 
 async fn internal_get_media(
     State(state): State<Arc<AppState>>,
+    Extension(group): Extension<BridgeGroup>,
     Path((user_id, media_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Response, AppError> {
+    require_group(group, BridgeGroup::Whatsapp)?;
     let user = internal_user(&state, user_id).await?;
     let storage = state.storage_for(&user).await?;
     let (media, bytes) = storage.read_media_bytes(media_id).await?;
@@ -1943,13 +3505,15 @@ async fn internal_get_media(
 
 async fn internal_upload_media(
     State(state): State<Arc<AppState>>,
+    Extension(group): Extension<BridgeGroup>,
     Path(user_id): Path<Uuid>,
     multipart: Multipart,
 ) -> Result<(StatusCode, Json<MediaResponse>), AppError> {
+    require_group(group, BridgeGroup::Whatsapp)?;
     let user = internal_user(&state, user_id).await?;
     let storage = state.storage_for(&user).await?;
-    let parts = parse_upload(multipart).await?;
-    let kind = resolve_kind(&parts)?;
+    let mut parts = parse_upload(multipart).await?;
+    let kind = resolve_kind(&mut parts)?;
     let media = storage
         .insert_media(
             NewMedia {
@@ -1961,6 +3525,78 @@ async fn internal_upload_media(
                 height: parts.height,
                 duration_ms: parts.duration_ms,
                 view_once: parts.view_once,
+                ephemeral: false,
+                expires_at: None,
+                waveform: None,
+                transcription: None,
+                transcription_status: None,
+            },
+            &parts.bytes,
+        )
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(MediaResponse {
+            media: media.to_ref(),
+        }),
+    ))
+}
+
+async fn internal_account_get_media(
+    State(state): State<Arc<AppState>>,
+    Extension(group): Extension<BridgeGroup>,
+    Path((account_id, media_id)): Path<(Uuid, Uuid)>,
+) -> Result<Response, AppError> {
+    let (user_id, account) = state
+        .db
+        .find_bridge_account(account_id)
+        .await?
+        .ok_or_else(|| AppError::account_not_found("account not found"))?;
+    require_group(group, bridge_group_for_source(account.source))?;
+    let user = internal_user(&state, user_id).await?;
+    let storage = state.storage_for(&user).await?;
+    if !storage
+        .media_belongs_to_account(media_id, account_id)
+        .await?
+    {
+        return Err(AppError::not_found("media not found"));
+    }
+    let (media, bytes) = storage.read_media_bytes(media_id).await?;
+    Ok(bytes_response(&media, bytes))
+}
+
+async fn internal_account_upload_media(
+    State(state): State<Arc<AppState>>,
+    Extension(group): Extension<BridgeGroup>,
+    Path(account_id): Path<Uuid>,
+    multipart: Multipart,
+) -> Result<(StatusCode, Json<MediaResponse>), AppError> {
+    let (user_id, account) = state
+        .db
+        .find_bridge_account(account_id)
+        .await?
+        .ok_or_else(|| AppError::account_not_found("account not found"))?;
+    require_group(group, bridge_group_for_source(account.source))?;
+    let user = internal_user(&state, user_id).await?;
+    let storage = state.storage_for(&user).await?;
+    let mut parts = parse_upload(multipart).await?;
+    let kind = resolve_kind(&mut parts)?;
+    let media = storage
+        .insert_media(
+            NewMedia {
+                id: None,
+                kind,
+                mime_type: parts.mime_type,
+                file_name: parts.file_name,
+                width: parts.width,
+                height: parts.height,
+                duration_ms: parts.duration_ms,
+                view_once: parts.view_once,
+                ephemeral: parts.ephemeral,
+                expires_at: parts.expires_at,
+                waveform: parts.waveform,
+                transcription: parts.transcription,
+                transcription_status: parts.transcription_status,
             },
             &parts.bytes,
         )
@@ -2118,6 +3754,8 @@ mod tests {
                 title: title.to_owned(),
                 kind: ChatKind::Direct,
                 avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
             })
             .await
             .expect("chat")
@@ -2145,6 +3783,10 @@ mod tests {
                 reply_to: None,
                 status: DeliveryStatus::Delivered,
                 raw_metadata: None,
+                poll: None,
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
             })
             .await
             .expect("message")
@@ -2766,12 +4408,12 @@ mod tests {
 
     #[tokio::test]
     async fn media_upload_and_download_in_plain_and_encrypted_modes() {
-        let bytes = b"not a real png, but stable bytes";
+        let bytes = tiny_png();
 
         let plain = TestServer::new().await;
         let (token, _user) = register_plain(&plain, "dave").await;
         let (status, body) = plain
-            .json(upload_request("/api/v1/media", &token, bytes, false))
+            .json(upload_request("/api/v1/media", &token, &bytes, false))
             .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
         assert_eq!(body["media"]["kind"], "image");
@@ -2796,7 +4438,7 @@ mod tests {
             ))
             .await;
         let (status, body) = encrypted
-            .json(upload_request("/api/v1/media", &token, bytes, false))
+            .json(upload_request("/api/v1/media", &token, &bytes, false))
             .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
         let media_id = body["media"]["id"].as_str().expect("media id").to_owned();
@@ -2812,7 +4454,9 @@ mod tests {
         let server = TestServer::new().await;
         let (token, _user) = register_plain(&server, "judy").await;
         // 3 MiB is above the 2 MiB JSON default but below MAX_UPLOAD_BYTES.
-        let bytes = vec![0x5a_u8; 3 * 1024 * 1024];
+        // Keep a valid PNG signature so the magic-byte check accepts the image.
+        let mut bytes = tiny_png();
+        bytes.resize(3 * 1024 * 1024, 0x5a);
 
         let (status, body) = server
             .json(upload_request("/api/v1/media", &token, &bytes, false))
@@ -2831,10 +4475,10 @@ mod tests {
     async fn view_once_media_is_gone_after_first_view_but_revealable() {
         let server = TestServer::new().await;
         let (token, user) = register_plain(&server, "frank").await;
-        let content = b"view once content";
+        let content = tiny_png();
 
         let (status, body) = server
-            .json(upload_request("/api/v1/media", &token, content, true))
+            .json(upload_request("/api/v1/media", &token, &content, true))
             .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
         let media_id = body["media"]["id"].as_str().expect("media id").to_owned();
@@ -2847,6 +4491,8 @@ mod tests {
                 title: "Local".to_owned(),
                 kind: ChatKind::Direct,
                 avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
             })
             .await
             .expect("chat");
@@ -2866,6 +4512,10 @@ mod tests {
                 reply_to: None,
                 status: DeliveryStatus::Delivered,
                 raw_metadata: None,
+                poll: None,
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
             })
             .await
             .expect("message");
@@ -3371,34 +5021,38 @@ mod tests {
         let server = TestServer::new().await;
         let (token, _user) = register_plain(&server, "rita").await;
 
-        for (mime_type, bytes) in [
-            ("application/pdf", b"%PDF-1.4 not an image".as_slice()),
-            (
-                "image/svg+xml",
-                b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".as_slice(),
-            ),
-        ] {
-            let (status, body) = server
-                .json(upload_request_mime(
-                    "/api/v1/media",
-                    &token,
-                    bytes,
-                    mime_type,
-                    false,
-                ))
-                .await;
-            assert_eq!(status, StatusCode::CREATED, "{body}");
-            assert_eq!(body["media"]["thumbnail_available"], false);
-            let media_id = body["media"]["id"].as_str().expect("media id").to_owned();
+        let (status, body) = server
+            .json(upload_request_mime(
+                "/api/v1/media",
+                &token,
+                b"%PDF-1.4 not an image",
+                "application/pdf",
+                false,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["media"]["thumbnail_available"], false);
+        let media_id = body["media"]["id"].as_str().expect("media id").to_owned();
 
-            let (status, body) = server
-                .json(get_request(
-                    &format!("/api/v1/media/{media_id}/thumbnail"),
-                    &token,
-                ))
-                .await;
-            assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-        }
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/media/{media_id}/thumbnail"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+        // SVG is active content, so it is not accepted as an image upload.
+        let (status, body) = server
+            .json(upload_request_mime(
+                "/api/v1/media",
+                &token,
+                b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+                "image/svg+xml",
+                false,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     }
 
     #[tokio::test]
@@ -3411,5 +5065,1092 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(headers[CONTENT_ENCODING], "gzip");
+    }
+
+    /* ----------------------------------------------------------------- */
+    /* Beta foundation: sources, accounts, scoped bridge, caps, polls    */
+    /* ----------------------------------------------------------------- */
+
+    fn account_event_request(
+        kind: &str,
+        user_id: Uuid,
+        account_id: Uuid,
+        source: Source,
+        event_id: &str,
+        data: Value,
+        token: &str,
+    ) -> Request<Body> {
+        json_request(
+            Method::POST,
+            "/internal/bridge/events",
+            &json!({
+                "type": kind,
+                "user_id": user_id,
+                "account_id": account_id,
+                "source": source.as_str(),
+                "event_id": event_id,
+                "timestamp": "2026-12-02T18:00:00Z",
+                "data": data,
+            }),
+            Some(token),
+        )
+    }
+
+    async fn make_account(
+        server: &TestServer,
+        user_id: Uuid,
+        source: Source,
+        capabilities: Capabilities,
+    ) -> crate::models::BridgeAccount {
+        server
+            .state
+            .db
+            .create_bridge_account(
+                user_id,
+                source,
+                "test account",
+                None,
+                crate::models::AccountStatus::Connected,
+                capabilities,
+                None,
+            )
+            .await
+            .expect("account")
+    }
+
+    #[tokio::test]
+    async fn sources_lists_all_seven_with_capabilities_and_requires_auth() {
+        let server = TestServer::new().await;
+
+        let unauth = Request::builder()
+            .method(Method::GET)
+            .uri("/api/v1/sources")
+            .body(Body::empty())
+            .expect("request");
+        let (status, _body) = server.json(unauth).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (token, _user) = register_plain(&server, "sora").await;
+        let (status, body) = server.json(get_request("/api/v1/sources", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let sources = body.as_array().expect("sources array");
+        assert_eq!(sources.len(), 7, "{body}");
+        for id in [
+            "whatsapp",
+            "telegram",
+            "discord",
+            "slack",
+            "matrix",
+            "instagram",
+            "facebook",
+        ] {
+            let entry = sources
+                .iter()
+                .find(|s| s["id"] == id)
+                .unwrap_or_else(|| panic!("missing source {id}"));
+            assert!(entry["label"].is_string());
+            assert!(entry["capabilities"].is_object(), "{entry}");
+            assert!(entry["credential_fields"].is_array(), "{entry}");
+            // Never leak anything secret in source metadata.
+            assert!(!entry.to_string().contains("token_value"));
+        }
+    }
+
+    async fn register_encrypted_unlocked(server: &TestServer, username: &str) -> (String, User) {
+        let (token, user, key) = register_encrypted(server, username).await;
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/unlock",
+                &json!({"dek_b64": crypto::b64_encode(key.as_bytes())}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        (token, user)
+    }
+
+    #[tokio::test]
+    async fn accounts_contract_create_list_get_patch_start_stop_logout_delete() {
+        let server = TestServer::new().await;
+        let (token, _user) = register_encrypted_unlocked(&server, "ivy").await;
+
+        // Empty list initially.
+        let (status, body) = server.json(get_request("/api/v1/accounts", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["accounts"].as_array().expect("accounts").len(), 0);
+
+        // Create a WhatsApp account (no required credential fields). No bridge
+        // sidecar is running in tests; creation still succeeds with error status.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({"source": "whatsapp", "display_name": "My Phone"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let account = body.clone();
+        let id = body["id"].as_str().expect("id").to_owned();
+        assert_eq!(body["source"], "whatsapp");
+        assert_eq!(body["display_name"], "My Phone");
+        assert!(body["capabilities"].is_object());
+        assert!(body["created_at"].is_string());
+        assert!(body["updated_at"].is_string());
+        // Never return credentials.
+        assert!(!body.to_string().contains("credentials"));
+        let _ = account;
+
+        // Listed.
+        let (status, body) = server.json(get_request("/api/v1/accounts", &token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["accounts"].as_array().expect("accounts").len(), 1);
+
+        // Get.
+        let (status, body) = server
+            .json(get_request(&format!("/api/v1/accounts/{id}"), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["id"], id);
+
+        // Patch display name.
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/accounts/{id}"),
+                &json!({"display_name": "Renamed"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["display_name"], "Renamed");
+
+        // Patch with empty name rejected.
+        let (status, _body) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/accounts/{id}"),
+                &json!({"display_name": "   "}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // Start / stop.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{id}/start"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{id}/stop"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "disconnected");
+
+        // Logout.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{id}/logout"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["remote_account_id"].is_null());
+
+        // Delete.
+        let (status, body) = server
+            .json(json_request(
+                Method::DELETE,
+                &format!("/api/v1/accounts/{id}"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["ok"], true);
+
+        // Gone afterwards.
+        let (status, _body) = server
+            .json(get_request(&format!("/api/v1/accounts/{id}"), &token))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, body) = server.json(get_request("/api/v1/accounts", &token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["accounts"].as_array().expect("accounts").len(), 0);
+
+        // Unknown account id -> account_not_found (404).
+        let missing = Uuid::new_v4();
+        let (status, body) = server
+            .json(get_request(&format!("/api/v1/accounts/{missing}"), &token))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(body["error"]["code"], "account_not_found");
+    }
+
+    #[tokio::test]
+    async fn create_account_requires_encrypted_storage() {
+        let server = TestServer::new().await;
+        let (token, _user) = register_plain(&server, "plain-ivy").await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({"source": "whatsapp"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"]["code"], "plain_mode_unsupported");
+    }
+
+    #[tokio::test]
+    async fn create_account_validates_credentials() {
+        let server = TestServer::new().await;
+        let (token, _user) = register_encrypted_unlocked(&server, "cara").await;
+        // Telegram requires a bot_token.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({"source": "telegram", "credentials": {}}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        // Non-object credentials rejected.
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({"source": "telegram", "credentials": "nope"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn account_unknown_source_rejected() {
+        let server = TestServer::new().await;
+        let (token, _user) = register_encrypted_unlocked(&server, "sam2").await;
+        // Unknown source rejected.
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({"source": "myspace"}),
+                Some(&token),
+            ))
+            .await;
+        assert!((400..500).contains(&status.as_u16()), "{status}");
+    }
+
+    #[tokio::test]
+    async fn account_scoped_bridge_auth_enforces_group_and_account() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "nina").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Telegram,
+            Source::Telegram.capabilities(),
+        )
+        .await;
+        let chat_data = json!({
+            "remote_id": "chat-1",
+            "title": "Hello",
+            "kind": "direct",
+        });
+
+        // Correct chat-group token + matching source -> ok.
+        let (status, body) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                account.id,
+                Source::Telegram,
+                "evt-auth-ok-1",
+                chat_data.clone(),
+                &server.state.config.bridge_token_chat.clone(),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // WhatsApp group token cannot send chat-source account events.
+        let (status, body) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                account.id,
+                Source::Telegram,
+                "evt-auth-wrong-group",
+                chat_data.clone(),
+                &server.state.config.bridge_token.clone(),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+        // Meta group token cannot send chat-source account events.
+        let (status, _body) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                account.id,
+                Source::Telegram,
+                "evt-auth-meta",
+                chat_data.clone(),
+                &server.state.config.bridge_token_meta.clone(),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // Unknown token rejected.
+        let (status, _body) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                account.id,
+                Source::Telegram,
+                "evt-auth-bad",
+                chat_data.clone(),
+                "definitely-not-a-token",
+            ))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        // Source mismatch vs account rejected.
+        let (status, _body) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                account.id,
+                Source::Discord,
+                "evt-auth-src",
+                chat_data.clone(),
+                &server.state.config.bridge_token_chat.clone(),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // Missing source for account event rejected.
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/internal/bridge/events",
+                &json!({
+                    "type": "chat",
+                    "user_id": user.id,
+                    "account_id": account.id,
+                    "event_id": "evt-auth-nosrc",
+                    "timestamp": "2026-12-02T18:00:00Z",
+                    "data": chat_data,
+                }),
+                Some(&server.state.config.bridge_token_chat.clone()),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // Unknown account rejected.
+        let (status, body) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                Uuid::new_v4(),
+                Source::Telegram,
+                "evt-auth-noacct",
+                chat_data.clone(),
+                &server.state.config.bridge_token_chat.clone(),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(body["error"]["code"], "account_not_found");
+
+        // Chat-group token cannot use legacy (no account_id) WhatsApp path.
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/internal/bridge/events",
+                &json!({
+                    "type": "chat",
+                    "user_id": user.id,
+                    "event_id": "evt-auth-legacy",
+                    "timestamp": "2026-12-02T18:00:00Z",
+                    "data": chat_data.clone(),
+                }),
+                Some(&server.state.config.bridge_token_chat.clone()),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // Chat token cannot send WhatsApp-source events on a WhatsApp account.
+        let wa = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let (status, _body) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                wa.id,
+                Source::Whatsapp,
+                "evt-auth-wa",
+                json!({"remote_id": "wa-chat", "title": "WA", "kind": "direct"}),
+                &server.state.config.bridge_token_chat.clone(),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn bridge_event_dedupe_only_after_successful_apply() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "dana").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Telegram,
+            Source::Telegram.capabilities(),
+        )
+        .await;
+        let token = server.state.config.bridge_token_chat.clone();
+        let scope = account.id.to_string();
+        let chat_data = json!({"remote_id": "chat-dup", "title": "Dup", "kind": "direct"});
+
+        // Failed event (unknown type) is not recorded...
+        let (status, _body) = server
+            .json(account_event_request(
+                "not-a-real-kind",
+                user.id,
+                account.id,
+                Source::Telegram,
+                "evt-dup-1",
+                chat_data.clone(),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(!server
+            .state
+            .db
+            .bridge_event_exists(&scope, "evt-dup-1")
+            .await
+            .expect("exists"));
+
+        // ...so a retry with the same event_id and a valid kind applies.
+        let (status, body) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                account.id,
+                Source::Telegram,
+                "evt-dup-1",
+                chat_data.clone(),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_ne!(body["duplicate"], true);
+        assert!(server
+            .state
+            .db
+            .bridge_event_exists(&scope, "evt-dup-1")
+            .await
+            .expect("exists"));
+
+        // A second successful delivery of the same event is a duplicate.
+        let (status, body) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                account.id,
+                Source::Telegram,
+                "evt-dup-1",
+                chat_data.clone(),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["duplicate"], true);
+
+        // Applied once only.
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .get_chat_by_remote_id_scoped("chat-dup", Some(account.id))
+            .await
+            .expect("scoped")
+            .expect("chat");
+        assert_eq!(chat.title, "Dup");
+    }
+
+    #[tokio::test]
+    async fn remote_id_lookups_and_upserts_are_account_scoped() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "kara").await;
+        let a = make_account(
+            &server,
+            user.id,
+            Source::Telegram,
+            Source::Telegram.capabilities(),
+        )
+        .await;
+        let b = make_account(
+            &server,
+            user.id,
+            Source::Telegram,
+            Source::Telegram.capabilities(),
+        )
+        .await;
+        let token = server.state.config.bridge_token_chat.clone();
+        let data_a = json!({"remote_id": "shared", "title": "From A", "kind": "direct"});
+        let data_b = json!({"remote_id": "shared", "title": "From B", "kind": "direct"});
+
+        // Same remote_id on two different accounts.
+        let (status, _b) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                a.id,
+                Source::Telegram,
+                "evt-a-shared",
+                data_a.clone(),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _b) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                b.id,
+                Source::Telegram,
+                "evt-b-shared",
+                data_b.clone(),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Re-send on account A with a different title; only account A's chat changes.
+        let (status, _b) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                a.id,
+                Source::Telegram,
+                "evt-a-shared-2",
+                json!({"remote_id": "shared", "title": "From A v2", "kind": "direct"}),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat_a = storage
+            .get_chat_by_remote_id_scoped("shared", Some(a.id))
+            .await
+            .expect("a")
+            .expect("chat a");
+        let chat_b = storage
+            .get_chat_by_remote_id_scoped("shared", Some(b.id))
+            .await
+            .expect("b")
+            .expect("chat b");
+        assert_eq!(chat_a.title, "From A v2");
+        assert_eq!(chat_b.title, "From B");
+        assert_ne!(chat_a.id, chat_b.id);
+        // Account A's id is not visible under account B or under no account.
+        assert!(storage
+            .get_chat_by_remote_id_scoped("shared", Some(b.id))
+            .await
+            .expect("b")
+            .is_some());
+        assert!(storage
+            .get_chat_by_remote_id_scoped("nope", Some(a.id))
+            .await
+            .expect("x")
+            .is_none());
+    }
+
+    async fn seed_chat_source(storage: &UserStorage, title: &str, source: Source) -> Chat {
+        storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: None,
+                title: title.to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source,
+                account_id: None,
+            })
+            .await
+            .expect("chat")
+    }
+
+    async fn send_text(
+        server: &TestServer,
+        token: &str,
+        chat_id: Uuid,
+        extra: Value,
+    ) -> (StatusCode, Value) {
+        let mut body = json!({"text": "hello"});
+        if let Value::Object(map) = extra {
+            for (k, v) in map {
+                body[k] = v;
+            }
+        }
+        server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &body,
+                Some(token),
+            ))
+            .await
+    }
+
+    #[tokio::test]
+    async fn capability_rejection_threads_edits_polls() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "liz").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+
+        // WhatsApp: threads not supported.
+        let chat = seed_chat_source(&storage, "WA", Source::Whatsapp).await;
+        let (status, body) = send_text(&server, &token, chat.id, json!({"thread_id": "t-1"})).await;
+        assert!((400..500).contains(&status.as_u16()), "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability");
+
+        // Instagram: edits not supported.
+        let chat = seed_chat_source(&storage, "IG", Source::Instagram).await;
+        let (status, body) = send_text(&server, &token, chat.id, json!({})).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let message_id = body["id"].as_str().expect("id").to_owned();
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/messages/{message_id}"),
+                &json!({"text": "edited"}),
+                Some(&token),
+            ))
+            .await;
+        assert!((400..500).contains(&status.as_u16()), "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability");
+
+        // Threads on a source without threads rejected even if message ok.
+        let chat = seed_chat_source(&storage, "IG2", Source::Instagram).await;
+        let (status, body) = send_text(&server, &token, chat.id, json!({"thread_id": "t"})).await;
+        assert!((400..500).contains(&status.as_u16()), "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability");
+    }
+
+    #[tokio::test]
+    async fn capability_rejection_polls_when_source_disables_polls() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "mia").await;
+        let caps = Capabilities {
+            native_polls: false,
+            local_polls: false,
+            ..Capabilities::FULL
+        };
+        let account = make_account(&server, user.id, Source::Telegram, caps).await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: None,
+                title: "No polls".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Telegram,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/polls", chat.id),
+                &json!({"question": "Lunch?", "options": ["a", "b"]}),
+                Some(&token),
+            ))
+            .await;
+        assert!((400..500).contains(&status.as_u16()), "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability");
+    }
+
+    #[tokio::test]
+    async fn polls_create_validate_vote_close_and_ws() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "oli").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat_source(&storage, "Local", Source::Whatsapp).await;
+
+        let mut rx = server.state.ws.subscribe();
+
+        // Validation failures.
+        for bad in [
+            json!({"question": "   ", "options": ["a", "b"]}),
+            json!({"question": "ok", "options": ["a"]}),
+            json!({"question": "ok", "options": ["a", "a"]}),
+            json!({"question": "ok", "options": ["a", " "]}),
+            json!({"question": "ok", "options": ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"]}),
+            json!({"question": "ok", "options": ["a", "b"], "expires_at": "2000-01-01T00:00:00Z"}),
+        ] {
+            let (status, body) = server
+                .json(json_request(
+                    Method::POST,
+                    &format!("/api/v1/chats/{}/polls", chat.id),
+                    &bad,
+                    Some(&token),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad} -> {body}");
+        }
+
+        // Create a valid local poll (multiple=false).
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/polls", chat.id),
+                &json!({"question": "Pick one", "options": ["red", "blue"], "multiple": false}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let message_id = body["id"].as_str().expect("id").to_owned();
+        let options = body["poll"]["options"].as_array().expect("options").clone();
+        let opt0 = options[0]["id"].as_str().expect("opt").to_owned();
+        let opt1 = options[1]["id"].as_str().expect("opt").to_owned();
+        assert_eq!(body["kind"], "poll");
+        assert_eq!(body["poll"]["native"], false);
+
+        // poll.updated broadcast on create.
+        let mut saw_poll_updated = false;
+        while let Ok(event) = rx.try_recv() {
+            let payload: Value = serde_json::from_str(&event.payload).expect("json");
+            if payload["type"] == "poll.updated" {
+                saw_poll_updated = true;
+            }
+        }
+        assert!(saw_poll_updated);
+
+        // GET poll.
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/messages/{message_id}/poll"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["question"], "Pick one");
+
+        // multiple=false rejects >1 option.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{message_id}/vote"),
+                &json!({"option_ids": [opt0, opt1]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+        // Vote ok.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{message_id}/vote"),
+                &json!({"option_ids": [opt0]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["totals"].as_array().expect("totals").len(), 2);
+
+        // Duplicate vote -> already_voted.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{message_id}/vote"),
+                &json!({"option_ids": [opt1]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "already_voted");
+
+        // Close then vote -> poll_closed.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{message_id}/poll/close"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["closed"], true);
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{message_id}/vote"),
+                &json!({"option_ids": [opt1]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "poll_closed");
+    }
+
+    #[tokio::test]
+    async fn native_poll_vote_rejected() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "nat").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Telegram,
+            Source::Telegram.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: None,
+                title: "Native".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Telegram,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/polls", chat.id),
+                &json!({"question": "Native?", "options": ["yes", "no"]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["poll"]["native"], true, "{body}");
+        let message_id = body["id"].as_str().expect("id").to_owned();
+        let opt = body["poll"]["options"][0]["id"]
+            .as_str()
+            .expect("opt")
+            .to_owned();
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{message_id}/vote"),
+                &json!({"option_ids": [opt]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability");
+    }
+
+    /* ----------------------------------------------------------------- */
+    /* Account-scoped bridge media                                       */
+    /* ----------------------------------------------------------------- */
+
+    #[tokio::test]
+    async fn account_scoped_bridge_media_cross_account_read_denied() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "mel").await;
+        let a = make_account(
+            &server,
+            user.id,
+            Source::Telegram,
+            Source::Telegram.capabilities(),
+        )
+        .await;
+        let b = make_account(
+            &server,
+            user.id,
+            Source::Telegram,
+            Source::Telegram.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+
+        // Media owned by a chat under account A.
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: None,
+                title: "Media".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Telegram,
+                account_id: Some(a.id),
+            })
+            .await
+            .expect("chat");
+        let media = storage
+            .insert_media(
+                crate::models::NewMedia {
+                    id: None,
+                    kind: crate::models::MediaKind::Image,
+                    mime_type: "image/png".to_owned(),
+                    file_name: Some("x.png".to_owned()),
+                    width: None,
+                    height: None,
+                    duration_ms: None,
+                    view_once: false,
+                    ephemeral: false,
+                    expires_at: None,
+                    waveform: None,
+                    transcription: None,
+                    transcription_status: None,
+                },
+                &tiny_png(),
+            )
+            .await
+            .expect("media");
+        storage
+            .insert_message(NewMessage {
+                id: None,
+                chat_id: chat.id,
+                remote_id: Some("m-media".to_owned()),
+                sender_id: Some("bob".to_owned()),
+                sender_name: None,
+                direction: Direction::Incoming,
+                kind: MessageKind::Image,
+                text: None,
+                media_id: Some(media.id),
+                timestamp: now(),
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Delivered,
+                raw_metadata: None,
+                poll: None,
+                thread_id: None,
+                source: Source::Telegram,
+                account_id: Some(a.id),
+            })
+            .await
+            .expect("message");
+
+        let chat_token = &server.state.config.bridge_token_chat;
+        let a_url = format!("/internal/accounts/{}/media/{}", a.id, media.id);
+        let b_url = format!("/internal/accounts/{}/media/{}", b.id, media.id);
+
+        // Owning account (correct group) can read.
+        let (status, _h, bytes) = server.raw(get_request(&a_url, chat_token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, tiny_png());
+
+        // Cross-account read denied even with correct group token.
+        let (status, _h, _body) = server.raw(get_request(&b_url, chat_token)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Wrong group token denied.
+        let (status, _h, _body) = server
+            .raw(get_request(
+                &a_url,
+                &server.state.config.bridge_token_meta.clone(),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // Unknown media id -> not found.
+        let (status, _h, _body) = server
+            .raw(get_request(
+                &format!("/internal/accounts/{}/media/{}", a.id, Uuid::new_v4()),
+                chat_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn account_and_connection_and_qr_ws_events() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "wes").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Telegram,
+            Source::Telegram.capabilities(),
+        )
+        .await;
+        let token = server.state.config.bridge_token_chat.clone();
+
+        let mut rx = server.state.ws.subscribe();
+
+        // connection event -> account status update + "connection" + "account.updated".
+        let (status, _b) = server
+            .json(account_event_request(
+                "connection",
+                user.id,
+                account.id,
+                Source::Telegram,
+                "evt-conn-1",
+                json!({"state": "connected", "phone_number": "+15550001111", "last_error": null}),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let mut saw_connection = false;
+        let mut saw_account_updated = false;
+        while let Ok(event) = rx.try_recv() {
+            let payload: Value = serde_json::from_str(&event.payload).expect("json");
+            match payload["type"].as_str() {
+                Some("connection") => saw_connection = true,
+                Some("account.updated") => saw_account_updated = true,
+                _ => {}
+            }
+        }
+        assert!(saw_connection);
+        assert!(saw_account_updated);
+
+        // qr event -> "qr" broadcast with account scope.
+        let (status, _b) = server
+            .json(account_event_request(
+                "qr",
+                user.id,
+                account.id,
+                Source::Telegram,
+                "evt-qr-1",
+                json!({"qr": "otpauth://example", "expires_at": "2026-12-02T18:05:00Z"}),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let mut saw_qr = false;
+        while let Ok(event) = rx.try_recv() {
+            let payload: Value = serde_json::from_str(&event.payload).expect("json");
+            if payload["type"] == "qr" {
+                saw_qr = true;
+                assert_eq!(payload["data"]["account_id"], account.id.to_string());
+            }
+        }
+        assert!(saw_qr);
     }
 }

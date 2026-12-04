@@ -9,7 +9,7 @@ use crate::bridge::BridgeClient;
 use crate::config::Config;
 use crate::db::Database;
 use crate::error::AppError;
-use crate::models::{InstanceSettings, StorageMode, User};
+use crate::models::{InstanceSettings, Source, StorageMode, User};
 use crate::storage::{StorageManager, UserStorage};
 use crate::ws::WsHub;
 
@@ -22,6 +22,8 @@ pub struct AppState {
     pub auth: Arc<AuthService>,
     pub storage: Arc<StorageManager>,
     pub bridge: BridgeClient,
+    pub bridge_chat: BridgeClient,
+    pub bridge_meta: BridgeClient,
     pub ws: WsHub,
     /// Runtime copy of the singleton instance row. Updated by setup and PATCH.
     pub instance: Arc<RwLock<InstanceSettings>>,
@@ -36,6 +38,8 @@ impl std::fmt::Debug for AppState {
             .field("auth", &self.auth)
             .field("storage", &"<storage>")
             .field("bridge", &self.bridge)
+            .field("bridge_chat", &self.bridge_chat)
+            .field("bridge_meta", &self.bridge_meta)
             .field("ws", &self.ws)
             .field("instance", &"<instance>")
             .finish()
@@ -55,6 +59,8 @@ impl AppState {
 
         let storage = Arc::new(StorageManager::new(config.data_dir.clone()));
         let bridge = BridgeClient::new(&config.bridge_url, &config.bridge_token)?;
+        let bridge_chat = BridgeClient::new(&config.bridge_chat_url, &config.bridge_token_chat)?;
+        let bridge_meta = BridgeClient::new(&config.bridge_meta_url, &config.bridge_token_meta)?;
         let auth = Arc::new(AuthService::new(
             Arc::clone(&db),
             config.clone(),
@@ -70,11 +76,25 @@ impl AppState {
             auth,
             storage,
             bridge,
+            bridge_chat,
+            bridge_meta,
             ws,
             instance,
         };
         state.spawn_unlock_listener();
         Ok(state)
+    }
+
+    /// Route an account or source to its bridge sidecar.
+    #[must_use]
+    pub const fn bridge_for(&self, source: Source) -> &BridgeClient {
+        match source {
+            Source::Whatsapp => &self.bridge,
+            Source::Telegram | Source::Discord | Source::Slack | Source::Matrix => {
+                &self.bridge_chat
+            }
+            Source::Instagram | Source::Facebook => &self.bridge_meta,
+        }
     }
 
     /// React to vault lock/unlock by dropping cached per-user handles, stopping

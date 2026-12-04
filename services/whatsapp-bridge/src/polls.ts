@@ -1,0 +1,172 @@
+import { createHash } from "node:crypto";
+
+import type {
+  BridgePoll,
+  PollInputOption,
+  PollOption,
+  PollTotal,
+  PollVote,
+  SendPollInput,
+} from "./types.js";
+
+/**
+ * Poll helpers shared by the adapters and the HTTP layer.
+ *
+ * WhatsApp native polls identify options by SHA-256(option text) in encrypted
+ * votes, so option ids stay stable (`opt-1`, `opt-2`, …) and hashes are mapped
+ * back through `hashIndexForOptions`.
+ */
+
+export const MIN_POLL_OPTIONS = 2;
+export const MAX_POLL_OPTIONS = 10;
+
+export interface NormalizedPollInput {
+  id: string;
+  question: string;
+  options: PollOption[];
+  multiple: boolean;
+  anonymous: boolean;
+  expires_at: string | null;
+}
+
+export function pollOptionId(index: number): string {
+  return `opt-${index + 1}`;
+}
+
+export function normalizePollOptions(
+  options: Array<string | PollInputOption>,
+): PollOption[] {
+  return options.map((option, index) => {
+    if (typeof option === "string") {
+      return { id: pollOptionId(index), text: option };
+    }
+    return {
+      id: option.id ?? pollOptionId(index),
+      text: option.text,
+    };
+  });
+}
+
+export function normalizePollInput(
+  input: SendPollInput,
+  fallbackId: string,
+): NormalizedPollInput {
+  return {
+    id: input.id ?? fallbackId,
+    question: input.question,
+    options: normalizePollOptions(input.options),
+    multiple: input.multiple ?? false,
+    anonymous: input.anonymous ?? true,
+    expires_at: input.expires_at ?? null,
+  };
+}
+
+export function emptyPoll(
+  input: NormalizedPollInput,
+  options: { id?: string; native: boolean } = { native: true },
+): BridgePoll {
+  return {
+    id: options.id ?? input.id,
+    question: input.question,
+    options: input.options,
+    multiple: input.multiple,
+    anonymous: input.anonymous,
+    expires_at: input.expires_at,
+    closed: false,
+    native: options.native,
+    votes: [],
+    totals: zeroTotals(input.options),
+  };
+}
+
+export function zeroTotals(options: PollOption[]): PollTotal[] {
+  return options.map((option) => ({ option_id: option.id, count: 0 }));
+}
+
+export function computeTotals(
+  options: PollOption[],
+  votes: PollVote[],
+): PollTotal[] {
+  const counts = new Map<string, number>();
+  for (const option of options) counts.set(option.id, 0);
+  for (const vote of votes) {
+    counts.set(vote.option_id, (counts.get(vote.option_id) ?? 0) + 1);
+  }
+  return options.map((option) => ({
+    option_id: option.id,
+    count: counts.get(option.id) ?? 0,
+  }));
+}
+
+/**
+ * Replace a voter's previous ballot. WhatsApp keeps one ballot per voter, so
+ * the bridge uses this to accumulate native votes it can decrypt.
+ */
+export function applyVote(
+  poll: BridgePoll,
+  voterId: string,
+  optionIds: string[],
+  voterName: string | null = null,
+): BridgePoll {
+  const valid = new Set(poll.options.map((option) => option.id));
+  const selected = [...new Set(optionIds.filter((id) => valid.has(id)))];
+  const at = new Date().toISOString();
+  const votes = poll.votes.filter((vote) => vote.voter_id !== voterId);
+  for (const optionId of selected) {
+    votes.push({ option_id: optionId, voter_id: voterId, voter_name: voterName, at });
+  }
+  return { ...poll, votes, totals: computeTotals(poll.options, votes) };
+}
+
+export function optionHash(text: string): string {
+  return createHash("sha256").update(Buffer.from(text)).digest("hex");
+}
+
+/** Map SHA-256 option hash (hex) → stable option id. */
+export function hashIndexForOptions(options: PollOption[]): Map<string, string> {
+  const index = new Map<string, string>();
+  for (const option of options) {
+    index.set(optionHash(option.text), option.id);
+  }
+  return index;
+}
+
+/** Resolve decrypted vote hashes to unique known option ids. */
+export function optionIdsFromHashes(
+  options: PollOption[],
+  hashes: string[],
+): string[] {
+  const index = hashIndexForOptions(options);
+  const ids: string[] = [];
+  for (const hash of hashes) {
+    const id = index.get(hash);
+    if (id !== undefined && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+/** Totals from one ballot per voter (native polls are anonymous). */
+export function totalsFromBallots(
+  options: PollOption[],
+  ballots: Map<string, string[]>,
+): PollTotal[] {
+  const counts = new Map<string, number>();
+  for (const option of options) counts.set(option.id, 0);
+  for (const optionIds of ballots.values()) {
+    for (const optionId of new Set(optionIds)) {
+      if (!counts.has(optionId)) continue;
+      counts.set(optionId, (counts.get(optionId) ?? 0) + 1);
+    }
+  }
+  return options.map((option) => ({
+    option_id: option.id,
+    count: counts.get(option.id) ?? 0,
+  }));
+}
+
+export function pollWithTotals(
+  poll: BridgePoll,
+  totals: PollTotal[],
+): BridgePoll {
+  return { ...poll, totals };
+}

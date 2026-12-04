@@ -1,0 +1,130 @@
+import type { Chat, Contact, GroupMetadata, WACallEvent } from "baileys";
+
+import type {
+  CallEventData,
+  ChatEventData,
+  ContactEventData,
+  GroupEventData,
+  GroupParticipantData,
+} from "../types.js";
+import { timestampToRfc3339, toE164 } from "./normalize.js";
+
+/**
+ * Pure Baileys → wire mappings for the extra WhatsApp surfaces. Kept free of
+ * socket state so they can be unit-tested without opening a connection.
+ */
+
+export function contactEvent(contact: Partial<Contact>): ContactEventData | null {
+  const id = contact.id;
+  if (typeof id !== "string" || id === "") return null;
+
+  const name =
+    contact.name ?? contact.notify ?? contact.verifiedName ?? contact.username;
+  const phone =
+    typeof contact.phoneNumber === "string" &&
+    contact.phoneNumber.startsWith("+")
+      ? contact.phoneNumber
+      : (toE164(contact.phoneNumber) ?? toE164(id));
+
+  return {
+    remote_id: id,
+    ...(typeof name === "string" && name !== "" ? { name } : {}),
+    ...(phone !== null ? { phone_number: phone } : {}),
+    ...(contact.imgUrl !== undefined ? { avatar_url: contact.imgUrl } : {}),
+    ...(typeof contact.status === "string" && contact.status !== ""
+      ? { status_text: contact.status }
+      : {}),
+  };
+}
+
+export function groupParticipant(
+  participant: Partial<GroupMetadata["participants"][number]>,
+): GroupParticipantData | null {
+  const id = participant.id;
+  if (typeof id !== "string" || id === "") return null;
+  const data = contactEvent(participant);
+  const admin: GroupParticipantData["admin"] =
+    participant.isSuperAdmin === true || participant.admin === "superadmin"
+      ? "superadmin"
+      : participant.isAdmin === true || participant.admin === "admin"
+        ? "admin"
+        : null;
+  return {
+    remote_id: id,
+    ...(data?.name !== undefined ? { name: data.name } : {}),
+    ...(data?.phone_number !== undefined
+      ? { phone_number: data.phone_number }
+      : {}),
+    admin,
+  };
+}
+
+export function groupEvent(
+  group: Partial<GroupMetadata>,
+  fallbackSubject?: string,
+): GroupEventData {
+  const participants = (group.participants ?? [])
+    .map((participant) => groupParticipant(participant))
+    .filter(
+      (participant): participant is GroupParticipantData => participant !== null,
+    );
+  const subject = group.subject ?? fallbackSubject;
+  return {
+    remote_id: group.id ?? "",
+    ...(subject !== undefined ? { subject } : {}),
+    ...(group.desc !== undefined ? { description: group.desc } : {}),
+    ...(group.owner !== undefined ? { owner_remote_id: group.owner } : {}),
+    ...(group.announce !== undefined ? { announce: group.announce } : {}),
+    ...(group.restrict !== undefined ? { restrict: group.restrict } : {}),
+    ...(group.isCommunity !== undefined
+      ? { is_community: group.isCommunity }
+      : {}),
+    ...(group.size !== undefined ? { size: group.size } : {}),
+    ...(group.ephemeralDuration !== undefined
+      ? { ephemeral_seconds: group.ephemeralDuration }
+      : {}),
+    ...(participants.length > 0 ? { participants } : {}),
+  };
+}
+
+export function chatExtras(
+  chat: Partial<Chat>,
+): Pick<
+  ChatEventData,
+  "archived" | "pinned" | "muted_until" | "ephemeral_seconds"
+> {
+  return {
+    ...(chat.archived !== undefined && chat.archived !== null
+      ? { archived: chat.archived }
+      : {}),
+    ...(typeof chat.pinned === "number" && chat.pinned > 0
+      ? { pinned: true }
+      : {}),
+    ...(chat.muteEndTime !== undefined && chat.muteEndTime !== null
+      ? { muted_until: timestampToRfc3339(chat.muteEndTime) }
+      : {}),
+    ...(chat.ephemeralExpiration !== undefined &&
+    chat.ephemeralExpiration !== null
+      ? { ephemeral_seconds: chat.ephemeralExpiration }
+      : {}),
+  };
+}
+
+/** Call signalling only; never audio. */
+export function callEvent(call: WACallEvent): CallEventData {
+  return {
+    chat_remote_id:
+      call.isGroup === true ? (call.groupJid ?? call.chatId) : call.chatId,
+    call_id: call.id,
+    sender_remote_id: call.from,
+    timestamp: call.date.toISOString(),
+    status: call.status,
+    is_video: call.isVideo === true,
+    is_group: call.isGroup === true,
+    offline: call.offline,
+    ...(call.callerPn !== undefined
+      ? { caller_phone_number: call.callerPn }
+      : {}),
+    ...(call.latencyMs !== undefined ? { latency_ms: call.latencyMs } : {}),
+  };
+}

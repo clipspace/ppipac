@@ -28,10 +28,55 @@ describe("event envelope", () => {
     expect(envelope).toEqual({
       type: "connection",
       user_id: "2f1c0000-0000-4000-8000-000000000001",
+      account_id: null,
+      source: "whatsapp",
       event_id: "fixed-event-id",
       timestamp: "2026-12-02T18:00:00.000Z",
       data: { state: "connected" },
     });
+  });
+
+  it("carries the beta routing fields the server validates", () => {
+    // The server's BridgeEventEnvelope deserializes account_id/source; legacy
+    // user-level WhatsApp events must be `account_id: null` plus
+    // `source: "whatsapp"` (any other source is rejected as non-legacy).
+    const envelope = createEventEnvelope(
+      "2f1c0000-0000-4000-8000-000000000001",
+      "status",
+      {
+        chat: { remote_id: "status@broadcast", title: "Status", kind: "unknown" },
+        message: {
+          remote_id: "status-message-1",
+          sender_remote_id: "2f1c0000-0000-4000-8000-000000000001",
+          sender_name: "Me",
+          timestamp: "2026-12-02T18:00:00.000Z",
+          direction: "incoming",
+          kind: "text",
+          view_once: false,
+          text: "status body",
+        },
+      },
+      "status-event-id",
+    );
+
+    expect(envelope.account_id).toBeNull();
+    expect(envelope.source).toBe("whatsapp");
+    // Server-side event_id rules: 8..200 chars of [A-Za-z0-9._:-].
+    expect(envelope.event_id.length).toBeGreaterThanOrEqual(8);
+    expect(envelope.event_id).toMatch(/^[A-Za-z0-9._:-]+$/);
+    expect(new Date(envelope.timestamp).toISOString()).toBe(envelope.timestamp);
+  });
+
+  it("generates server-acceptable event ids by default", () => {
+    const envelope = createEventEnvelope(
+      "2f1c0000-0000-4000-8000-000000000001",
+      "connection",
+      { state: "connected" },
+    );
+    expect(envelope.event_id).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
+    expect(envelope.event_id.length).toBeLessThanOrEqual(200);
   });
 });
 

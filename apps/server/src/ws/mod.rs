@@ -24,7 +24,10 @@ pub struct WsQuery {
 
 /// Validate the query token before the upgrade requirements are checked, so a
 /// caller without credentials gets `401` rather than `426`.
-pub struct WsAuth(pub Uuid);
+pub struct WsAuth {
+    pub user_id: Uuid,
+    pub token_hash: [u8; 32],
+}
 
 impl FromRequestParts<Arc<AppState>> for WsAuth {
     type Rejection = AppError;
@@ -42,7 +45,10 @@ impl FromRequestParts<Arc<AppState>> for WsAuth {
             .filter(|token| !token.is_empty())
             .ok_or_else(|| AppError::unauthorized("missing session token"))?;
         let session = state.auth.validate_token(token).await?;
-        Ok(Self(session.user.id))
+        Ok(Self {
+            user_id: session.user.id,
+            token_hash: session.token_hash,
+        })
     }
 }
 
@@ -57,6 +63,13 @@ pub struct ServerEvent {
 #[derive(Clone)]
 pub struct WsHub {
     sender: broadcast::Sender<ServerEvent>,
+    revoked: broadcast::Sender<RevokedSession>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RevokedSession {
+    pub user_id: Uuid,
+    pub token_hash: [u8; 32],
 }
 
 impl std::fmt::Debug for WsHub {
@@ -71,7 +84,8 @@ impl WsHub {
     #[must_use]
     pub fn new(capacity: usize) -> Self {
         let (sender, _) = broadcast::channel(capacity.max(1));
-        Self { sender }
+        let (revoked, _) = broadcast::channel(capacity.max(1));
+        Self { sender, revoked }
     }
 
     /// Serialize and publish an event. Events with no connected clients are
@@ -90,18 +104,35 @@ impl WsHub {
     pub fn subscribe(&self) -> broadcast::Receiver<ServerEvent> {
         self.sender.subscribe()
     }
+
+    /// Close every socket opened with this session token (logout, lock,
+    /// expiry). The socket loop also revalidates periodically as a fallback.
+    pub fn revoke_session(&self, user_id: Uuid, token_hash: [u8; 32]) {
+        let _ = self.revoked.send(RevokedSession {
+            user_id,
+            token_hash,
+        });
+    }
+
+    #[must_use]
+    pub fn subscribe_revocations(&self) -> broadcast::Receiver<RevokedSession> {
+        self.revoked.subscribe()
+    }
 }
 
 pub async fn handler(
-    WsAuth(user_id): WsAuth,
+    WsAuth {
+        user_id,
+        token_hash,
+    }: WsAuth,
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
 ) -> Result<Response, AppError> {
     let hub = state.ws.clone();
-    Ok(ws.on_upgrade(move |socket| handle_socket(socket, hub, user_id)))
+    Ok(ws.on_upgrade(move |socket| handle_socket(socket, hub, user_id, token_hash)))
 }
 
-async fn handle_socket(mut socket: WebSocket, hub: WsHub, user_id: Uuid) {
+async fn handle_socket(mut socket: WebSocket, hub: WsHub, user_id: Uuid, token_hash: [u8; 32]) {
     let ready = serde_json::json!({
         "type": "ready",
         "data": {
@@ -116,8 +147,16 @@ async fn handle_socket(mut socket: WebSocket, hub: WsHub, user_id: Uuid) {
     }
 
     let mut events = hub.subscribe();
+    let mut revocations = hub.subscribe_revocations();
     loop {
         tokio::select! {
+            revocation = revocations.recv() => {
+                match revocation {
+                    Ok(revoked) if revoked.user_id == user_id && revoked.token_hash == token_hash => break,
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
             incoming = socket.recv() => {
                 match incoming {
                     Some(Ok(Message::Text(text))) => {

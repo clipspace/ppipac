@@ -36,13 +36,13 @@ use crate::error::AppError;
 use crate::models::{
     from_ms, now_ms, to_ms, Chat, ChatKind, ChatWithLastMessage, Contact, DeliveryStatus,
     Direction, Media, MediaKind, Message, MessageKind, MessagePage, NewChat, NewContact, NewMedia,
-    NewMessage, Reaction, StorageMode, User, Vault,
+    NewMessage, Poll, PollVote, Reaction, Source, StorageMode, User, Vault,
 };
 
 const MESSAGES_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS chats (
         id TEXT PRIMARY KEY,
-        remote_id TEXT UNIQUE,
+        remote_id TEXT,
         title TEXT NOT NULL,
         kind TEXT NOT NULL,
         avatar_url TEXT,
@@ -50,6 +50,11 @@ const MESSAGES_SCHEMA: &[&str] = &[
         unread_count INTEGER NOT NULL DEFAULT 0,
         archived INTEGER NOT NULL DEFAULT 0,
         muted INTEGER NOT NULL DEFAULT 0,
+        source TEXT NOT NULL DEFAULT 'whatsapp',
+        account_id TEXT,
+        pinned INTEGER NOT NULL DEFAULT 0,
+        labels TEXT NOT NULL DEFAULT '[]',
+        draft TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
     )",
@@ -66,6 +71,12 @@ const MESSAGES_SCHEMA: &[&str] = &[
         view_once INTEGER NOT NULL DEFAULT 0,
         viewed_at INTEGER,
         thumbnail_available INTEGER NOT NULL DEFAULT 0,
+        expires_at INTEGER,
+        revealed_at INTEGER,
+        ephemeral INTEGER NOT NULL DEFAULT 0,
+        waveform TEXT,
+        transcription TEXT,
+        transcription_status TEXT,
         created_at INTEGER NOT NULL
     )",
     // `media_id` is an addition to the documented schema: the public Message
@@ -92,6 +103,13 @@ const MESSAGES_SCHEMA: &[&str] = &[
         status TEXT NOT NULL,
         raw_metadata TEXT,
         raw_metadata_enc INTEGER NOT NULL DEFAULT 0,
+        poll_json TEXT,
+        poll_enc INTEGER NOT NULL DEFAULT 0,
+        thread_id TEXT,
+        source TEXT NOT NULL DEFAULT 'whatsapp',
+        account_id TEXT,
+        revealed_at INTEGER,
+        starred INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         media_id TEXT REFERENCES media(id),
         UNIQUE(chat_id, remote_id)
@@ -121,21 +139,32 @@ const MESSAGES_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_messages_updated ON messages(updated_at)",
     "CREATE INDEX IF NOT EXISTS idx_chats_last_message_at ON chats(last_message_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_chats_updated ON chats(updated_at)",
+    "CREATE INDEX IF NOT EXISTS idx_chats_source_account ON chats(source, account_id)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_chats_account_remote \
+        ON chats(COALESCE(account_id, ''), remote_id) WHERE remote_id IS NOT NULL",
+    "CREATE INDEX IF NOT EXISTS idx_messages_source_account ON messages(source, account_id)",
+    "CREATE INDEX IF NOT EXISTS idx_messages_starred ON messages(starred) WHERE starred = 1",
     "CREATE INDEX IF NOT EXISTS idx_media_viewed_at ON media(viewed_at)",
     "CREATE INDEX IF NOT EXISTS idx_contacts_updated ON contacts(updated_at)",
 ];
 
 const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.sender_id, m.sender_name, \
     m.direction, m.kind, m.text, m.text_enc, m.timestamp, m.updated_at, m.edited_at, \
-    m.deleted_at, m.deleted_reason, m.view_once, m.viewed_at, m.reply_to, m.reactions, \
-    m.status, m.raw_metadata, m.raw_metadata_enc, m.created_at, m.media_id, \
+    m.deleted_at, m.deleted_reason, m.revealed_at, m.starred, m.view_once, m.viewed_at, \
+    m.reply_to, m.reactions, m.status, m.raw_metadata, m.raw_metadata_enc, m.poll_json, \
+    m.poll_enc, m.thread_id, m.source, m.account_id, m.created_at, m.media_id, \
     md.kind AS media_kind, md.mime_type AS media_mime_type, md.file_name AS media_file_name, \
     md.size_bytes AS media_size_bytes, md.width AS media_width, md.height AS media_height, \
-    md.duration_ms AS media_duration_ms, md.thumbnail_available AS media_thumbnail_available \
+    md.duration_ms AS media_duration_ms, md.thumbnail_available AS media_thumbnail_available, \
+    md.view_once AS media_view_once, md.viewed_at AS media_viewed_at, \
+    md.expires_at AS media_expires_at, md.revealed_at AS media_revealed_at, \
+    md.ephemeral AS media_ephemeral, md.waveform AS media_waveform, \
+    md.transcription AS media_transcription, \
+    md.transcription_status AS media_transcription_status \
     FROM messages m LEFT JOIN media md ON md.id = m.media_id";
 
 const CHAT_COLUMNS: &str = "id, remote_id, title, kind, avatar_url, last_message_at, \
-    unread_count, archived, muted, updated_at";
+    unread_count, archived, muted, source, account_id, pinned, labels, draft, updated_at";
 
 /// Longest thumbnail edge in pixels.
 const THUMBNAIL_MAX_EDGE: u32 = 512;
@@ -286,6 +315,24 @@ impl UserPaths {
     }
 
     #[must_use]
+    pub fn accounts_dir(&self) -> PathBuf {
+        self.root.join("accounts")
+    }
+
+    /// Per-account credentials live in `accounts/<account_id>/credentials.enc`.
+    #[must_use]
+    pub fn account_credentials(&self, account_id: &Uuid) -> PathBuf {
+        self.accounts_dir()
+            .join(account_id.to_string())
+            .join("credentials.enc")
+    }
+
+    pub fn ensure_account_dir(&self, account_id: &Uuid) -> Result<(), AppError> {
+        create_dir_private(&self.accounts_dir().join(account_id.to_string()))?;
+        Ok(())
+    }
+
+    #[must_use]
     pub fn media_file(&self, media_id: &str) -> Option<PathBuf> {
         // Media ids are opaque server-generated UUIDs; refuse anything that
         // could escape the media directory if that ever changes.
@@ -314,11 +361,12 @@ impl UserPaths {
         self.whatsapp_dir().join("creds.enc")
     }
 
-    /// Create the user root, media, and whatsapp directories with `0700`.
+    /// Create the user root, media, whatsapp, and accounts directories with `0700`.
     pub fn ensure(&self) -> Result<(), AppError> {
         create_dir_private(&self.root)?;
         create_dir_private(&self.media_dir())?;
         create_dir_private(&self.whatsapp_dir())?;
+        create_dir_private(&self.accounts_dir())?;
         Ok(())
     }
 }
@@ -533,10 +581,14 @@ impl UserStorage {
 
     pub async fn upsert_chat(&self, new: NewChat) -> Result<Chat, AppError> {
         let id = if let Some(remote_id) = &new.remote_id {
-            let row = sqlx::query("SELECT id FROM chats WHERE remote_id = ?")
-                .bind(remote_id)
-                .fetch_optional(&self.pool)
-                .await?;
+            let row = sqlx::query(
+                "SELECT id FROM chats WHERE remote_id = ? \
+                 AND COALESCE(account_id, '') = COALESCE(?, '')",
+            )
+            .bind(remote_id)
+            .bind(new.account_id.map(|id| id.to_string()))
+            .fetch_optional(&self.pool)
+            .await?;
             match row {
                 Some(row) => {
                     let id: String = row.try_get("id")?;
@@ -553,8 +605,9 @@ impl UserStorage {
         let now = now_ms();
         let result = sqlx::query(
             "INSERT INTO chats \
-             (id, remote_id, title, kind, avatar_url, last_message_at, unread_count, archived, muted, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 0, ?, ?) \
+             (id, remote_id, title, kind, avatar_url, last_message_at, unread_count, archived, muted, \
+              source, account_id, pinned, labels, draft, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 0, ?, ?, 0, '[]', NULL, ?, ?) \
              ON CONFLICT(id) DO UPDATE SET \
                remote_id = COALESCE(excluded.remote_id, chats.remote_id), \
                title = CASE \
@@ -565,6 +618,8 @@ impl UserStorage {
                END, \
                kind = excluded.kind, \
                avatar_url = COALESCE(excluded.avatar_url, chats.avatar_url), \
+               source = excluded.source, \
+               account_id = COALESCE(excluded.account_id, chats.account_id), \
                updated_at = excluded.updated_at",
         )
         .bind(id.to_string())
@@ -572,6 +627,8 @@ impl UserStorage {
         .bind(&new.title)
         .bind(new.kind.as_str())
         .bind(new.avatar_url.as_deref())
+        .bind(new.source.as_str())
+        .bind(new.account_id.map(|id| id.to_string()))
         .bind(now)
         .bind(now)
         .execute(&self.pool)
@@ -607,12 +664,55 @@ impl UserStorage {
         row.as_ref().map(chat_from_row).transpose()
     }
 
-    pub async fn list_chats_with_last_message(&self) -> Result<Vec<ChatWithLastMessage>, AppError> {
+    /// Account-scoped lookup. Bridge events must use this so account A cannot
+    /// touch a chat that happens to share a remote id with account B.
+    pub async fn get_chat_by_remote_id_scoped(
+        &self,
+        remote_id: &str,
+        account_id: Option<Uuid>,
+    ) -> Result<Option<Chat>, AppError> {
         let query = format!(
-            "SELECT {CHAT_COLUMNS} FROM chats \
-             ORDER BY last_message_at IS NULL, last_message_at DESC, id ASC"
+            "SELECT {CHAT_COLUMNS} FROM chats WHERE remote_id = ? \
+             AND COALESCE(account_id, '') = COALESCE(?, '')"
         );
-        let rows = sqlx::query(&query).fetch_all(&self.pool).await?;
+        let row = sqlx::query(&query)
+            .bind(remote_id)
+            .bind(account_id.map(|id| id.to_string()))
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref().map(chat_from_row).transpose()
+    }
+
+    pub async fn list_chats_with_last_message(&self) -> Result<Vec<ChatWithLastMessage>, AppError> {
+        self.list_chats_with_last_message_filtered(None, None).await
+    }
+
+    /// Filtered chat list for the unified inbox. `source` and `account_id` are
+    /// optional; both are applied with `AND`.
+    pub async fn list_chats_with_last_message_filtered(
+        &self,
+        source: Option<Source>,
+        account_id: Option<Uuid>,
+    ) -> Result<Vec<ChatWithLastMessage>, AppError> {
+        let mut sql = format!("SELECT {CHAT_COLUMNS} FROM chats WHERE 1 = 1");
+        if source.is_some() {
+            sql.push_str(" AND source = ?");
+        }
+        if account_id.is_some() {
+            sql.push_str(" AND account_id = ?");
+        }
+        sql.push_str(
+            " ORDER BY pinned DESC, last_message_at IS NULL, last_message_at DESC, id ASC",
+        );
+
+        let mut query = sqlx::query(&sql);
+        if let Some(source) = source {
+            query = query.bind(source.as_str());
+        }
+        if let Some(account_id) = account_id {
+            query = query.bind(account_id.to_string());
+        }
+        let rows = query.fetch_all(&self.pool).await?;
 
         let mut chats = Vec::with_capacity(rows.len());
         for row in &rows {
@@ -670,7 +770,7 @@ impl UserStorage {
 
     /// Update mutable chat metadata. `avatar_url = Some(None)` clears the
     /// avatar; `None` leaves it unchanged.
-    #[allow(clippy::option_option)]
+    #[allow(clippy::option_option, clippy::too_many_arguments)]
     pub async fn update_chat_meta(
         &self,
         chat_id: Uuid,
@@ -678,6 +778,9 @@ impl UserStorage {
         avatar_url: Option<Option<&str>>,
         archived: Option<bool>,
         muted: Option<bool>,
+        pinned: Option<bool>,
+        labels: Option<Vec<String>>,
+        draft: Option<Option<String>>,
     ) -> Result<Chat, AppError> {
         let chat = self
             .get_chat(chat_id)
@@ -690,15 +793,23 @@ impl UserStorage {
         };
         let archived = archived.unwrap_or(chat.archived);
         let muted = muted.unwrap_or(chat.muted);
+        let pinned = pinned.unwrap_or(chat.pinned);
+        let labels = labels.unwrap_or(chat.labels);
+        let draft = draft.unwrap_or(chat.draft);
+        let labels_json = serde_json::to_string(&labels)
+            .map_err(|error| AppError::internal(format_args!("invalid labels: {error}")))?;
 
         sqlx::query(
-            "UPDATE chats SET title = ?, avatar_url = ?, archived = ?, muted = ?, updated_at = ? \
-             WHERE id = ?",
+            "UPDATE chats SET title = ?, avatar_url = ?, archived = ?, muted = ?, pinned = ?, \
+             labels = ?, draft = ?, updated_at = ? WHERE id = ?",
         )
         .bind(&title)
         .bind(avatar_url.as_deref())
         .bind(i64::from(archived))
         .bind(i64::from(muted))
+        .bind(i64::from(pinned))
+        .bind(&labels_json)
+        .bind(draft.as_deref())
         .bind(now_ms())
         .bind(chat_id.to_string())
         .execute(&self.pool)
@@ -734,6 +845,16 @@ impl UserStorage {
                 self.encrypt_text("message.raw_metadata", id, Some(&serialized))?
             }
         };
+        let (poll_json, poll_enc) = match new.poll.as_ref() {
+            None => (None, 0),
+            Some(poll) => {
+                let mut poll = poll.clone();
+                poll.recompute_totals();
+                let serialized = serde_json::to_string(&poll)
+                    .map_err(|error| AppError::bad_request(format!("invalid poll: {error}")))?;
+                self.encrypt_text("message.poll", id, Some(&serialized))?
+            }
+        };
         let now = now_ms();
         let timestamp = to_ms(new.timestamp);
 
@@ -741,8 +862,9 @@ impl UserStorage {
             "INSERT INTO messages \
              (id, chat_id, remote_id, sender_id, sender_name, direction, kind, text, text_enc, \
               timestamp, edited_at, deleted_at, deleted_reason, view_once, viewed_at, reply_to, \
-              reactions, status, raw_metadata, raw_metadata_enc, created_at, updated_at, media_id) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL, ?, '[]', ?, ?, ?, ?, ?, ?)",
+              reactions, status, raw_metadata, raw_metadata_enc, created_at, updated_at, media_id, \
+              poll_json, poll_enc, thread_id, source, account_id, revealed_at, starred) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)",
         )
         .bind(id.to_string())
         .bind(new.chat_id.to_string())
@@ -762,6 +884,11 @@ impl UserStorage {
         .bind(now)
         .bind(now)
         .bind(new.media_id.map(|id| id.to_string()))
+        .bind(poll_json.as_deref())
+        .bind(poll_enc)
+        .bind(new.thread_id.as_deref())
+        .bind(new.source.as_str())
+        .bind(new.account_id.map(|id| id.to_string()))
         .execute(&self.pool)
         .await;
 
@@ -1125,6 +1252,333 @@ impl UserStorage {
         Ok(())
     }
 
+    /// Mark an owner reveal of deleted/view-once content. Returns the message
+    /// with content still available; callers decide what to show.
+    pub async fn mark_revealed(
+        &self,
+        id: Uuid,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Message, AppError> {
+        let result =
+            sqlx::query("UPDATE messages SET revealed_at = ?, updated_at = ? WHERE id = ?")
+                .bind(to_ms(at))
+                .bind(now_ms())
+                .bind(id.to_string())
+                .execute(&self.pool)
+                .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("message not found"));
+        }
+        self.get_message(id)
+            .await?
+            .ok_or_else(|| AppError::internal("message disappeared after reveal"))
+    }
+
+    pub async fn set_starred(&self, id: Uuid, starred: bool) -> Result<Message, AppError> {
+        let result = sqlx::query("UPDATE messages SET starred = ?, updated_at = ? WHERE id = ?")
+            .bind(i64::from(starred))
+            .bind(now_ms())
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("message not found"));
+        }
+        self.get_message(id)
+            .await?
+            .ok_or_else(|| AppError::internal("message disappeared after star"))
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Polls                                                                 */
+    /* --------------------------------------------------------------------- */
+
+    pub async fn get_poll(&self, message_id: Uuid) -> Result<Option<Poll>, AppError> {
+        let message = self
+            .get_message(message_id)
+            .await?
+            .ok_or_else(|| AppError::not_found("message not found"))?;
+        Ok(message.poll)
+    }
+
+    /// Persist a poll state (already recomputed by the caller for local votes).
+    pub async fn set_poll(&self, id: Uuid, poll: &Poll) -> Result<Message, AppError> {
+        let mut poll = poll.clone();
+        poll.recompute_totals();
+        let serialized = serde_json::to_string(&poll)
+            .map_err(|error| AppError::bad_request(format!("invalid poll: {error}")))?;
+        let (poll_json, poll_enc) = self.encrypt_text("message.poll", id, Some(&serialized))?;
+        let result = sqlx::query(
+            "UPDATE messages SET poll_json = ?, poll_enc = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(poll_json.as_deref())
+        .bind(poll_enc)
+        .bind(now_ms())
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("message not found"));
+        }
+        self.get_message(id)
+            .await?
+            .ok_or_else(|| AppError::internal("message disappeared after poll update"))
+    }
+
+    /// Record a local poll vote. Native polls are rejected unless the caller
+    /// explicitly says the network allows bot voting.
+    pub async fn vote_poll(
+        &self,
+        message_id: Uuid,
+        option_ids: &[String],
+        voter_id: &str,
+        voter_name: Option<&str>,
+        native_vote_supported: bool,
+    ) -> Result<(Message, Poll), AppError> {
+        let message = self
+            .get_message(message_id)
+            .await?
+            .ok_or_else(|| AppError::not_found("message not found"))?;
+        let mut poll = message
+            .poll
+            .clone()
+            .ok_or_else(|| AppError::not_found("message has no poll"))?;
+        let at = crate::models::now();
+        if poll.closed || poll.is_expired(at) {
+            return Err(AppError::poll_closed("poll is closed"));
+        }
+        if poll.native && !native_vote_supported {
+            return Err(AppError::unsupported_capability(
+                "this source does not allow bot voting on native polls",
+            ));
+        }
+        if poll.votes.iter().any(|vote| vote.voter_id == voter_id) {
+            return Err(AppError::already_voted("you have already voted"));
+        }
+
+        let mut unique = Vec::new();
+        for option_id in option_ids {
+            if !unique.contains(option_id) {
+                unique.push(option_id.clone());
+            }
+        }
+        if unique.is_empty() {
+            return Err(AppError::bad_request("option_ids cannot be empty"));
+        }
+        if !poll.multiple && unique.len() > 1 {
+            return Err(AppError::bad_request("this poll accepts a single option"));
+        }
+        for option_id in &unique {
+            if !poll.options.iter().any(|option| &option.id == option_id) {
+                return Err(AppError::bad_request("unknown option id"));
+            }
+        }
+
+        for option_id in unique {
+            poll.votes.push(PollVote {
+                option_id,
+                voter_id: voter_id.to_owned(),
+                voter_name: voter_name.map(str::to_owned),
+                at,
+            });
+        }
+        let message = self.set_poll(message_id, &poll).await?;
+        let poll = message
+            .poll
+            .clone()
+            .ok_or_else(|| AppError::internal("poll disappeared after vote"))?;
+        Ok((message, poll))
+    }
+
+    /// Close a poll. Idempotent: closing an already-closed poll returns it.
+    pub async fn close_poll(&self, message_id: Uuid) -> Result<(Message, Poll), AppError> {
+        let message = self
+            .get_message(message_id)
+            .await?
+            .ok_or_else(|| AppError::not_found("message not found"))?;
+        let mut poll = message
+            .poll
+            .clone()
+            .ok_or_else(|| AppError::not_found("message has no poll"))?;
+        if poll.closed {
+            return Ok((message, poll));
+        }
+        poll.closed = true;
+        let message = self.set_poll(message_id, &poll).await?;
+        let poll = message
+            .poll
+            .clone()
+            .ok_or_else(|| AppError::internal("poll disappeared after close"))?;
+        Ok((message, poll))
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Account credentials                                                   */
+    /* --------------------------------------------------------------------- */
+
+    /// Write a bridge account credential blob. Encrypted users get the
+    /// `credentials.enc` file encrypted with an AAD bound to user, account, and
+    /// source. Plain users get JSON on disk, consistent with WhatsApp creds.
+    pub fn write_account_credentials(
+        &self,
+        account_id: Uuid,
+        source: Source,
+        credentials: &Value,
+    ) -> Result<(), AppError> {
+        let bytes = serde_json::to_vec(credentials)
+            .map_err(|error| AppError::bad_request(format!("invalid credentials: {error}")))?;
+        let stored = match self.mode {
+            StorageMode::Plain => bytes,
+            StorageMode::Encrypted => {
+                let aad = self.account_credentials_aad(account_id, source);
+                crypto::encrypt_file(self.key()?, &aad, &bytes)
+            }
+        };
+        self.paths.ensure_account_dir(&account_id)?;
+        atomic_write_private(&self.paths.account_credentials(&account_id), &stored)?;
+        Ok(())
+    }
+
+    pub fn read_account_credentials(
+        &self,
+        account_id: Uuid,
+        source: Source,
+    ) -> Result<Value, AppError> {
+        let path = self.paths.account_credentials(&account_id);
+        let stored = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(AppError::bad_request(
+                    "account credentials are missing; reconnect the account",
+                ));
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let plaintext = match self.mode {
+            StorageMode::Plain => stored,
+            StorageMode::Encrypted => {
+                let aad = self.account_credentials_aad(account_id, source);
+                crypto::decrypt_file(self.key()?, &aad, &stored).map_err(|error| {
+                    AppError::internal(format_args!(
+                        "could not decrypt account credentials: {error}"
+                    ))
+                })?
+            }
+        };
+        serde_json::from_slice(&plaintext).map_err(|error| {
+            AppError::internal(format_args!("invalid account credentials: {error}"))
+        })
+    }
+
+    pub fn delete_account_credentials(&self, account_id: Uuid) -> Result<(), AppError> {
+        let path = self.paths.account_credentials(&account_id);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        let dir = self.paths.accounts_dir().join(account_id.to_string());
+        let _ = std::fs::remove_dir(dir);
+        Ok(())
+    }
+
+    fn account_credentials_aad(&self, account_id: Uuid, source: Source) -> String {
+        // AAD binds user (username), account (record id), and source (field).
+        crypto::aad(
+            &self.username,
+            &format!("account.credentials.{}", source.as_str()),
+            &account_id.to_string(),
+        )
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Search and export                                                     */
+    /* --------------------------------------------------------------------- */
+
+    /// Decrypted, owner-only message search. Candidates are narrowed in SQL
+    /// before decrypting; deleted content is excluded unless requested.
+    pub async fn search_messages(
+        &self,
+        query: &str,
+        source: Option<Source>,
+        account_id: Option<Uuid>,
+        limit: u32,
+        include_deleted: bool,
+    ) -> Result<Vec<Message>, AppError> {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() {
+            return Err(AppError::bad_request("search query cannot be empty"));
+        }
+        let limit = i64::from(limit.clamp(1, 200));
+        let mut sql = format!("{MESSAGE_SELECT} WHERE 1 = 1");
+        if !include_deleted {
+            sql.push_str(" AND m.deleted_at IS NULL");
+        }
+        if source.is_some() {
+            sql.push_str(" AND m.source = ?");
+        }
+        if account_id.is_some() {
+            sql.push_str(" AND m.account_id = ?");
+        }
+        sql.push_str(" ORDER BY m.timestamp DESC, m.id DESC LIMIT ?");
+
+        let mut db_query = sqlx::query(&sql);
+        if let Some(source) = source {
+            db_query = db_query.bind(source.as_str());
+        }
+        if let Some(account_id) = account_id {
+            db_query = db_query.bind(account_id.to_string());
+        }
+        let rows = db_query.bind(limit).fetch_all(&self.pool).await?;
+
+        let mut messages = Vec::new();
+        for row in &rows {
+            let message = self.message_from_row(row)?;
+            if message
+                .text
+                .as_deref()
+                .is_some_and(|text| text.to_lowercase().contains(&needle))
+            {
+                messages.push(message);
+            }
+        }
+        Ok(messages)
+    }
+
+    /// All messages in a chat, oldest first, for owner-triggered export.
+    pub async fn export_messages(
+        &self,
+        chat_id: Uuid,
+        include_deleted: bool,
+    ) -> Result<Vec<Message>, AppError> {
+        let query =
+            format!("{MESSAGE_SELECT} WHERE m.chat_id = ? ORDER BY m.timestamp ASC, m.id ASC");
+        let rows = sqlx::query(&query)
+            .bind(chat_id.to_string())
+            .fetch_all(&self.pool)
+            .await?;
+        let mut messages = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let mut message = self.message_from_row(row)?;
+            if !include_deleted {
+                hide_deleted_content(&mut message);
+            }
+            messages.push(message);
+        }
+        Ok(messages)
+    }
+
+    /// Conservative placeholder for a local poll's readable network message.
+    #[must_use]
+    pub fn poll_summary(poll: &Poll) -> String {
+        let mut text = format!("Poll: {}\n", poll.question);
+        for (index, option) in poll.options.iter().enumerate() {
+            text.push_str(&format!("{}. {}\n", index + 1, option.text));
+        }
+        text.push_str("Vote in ppipac.");
+        text
+    }
+
     /* --------------------------------------------------------------------- */
     /* Media                                                                 */
     /* --------------------------------------------------------------------- */
@@ -1145,11 +1599,17 @@ impl UserStorage {
         atomic_write_private(&path, &stored)?;
 
         let now = now_ms();
+        let waveform = new.waveform.as_ref().map(|peaks| {
+            serde_json::to_string(peaks)
+                .map_err(|error| AppError::bad_request(format!("invalid waveform: {error}")))
+        });
+        let waveform = waveform.transpose()?;
         let result = sqlx::query(
             "INSERT INTO media \
              (id, kind, mime_type, file_name, size_bytes, width, height, duration_ms, sha256, \
-              view_once, viewed_at, thumbnail_available, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?)",
+              view_once, viewed_at, thumbnail_available, expires_at, revealed_at, ephemeral, \
+              waveform, transcription, transcription_status, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, NULL, ?, ?, ?, ?, ?)",
         )
         .bind(id.to_string())
         .bind(new.kind.as_str())
@@ -1161,6 +1621,11 @@ impl UserStorage {
         .bind(new.duration_ms.and_then(|value| i64::try_from(value).ok()))
         .bind(&sha256)
         .bind(i64::from(new.view_once))
+        .bind(new.expires_at.map(to_ms))
+        .bind(i64::from(new.ephemeral))
+        .bind(waveform.as_deref())
+        .bind(new.transcription.as_deref())
+        .bind(new.transcription_status.as_deref())
         .bind(now)
         .execute(&self.pool)
         .await;
@@ -1182,7 +1647,8 @@ impl UserStorage {
     pub async fn get_media(&self, id: Uuid) -> Result<Option<Media>, AppError> {
         let row = sqlx::query(
             "SELECT id, kind, mime_type, file_name, size_bytes, width, height, duration_ms, \
-             sha256, view_once, viewed_at, thumbnail_available, created_at \
+             sha256, view_once, viewed_at, thumbnail_available, expires_at, revealed_at, ephemeral, \
+             waveform, transcription, transcription_status, created_at \
              FROM media WHERE id = ?",
         )
         .bind(id.to_string())
@@ -1219,10 +1685,35 @@ impl UserStorage {
         Ok((media, plaintext))
     }
 
+    /// True when a message on this account references the media row. Internal
+    /// account-scoped media routes use this instead of trusting `media_id` alone.
+    pub async fn media_belongs_to_account(
+        &self,
+        media_id: Uuid,
+        account_id: Uuid,
+    ) -> Result<bool, AppError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM messages WHERE media_id = ? AND account_id = ?",
+        )
+        .bind(media_id.to_string())
+        .bind(account_id.to_string())
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(count > 0)
+    }
+
     /// Generate and persist a bounded thumbnail for an uploaded image. Failures
     /// are non-fatal: the media row simply reports `thumbnail_available: false`.
     async fn store_thumbnail(&self, id: Uuid, mime_type: &str, bytes: &[u8]) {
-        let Some(thumbnail) = generate_thumbnail(mime_type, bytes) else {
+        // Decoding is CPU/memory intensive; keep it off the async worker and
+        // enforce strict dimension/allocation limits to stop decompression bombs.
+        let mime = mime_type.to_owned();
+        let source = bytes.to_vec();
+        let thumbnail = tokio::task::spawn_blocking(move || generate_thumbnail(&mime, &source))
+            .await
+            .ok()
+            .flatten();
+        let Some(thumbnail) = thumbnail else {
             return;
         };
         let stored = match self.mode {
@@ -1455,6 +1946,19 @@ impl UserStorage {
             let height: Option<i64> = row.try_get("media_height")?;
             let duration_ms: Option<i64> = row.try_get("media_duration_ms")?;
             let thumbnail_available: Option<i64> = row.try_get("media_thumbnail_available")?;
+            let media_view_once: Option<i64> = row.try_get("media_view_once")?;
+            let media_viewed_at: Option<i64> = row.try_get("media_viewed_at")?;
+            let media_expires_at: Option<i64> = row.try_get("media_expires_at")?;
+            let media_revealed_at: Option<i64> = row.try_get("media_revealed_at")?;
+            let media_ephemeral: Option<i64> = row.try_get("media_ephemeral")?;
+            let media_waveform: Option<String> = row.try_get("media_waveform")?;
+            let media_waveform: Option<Vec<u32>> = media_waveform
+                .map(|value| {
+                    serde_json::from_str(&value).map_err(|error| {
+                        AppError::internal(format_args!("invalid media waveform: {error}"))
+                    })
+                })
+                .transpose()?;
             Some(crate::models::MediaRef {
                 id: media_id,
                 kind: media_kind,
@@ -1465,6 +1969,14 @@ impl UserStorage {
                 height: height.and_then(|value| u32::try_from(value).ok()),
                 duration_ms: duration_ms.and_then(|value| u64::try_from(value).ok()),
                 thumbnail_available: thumbnail_available.unwrap_or(0) != 0,
+                expires_at: media_expires_at.map(from_ms),
+                view_once: media_view_once.unwrap_or(0) != 0,
+                viewed_at: media_viewed_at.map(from_ms),
+                revealed_at: media_revealed_at.map(from_ms),
+                ephemeral: media_ephemeral.unwrap_or(0) != 0,
+                waveform: media_waveform,
+                transcription: row.try_get("media_transcription")?,
+                transcription_status: row.try_get("media_transcription_status")?,
             })
         } else {
             None
@@ -1501,6 +2013,33 @@ impl UserStorage {
             })
             .transpose()?;
 
+        let revealed_at: Option<i64> = row.try_get("revealed_at")?;
+        let starred: i64 = row.try_get("starred")?;
+        let poll_json: Option<String> = row.try_get("poll_json")?;
+        let poll_enc: i64 = row.try_get("poll_enc")?;
+        let poll_json = self.decrypt_text("message.poll", id, poll_json, poll_enc)?;
+        let poll: Option<Poll> = poll_json
+            .map(|value| {
+                let mut poll: Poll = serde_json::from_str(&value).map_err(|error| {
+                    AppError::internal(format_args!("invalid poll JSON: {error}"))
+                })?;
+                poll.recompute_totals();
+                Ok::<Poll, AppError>(poll)
+            })
+            .transpose()?;
+        let thread_id: Option<String> = row.try_get("thread_id")?;
+        let source: String = row.try_get("source")?;
+        let source =
+            Source::parse(&source).ok_or_else(|| AppError::internal("invalid message source"))?;
+        let account_id: Option<String> = row.try_get("account_id")?;
+        let account_id = account_id
+            .map(|value| {
+                Uuid::parse_str(&value).map_err(|error| {
+                    AppError::internal(format_args!("invalid account id: {error}"))
+                })
+            })
+            .transpose()?;
+
         Ok(Message {
             id,
             chat_id,
@@ -1515,12 +2054,18 @@ impl UserStorage {
             deleted: deleted_at.is_some(),
             deleted_at: deleted_at.map(from_ms),
             deleted_reason,
+            revealed_at: revealed_at.map(from_ms),
+            starred: starred != 0,
             view_once: view_once != 0,
             viewed_at: viewed_at.map(from_ms),
             reply_to: reply_to?,
             reactions,
             status,
             raw_metadata,
+            poll,
+            thread_id,
+            source,
+            account_id,
         })
     }
 }
@@ -1548,6 +2093,18 @@ fn chat_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Chat, AppError> {
     let unread_count: i64 = row.try_get("unread_count")?;
     let archived: i64 = row.try_get("archived")?;
     let muted: i64 = row.try_get("muted")?;
+    let pinned: i64 = row.try_get("pinned")?;
+    let source: String = row.try_get("source")?;
+    let source = Source::parse(&source).ok_or_else(|| AppError::internal("invalid chat source"))?;
+    let account_id: Option<String> = row.try_get("account_id")?;
+    let account_id = account_id
+        .map(|value| {
+            Uuid::parse_str(&value)
+                .map_err(|error| AppError::internal(format_args!("invalid account id: {error}")))
+        })
+        .transpose()?;
+    let labels: String = row.try_get("labels")?;
+    let labels: Vec<String> = serde_json::from_str(&labels).unwrap_or_default();
     let updated_at: i64 = row.try_get("updated_at")?;
     Ok(Chat {
         id,
@@ -1559,6 +2116,11 @@ fn chat_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Chat, AppError> {
         unread_count: u32::try_from(unread_count).unwrap_or(0),
         archived: archived != 0,
         muted: muted != 0,
+        pinned: pinned != 0,
+        labels,
+        draft: row.try_get("draft")?,
+        source,
+        account_id,
         updated_at: from_ms(updated_at),
     })
 }
@@ -1577,6 +2139,16 @@ fn media_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Media, AppError> {
     let viewed_at: Option<i64> = row.try_get("viewed_at")?;
     let thumbnail_available: i64 = row.try_get("thumbnail_available")?;
     let created_at: i64 = row.try_get("created_at")?;
+    let expires_at: Option<i64> = row.try_get("expires_at")?;
+    let revealed_at: Option<i64> = row.try_get("revealed_at")?;
+    let ephemeral: i64 = row.try_get("ephemeral")?;
+    let waveform: Option<String> = row.try_get("waveform")?;
+    let waveform: Option<Vec<u32>> = waveform
+        .map(|value| {
+            serde_json::from_str(&value)
+                .map_err(|error| AppError::internal(format_args!("invalid waveform: {error}")))
+        })
+        .transpose()?;
     Ok(Media {
         id,
         kind,
@@ -1591,6 +2163,12 @@ fn media_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Media, AppError> {
         viewed_at: viewed_at.map(from_ms),
         thumbnail_available: thumbnail_available != 0,
         created_at: from_ms(created_at),
+        expires_at: expires_at.map(from_ms),
+        revealed_at: revealed_at.map(from_ms),
+        ephemeral: ephemeral != 0,
+        waveform,
+        transcription: row.try_get("transcription")?,
+        transcription_status: row.try_get("transcription_status")?,
     })
 }
 
@@ -1611,7 +2189,15 @@ fn generate_thumbnail(mime_type: &str, bytes: &[u8]) -> Option<Vec<u8>> {
     {
         return None;
     }
-    let image = image::load_from_memory(bytes).ok()?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
     let thumbnail = image.thumbnail(THUMBNAIL_MAX_EDGE, THUMBNAIL_MAX_EDGE);
     let rgb = thumbnail.to_rgb8();
     let mut output = Vec::new();
@@ -1626,7 +2212,7 @@ fn generate_thumbnail(mime_type: &str, bytes: &[u8]) -> Option<Vec<u8>> {
     Some(output)
 }
 
-fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+pub fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
         Some("image/jpeg")
     } else if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
@@ -1666,24 +2252,44 @@ async fn open_messages_pool(path: &Path) -> Result<SqlitePool, AppError> {
     Ok(pool)
 }
 
-/// Add the `updated_at` sync column to databases created before it existed.
-///
-/// New databases get the column from [`MESSAGES_SCHEMA`]; existing ones need an
-/// `ALTER TABLE`. The backfill uses the best available change time so clients
-/// that sync from an old cursor still see every row once.
+/// Add columns introduced by later releases. The fresh schema in
+/// [`MESSAGES_SCHEMA`] already has them; existing databases need `ALTER TABLE`.
 async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
-    let columns = sqlx::query("PRAGMA table_info(messages)")
-        .fetch_all(pool)
-        .await?;
-    let has_updated_at = columns.iter().any(|row| {
-        row.try_get::<String, _>("name")
-            .is_ok_and(|name| name == "updated_at")
-    });
+    // Chats: multi-bridge source/account and product state.
+    for (name, definition) in [
+        ("source", "TEXT NOT NULL DEFAULT 'whatsapp'"),
+        ("account_id", "TEXT"),
+        ("pinned", "INTEGER NOT NULL DEFAULT 0"),
+        ("labels", "TEXT NOT NULL DEFAULT '[]'"),
+        ("draft", "TEXT"),
+    ] {
+        ensure_column(pool, "chats", name, definition).await?;
+    }
 
-    if !has_updated_at {
-        sqlx::query("ALTER TABLE messages ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0")
-            .execute(pool)
-            .await?;
+    // Messages: sync column, polls, threads, source/account, reveal/star.
+    for (name, definition) in [
+        ("updated_at", "INTEGER NOT NULL DEFAULT 0"),
+        ("poll_json", "TEXT"),
+        ("poll_enc", "INTEGER NOT NULL DEFAULT 0"),
+        ("thread_id", "TEXT"),
+        ("source", "TEXT NOT NULL DEFAULT 'whatsapp'"),
+        ("account_id", "TEXT"),
+        ("revealed_at", "INTEGER"),
+        ("starred", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        ensure_column(pool, "messages", name, definition).await?;
+    }
+
+    // Media: ephemeral/view-once and voice metadata.
+    for (name, definition) in [
+        ("expires_at", "INTEGER"),
+        ("revealed_at", "INTEGER"),
+        ("ephemeral", "INTEGER NOT NULL DEFAULT 0"),
+        ("waveform", "TEXT"),
+        ("transcription", "TEXT"),
+        ("transcription_status", "TEXT"),
+    ] {
+        ensure_column(pool, "media", name, definition).await?;
     }
 
     sqlx::query(
@@ -1693,6 +2299,91 @@ async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
     )
     .execute(pool)
     .await?;
+
+    migrate_chats_uniqueness(pool).await?;
+    Ok(())
+}
+
+/// Older databases declared `chats.remote_id UNIQUE` globally. Rebuild the
+/// table so uniqueness is `(account_id, remote_id)` instead. Two concurrent
+/// accounts may legitimately share a remote id.
+async fn migrate_chats_uniqueness(pool: &SqlitePool) -> Result<(), AppError> {
+    let schema: Option<String> =
+        sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'chats'")
+            .fetch_optional(pool)
+            .await?;
+    let Some(schema) = schema else {
+        return Ok(());
+    };
+    if !schema.contains("remote_id TEXT UNIQUE") {
+        return Ok(());
+    }
+
+    let mut conn = pool.acquire().await?;
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        "CREATE TABLE chats_scoped (
+            id TEXT PRIMARY KEY,
+            remote_id TEXT,
+            title TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            avatar_url TEXT,
+            last_message_at INTEGER,
+            unread_count INTEGER NOT NULL DEFAULT 0,
+            archived INTEGER NOT NULL DEFAULT 0,
+            muted INTEGER NOT NULL DEFAULT 0,
+            source TEXT NOT NULL DEFAULT 'whatsapp',
+            account_id TEXT,
+            pinned INTEGER NOT NULL DEFAULT 0,
+            labels TEXT NOT NULL DEFAULT '[]',
+            draft TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )",
+    )
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "INSERT INTO chats_scoped \
+         (id, remote_id, title, kind, avatar_url, last_message_at, unread_count, archived, \
+          muted, source, account_id, pinned, labels, draft, created_at, updated_at) \
+         SELECT id, remote_id, title, kind, avatar_url, last_message_at, unread_count, archived, \
+          muted, source, account_id, pinned, labels, draft, created_at, updated_at FROM chats",
+    )
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("DROP TABLE chats").execute(&mut *conn).await?;
+    sqlx::query("ALTER TABLE chats_scoped RENAME TO chats")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("PRAGMA foreign_keys = ON")
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+async fn ensure_column(
+    pool: &SqlitePool,
+    table: &str,
+    name: &str,
+    definition: &str,
+) -> Result<(), AppError> {
+    let columns = sqlx::query(&format!("PRAGMA table_info({table})"))
+        .fetch_all(pool)
+        .await?;
+    let exists = columns.iter().any(|row| {
+        row.try_get::<String, _>("name")
+            .is_ok_and(|column| column == name)
+    });
+    if !exists {
+        sqlx::query(&format!(
+            "ALTER TABLE {table} ADD COLUMN {name} {definition}"
+        ))
+        .execute(pool)
+        .await?;
+    }
     Ok(())
 }
 
@@ -1802,6 +2493,8 @@ mod tests {
                 title: title.to_owned(),
                 kind: ChatKind::Direct,
                 avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
             })
             .await
             .expect("chat")
@@ -1823,6 +2516,10 @@ mod tests {
             reply_to: None,
             status: DeliveryStatus::Delivered,
             raw_metadata: None,
+            poll: None,
+            thread_id: None,
+            source: Source::Whatsapp,
+            account_id: None,
         }
     }
 
@@ -1903,6 +2600,11 @@ mod tests {
                     height: Some(20),
                     duration_ms: None,
                     view_once: true,
+                    ephemeral: false,
+                    expires_at: None,
+                    waveform: None,
+                    transcription: None,
+                    transcription_status: None,
                 },
                 &media_bytes,
             )

@@ -38,7 +38,15 @@ pub struct Config {
     pub internal_url: String,
     pub max_users: u32,
     pub bridge_url: String,
+    /// Chat sources (Telegram, Discord, Slack, Matrix).
+    pub bridge_chat_url: String,
+    /// Meta sources (Instagram, Facebook Messenger).
+    pub bridge_meta_url: String,
     pub bridge_token: String,
+    /// Optional scoped tokens. When set, a chat bridge cannot use the WhatsApp
+    /// token and vice versa.
+    pub bridge_token_chat: String,
+    pub bridge_token_meta: String,
     pub session_ttl_days: u32,
     pub unlock_idle_minutes: u32,
     pub max_upload_bytes: usize,
@@ -68,7 +76,23 @@ impl Config {
             .unwrap_or_else(|_| "http://127.0.0.1:3001".to_owned())
             .trim_end_matches('/')
             .to_owned();
+        let bridge_chat_url = env::var("BRIDGE_CHAT_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:3101".to_owned())
+            .trim_end_matches('/')
+            .to_owned();
+        let bridge_meta_url = env::var("BRIDGE_META_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:3102".to_owned())
+            .trim_end_matches('/')
+            .to_owned();
         let bridge_token = env::var("BRIDGE_TOKEN").unwrap_or_default();
+        let bridge_token_chat = env::var("BRIDGE_TOKEN_CHAT")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| bridge_token.clone());
+        let bridge_token_meta = env::var("BRIDGE_TOKEN_META")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| bridge_token.clone());
         let session_ttl_days = parse_env("SESSION_TTL_DAYS", 30_u32)?;
         let unlock_idle_minutes = parse_env("UNLOCK_IDLE_MINUTES", 15_u32)?;
         let max_upload_bytes = parse_env("MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES)?;
@@ -101,7 +125,11 @@ impl Config {
             internal_url,
             max_users,
             bridge_url,
+            bridge_chat_url,
+            bridge_meta_url,
             bridge_token,
+            bridge_token_chat,
+            bridge_token_meta,
             session_ttl_days,
             unlock_idle_minutes,
             max_upload_bytes,
@@ -166,7 +194,11 @@ impl Config {
             internal_url: "http://127.0.0.1:0".to_owned(),
             max_users: DEFAULT_MAX_USERS,
             bridge_url: "http://127.0.0.1:3001".to_owned(),
+            bridge_chat_url: "http://127.0.0.1:3101".to_owned(),
+            bridge_meta_url: "http://127.0.0.1:3102".to_owned(),
             bridge_token: "test-bridge-token".to_owned(),
+            bridge_token_chat: "test-chat-token".to_owned(),
+            bridge_token_meta: "test-meta-token".to_owned(),
             session_ttl_days: 30,
             unlock_idle_minutes: 15,
             max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
@@ -186,7 +218,11 @@ impl fmt::Debug for Config {
             .field("internal_url", &self.internal_url)
             .field("max_users", &self.max_users)
             .field("bridge_url", &self.bridge_url)
+            .field("bridge_chat_url", &self.bridge_chat_url)
+            .field("bridge_meta_url", &self.bridge_meta_url)
             .field("bridge_token", &"<redacted>")
+            .field("bridge_token_chat", &"<redacted>")
+            .field("bridge_token_meta", &"<redacted>")
             .field("session_ttl_days", &self.session_ttl_days)
             .field("unlock_idle_minutes", &self.unlock_idle_minutes)
             .field("max_upload_bytes", &self.max_upload_bytes)

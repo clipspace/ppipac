@@ -18,8 +18,8 @@ use uuid::Uuid;
 use crate::config::{Config, DEFAULT_MAX_USERS};
 use crate::error::AppError;
 use crate::models::{
-    from_ms, now_ms, InstanceSettings, StorageMode, User, UserRole, WhatsAppConnectionState,
-    WhatsAppStatus,
+    from_ms, now_ms, AccountStatus, BridgeAccount, Capabilities, InstanceSettings, Source,
+    StorageMode, User, UserRole, WhatsAppConnectionState, WhatsAppStatus,
 };
 
 /// Fallback public URL used by `connect_path` (tests and local tooling).
@@ -75,6 +75,7 @@ impl Database {
             sqlx::query(statement).execute(&self.pool).await?;
         }
         self.ensure_user_role_column().await?;
+        self.ensure_bridge_event_scope().await?;
         self.ensure_owner().await?;
         self.initialize_instance(public_url, max_users).await?;
         Ok(())
@@ -97,6 +98,52 @@ impl Database {
                 .execute(&self.pool)
                 .await?;
         }
+        Ok(())
+    }
+
+    /// Existing databases keyed bridge events by `event_id` alone. Rebuild the
+    /// table so deduplication is scoped to `(account_id, event_id)`.
+    async fn ensure_bridge_event_scope(&self) -> Result<(), sqlx::Error> {
+        let columns = sqlx::query("PRAGMA table_info(bridge_events)")
+            .fetch_all(&self.pool)
+            .await?;
+        let primary_keys: Vec<String> = columns
+            .iter()
+            .filter(|row| row.try_get::<i64, _>("pk").is_ok_and(|pk| pk > 0))
+            .filter_map(|row| row.try_get::<String, _>("name").ok())
+            .collect();
+        if primary_keys.len() > 1 {
+            return Ok(());
+        }
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS bridge_events_scoped (
+                account_id TEXT NOT NULL DEFAULT '',
+                event_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                received_at INTEGER NOT NULL,
+                PRIMARY KEY(account_id, event_id)
+            )",
+        )
+        .execute(&self.pool)
+        .await?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO bridge_events_scoped (account_id, event_id, user_id, received_at) \
+             SELECT '', event_id, user_id, received_at FROM bridge_events",
+        )
+        .execute(&self.pool)
+        .await?;
+        sqlx::query("DROP TABLE bridge_events")
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("ALTER TABLE bridge_events_scoped RENAME TO bridge_events")
+            .execute(&self.pool)
+            .await?;
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_bridge_events_received_at \
+             ON bridge_events(received_at)",
+        )
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -397,17 +444,37 @@ impl Database {
     /* Bridge replay protection                                              */
     /* --------------------------------------------------------------------- */
 
-    /// Record a bridge event id. Returns `true` when the event is new, `false`
-    /// when it was already seen (a replay).
+    /// True when `(account_id, event_id)` was already applied. Callers check
+    /// this before applying and record only after success, so a failed event can
+    /// be retried.
+    pub async fn bridge_event_exists(
+        &self,
+        account_id: &str,
+        event_id: &str,
+    ) -> Result<bool, AppError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM bridge_events WHERE account_id = ? AND event_id = ?",
+        )
+        .bind(account_id)
+        .bind(event_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(count > 0)
+    }
+
+    /// Record a successfully applied bridge event. Returns `true` when it is
+    /// new, `false` when another delivery already recorded it.
     pub async fn record_bridge_event(
         &self,
+        account_id: &str,
         event_id: &str,
         user_id: Uuid,
     ) -> Result<bool, AppError> {
         let result = sqlx::query(
-            "INSERT OR IGNORE INTO bridge_events (event_id, user_id, received_at) \
-             VALUES (?, ?, ?)",
+            "INSERT OR IGNORE INTO bridge_events (account_id, event_id, user_id, received_at) \
+             VALUES (?, ?, ?, ?)",
         )
+        .bind(account_id)
         .bind(event_id)
         .bind(user_id.to_string())
         .bind(now_ms())
@@ -483,6 +550,208 @@ impl Database {
         .await?;
         Ok(())
     }
+
+    /* --------------------------------------------------------------------- */
+    /* Bridge accounts                                                       */
+    /* --------------------------------------------------------------------- */
+
+    pub async fn create_bridge_account(
+        &self,
+        user_id: Uuid,
+        source: Source,
+        display_name: &str,
+        remote_account_id: Option<&str>,
+        status: AccountStatus,
+        capabilities: Capabilities,
+        last_error: Option<&str>,
+    ) -> Result<BridgeAccount, AppError> {
+        let id = Uuid::new_v4();
+        let now = now_ms();
+        let capabilities_json = serde_json::to_string(&capabilities)
+            .map_err(|error| AppError::internal(format_args!("invalid capabilities: {error}")))?;
+        sqlx::query(
+            "INSERT INTO bridge_accounts \
+             (id, user_id, source, display_name, remote_account_id, status, capabilities, \
+              last_error, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(id.to_string())
+        .bind(user_id.to_string())
+        .bind(source.as_str())
+        .bind(display_name)
+        .bind(remote_account_id)
+        .bind(status.as_str())
+        .bind(&capabilities_json)
+        .bind(last_error)
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(BridgeAccount {
+            id,
+            source,
+            display_name: display_name.to_owned(),
+            remote_account_id: remote_account_id.map(str::to_owned),
+            status,
+            last_error: last_error.map(str::to_owned),
+            capabilities,
+            created_at: from_ms(now),
+            updated_at: from_ms(now),
+        })
+    }
+
+    pub async fn list_bridge_accounts(
+        &self,
+        user_id: Uuid,
+    ) -> Result<Vec<BridgeAccount>, AppError> {
+        let rows = sqlx::query(
+            "SELECT id, source, display_name, remote_account_id, status, capabilities, \
+             last_error, created_at, updated_at \
+             FROM bridge_accounts WHERE user_id = ? ORDER BY created_at ASC, id ASC",
+        )
+        .bind(user_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(bridge_account_from_row).collect()
+    }
+
+    pub async fn get_bridge_account(
+        &self,
+        user_id: Uuid,
+        id: Uuid,
+    ) -> Result<Option<BridgeAccount>, AppError> {
+        let row = sqlx::query(
+            "SELECT id, source, display_name, remote_account_id, status, capabilities, \
+             last_error, created_at, updated_at \
+             FROM bridge_accounts WHERE user_id = ? AND id = ?",
+        )
+        .bind(user_id.to_string())
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(bridge_account_from_row).transpose()
+    }
+
+    /// Look up an account and its owner for internal, account-scoped requests.
+    pub async fn find_bridge_account(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<(Uuid, BridgeAccount)>, AppError> {
+        let row = sqlx::query(
+            "SELECT user_id, id, source, display_name, remote_account_id, status, capabilities, \
+             last_error, created_at, updated_at \
+             FROM bridge_accounts WHERE id = ?",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let user_id: String = row.try_get("user_id")?;
+        let user_id = Uuid::parse_str(&user_id)
+            .map_err(|error| AppError::internal(format_args!("invalid user id: {error}")))?;
+        Ok(Some((user_id, bridge_account_from_row(&row)?)))
+    }
+
+    pub async fn update_bridge_account(
+        &self,
+        user_id: Uuid,
+        id: Uuid,
+        update: BridgeAccountUpdate,
+    ) -> Result<BridgeAccount, AppError> {
+        let existing = self
+            .get_bridge_account(user_id, id)
+            .await?
+            .ok_or_else(|| AppError::account_not_found("account not found"))?;
+
+        let display_name = update.display_name.unwrap_or(existing.display_name);
+        let remote_account_id = update
+            .remote_account_id
+            .unwrap_or(existing.remote_account_id);
+        let status = update.status.unwrap_or(existing.status);
+        let last_error = update.last_error.unwrap_or(existing.last_error);
+        let capabilities = update.capabilities.unwrap_or(existing.capabilities);
+        let capabilities_json = serde_json::to_string(&capabilities)
+            .map_err(|error| AppError::internal(format_args!("invalid capabilities: {error}")))?;
+        let now = now_ms();
+
+        let result = sqlx::query(
+            "UPDATE bridge_accounts SET display_name = ?, remote_account_id = ?, status = ?, \
+             capabilities = ?, last_error = ?, updated_at = ? WHERE user_id = ? AND id = ?",
+        )
+        .bind(&display_name)
+        .bind(remote_account_id.as_deref())
+        .bind(status.as_str())
+        .bind(&capabilities_json)
+        .bind(last_error.as_deref())
+        .bind(now)
+        .bind(user_id.to_string())
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::account_not_found("account not found"));
+        }
+
+        Ok(BridgeAccount {
+            id,
+            source: existing.source,
+            display_name,
+            remote_account_id,
+            status,
+            last_error,
+            capabilities,
+            created_at: existing.created_at,
+            updated_at: from_ms(now),
+        })
+    }
+
+    pub async fn delete_bridge_account(
+        &self,
+        user_id: Uuid,
+        id: Uuid,
+    ) -> Result<BridgeAccount, AppError> {
+        let existing = self
+            .get_bridge_account(user_id, id)
+            .await?
+            .ok_or_else(|| AppError::account_not_found("account not found"))?;
+        sqlx::query("DELETE FROM bridge_accounts WHERE user_id = ? AND id = ?")
+            .bind(user_id.to_string())
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(existing)
+    }
+
+    pub async fn count_bridge_accounts_by_source(
+        &self,
+        user_id: Uuid,
+        source: Source,
+    ) -> Result<u32, AppError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM bridge_accounts WHERE user_id = ? AND source = ?",
+        )
+        .bind(user_id.to_string())
+        .bind(source.as_str())
+        .fetch_one(&self.pool)
+        .await?;
+        u32::try_from(count).map_err(|_| AppError::internal("account count overflows u32"))
+    }
+}
+
+/// Partial account update. Nullable fields use `Option<Option<_>>`: the outer
+/// `None` leaves the value alone, `Some(None)` clears it.
+#[derive(Debug, Clone, Default)]
+pub struct BridgeAccountUpdate {
+    pub display_name: Option<String>,
+    #[allow(clippy::option_option)]
+    pub remote_account_id: Option<Option<String>>,
+    pub status: Option<AccountStatus>,
+    #[allow(clippy::option_option)]
+    pub last_error: Option<Option<String>>,
+    pub capabilities: Option<Capabilities>,
 }
 
 fn user_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<User, AppError> {
@@ -503,6 +772,33 @@ fn user_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<User, AppError> {
         storage_mode,
         role,
         created_at: from_ms(created_at),
+    })
+}
+
+fn bridge_account_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<BridgeAccount, AppError> {
+    let id: String = row.try_get("id")?;
+    let id = Uuid::parse_str(&id)
+        .map_err(|error| AppError::internal(format_args!("invalid account id: {error}")))?;
+    let source: String = row.try_get("source")?;
+    let source = Source::parse(&source).ok_or_else(|| AppError::internal("invalid source"))?;
+    let status: String = row.try_get("status")?;
+    let status = AccountStatus::parse(&status)
+        .ok_or_else(|| AppError::internal("invalid account status"))?;
+    let capabilities: String = row.try_get("capabilities")?;
+    let capabilities: Capabilities = serde_json::from_str(&capabilities)
+        .map_err(|error| AppError::internal(format_args!("invalid capabilities: {error}")))?;
+    let created_at: i64 = row.try_get("created_at")?;
+    let updated_at: i64 = row.try_get("updated_at")?;
+    Ok(BridgeAccount {
+        id,
+        source,
+        display_name: row.try_get("display_name")?,
+        remote_account_id: row.try_get("remote_account_id")?,
+        status,
+        last_error: row.try_get("last_error")?,
+        capabilities,
+        created_at: from_ms(created_at),
+        updated_at: from_ms(updated_at),
     })
 }
 
@@ -568,9 +864,11 @@ const SERVER_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)",
     "CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)",
     "CREATE TABLE IF NOT EXISTS bridge_events (
-        event_id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL DEFAULT '',
+        event_id TEXT NOT NULL,
         user_id TEXT NOT NULL,
-        received_at INTEGER NOT NULL
+        received_at INTEGER NOT NULL,
+        PRIMARY KEY(account_id, event_id)
     )",
     "CREATE INDEX IF NOT EXISTS idx_bridge_events_received_at ON bridge_events(received_at)",
     "CREATE TABLE IF NOT EXISTS whatsapp_status (
@@ -580,6 +878,21 @@ const SERVER_SCHEMA: &[&str] = &[
         last_error TEXT,
         updated_at INTEGER NOT NULL
     )",
+    "CREATE TABLE IF NOT EXISTS bridge_accounts (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        source TEXT NOT NULL,
+        display_name TEXT NOT NULL,
+        remote_account_id TEXT,
+        status TEXT NOT NULL,
+        capabilities TEXT NOT NULL DEFAULT '{}',
+        last_error TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_bridge_accounts_user ON bridge_accounts(user_id)",
+    "CREATE INDEX IF NOT EXISTS idx_bridge_accounts_user_source \
+        ON bridge_accounts(user_id, source)",
 ];
 
 #[cfg(test)]
@@ -679,15 +992,15 @@ mod tests {
             .expect("user");
 
         assert!(db
-            .record_bridge_event("event-1", user.id)
+            .record_bridge_event("account-1", "event-1", user.id)
             .await
             .expect("record"));
         assert!(!db
-            .record_bridge_event("event-1", user.id)
+            .record_bridge_event("account-1", "event-1", user.id)
             .await
             .expect("replay"));
         assert!(db
-            .record_bridge_event("event-2", user.id)
+            .record_bridge_event("account-1", "event-2", user.id)
             .await
             .expect("record"));
 

@@ -1,8 +1,12 @@
+import { normalizeOrigin, parseAllowedOrigins } from "./urls.js";
+
 export interface BridgeConfig {
   port: number;
   bindAddr: string;
   bridgeToken: string;
   logLevel: string;
+  /** Exact origins allowed for caller-supplied start URLs (loopback is implicit). */
+  allowedOrigins: string[];
   /** Use the in-process fake adapter instead of Baileys. */
   mockWhatsapp: boolean;
   /** Number of retries after the initial event delivery attempt. */
@@ -70,11 +74,22 @@ function parseInteger(
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
+  const allowedOrigins = parseAllowedOrigins(env["BRIDGE_ALLOWED_ORIGINS"]);
+  for (const key of ["SERVER_INTERNAL_URL", "EVENT_SINK_URL"] as const) {
+    const raw = env[key];
+    if (raw === undefined || raw.trim() === "") continue;
+    const origin = normalizeOrigin(raw);
+    if (origin !== null && !allowedOrigins.includes(origin)) {
+      allowedOrigins.push(origin);
+    }
+  }
+
   return {
     port: parsePort(env["BRIDGE_PORT"]),
     bindAddr: env["BRIDGE_BIND_ADDR"] ?? "127.0.0.1",
     bridgeToken: env["BRIDGE_TOKEN"] ?? "",
     logLevel: env["LOG_LEVEL"] ?? env["BRIDGE_LOG_LEVEL"] ?? "info",
+    allowedOrigins,
     mockWhatsapp: parseBoolean(env["MOCK_WHATSAPP"], false),
     eventRetryAttempts: parseInteger(
       "EVENT_RETRY_ATTEMPTS",

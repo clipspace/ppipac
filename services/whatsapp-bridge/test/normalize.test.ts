@@ -8,6 +8,8 @@ import {
   extractReplyTo,
   extractText,
   getContentType,
+  isNewsletterJid,
+  isStatusBroadcast,
   mapReceiptStatus,
   messageKindFromContent,
   normalizeContent,
@@ -125,5 +127,13 @@ describe("timestamp and JID helpers", () => {
     expect(mapReceiptStatus(3)).toBe("delivered");
     expect(mapReceiptStatus(4)).toBe("read");
     expect(mapReceiptStatus(99)).toBeNull();
+  });
+
+  it("separates status broadcasts from real chats", () => {
+    expect(isStatusBroadcast("status@broadcast")).toBe(true);
+    expect(isStatusBroadcast("15551234567@s.whatsapp.net")).toBe(false);
+    expect(isStatusBroadcast("1203630@g.us")).toBe(false);
+    expect(isNewsletterJid("1203630@newsletter")).toBe(true);
+    expect(isNewsletterJid("15551234567@s.whatsapp.net")).toBe(false);
   });
 });

@@ -5,11 +5,14 @@ import type {
   BridgeEventPayload,
   DeleteRequest,
   EditRequest,
+  PollCloseRequest,
   QrEventData,
+  ReactRequest,
   ReadRequest,
   SendRequest,
   SendResult,
   TypingRequest,
+  VoteRequest,
   WhatsAppStatus,
 } from "../types.js";
 
@@ -46,6 +49,17 @@ export interface WhatsAppSession {
   delete(request: DeleteRequest): Promise<void>;
   read(request: ReadRequest): Promise<void>;
   typing(request: TypingRequest): Promise<void>;
+  /** Send or remove (empty emoji) a reaction. */
+  react(request: ReactRequest): Promise<void>;
+  /**
+   * Vote in a native poll. WhatsApp linked devices cannot cast a ballot on
+   * behalf of the account, so adapters throw `UnsupportedCapabilityError`.
+   */
+  vote(request: VoteRequest): Promise<void>;
+  /** Close a native poll where the network exposes it. */
+  closePoll(request: PollCloseRequest): Promise<void>;
+  /** Profile picture URL for a contact/group, or null when unset. */
+  profilePicture(remoteId: string): Promise<string | null>;
   logout(): Promise<void>;
 }
 

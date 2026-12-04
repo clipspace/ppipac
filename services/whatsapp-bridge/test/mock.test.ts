@@ -95,6 +95,8 @@ describe("mock adapter through Fastify inject", () => {
       throw new Error("missing echo event");
     }
     expect(echo.user_id).toBe(USER_ID);
+    expect(echo.account_id).toBeNull();
+    expect(echo.source).toBe("whatsapp");
     expect(echo.event_id).toEqual(expect.any(String));
     expect(echo.data.message).toMatchObject({
       direction: "incoming",
@@ -127,5 +129,79 @@ describe("mock adapter through Fastify inject", () => {
     });
     expect(response.statusCode).toBe(404);
     expect(response.json().error.code).toBe("not_found");
+  });
+});
+
+describe("mock adapter voice notes", () => {
+  const VOICE_USER_ID = "2f1c0000-0000-4000-8000-000000000011";
+
+  it("echoes a voice note with duration and view-once flags", async () => {
+    const start = await app.inject({
+      method: "POST",
+      url: `/sessions/${VOICE_USER_ID}/start`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: { event_url: collector.url, internal_base_url: collector.url },
+    });
+    expect(start.statusCode).toBe(200);
+    await waitFor(() =>
+      collector.events.some(
+        (event) =>
+          isType(event, "connection") &&
+          event.data.state === "connected" &&
+          event.user_id === VOICE_USER_ID,
+      ),
+    );
+
+    const send = await app.inject({
+      method: "POST",
+      url: `/sessions/${VOICE_USER_ID}/send`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: {
+        remote_id: "15551234567@s.whatsapp.net",
+        text: null,
+        reply_to_remote_id: null,
+        view_once: false,
+        media: {
+          id: "2f1c0000-0000-4000-8000-000000000099",
+          kind: "audio",
+          mime_type: "audio/ogg",
+          file_name: null,
+          view_once: true,
+          voice_note: true,
+          duration_ms: 7_000,
+        },
+      },
+    });
+    expect(send.statusCode).toBe(200);
+
+    await waitFor(() =>
+      collector.events.some(
+        (event) =>
+          isType(event, "message") &&
+          event.user_id === VOICE_USER_ID &&
+          event.data.message.kind === "audio",
+      ),
+    );
+    const echo = collector.events.find(
+      (event) =>
+        isType(event, "message") &&
+        event.user_id === VOICE_USER_ID &&
+        event.data.message.kind === "audio",
+    );
+    if (echo === undefined || !isType(echo, "message")) {
+      throw new Error("missing voice note echo");
+    }
+    expect(echo.data.message.view_once).toBe(true);
+    expect(echo.data.message.media).toMatchObject({
+      kind: "audio",
+      duration_ms: 7_000,
+      voice_note: true,
+    });
+
+    await app.inject({
+      method: "POST",
+      url: `/sessions/${VOICE_USER_ID}/stop`,
+      headers: { "x-bridge-token": TOKEN },
+    });
   });
 });

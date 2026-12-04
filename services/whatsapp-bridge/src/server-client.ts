@@ -1,5 +1,6 @@
 import { BridgeUnavailableError, InternalError, LockedError } from "./errors.js";
 import type { MediaKind, MediaRef } from "./types.js";
+import { isAllowedBridgeUrl } from "./urls.js";
 import { isRecord } from "./validation.js";
 
 export interface FetchedMedia {
@@ -16,6 +17,14 @@ export interface UploadMediaInput {
   height: number | null;
   durationMs: number | null;
   viewOnce: boolean;
+  /** Audio only: push-to-talk voice note flag. */
+  voiceNote?: boolean;
+  /**
+   * Audio only: waveform peaks normalised to 0-100. The server parses this
+   * field with `serde_json::from_str::<Vec<u32>>`, so it is serialized as a
+   * JSON array (never base64).
+   */
+  waveform?: number[] | null;
 }
 
 /** Server endpoints the bridge depends on. Implemented by `ServerClient`. */
@@ -29,6 +38,8 @@ export interface ServerClient {
 
 export interface ServerClientOptions {
   token: string;
+  /** Exact non-loopback origins allowed to receive the bridge token. */
+  allowedOrigins?: string[];
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
@@ -42,11 +53,13 @@ const DEFAULT_TIMEOUT_MS = 15_000;
  */
 export class HttpServerClient implements ServerClient {
   private readonly token: string;
+  private readonly allowedOrigins: string[];
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: ServerClientOptions) {
     this.token = options.token;
+    this.allowedOrigins = options.allowedOrigins ?? [];
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
@@ -138,6 +151,12 @@ export class HttpServerClient implements ServerClient {
     if (input.height !== null) form.append("height", String(input.height));
     if (input.durationMs !== null) form.append("duration_ms", String(input.durationMs));
     form.append("view_once", input.viewOnce ? "true" : "false");
+    if (input.voiceNote !== undefined) {
+      form.append("voice_note", input.voiceNote ? "true" : "false");
+    }
+    if (input.waveform !== undefined && input.waveform !== null) {
+      form.append("waveform", JSON.stringify(input.waveform));
+    }
 
     const response = await this.request(
       `${trimBase(baseUrl)}/internal/users/${encodeURIComponent(userId)}/media`,
@@ -164,9 +183,17 @@ export class HttpServerClient implements ServerClient {
     init: RequestInit,
     action: string,
   ): Promise<Response> {
+    if (!isAllowedBridgeUrl(url, this.allowedOrigins)) {
+      // Never attach the bearer token to a caller-supplied external origin.
+      throw new BridgeUnavailableError(
+        `refusing to ${action} against a non-allowlisted URL`,
+        502,
+      );
+    }
     try {
       return await this.fetchImpl(url, {
         ...init,
+        redirect: "error",
         headers: {
           authorization: `Bearer ${this.token}`,
           ...(init.headers ?? {}),

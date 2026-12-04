@@ -4,20 +4,30 @@ import type { LoggerLike } from "../events.js";
 import {
   BadRequestError,
   BridgeUnavailableError,
+  UnsupportedCapabilityError,
   safeErrorMessage,
 } from "../errors.js";
+import {
+  emptyPoll,
+  normalizePollInput,
+  pollWithTotals,
+} from "../polls.js";
 import type {
   BridgeEventPayload,
   BridgeMessage,
+  BridgePoll,
   DeleteRequest,
   EditRequest,
   MediaRef,
   MessageEventData,
+  PollCloseRequest,
   QrEventData,
+  ReactRequest,
   ReadRequest,
   SendRequest,
   SendResult,
   TypingRequest,
+  VoteRequest,
   WhatsAppStatus,
 } from "../types.js";
 import type {
@@ -122,6 +132,9 @@ class MockSession implements WhatsAppSession {
     if (!this.running) {
       throw new BridgeUnavailableError("WhatsApp session is not connected", 503);
     }
+    if (request.poll !== null) {
+      return this.sendPoll(request);
+    }
     if (request.text === null && request.media === null) {
       throw new BadRequestError("text or media is required");
     }
@@ -141,6 +154,84 @@ class MockSession implements WhatsAppSession {
     }, ECHO_DELAY_MS);
 
     return { remote_message_id: remoteMessageId, timestamp };
+  }
+
+  /**
+   * Simulate a native poll plus one ballot from a fake WhatsApp user. The
+   * mock never votes as the linked account; `vote` stays unsupported.
+   */
+  private sendPoll(request: SendRequest): SendResult {
+    if (request.poll === null) {
+      throw new BadRequestError("poll is required");
+    }
+    if (request.media !== null) {
+      throw new BadRequestError("poll and media cannot be combined");
+    }
+    const remoteMessageId = `mock-poll-${randomUUID()}`;
+    const input = {
+      ...normalizePollInput(request.poll, remoteMessageId),
+      // Mirror WhatsApp: native polls are anonymous.
+      anonymous: true,
+    };
+    const poll = emptyPoll(input, { id: input.id, native: true });
+    const chatId = request.remote_id;
+    const timestamp = nowRfc3339();
+
+    this.later(() => {
+      if (!this.running) return;
+      this.emit({
+        type: "message",
+        data: buildPollEcho(request, poll, remoteMessageId, timestamp),
+      });
+    }, ECHO_DELAY_MS);
+
+    this.later(() => {
+      if (!this.running) return;
+      const totals = poll.options.map((option, index) => ({
+        option_id: option.id,
+        count: index === 0 ? 1 : 0,
+      }));
+      this.emit({
+        type: "poll_update",
+        data: {
+          chat_remote_id: chatId,
+          message_remote_id: remoteMessageId,
+          poll: pollWithTotals(poll, totals),
+        },
+      });
+    }, ECHO_DELAY_MS * 3);
+
+    return {
+      remote_message_id: remoteMessageId,
+      timestamp,
+      poll,
+    };
+  }
+
+  async react(_request: ReactRequest): Promise<void> {
+    if (!this.running) {
+      throw new BridgeUnavailableError("WhatsApp session is not connected", 503);
+    }
+    // The fake adapter has no durable reaction state.
+  }
+
+  async vote(_request: VoteRequest): Promise<void> {
+    throw new UnsupportedCapabilityError(
+      "WhatsApp does not allow the linked device to vote in native polls",
+    );
+  }
+
+  async closePoll(_request: PollCloseRequest): Promise<void> {
+    throw new UnsupportedCapabilityError(
+      "WhatsApp does not expose closing a native poll to linked devices",
+    );
+  }
+
+  async profilePicture(_remoteId: string): Promise<string | null> {
+    if (!this.running) {
+      throw new BridgeUnavailableError("WhatsApp session is not connected", 503);
+    }
+    return null;
   }
 
   async edit(_request: EditRequest): Promise<void> {
@@ -240,6 +331,36 @@ function buildEcho(
   };
 }
 
+function buildPollEcho(
+  request: SendRequest,
+  poll: BridgePoll,
+  remoteMessageId: string,
+  timestamp: string,
+): MessageEventData {
+  const message: BridgeMessage = {
+    remote_id: remoteMessageId,
+    sender_remote_id: request.remote_id,
+    sender_name: "Mock contact",
+    timestamp,
+    direction: "incoming",
+    kind: "poll",
+    text: poll.question,
+    poll,
+    view_once: false,
+    status: "delivered",
+  };
+
+  return {
+    chat: {
+      remote_id: request.remote_id,
+      title: request.remote_id,
+      kind: chatKindFromJid(request.remote_id),
+    },
+    message,
+    raw_metadata: { source: "mock", poll: true },
+  };
+}
+
 function mockMediaRef(request: SendRequest): MediaRef {
   const media = request.media;
   if (media === null) {
@@ -253,7 +374,13 @@ function mockMediaRef(request: SendRequest): MediaRef {
     size_bytes: 0,
     width: null,
     height: null,
-    duration_ms: null,
+    duration_ms: media.duration_ms ?? null,
     thumbnail_available: false,
+    ...(media.kind === "audio"
+      ? {
+          voice_note: media.voice_note === true,
+          waveform: null,
+        }
+      : {}),
   };
 }

@@ -40,6 +40,13 @@ export class LockedError extends BridgeError {
   }
 }
 
+export class UnsupportedCapabilityError extends BridgeError {
+  constructor(message = "source does not support this capability") {
+    super("unsupported_capability", message, 409);
+    this.name = "UnsupportedCapabilityError";
+  }
+}
+
 export class BridgeUnavailableError extends BridgeError {
   constructor(message = "bridge is unavailable", statusCode = 502) {
     super("bridge_unavailable", message, statusCode);

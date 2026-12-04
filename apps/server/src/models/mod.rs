@@ -69,7 +69,47 @@ wire_enum!(MessageKind {
     Document => "document",
     Sticker => "sticker",
     System => "system",
+    Poll => "poll",
+    Voice => "voice",
+    Call => "call",
 });
+
+wire_enum!(Source {
+    Whatsapp => "whatsapp",
+    Telegram => "telegram",
+    Discord => "discord",
+    Slack => "slack",
+    Matrix => "matrix",
+    Instagram => "instagram",
+    Facebook => "facebook",
+});
+
+impl Default for Source {
+    fn default() -> Self {
+        Self::Whatsapp
+    }
+}
+
+wire_enum!(AccountStatus {
+    Disconnected => "disconnected",
+    Connecting => "connecting",
+    Connected => "connected",
+    Error => "error",
+});
+
+impl AccountStatus {
+    /// Map a bridge-reported state onto the public account status. Bridges may
+    /// report `pairing` for QR-based sources; that is a connecting state.
+    #[must_use]
+    pub fn from_bridge_state(state: &str) -> Self {
+        match state {
+            "connected" => Self::Connected,
+            "disconnected" => Self::Disconnected,
+            "connecting" | "pairing" => Self::Connecting,
+            _ => Self::Error,
+        }
+    }
+}
 
 wire_enum!(MediaKind {
     Image => "image",
@@ -189,6 +229,17 @@ pub struct Chat {
     /// wire; used to match incoming bridge events to a local chat.
     #[serde(skip)]
     pub remote_id: Option<String>,
+    /// Originating network. Skipped here because the API DTO adds a computed
+    /// `source` on the wire (legacy local chats still report `local`).
+    #[serde(skip)]
+    pub source: Source,
+    /// Bridge account that owns this chat. `None` for legacy WhatsApp chats
+    /// that predate the multi-bridge beta.
+    pub account_id: Option<Uuid>,
+    /// Pin/archive/labels/draft are product state independent of the network.
+    pub pinned: bool,
+    pub labels: Vec<String>,
+    pub draft: Option<String>,
     /// Internal sync cursor column. Never serialized; `/sync` uses it to find
     /// chats changed since a client cursor.
     #[serde(skip)]
@@ -216,6 +267,18 @@ pub struct MediaRef {
     pub height: Option<u32>,
     pub duration_ms: Option<u64>,
     pub thumbnail_available: bool,
+    /// Ephemeral media (view-once, disappearing, story) expires from the UI at
+    /// this time even if bytes are retained for an owner reveal.
+    pub expires_at: Option<DateTime<Utc>>,
+    pub view_once: bool,
+    pub viewed_at: Option<DateTime<Utc>>,
+    pub revealed_at: Option<DateTime<Utc>>,
+    pub ephemeral: bool,
+    /// Voice note waveform peaks, normalised 0-100.
+    pub waveform: Option<Vec<u32>>,
+    pub transcription: Option<String>,
+    /// `pending`, `ready`, `failed`, or `unavailable`.
+    pub transcription_status: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,12 +311,26 @@ pub struct Message {
     pub deleted: bool,
     pub deleted_at: Option<DateTime<Utc>>,
     pub deleted_reason: Option<String>,
+    /// Set when the owner explicitly reveals deleted or view-once content.
+    pub revealed_at: Option<DateTime<Utc>>,
+    pub starred: bool,
     pub view_once: bool,
     pub viewed_at: Option<DateTime<Utc>>,
     pub reply_to: Option<Uuid>,
     pub reactions: Vec<Reaction>,
     pub status: DeliveryStatus,
     pub raw_metadata: Option<Value>,
+    /// Poll state when `kind == poll`; `None` for every other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<Poll>,
+    /// Network thread id (Discord/Slack/Matrix). Null when the source has no
+    /// threads or the message is not in a thread.
+    pub thread_id: Option<String>,
+    /// Denormalized source for capability-aware UI.
+    pub source: Source,
+    /// Bridge account that owns the message. Null for legacy WhatsApp rows
+    /// until they are migrated.
+    pub account_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -278,6 +355,12 @@ pub struct Media {
     pub viewed_at: Option<DateTime<Utc>>,
     pub thumbnail_available: bool,
     pub created_at: DateTime<Utc>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub revealed_at: Option<DateTime<Utc>>,
+    pub ephemeral: bool,
+    pub waveform: Option<Vec<u32>>,
+    pub transcription: Option<String>,
+    pub transcription_status: Option<String>,
 }
 
 impl Media {
@@ -293,6 +376,14 @@ impl Media {
             height: self.height,
             duration_ms: self.duration_ms,
             thumbnail_available: self.thumbnail_available,
+            expires_at: self.expires_at,
+            view_once: self.view_once,
+            viewed_at: self.viewed_at,
+            revealed_at: self.revealed_at,
+            ephemeral: self.ephemeral,
+            waveform: self.waveform.clone(),
+            transcription: self.transcription.clone(),
+            transcription_status: self.transcription_status.clone(),
         }
     }
 }
@@ -342,6 +433,415 @@ impl WhatsAppStatus {
 }
 
 /* ------------------------------------------------------------------------- */
+/* Sources, capabilities, and bridge accounts                                */
+/* ------------------------------------------------------------------------- */
+
+/// Feature flags for one source or account. `false` means the source/API does
+/// not offer the feature; the UI must hide actions it does not advertise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capabilities {
+    pub text: bool,
+    pub media: bool,
+    pub attachments: bool,
+    pub reactions: bool,
+    pub replies: bool,
+    pub threads: bool,
+    pub edits: bool,
+    pub deletes: bool,
+    pub native_polls: bool,
+    pub local_polls: bool,
+    pub read_receipts: bool,
+    pub typing: bool,
+    pub presence: bool,
+    pub voice: bool,
+    pub stickers: bool,
+    pub mentions: bool,
+}
+
+impl Capabilities {
+    pub const FULL: Self = Self {
+        text: true,
+        media: true,
+        attachments: true,
+        reactions: true,
+        replies: true,
+        threads: true,
+        edits: true,
+        deletes: true,
+        native_polls: true,
+        local_polls: true,
+        read_receipts: true,
+        typing: true,
+        presence: true,
+        voice: true,
+        stickers: true,
+        mentions: true,
+    };
+
+    #[must_use]
+    pub const fn supports_polls(self) -> bool {
+        self.native_polls || self.local_polls
+    }
+}
+
+impl Source {
+    pub const ALL: [Self; 7] = [
+        Self::Whatsapp,
+        Self::Telegram,
+        Self::Discord,
+        Self::Slack,
+        Self::Matrix,
+        Self::Instagram,
+        Self::Facebook,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Whatsapp => "WhatsApp",
+            Self::Telegram => "Telegram",
+            Self::Discord => "Discord",
+            Self::Slack => "Slack",
+            Self::Matrix => "Matrix",
+            Self::Instagram => "Instagram",
+            Self::Facebook => "Facebook Messenger",
+        }
+    }
+
+    #[must_use]
+    pub const fn docs_url(self) -> &'static str {
+        match self {
+            Self::Whatsapp => "https://ppipac.dev/docs/bridges#whatsapp",
+            Self::Telegram => "https://ppipac.dev/docs/bridges#telegram",
+            Self::Discord => "https://ppipac.dev/docs/bridges#discord",
+            Self::Slack => "https://ppipac.dev/docs/bridges#slack",
+            Self::Matrix => "https://ppipac.dev/docs/bridges#matrix",
+            Self::Instagram => "https://ppipac.dev/docs/bridges#instagram",
+            Self::Facebook => "https://ppipac.dev/docs/bridges#facebook",
+        }
+    }
+
+    /// Static capability matrix from `docs/BETA-CONTRACT.md`. `partial` API
+    /// support is reported as `true`; the limits are documented per source.
+    #[must_use]
+    pub const fn capabilities(self) -> Capabilities {
+        match self {
+            // Threads are not exposed by the WhatsApp protocol.
+            Self::Whatsapp => Capabilities {
+                threads: false,
+                ..Capabilities::FULL
+            },
+            // No read receipts or presence through the Bot API.
+            Self::Telegram => Capabilities {
+                threads: false,
+                read_receipts: false,
+                presence: false,
+                ..Capabilities::FULL
+            },
+            // Discord supports nearly everything we model.
+            Self::Discord => Capabilities::FULL,
+            // Block Kit "polls" are not a poll API; use local polls.
+            Self::Slack => Capabilities {
+                native_polls: false,
+                typing: false,
+                stickers: false,
+                ..Capabilities::FULL
+            },
+            Self::Matrix => Capabilities::FULL,
+            // Graph API limits: no threads, edits, presence, stickers.
+            Self::Instagram => Capabilities {
+                threads: false,
+                edits: false,
+                native_polls: false,
+                presence: false,
+                stickers: false,
+                ..Capabilities::FULL
+            },
+            // Same Graph API limits as Instagram; reactions are available.
+            Self::Facebook => Capabilities {
+                threads: false,
+                edits: false,
+                native_polls: false,
+                presence: false,
+                stickers: false,
+                ..Capabilities::FULL
+            },
+        }
+    }
+
+    /// No beta bridge can vote as a human on a native poll.
+    #[must_use]
+    pub const fn supports_bot_voting(self) -> bool {
+        false
+    }
+
+    #[must_use]
+    pub fn credential_fields(self) -> &'static [CredentialField] {
+        match self {
+            // WhatsApp pairs with a QR code and stores its own auth state.
+            Self::Whatsapp => &[],
+            Self::Telegram => &TELEGRAM_CREDENTIALS,
+            Self::Discord => &DISCORD_CREDENTIALS,
+            Self::Slack => &SLACK_CREDENTIALS,
+            Self::Matrix => &MATRIX_CREDENTIALS,
+            Self::Instagram => &INSTAGRAM_CREDENTIALS,
+            Self::Facebook => &FACEBOOK_CREDENTIALS,
+        }
+    }
+
+    #[must_use]
+    pub fn metadata(self) -> SourceMetadata {
+        SourceMetadata {
+            id: self,
+            label: self.label(),
+            capabilities: self.capabilities(),
+            credential_fields: self.credential_fields().to_vec(),
+            docs_url: self.docs_url(),
+        }
+    }
+}
+
+/// One field in a source's credential form. `secret` fields must be masked by
+/// clients and are never returned by the API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CredentialField {
+    pub name: &'static str,
+    pub label: &'static str,
+    /// One of `string`, `secret`, `url`.
+    pub kind: &'static str,
+    pub required: bool,
+    pub secret: bool,
+    pub help: Option<&'static str>,
+}
+
+/// Static, secret-free metadata advertised by `GET /sources`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceMetadata {
+    pub id: Source,
+    pub label: &'static str,
+    pub capabilities: Capabilities,
+    pub credential_fields: Vec<CredentialField>,
+    pub docs_url: &'static str,
+}
+
+const TELEGRAM_CREDENTIALS: [CredentialField; 1] = [CredentialField {
+    name: "bot_token",
+    label: "Bot token",
+    kind: "secret",
+    required: true,
+    secret: true,
+    help: Some("Token from @BotFather. Use a bot that is a member of the chats."),
+}];
+
+const DISCORD_CREDENTIALS: [CredentialField; 1] = [CredentialField {
+    name: "bot_token",
+    label: "Bot token",
+    kind: "secret",
+    required: true,
+    secret: true,
+    help: Some("Bot token from the Discord developer portal."),
+}];
+
+const SLACK_CREDENTIALS: [CredentialField; 3] = [
+    CredentialField {
+        name: "bot_token",
+        label: "Bot token",
+        kind: "secret",
+        required: true,
+        secret: true,
+        help: Some("xoxb- token with chat:write and channels:history."),
+    },
+    CredentialField {
+        name: "app_token",
+        label: "App-level token",
+        kind: "secret",
+        required: false,
+        secret: true,
+        help: Some("xapp- token for Socket Mode, if used."),
+    },
+    CredentialField {
+        name: "signing_secret",
+        label: "Signing secret",
+        kind: "secret",
+        required: false,
+        secret: true,
+        help: Some("Only needed for HTTP event subscriptions."),
+    },
+];
+
+const MATRIX_CREDENTIALS: [CredentialField; 3] = [
+    CredentialField {
+        name: "homeserver_url",
+        label: "Homeserver URL",
+        kind: "url",
+        required: true,
+        secret: false,
+        help: Some("For example https://matrix.org"),
+    },
+    CredentialField {
+        name: "access_token",
+        label: "Access token",
+        kind: "secret",
+        required: true,
+        secret: true,
+        help: None,
+    },
+    CredentialField {
+        name: "user_id",
+        label: "User id",
+        kind: "string",
+        required: false,
+        secret: false,
+        help: Some("Optional @user:server id for a dedicated bot account."),
+    },
+];
+
+const INSTAGRAM_CREDENTIALS: [CredentialField; 3] = [
+    CredentialField {
+        name: "access_token",
+        label: "Access token",
+        kind: "secret",
+        required: true,
+        secret: true,
+        help: Some("Meta Graph API token with instagram_manage_messages."),
+    },
+    CredentialField {
+        name: "ig_user_id",
+        label: "Instagram user id",
+        kind: "string",
+        required: true,
+        secret: false,
+        help: None,
+    },
+    CredentialField {
+        name: "app_secret",
+        label: "App secret",
+        kind: "secret",
+        required: false,
+        secret: true,
+        help: Some("Used to verify webhook payloads."),
+    },
+];
+
+const FACEBOOK_CREDENTIALS: [CredentialField; 3] = [
+    CredentialField {
+        name: "page_access_token",
+        label: "Page access token",
+        kind: "secret",
+        required: true,
+        secret: true,
+        help: Some("Meta Graph API token with pages_messaging."),
+    },
+    CredentialField {
+        name: "page_id",
+        label: "Page id",
+        kind: "string",
+        required: true,
+        secret: false,
+        help: None,
+    },
+    CredentialField {
+        name: "app_secret",
+        label: "App secret",
+        kind: "secret",
+        required: false,
+        secret: true,
+        help: Some("Used to verify webhook payloads."),
+    },
+];
+
+/// A bridge account owned by a user. Credentials are never part of this type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeAccount {
+    pub id: Uuid,
+    pub source: Source,
+    pub display_name: String,
+    pub remote_account_id: Option<String>,
+    pub status: AccountStatus,
+    pub last_error: Option<String>,
+    pub capabilities: Capabilities,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/* ------------------------------------------------------------------------- */
+/* Polls                                                                     */
+/* ------------------------------------------------------------------------- */
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollOption {
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollVote {
+    pub option_id: String,
+    pub voter_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voter_name: Option<String>,
+    pub at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollTotal {
+    pub option_id: String,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Poll {
+    pub id: Uuid,
+    pub question: String,
+    pub options: Vec<PollOption>,
+    pub multiple: bool,
+    pub anonymous: bool,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub closed: bool,
+    /// True when the network owns the poll object; false for ppipac-owned
+    /// local polls rendered as a normal message.
+    pub native: bool,
+    pub votes: Vec<PollVote>,
+    pub totals: Vec<PollTotal>,
+}
+
+impl Poll {
+    /// Recompute `totals` from `votes`. Totals are always derived, never
+    /// trusted from storage or a bridge payload.
+    pub fn recompute_totals(&mut self) {
+        self.totals = self
+            .options
+            .iter()
+            .map(|option| PollTotal {
+                option_id: option.id.clone(),
+                count: u32::try_from(
+                    self.votes
+                        .iter()
+                        .filter(|vote| vote.option_id == option.id)
+                        .count(),
+                )
+                .unwrap_or(u32::MAX),
+            })
+            .collect();
+    }
+
+    #[must_use]
+    pub fn is_expired(&self, at: DateTime<Utc>) -> bool {
+        self.expires_at.is_some_and(|expires| expires <= at)
+    }
+}
+
+/// Validated poll creation input. The API builds this before touching storage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewPoll {
+    pub question: String,
+    pub options: Vec<String>,
+    pub multiple: bool,
+    pub anonymous: bool,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+/* ------------------------------------------------------------------------- */
 /* Internal write models                                                     */
 /* ------------------------------------------------------------------------- */
 
@@ -354,6 +854,8 @@ pub struct NewChat {
     pub title: String,
     pub kind: ChatKind,
     pub avatar_url: Option<String>,
+    pub source: Source,
+    pub account_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone)]
@@ -373,6 +875,11 @@ pub struct NewMessage {
     pub reply_to: Option<Uuid>,
     pub status: DeliveryStatus,
     pub raw_metadata: Option<Value>,
+    /// Poll to store with this message. Callers set `kind` to `poll` too.
+    pub poll: Option<Poll>,
+    pub thread_id: Option<String>,
+    pub source: Source,
+    pub account_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone)]
@@ -385,6 +892,11 @@ pub struct NewMedia {
     pub height: Option<u32>,
     pub duration_ms: Option<u64>,
     pub view_once: bool,
+    pub ephemeral: bool,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub waveform: Option<Vec<u32>>,
+    pub transcription: Option<String>,
+    pub transcription_status: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -437,7 +949,23 @@ mod tests {
             assert_eq!(ChatKind::parse(kind.as_str()), Some(kind));
         }
         assert_eq!(MessageKind::parse("system"), Some(MessageKind::System));
+        assert_eq!(MessageKind::parse("poll"), Some(MessageKind::Poll));
         assert_eq!(MediaKind::parse("sticker"), Some(MediaKind::Sticker));
+        for source in Source::ALL {
+            assert_eq!(Source::parse(source.as_str()), Some(source));
+        }
+        for status in [
+            AccountStatus::Disconnected,
+            AccountStatus::Connecting,
+            AccountStatus::Connected,
+            AccountStatus::Error,
+        ] {
+            assert_eq!(AccountStatus::parse(status.as_str()), Some(status));
+        }
+        assert_eq!(
+            AccountStatus::from_bridge_state("pairing"),
+            AccountStatus::Connecting
+        );
         assert_eq!(
             DeliveryStatus::parse("delivered"),
             Some(DeliveryStatus::Delivered)
@@ -495,13 +1023,95 @@ mod tests {
             deleted: deleted_at.is_some(),
             deleted_at,
             deleted_reason: Some("deleted_for_everyone".to_owned()),
+            revealed_at: None,
+            starred: false,
             view_once: false,
             viewed_at: None,
             reply_to: None,
             reactions: Vec::new(),
             status: DeliveryStatus::Delivered,
             raw_metadata: None,
+            poll: None,
+            thread_id: None,
+            source: Source::Whatsapp,
+            account_id: None,
         };
         assert!(message.deleted);
+    }
+
+    #[test]
+    fn sources_advertise_a_capability_matrix() {
+        assert_eq!(Source::ALL.len(), 7);
+        for source in Source::ALL {
+            let capabilities = source.capabilities();
+            assert!(capabilities.text, "{source:?} must support text");
+            assert!(
+                capabilities.local_polls,
+                "every beta source gets local polls"
+            );
+            assert_eq!(
+                capabilities.native_polls,
+                !matches!(source, Source::Slack | Source::Instagram | Source::Facebook),
+                "native poll matrix for {source:?}"
+            );
+            assert!(!source.supports_bot_voting());
+            assert_eq!(Source::parse(source.as_str()), Some(source));
+            assert!(!source.label().is_empty());
+            assert!(!source.metadata().credential_fields.iter().any(|field| {
+                // Metadata may mark a field secret; it never carries values.
+                field.name.is_empty() || field.label.is_empty()
+            }));
+        }
+        assert!(!Source::Whatsapp.capabilities().threads);
+        assert!(Source::Discord.capabilities().threads);
+        assert!(!Source::Instagram.capabilities().edits);
+    }
+
+    #[test]
+    fn poll_totals_are_derived_from_votes() {
+        let mut poll = Poll {
+            id: Uuid::new_v4(),
+            question: "Lunch?".to_owned(),
+            options: vec![
+                PollOption {
+                    id: "a".to_owned(),
+                    text: "Yes".to_owned(),
+                },
+                PollOption {
+                    id: "b".to_owned(),
+                    text: "No".to_owned(),
+                },
+            ],
+            multiple: false,
+            anonymous: false,
+            expires_at: None,
+            closed: false,
+            native: false,
+            votes: vec![
+                PollVote {
+                    option_id: "a".to_owned(),
+                    voter_id: "u1".to_owned(),
+                    voter_name: None,
+                    at: now(),
+                },
+                PollVote {
+                    option_id: "a".to_owned(),
+                    voter_id: "u2".to_owned(),
+                    voter_name: Some("Two".to_owned()),
+                    at: now(),
+                },
+                PollVote {
+                    option_id: "b".to_owned(),
+                    voter_id: "u3".to_owned(),
+                    voter_name: None,
+                    at: now(),
+                },
+            ],
+            totals: Vec::new(),
+        };
+        poll.recompute_totals();
+        assert_eq!(poll.totals[0].count, 2);
+        assert_eq!(poll.totals[1].count, 1);
+        assert!(!poll.is_expired(now()));
     }
 }

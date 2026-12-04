@@ -8,6 +8,23 @@ export interface IncomingMediaUpload {
   viewOnce: boolean;
 }
 
+/**
+ * Convert WhatsApp's base64 waveform bytes into the server's peak list.
+ *
+ * WhatsApp sends raw amplitude bytes (Baileys generates them on the 0-100
+ * scale, "like WhatsApp"); the server contract is `Vec<u32>` normalised to
+ * 0-100, so values are clamped rather than rescaled. Returns `null` when there
+ * is no waveform: the bridge never fabricates one.
+ */
+export function waveformPeaks(base64: string | null | undefined): number[] | null {
+  if (base64 === null || base64 === undefined || base64.trim() === "") {
+    return null;
+  }
+  const bytes = Buffer.from(base64, "base64");
+  if (bytes.length === 0) return null;
+  return Array.from(bytes, (byte) => (byte > 100 ? 100 : byte));
+}
+
 /** Prefer a concrete response content type over the generic fallback. */
 export function resolveMimeType(
   fallback: string,
@@ -39,6 +56,12 @@ export async function uploadIncomingMedia(
     height: media.info.height,
     durationMs: media.info.durationMs,
     viewOnce: media.viewOnce,
+    ...(media.info.voiceNote !== undefined
+      ? { voiceNote: media.info.voiceNote }
+      : {}),
+    ...(media.info.waveform !== undefined
+      ? { waveform: media.info.waveform }
+      : {}),
   });
 }
 

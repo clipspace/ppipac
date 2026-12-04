@@ -10,10 +10,12 @@ use std::time::Duration;
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use thiserror::Error;
 use uuid::Uuid;
 
 use crate::error::AppError;
+use crate::models::Poll;
 
 /// Every bridge call is bounded so a hung sidecar cannot pin an API request.
 pub const BRIDGE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -57,6 +59,55 @@ pub struct BridgeMedia {
     pub mime_type: String,
     pub file_name: Option<String>,
     pub view_once: bool,
+}
+
+/* ------------------------------------------------------------------------- */
+/* Multi-account bridge protocol                                             */
+/* ------------------------------------------------------------------------- */
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AccountStartRequest {
+    pub source: String,
+    pub event_url: String,
+    pub internal_base_url: String,
+    pub credentials: Value,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AccountSendRequest {
+    pub remote_id: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media: Option<BridgeMedia>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poll: Option<Poll>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct ReactRequest<'a> {
+    remote_id: &'a str,
+    message_remote_id: &'a str,
+    emoji: &'a str,
+    remove: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct VoteRequest<'a> {
+    remote_id: &'a str,
+    message_remote_id: &'a str,
+    option_ids: &'a [String],
+}
+
+#[derive(Debug, Serialize)]
+struct PollCloseRequest<'a> {
+    remote_id: &'a str,
+    message_remote_id: &'a str,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -266,8 +317,176 @@ impl BridgeClient {
         .await
     }
 
+    /* --------------------------------------------------------------------- */
+    /* Multi-account routes (`/accounts/:accountId/...`)                     */
+    /* --------------------------------------------------------------------- */
+
+    pub async fn start_account(
+        &self,
+        account_id: Uuid,
+        request: &AccountStartRequest,
+    ) -> Result<BridgeStatus, BridgeError> {
+        self.post(&self.account_path(account_id, "start"), request)
+            .await
+    }
+
+    pub async fn stop_account(&self, account_id: Uuid) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.account_path(account_id, "stop"),
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
+    pub async fn account_status(&self, account_id: Uuid) -> Result<BridgeStatus, BridgeError> {
+        self.get(&self.account_path(account_id, "status")).await
+    }
+
+    pub async fn send_account(
+        &self,
+        account_id: Uuid,
+        request: &AccountSendRequest,
+    ) -> Result<SendResult, BridgeError> {
+        self.post(&self.account_path(account_id, "send"), request)
+            .await
+    }
+
+    pub async fn edit_account(
+        &self,
+        account_id: Uuid,
+        remote_id: &str,
+        message_remote_id: &str,
+        text: &str,
+    ) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.account_path(account_id, "edit"),
+            &EditRequest {
+                remote_id,
+                message_remote_id,
+                text,
+            },
+        )
+        .await
+    }
+
+    pub async fn delete_account_message(
+        &self,
+        account_id: Uuid,
+        remote_id: &str,
+        message_remote_id: &str,
+        for_everyone: bool,
+    ) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.account_path(account_id, "delete"),
+            &DeleteRequest {
+                remote_id,
+                message_remote_id,
+                for_everyone,
+            },
+        )
+        .await
+    }
+
+    pub async fn read_account(
+        &self,
+        account_id: Uuid,
+        remote_id: &str,
+        ids: &[String],
+    ) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.account_path(account_id, "read"),
+            &ReadRequest {
+                remote_id,
+                message_remote_ids: ids,
+            },
+        )
+        .await
+    }
+
+    pub async fn typing_account(
+        &self,
+        account_id: Uuid,
+        remote_id: &str,
+        is_typing: bool,
+    ) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.account_path(account_id, "typing"),
+            &TypingRequest {
+                remote_id,
+                is_typing,
+            },
+        )
+        .await
+    }
+
+    pub async fn react_account(
+        &self,
+        account_id: Uuid,
+        remote_id: &str,
+        message_remote_id: &str,
+        emoji: &str,
+        remove: bool,
+    ) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.account_path(account_id, "react"),
+            &ReactRequest {
+                remote_id,
+                message_remote_id,
+                emoji,
+                remove,
+            },
+        )
+        .await
+    }
+
+    pub async fn vote_account(
+        &self,
+        account_id: Uuid,
+        remote_id: &str,
+        message_remote_id: &str,
+        option_ids: &[String],
+    ) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.account_path(account_id, "vote"),
+            &VoteRequest {
+                remote_id,
+                message_remote_id,
+                option_ids,
+            },
+        )
+        .await
+    }
+
+    pub async fn close_poll_account(
+        &self,
+        account_id: Uuid,
+        remote_id: &str,
+        message_remote_id: &str,
+    ) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.account_path(account_id, "poll/close"),
+            &PollCloseRequest {
+                remote_id,
+                message_remote_id,
+            },
+        )
+        .await
+    }
+
+    pub async fn logout_account(&self, account_id: Uuid) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.account_path(account_id, "logout"),
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
     fn session_path(&self, user_id: Uuid, action: &str) -> String {
         format!("{}/sessions/{user_id}/{action}", self.base_url)
+    }
+
+    fn account_path(&self, account_id: Uuid, action: &str) -> String {
+        format!("{}/accounts/{account_id}/{action}", self.base_url)
     }
 
     async fn get<R>(&self, url: &str) -> Result<R, BridgeError>

@@ -1,10 +1,12 @@
 import makeWASocket, {
   Browsers,
   BufferJSON,
+  decryptPollVote,
   DisconnectReason,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
   getContentType,
+  getKeyAuthor,
   initAuthCreds,
   isJidGroup,
   jidNormalizedUser,
@@ -24,6 +26,7 @@ import makeWASocket, {
   type SignalDataSet,
   type SignalKeyStore,
   type SocketConfig,
+  type WACallEvent,
   type WAMessage,
   type WAMessageKey,
   type WAMessageUpdate,
@@ -31,22 +34,41 @@ import makeWASocket, {
 } from "baileys";
 
 import type { LoggerLike } from "../events.js";
-import { BadRequestError, BridgeUnavailableError, safeErrorMessage } from "../errors.js";
+import {
+  BadRequestError,
+  BridgeUnavailableError,
+  UnsupportedCapabilityError,
+  safeErrorMessage,
+} from "../errors.js";
+import {
+  normalizePollInput,
+  emptyPoll,
+  optionIdsFromHashes,
+  pollWithTotals,
+  totalsFromBallots,
+} from "../polls.js";
 import { chunk } from "../validation.js";
 import type {
   BridgeEventPayload,
   BridgeMessage,
+  BridgePoll,
+  CallEventData,
   ChatEventData,
   ContactEventData,
   DeleteRequest,
   EditRequest,
+  GroupParticipantData,
   MediaRef,
   MessageEventData,
+  NewsletterEventData,
+  PollCloseRequest,
   QrEventData,
+  ReactRequest,
   ReadRequest,
   SendRequest,
   SendResult,
   TypingRequest,
+  VoteRequest,
   WhatsAppStatus,
 } from "../types.js";
 import type {
@@ -57,9 +79,20 @@ import type {
 } from "./adapter.js";
 import { fetchOutgoingMedia, uploadIncomingMedia } from "./media.js";
 import {
+  callEvent,
+  chatExtras,
+  contactEvent,
+  groupEvent,
+  groupParticipant,
+} from "./extras.js";
+import {
   chatKindFromJid,
   detectViewOnce,
+  extractEphemeralInfo,
   extractMediaInfo,
+  extractPoll,
+  extractPollUpdate,
+  extractPollVoteHashes,
   extractProtocolInfo,
   extractReplyTo,
   extractText,
@@ -78,10 +111,28 @@ import {
 
 const QR_TTL_MS = 60_000;
 const MESSAGE_CACHE_LIMIT = 2_000;
+const POLL_STATE_LIMIT = 1_000;
 
 interface SerializedAuthState {
   creds: AuthenticationCreds;
   keys: Record<string, Record<string, unknown>>;
+}
+
+/**
+ * In-memory state for one native poll. WhatsApp only sends the voter's latest
+ * ballot, so totals are recomputed from the ballots the bridge has decrypted.
+ * `encKey` is the poll creation message secret; without it votes cannot be
+ * decrypted (for example when the creation message predates this session).
+ */
+interface PollSessionState {
+  poll: BridgePoll;
+  /** WhatsApp message id of the poll creation message. */
+  messageId: string;
+  chatId: string;
+  creatorJid: string;
+  encKey: Uint8Array | null;
+  /** voter jid → selected stable option ids (one ballot per voter). */
+  ballots: Map<string, string[]>;
 }
 
 class MemoryKeyStore implements SignalKeyStore {
@@ -150,6 +201,7 @@ class BaileysSession implements WhatsAppSession {
   private readonly chatTitles = new Map<string, string>();
   private readonly groupSubjects = new Map<string, string>();
   private readonly messageCache = new Map<string, WAMessage>();
+  private readonly polls = new Map<string, PollSessionState>();
 
   private sock: WASocket | null = null;
   private authState: AuthenticationState | null = null;
@@ -264,6 +316,10 @@ class BaileysSession implements WhatsAppSession {
     const sock = this.requireSocket();
     const jid = request.remote_id;
 
+    if (request.poll !== null) {
+      return this.sendPoll(sock, jid, request);
+    }
+
     let content: AnyMessageContent;
     if (request.media !== null) {
       const fetched = await fetchOutgoingMedia(
@@ -283,6 +339,8 @@ class BaileysSession implements WhatsAppSession {
         request.media.file_name,
         caption,
         viewOnce,
+        request.media.voice_note === true,
+        request.media.duration_ms ?? null,
       );
     } else {
       if (request.text === null || request.text === "") {
@@ -305,6 +363,110 @@ class BaileysSession implements WhatsAppSession {
       remote_message_id: sent.key.id,
       timestamp: timestampToRfc3339(sent.messageTimestamp),
     };
+  }
+
+  /**
+   * Create a native WhatsApp poll.
+   *
+   * WhatsApp has no poll copyright/expiry field on the message: `expires_at`
+   * is kept in the returned payload for the server but the wire poll never
+   * carries it (documented limit). Single-choice polls use the V3 message
+   * (selectableCount 1); anything else uses the multi-choice message.
+   */
+  private async sendPoll(
+    sock: WASocket,
+    jid: string,
+    request: SendRequest,
+  ): Promise<SendResult> {
+    if (request.media !== null) {
+      throw new BadRequestError("poll and media cannot be combined");
+    }
+    if (request.poll === null) {
+      throw new BadRequestError("poll is required");
+    }
+
+    const input = {
+      ...normalizePollInput(request.poll, `poll-${Date.now()}`),
+      // WhatsApp native polls are always anonymous; never claim otherwise.
+      anonymous: true,
+    };
+    const options: MiscMessageGenerationOptions = {};
+    if (request.reply_to_remote_id !== null) {
+      options.quoted = this.quotedMessage(jid, request.reply_to_remote_id);
+    }
+
+    const sent = await sock.sendMessage(
+      jid,
+      {
+        poll: {
+          name: input.question,
+          values: input.options.map((option) => option.text),
+          selectableCount: input.multiple ? input.options.length : 1,
+        },
+      },
+      options,
+    );
+    if (sent === undefined || sent.key.id === undefined || sent.key.id === null) {
+      throw new BridgeUnavailableError("WhatsApp did not return a message id", 502);
+    }
+
+    const poll = emptyPoll(input, { id: input.id, native: true });
+    this.registerPoll({
+      poll,
+      messageId: sent.key.id,
+      chatId: jid,
+      creatorJid: this.meId(),
+      encKey:
+        sent.message?.messageContextInfo?.messageSecret ??
+        sent.messageSecret ??
+        null,
+      ballots: new Map(),
+    });
+    this.cacheMessage(sent);
+
+    return {
+      remote_message_id: sent.key.id,
+      timestamp: timestampToRfc3339(sent.messageTimestamp),
+      poll,
+    };
+  }
+
+  async react(request: ReactRequest): Promise<void> {
+    const sock = this.requireSocket();
+    await sock.sendMessage(request.remote_id, {
+      react: {
+        text: request.emoji,
+        key: this.messageKey(request.remote_id, request.message_remote_id),
+      },
+    });
+  }
+
+  async vote(_request: VoteRequest): Promise<void> {
+    // Baileys has no poll-vote send API and WhatsApp linked devices cannot
+    // cast a ballot on behalf of the account owner. Votes come from WhatsApp
+    // users; ppipac only displays them.
+    throw new UnsupportedCapabilityError(
+      "WhatsApp does not allow the linked device to vote in native polls",
+    );
+  }
+
+  async closePoll(_request: PollCloseRequest): Promise<void> {
+    throw new UnsupportedCapabilityError(
+      "WhatsApp does not expose closing a native poll to linked devices",
+    );
+  }
+
+  async profilePicture(remoteId: string): Promise<string | null> {
+    const sock = this.requireSocket();
+    try {
+      return (await sock.profilePictureUrl(remoteId, "image")) ?? null;
+    } catch (error) {
+      this.logger.debug(
+        { error: safeErrorMessage(error) },
+        "profile picture unavailable",
+      );
+      return null;
+    }
   }
 
   async edit(request: EditRequest): Promise<void> {
@@ -519,6 +681,78 @@ class BaileysSession implements WhatsAppSession {
         this.logHandlerError("groups.update", error);
       }
     });
+    sock.ev.on("group-participants.update", (update) => {
+      try {
+        this.handleGroupParticipants(update);
+      } catch (error) {
+        this.logHandlerError("group-participants.update", error);
+      }
+    });
+    sock.ev.on("group.join-request", (request) => {
+      try {
+        this.handleGroupJoinRequest(request);
+      } catch (error) {
+        this.logHandlerError("group.join-request", error);
+      }
+    });
+    sock.ev.on("call", (calls) => {
+      try {
+        this.handleCalls(calls);
+      } catch (error) {
+        this.logHandlerError("call", error);
+      }
+    });
+    sock.ev.on("newsletter.reaction", (event) => {
+      try {
+        this.handleNewsletterReaction(event);
+      } catch (error) {
+        this.logHandlerError("newsletter.reaction", error);
+      }
+    });
+    sock.ev.on("newsletter.view", (event) => {
+      try {
+        this.emit({
+          type: "newsletter",
+          data: {
+            remote_id: event.id,
+            event: "view",
+            count: event.count,
+          },
+        });
+      } catch (error) {
+        this.logHandlerError("newsletter.view", error);
+      }
+    });
+    sock.ev.on("newsletter-participants.update", (event) => {
+      try {
+        this.emit({
+          type: "newsletter",
+          data: {
+            remote_id: event.id,
+            event: "participants",
+            user_remote_id: event.user,
+            new_role: event.new_role,
+            action: event.action,
+          },
+        });
+      } catch (error) {
+        this.logHandlerError("newsletter-participants.update", error);
+      }
+    });
+    sock.ev.on("newsletter-settings.update", (event) => {
+      try {
+        this.emit({
+          type: "newsletter",
+          data: {
+            remote_id: event.id,
+            event: "settings",
+            settings: event.update as Record<string, unknown>,
+          },
+        });
+      } catch (error) {
+        this.logHandlerError("newsletter-settings.update", error);
+      }
+    });
     sock.ev.on("messaging-history.set", (history) => {
       void this.handleHistory(history).catch((error) =>
         this.logHandlerError("messaging-history.set", error),
@@ -572,9 +806,20 @@ class BaileysSession implements WhatsAppSession {
         this.cacheMessage(message);
         const chatId = message.key.remoteJid;
         if (chatId === undefined || chatId === null) continue;
-        if (isStatusBroadcast(chatId)) continue;
 
         const content = normalizeMessageContent(message.message);
+
+        if (isStatusBroadcast(chatId)) {
+          await this.handleStatusMessage(message, content);
+          continue;
+        }
+
+        const pollUpdate = extractPollUpdate(content);
+        if (pollUpdate !== null) {
+          this.handlePollVote(message, pollUpdate);
+          continue;
+        }
+
         const protocol = extractProtocolInfo(content);
         if (protocol !== null) {
           this.handleProtocol(chatId, protocol);
@@ -591,6 +836,145 @@ class BaileysSession implements WhatsAppSession {
         this.logHandlerError("messages.upsert[message]", error);
       }
     }
+  }
+
+  /**
+   * Live status/story update. Emitted as `status` rather than `message` so it
+   * never pollutes the normal chat inbox; media is archived immediately
+   * because the status disappears after 24 hours.
+   */
+  private async handleStatusMessage(
+    message: WAMessage,
+    content: ReturnType<typeof normalizeMessageContent>,
+  ): Promise<void> {
+    const pollUpdate = extractPollUpdate(content);
+    if (pollUpdate !== null) {
+      // Status polls are rare; ignore their votes rather than emitting an
+      // event against a message the server never received.
+      return;
+    }
+    const data = await this.buildMessageEvent(message, {
+      historical: false,
+      forceMedia: true,
+    });
+    if (data === null) return;
+    this.emit({
+      type: "status",
+      data: {
+        chat: {
+          remote_id: data.chat.remote_id,
+          title: "Status",
+          kind: data.chat.kind,
+        },
+        message: data.message,
+      },
+    });
+  }
+
+  /** Decrypt and apply one native poll vote. */
+  private handlePollVote(
+    message: WAMessage,
+    update: NonNullable<ReturnType<typeof extractPollUpdate>>,
+  ): void {
+    const state = this.polls.get(update.pollMessageId);
+    if (state === undefined) {
+      this.logger.debug(
+        { pollMessageId: update.pollMessageId },
+        "poll vote for an unknown poll; ignoring",
+      );
+      return;
+    }
+    if (state.encKey === null) {
+      this.logger.warn(
+        { pollMessageId: update.pollMessageId },
+        "poll vote cannot be decrypted without the poll message secret",
+      );
+      return;
+    }
+
+    const meId = this.meId();
+    const voterJid = getKeyAuthor(message.key, meId);
+    let vote: proto.Message.IPollVoteMessage;
+    try {
+      vote = decryptPollVote(update.vote, {
+        pollEncKey: state.encKey,
+        pollCreatorJid: state.creatorJid,
+        pollMsgId: update.pollMessageId,
+        voterJid,
+      });
+    } catch (error) {
+      this.logger.warn(
+        {
+          pollMessageId: update.pollMessageId,
+          error: safeErrorMessage(error),
+        },
+        "failed to decrypt poll vote",
+      );
+      return;
+    }
+
+    const optionIds = optionIdsFromHashes(
+      state.poll.options,
+      extractPollVoteHashes(vote),
+    );
+    this.applyBallot(state, voterJid, optionIds);
+  }
+
+  /** Apply poll updates delivered through `messages.update`. */
+  private applyPollUpdates(
+    pollMessageId: string,
+    updates: proto.IPollUpdate[],
+  ): void {
+    const state = this.polls.get(pollMessageId);
+    if (state === undefined) return;
+
+    for (const update of updates) {
+      const voter = getKeyAuthor(update.pollUpdateMessageKey, this.meId());
+      if (voter === "") continue;
+      const hashes = extractPollVoteHashes({
+        selectedOptions: update.vote?.selectedOptions ?? [],
+      });
+      const optionIds = optionIdsFromHashes(state.poll.options, hashes);
+      this.applyBallot(state, voter, optionIds);
+    }
+  }
+
+  private applyBallot(
+    state: PollSessionState,
+    voterJid: string,
+    optionIds: string[],
+  ): void {
+    if (voterJid === "") return;
+    if (optionIds.length === 0) {
+      state.ballots.delete(voterJid);
+    } else {
+      state.ballots.set(voterJid, optionIds);
+    }
+    const poll = pollWithTotals(
+      state.poll,
+      totalsFromBallots(state.poll.options, state.ballots),
+    );
+    state.poll = poll;
+    this.emit({
+      type: "poll_update",
+      data: {
+        chat_remote_id: state.chatId,
+        message_remote_id: state.messageId,
+        poll,
+      },
+    });
+  }
+
+  private registerPoll(state: PollSessionState): void {
+    this.polls.set(state.messageId, state);
+    if (this.polls.size > POLL_STATE_LIMIT) {
+      const oldest = this.polls.keys().next();
+      if (!oldest.done) this.polls.delete(oldest.value);
+    }
+  }
+
+  private meId(): string {
+    return jidNormalizedUser(this.sock?.user?.id ?? "");
   }
 
   private async handleMessagesUpdate(updates: WAMessageUpdate[]): Promise<void> {
@@ -625,6 +1009,13 @@ class BaileysSession implements WhatsAppSession {
       const protocol = extractProtocolInfo(content);
       if (protocol !== null) {
         this.handleProtocol(chatId, protocol);
+      }
+
+      if (
+        Array.isArray(changed.pollUpdates) &&
+        changed.pollUpdates.length > 0
+      ) {
+        this.applyPollUpdates(messageId, changed.pollUpdates);
       }
 
       const editedWrapper = changed.message?.editedMessage;
@@ -901,9 +1292,93 @@ class BaileysSession implements WhatsAppSession {
           remote_id: id,
           title,
           kind: "group",
+          ...(group.ephemeralDuration !== undefined &&
+          group.ephemeralDuration !== null
+            ? { ephemeral_seconds: group.ephemeralDuration }
+            : {}),
         },
       });
+      this.emit({
+        type: "group",
+        data: groupEvent(group, this.chatTitles.get(id)),
+      });
     }
+  }
+
+  private handleGroupParticipants(update: {
+    id: string;
+    author: string;
+    participants: Array<Partial<GroupMetadata["participants"][number]>>;
+    action: "add" | "remove" | "promote" | "demote" | "modify";
+  }): void {
+    const participants = update.participants
+      .map((participant) => groupParticipant(participant))
+      .filter((participant): participant is GroupParticipantData => participant !== null);
+    const subject = this.groupSubjects.get(update.id);
+    this.emit({
+      type: "group",
+      data: {
+        remote_id: update.id,
+        ...(subject !== undefined ? { subject } : {}),
+        action: update.action,
+        author_remote_id: update.author,
+        ...(participants.length > 0 ? { participants } : {}),
+      },
+    });
+  }
+
+  private handleGroupJoinRequest(request: {
+    id: string;
+    author: string;
+    participant: string;
+    action: "created" | "revoked" | "rejected";
+  }): void {
+    this.emit({
+      type: "group",
+      data: {
+        remote_id: request.id,
+        action: "join_request",
+        author_remote_id: request.author,
+        participants: [
+          {
+            remote_id: request.participant,
+            admin: null,
+          },
+        ],
+      },
+    });
+  }
+
+  private handleCalls(calls: WACallEvent[]): void {
+    for (const call of calls) {
+      // Call signalling only. Baileys is a linked device and cannot carry call
+      // audio or place/answer calls.
+      this.emit({ type: "call", data: callEvent(call) });
+    }
+  }
+
+  private handleNewsletterReaction(event: {
+    id: string;
+    server_id: string;
+    reaction: { code?: string; count?: number; removed?: boolean };
+  }): void {
+    this.emit({
+      type: "newsletter",
+      data: {
+        remote_id: event.id,
+        event: "reaction",
+        message_remote_id: event.server_id,
+        ...(event.reaction.code !== undefined
+          ? { reaction_code: event.reaction.code }
+          : {}),
+        ...(event.reaction.count !== undefined
+          ? { count: event.reaction.count }
+          : {}),
+        ...(event.reaction.removed !== undefined
+          ? { reaction_removed: event.reaction.removed }
+          : {}),
+      },
+    });
   }
 
   private async handleHistory(history: {
@@ -963,7 +1438,7 @@ class BaileysSession implements WhatsAppSession {
 
   private async buildMessageEvent(
     message: WAMessage,
-    options: { historical: boolean },
+    options: { historical: boolean; forceMedia?: boolean },
   ): Promise<MessageEventData | null> {
     const chatId = message.key.remoteJid;
     const messageId = message.key.id;
@@ -975,12 +1450,17 @@ class BaileysSession implements WhatsAppSession {
     ) {
       return null;
     }
-    if (isStatusBroadcast(chatId)) return null;
 
     const rawContent = message.message;
     if (rawContent === undefined || rawContent === null) return null;
 
     const viewOnce = detectViewOnce(rawContent);
+    const ephemeral = extractEphemeralInfo(
+      rawContent,
+      typeof message.ephemeralDuration === "number"
+        ? message.ephemeralDuration
+        : null,
+    );
     const content = normalizeMessageContent(rawContent);
     if (content === undefined) return null;
     const contentType = getContentType(content);
@@ -999,6 +1479,8 @@ class BaileysSession implements WhatsAppSession {
       const shouldDownload =
         !options.historical ||
         viewOnce ||
+        ephemeral.ephemeral ||
+        options.forceMedia === true ||
         this.context.config.downloadHistoryMedia;
       if (shouldDownload) {
         try {
@@ -1039,6 +1521,31 @@ class BaileysSession implements WhatsAppSession {
       }
     }
 
+    const poll = extractPoll(content, messageId);
+    let pollState: BridgePoll | undefined;
+    if (poll !== null) {
+      const ballots = this.ballotsFromPollUpdates(
+        poll,
+        message.pollUpdates ?? [],
+      );
+      pollState = pollWithTotals(
+        poll,
+        totalsFromBallots(poll.options, ballots),
+      );
+      this.registerPoll({
+        poll: pollState,
+        messageId,
+        chatId,
+        creatorJid: getKeyAuthor(message.key, this.meId()) || this.meId(),
+        encKey:
+          content.messageContextInfo?.messageSecret ??
+          message.message?.messageContextInfo?.messageSecret ??
+          message.messageSecret ??
+          null,
+        ballots,
+      });
+    }
+
     const senderRemoteId = message.key.participant ?? chatId;
     const senderName =
       message.pushName ?? this.contactNames.get(senderRemoteId) ?? "";
@@ -1047,6 +1554,13 @@ class BaileysSession implements WhatsAppSession {
       message.key.fromMe === true ? null : (message.pushName ?? null),
     );
 
+    const messageTimestampMs = timestampToMs(message.messageTimestamp);
+    const expiresAt =
+      ephemeral.durationSeconds !== null
+        ? new Date(
+            messageTimestampMs + ephemeral.durationSeconds * 1000,
+          ).toISOString()
+        : undefined;
     const status = mapMessageStatus(message.status);
     const bridgeMessage: BridgeMessage = {
       remote_id: messageId,
@@ -1058,9 +1572,13 @@ class BaileysSession implements WhatsAppSession {
       view_once: viewOnce,
       ...(text !== null ? { text } : {}),
       ...(media !== undefined ? { media } : {}),
+      ...(pollState !== undefined ? { poll: pollState } : {}),
       ...(replyTo !== null ? { reply_to_remote_id: replyTo } : {}),
       ...(status !== undefined ? { status } : {}),
       ...(options.historical ? { historical: true } : {}),
+      ...(ephemeral.ephemeral ? { ephemeral: true } : {}),
+      ...(expiresAt !== undefined ? { expires_at: expiresAt } : {}),
+      ...(message.starred === true ? { starred: true } : {}),
     };
 
     return {
@@ -1070,8 +1588,32 @@ class BaileysSession implements WhatsAppSession {
         source: "baileys",
         content_type: contentType,
         ...(mediaFailed ? { media_unavailable: true } : {}),
+        ...(ephemeral.durationSeconds !== null
+          ? { ephemeral_seconds: ephemeral.durationSeconds }
+          : {}),
       },
     };
+  }
+
+  private ballotsFromPollUpdates(
+    poll: BridgePoll,
+    updates: proto.IPollUpdate[],
+  ): Map<string, string[]> {
+    const ballots = new Map<string, string[]>();
+    for (const update of updates) {
+      const voter = getKeyAuthor(update.pollUpdateMessageKey, this.meId());
+      if (voter === "") continue;
+      const hashes = extractPollVoteHashes({
+        selectedOptions: update.vote?.selectedOptions ?? [],
+      });
+      const optionIds = optionIdsFromHashes(poll.options, hashes);
+      if (optionIds.length === 0) {
+        ballots.delete(voter);
+      } else {
+        ballots.set(voter, optionIds);
+      }
+    }
+    return ballots;
   }
 
   private chatRef(chatId: string, pushName: string | null): {
@@ -1125,6 +1667,7 @@ class BaileysSession implements WhatsAppSession {
       ...(lastTimestamp !== undefined && lastTimestamp !== null
         ? { last_message_at: timestampToRfc3339(lastTimestamp) }
         : {}),
+      ...chatExtras(chat),
     };
   }
 
@@ -1182,6 +1725,12 @@ class BaileysSession implements WhatsAppSession {
     return this.sock;
   }
 
+  private messageKey(remoteId: string, messageId: string): WAMessageKey {
+    const cached = this.messageCache.get(messageId);
+    if (cached !== undefined) return cached.key;
+    return { remoteJid: remoteId, fromMe: false, id: messageId };
+  }
+
   private logHandlerError(handler: string, error: unknown): void {
     this.logger.warn(
       { handler, error: safeErrorMessage(error) },
@@ -1201,6 +1750,8 @@ function buildMediaContent(
   fileName: string | null,
   caption: string | undefined,
   viewOnce: boolean,
+  voiceNote: boolean,
+  durationMs: number | null,
 ): AnyMessageContent {
   const captionPart = caption === undefined ? {} : { caption };
   const viewOncePart = viewOnce ? { viewOnce: true } : {};
@@ -1220,13 +1771,17 @@ function buildMediaContent(
         ...captionPart,
         ...viewOncePart,
       };
-    case "audio":
+    case "audio": {
+      const seconds =
+        durationMs === null ? undefined : Math.max(0, Math.round(durationMs / 1000));
       return {
         audio: buffer,
         mimetype: mimeType,
-        ptt: false,
+        ptt: voiceNote,
+        ...(seconds !== undefined ? { seconds } : {}),
         ...viewOncePart,
       };
+    }
     case "document":
       return {
         document: buffer,
@@ -1286,25 +1841,6 @@ function looksLikeCreds(value: unknown): boolean {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function contactEvent(contact: Partial<Contact>): ContactEventData | null {
-  const id = contact.id;
-  if (typeof id !== "string" || id === "") return null;
-
-  const name =
-    contact.name ?? contact.notify ?? contact.verifiedName ?? contact.username;
-  const phone =
-    typeof contact.phoneNumber === "string" &&
-    contact.phoneNumber.startsWith("+")
-      ? contact.phoneNumber
-      : (toE164(contact.phoneNumber) ?? toE164(id));
-
-  return {
-    remote_id: id,
-    ...(typeof name === "string" && name !== "" ? { name } : {}),
-    ...(phone !== null ? { phone_number: phone } : {}),
-  };
 }
 
 function disconnectStatusCode(error: unknown): number | undefined {

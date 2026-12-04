@@ -17,13 +17,20 @@ import {
   type DeleteRequest,
   type EditRequest,
   type MediaKind,
+  type PollCloseRequest,
+  type PollInputOption,
+  type ReactRequest,
   type ReadRequest,
   type SendMediaInput,
+  type SendPollInput,
   type SendRequest,
   type StartSessionRequest,
   type TypingRequest,
+  type VoteRequest,
 } from "./types.js";
+import { assertAllowedBridgeUrl } from "./urls.js";
 import {
+  isRecord,
   optionalBoolean,
   optionalString,
   parseHttpUrl,
@@ -95,7 +102,10 @@ export function buildServer(
       return;
     }
 
-    request.log.error({ err: error }, "unhandled whatsapp-bridge error");
+    request.log.error(
+      { code: (error as { code?: unknown }).code ?? "unknown" },
+      "unhandled whatsapp-bridge error",
+    );
     reply.code(500).send({
       error: { code: "internal_error", message: "internal bridge error" },
     });
@@ -126,7 +136,7 @@ export function buildServer(
     if (!request.url.startsWith("/sessions/")) return;
     const token = headerValue(request.headers["x-bridge-token"]);
     if (!verifyBridgeToken(token, config.bridgeToken)) {
-      await reply.code(401).send({
+      return reply.code(401).send({
         error: {
           code: "unauthorized",
           message: "invalid or missing bridge token",
@@ -143,7 +153,7 @@ export function buildServer(
     "/sessions/:userId/start",
     async (request, reply) => {
       const userId = requireUuid(request.params.userId, "userId");
-      const body = parseStartRequest(request.body);
+      const body = parseStartRequest(request.body, config);
       const status = await manager.start(userId, body);
       request.log.info({ userId, adapter: manager.adapterName }, "session start");
       await reply.send(status);
@@ -218,6 +228,47 @@ export function buildServer(
   );
 
   app.post<{ Params: SessionParams }>(
+    "/sessions/:userId/messages/react",
+    async (request, reply) => {
+      const userId = requireUuid(request.params.userId, "userId");
+      const body = parseReactRequest(request.body);
+      await manager.react(userId, body);
+      await reply.send({ status: "ok" });
+    },
+  );
+
+  app.post<{ Params: SessionParams }>(
+    "/sessions/:userId/messages/vote",
+    async (request, reply) => {
+      const userId = requireUuid(request.params.userId, "userId");
+      const body = parseVoteRequest(request.body);
+      await manager.vote(userId, body);
+      await reply.send({ status: "ok" });
+    },
+  );
+
+  app.post<{ Params: SessionParams }>(
+    "/sessions/:userId/messages/poll/close",
+    async (request, reply) => {
+      const userId = requireUuid(request.params.userId, "userId");
+      const body = parsePollCloseRequest(request.body);
+      await manager.closePoll(userId, body);
+      await reply.send({ status: "ok" });
+    },
+  );
+
+  app.get<{ Params: SessionParams }>(
+    "/sessions/:userId/profile-picture",
+    async (request) => {
+      const userId = requireUuid(request.params.userId, "userId");
+      const query = request.query as Record<string, unknown>;
+      const remoteId = requireString(query, "remote_id", 256);
+      const url = await manager.profilePicture(userId, remoteId);
+      return { remote_id: remoteId, url };
+    },
+  );
+
+  app.post<{ Params: SessionParams }>(
     "/sessions/:userId/logout",
     async (request, reply) => {
       const userId = requireUuid(request.params.userId, "userId");
@@ -234,23 +285,44 @@ export function buildServer(
 /* Request parsing                                                           */
 /* ------------------------------------------------------------------------- */
 
-function parseStartRequest(body: unknown): StartSessionRequest {
+function parseStartRequest(
+  body: unknown,
+  config: BridgeConfig,
+): StartSessionRequest {
   const record = requireRecord(body);
+  const eventUrl = parseHttpUrl(record["event_url"], "event_url");
+  const internalBaseUrl = parseHttpUrl(
+    record["internal_base_url"],
+    "internal_base_url",
+  );
+  // Reject external sinks before any credential/token is used. Loopback is
+  // always allowed; everything else must be an explicitly configured origin.
+  assertAllowedBridgeUrl(
+    eventUrl,
+    "event_url",
+    config.allowedOrigins,
+  );
+  assertAllowedBridgeUrl(
+    internalBaseUrl,
+    "internal_base_url",
+    config.allowedOrigins,
+  );
   return {
-    event_url: parseHttpUrl(record["event_url"], "event_url"),
-    internal_base_url: parseHttpUrl(
-      record["internal_base_url"],
-      "internal_base_url",
-    ),
+    event_url: eventUrl,
+    internal_base_url: internalBaseUrl,
   };
 }
 
 function parseSendRequest(body: unknown): SendRequest {
   const record = requireRecord(body);
   const media = parseSendMedia(record["media"]);
+  const poll = parseSendPoll(record["poll"]);
   const text = optionalString(record, "text", 65_536);
-  if (text === null && media === null) {
-    throw new BadRequestError("text or media is required");
+  if (media !== null && poll !== null) {
+    throw new BadRequestError("media and poll are mutually exclusive");
+  }
+  if (text === null && media === null && poll === null) {
+    throw new BadRequestError("text, media, or poll is required");
   }
   return {
     remote_id: requireString(record, "remote_id", 256),
@@ -258,6 +330,7 @@ function parseSendRequest(body: unknown): SendRequest {
     reply_to_remote_id: optionalString(record, "reply_to_remote_id", 256),
     view_once: optionalBoolean(record, "view_once", false),
     media,
+    poll,
   };
 }
 
@@ -270,12 +343,102 @@ function parseSendMedia(value: unknown): SendMediaInput | null {
       `kind must be one of: ${MEDIA_KINDS.join(", ")}`,
     );
   }
+  const duration = record["duration_ms"];
+  if (
+    duration !== undefined &&
+    duration !== null &&
+    (typeof duration !== "number" || !Number.isFinite(duration) || duration < 0)
+  ) {
+    throw new BadRequestError("duration_ms must be a non-negative number");
+  }
   return {
     id: requireString(record, "id", 256),
     kind: rawKind as MediaKind,
     mime_type: requireString(record, "mime_type", 256),
     file_name: optionalString(record, "file_name", 1_024),
     view_once: optionalBoolean(record, "view_once", false),
+    voice_note: optionalBoolean(record, "voice_note", false),
+    duration_ms: typeof duration === "number" ? duration : null,
+  };
+}
+
+function parseSendPoll(value: unknown): SendPollInput | null {
+  if (value === undefined || value === null) return null;
+  const record = requireRecord(value);
+  const question = requireString(record, "question", 2_000);
+  const rawOptions = record["options"];
+  if (!Array.isArray(rawOptions) || rawOptions.length < 2 || rawOptions.length > 10) {
+    throw new BadRequestError("poll.options must contain 2-10 options");
+  }
+  const options: Array<string | PollInputOption> = rawOptions.map((option) => {
+    if (typeof option === "string") {
+      if (option.length === 0 || option.length > 300) {
+        throw new BadRequestError("poll options must be 1-300 characters");
+      }
+      return option;
+    }
+    if (!isRecord(option)) {
+      throw new BadRequestError("poll options must be strings or {id,text} objects");
+    }
+    const text = requireString(option, "text", 300);
+    const id = optionalString(option, "id", 128);
+    return id === null ? { text } : { id, text };
+  });
+
+  const expiresAt = optionalString(record, "expires_at", 64);
+  if (expiresAt !== null && Number.isNaN(Date.parse(expiresAt))) {
+    throw new BadRequestError("expires_at must be an RFC 3339 timestamp");
+  }
+  const id = optionalString(record, "id", 128);
+
+  return {
+    ...(id !== null ? { id } : {}),
+    question,
+    options,
+    multiple: optionalBoolean(record, "multiple", false),
+    anonymous: optionalBoolean(record, "anonymous", true),
+    expires_at: expiresAt,
+  };
+}
+
+function parseReactRequest(body: unknown): ReactRequest {
+  const record = requireRecord(body);
+  const emoji = record["emoji"];
+  if (typeof emoji !== "string" || emoji.length > 64) {
+    throw new BadRequestError("emoji must be a string of at most 64 characters");
+  }
+  return {
+    remote_id: requireString(record, "remote_id", 256),
+    message_remote_id: requireString(record, "message_remote_id", 256),
+    emoji,
+  };
+}
+
+function parseVoteRequest(body: unknown): VoteRequest {
+  const record = requireRecord(body);
+  const rawIds = record["option_ids"];
+  if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > 10) {
+    throw new BadRequestError("option_ids must contain 1-10 strings");
+  }
+  const optionIds = rawIds.map((value) => {
+    if (typeof value !== "string" || value.length === 0 || value.length > 128) {
+      throw new BadRequestError("option_ids must contain non-empty strings");
+    }
+    return value;
+  });
+  return {
+    remote_id: requireString(record, "remote_id", 256),
+    message_remote_id: requireString(record, "message_remote_id", 256),
+    option_ids: optionIds,
+    poll_id: optionalString(record, "poll_id", 128),
+  };
+}
+
+function parsePollCloseRequest(body: unknown): PollCloseRequest {
+  const record = requireRecord(body);
+  return {
+    remote_id: requireString(record, "remote_id", 256),
+    message_remote_id: requireString(record, "message_remote_id", 256),
   };
 }
 

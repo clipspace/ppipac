@@ -1,10 +1,16 @@
 import type {
+  BridgePoll,
   ChatKind,
   DeliveryStatus,
   MediaKind,
   MessageKind,
   ReceiptStatus,
 } from "../types.js";
+import {
+  emptyPoll,
+  normalizePollOptions,
+  optionIdsFromHashes,
+} from "../polls.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type AnyRecord = Record<string, any>;
@@ -28,6 +34,12 @@ const MEDIA_KIND_BY_TYPE: Record<string, MediaKind> = {
   documentMessage: "document",
   stickerMessage: "sticker",
 };
+
+const POLL_CREATION_TYPES = [
+  "pollCreationMessage",
+  "pollCreationMessageV2",
+  "pollCreationMessageV3",
+] as const;
 
 function isRecord(value: unknown): value is AnyRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -96,6 +108,7 @@ export function messageKindFromContent(content: unknown): MessageKind {
   const normalized = normalizeContent(content);
   const type = getContentType(normalized);
   if (type === undefined) return "system";
+  if (POLL_CREATION_TYPES.some((candidate) => candidate === type)) return "poll";
   const mediaKind = MEDIA_KIND_BY_TYPE[type];
   if (mediaKind !== undefined) return mediaKind;
   if (type === "conversation" || type === "extendedTextMessage") return "text";
@@ -158,6 +171,8 @@ export interface ExtractedMediaInfo {
   width: number | null;
   height: number | null;
   durationMs: number | null;
+  voiceNote?: boolean;
+  waveform?: string | null;
 }
 
 function numberOrNull(value: unknown): number | null {
@@ -189,6 +204,17 @@ export function extractMediaInfo(content: unknown): ExtractedMediaInfo | null {
         ? inner["title"]
         : null;
 
+  const audio =
+    kind === "audio"
+      ? {
+          voiceNote: inner["ptt"] === true,
+          waveform:
+            inner["waveform"] instanceof Uint8Array
+              ? Buffer.from(inner["waveform"]).toString("base64")
+              : null,
+        }
+      : {};
+
   return {
     kind,
     mimeType,
@@ -196,6 +222,7 @@ export function extractMediaInfo(content: unknown): ExtractedMediaInfo | null {
     width: numberOrNull(inner["width"]),
     height: numberOrNull(inner["height"]),
     durationMs: durationMsOrNull(inner["seconds"]),
+    ...audio,
   };
 }
 
@@ -247,6 +274,176 @@ export function isProtocolOnly(content: unknown): boolean {
   const type = getContentType(normalized);
   if (type === undefined) return true;
   return type === "protocolMessage";
+}
+
+/* ------------------------------------------------------------------------- */
+/* Polls                                                                     */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * Normalize `pollCreationMessage`/V2/V3 into the generic poll shape.
+ *
+ * `pollId` is the poll creation message id so vote updates can reference it.
+ * WhatsApp polls are anonymous: `votes` stays empty and only `totals` are
+ * exposed.
+ */
+export function extractPoll(content: unknown, pollId: string): BridgePoll | null {
+  const normalized = normalizeContent(content);
+  if (normalized === undefined) return null;
+
+  for (const type of POLL_CREATION_TYPES) {
+    const inner = normalized[type];
+    if (!isRecord(inner)) continue;
+
+    const question = typeof inner["name"] === "string" ? inner["name"] : "";
+    if (question.length === 0) return null;
+
+    const rawOptions = Array.isArray(inner["options"]) ? inner["options"] : [];
+    const texts: string[] = [];
+    for (const option of rawOptions) {
+      if (!isRecord(option)) continue;
+      const text = option["optionName"];
+      if (typeof text === "string" && text.length > 0) texts.push(text);
+    }
+    if (texts.length < 2) return null;
+
+    const selectable = numberOrNull(inner["selectableOptionsCount"]);
+    return emptyPoll(
+      {
+        id: pollId,
+        question,
+        options: normalizePollOptions(texts),
+        // 0 means "any number of options"; 1 is single choice.
+        multiple: selectable !== 1,
+        anonymous: true,
+        expires_at: null,
+      },
+      { native: true },
+    );
+  }
+  return null;
+}
+
+export interface ExtractedPollUpdate {
+  pollMessageId: string;
+  vote: { encPayload: Uint8Array | null; encIv: Uint8Array | null };
+  timestampMs: number | null;
+}
+
+/** Extract the encrypted ballot from a `pollUpdateMessage`. */
+export function extractPollUpdate(content: unknown): ExtractedPollUpdate | null {
+  const normalized = normalizeContent(content);
+  if (normalized === undefined) return null;
+  const update = normalized["pollUpdateMessage"];
+  if (!isRecord(update)) return null;
+
+  const key = isRecord(update["pollCreationMessageKey"])
+    ? update["pollCreationMessageKey"]
+    : undefined;
+  const pollMessageId = key?.["id"];
+  if (typeof pollMessageId !== "string" || pollMessageId.length === 0) return null;
+
+  const rawVote = isRecord(update["vote"]) ? update["vote"] : {};
+  const encPayload = toBytes(rawVote["encPayload"]);
+  const encIv = toBytes(rawVote["encIv"]);
+  if (encPayload === null || encIv === null) return null;
+
+  const senderTimestampMs =
+    update["senderTimestampMs"] === null || update["senderTimestampMs"] === undefined
+      ? null
+      : timestampToMs(update["senderTimestampMs"]);
+
+  return {
+    pollMessageId,
+    vote: { encPayload, encIv },
+    timestampMs: senderTimestampMs,
+  };
+}
+
+/** SHA-256 option hashes from a decrypted `PollVoteMessage`. */
+export function extractPollVoteHashes(vote: unknown): string[] {
+  if (!isRecord(vote)) return [];
+  const selected = Array.isArray(vote["selectedOptions"])
+    ? vote["selectedOptions"]
+    : [];
+  const hashes: string[] = [];
+  for (const value of selected) {
+    const bytes = toBytes(value);
+    if (bytes === null) continue;
+    hashes.push(Buffer.from(bytes).toString("hex"));
+  }
+  return hashes;
+}
+
+/** Totals for one ballot, expressed with the poll's stable option ids. */
+export function pollTotalsFromHashes(
+  poll: BridgePoll,
+  hashes: string[],
+): BridgePoll["totals"] {
+  const selected = new Set(optionIdsFromHashes(poll.options, hashes));
+  return poll.options.map((option) => ({
+    option_id: option.id,
+    count: selected.has(option.id) ? 1 : 0,
+  }));
+}
+
+function toBytes(value: unknown): Uint8Array | null {
+  if (value instanceof Uint8Array) return value;
+  if (typeof value === "string") return Buffer.from(value, "base64");
+  return null;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Ephemeral / disappearing messages                                         */
+/* ------------------------------------------------------------------------- */
+
+export interface EphemeralInfo {
+  ephemeral: boolean;
+  durationSeconds: number | null;
+}
+
+/**
+ * Detect disappearing-message wrappers and the sender's timer.
+ *
+ * `fallbackDuration` is the chat/`WAMessage.ephemeralDuration` value, used
+ * when the message itself carries no `contextInfo.expiration`.
+ */
+export function extractEphemeralInfo(
+  content: unknown,
+  fallbackDuration: number | null = null,
+): EphemeralInfo {
+  let ephemeral = false;
+  let durationSeconds =
+    fallbackDuration !== null && fallbackDuration > 0 ? fallbackDuration : null;
+
+  let current = isRecord(content) ? content : undefined;
+  for (let index = 0; index < 5; index += 1) {
+    if (current === undefined) break;
+    if (isRecord(current["ephemeralMessage"])) ephemeral = true;
+
+    const type = getContentType(current);
+    if (type !== undefined) {
+      const inner = current[type];
+      if (isRecord(inner) && isRecord(inner["contextInfo"])) {
+        const expiration = numberOrNull(inner["contextInfo"]["expiration"]);
+        if (expiration !== null && expiration > 0) durationSeconds = expiration;
+      }
+    }
+
+    let wrapper: AnyRecord | undefined;
+    for (const key of WRAPPER_KEYS) {
+      const candidate = current[key];
+      if (isRecord(candidate)) {
+        wrapper = candidate;
+        break;
+      }
+    }
+    if (wrapper === undefined || !isRecord(wrapper["message"])) break;
+    current = wrapper["message"];
+  }
+
+  if (ephemeral || durationSeconds !== null) ephemeral = true;
+  return { ephemeral, durationSeconds };
 }
 
 /* ------------------------------------------------------------------------- */

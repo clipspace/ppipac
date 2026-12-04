@@ -97,6 +97,32 @@ impl AppError {
         Self::new(StatusCode::BAD_GATEWAY, "bad_gateway", message)
     }
 
+    /// The source/account does not advertise this capability.
+    #[must_use]
+    pub fn unsupported_capability(message: impl Into<String>) -> Self {
+        Self::conflict_code("unsupported_capability", message)
+    }
+
+    #[must_use]
+    pub fn account_not_found(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, "account_not_found", message)
+    }
+
+    #[must_use]
+    pub fn bridge_unavailable(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_GATEWAY, "bridge_unavailable", message)
+    }
+
+    #[must_use]
+    pub fn poll_closed(message: impl Into<String>) -> Self {
+        Self::conflict_code("poll_closed", message)
+    }
+
+    #[must_use]
+    pub fn already_voted(message: impl Into<String>) -> Self {
+        Self::conflict_code("already_voted", message)
+    }
+
     /// Log the real cause and return a generic 500. The detail is never sent to
     /// the client.
     #[must_use]

@@ -11,15 +11,19 @@ import type {
   ConnectionEventData,
   DeleteRequest,
   EditRequest,
+  PollCloseRequest,
   QrEventData,
+  ReactRequest,
   ReadRequest,
   SendRequest,
   SendResult,
   StartSessionRequest,
   TypingRequest,
+  VoteRequest,
   WhatsAppStatus,
 } from "../types.js";
 import { nowRfc3339 } from "../whatsapp/normalize.js";
+import { assertAllowedBridgeUrl } from "../urls.js";
 import type {
   AdapterCallbacks,
   SessionContext,
@@ -86,6 +90,7 @@ export class SessionManager {
       options.server ??
       new HttpServerClient({
         token: options.config.bridgeToken,
+        allowedOrigins: options.config.allowedOrigins,
         timeoutMs: options.config.serverRequestTimeoutMs,
       });
     this.adapter =
@@ -106,6 +111,19 @@ export class SessionManager {
     if (this.shuttingDown) {
       throw new NotFoundError("bridge is shutting down");
     }
+
+    // Validate before touching credentials or opening a socket: these URLs
+    // receive the bearer token and full event stream.
+    assertAllowedBridgeUrl(
+      request.event_url,
+      "event_url",
+      this.config.allowedOrigins,
+    );
+    assertAllowedBridgeUrl(
+      request.internal_base_url,
+      "internal_base_url",
+      this.config.allowedOrigins,
+    );
 
     const existing = this.sessions.get(userId);
     if (existing !== undefined && existing.running) {
@@ -128,6 +146,7 @@ export class SessionManager {
     const dispatcher = new EventDispatcher({
       token: this.config.bridgeToken,
       retryAttempts: this.config.eventRetryAttempts,
+      allowedOrigins: this.config.allowedOrigins,
       concurrency: this.config.eventConcurrency,
       queueLimit: this.config.eventQueueLimit,
       requestTimeoutMs: this.config.eventRequestTimeoutMs,
@@ -223,6 +242,22 @@ export class SessionManager {
 
   async typing(userId: string, request: TypingRequest): Promise<void> {
     await this.requireActive(userId).session.typing(request);
+  }
+
+  async react(userId: string, request: ReactRequest): Promise<void> {
+    await this.requireActive(userId).session.react(request);
+  }
+
+  async vote(userId: string, request: VoteRequest): Promise<void> {
+    await this.requireActive(userId).session.vote(request);
+  }
+
+  async closePoll(userId: string, request: PollCloseRequest): Promise<void> {
+    await this.requireActive(userId).session.closePoll(request);
+  }
+
+  async profilePicture(userId: string, remoteId: string): Promise<string | null> {
+    return this.requireActive(userId).session.profilePicture(remoteId);
   }
 
   async logout(userId: string): Promise<void> {

@@ -5,6 +5,7 @@ import type {
   BridgeEventType,
   EventEnvelope,
 } from "./types.js";
+import { isAllowedBridgeUrl } from "./urls.js";
 
 /** Minimal pino-compatible logger surface used by the bridge internals. */
 export interface LoggerLike {
@@ -18,6 +19,8 @@ export interface LoggerLike {
 export interface EventDispatcherOptions {
   token: string;
   retryAttempts: number;
+  /** Exact non-loopback origins the sink may use. */
+  allowedOrigins?: string[];
   concurrency?: number;
   queueLimit?: number;
   retryBaseDelayMs?: number;
@@ -39,6 +42,15 @@ const DEFAULT_RETRY_BASE_MS = 250;
 const DEFAULT_MAX_RETRY_MS = 8000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 
+/**
+ * Build the beta event envelope.
+ *
+ * The server routes on `account_id` + `source`: account-scoped bridges send a
+ * real `account_id`, while this WhatsApp bridge still serves user-level
+ * (legacy) sessions, so `account_id` is `null` and `source` is `"whatsapp"`.
+ * The server accepts exactly that combination for its WhatsApp bridge token
+ * and rejects legacy events from any other source.
+ */
 export function createEventEnvelope<T extends BridgeEventType>(
   userId: string,
   type: T,
@@ -49,6 +61,8 @@ export function createEventEnvelope<T extends BridgeEventType>(
   return {
     type,
     user_id: userId,
+    account_id: null,
+    source: "whatsapp",
     event_id: eventId,
     timestamp,
     data,
@@ -65,6 +79,7 @@ export function createEventEnvelope<T extends BridgeEventType>(
 export class EventDispatcher {
   private readonly token: string;
   private readonly retryAttempts: number;
+  private readonly allowedOrigins: string[];
   private readonly concurrency: number;
   private readonly queueLimit: number;
   private readonly retryBaseDelayMs: number;
@@ -81,6 +96,7 @@ export class EventDispatcher {
   constructor(options: EventDispatcherOptions) {
     this.token = options.token;
     this.retryAttempts = options.retryAttempts;
+    this.allowedOrigins = options.allowedOrigins ?? [];
     this.concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
     this.queueLimit = options.queueLimit ?? DEFAULT_QUEUE_LIMIT;
     this.retryBaseDelayMs = options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_MS;
@@ -101,6 +117,17 @@ export class EventDispatcher {
   /** Returns false when the bounded queue is full or the dispatcher is closed. */
   enqueue(url: string, envelope: EventEnvelope): boolean {
     if (this.closed) return false;
+    if (!isAllowedBridgeUrl(url, this.allowedOrigins)) {
+      this.logger.warn(
+        {
+          eventType: envelope.type,
+          eventId: envelope.event_id,
+          userId: envelope.user_id,
+        },
+        "refusing to deliver an event to a non-allowlisted URL",
+      );
+      return false;
+    }
     if (this.size >= this.queueLimit) {
       this.logger.warn(
         {
@@ -143,6 +170,7 @@ export class EventDispatcher {
     try {
       response = await this.fetchImpl(task.url, {
         method: "POST",
+        redirect: "error",
         headers: {
           authorization: `Bearer ${this.token}`,
           "content-type": "application/json",

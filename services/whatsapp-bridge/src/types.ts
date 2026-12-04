@@ -36,7 +36,7 @@ export interface StartSessionRequest {
 
 export type MediaKind = "image" | "video" | "audio" | "document" | "sticker";
 
-export type MessageKind = MediaKind | "text" | "system";
+export type MessageKind = MediaKind | "text" | "poll" | "system";
 
 export type Direction = "incoming" | "outgoing";
 
@@ -53,6 +53,10 @@ export interface SendMediaInput {
   mime_type: string;
   file_name: string | null;
   view_once: boolean;
+  /** Audio only: mark as a voice note (`ptt`). */
+  voice_note?: boolean;
+  /** Audio only: known duration, used to fill `seconds` on the wire. */
+  duration_ms?: number | null;
 }
 
 export interface SendRequest {
@@ -61,6 +65,43 @@ export interface SendRequest {
   reply_to_remote_id: string | null;
   view_once: boolean;
   media: SendMediaInput | null;
+  /** Native poll to create; mutually exclusive with `media`. */
+  poll: SendPollInput | null;
+}
+
+/** Poll create payload shared with the server's `POST /chats/:id/polls`. */
+export interface SendPollInput {
+  id?: string;
+  question: string;
+  options: Array<string | PollInputOption>;
+  multiple?: boolean;
+  anonymous?: boolean;
+  /** WhatsApp has no native expiry; kept for the generic contract. */
+  expires_at?: string | null;
+}
+
+export interface PollInputOption {
+  id?: string;
+  text: string;
+}
+
+export interface ReactRequest {
+  remote_id: string;
+  message_remote_id: string;
+  /** Empty string removes the current reaction. */
+  emoji: string;
+}
+
+export interface VoteRequest {
+  remote_id: string;
+  message_remote_id: string;
+  option_ids: string[];
+  poll_id?: string | null;
+}
+
+export interface PollCloseRequest {
+  remote_id: string;
+  message_remote_id: string;
 }
 
 export interface EditRequest {
@@ -88,6 +129,11 @@ export interface TypingRequest {
 export interface SendResult {
   remote_message_id: string;
   timestamp: string;
+  /**
+   * Canonical poll state for poll sends (additive). Lets the server store the
+   * same option ids the bridge used to resolve native vote hashes.
+   */
+  poll?: BridgePoll;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -104,6 +150,54 @@ export interface MediaRef {
   height: number | null;
   duration_ms: number | null;
   thumbnail_available: boolean;
+  /** Audio only: the sender used the voice-note (push-to-talk) recorder. */
+  voice_note?: boolean;
+  /**
+   * Audio only: waveform peaks normalised to 0-100, in the server's `Vec<u32>`
+   * contract (serialized as a JSON array on the wire). Absent or `null` when
+   * WhatsApp did not send a waveform; the bridge never invents one.
+   */
+  waveform?: number[] | null;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Polls                                                                     */
+/* ------------------------------------------------------------------------- */
+
+export interface PollOption {
+  id: string;
+  text: string;
+}
+
+export interface PollVote {
+  option_id: string;
+  voter_id: string;
+  voter_name: string | null;
+  at: string;
+}
+
+export interface PollTotal {
+  option_id: string;
+  count: number;
+}
+
+/**
+ * Native WhatsApp poll state in the generic contract shape.
+ *
+ * WhatsApp polls are anonymous: the bridge only exposes aggregate `totals`
+ * and keeps `votes` empty so anonymous ballots are not leaked.
+ */
+export interface BridgePoll {
+  id: string;
+  question: string;
+  options: PollOption[];
+  multiple: boolean;
+  anonymous: boolean;
+  expires_at: string | null;
+  closed: boolean;
+  native: boolean;
+  votes: PollVote[];
+  totals: PollTotal[];
 }
 
 /* ------------------------------------------------------------------------- */
@@ -118,12 +212,22 @@ export interface ChatEventData {
   kind: ChatKind;
   unread_count?: number;
   last_message_at?: string;
+  /** Local archive flag from WhatsApp (`chat.archived`). */
+  archived?: boolean;
+  /** Pinned chats expose the pin timestamp in WhatsApp. */
+  pinned?: boolean;
+  muted_until?: string | null;
+  /** Disappearing-message timer in seconds, when the chat has one. */
+  ephemeral_seconds?: number | null;
 }
 
 export interface ContactEventData {
   remote_id: string;
   name?: string;
   phone_number?: string;
+  /** WhatsApp profile picture URL, when the sync payload carries one. */
+  avatar_url?: string | null;
+  status_text?: string;
 }
 
 export interface MessageChatRef {
@@ -141,11 +245,19 @@ export interface BridgeMessage {
   kind: MessageKind;
   text?: string;
   media?: MediaRef;
+  /** Present when `kind` is `"poll"`. */
+  poll?: BridgePoll;
   view_once: boolean;
   reply_to_remote_id?: string;
   status?: DeliveryStatus;
   /** True for messages imported from WhatsApp history. */
   historical?: boolean;
+  /** Ephemeral (disappearing-message) chat or wrapper was present. */
+  ephemeral?: boolean;
+  /** RFC 3339 instant the sender's timer will drop this message. */
+  expires_at?: string;
+  /** WhatsApp starred flag, when present. */
+  starred?: boolean;
 }
 
 export interface MessageEventData {
@@ -186,8 +298,83 @@ export interface ReactionEventData {
   message_remote_id: string;
   emoji: string;
   sender_remote_id: string;
+  sender_name?: string;
   timestamp: string;
   remove?: boolean;
+}
+
+export interface PollEventData {
+  chat_remote_id: string;
+  message_remote_id: string;
+  poll: BridgePoll;
+  thread_id?: string | null;
+}
+
+/**
+ * WhatsApp status/story. Kept separate from `message` so statuses never leak
+ * into the normal inbox; `chat.kind` stays "unknown" for backwards
+ * compatibility with clients that only know the four contract kinds.
+ */
+export interface StatusEventData {
+  chat: MessageChatRef;
+  message: BridgeMessage;
+}
+
+export interface CallEventData {
+  chat_remote_id: string;
+  call_id: string;
+  sender_remote_id: string;
+  timestamp: string;
+  status:
+    | "offer"
+    | "ringing"
+    | "preaccept"
+    | "accept"
+    | "reject"
+    | "timeout"
+    | "terminate"
+    | "transport"
+    | "relaylatency";
+  is_video: boolean;
+  is_group: boolean;
+  offline: boolean;
+  caller_phone_number?: string;
+  latency_ms?: number;
+}
+
+export interface GroupParticipantData {
+  remote_id: string;
+  name?: string;
+  phone_number?: string;
+  admin: "admin" | "superadmin" | null;
+}
+
+export interface GroupEventData {
+  remote_id: string;
+  subject?: string;
+  description?: string;
+  owner_remote_id?: string;
+  announce?: boolean;
+  restrict?: boolean;
+  is_community?: boolean;
+  size?: number;
+  ephemeral_seconds?: number | null;
+  action?: "add" | "remove" | "promote" | "demote" | "modify" | "join_request";
+  author_remote_id?: string;
+  participants?: GroupParticipantData[];
+}
+
+export interface NewsletterEventData {
+  remote_id: string;
+  event: "reaction" | "view" | "participants" | "settings";
+  message_remote_id?: string;
+  count?: number;
+  reaction_code?: string;
+  reaction_removed?: boolean;
+  user_remote_id?: string;
+  new_role?: string;
+  action?: string;
+  settings?: Record<string, unknown>;
 }
 
 export type ReceiptStatus = "sent" | "delivered" | "read";
@@ -237,11 +424,17 @@ export interface BridgeEventDataMap {
   message_update: MessageUpdateEventData;
   message_delete: MessageDeleteEventData;
   reaction: ReactionEventData;
+  poll: PollEventData;
+  poll_update: PollEventData;
   receipt: ReceiptEventData;
   presence: PresenceEventData;
   typing: TypingEventData;
   contacts: ContactsEventData;
   history: HistoryEventData;
+  status: StatusEventData;
+  call: CallEventData;
+  group: GroupEventData;
+  newsletter: NewsletterEventData;
 }
 
 export type BridgeEventType = keyof BridgeEventDataMap;
@@ -250,9 +443,23 @@ export type BridgeEventPayload = {
   [K in BridgeEventType]: { type: K; data: BridgeEventDataMap[K] };
 }[BridgeEventType];
 
+/**
+ * Sources named by the beta bridge protocol. This bridge only speaks WhatsApp,
+ * so it stamps every envelope with `"whatsapp"`; the server rejects legacy
+ * (account-less) events from any other source.
+ */
+export type BridgeSource = "whatsapp";
+
+/**
+ * Beta event envelope. `account_id`/`source` route an event to a bridge
+ * account on the server; WhatsApp sessions are still user-level (legacy), so
+ * `account_id` stays `null` while `source` is always `"whatsapp"`.
+ */
 export interface EventEnvelope<T extends BridgeEventType = BridgeEventType> {
   type: T;
   user_id: string;
+  account_id: string | null;
+  source: BridgeSource;
   event_id: string;
   timestamp: string;
   data: BridgeEventDataMap[T];
@@ -267,5 +474,6 @@ export type BridgeErrorCode =
   | "bad_request"
   | "not_found"
   | "locked"
+  | "unsupported_capability"
   | "bridge_unavailable"
   | "internal_error";
