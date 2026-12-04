@@ -3,8 +3,19 @@
 //! Field names mirror `packages/contracts/src/index.ts` exactly (snake_case)
 //! so a payload can be deserialized without a translation layer.
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub use crate::sources::{
+    account_status_label, build_credentials, capabilities_for, default_sources, source_label,
+    source_short, validate_display_name, AccountCreateRequest, AccountResponse,
+    AccountUpdateRequest, AccountsResponse, BridgeAccount, Capabilities, Capability,
+    CredentialField, SourceInfo, SourcesResponse,
+};
+
+/// Message kind used for polls. The poll payload is in `Message::poll`.
+pub const KIND_POLL: &str = "poll";
 
 /* ------------------------------------------------------------------------- */
 /* System and auth                                                           */
@@ -134,7 +145,11 @@ pub struct Chat {
     #[serde(default = "default_source")]
     pub source: String,
     #[serde(default)]
+    pub account_id: Option<String>,
+    #[serde(default)]
     pub last_message_preview: Option<String>,
+    #[serde(default)]
+    pub disappearing_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,6 +157,34 @@ pub struct ChatWithLastMessage {
     pub chat: Chat,
     #[serde(default)]
     pub last_message: Option<Message>,
+}
+
+/// Local-only chat organisation. None of this is sent to the server; it lives
+/// in the desktop cache so pinned/muted/labelled chats survive restarts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatMeta {
+    pub chat_id: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub labels: Vec<String>,
+}
+
+impl ChatMeta {
+    #[must_use]
+    pub fn new(chat_id: &str) -> Self {
+        Self {
+            chat_id: chat_id.to_owned(),
+            pinned: false,
+            archived: false,
+            muted: false,
+            labels: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,9 +238,19 @@ pub struct Message {
     #[serde(default)]
     pub viewed_at: Option<String>,
     #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
     pub reply_to: Option<String>,
     #[serde(default)]
     pub reactions: Vec<Reaction>,
+    #[serde(default)]
+    pub poll: Option<Poll>,
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    #[serde(default = "default_source")]
+    pub source: String,
+    #[serde(default)]
+    pub account_id: Option<String>,
     #[serde(default = "default_status")]
     pub status: String,
     #[serde(default)]
@@ -223,6 +276,16 @@ impl Message {
     pub fn is_pending(&self) -> bool {
         self.status == "pending"
     }
+
+    #[must_use]
+    pub fn is_poll(&self) -> bool {
+        self.kind == KIND_POLL || self.poll.is_some()
+    }
+
+    #[must_use]
+    pub fn thread_root(&self) -> &str {
+        self.thread_id.as_deref().unwrap_or(self.id.as_str())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,7 +297,7 @@ pub struct MessagePage {
     pub next_cursor: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Default)]
 pub struct MessageCreate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -244,11 +307,287 @@ pub struct MessageCreate {
     pub reply_to: Option<String>,
     #[serde(default)]
     pub view_once: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poll: Option<PollCreateRequest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MessagePatch {
     pub text: String,
+}
+
+/* ------------------------------------------------------------------------- */
+/* Polls                                                                     */
+/* ------------------------------------------------------------------------- */
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollOption {
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollVote {
+    pub option_id: String,
+    pub voter_id: String,
+    #[serde(default)]
+    pub voter_name: Option<String>,
+    #[serde(default)]
+    pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollTotal {
+    pub option_id: String,
+    #[serde(default)]
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Poll {
+    pub id: String,
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<PollOption>,
+    #[serde(default)]
+    pub multiple: bool,
+    #[serde(default)]
+    pub anonymous: bool,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub closed: bool,
+    #[serde(default)]
+    pub native: bool,
+    #[serde(default)]
+    pub votes: Vec<PollVote>,
+    #[serde(default)]
+    pub totals: Vec<PollTotal>,
+}
+
+impl Poll {
+    /// Per-option counts, preferring server totals and falling back to votes.
+    #[must_use]
+    pub fn counts(&self) -> Vec<(String, u64)> {
+        self.options
+            .iter()
+            .map(|option| {
+                let count = self
+                    .totals
+                    .iter()
+                    .find(|total| total.option_id == option.id)
+                    .map(|total| total.count)
+                    .unwrap_or_else(|| {
+                        self.votes
+                            .iter()
+                            .filter(|vote| vote.option_id == option.id)
+                            .count() as u64
+                    });
+                (option.id.clone(), count)
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn total_votes(&self) -> u64 {
+        self.counts().iter().map(|(_, count)| count).sum()
+    }
+
+    #[must_use]
+    pub fn voters_for(&self, option_id: &str) -> Vec<&PollVote> {
+        self.votes
+            .iter()
+            .filter(|vote| vote.option_id == option_id)
+            .collect()
+    }
+
+    #[must_use]
+    pub fn voted_option_ids(&self, voter_id: &str) -> Vec<String> {
+        self.votes
+            .iter()
+            .filter(|vote| vote.voter_id == voter_id)
+            .map(|vote| vote.option_id.clone())
+            .collect()
+    }
+
+    #[must_use]
+    pub fn has_voted(&self, voter_id: &str) -> bool {
+        self.votes.iter().any(|vote| vote.voter_id == voter_id)
+    }
+
+    #[must_use]
+    pub fn is_expired_at(&self, now: DateTime<Utc>) -> bool {
+        self.expires_at
+            .as_deref()
+            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+            .is_some_and(|expires| expires.with_timezone(&Utc) <= now)
+    }
+
+    #[must_use]
+    pub fn is_open_at(&self, now: DateTime<Utc>) -> bool {
+        !self.closed && !self.is_expired_at(now)
+    }
+
+    /// Native poll voting is managed by the network; a bot usually cannot vote
+    /// as a human, so the desktop never offers it.
+    #[must_use]
+    pub fn can_vote_at(&self, now: DateTime<Utc>) -> bool {
+        !self.native && self.is_open_at(now)
+    }
+
+    #[must_use]
+    pub fn fraction_for(&self, option_id: &str) -> f32 {
+        let total = self.total_votes();
+        if total == 0 {
+            return 0.0;
+        }
+        let count = self
+            .counts()
+            .into_iter()
+            .find(|(id, _)| id == option_id)
+            .map(|(_, count)| count)
+            .unwrap_or(0);
+        count as f32 / total as f32
+    }
+
+    #[must_use]
+    pub fn state_label(&self, now: DateTime<Utc>) -> &'static str {
+        if self.native {
+            "Native poll"
+        } else if self.closed {
+            "Closed"
+        } else if self.is_expired_at(now) {
+            "Expired"
+        } else {
+            "Open"
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PollCreateRequest {
+    pub question: String,
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub multiple: bool,
+    #[serde(default)]
+    pub anonymous: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PollVoteRequest {
+    pub option_ids: Vec<String>,
+}
+
+/// `POST /messages/:id/vote` and `/poll/close` return either a message, a poll,
+/// or a wrapper. Accept all three so a reasonable server is not rejected.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum PollActionResult {
+    Message(Message),
+    Poll(Poll),
+    Wrapped {
+        #[serde(default)]
+        message: Option<Message>,
+        #[serde(default)]
+        poll: Option<Poll>,
+    },
+}
+
+impl PollActionResult {
+    #[must_use]
+    pub fn into_message(self) -> Option<Message> {
+        match self {
+            Self::Message(message) => Some(message),
+            Self::Poll(_) => None,
+            Self::Wrapped { message, .. } => message,
+        }
+    }
+
+    #[must_use]
+    pub fn into_poll(self) -> Option<Poll> {
+        match self {
+            Self::Poll(poll) => Some(poll),
+            Self::Message(message) => message.poll,
+            Self::Wrapped { message, poll } => poll.or_else(|| message.and_then(|m| m.poll)),
+        }
+    }
+}
+
+/// Realtime poll state. Servers may send a full message, a poll, or both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PollUpdate {
+    pub message_id: String,
+    pub chat_id: Option<String>,
+    pub poll: Option<Poll>,
+    pub message: Option<Message>,
+}
+
+pub fn poll_question(value: &str) -> Result<String, String> {
+    let question = value.trim();
+    if question.is_empty() {
+        return Err("Write a poll question.".to_owned());
+    }
+    if question.chars().count() > 300 {
+        return Err("Keep the poll question under 300 characters.".to_owned());
+    }
+    Ok(question.to_owned())
+}
+
+/// Normalise and validate poll options: 2–10 non-empty, unique entries.
+pub fn poll_options(options: &[String]) -> Result<Vec<String>, String> {
+    let mut normalized = Vec::new();
+    for option in options {
+        let text = option.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if text.chars().count() > 100 {
+            return Err("Keep each poll option under 100 characters.".to_owned());
+        }
+        if normalized
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(text))
+        {
+            return Err("Poll options must be different from each other.".to_owned());
+        }
+        normalized.push(text.to_owned());
+    }
+    if normalized.len() < 2 {
+        return Err("A poll needs at least two options.".to_owned());
+    }
+    if normalized.len() > 10 {
+        return Err("A poll can have at most ten options.".to_owned());
+    }
+    Ok(normalized)
+}
+
+/// Parse the poll expiry form. An empty input means no expiry.
+pub fn poll_expiry(input: &str, now: DateTime<Utc>) -> Result<Option<String>, String> {
+    let value = input.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let hours: f64 = value.parse().map_err(|_| {
+        "Enter the number of hours until the poll closes, or leave it blank.".to_owned()
+    })?;
+    if !(0.01..=24.0 * 365.0).contains(&hours) {
+        return Err("Choose an expiry between a few minutes and one year.".to_owned());
+    }
+    let minutes = (hours * 60.0).round() as i64;
+    let expires = now + chrono::Duration::minutes(minutes);
+    Ok(Some(
+        expires.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    ))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReactionCreate {
+    pub emoji: String,
 }
 
 /* ------------------------------------------------------------------------- */
@@ -276,6 +615,59 @@ pub struct WhatsAppStatus {
     pub last_error: Option<String>,
     #[serde(default)]
     pub updated_at: String,
+    #[serde(default)]
+    pub disappearing_seconds: Option<u64>,
+    #[serde(default)]
+    pub statuses: Vec<WhatsAppStatusItem>,
+    #[serde(default)]
+    pub channels: Vec<WhatsAppChannel>,
+    #[serde(default)]
+    pub calls: Vec<WhatsAppCall>,
+}
+
+/// A read-only WhatsApp status update. The beta contract has no status
+/// publishing endpoint; the client lists what the bridge reports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WhatsAppStatusItem {
+    pub id: String,
+    #[serde(default)]
+    pub contact: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub media_kind: Option<String>,
+    #[serde(default)]
+    pub timestamp: String,
+    #[serde(default)]
+    pub seen: bool,
+}
+
+/// A WhatsApp channel, read-only in beta.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WhatsAppChannel {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub unread_count: u32,
+}
+
+/// Call history is log-only: the client never places or answers calls.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WhatsAppCall {
+    pub id: String,
+    #[serde(default)]
+    pub contact: Option<String>,
+    #[serde(default)]
+    pub direction: String,
+    #[serde(default)]
+    pub missed: bool,
+    #[serde(default)]
+    pub duration_seconds: u64,
+    #[serde(default)]
+    pub timestamp: String,
 }
 
 fn default_wa_state() -> String {
@@ -290,6 +682,10 @@ impl Default for WhatsAppStatus {
             phone_number: None,
             last_error: None,
             updated_at: String::new(),
+            disappearing_seconds: None,
+            statuses: Vec::new(),
+            channels: Vec::new(),
+            calls: Vec::new(),
         }
     }
 }
@@ -329,6 +725,8 @@ pub struct BootstrapResponse {
     #[serde(default)]
     pub contacts: Vec<Contact>,
     #[serde(default)]
+    pub accounts: Vec<BridgeAccount>,
+    #[serde(default)]
     pub whatsapp: Option<WhatsAppStatus>,
     #[serde(default)]
     pub cursor: Option<String>,
@@ -344,6 +742,8 @@ pub struct SyncResponse {
     pub messages: Vec<Message>,
     #[serde(default)]
     pub contacts: Vec<Contact>,
+    #[serde(default)]
+    pub accounts: Vec<BridgeAccount>,
     #[serde(default)]
     pub whatsapp: Option<WhatsAppStatus>,
     #[serde(default)]
@@ -395,6 +795,13 @@ pub enum WsEvent {
         expires_at: String,
     },
     WhatsAppStatus(WhatsAppStatus),
+    AccountUpdated(BridgeAccount),
+    AccountConnection {
+        account_id: String,
+        status: String,
+        last_error: Option<String>,
+    },
+    PollUpdated(PollUpdate),
     VaultLocked,
     VaultUnlocked,
     Error {
@@ -479,8 +886,56 @@ impl WsEvent {
                     expires_at: data.expires_at,
                 }
             }
+            "qr" => {
+                let data: WhatsAppQrData = serde_json::from_value(data)?;
+                Self::WhatsAppQr {
+                    qr: data.qr,
+                    expires_at: data.expires_at,
+                }
+            }
             "whatsapp.status" => {
                 Self::WhatsAppStatus(serde_json::from_value::<WhatsAppStatus>(data)?)
+            }
+            "account.updated" => {
+                let data: AccountEventData = serde_json::from_value(data)?;
+                let account = data
+                    .into_account()
+                    .ok_or_else(|| serde_error("account.updated is missing an account"))?;
+                Self::AccountUpdated(account)
+            }
+            "connection" => {
+                let data: ConnectionData = serde_json::from_value(data)?;
+                Self::AccountConnection {
+                    account_id: data.account_id,
+                    status: data
+                        .status
+                        .or(data.state)
+                        .unwrap_or_else(|| "disconnected".to_owned()),
+                    last_error: data.last_error,
+                }
+            }
+            "poll.updated" => {
+                let data: PollUpdatedData = serde_json::from_value(data)?;
+                let message_id = data
+                    .message_id
+                    .clone()
+                    .or_else(|| data.message.as_ref().map(|message| message.id.clone()))
+                    .unwrap_or_default();
+                let chat_id = data
+                    .chat_id
+                    .clone()
+                    .or_else(|| data.message.as_ref().map(|message| message.chat_id.clone()));
+                let poll = data.poll.clone().or_else(|| {
+                    data.message
+                        .as_ref()
+                        .and_then(|message| message.poll.clone())
+                });
+                Self::PollUpdated(PollUpdate {
+                    message_id,
+                    chat_id,
+                    poll,
+                    message: data.message,
+                })
             }
             "vault.locked" => Self::VaultLocked,
             "vault.unlocked" => Self::VaultUnlocked,
@@ -516,6 +971,9 @@ impl WsEvent {
             Self::Typing { .. } => "typing",
             Self::WhatsAppQr { .. } => "whatsapp.qr",
             Self::WhatsAppStatus(_) => "whatsapp.status",
+            Self::AccountUpdated(_) => "account.updated",
+            Self::AccountConnection { .. } => "connection",
+            Self::PollUpdated(_) => "poll.updated",
             Self::VaultLocked => "vault.locked",
             Self::VaultUnlocked => "vault.unlocked",
             Self::Error { .. } => "error",
@@ -590,7 +1048,47 @@ struct TypingData {
 #[derive(Debug, Deserialize)]
 struct WhatsAppQrData {
     qr: String,
+    #[serde(default)]
     expires_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum AccountEventData {
+    Account(BridgeAccount),
+    Wrapped { account: BridgeAccount },
+}
+
+impl AccountEventData {
+    fn into_account(self) -> Option<BridgeAccount> {
+        match self {
+            Self::Account(account) | Self::Wrapped { account } => Some(account),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ConnectionData {
+    #[serde(default)]
+    account_id: String,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    last_error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PollUpdatedData {
+    #[serde(default)]
+    message_id: Option<String>,
+    #[serde(default)]
+    chat_id: Option<String>,
+    #[serde(default)]
+    poll: Option<Poll>,
+    #[serde(default)]
+    message: Option<Message>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -599,4 +1097,132 @@ struct ErrorData {
     message: String,
     #[serde(default)]
     request_id: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn poll(native: bool, closed: bool) -> Poll {
+        Poll {
+            id: "p1".to_owned(),
+            question: "Lunch?".to_owned(),
+            options: vec![
+                PollOption {
+                    id: "o1".to_owned(),
+                    text: "Yes".to_owned(),
+                },
+                PollOption {
+                    id: "o2".to_owned(),
+                    text: "No".to_owned(),
+                },
+            ],
+            multiple: false,
+            anonymous: false,
+            expires_at: None,
+            closed,
+            native,
+            votes: vec![
+                PollVote {
+                    option_id: "o1".to_owned(),
+                    voter_id: "u1".to_owned(),
+                    voter_name: Some("Alice".to_owned()),
+                    at: "2026-12-02T18:00:00Z".to_owned(),
+                },
+                PollVote {
+                    option_id: "o2".to_owned(),
+                    voter_id: "u2".to_owned(),
+                    voter_name: None,
+                    at: "2026-12-02T18:01:00Z".to_owned(),
+                },
+            ],
+            totals: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn poll_counts_fall_back_to_votes() {
+        let poll = poll(false, false);
+        assert_eq!(poll.total_votes(), 2);
+        assert_eq!(
+            poll.counts(),
+            vec![("o1".to_owned(), 1), ("o2".to_owned(), 1)]
+        );
+        assert_eq!(poll.voted_option_ids("u1"), vec!["o1"]);
+        assert!(poll.has_voted("u2"));
+        assert!((poll.fraction_for("o1") - 0.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn closed_expired_and_native_polls_cannot_be_voted_on() {
+        let now = DateTime::parse_from_rfc3339("2026-12-03T12:00:00Z")
+            .expect("time")
+            .with_timezone(&Utc);
+        assert!(poll(false, false).can_vote_at(now));
+        assert!(!poll(false, true).can_vote_at(now));
+        assert!(!poll(true, false).can_vote_at(now));
+
+        let mut expired = poll(false, false);
+        expired.expires_at = Some("2026-12-03T11:59:00Z".to_owned());
+        assert!(expired.is_expired_at(now));
+        assert!(!expired.is_open_at(now));
+        assert_eq!(expired.state_label(now), "Expired");
+        assert_eq!(poll(true, false).state_label(now), "Native poll");
+    }
+
+    #[test]
+    fn poll_options_are_trimmed_unique_and_bounded() {
+        let options =
+            poll_options(&["  Yes  ".to_owned(), "No".to_owned(), String::new()]).expect("options");
+        assert_eq!(options, vec!["Yes", "No"]);
+        assert!(poll_options(&["One".to_owned()]).is_err());
+        assert!(poll_options(&["Yes".to_owned(), " yes ".to_owned()]).is_err());
+        let too_many = (0..11).map(|i| format!("Option {i}")).collect::<Vec<_>>();
+        assert!(poll_options(&too_many).is_err());
+        assert!(poll_question("   ").is_err());
+        assert_eq!(
+            poll_question("  Best lunch? ").as_deref(),
+            Ok("Best lunch?")
+        );
+    }
+
+    #[test]
+    fn poll_expiry_is_optional_and_relative() {
+        let now = DateTime::parse_from_rfc3339("2026-12-03T12:00:00Z")
+            .expect("time")
+            .with_timezone(&Utc);
+        assert_eq!(poll_expiry("", now).expect("blank"), None);
+        let expiry = poll_expiry("2", now).expect("hours").expect("some");
+        assert_eq!(expiry, "2026-12-03T14:00:00Z");
+        assert!(poll_expiry("nope", now).is_err());
+        assert!(poll_expiry("0", now).is_err());
+    }
+
+    #[test]
+    fn poll_action_result_accepts_all_shapes() {
+        let json = serde_json::to_value(poll(false, true)).expect("json");
+        let result: PollActionResult = serde_json::from_value(json).expect("poll");
+        assert!(result.into_poll().expect("some").closed);
+    }
+
+    #[test]
+    fn ws_poll_and_account_events_are_parsed() {
+        let event = WsEvent::from_json_str(
+            r#"{"type":"poll.updated","data":{"message_id":"m1","chat_id":"c1","poll":{"id":"p1","question":"Q","options":[]}}}"#,
+        )
+        .expect("event");
+        assert!(matches!(event, WsEvent::PollUpdated(_)));
+
+        let event = WsEvent::from_json_str(
+            r#"{"type":"connection","data":{"account_id":"a1","status":"connected","last_error":null}}"#,
+        )
+        .expect("event");
+        assert!(matches!(event, WsEvent::AccountConnection { .. }));
+
+        let event = WsEvent::from_json_str(
+            r#"{"type":"account.updated","data":{"account":{"id":"a1","source":"discord","display_name":"Studio","status":"connected"}}}"#,
+        )
+        .expect("event");
+        assert!(matches!(event, WsEvent::AccountUpdated(_)));
+    }
 }

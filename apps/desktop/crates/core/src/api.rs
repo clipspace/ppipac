@@ -16,9 +16,11 @@ use url::Url;
 
 use crate::error::{CoreError, Result};
 use crate::models::{
-    AuthResponse, BootstrapResponse, Chat, ChatWithLastMessage, ChatsResponse, ContactsResponse,
+    AccountCreateRequest, AccountResponse, AccountUpdateRequest, AccountsResponse, AuthResponse,
+    BootstrapResponse, BridgeAccount, Chat, ChatWithLastMessage, ChatsResponse, ContactsResponse,
     Health, LoginRequest, LoginResponse, MediaResponse, Message, MessageCreate, MessagePage,
-    MessagePatch, RegisterRequest, SessionResponse, SyncResponse, UnlockRequest, WhatsAppStatus,
+    MessagePatch, PollActionResult, PollCreateRequest, PollVoteRequest, ReactionCreate,
+    RegisterRequest, SessionResponse, SourcesResponse, SyncResponse, UnlockRequest, WhatsAppStatus,
 };
 
 const API_PREFIX: &str = "api/v1";
@@ -222,6 +224,7 @@ impl ApiClient {
                 })
                 .collect(),
             contacts,
+            accounts: Vec::new(),
             whatsapp,
             cursor: None,
             server_time: None,
@@ -237,11 +240,81 @@ impl ApiClient {
     }
 
     /* --------------------------------------------------------------------- */
+    /* Sources and accounts                                                  */
+    /* --------------------------------------------------------------------- */
+
+    pub async fn sources(&self) -> Result<SourcesResponse> {
+        self.execute(self.request(Method::GET, "sources")?).await
+    }
+
+    pub async fn accounts(&self) -> Result<AccountsResponse> {
+        self.execute(self.request(Method::GET, "accounts")?).await
+    }
+
+    pub async fn create_account(&self, input: &AccountCreateRequest) -> Result<BridgeAccount> {
+        let request = self.request(Method::POST, "accounts")?.json(input);
+        let response: AccountResponse = self.execute(request).await?;
+        response
+            .into_account()
+            .ok_or_else(|| CoreError::Decode("the account response was empty".to_owned()))
+    }
+
+    pub async fn update_account(
+        &self,
+        account_id: &str,
+        input: &AccountUpdateRequest,
+    ) -> Result<BridgeAccount> {
+        let request = self
+            .request(Method::PATCH, &format!("accounts/{account_id}"))?
+            .json(input);
+        let response: AccountResponse = self.execute(request).await?;
+        response
+            .into_account()
+            .ok_or_else(|| CoreError::Decode("the account response was empty".to_owned()))
+    }
+
+    pub async fn start_account(&self, account_id: &str) -> Result<()> {
+        self.execute_empty(self.request(Method::POST, &format!("accounts/{account_id}/start"))?)
+            .await
+    }
+
+    pub async fn stop_account(&self, account_id: &str) -> Result<()> {
+        self.execute_empty(self.request(Method::POST, &format!("accounts/{account_id}/stop"))?)
+            .await
+    }
+
+    pub async fn logout_account(&self, account_id: &str) -> Result<()> {
+        self.execute_empty(self.request(Method::POST, &format!("accounts/{account_id}/logout"))?)
+            .await
+    }
+
+    pub async fn delete_account(&self, account_id: &str) -> Result<()> {
+        self.execute_empty(self.request(Method::DELETE, &format!("accounts/{account_id}"))?)
+            .await
+    }
+
+    /* --------------------------------------------------------------------- */
     /* Chats and messages                                                    */
     /* --------------------------------------------------------------------- */
 
     pub async fn chats(&self) -> Result<ChatsResponse> {
-        self.execute(self.request(Method::GET, "chats")?).await
+        self.chats_filtered(None, None).await
+    }
+
+    /// Filter the unified inbox. `None` means all sources/accounts.
+    pub async fn chats_filtered(
+        &self,
+        source: Option<&str>,
+        account_id: Option<&str>,
+    ) -> Result<ChatsResponse> {
+        let mut request = self.request(Method::GET, "chats")?;
+        if let Some(source) = source {
+            request = request.query(&[("source", source)]);
+        }
+        if let Some(account_id) = account_id {
+            request = request.query(&[("account_id", account_id)]);
+        }
+        self.execute(request).await
     }
 
     pub async fn chat(&self, chat_id: &str) -> Result<Chat> {
@@ -272,6 +345,50 @@ impl ApiClient {
         let request = self
             .request(Method::POST, &format!("chats/{chat_id}/messages"))?
             .json(input);
+        self.execute(request).await
+    }
+
+    pub async fn create_poll(&self, chat_id: &str, input: &PollCreateRequest) -> Result<Message> {
+        let request = self
+            .request(Method::POST, &format!("chats/{chat_id}/polls"))?
+            .json(input);
+        self.execute(request).await
+    }
+
+    pub async fn vote_poll(
+        &self,
+        message_id: &str,
+        option_ids: &[String],
+    ) -> Result<PollActionResult> {
+        let body = PollVoteRequest {
+            option_ids: option_ids.to_vec(),
+        };
+        let request = self
+            .request(Method::POST, &format!("messages/{message_id}/vote"))?
+            .json(&body);
+        self.execute(request).await
+    }
+
+    pub async fn close_poll(&self, message_id: &str) -> Result<PollActionResult> {
+        self.execute(self.request(Method::POST, &format!("messages/{message_id}/poll/close"))?)
+            .await
+    }
+
+    pub async fn poll(&self, message_id: &str) -> Result<PollActionResult> {
+        self.execute(self.request(Method::GET, &format!("messages/{message_id}/poll"))?)
+            .await
+    }
+
+    /// Reactions are not listed in the public beta contract yet; the client
+    /// still tries the conventional endpoint and reports an honest gap if the
+    /// server has not deployed it.
+    pub async fn react(&self, message_id: &str, emoji: &str) -> Result<Message> {
+        let body = ReactionCreate {
+            emoji: emoji.to_owned(),
+        };
+        let request = self
+            .request(Method::POST, &format!("messages/{message_id}/reactions"))?
+            .json(&body);
         self.execute(request).await
     }
 
@@ -483,25 +600,32 @@ async fn check_response(response: Response) -> Result<Response> {
                 .to_owned()
         });
 
-    Err(match status {
-        StatusCode::UNAUTHORIZED => CoreError::Unauthorized,
-        StatusCode::FORBIDDEN => CoreError::Http {
-            status: status.as_u16(),
-            code,
-            message,
-        },
-        StatusCode::NOT_FOUND => match code.as_str() {
-            "gone" => CoreError::Gone,
-            _ => CoreError::NotFound,
-        },
-        StatusCode::GONE => CoreError::Gone,
-        StatusCode::LOCKED => CoreError::Locked,
-        StatusCode::CONFLICT => CoreError::Conflict(message),
-        StatusCode::BAD_GATEWAY => CoreError::BridgeUnavailable,
-        _ => CoreError::Http {
-            status: status.as_u16(),
-            code,
-            message,
+    Err(match code.as_str() {
+        "unsupported_capability" => CoreError::UnsupportedCapability(message),
+        "account_not_found" => CoreError::AccountNotFound,
+        "poll_closed" => CoreError::PollClosed,
+        "already_voted" => CoreError::AlreadyVoted,
+        "bridge_unavailable" => CoreError::BridgeUnavailable,
+        _ => match status {
+            StatusCode::UNAUTHORIZED => CoreError::Unauthorized,
+            StatusCode::FORBIDDEN => CoreError::Http {
+                status: status.as_u16(),
+                code,
+                message,
+            },
+            StatusCode::NOT_FOUND => match code.as_str() {
+                "gone" => CoreError::Gone,
+                _ => CoreError::NotFound,
+            },
+            StatusCode::GONE => CoreError::Gone,
+            StatusCode::LOCKED => CoreError::Locked,
+            StatusCode::CONFLICT => CoreError::Conflict(message),
+            StatusCode::BAD_GATEWAY => CoreError::BridgeUnavailable,
+            _ => CoreError::Http {
+                status: status.as_u16(),
+                code,
+                message,
+            },
         },
     })
 }

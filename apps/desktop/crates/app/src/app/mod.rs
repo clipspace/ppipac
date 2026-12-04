@@ -2,7 +2,7 @@
 
 mod view;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -15,9 +15,13 @@ use ppipac_desktop_core::api::ApiClient;
 use ppipac_desktop_core::cache::Cache;
 use ppipac_desktop_core::config::{ConfigStore, DesktopConfig};
 use ppipac_desktop_core::models::{
-    AuthResponse, BootstrapResponse, Chat, ChatWithLastMessage, Contact, Health, LoginResponse,
-    MediaRef, MediaResponse, Message as WireMessage, MessageCreate, MessagePage, SessionResponse,
-    StorageMode, SyncResponse, User, Vault, WhatsAppStatus, WsEvent,
+    build_credentials, default_sources, poll_expiry, poll_options, poll_question, source_label,
+    validate_display_name, AccountCreateRequest, AccountUpdateRequest, AccountsResponse,
+    AuthResponse, BootstrapResponse, BridgeAccount, Capabilities, Chat, ChatMeta,
+    ChatWithLastMessage, Contact, Health, LoginResponse, MediaRef, MediaResponse,
+    Message as WireMessage, MessageCreate, MessagePage, Poll, PollActionResult, PollCreateRequest,
+    SessionResponse, SourceInfo, SourcesResponse, StorageMode, SyncResponse, User, Vault,
+    WhatsAppStatus, WsEvent,
 };
 use ppipac_desktop_core::realtime::{RealtimeEvent, RealtimeHandle};
 use ppipac_desktop_core::sync;
@@ -47,6 +51,7 @@ pub enum Screen {
 pub enum WorkspaceView {
     Conversation,
     WhatsApp,
+    Accounts,
     Settings,
 }
 
@@ -54,6 +59,64 @@ pub enum WorkspaceView {
 pub enum Filter {
     All,
     Unread,
+    Archived,
+    Starred,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountAction {
+    Start,
+    Stop,
+    Logout,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatMetaAction {
+    Pin,
+    Archive,
+    Mute,
+}
+
+#[derive(Debug, Clone)]
+pub struct AccountFormState {
+    pub source: String,
+    pub display_name: String,
+    pub values: BTreeMap<String, String>,
+}
+
+impl AccountFormState {
+    #[must_use]
+    pub fn new(source: &str) -> Self {
+        Self {
+            source: source.to_owned(),
+            display_name: source_label(source).to_owned(),
+            values: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PollFormState {
+    pub chat_id: String,
+    pub question: String,
+    pub options: Vec<String>,
+    pub multiple: bool,
+    pub anonymous: bool,
+    pub expires_hours: String,
+}
+
+impl PollFormState {
+    #[must_use]
+    pub fn new(chat_id: &str) -> Self {
+        Self {
+            chat_id: chat_id.to_owned(),
+            question: String::new(),
+            options: vec![String::new(), String::new()],
+            multiple: false,
+            anonymous: false,
+            expires_hours: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,9 +172,23 @@ pub struct Toast {
 pub enum Confirm {
     Lock,
     Logout,
-    Reveal { message_id: String, view_once: bool },
-    DeleteMessage { message_id: String, view_once: bool },
+    Reveal {
+        message_id: String,
+        view_once: bool,
+    },
+    DeleteMessage {
+        message_id: String,
+        view_once: bool,
+    },
     WhatsAppLogout,
+    AccountDelete {
+        account_id: String,
+        display_name: String,
+    },
+    AccountLogout {
+        account_id: String,
+        display_name: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -232,6 +309,91 @@ pub enum Message {
     OpenSettings,
     OpenConversation,
     OpenWhatsApp,
+    OpenAccounts,
+    SourcesDone(Result<SourcesResponse, String>),
+    AccountsDone(Result<AccountsResponse, String>),
+    BeginConnect(String),
+    CancelConnect,
+    AccountNameChanged(String),
+    AccountFieldChanged {
+        name: String,
+        value: String,
+    },
+    SubmitAccount,
+    AccountCreated(Result<BridgeAccount, String>),
+    AccountAction {
+        account_id: String,
+        action: AccountAction,
+    },
+    AccountActionDone {
+        account_id: String,
+        action: AccountAction,
+        result: Result<AccountsResponse, String>,
+    },
+    RequestAccountDelete(String),
+    RequestAccountLogout(String),
+    DeleteAccount(String),
+    AccountDeleted(Result<AccountsResponse, String>),
+    BeginRenameAccount(String),
+    AccountRenameChanged(String),
+    SubmitAccountRename,
+    AccountRenamed(Result<BridgeAccount, String>),
+    SetSourceFilter(Option<String>),
+    SetAccountFilter(Option<String>),
+    ViewAccountChats(String),
+    ToggleChatMeta {
+        chat_id: String,
+        action: ChatMetaAction,
+    },
+    LabelsChanged(String),
+    SaveLabels,
+    ToggleStar(String),
+    ExportConversation,
+    ExportDone(Result<String, String>),
+    OpenThread(String),
+    CloseThread,
+    ToggleReactionPicker(String),
+    React {
+        message_id: String,
+        emoji: String,
+    },
+    ReactionDone {
+        message_id: String,
+        result: Result<WireMessage, String>,
+    },
+    TogglePollForm,
+    PollQuestionChanged(String),
+    PollOptionChanged {
+        index: usize,
+        value: String,
+    },
+    AddPollOption,
+    RemovePollOption(usize),
+    PollMultiple(bool),
+    PollAnonymous(bool),
+    PollExpiryChanged(String),
+    SubmitPoll,
+    PollCreated(Result<WireMessage, String>),
+    PollSelect {
+        message_id: String,
+        option_id: String,
+    },
+    SubmitVote(String),
+    VoteDone {
+        message_id: String,
+        result: Result<PollActionResult, String>,
+    },
+    ClosePoll(String),
+    PollClosed {
+        message_id: String,
+        result: Result<PollActionResult, String>,
+    },
+    DownloadVoice(String),
+    VoiceDownloaded {
+        media_id: String,
+        result: Result<String, String>,
+    },
+    ToggleTranscript(String),
     SetReduceMotion(bool),
     SettingsServerUrl(String),
     SaveSettingsServer,
@@ -321,6 +483,24 @@ pub struct App {
     pub filter: Filter,
     pub search_focused: bool,
     pub presence: HashMap<String, bool>,
+    pub sources: Vec<SourceInfo>,
+    pub sources_error: Option<String>,
+    pub accounts: Vec<BridgeAccount>,
+    pub accounts_busy: HashSet<String>,
+    pub account_form: Option<AccountFormState>,
+    pub account_error: Option<String>,
+    pub rename_account: Option<(String, String)>,
+    pub source_filter: Option<String>,
+    pub account_filter: Option<String>,
+    pub chat_meta: HashMap<String, ChatMeta>,
+    pub labels_input: String,
+    pub starred: HashSet<String>,
+    pub starred_chats: HashSet<String>,
+    pub search_results: Vec<WireMessage>,
+    pub thread_root: Option<String>,
+    pub reaction_picker: Option<String>,
+    pub voice_downloads: HashMap<String, String>,
+    pub transcripts: HashSet<String>,
 
     // Composer
     pub composer: text_editor::Content,
@@ -333,6 +513,10 @@ pub struct App {
     pub uploading: Option<(String, f32)>,
     pub last_composer_at: Option<Instant>,
     pub typing_sent_at: Option<Instant>,
+    pub poll_form: Option<PollFormState>,
+    pub poll_error: Option<String>,
+    pub poll_busy: bool,
+    pub poll_selections: HashMap<String, HashSet<String>>,
 
     // Panels
     pub details_open: bool,
@@ -434,6 +618,24 @@ impl App {
             filter: Filter::All,
             search_focused: false,
             presence: HashMap::new(),
+            sources: default_sources(),
+            sources_error: None,
+            accounts: Vec::new(),
+            accounts_busy: HashSet::new(),
+            account_form: None,
+            account_error: None,
+            rename_account: None,
+            source_filter: None,
+            account_filter: None,
+            chat_meta: HashMap::new(),
+            labels_input: String::new(),
+            starred: HashSet::new(),
+            starred_chats: HashSet::new(),
+            search_results: Vec::new(),
+            thread_root: None,
+            reaction_picker: None,
+            voice_downloads: HashMap::new(),
+            transcripts: HashSet::new(),
             composer: text_editor::Content::new(),
             reply_to: None,
             editing: None,
@@ -444,6 +646,10 @@ impl App {
             uploading: None,
             last_composer_at: None,
             typing_sent_at: None,
+            poll_form: None,
+            poll_error: None,
+            poll_busy: false,
+            poll_selections: HashMap::new(),
             details_open: false,
             confirm: None,
             toast: None,
@@ -952,6 +1158,7 @@ impl App {
                         let _ = self.cache.set_cursor(&cursor);
                     }
                     self.reload_contacts();
+                    self.reload_accounts();
                     self.reload_chats();
                     self.sync_state = SyncState::Live;
                     if self.selected_chat.is_none() {
@@ -981,6 +1188,7 @@ impl App {
                         self.whatsapp = whatsapp.clone();
                         let _ = self.cache.set_whatsapp_status(&whatsapp);
                     }
+                    self.reload_accounts();
                     self.reload_chats();
                     self.reload_selected_messages();
                     self.sync_state = SyncState::Live;
@@ -1065,6 +1273,13 @@ impl App {
             Message::SearchChanged(value) => {
                 self.search = value;
                 self.search_focused = true;
+                self.search_results = if self.search.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    self.cache
+                        .search_messages(&self.search, 40)
+                        .unwrap_or_default()
+                };
                 Task::none()
             }
             Message::SetFilter(filter) => {
@@ -1078,6 +1293,9 @@ impl App {
                 self.composer.perform(action);
                 self.search_focused = false;
                 self.last_composer_at = Some(Instant::now());
+                if let Some(chat_id) = self.selected_chat.clone() {
+                    let _ = self.cache.set_draft(&chat_id, &self.composer.text());
+                }
                 self.typing_task()
             }
             Message::Send => self.send_current(),
@@ -1409,6 +1627,614 @@ impl App {
                 self.workspace_view = WorkspaceView::Conversation;
                 Task::none()
             }
+            Message::OpenAccounts => {
+                self.workspace_view = WorkspaceView::Accounts;
+                self.close_drawer();
+                self.attach_open = false;
+                self.account_error = None;
+                Task::batch([self.refresh_sources(), self.refresh_accounts()])
+            }
+            Message::SourcesDone(result) => {
+                match result {
+                    Ok(response) => {
+                        let sources = response.into_sources();
+                        if sources.is_empty() {
+                            self.sources = default_sources();
+                            self.sources_error = Some(
+                                "The server listed no sources; showing built-in limits.".to_owned(),
+                            );
+                        } else {
+                            self.sources = sources;
+                            self.sources_error = None;
+                        }
+                    }
+                    Err(error) => {
+                        self.sources = default_sources();
+                        self.sources_error =
+                            Some(ppipac_desktop_core::sources::sources_error_note(&error));
+                    }
+                }
+                Task::none()
+            }
+            Message::AccountsDone(result) => {
+                match result {
+                    Ok(response) => {
+                        let _ = self.cache.replace_accounts(&response.accounts);
+                        self.accounts = response.accounts;
+                        if self.source_filter.as_ref().is_some_and(|source| {
+                            !self.sources.iter().any(|info| &info.id == source)
+                        }) {
+                            self.source_filter = None;
+                        }
+                        if self.account_filter.as_ref().is_some_and(|id| {
+                            !self.accounts.iter().any(|account| &account.id == id)
+                        }) {
+                            self.account_filter = None;
+                        }
+                    }
+                    Err(error) => {
+                        // Older servers do not have /accounts yet. Keep the
+                        // cached list and do not turn that into a session error.
+                        if !error.contains("no longer exists") {
+                            self.report_error(error);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::BeginConnect(source) => {
+                self.account_form = Some(AccountFormState::new(&source));
+                self.account_error = None;
+                Task::none()
+            }
+            Message::CancelConnect => {
+                self.account_form = None;
+                self.account_error = None;
+                Task::none()
+            }
+            Message::AccountNameChanged(value) => {
+                if let Some(form) = &mut self.account_form {
+                    form.display_name = value;
+                }
+                Task::none()
+            }
+            Message::AccountFieldChanged { name, value } => {
+                if let Some(form) = &mut self.account_form {
+                    form.values.insert(name, value);
+                }
+                Task::none()
+            }
+            Message::SubmitAccount => self.submit_account(),
+            Message::AccountCreated(result) => match result {
+                Ok(account) => {
+                    let _ = self.cache.upsert_account(&account);
+                    self.accounts.retain(|existing| existing.id != account.id);
+                    self.accounts.push(account.clone());
+                    self.account_form = None;
+                    self.account_error = None;
+                    self.toast(
+                        format!(
+                            "{} account created. The bridge is connecting.",
+                            source_label(&account.source)
+                        ),
+                        ToastTone::Success,
+                    );
+                    self.refresh_accounts()
+                }
+                Err(error) => {
+                    self.account_error = Some(error);
+                    Task::none()
+                }
+            },
+            Message::AccountAction { account_id, action } => {
+                let Some(api) = self.api.clone() else {
+                    return Task::none();
+                };
+                self.accounts_busy.insert(account_id.clone());
+                let task_id = account_id.clone();
+                Task::perform(
+                    async move {
+                        match action {
+                            AccountAction::Start => api.start_account(&account_id).await,
+                            AccountAction::Stop => api.stop_account(&account_id).await,
+                            AccountAction::Logout => api.logout_account(&account_id).await,
+                        }
+                        .map_err(|error| error.user_message())?;
+                        api.accounts().await.map_err(|error| error.user_message())
+                    },
+                    move |result| Message::AccountActionDone {
+                        account_id: task_id,
+                        action,
+                        result,
+                    },
+                )
+            }
+            Message::AccountActionDone {
+                account_id,
+                action,
+                result,
+            } => {
+                self.accounts_busy.remove(&account_id);
+                match result {
+                    Ok(response) => {
+                        let _ = self.cache.replace_accounts(&response.accounts);
+                        self.accounts = response.accounts;
+                        let verb = match action {
+                            AccountAction::Start => "started",
+                            AccountAction::Stop => "stopped",
+                            AccountAction::Logout => "logged out",
+                        };
+                        self.toast(format!("Account {verb}."), ToastTone::Info);
+                    }
+                    Err(error) => self.report_error(error),
+                }
+                Task::none()
+            }
+            Message::RequestAccountDelete(account_id) => {
+                if let Some(account) = self.accounts.iter().find(|a| a.id == account_id) {
+                    self.confirm = Some(Confirm::AccountDelete {
+                        account_id,
+                        display_name: account.display_name.clone(),
+                    });
+                }
+                Task::none()
+            }
+            Message::RequestAccountLogout(account_id) => {
+                if let Some(account) = self.accounts.iter().find(|a| a.id == account_id) {
+                    self.confirm = Some(Confirm::AccountLogout {
+                        account_id,
+                        display_name: account.display_name.clone(),
+                    });
+                }
+                Task::none()
+            }
+            Message::DeleteAccount(account_id) => {
+                let Some(api) = self.api.clone() else {
+                    return Task::none();
+                };
+                self.confirm = None;
+                self.accounts_busy.insert(account_id.clone());
+                Task::perform(
+                    async move {
+                        api.delete_account(&account_id)
+                            .await
+                            .map_err(|error| error.user_message())?;
+                        api.accounts().await.map_err(|error| error.user_message())
+                    },
+                    Message::AccountDeleted,
+                )
+            }
+            Message::AccountDeleted(result) => {
+                match result {
+                    Ok(response) => {
+                        let _ = self.cache.replace_accounts(&response.accounts);
+                        self.accounts = response.accounts;
+                        self.accounts_busy.clear();
+                        self.toast("Account deleted and credentials removed.", ToastTone::Info);
+                    }
+                    Err(error) => {
+                        self.accounts_busy.clear();
+                        self.report_error(error);
+                    }
+                }
+                Task::none()
+            }
+            Message::BeginRenameAccount(account_id) => {
+                if let Some(account) = self.accounts.iter().find(|a| a.id == account_id) {
+                    self.rename_account = Some((account_id, account.display_name.clone()));
+                }
+                Task::none()
+            }
+            Message::AccountRenameChanged(value) => {
+                if let Some((_, name)) = &mut self.rename_account {
+                    *name = value;
+                }
+                Task::none()
+            }
+            Message::SubmitAccountRename => {
+                let Some((account_id, name)) = self.rename_account.clone() else {
+                    return Task::none();
+                };
+                let Some(api) = self.api.clone() else {
+                    return Task::none();
+                };
+                let Ok(name) = validate_display_name(&name) else {
+                    self.account_error =
+                        Some("Give this account a name you will recognise.".to_owned());
+                    return Task::none();
+                };
+                self.accounts_busy.insert(account_id.clone());
+                Task::perform(
+                    async move {
+                        api.update_account(
+                            &account_id,
+                            &AccountUpdateRequest {
+                                display_name: Some(name),
+                            },
+                        )
+                        .await
+                        .map_err(|error| error.user_message())
+                    },
+                    Message::AccountRenamed,
+                )
+            }
+            Message::AccountRenamed(result) => {
+                match result {
+                    Ok(account) => {
+                        self.accounts_busy.remove(&account.id);
+                        let _ = self.cache.upsert_account(&account);
+                        self.accounts.retain(|existing| existing.id != account.id);
+                        self.accounts.push(account);
+                        self.rename_account = None;
+                        self.toast("Account renamed.", ToastTone::Success);
+                    }
+                    Err(error) => {
+                        self.accounts_busy.clear();
+                        self.account_error = Some(error);
+                    }
+                }
+                Task::none()
+            }
+            Message::SetSourceFilter(source) => {
+                self.source_filter = source;
+                self.account_filter = None;
+                self.filter = Filter::All;
+                Task::none()
+            }
+            Message::SetAccountFilter(account_id) => {
+                self.account_filter = account_id;
+                Task::none()
+            }
+            Message::ViewAccountChats(account_id) => {
+                let Some(account) = self.accounts.iter().find(|a| a.id == account_id).cloned()
+                else {
+                    return Task::none();
+                };
+                self.source_filter = Some(account.source.clone());
+                self.account_filter = Some(account.id.clone());
+                self.workspace_view = WorkspaceView::Conversation;
+                let chat_id = self
+                    .filtered_chats()
+                    .first()
+                    .map(|entry| entry.chat.id.clone());
+                if let Some(chat_id) = chat_id {
+                    return self.select_chat(chat_id);
+                }
+                self.toast(
+                    "No chats from this account have synced yet.",
+                    ToastTone::Info,
+                );
+                Task::none()
+            }
+            Message::ToggleChatMeta { chat_id, action } => {
+                let mut meta = self.chat_meta_for(&chat_id);
+                match action {
+                    ChatMetaAction::Pin => meta.pinned = !meta.pinned,
+                    ChatMetaAction::Archive => meta.archived = !meta.archived,
+                    ChatMetaAction::Mute => meta.muted = !meta.muted,
+                }
+                let _ = self.cache.upsert_chat_meta(&meta);
+                self.chat_meta.insert(chat_id, meta);
+                self.reload_chats();
+                Task::none()
+            }
+            Message::LabelsChanged(value) => {
+                self.labels_input = value;
+                Task::none()
+            }
+            Message::SaveLabels => {
+                let Some(chat_id) = self.selected_chat.clone() else {
+                    return Task::none();
+                };
+                let mut meta = self.chat_meta_for(&chat_id);
+                meta.labels = self
+                    .labels_input
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|label| !label.is_empty())
+                    .map(str::to_owned)
+                    .take(8)
+                    .collect();
+                let _ = self.cache.upsert_chat_meta(&meta);
+                self.chat_meta.insert(chat_id, meta);
+                self.reload_chats();
+                self.toast("Labels saved locally.", ToastTone::Success);
+                Task::none()
+            }
+            Message::ToggleStar(message_id) => {
+                let Some(message) = self
+                    .messages
+                    .iter()
+                    .find(|message| message.id == message_id)
+                    .cloned()
+                    .or_else(|| self.cache.get_message(&message_id).ok().flatten())
+                else {
+                    return Task::none();
+                };
+                let starred = !self.starred.contains(&message_id);
+                let _ = self
+                    .cache
+                    .set_starred(&message_id, &message.chat_id, starred);
+                if starred {
+                    self.starred.insert(message_id);
+                    self.starred_chats.insert(message.chat_id);
+                } else {
+                    self.starred.remove(&message_id);
+                    self.starred_chats.remove(&message.chat_id);
+                }
+                Task::none()
+            }
+            Message::ExportConversation => self.export_conversation(),
+            Message::ExportDone(result) => {
+                match result {
+                    Ok(path) => self.toast(format!("Exported to {path}"), ToastTone::Success),
+                    Err(error) => self.toast(error, ToastTone::Error),
+                }
+                Task::none()
+            }
+            Message::OpenThread(message_id) => {
+                let root = self
+                    .messages
+                    .iter()
+                    .find(|message| message.id == message_id)
+                    .map(|message| message.thread_root().to_owned())
+                    .unwrap_or(message_id);
+                self.thread_root = Some(root);
+                self.workspace_view = WorkspaceView::Conversation;
+                Task::none()
+            }
+            Message::CloseThread => {
+                self.thread_root = None;
+                Task::none()
+            }
+            Message::ToggleReactionPicker(message_id) => {
+                self.reaction_picker = if self.reaction_picker.as_deref() == Some(&message_id) {
+                    None
+                } else {
+                    Some(message_id)
+                };
+                Task::none()
+            }
+            Message::React { message_id, emoji } => {
+                let Some(api) = self.api.clone() else {
+                    return Task::none();
+                };
+                self.reaction_picker = None;
+                let task_id = message_id.clone();
+                Task::perform(
+                    async move {
+                        api.react(&message_id, &emoji)
+                            .await
+                            .map_err(|error| error.user_message())
+                    },
+                    move |result| Message::ReactionDone {
+                        message_id: task_id,
+                        result,
+                    },
+                )
+            }
+            Message::ReactionDone { message_id, result } => match result {
+                Ok(message) => {
+                    let _ = self.cache.upsert_message(&message);
+                    self.reload_selected_messages();
+                    let _ = message_id;
+                    self.toast("Reaction sent.", ToastTone::Success);
+                    Task::none()
+                }
+                Err(error) => {
+                    if error.contains("no longer exists") {
+                        self.toast(
+                            "This server has no reaction endpoint yet; reactions are display-only.",
+                            ToastTone::Info,
+                        );
+                    } else {
+                        self.report_error(error);
+                    }
+                    Task::none()
+                }
+            },
+            Message::TogglePollForm => {
+                if self.poll_form.is_some() {
+                    self.poll_form = None;
+                    self.poll_error = None;
+                } else if let Some(chat_id) = self.selected_chat.clone() {
+                    let caps = self.selected_capabilities();
+                    if caps.polls() {
+                        self.poll_form = Some(PollFormState::new(&chat_id));
+                        self.poll_error = None;
+                    } else {
+                        self.toast("This source does not support polls.", ToastTone::Info);
+                    }
+                }
+                Task::none()
+            }
+            Message::PollQuestionChanged(value) => {
+                if let Some(form) = &mut self.poll_form {
+                    form.question = value;
+                }
+                Task::none()
+            }
+            Message::PollOptionChanged { index, value } => {
+                if let Some(form) = &mut self.poll_form {
+                    if let Some(option) = form.options.get_mut(index) {
+                        *option = value;
+                    }
+                }
+                Task::none()
+            }
+            Message::AddPollOption => {
+                if let Some(form) = &mut self.poll_form {
+                    if form.options.len() < 10 {
+                        form.options.push(String::new());
+                    }
+                }
+                Task::none()
+            }
+            Message::RemovePollOption(index) => {
+                if let Some(form) = &mut self.poll_form {
+                    if form.options.len() > 2 {
+                        form.options.remove(index);
+                    }
+                }
+                Task::none()
+            }
+            Message::PollMultiple(value) => {
+                if let Some(form) = &mut self.poll_form {
+                    form.multiple = value;
+                }
+                Task::none()
+            }
+            Message::PollAnonymous(value) => {
+                if let Some(form) = &mut self.poll_form {
+                    form.anonymous = value;
+                }
+                Task::none()
+            }
+            Message::PollExpiryChanged(value) => {
+                if let Some(form) = &mut self.poll_form {
+                    form.expires_hours = value;
+                }
+                Task::none()
+            }
+            Message::SubmitPoll => self.submit_poll(),
+            Message::PollCreated(result) => {
+                self.poll_busy = false;
+                match result {
+                    Ok(message) => {
+                        let _ = self.cache.upsert_message(&message);
+                        self.poll_form = None;
+                        self.poll_error = None;
+                        self.reload_selected_messages();
+                        self.reload_chats();
+                        self.toast("Poll created.", ToastTone::Success);
+                    }
+                    Err(error) => self.poll_error = Some(error),
+                }
+                Task::none()
+            }
+            Message::PollSelect {
+                message_id,
+                option_id,
+            } => {
+                let Some(poll) = self.poll_for(&message_id) else {
+                    return Task::none();
+                };
+                if poll.native || !poll.is_open_at(Utc::now()) {
+                    self.toast("This poll is not open for votes.", ToastTone::Info);
+                    return Task::none();
+                }
+                if poll.multiple {
+                    let selected = self.poll_selections.entry(message_id.clone()).or_default();
+                    if !selected.remove(&option_id) {
+                        selected.insert(option_id);
+                    }
+                } else {
+                    return self.submit_vote(message_id, vec![option_id]);
+                }
+                Task::none()
+            }
+            Message::SubmitVote(message_id) => {
+                let selected: Vec<String> = self
+                    .poll_selections
+                    .get(&message_id)
+                    .map(|set| set.iter().cloned().collect())
+                    .unwrap_or_default();
+                if selected.is_empty() {
+                    self.toast("Choose at least one option.", ToastTone::Info);
+                    return Task::none();
+                }
+                self.submit_vote(message_id, selected)
+            }
+            Message::VoteDone { message_id, result } => {
+                self.poll_busy = false;
+                match result {
+                    Ok(action) => {
+                        self.apply_poll_action(&message_id, action);
+                        self.poll_selections.remove(&message_id);
+                        self.reload_selected_messages();
+                        self.toast("Vote recorded.", ToastTone::Success);
+                    }
+                    Err(error) => self.report_error(error),
+                }
+                Task::none()
+            }
+            Message::ClosePoll(message_id) => {
+                let Some(api) = self.api.clone() else {
+                    return Task::none();
+                };
+                self.poll_busy = true;
+                let task_id = message_id.clone();
+                Task::perform(
+                    async move {
+                        api.close_poll(&message_id)
+                            .await
+                            .map_err(|error| error.user_message())
+                    },
+                    move |result| Message::PollClosed {
+                        message_id: task_id,
+                        result,
+                    },
+                )
+            }
+            Message::PollClosed { message_id, result } => {
+                self.poll_busy = false;
+                match result {
+                    Ok(action) => {
+                        self.apply_poll_action(&message_id, action);
+                        self.reload_selected_messages();
+                        self.toast("Poll closed.", ToastTone::Info);
+                    }
+                    Err(error) => self.report_error(error),
+                }
+                Task::none()
+            }
+            Message::DownloadVoice(media_id) => {
+                let Some(api) = self.api.clone() else {
+                    return Task::none();
+                };
+                let media_dir = self.media_dir.clone();
+                let task_id = media_id.clone();
+                Task::perform(
+                    async move {
+                        let bytes =
+                            load_media_bytes(&api, &media_id, false, media_dir.as_deref()).await?;
+                        let Some(dir) = media_dir else {
+                            return Ok((bytes.len(), "cached in memory".to_owned()));
+                        };
+                        tokio::fs::create_dir_all(&dir).await.map_err(|error| {
+                            format!("Could not create the media cache: {error}")
+                        })?;
+                        let path = dir.join(format!("{media_id}.audio"));
+                        tokio::fs::write(&path, &bytes)
+                            .await
+                            .map_err(|error| format!("Could not save the voice note: {error}"))?;
+                        Ok((bytes.len(), path.to_string_lossy().into_owned()))
+                    },
+                    move |result| {
+                        let result = result.map(|(_, path)| path);
+                        Message::VoiceDownloaded {
+                            media_id: task_id,
+                            result,
+                        }
+                    },
+                )
+            }
+            Message::VoiceDownloaded { media_id, result } => {
+                match result {
+                    Ok(path) => {
+                        self.voice_downloads.insert(media_id, path.clone());
+                        self.toast(format!("Voice note ready at {path}"), ToastTone::Success);
+                    }
+                    Err(error) => self.toast(error, ToastTone::Error),
+                }
+                Task::none()
+            }
+            Message::ToggleTranscript(message_id) => {
+                if !self.transcripts.remove(&message_id) {
+                    self.transcripts.insert(message_id);
+                }
+                Task::none()
+            }
             Message::SetReduceMotion(value) => {
                 self.reduce_motion = value;
                 self.config.reduce_motion = value;
@@ -1529,6 +2355,15 @@ impl App {
                     Confirm::Lock => self.update(Message::LockNow),
                     Confirm::Logout => self.update(Message::Logout),
                     Confirm::WhatsAppLogout => self.update(Message::WhatsAppLogoutConfirmed),
+                    Confirm::AccountDelete { account_id, .. } => {
+                        self.update(Message::DeleteAccount(account_id))
+                    }
+                    Confirm::AccountLogout { account_id, .. } => {
+                        self.update(Message::AccountAction {
+                            account_id,
+                            action: AccountAction::Logout,
+                        })
+                    }
                     Confirm::Reveal {
                         message_id,
                         view_once,
@@ -1863,6 +2698,14 @@ impl App {
         self.chats.clear();
         self.contacts.clear();
         self.messages.clear();
+        self.accounts.clear();
+        self.chat_meta.clear();
+        self.starred.clear();
+        self.starred_chats.clear();
+        self.search_results.clear();
+        self.thread_root = None;
+        self.poll_form = None;
+        self.account_form = None;
         self.selected_chat = None;
         self.qr = None;
         self.screen = Screen::Login;
@@ -1891,6 +2734,8 @@ impl App {
         self.cursor = self.cache.cursor().ok().flatten();
         self.reload_contacts();
         self.reload_chats();
+        self.reload_accounts();
+        self.reload_local_meta();
         self.sync_state = SyncState::Syncing;
         self.start_screen_fade();
 
@@ -1902,6 +2747,8 @@ impl App {
                 async move { api.bootstrap().await.map_err(|error| error.user_message()) },
                 Message::BootstrapDone,
             ),
+            self.refresh_sources(),
+            self.refresh_accounts(),
             self.mark_read_if_needed(),
         ])
     }
@@ -1914,19 +2761,319 @@ impl App {
         self.contacts = self.cache.load_contacts().unwrap_or_default();
     }
 
+    fn reload_accounts(&mut self) {
+        self.accounts = self.cache.load_accounts().unwrap_or_default();
+    }
+
+    fn reload_local_meta(&mut self) {
+        self.chat_meta = self
+            .cache
+            .load_chat_meta()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|meta| (meta.chat_id.clone(), meta))
+            .collect();
+        self.starred = self
+            .cache
+            .load_starred()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        self.starred_chats.clear();
+        for message_id in &self.starred {
+            if let Ok(Some(message)) = self.cache.get_message(message_id) {
+                self.starred_chats.insert(message.chat_id);
+            }
+        }
+        if let Some(chat_id) = self.selected_chat.clone() {
+            self.labels_input = self
+                .chat_meta
+                .get(&chat_id)
+                .map(|meta| meta.labels.join(", "))
+                .unwrap_or_default();
+        }
+    }
+
+    pub fn chat_meta_for(&self, chat_id: &str) -> ChatMeta {
+        self.chat_meta
+            .get(chat_id)
+            .cloned()
+            .unwrap_or_else(|| ChatMeta::new(chat_id))
+    }
+
+    pub fn account_for(&self, account_id: Option<&str>) -> Option<&BridgeAccount> {
+        let account_id = account_id?;
+        self.accounts
+            .iter()
+            .find(|account| account.id == account_id)
+    }
+
+    pub fn capabilities_for_chat(&self, chat: &Chat) -> Capabilities {
+        let account = self.account_for(chat.account_id.as_deref());
+        let info = self.sources.iter().find(|info| info.id == chat.source);
+        ppipac_desktop_core::models::capabilities_for(&chat.source, account, info)
+    }
+
+    pub fn selected_capabilities(&self) -> Capabilities {
+        self.selected_chat()
+            .map(|chat| self.capabilities_for_chat(chat))
+            .unwrap_or_else(|| Capabilities::for_source("local"))
+    }
+
+    pub fn capabilities_for_message(&self, message: &WireMessage) -> Capabilities {
+        if let Some(account) = self.account_for(message.account_id.as_deref()) {
+            let caps = account.effective_capabilities();
+            if !caps.is_empty() {
+                return caps;
+            }
+        }
+        if let Some(chat) = self
+            .chats
+            .iter()
+            .find(|entry| entry.chat.id == message.chat_id)
+            .map(|entry| &entry.chat)
+        {
+            return self.capabilities_for_chat(chat);
+        }
+        Capabilities::for_source(&message.source)
+    }
+
+    fn refresh_sources(&mut self) -> Task<Message> {
+        let Some(api) = self.api.clone() else {
+            return Task::none();
+        };
+        Task::perform(
+            async move { api.sources().await.map_err(|error| error.user_message()) },
+            Message::SourcesDone,
+        )
+    }
+
+    fn refresh_accounts(&mut self) -> Task<Message> {
+        let Some(api) = self.api.clone() else {
+            return Task::none();
+        };
+        Task::perform(
+            async move { api.accounts().await.map_err(|error| error.user_message()) },
+            Message::AccountsDone,
+        )
+    }
+
+    fn submit_account(&mut self) -> Task<Message> {
+        let Some(form) = self.account_form.clone() else {
+            return Task::none();
+        };
+        let Some(api) = self.api.clone() else {
+            return Task::none();
+        };
+        let fields = self
+            .sources
+            .iter()
+            .find(|source| source.id == form.source)
+            .map(|source| source.credential_fields.as_slice())
+            .unwrap_or_default();
+        let display_name = match validate_display_name(&form.display_name) {
+            Ok(name) => name,
+            Err(error) => {
+                self.account_error = Some(error);
+                return Task::none();
+            }
+        };
+        let credentials = match build_credentials(fields, &form.values) {
+            Ok(credentials) => credentials,
+            Err(missing) => {
+                self.account_error = Some(format!(
+                    "Fill in the required fields: {}.",
+                    missing.join(", ")
+                ));
+                return Task::none();
+            }
+        };
+        if credentials.is_empty() && !fields.is_empty() {
+            self.account_error =
+                Some("This source needs credentials before it can connect.".to_owned());
+            return Task::none();
+        }
+        self.account_error = None;
+        let source = form.source.clone();
+        Task::perform(
+            async move {
+                api.create_account(&AccountCreateRequest {
+                    source,
+                    display_name,
+                    credentials,
+                })
+                .await
+                .map_err(|error| error.user_message())
+            },
+            Message::AccountCreated,
+        )
+    }
+
+    fn submit_poll(&mut self) -> Task<Message> {
+        let Some(form) = self.poll_form.clone() else {
+            return Task::none();
+        };
+        if self.poll_busy {
+            return Task::none();
+        }
+        let question = match poll_question(&form.question) {
+            Ok(question) => question,
+            Err(error) => {
+                self.poll_error = Some(error);
+                return Task::none();
+            }
+        };
+        let options = match poll_options(&form.options) {
+            Ok(options) => options,
+            Err(error) => {
+                self.poll_error = Some(error);
+                return Task::none();
+            }
+        };
+        let expires_at = match poll_expiry(&form.expires_hours, Utc::now()) {
+            Ok(expires_at) => expires_at,
+            Err(error) => {
+                self.poll_error = Some(error);
+                return Task::none();
+            }
+        };
+        let Some(api) = self.api.clone() else {
+            return Task::none();
+        };
+        self.poll_busy = true;
+        self.poll_error = None;
+        Task::perform(
+            async move {
+                api.create_poll(
+                    &form.chat_id,
+                    &PollCreateRequest {
+                        question,
+                        options,
+                        multiple: form.multiple,
+                        anonymous: form.anonymous,
+                        expires_at,
+                    },
+                )
+                .await
+                .map_err(|error| error.user_message())
+            },
+            Message::PollCreated,
+        )
+    }
+
+    fn submit_vote(&mut self, message_id: String, option_ids: Vec<String>) -> Task<Message> {
+        let Some(api) = self.api.clone() else {
+            return Task::none();
+        };
+        if self.poll_busy {
+            return Task::none();
+        }
+        self.poll_busy = true;
+        let task_id = message_id.clone();
+        Task::perform(
+            async move {
+                api.vote_poll(&message_id, &option_ids)
+                    .await
+                    .map_err(|error| error.user_message())
+            },
+            move |result| Message::VoteDone {
+                message_id: task_id,
+                result,
+            },
+        )
+    }
+
+    fn poll_for(&self, message_id: &str) -> Option<Poll> {
+        self.messages
+            .iter()
+            .find(|message| message.id == message_id)
+            .and_then(|message| message.poll.clone())
+            .or_else(|| self.cache.load_poll(message_id).ok().flatten())
+    }
+
+    fn apply_poll_action(&mut self, message_id: &str, action: PollActionResult) {
+        if let Some(message) = action.clone().into_message() {
+            let _ = self.cache.upsert_message(&message);
+            return;
+        }
+        if let Some(poll) = action.into_poll() {
+            let _ = self.cache.apply_poll(message_id, &poll);
+        }
+    }
+
+    fn export_conversation(&mut self) -> Task<Message> {
+        let Some(chat) = self.selected_chat().cloned() else {
+            return Task::none();
+        };
+        let messages = self.cache.load_all_messages(&chat.id).unwrap_or_default();
+        Task::perform(
+            async move {
+                let dir =
+                    ConfigStore::default_export_dir().map_err(|error| error.user_message())?;
+                tokio::fs::create_dir_all(&dir)
+                    .await
+                    .map_err(|error| format!("Could not create the export folder: {error}"))?;
+                let safe_title: String = chat
+                    .title
+                    .chars()
+                    .map(|character| {
+                        if character.is_alphanumeric() || character == '-' || character == '_' {
+                            character
+                        } else {
+                            '-'
+                        }
+                    })
+                    .take(60)
+                    .collect();
+                let stamp = Utc::now().format("%Y%m%d-%H%M%S");
+                let path = dir.join(format!("{safe_title}-{stamp}.json"));
+                let document = serde_json::json!({
+                    "chat": chat,
+                    "messages": messages,
+                    "exported_at": Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+                    "note": "Exported locally by the ppipac desktop client. Deleted content stays redacted.",
+                });
+                let bytes = serde_json::to_vec_pretty(&document)
+                    .map_err(|error| format!("Could not serialize the export: {error}"))?;
+                tokio::fs::write(&path, bytes)
+                    .await
+                    .map_err(|error| format!("Could not write the export: {error}"))?;
+                Ok(path.to_string_lossy().into_owned())
+            },
+            Message::ExportDone,
+        )
+    }
+
     pub fn filtered_chats(&self) -> Vec<&ChatWithLastMessage> {
         let query = self.search.trim().to_lowercase();
-        self.chats
+        let mut chats: Vec<&ChatWithLastMessage> = self
+            .chats
             .iter()
-            .filter(|entry| match self.filter {
-                Filter::All => true,
-                Filter::Unread => entry.chat.unread_count > 0,
+            .filter(|entry| {
+                if let Some(source) = &self.source_filter {
+                    if &entry.chat.source != source {
+                        return false;
+                    }
+                }
+                if let Some(account_id) = &self.account_filter {
+                    if entry.chat.account_id.as_deref() != Some(account_id.as_str()) {
+                        return false;
+                    }
+                }
+                let meta = self.chat_meta.get(&entry.chat.id);
+                let archived = meta.is_some_and(|meta| meta.archived) || entry.chat.archived;
+                match self.filter {
+                    Filter::Archived => archived,
+                    Filter::Starred => !archived && self.starred_chats.contains(&entry.chat.id),
+                    Filter::Unread => !archived && entry.chat.unread_count > 0,
+                    Filter::All => !archived,
+                }
             })
             .filter(|entry| {
                 if query.is_empty() {
                     return true;
                 }
-                entry.chat.title.to_lowercase().contains(&query)
+                if entry.chat.title.to_lowercase().contains(&query)
                     || entry
                         .chat
                         .last_message_preview
@@ -1941,17 +3088,59 @@ impl App {
                         .unwrap_or("")
                         .to_lowercase()
                         .contains(&query)
+                {
+                    return true;
+                }
+                self.search_results
+                    .iter()
+                    .any(|message| message.chat_id == entry.chat.id)
             })
-            .collect()
+            .collect();
+        chats.sort_by(|left, right| {
+            let left_pinned = self
+                .chat_meta
+                .get(&left.chat.id)
+                .is_some_and(|meta| meta.pinned);
+            let right_pinned = self
+                .chat_meta
+                .get(&right.chat.id)
+                .is_some_and(|meta| meta.pinned);
+            right_pinned
+                .cmp(&left_pinned)
+                .then_with(|| activity_key(right).cmp(activity_key(left)))
+                .then_with(|| left.chat.id.cmp(&right.chat.id))
+        });
+        chats
     }
 
     fn select_chat(&mut self, chat_id: String) -> Task<Message> {
+        if let Some(previous) = self.selected_chat.clone() {
+            let text = self.composer.text();
+            let _ = self.cache.set_draft(&previous, &text);
+        }
         self.selected_chat = Some(chat_id.clone());
         self.workspace_view = WorkspaceView::Conversation;
         self.close_drawer();
         self.search_focused = false;
         self.reply_to = None;
         self.editing = None;
+        self.thread_root = None;
+        self.poll_form = None;
+        self.poll_error = None;
+        self.reaction_picker = None;
+        self.composer = self
+            .cache
+            .draft(&chat_id)
+            .ok()
+            .flatten()
+            .map_or_else(text_editor::Content::new, |draft| {
+                text_editor::Content::with_text(&draft)
+            });
+        self.labels_input = self
+            .chat_meta
+            .get(&chat_id)
+            .map(|meta| meta.labels.join(", "))
+            .unwrap_or_default();
         self.messages = self.cache.load_all_messages(&chat_id).unwrap_or_default();
         sync::sort_messages(&mut self.messages);
         self.has_more = true;
@@ -2070,8 +3259,23 @@ impl App {
             .as_ref()
             .map(|media| media.kind.clone())
             .unwrap_or_else(|| "text".to_owned());
+        let chat = self.selected_chat().cloned();
+        let source = chat
+            .as_ref()
+            .map(|chat| chat.source.clone())
+            .unwrap_or_else(|| "local".to_owned());
+        let account_id = chat.as_ref().and_then(|chat| chat.account_id.clone());
+        let thread_id = self.thread_root.clone();
 
-        let mut optimistic = sync::optimistic_message(&chat_id, &text, reply_to.clone(), view_once);
+        let mut optimistic = sync::optimistic_message_in(
+            &chat_id,
+            &text,
+            reply_to.clone(),
+            view_once,
+            &source,
+            account_id,
+            thread_id.clone(),
+        );
         optimistic.kind = kind;
         optimistic.media = attachment.clone();
 
@@ -2100,7 +3304,10 @@ impl App {
             media_ids,
             reply_to,
             view_once,
+            poll: None,
+            thread_id,
         };
+        let _ = self.cache.clear_draft(&chat_id);
         let stop_typing = {
             let api2 = api.clone();
             let chat = chat_id.clone();
@@ -2449,6 +3656,15 @@ impl App {
                 let _ = self.cache.set_whatsapp_status(&status);
                 Task::none()
             }
+            WsEvent::AccountUpdated(_) | WsEvent::AccountConnection { .. } => {
+                self.reload_accounts();
+                Task::none()
+            }
+            WsEvent::PollUpdated(_) => {
+                self.reload_selected_messages();
+                self.reload_chats();
+                Task::none()
+            }
             WsEvent::VaultLocked => {
                 self.dek = None;
                 if self
@@ -2710,4 +3926,13 @@ pub fn storage_label(mode: StorageMode) -> &'static str {
         StorageMode::Encrypted => "Encrypted at rest",
         StorageMode::Plain => "Plain storage",
     }
+}
+
+fn activity_key(entry: &ChatWithLastMessage) -> &str {
+    entry
+        .last_message
+        .as_ref()
+        .map(|message| message.timestamp.as_str())
+        .or(entry.chat.last_message_at.as_deref())
+        .unwrap_or("")
 }

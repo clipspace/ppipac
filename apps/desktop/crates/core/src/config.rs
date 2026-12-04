@@ -103,6 +103,13 @@ impl ConfigStore {
             .ok_or_else(|| CoreError::Io("could not determine a cache directory".to_owned()))
     }
 
+    /// Local conversation exports live beside the cache, never on the server.
+    pub fn default_export_dir() -> Result<PathBuf> {
+        project_dirs()
+            .map(|dirs| dirs.data_dir().join("exports"))
+            .ok_or_else(|| CoreError::Io("could not determine a data directory".to_owned()))
+    }
+
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path

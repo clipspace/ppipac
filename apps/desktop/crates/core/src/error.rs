@@ -24,7 +24,15 @@ pub enum CoreError {
     NotFound,
     #[error("conflict: {0}")]
     Conflict(String),
-    #[error("WhatsApp bridge is unavailable")]
+    #[error("this source does not support that action: {0}")]
+    UnsupportedCapability(String),
+    #[error("that bridge account no longer exists")]
+    AccountNotFound,
+    #[error("the poll is closed")]
+    PollClosed,
+    #[error("you already voted in that poll")]
+    AlreadyVoted,
+    #[error("the bridge is unavailable")]
     BridgeUnavailable,
     #[error("could not decode the response: {0}")]
     Decode(String),
@@ -78,8 +86,20 @@ impl CoreError {
             Self::Gone => "This view-once media was already opened and is gone.".to_owned(),
             Self::NotFound => "That item no longer exists.".to_owned(),
             Self::Conflict(message) => message.clone(),
+            Self::UnsupportedCapability(message) => {
+                if message.trim().is_empty() {
+                    "This source does not support that action.".to_owned()
+                } else {
+                    message.clone()
+                }
+            }
+            Self::AccountNotFound => {
+                "That bridge account no longer exists. Refresh the list.".to_owned()
+            }
+            Self::PollClosed => "This poll is closed.".to_owned(),
+            Self::AlreadyVoted => "You already voted in this poll.".to_owned(),
             Self::BridgeUnavailable => {
-                "WhatsApp is disconnected. Messages will sync when it reconnects.".to_owned()
+                "The bridge is unavailable. Messages will sync when it reconnects.".to_owned()
             }
             Self::Http { message, .. } => message.clone(),
             Self::Decode(_) => {

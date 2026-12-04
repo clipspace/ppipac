@@ -16,6 +16,7 @@ pub struct SyncReport {
     pub chats: usize,
     pub messages: usize,
     pub contacts: usize,
+    pub accounts: usize,
     pub cursor_updated: bool,
 }
 
@@ -24,6 +25,7 @@ impl SyncReport {
         self.chats += other.chats;
         self.messages += other.messages;
         self.contacts += other.contacts;
+        self.accounts += other.accounts;
         self.cursor_updated |= other.cursor_updated;
     }
 }
@@ -42,6 +44,10 @@ pub fn apply_bootstrap(cache: &Cache, bootstrap: &BootstrapResponse) -> Result<S
     for contact in &bootstrap.contacts {
         cache.upsert_contact(contact)?;
         report.contacts += 1;
+    }
+    for account in &bootstrap.accounts {
+        cache.upsert_account(account)?;
+        report.accounts += 1;
     }
     if let Some(whatsapp) = &bootstrap.whatsapp {
         cache.set_whatsapp_status(whatsapp)?;
@@ -68,6 +74,10 @@ pub fn apply_sync(cache: &Cache, sync: &SyncResponse) -> Result<SyncReport> {
     for contact in &sync.contacts {
         cache.upsert_contact(contact)?;
         report.contacts += 1;
+    }
+    for account in &sync.accounts {
+        cache.upsert_account(account)?;
+        report.accounts += 1;
     }
     if let Some(whatsapp) = &sync.whatsapp {
         cache.set_whatsapp_status(whatsapp)?;
@@ -112,6 +122,37 @@ pub fn apply_ws_event(cache: &Cache, event: &WsEvent) -> Result<bool> {
             cache.set_whatsapp_status(status)?;
             Ok(true)
         }
+        WsEvent::AccountUpdated(account) => {
+            cache.upsert_account(account)?;
+            Ok(true)
+        }
+        WsEvent::AccountConnection {
+            account_id,
+            status,
+            last_error,
+        } => {
+            cache.update_account_status(account_id, status, last_error.as_deref())?;
+            Ok(true)
+        }
+        WsEvent::PollUpdated(update) => {
+            let mut changed = false;
+            if let Some(message) = &update.message {
+                cache.upsert_message(message)?;
+                changed = true;
+            } else if let (Some(poll), false) = (&update.poll, update.message_id.is_empty()) {
+                cache.apply_poll(&update.message_id, poll)?;
+                changed = true;
+            }
+            if let Some(poll) = &update.poll {
+                if let Some(chat_id) = &update.chat_id {
+                    if !update.message_id.is_empty() {
+                        cache.upsert_poll(&update.message_id, chat_id, poll)?;
+                        changed = true;
+                    }
+                }
+            }
+            Ok(changed)
+        }
         WsEvent::VaultLocked
         | WsEvent::VaultUnlocked
         | WsEvent::Ready { .. }
@@ -147,11 +188,38 @@ pub fn optimistic_message(
         deleted_reason: None,
         view_once,
         viewed_at: None,
+        expires_at: None,
         reply_to,
         reactions: Vec::new(),
+        poll: None,
+        thread_id: None,
+        source: "local".to_owned(),
+        account_id: None,
         status: "pending".to_owned(),
         raw_metadata: Some(serde_json::json!({ "optimistic": true })),
     }
+}
+
+/// Optimistic message carrying source/account/thread context. The legacy
+/// [`optimistic_message`] wrapper keeps older call sites and tests unchanged.
+#[must_use]
+pub fn optimistic_message_in(
+    chat_id: &str,
+    text: &str,
+    reply_to: Option<String>,
+    view_once: bool,
+    source: &str,
+    account_id: Option<String>,
+    thread_id: Option<String>,
+) -> Message {
+    let mut message = optimistic_message(chat_id, text, reply_to, view_once);
+    message.source = source.to_owned();
+    message.account_id = account_id;
+    message.thread_id = thread_id;
+    if let Some(metadata) = message.raw_metadata.as_mut() {
+        metadata["source"] = serde_json::Value::String(source.to_owned());
+    }
+    message
 }
 
 /// Replace an optimistic row with the server's canonical message.
@@ -222,6 +290,9 @@ pub fn preview_for(message: Option<&Message>) -> Option<String> {
     if let Some(text) = &message.text {
         return Some(text.clone());
     }
+    if let Some(poll) = &message.poll {
+        return Some(format!("Poll · {}", poll.question));
+    }
     if let Some(media) = &message.media {
         return Some(
             match media.kind.as_str() {
@@ -274,7 +345,9 @@ mod tests {
             archived: false,
             muted: false,
             source: "whatsapp".to_owned(),
+            account_id: None,
             last_message_preview: None,
+            disappearing_seconds: None,
         }
     }
 
@@ -294,8 +367,13 @@ mod tests {
             deleted_reason: None,
             view_once: false,
             viewed_at: None,
+            expires_at: None,
             reply_to: None,
             reactions: Vec::new(),
+            poll: None,
+            thread_id: None,
+            source: "whatsapp".to_owned(),
+            account_id: None,
             status: "sent".to_owned(),
             raw_metadata: None,
         }
@@ -319,12 +397,14 @@ mod tests {
                 phone_number: None,
                 avatar_url: None,
             }],
+            accounts: Vec::new(),
             whatsapp: Some(WhatsAppStatus {
                 state: "connected".to_owned(),
                 connected: true,
                 phone_number: Some("+15551234567".to_owned()),
                 last_error: None,
                 updated_at: "2026-12-02T18:00:00Z".to_owned(),
+                ..WhatsAppStatus::default()
             }),
             cursor: Some("2026-12-02T18:00:00Z".to_owned()),
             server_time: None,
@@ -354,6 +434,7 @@ mod tests {
             chats: vec![chat("c1")],
             messages: vec![message("m2", "c1", "2026-12-02T18:01:00Z", "newer")],
             contacts: Vec::new(),
+            accounts: Vec::new(),
             whatsapp: None,
             cursor: Some("2026-12-02T18:01:00Z".to_owned()),
             has_more: false,

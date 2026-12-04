@@ -7,14 +7,18 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, ContentFit, Element, Font, Length, Padding};
 
-use ppipac_desktop_core::models::{MediaRef, Message as WireMessage, StorageMode};
+use ppipac_desktop_core::models::{
+    source_label, source_short, Capabilities, Capability, MediaRef, Message as WireMessage, Poll,
+    SourceInfo, StorageMode,
+};
 use ppipac_desktop_core::sync;
 
 use super::{
-    day_key, format_day, format_size, format_time, initials, storage_label, App, Confirm, Filter,
-    MediaState, Message, Screen, SyncState, TestState, ToastTone, WorkspaceView,
+    day_key, format_day, format_size, format_time, initials, storage_label, AccountAction, App,
+    ChatMetaAction, Confirm, Filter, MediaState, Message, Screen, SyncState, TestState, ToastTone,
+    WorkspaceView,
 };
-use crate::qr::{QrCanvas, TypingDots};
+use crate::qr::{QrCanvas, TypingDots, Waveform};
 use crate::theme;
 
 /* ------------------------------------------------------------------------- */
@@ -568,14 +572,16 @@ impl App {
 
     fn workspace_view(&self) -> Element<'_, Message> {
         let spine = self.spine_view();
+        let source_rail = self.source_rail_view();
         let chat_list = self.chat_list_view();
         let main = match self.workspace_view {
             WorkspaceView::Conversation => self.conversation_view(),
             WorkspaceView::WhatsApp => self.whatsapp_view(),
+            WorkspaceView::Accounts => self.accounts_view(),
             WorkspaceView::Settings => self.settings_view(),
         };
 
-        let base = row![spine, chat_list, vr(), main]
+        let base = row![spine, source_rail, chat_list, vr(), main]
             .height(Length::Fill)
             .width(Length::Fill);
 
@@ -659,6 +665,18 @@ impl App {
             "error" => ("Error", glyph("✕", pulse_signal)),
             _ => ("Off", glyph("□", theme::SPINE_SOFT)),
         };
+        let sources_state = if self.accounts.is_empty() {
+            "None"
+        } else if self.accounts.iter().any(|account| account.is_connected()) {
+            "Connected"
+        } else {
+            "Idle"
+        };
+        let sources_glyph = if self.accounts.iter().any(|account| account.is_connected()) {
+            glyph("■", theme::SPINE_INK)
+        } else {
+            glyph("□", theme::SPINE_SOFT)
+        };
 
         let (sync_state, sync_glyph, sync_color) = match self.sync_state {
             SyncState::Live => ("Live", glyph("■", theme::SPINE_INK), theme::SPINE_INK),
@@ -692,6 +710,14 @@ impl App {
                 wa_state,
                 wa_glyph,
                 Message::OpenWhatsApp
+            ),
+            space().height(Length::Fixed(4.0)),
+            circuit(
+                expanded,
+                "Sources",
+                sources_state,
+                sources_glyph,
+                Message::OpenAccounts
             ),
             space().height(Length::Fixed(4.0)),
             circuit(expanded, "Sync", sync_state, sync_glyph, Message::ForceSync),
@@ -749,6 +775,86 @@ impl App {
             .into()
     }
 
+    fn source_rail_view(&self) -> Element<'_, Message> {
+        let mut sources: Vec<String> = self
+            .sources
+            .iter()
+            .map(|source| source.id.clone())
+            .collect();
+        for entry in &self.chats {
+            if !sources.contains(&entry.chat.source) {
+                sources.push(entry.chat.source.clone());
+            }
+        }
+        for account in &self.accounts {
+            if !sources.contains(&account.source) {
+                sources.push(account.source.clone());
+            }
+        }
+
+        let mut rail = column![
+            label("Lines", 9, theme::MOSS),
+            space().height(Length::Fixed(6.0)),
+            source_rail_button(
+                "All",
+                "ALL",
+                self.source_filter.is_none(),
+                self.chats
+                    .iter()
+                    .filter(|entry| {
+                        !self
+                            .chat_meta
+                            .get(&entry.chat.id)
+                            .is_some_and(|meta| meta.archived)
+                    })
+                    .map(|entry| entry.chat.unread_count)
+                    .sum(),
+                false,
+                Message::SetSourceFilter(None),
+            ),
+            space().height(Length::Fixed(4.0)),
+        ]
+        .spacing(0)
+        .width(Length::Fill);
+
+        for source in sources {
+            let active = self.source_filter.as_deref() == Some(source.as_str());
+            let unread: u32 = self
+                .chats
+                .iter()
+                .filter(|entry| entry.chat.source == source)
+                .filter(|entry| {
+                    !self
+                        .chat_meta
+                        .get(&entry.chat.id)
+                        .is_some_and(|meta| meta.archived)
+                })
+                .map(|entry| entry.chat.unread_count)
+                .sum();
+            let connected = self
+                .accounts
+                .iter()
+                .filter(|account| account.source == source)
+                .any(|account| account.is_connected());
+            rail = rail.push(source_rail_button(
+                source_label(&source),
+                source_short(&source),
+                active,
+                unread,
+                connected,
+                Message::SetSourceFilter(Some(source.clone())),
+            ));
+            rail = rail.push(space().height(Length::Fixed(4.0)));
+            let _ = connected;
+        }
+
+        container(rail.padding(Padding::from([14, 7])))
+            .width(Length::Fixed(74.0))
+            .height(Length::Fill)
+            .style(theme::sunk)
+            .into()
+    }
+
     fn chat_list_view(&self) -> Element<'_, Message> {
         let chats = self.filtered_chats();
         let filtered_empty = chats.is_empty();
@@ -784,6 +890,10 @@ impl App {
                 filter_button("All", Filter::All, self.filter),
                 gap(4),
                 filter_button("Unread", Filter::Unread, self.filter),
+                gap(4),
+                filter_button("Archived", Filter::Archived, self.filter),
+                gap(4),
+                filter_button("Starred", Filter::Starred, self.filter),
                 space().width(Length::Fill),
                 label(
                     match self.sync_state {
@@ -797,11 +907,125 @@ impl App {
                     theme::MOSS,
                 ),
             ],
+            if let Some(source) = &self.source_filter {
+                Element::from(
+                    row![
+                        chip(source_label(source), theme::INK, theme::WASH),
+                        gap(4),
+                        button(label("Clear line", 9, theme::MOSS))
+                            .padding(Padding::from([2, 4]))
+                            .style(theme::ghost)
+                            .on_press(Message::SetSourceFilter(None)),
+                        gap(8),
+                        button(label("Sources & accounts", 9, theme::SIGNAL))
+                            .padding(Padding::from([2, 4]))
+                            .style(theme::ghost)
+                            .on_press(Message::OpenAccounts),
+                    ]
+                    .align_y(Alignment::Center)
+                    .padding(Padding::from([6, 0])),
+                )
+            } else {
+                Element::from(
+                    row![
+                        label("All lines", 9, theme::MOSS),
+                        space().width(Length::Fill),
+                        button(label("Sources & accounts", 9, theme::SIGNAL))
+                            .padding(Padding::from([2, 4]))
+                            .style(theme::ghost)
+                            .on_press(Message::OpenAccounts),
+                    ]
+                    .align_y(Alignment::Center)
+                    .padding(Padding::from([6, 0])),
+                )
+            },
+            if let Some(source) = &self.source_filter {
+                let accounts: Vec<&ppipac_desktop_core::models::BridgeAccount> = self
+                    .accounts
+                    .iter()
+                    .filter(|account| &account.source == source)
+                    .collect();
+                if accounts.is_empty() {
+                    Element::from(space().height(Length::Fixed(0.0)))
+                } else {
+                    let mut row = row![].spacing(4);
+                    for account in accounts {
+                        let active = self.account_filter.as_deref() == Some(account.id.as_str());
+                        row = row.push(
+                            button(label(
+                                if active {
+                                    format!("● {}", account.display_name)
+                                } else {
+                                    account.display_name.clone()
+                                },
+                                9,
+                                if active { theme::SIGNAL } else { theme::MOSS },
+                            ))
+                            .padding(Padding::from([2, 5]))
+                            .style(theme::ghost)
+                            .on_press(Message::SetAccountFilter(if active {
+                                None
+                            } else {
+                                Some(account.id.clone())
+                            })),
+                        );
+                    }
+                    Element::from(row.padding(Padding::from([4, 0])))
+                }
+            } else {
+                Element::from(space().height(Length::Fixed(0.0)))
+            },
             space().height(Length::Fixed(10.0)),
             hr(),
         ]
         .spacing(0)
         .padding(Padding::from([18, 16]));
+
+        let mut results = column![].spacing(0).width(Length::Fill);
+        if !self.search_results.is_empty() {
+            results = results.push(
+                container(column![
+                    label(
+                        format!("{} message matches", self.search_results.len()),
+                        9,
+                        theme::MOSS
+                    ),
+                    space().height(Length::Fixed(4.0)),
+                ])
+                .padding(Padding::from([8, 16])),
+            );
+            for message in self.search_results.iter().take(6) {
+                let chat_title = self
+                    .chats
+                    .iter()
+                    .find(|entry| entry.chat.id == message.chat_id)
+                    .map(|entry| entry.chat.title.clone())
+                    .unwrap_or_else(|| "Conversation".to_owned());
+                results = results.push(
+                    button(
+                        column![
+                            row![
+                                medium(truncate(&chat_title, 22), 11, theme::INK),
+                                space().width(Length::Fill),
+                                label(format_time(&message.timestamp), 9, theme::MOSS),
+                            ],
+                            label(
+                                truncate(message.text.as_deref().unwrap_or("Attachment"), 46),
+                                10,
+                                theme::MOSS,
+                            ),
+                        ]
+                        .spacing(1)
+                        .width(Length::Fill),
+                    )
+                    .width(Length::Fill)
+                    .padding(Padding::from([6, 16]))
+                    .style(theme::chat_row(false))
+                    .on_press(Message::SelectChat(message.chat_id.clone())),
+                );
+            }
+            results = results.push(hr());
+        }
 
         let body: Element<'_, Message> = if self.chats.is_empty() {
             container(
@@ -809,24 +1033,42 @@ impl App {
                     reading("No conversations yet.", 18, theme::INK),
                     space().height(Length::Fixed(6.0)),
                     label(
-                        "Connect WhatsApp to bring your chats here.",
+                        if self.accounts.is_empty() {
+                            "Connect a source to bring your chats here."
+                        } else {
+                            "Accounts are connected. Chats will arrive as the bridges sync."
+                        },
                         12,
                         theme::MOSS
                     ),
                     space().height(Length::Fixed(14.0)),
-                    button(label("Connect WhatsApp", 12, theme::PAPER))
-                        .padding(Padding::from([7, 11]))
-                        .style(theme::primary)
-                        .on_press(Message::OpenWhatsApp),
+                    row![
+                        button(label("Sources & accounts", 12, theme::PAPER))
+                            .padding(Padding::from([7, 11]))
+                            .style(theme::primary)
+                            .on_press(Message::OpenAccounts),
+                        gap(6),
+                        button(label("WhatsApp pairing", 12, theme::INK))
+                            .padding(Padding::from([7, 11]))
+                            .style(theme::secondary)
+                            .on_press(Message::OpenWhatsApp),
+                    ],
                 ]
                 .spacing(0),
             )
             .padding(24.0)
             .into()
         } else if filtered_empty {
-            container(label("No chats match that search.", 12, theme::MOSS))
-                .padding(24.0)
-                .into()
+            container(column![
+                label("No chats match this view.", 12, theme::MOSS),
+                space().height(Length::Fixed(6.0)),
+                button(label("Show all chats", 11, theme::SIGNAL))
+                    .padding(Padding::from([3, 4]))
+                    .style(theme::ghost)
+                    .on_press(Message::SetFilter(Filter::All)),
+            ])
+            .padding(24.0)
+            .into()
         } else {
             scrollable(rows)
                 .id(iced::widget::Id::new("chats"))
@@ -835,7 +1077,7 @@ impl App {
                 .into()
         };
 
-        container(column![header, body].height(Length::Fill))
+        container(column![header, results, body].height(Length::Fill))
             .width(Length::Fixed(320.0))
             .height(Length::Fill)
             .style(theme::sunk)
@@ -857,8 +1099,17 @@ impl App {
             .map(format_list_time)
             .unwrap_or_default();
         let unread = entry.chat.unread_count;
+        let meta = self.chat_meta_for(&entry.chat.id);
+        let account = self.account_for(entry.chat.account_id.as_deref());
+        let starred = self.starred_chats.contains(&entry.chat.id);
+        let draft = self.cache.draft(&entry.chat.id).ok().flatten();
 
-        let title = row![
+        let mut title_bits = row![
+            if meta.pinned {
+                Element::from(glyph("◆", theme::SIGNAL))
+            } else {
+                Element::from(space().width(Length::Fixed(0.0)))
+            },
             text(entry.chat.title.clone())
                 .size(14.0)
                 .font(if unread > 0 {
@@ -872,19 +1123,49 @@ impl App {
             text(time).size(10.0).font(ui_font()).color(theme::MOSS),
         ]
         .align_y(Alignment::Center)
-        .spacing(6);
+        .spacing(5);
+        if starred {
+            title_bits = title_bits.push(glyph("★", theme::SIGNAL));
+        }
+        if meta.muted || entry.chat.muted {
+            title_bits = title_bits.push(glyph("–", theme::MOSS));
+        }
+        if meta.archived || entry.chat.archived {
+            title_bits = title_bits.push(glyph("▣", theme::MOSS));
+        }
+
+        let preview_text = draft
+            .as_ref()
+            .map(|draft| format!("Draft · {}", truncate(draft, 44)))
+            .unwrap_or_else(|| preview.clone());
+
+        let mut chips = row![].spacing(4).align_y(Alignment::Center);
+        chips = chips.push(chip(
+            source_short(&entry.chat.source),
+            theme::MOSS,
+            theme::PAPER,
+        ));
+        if let Some(account) = account {
+            chips = chips.push(label(truncate(&account.display_name, 14), 9, theme::MOSS));
+        }
+        for label_value in meta.labels.iter().take(2) {
+            chips = chips.push(chip(truncate(label_value, 12), theme::INK, theme::WASH));
+        }
 
         let lower = row![
-            text(preview)
+            text(preview_text)
                 .size(12.0)
                 .font(ui_font())
-                .color(theme::MOSS)
+                .color(if draft.is_some() {
+                    theme::SIGNAL
+                } else {
+                    theme::MOSS
+                })
                 .width(Length::Fill)
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            chips,
             if unread > 0 {
                 Element::from(chip(format!("{unread}"), theme::PAPER, theme::SIGNAL))
-            } else if entry.chat.source == "whatsapp" {
-                Element::from(label("WhatsApp", 9, theme::MOSS))
             } else {
                 Element::from(space().width(Length::Fixed(0.0)))
             },
@@ -893,7 +1174,7 @@ impl App {
         .align_y(Alignment::Center);
 
         button(
-            column![title, space().height(Length::Fixed(5.0)), lower]
+            column![title_bits, space().height(Length::Fixed(5.0)), lower]
                 .spacing(0)
                 .width(Length::Fill),
         )
@@ -932,6 +1213,8 @@ impl App {
 
         let typing = self.typing_now(&chat.id);
         let presence = self.presence.get(&chat.id).copied();
+        let caps = self.capabilities_for_chat(chat);
+        let account = self.account_for(chat.account_id.as_deref());
 
         let subtitle: Element<'_, Message> = if typing {
             row![
@@ -947,16 +1230,16 @@ impl App {
             .align_y(Alignment::Center)
             .into()
         } else {
-            let mut parts: Vec<Element<'_, Message>> = vec![label(
-                if chat.source == "whatsapp" {
-                    "WhatsApp"
-                } else {
-                    "Local"
-                },
-                11,
-                theme::MOSS,
-            )
-            .into()];
+            let mut parts: Vec<Element<'_, Message>> =
+                vec![label(source_label(&chat.source), 11, theme::MOSS).into()];
+            if let Some(account) = account {
+                parts.push(gap(6));
+                parts.push(label(account.display_name.clone(), 11, theme::MOSS).into());
+            }
+            if let Some(seconds) = chat.disappearing_seconds {
+                parts.push(gap(6));
+                parts.push(label(disappearing_label(seconds), 11, theme::SIGNAL).into());
+            }
             if let Some(online) = presence {
                 parts.push(gap(6));
                 parts
@@ -975,6 +1258,29 @@ impl App {
         } else {
             "Details"
         };
+        let thread_badge = if let Some(root) = &self.thread_root {
+            let replies = self
+                .messages
+                .iter()
+                .filter(|message| message.thread_id.as_deref() == Some(root.as_str()))
+                .count();
+            Element::from(
+                row![
+                    chip("Thread", theme::PAPER, theme::SIGNAL),
+                    gap(5),
+                    label(format!("{replies} replies"), 10, theme::MOSS),
+                    gap(6),
+                    button(label("Back to channel", 10, theme::MOSS))
+                        .padding(Padding::from([2, 5]))
+                        .style(theme::ghost)
+                        .on_press(Message::CloseThread),
+                ]
+                .align_y(Alignment::Center),
+            )
+        } else {
+            Element::from(space().height(Length::Fixed(0.0)))
+        };
+        let _ = caps;
 
         let header = container(
             row![
@@ -988,12 +1294,14 @@ impl App {
                 ]
                 .spacing(0)
                 .width(Length::Fill),
+                thread_badge,
                 button(label(details_label, 11, theme::MOSS))
                     .padding(Padding::from([5, 7]))
                     .style(theme::ghost)
                     .on_press(Message::ToggleDetails),
             ]
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Center)
+            .spacing(8),
         )
         .width(Length::Fill)
         .padding(Padding::from([10, 22]))
@@ -1061,8 +1369,23 @@ impl App {
 
         let mut previous_day = String::new();
         let mut previous: Option<&WireMessage> = None;
+        let thread_root = self.thread_root.as_deref();
 
         for message in &self.messages {
+            match thread_root {
+                Some(root) => {
+                    let in_thread =
+                        message.id == root || message.thread_id.as_deref() == Some(root);
+                    if !in_thread {
+                        continue;
+                    }
+                }
+                None => {
+                    if message.thread_id.is_some() {
+                        continue;
+                    }
+                }
+            }
             let day = day_key(&message.timestamp);
             if day != previous_day {
                 previous_day.clone_from(&day);
@@ -1097,6 +1420,8 @@ impl App {
         let revealed = self.revealed.contains(&message.id);
         let opened = self.view_once_open.contains(&message.id)
             || self.view_once_opened.contains(&message.id);
+        let starred = self.starred.contains(&message.id);
+        let caps = self.capabilities_for_message(message);
         let arrival = self
             .arrivals
             .get(&message.id)
@@ -1135,6 +1460,38 @@ impl App {
             );
         }
 
+        if let Some(thread_id) = &message.thread_id {
+            body = body.push(
+                row![
+                    chip("Thread reply", theme::MOSS, theme::PAPER),
+                    gap(5),
+                    button(label("Open thread", 10, theme::MOSS))
+                        .padding(Padding::from([2, 5]))
+                        .style(theme::ghost)
+                        .on_press(Message::OpenThread(thread_id.clone())),
+                ]
+                .align_y(Alignment::Center),
+            );
+        } else if caps.threads {
+            let replies = self
+                .messages
+                .iter()
+                .filter(|candidate| candidate.thread_id.as_deref() == Some(message.id.as_str()))
+                .count();
+            if replies > 0 {
+                body = body.push(
+                    button(label(
+                        format!("Thread · {replies} replies"),
+                        10,
+                        theme::SIGNAL,
+                    ))
+                    .padding(Padding::from([2, 5]))
+                    .style(theme::ghost)
+                    .on_press(Message::OpenThread(message.id.clone())),
+                );
+            }
+        }
+
         if show_meta {
             let name = if outgoing {
                 "You".to_owned()
@@ -1153,6 +1510,7 @@ impl App {
             } else {
                 ""
             };
+            let starred = if starred { " · starred" } else { "" };
             body = body.push(
                 row![
                     medium(name, 12, theme::INK),
@@ -1161,10 +1519,19 @@ impl App {
                         11,
                         theme::MOSS
                     ),
-                    label(format!("{status}{edited}"), 11, theme::MOSS),
+                    label(format!("{status}{edited}{starred}"), 11, theme::MOSS),
                 ]
                 .align_y(Alignment::Center),
             );
+        }
+        if let Some(expires_at) = &message.expires_at {
+            if !message.deleted {
+                body = body.push(label(
+                    format!("Disappears · {}", expiry_label(expires_at)),
+                    10,
+                    theme::SIGNAL,
+                ));
+            }
         }
 
         let incoming_view_once = message.view_once && !message.is_outgoing();
@@ -1176,7 +1543,11 @@ impl App {
             body = body.push(opened_placeholder(&message.id));
         } else {
             if let Some(media) = &message.media {
-                body = body.push(self.media_view(message, media, revealed));
+                if media.kind == "audio" {
+                    body = body.push(self.voice_view(message, media));
+                } else {
+                    body = body.push(self.media_view(message, media, revealed));
+                }
                 if message.view_once && self.view_once_open.contains(&message.id) {
                     body = body.push(
                         row![
@@ -1190,6 +1561,9 @@ impl App {
                         .align_y(Alignment::Center),
                     );
                 }
+            }
+            if let Some(poll) = &message.poll {
+                body = body.push(self.poll_view(message, poll));
             }
             if let Some(value) = &message.text {
                 body = body.push(
@@ -1235,11 +1609,19 @@ impl App {
         }
 
         let mut actions = row![].spacing(2).align_y(Alignment::Center);
-        actions = actions.push(quiet_action("Reply", Message::Reply(message.id.clone())));
-        if outgoing && !message.deleted && message.text.is_some() {
+        if caps.replies {
+            actions = actions.push(quiet_action("Reply", Message::Reply(message.id.clone())));
+        }
+        if caps.threads && message.thread_id.is_none() {
+            actions = actions.push(quiet_action(
+                "Reply in thread",
+                Message::OpenThread(message.id.clone()),
+            ));
+        }
+        if outgoing && !message.deleted && message.text.is_some() && caps.edits {
             actions = actions.push(quiet_action("Edit", Message::Edit(message.id.clone())));
         }
-        if outgoing && !message.deleted {
+        if outgoing && !message.deleted && caps.deletes {
             actions = actions.push(quiet_action(
                 "Delete",
                 Message::RequestConfirm(Confirm::DeleteMessage {
@@ -1254,6 +1636,26 @@ impl App {
                 Message::CopyText(message.text.clone().unwrap_or_default()),
             ));
         }
+        if !message.deleted {
+            actions = actions.push(quiet_action(
+                if starred { "Unstar" } else { "Star" },
+                Message::ToggleStar(message.id.clone()),
+            ));
+        }
+        if caps.reactions && !message.deleted {
+            actions = actions.push(quiet_action(
+                "React",
+                Message::ToggleReactionPicker(message.id.clone()),
+            ));
+        }
+        if let Some(poll) = &message.poll {
+            if caps.polls() && !poll.closed && !poll.native {
+                actions = actions.push(quiet_action(
+                    "Close poll",
+                    Message::ClosePoll(message.id.clone()),
+                ));
+            }
+        }
         if message.is_failed() {
             actions = actions.push(quiet_action(
                 "Retry",
@@ -1261,6 +1663,23 @@ impl App {
             ));
         }
         body = body.push(actions);
+
+        if self.reaction_picker.as_deref() == Some(message.id.as_str()) {
+            let mut picker = row![].spacing(3).align_y(Alignment::Center);
+            for emoji in ["👍", "❤", "😂", "🎉", "👀", "🙏"] {
+                picker = picker.push(
+                    button(label(emoji, 13, theme::INK))
+                        .padding(Padding::from([2, 5]))
+                        .style(theme::ghost)
+                        .on_press(Message::React {
+                            message_id: message.id.clone(),
+                            emoji: emoji.to_owned(),
+                        }),
+                );
+            }
+            picker = picker.push(label("Reactions need a server endpoint.", 9, theme::MOSS));
+            body = body.push(picker);
+        }
 
         let background = if outgoing { Some(theme::WASH) } else { None };
         let text_color = theme::INK;
@@ -1369,8 +1788,313 @@ impl App {
         }
     }
 
+    fn poll_view(&self, message: &WireMessage, poll: &Poll) -> Element<'static, Message> {
+        let now = Utc::now();
+        let me = self
+            .user
+            .as_ref()
+            .map(|user| user.id.as_str())
+            .unwrap_or("you");
+        let my_votes = poll.voted_option_ids(me);
+        let selected = self.poll_selections.get(&message.id);
+        let can_vote = poll.can_vote_at(now) && !poll.has_voted(me);
+        let total = poll.total_votes();
+
+        let mut card = column![
+            row![
+                medium(truncate(&poll.question, 72), 15, theme::INK),
+                space().width(Length::Fill),
+                chip(
+                    if poll.native { "Native" } else { "Local" },
+                    theme::MOSS,
+                    theme::PAPER
+                ),
+                gap(4),
+                chip(poll.state_label(now), theme::MOSS, theme::WASH),
+            ]
+            .align_y(Alignment::Center)
+            .spacing(4),
+            space().height(Length::Fixed(6.0)),
+            label(
+                format!(
+                    "{total} {} · {}{}",
+                    if total == 1 { "vote" } else { "votes" },
+                    if poll.multiple {
+                        "choose several"
+                    } else {
+                        "one choice"
+                    },
+                    if poll.anonymous { " · anonymous" } else { "" }
+                ),
+                10,
+                theme::MOSS
+            ),
+        ]
+        .spacing(0)
+        .width(Length::Fill);
+
+        for option in &poll.options {
+            let count = poll
+                .counts()
+                .into_iter()
+                .find(|(id, _)| id == &option.id)
+                .map(|(_, count)| count)
+                .unwrap_or(0);
+            let mine = my_votes.contains(&option.id)
+                || selected.is_some_and(|set| set.contains(&option.id));
+            let fraction = poll.fraction_for(&option.id);
+            let voters = if poll.anonymous {
+                String::new()
+            } else {
+                poll.voters_for(&option.id)
+                    .iter()
+                    .filter_map(|vote| vote.voter_name.clone())
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let content = column![
+                row![
+                    glyph(
+                        if mine { "■" } else { "□" },
+                        if mine { theme::SIGNAL } else { theme::MOSS }
+                    ),
+                    gap(6),
+                    label(option.text.clone(), 13, theme::INK),
+                    space().width(Length::Fill),
+                    label(format!("{count}"), 11, theme::MOSS),
+                ]
+                .align_y(Alignment::Center),
+                space().height(Length::Fixed(4.0)),
+                progress_bar(0.0..=1.0, fraction)
+                    .girth(Length::Fixed(4.0))
+                    .style(theme::progress),
+                if voters.is_empty() {
+                    Element::from(space().height(Length::Fixed(0.0)))
+                } else {
+                    Element::from(label(voters, 9, theme::MOSS))
+                },
+            ]
+            .spacing(0)
+            .width(Length::Fill);
+
+            if can_vote {
+                card = card.push(
+                    button(content)
+                        .width(Length::Fill)
+                        .padding(Padding::from([7, 8]))
+                        .style(theme::choice(mine))
+                        .on_press(Message::PollSelect {
+                            message_id: message.id.clone(),
+                            option_id: option.id.clone(),
+                        }),
+                );
+            } else {
+                card = card.push(
+                    container(content)
+                        .width(Length::Fill)
+                        .padding(Padding::from([7, 8]))
+                        .style(theme::paper_raised),
+                );
+            }
+            card = card.push(space().height(Length::Fixed(4.0)));
+        }
+
+        if poll.native {
+            card = card.push(label(
+                format!(
+                    "Votes are managed on {}. The bridge cannot vote as a person.",
+                    source_label(&message.source)
+                ),
+                10,
+                theme::MOSS,
+            ));
+        } else if !can_vote && !poll.has_voted(me) && poll.is_open_at(now) {
+            card = card.push(label(
+                "Select one or more options, then vote.",
+                10,
+                theme::MOSS,
+            ));
+        } else if poll.has_voted(me) {
+            card = card.push(label("You voted in this poll.", 10, theme::MOSS));
+        }
+        if poll.multiple && can_vote {
+            card = card.push(
+                button(label(
+                    if self.poll_busy {
+                        "Sending vote…"
+                    } else {
+                        "Vote"
+                    },
+                    11,
+                    theme::PAPER,
+                ))
+                .padding(Padding::from([5, 9]))
+                .style(theme::primary)
+                .on_press(Message::SubmitVote(message.id.clone())),
+            );
+        }
+        if let Some(expires_at) = &poll.expires_at {
+            card = card.push(label(
+                format!("Closes {}", expiry_label(expires_at)),
+                9,
+                theme::MOSS,
+            ));
+        }
+
+        container(card)
+            .width(Length::Fill)
+            .padding(Padding::from([10, 12]))
+            .style(|_theme| iced::widget::container::Style {
+                background: Some(theme::PAPER_RAISED.into()),
+                border: iced::Border::default()
+                    .color(theme::RULE)
+                    .width(1.0)
+                    .rounded(2),
+                ..iced::widget::container::Style::default()
+            })
+            .into()
+    }
+
+    fn voice_view(&self, message: &WireMessage, media: &MediaRef) -> Element<'static, Message> {
+        let duration = media
+            .duration_ms
+            .map(duration_label)
+            .unwrap_or_else(|| "Voice note".to_owned());
+        let peaks = waveform_peaks(message, media);
+        let transcript = voice_transcript(message);
+        let open = self.transcripts.contains(&message.id);
+        let downloaded = self.voice_downloads.get(&media.id).cloned();
+
+        let mut card = column![
+            row![
+                medium("Voice note", 12, theme::INK),
+                space().width(Length::Fill),
+                label(duration, 11, theme::MOSS),
+                if message.view_once {
+                    Element::from(chip("View once", theme::SIGNAL, theme::WASH))
+                } else {
+                    Element::from(space().width(Length::Fixed(0.0)))
+                },
+            ]
+            .align_y(Alignment::Center)
+            .spacing(5),
+            space().height(Length::Fixed(5.0)),
+            if peaks.is_empty() {
+                Element::from(label(
+                    "Waveform unavailable: this build does not decode audio.",
+                    9,
+                    theme::MOSS,
+                ))
+            } else {
+                Element::from(
+                    canvas(Waveform {
+                        peaks,
+                        progress: 0.0,
+                        color: theme::SIGNAL,
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fixed(34.0)),
+                )
+            },
+            space().height(Length::Fixed(4.0)),
+            row![
+                label(
+                    "Audio playback is not bundled; download to play.",
+                    9,
+                    theme::MOSS
+                ),
+                space().width(Length::Fill),
+                if let Some(path) = downloaded {
+                    Element::from(label(truncate(&path, 28), 9, theme::MOSS))
+                } else {
+                    Element::from(
+                        button(label("Download", 10, theme::MOSS))
+                            .padding(Padding::from([2, 5]))
+                            .style(theme::ghost)
+                            .on_press(Message::DownloadVoice(media.id.clone())),
+                    )
+                },
+            ]
+            .align_y(Alignment::Center),
+        ]
+        .spacing(0)
+        .width(Length::Fill);
+
+        if transcript.is_some() {
+            card = card.push(
+                button(label(
+                    if open {
+                        "Hide transcript"
+                    } else {
+                        "Show transcript"
+                    },
+                    10,
+                    theme::MOSS,
+                ))
+                .padding(Padding::from([2, 5]))
+                .style(theme::ghost)
+                .on_press(Message::ToggleTranscript(message.id.clone())),
+            );
+        }
+        if open {
+            card = card.push(
+                container(label(
+                    transcript.unwrap_or_else(|| "No transcript was provided.".to_owned()),
+                    12,
+                    theme::INK,
+                ))
+                .padding(Padding::from([5, 7]))
+                .style(|_theme| iced::widget::container::Style {
+                    background: Some(theme::PAPER.into()),
+                    border: iced::Border::default().rounded(2),
+                    ..iced::widget::container::Style::default()
+                }),
+            );
+        }
+
+        container(card)
+            .width(Length::Fixed(360.0))
+            .padding(Padding::from([9, 10]))
+            .style(|_theme| iced::widget::container::Style {
+                background: Some(theme::PAPER_RAISED.into()),
+                border: iced::Border::default()
+                    .color(theme::RULE)
+                    .width(1.0)
+                    .rounded(2),
+                ..iced::widget::container::Style::default()
+            })
+            .into()
+    }
+
     fn composer_view(&self) -> Element<'_, Message> {
+        let caps = self.selected_capabilities();
         let mut content = column![].spacing(7).width(Length::Fill);
+
+        if self.poll_form.is_some() {
+            content = content.push(self.poll_form_view());
+        }
+
+        if let Some(root) = &self.thread_root {
+            content = content.push(
+                container(
+                    row![
+                        chip("Thread", theme::PAPER, theme::SIGNAL),
+                        gap(6),
+                        label("Your message will be a thread reply.", 10, theme::MOSS),
+                        space().width(Length::Fill),
+                        button(label("Back to channel", 10, theme::MOSS))
+                            .padding(Padding::from([2, 5]))
+                            .style(theme::ghost)
+                            .on_press(Message::CloseThread),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding::from([4, 7]))
+                .style(theme::paper_raised),
+            );
+            let _ = root;
+        }
 
         if let Some(reply) = &self.reply_to {
             content = content.push(
@@ -1517,30 +2241,79 @@ impl App {
             );
         }
 
-        let footer = row![
-            button(label("Attach", 11, theme::MOSS))
+        let mut footer_bits = row![].spacing(2).align_y(Alignment::Center);
+        if caps.can_send_media() {
+            footer_bits = footer_bits.push(
+                button(label("Attach", 11, theme::MOSS))
+                    .padding(Padding::from([4, 7]))
+                    .style(theme::ghost)
+                    .on_press(Message::ToggleAttach),
+            );
+        }
+        if caps.voice {
+            footer_bits = footer_bits.push(
+                button(label("Voice file", 11, theme::MOSS))
+                    .padding(Padding::from([4, 7]))
+                    .style(theme::ghost)
+                    .on_press(Message::ToggleAttach),
+            );
+        }
+        if caps.media {
+            footer_bits = footer_bits.push(
+                button(label(
+                    if self.view_once {
+                        "View once · on"
+                    } else {
+                        "View once"
+                    },
+                    11,
+                    if self.view_once {
+                        theme::SIGNAL
+                    } else {
+                        theme::MOSS
+                    },
+                ))
                 .padding(Padding::from([4, 7]))
                 .style(theme::ghost)
-                .on_press(Message::ToggleAttach),
-            gap(2),
-            button(label(
-                if self.view_once {
-                    "View once · on"
-                } else {
-                    "View once"
-                },
-                11,
-                if self.view_once {
-                    theme::SIGNAL
-                } else {
-                    theme::MOSS
-                }
-            ))
-            .padding(Padding::from([4, 7]))
-            .style(theme::ghost)
-            .on_press(Message::ToggleViewOnce),
+                .on_press(Message::ToggleViewOnce),
+            );
+        }
+        if caps.polls() {
+            footer_bits = footer_bits.push(
+                button(label(
+                    if self.poll_form.is_some() {
+                        "Close poll form"
+                    } else {
+                        "Poll"
+                    },
+                    11,
+                    if self.poll_form.is_some() {
+                        theme::SIGNAL
+                    } else {
+                        theme::MOSS
+                    },
+                ))
+                .padding(Padding::from([4, 7]))
+                .style(theme::ghost)
+                .on_press(Message::TogglePollForm),
+            );
+        }
+
+        let footer = row![
+            footer_bits,
             space().width(Length::Fill),
-            label("Enter sends · Shift+Enter newline", 10, theme::MOSS),
+            label(
+                format!(
+                    "Enter sends · Shift+Enter newline{}",
+                    if self.thread_root.is_some() {
+                        " · thread reply"
+                    } else {
+                        ""
+                    }
+                ),
+                10,
+                theme::MOSS
+            ),
             gap(10),
             button(label(
                 if self.editing.is_some() {
@@ -1570,6 +2343,135 @@ impl App {
             .style(|_theme| iced::widget::container::Style {
                 background: Some(theme::PAPER.into()),
                 border: iced::Border::default().color(theme::RULE).width(1.0),
+                ..iced::widget::container::Style::default()
+            })
+            .into()
+    }
+
+    fn poll_form_view(&self) -> Element<'_, Message> {
+        let Some(form) = &self.poll_form else {
+            return space().into();
+        };
+        let caps = self.selected_capabilities();
+        // The server only creates a native poll for account-backed chats;
+        // legacy source-only chats get an ppipac-owned local poll.
+        let account_backed = self
+            .selected_chat()
+            .and_then(|chat| chat.account_id.as_deref())
+            .is_some();
+        let mode = if caps.native_polls && account_backed {
+            "Native poll · votes are read from the network"
+        } else {
+            "Local poll · votes stay in ppipac and the bridge posts a summary"
+        };
+        let mut fields = column![
+            row![
+                chip("New poll", theme::PAPER, theme::SIGNAL),
+                gap(6),
+                label(mode, 10, theme::MOSS),
+                space().width(Length::Fill),
+                button(label("Cancel", 10, theme::MOSS))
+                    .padding(Padding::from([2, 5]))
+                    .style(theme::ghost)
+                    .on_press(Message::TogglePollForm),
+            ]
+            .align_y(Alignment::Center),
+            space().height(Length::Fixed(6.0)),
+            text_input("Question", &form.question)
+                .on_input(Message::PollQuestionChanged)
+                .padding(7.0)
+                .size(13.0)
+                .font(ui_font())
+                .style(theme::field)
+                .width(Length::Fill),
+            space().height(Length::Fixed(5.0)),
+        ]
+        .spacing(0)
+        .width(Length::Fill);
+
+        for (index, option) in form.options.iter().enumerate() {
+            fields = fields.push(
+                row![
+                    label(format!("{}", index + 1), 10, theme::MOSS),
+                    gap(5),
+                    text_input("Option", option)
+                        .on_input(move |value| Message::PollOptionChanged { index, value })
+                        .padding(6.0)
+                        .size(12.0)
+                        .font(ui_font())
+                        .style(theme::field)
+                        .width(Length::Fill),
+                    gap(4),
+                    if form.options.len() > 2 {
+                        Element::from(
+                            button(label("Remove", 9, theme::MOSS))
+                                .padding(Padding::from([2, 4]))
+                                .style(theme::ghost)
+                                .on_press(Message::RemovePollOption(index)),
+                        )
+                    } else {
+                        Element::from(space().width(Length::Fixed(0.0)))
+                    },
+                ]
+                .align_y(Alignment::Center),
+            );
+            fields = fields.push(space().height(Length::Fixed(4.0)));
+        }
+
+        fields = fields.push(
+            row![
+                button(label("Add option", 10, theme::MOSS))
+                    .padding(Padding::from([2, 5]))
+                    .style(theme::ghost)
+                    .on_press(Message::AddPollOption),
+                gap(6),
+                toggler(form.multiple)
+                    .label("Multiple")
+                    .on_toggle(Message::PollMultiple)
+                    .style(theme::toggler_style),
+                gap(6),
+                toggler(form.anonymous)
+                    .label("Anonymous")
+                    .on_toggle(Message::PollAnonymous)
+                    .style(theme::toggler_style),
+                gap(6),
+                text_input("Close in hours", &form.expires_hours)
+                    .on_input(Message::PollExpiryChanged)
+                    .padding(5.0)
+                    .size(11.0)
+                    .font(ui_font())
+                    .style(theme::field)
+                    .width(Length::Fixed(110.0)),
+                space().width(Length::Fill),
+                button(label(
+                    if self.poll_busy {
+                        "Creating…"
+                    } else {
+                        "Create poll"
+                    },
+                    11,
+                    theme::PAPER
+                ))
+                .padding(Padding::from([5, 9]))
+                .style(theme::primary)
+                .on_press(Message::SubmitPoll),
+            ]
+            .align_y(Alignment::Center)
+            .spacing(0),
+        );
+        if let Some(error) = &self.poll_error {
+            fields = fields.push(label(error.clone(), 10, theme::DANGER));
+        }
+
+        container(fields)
+            .width(Length::Fill)
+            .padding(Padding::from([8, 10]))
+            .style(|_theme| iced::widget::container::Style {
+                background: Some(theme::WASH.into()),
+                border: iced::Border::default()
+                    .color(theme::RULE)
+                    .width(1.0)
+                    .rounded(2),
                 ..iced::widget::container::Style::default()
             })
             .into()
@@ -1724,6 +2626,148 @@ impl App {
             );
         }
 
+        if let Some(seconds) = self.whatsapp.disappearing_seconds {
+            body = body.push(space().height(Length::Fixed(12.0)));
+            body = body.push(label(
+                format!(
+                    "{} · new chats inherit disappearing messages.",
+                    disappearing_label(seconds)
+                ),
+                11,
+                theme::SIGNAL,
+            ));
+        }
+
+        body = body.push(space().height(Length::Fixed(18.0)));
+        body = body.push(hr());
+        body = body.push(space().height(Length::Fixed(14.0)));
+        body = body.push(label("Status updates", 11, theme::MOSS));
+        body = body.push(space().height(Length::Fixed(6.0)));
+        if self.whatsapp.statuses.is_empty() {
+            body = body.push(label(
+                "No status updates reported. Viewing and publishing are read-only in beta.",
+                11,
+                theme::MOSS,
+            ));
+        } else {
+            for status in &self.whatsapp.statuses {
+                body = body.push(
+                    row![
+                        chip(
+                            if status.seen { "Seen" } else { "New" },
+                            if status.seen {
+                                theme::MOSS
+                            } else {
+                                theme::SIGNAL
+                            },
+                            theme::PAPER
+                        ),
+                        gap(6),
+                        label(
+                            status
+                                .contact
+                                .clone()
+                                .unwrap_or_else(|| "Contact".to_owned()),
+                            11,
+                            theme::INK
+                        ),
+                        gap(6),
+                        label(
+                            truncate(status.text.as_deref().unwrap_or("Media status"), 54),
+                            11,
+                            theme::MOSS
+                        ),
+                        space().width(Length::Fill),
+                        label(format_time(&status.timestamp), 9, theme::MOSS),
+                    ]
+                    .align_y(Alignment::Center),
+                );
+                body = body.push(space().height(Length::Fixed(4.0)));
+            }
+        }
+
+        body = body.push(space().height(Length::Fixed(12.0)));
+        body = body.push(label("Channels", 11, theme::MOSS));
+        body = body.push(space().height(Length::Fixed(6.0)));
+        if self.whatsapp.channels.is_empty() {
+            body = body.push(label(
+                "No followed channels reported. Channel reading is read-only in beta.",
+                11,
+                theme::MOSS,
+            ));
+        } else {
+            for channel in &self.whatsapp.channels {
+                body = body.push(
+                    row![
+                        medium(channel.name.clone(), 12, theme::INK),
+                        gap(6),
+                        label(
+                            channel.description.clone().unwrap_or_default(),
+                            10,
+                            theme::MOSS
+                        ),
+                        space().width(Length::Fill),
+                        if channel.unread_count > 0 {
+                            Element::from(chip(
+                                format!("{}", channel.unread_count),
+                                theme::PAPER,
+                                theme::SIGNAL,
+                            ))
+                        } else {
+                            Element::from(space().width(Length::Fixed(0.0)))
+                        },
+                    ]
+                    .align_y(Alignment::Center),
+                );
+                body = body.push(space().height(Length::Fixed(4.0)));
+            }
+        }
+
+        body = body.push(space().height(Length::Fixed(12.0)));
+        body = body.push(label("Call log", 11, theme::MOSS));
+        body = body.push(space().height(Length::Fixed(6.0)));
+        body = body.push(label(
+            "Log only. The desktop client does not place, answer, or record calls.",
+            10,
+            theme::MOSS,
+        ));
+        body = body.push(space().height(Length::Fixed(4.0)));
+        if self.whatsapp.calls.is_empty() {
+            body = body.push(label("No calls reported.", 11, theme::MOSS));
+        } else {
+            for call in &self.whatsapp.calls {
+                body = body.push(
+                    row![
+                        glyph(if call.missed { "✕" } else { "↗" }, theme::MOSS),
+                        gap(6),
+                        label(
+                            call.contact.clone().unwrap_or_else(|| "Unknown".to_owned()),
+                            11,
+                            theme::INK
+                        ),
+                        gap(6),
+                        label(
+                            format!(
+                                "{} · {}s",
+                                if call.direction.is_empty() {
+                                    "call"
+                                } else {
+                                    call.direction.as_str()
+                                },
+                                call.duration_seconds
+                            ),
+                            10,
+                            theme::MOSS
+                        ),
+                        space().width(Length::Fill),
+                        label(format_time(&call.timestamp), 9, theme::MOSS),
+                    ]
+                    .align_y(Alignment::Center),
+                );
+                body = body.push(space().height(Length::Fixed(4.0)));
+            }
+        }
+
         if let Some(error) = &self.qr_error {
             body = body.push(
                 column![
@@ -1738,6 +2782,379 @@ impl App {
             scrollable(
                 container(body)
                     .max_width(760.0)
+                    .padding(Padding::from([30, 36])),
+            )
+            .height(Length::Fill)
+            .style(theme::scrollable_style),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::paper)
+        .into()
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Sources and accounts                                                  */
+    /* --------------------------------------------------------------------- */
+
+    fn accounts_view(&self) -> Element<'_, Message> {
+        let mut body = column![
+            button(label("← Conversation", 10, theme::MOSS))
+                .padding(Padding::from([2, 4]))
+                .style(theme::ghost)
+                .on_press(Message::OpenConversation),
+            space().height(10),
+            label("Sources & accounts", 24, theme::INK),
+            space().height(Length::Fixed(5.0)),
+            reading(
+                "Connect bridge accounts here. Each source advertises what it can do; the workspace only offers those actions.",
+                14,
+                theme::MOSS,
+            )
+            .width(Length::Fill),
+            space().height(Length::Fixed(14.0)),
+            hr(),
+            space().height(Length::Fixed(14.0)),
+        ]
+        .spacing(0);
+
+        if let Some(note) = &self.sources_error {
+            body = body.push(
+                container(label(note.clone(), 11, theme::SIGNAL))
+                    .padding(10.0)
+                    .style(theme::paper_raised),
+            );
+            body = body.push(space().height(Length::Fixed(10.0)));
+        }
+
+        if let Some(form) = &self.account_form {
+            let source = self.sources.iter().find(|source| source.id == form.source);
+            let label_text = source
+                .map(SourceInfo::display_label)
+                .unwrap_or_else(|| source_label(&form.source).to_owned());
+            let caps = source
+                .map(|source| source.effective_capabilities())
+                .unwrap_or_else(|| Capabilities::for_source(&form.source));
+            let mut form_column = column![
+                row![
+                    chip("Connect", theme::PAPER, theme::SIGNAL),
+                    gap(6),
+                    medium(label_text.clone(), 16, theme::INK),
+                    space().width(Length::Fill),
+                    button(label("Cancel", 10, theme::MOSS))
+                        .padding(Padding::from([2, 5]))
+                        .style(theme::ghost)
+                        .on_press(Message::CancelConnect),
+                ]
+                .align_y(Alignment::Center),
+                space().height(Length::Fixed(5.0)),
+                label(capability_summary(&caps), 10, theme::MOSS),
+                space().height(Length::Fixed(12.0)),
+                label("Account name", 11, theme::MOSS),
+                space().height(Length::Fixed(4.0)),
+                text_input("Studio", &form.display_name)
+                    .on_input(Message::AccountNameChanged)
+                    .padding(8.0)
+                    .size(13.0)
+                    .font(ui_font())
+                    .style(theme::field)
+                    .width(Length::Fill),
+                space().height(Length::Fixed(10.0)),
+            ]
+            .spacing(0)
+            .width(Length::Fill);
+
+            if let Some(source) = source {
+                for field in &source.credential_fields {
+                    let value = form.values.get(&field.name).map_or("", String::as_str);
+                    form_column = form_column.push(label(
+                        format!(
+                            "{}{}",
+                            field.display_label(),
+                            if field.required { " · required" } else { "" }
+                        ),
+                        11,
+                        theme::MOSS,
+                    ));
+                    form_column = form_column.push(space().height(Length::Fixed(4.0)));
+                    let input = text_input(field.placeholder.as_deref().unwrap_or(""), value)
+                        .on_input({
+                            let name = field.name.clone();
+                            move |value| Message::AccountFieldChanged {
+                                name: name.clone(),
+                                value,
+                            }
+                        })
+                        .padding(8.0)
+                        .size(13.0)
+                        .font(ui_font())
+                        .style(theme::field)
+                        .width(Length::Fill);
+                    form_column = form_column.push(if field.is_secret() {
+                        Element::from(input.secure(true))
+                    } else {
+                        Element::from(input)
+                    });
+                    if let Some(help) = &field.help {
+                        form_column = form_column.push(space().height(Length::Fixed(3.0)));
+                        form_column = form_column.push(label(help.clone(), 10, theme::MOSS));
+                    }
+                    form_column = form_column.push(space().height(Length::Fixed(8.0)));
+                }
+            } else {
+                form_column = form_column.push(label(
+                    "This source was not listed by the server. Refresh sources before connecting.",
+                    11,
+                    theme::SIGNAL,
+                ));
+                form_column = form_column.push(space().height(Length::Fixed(8.0)));
+            }
+
+            if let Some(error) = &self.account_error {
+                form_column = form_column.push(label(error.clone(), 11, theme::DANGER));
+                form_column = form_column.push(space().height(Length::Fixed(6.0)));
+            }
+            form_column = form_column.push(
+                button(label("Create account", 12, theme::PAPER))
+                    .padding(Padding::from([7, 11]))
+                    .style(theme::primary)
+                    .on_press(Message::SubmitAccount),
+            );
+
+            body = body.push(
+                container(form_column)
+                    .width(Length::Fill)
+                    .padding(14.0)
+                    .style(theme::paper_raised),
+            );
+            body = body.push(space().height(Length::Fixed(18.0)));
+        }
+
+        body = body.push(label("Bridge accounts", 11, theme::MOSS));
+        body = body.push(space().height(Length::Fixed(8.0)));
+
+        if self.accounts.is_empty() {
+            body = body.push(
+                container(
+                    column![
+                        reading("No bridge accounts connected.", 16, theme::INK),
+                        space().height(Length::Fixed(4.0)),
+                        label(
+                            "Connect a source below. WhatsApp can also be paired from its own screen.",
+                            11,
+                            theme::MOSS
+                        ),
+                    ]
+                    .spacing(0),
+                )
+                .padding(12.0)
+                .width(Length::Fill)
+                .style(theme::paper_raised),
+            );
+        } else {
+            for account in &self.accounts {
+                let busy = self.accounts_busy.contains(&account.id);
+                let mut row_content = column![
+                    row![
+                        chip(source_short(&account.source), theme::PAPER, theme::SIGNAL),
+                        gap(6),
+                        medium(account.display_name.clone(), 14, theme::INK),
+                        gap(6),
+                        label(
+                            account.status_label(),
+                            11,
+                            if account.status == "error" {
+                                theme::DANGER
+                            } else if account.is_connected() {
+                                theme::MOSS
+                            } else {
+                                theme::SIGNAL
+                            }
+                        ),
+                        space().width(Length::Fill),
+                        label(
+                            account
+                                .remote_account_id
+                                .as_deref()
+                                .map(|remote| truncate(remote, 18))
+                                .unwrap_or_default(),
+                            9,
+                            theme::MOSS
+                        ),
+                    ]
+                    .align_y(Alignment::Center),
+                    space().height(Length::Fixed(3.0)),
+                    label(
+                        capability_summary(&account.effective_capabilities()),
+                        9,
+                        theme::MOSS
+                    ),
+                ]
+                .spacing(0)
+                .width(Length::Fill);
+
+                if let Some(error) = &account.last_error {
+                    row_content = row_content.push(space().height(Length::Fixed(4.0)));
+                    row_content = row_content.push(label(error.clone(), 10, theme::DANGER));
+                }
+
+                let mut actions = row![].spacing(4).align_y(Alignment::Center);
+                if account.is_connected() {
+                    actions = actions.push(
+                        button(label("Stop", 10, theme::MOSS))
+                            .padding(Padding::from([2, 5]))
+                            .style(theme::ghost)
+                            .on_press(Message::AccountAction {
+                                account_id: account.id.clone(),
+                                action: AccountAction::Stop,
+                            }),
+                    );
+                    actions = actions.push(
+                        button(label("Log out", 10, theme::DANGER))
+                            .padding(Padding::from([2, 5]))
+                            .style(theme::danger_outline)
+                            .on_press(Message::RequestAccountLogout(account.id.clone())),
+                    );
+                } else {
+                    actions = actions.push(
+                        button(label(
+                            if busy { "Starting…" } else { "Start" },
+                            10,
+                            theme::MOSS,
+                        ))
+                        .padding(Padding::from([2, 5]))
+                        .style(theme::ghost)
+                        .on_press(Message::AccountAction {
+                            account_id: account.id.clone(),
+                            action: AccountAction::Start,
+                        }),
+                    );
+                }
+                actions = actions.push(
+                    button(label("Rename", 10, theme::MOSS))
+                        .padding(Padding::from([2, 5]))
+                        .style(theme::ghost)
+                        .on_press(Message::BeginRenameAccount(account.id.clone())),
+                );
+                actions = actions.push(
+                    button(label("View chats", 10, theme::MOSS))
+                        .padding(Padding::from([2, 5]))
+                        .style(theme::ghost)
+                        .on_press(Message::ViewAccountChats(account.id.clone())),
+                );
+                actions = actions.push(
+                    button(label("Delete", 10, theme::DANGER))
+                        .padding(Padding::from([2, 5]))
+                        .style(theme::danger_outline)
+                        .on_press(Message::RequestAccountDelete(account.id.clone())),
+                );
+                row_content = row_content.push(space().height(Length::Fixed(6.0)));
+                row_content = row_content.push(actions);
+
+                if self
+                    .rename_account
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &account.id)
+                {
+                    let value = self
+                        .rename_account
+                        .as_ref()
+                        .map(|(_, value)| value.clone())
+                        .unwrap_or_default();
+                    row_content = row_content.push(space().height(Length::Fixed(5.0)));
+                    row_content = row_content.push(
+                        row![
+                            text_input("Account name", &value)
+                                .on_input(Message::AccountRenameChanged)
+                                .padding(6.0)
+                                .size(12.0)
+                                .font(ui_font())
+                                .style(theme::field)
+                                .width(Length::Fill),
+                            gap(5),
+                            button(label("Save", 10, theme::PAPER))
+                                .padding(Padding::from([4, 7]))
+                                .style(theme::primary)
+                                .on_press(Message::SubmitAccountRename),
+                        ]
+                        .align_y(Alignment::Center),
+                    );
+                }
+
+                body = body.push(
+                    container(row_content)
+                        .width(Length::Fill)
+                        .padding(Padding::from([9, 10]))
+                        .style(theme::paper_raised),
+                );
+                body = body.push(space().height(Length::Fixed(8.0)));
+            }
+        }
+
+        body = body.push(space().height(Length::Fixed(10.0)));
+        body = body.push(hr());
+        body = body.push(space().height(Length::Fixed(16.0)));
+        body = body.push(label("Available sources", 11, theme::MOSS));
+        body = body.push(space().height(Length::Fixed(8.0)));
+
+        for source in &self.sources {
+            let caps = source.effective_capabilities();
+            let account_count = self
+                .accounts
+                .iter()
+                .filter(|account| account.source == source.id)
+                .count();
+            let mut row = row![
+                chip(source_short(&source.id), theme::MOSS, theme::PAPER),
+                gap(8),
+                column![
+                    medium(source.display_label(), 14, theme::INK),
+                    label(capability_summary(&caps), 9, theme::MOSS),
+                ]
+                .spacing(1)
+                .width(Length::Fill),
+                label(
+                    if account_count == 0 {
+                        "Not connected".to_owned()
+                    } else {
+                        format!("{account_count} account(s)")
+                    },
+                    9,
+                    theme::MOSS
+                ),
+                gap(6),
+            ]
+            .align_y(Alignment::Center);
+            if source.id == "whatsapp" {
+                row = row.push(
+                    button(label("Pair WhatsApp", 10, theme::MOSS))
+                        .padding(Padding::from([3, 6]))
+                        .style(theme::ghost)
+                        .on_press(Message::OpenWhatsApp),
+                );
+            } else if source.credential_fields.is_empty() {
+                row = row.push(label("No fields published", 9, theme::MOSS));
+            } else {
+                row = row.push(
+                    button(label("Connect", 10, theme::PAPER))
+                        .padding(Padding::from([3, 7]))
+                        .style(theme::primary)
+                        .on_press(Message::BeginConnect(source.id.clone())),
+                );
+            }
+            body = body.push(
+                container(row)
+                    .width(Length::Fill)
+                    .padding(Padding::from([7, 8]))
+                    .style(theme::paper_raised),
+            );
+            body = body.push(space().height(Length::Fixed(6.0)));
+        }
+
+        container(
+            scrollable(
+                container(body)
+                    .max_width(820.0)
                     .padding(Padding::from([30, 36])),
             )
             .height(Length::Fill)
@@ -1978,13 +3395,21 @@ impl App {
                 Element::from(label(phone, 11, theme::MOSS))
             },
             space().height(Length::Fixed(5.0)),
+            label(source_label(&chat.source), 11, theme::MOSS),
+            if let Some(account) = self.account_for(chat.account_id.as_deref()) {
+                Element::from(label(account.display_name.clone(), 11, theme::MOSS))
+            } else {
+                Element::from(space().height(Length::Fixed(0.0)))
+            },
+            if let Some(seconds) = chat.disappearing_seconds {
+                Element::from(label(disappearing_label(seconds), 11, theme::SIGNAL))
+            } else {
+                Element::from(space().height(Length::Fixed(0.0)))
+            },
+            space().height(Length::Fixed(6.0)),
             label(
-                if chat.source == "whatsapp" {
-                    "WhatsApp"
-                } else {
-                    "Local conversation"
-                },
-                11,
+                capability_summary(&self.capabilities_for_chat(chat)),
+                9,
                 theme::MOSS
             ),
         ]
@@ -2034,6 +3459,72 @@ impl App {
                 .padding(Padding::from([3, 5]))
                 .style(theme::ghost)
                 .on_press(Message::CopyText(chat.title.clone())),
+            space().height(Length::Fixed(14.0)),
+            hr(),
+            space().height(Length::Fixed(14.0)),
+            label("Local organisation", 11, theme::MOSS),
+            space().height(Length::Fixed(6.0)),
+            {
+                let meta = self.chat_meta_for(&chat.id);
+                Element::from(
+                    column![
+                        row![
+                            toggle_action(
+                                if meta.pinned { "Pinned" } else { "Pin" },
+                                Message::ToggleChatMeta {
+                                    chat_id: chat.id.clone(),
+                                    action: ChatMetaAction::Pin,
+                                },
+                                meta.pinned,
+                            ),
+                            gap(4),
+                            toggle_action(
+                                if meta.archived { "Archived" } else { "Archive" },
+                                Message::ToggleChatMeta {
+                                    chat_id: chat.id.clone(),
+                                    action: ChatMetaAction::Archive,
+                                },
+                                meta.archived,
+                            ),
+                            gap(4),
+                            toggle_action(
+                                if meta.muted { "Muted" } else { "Mute" },
+                                Message::ToggleChatMeta {
+                                    chat_id: chat.id.clone(),
+                                    action: ChatMetaAction::Mute,
+                                },
+                                meta.muted,
+                            ),
+                        ]
+                        .align_y(Alignment::Center),
+                        space().height(Length::Fixed(6.0)),
+                        label("Labels (comma separated, local only)", 10, theme::MOSS),
+                        space().height(Length::Fixed(4.0)),
+                        row![
+                            text_input("family, work", &self.labels_input)
+                                .on_input(Message::LabelsChanged)
+                                .on_submit(Message::SaveLabels)
+                                .padding(6.0)
+                                .size(11.0)
+                                .font(ui_font())
+                                .style(theme::field)
+                                .width(Length::Fill),
+                            gap(4),
+                            button(label("Save", 10, theme::PAPER))
+                                .padding(Padding::from([4, 7]))
+                                .style(theme::primary)
+                                .on_press(Message::SaveLabels),
+                        ]
+                        .align_y(Alignment::Center),
+                        space().height(Length::Fixed(8.0)),
+                        button(label("Export conversation JSON", 10, theme::MOSS))
+                            .padding(Padding::from([3, 5]))
+                            .style(theme::ghost)
+                            .on_press(Message::ExportConversation),
+                    ]
+                    .spacing(0),
+                )
+            },
             space().height(Length::Fixed(22.0)),
             hr(),
             space().height(Length::Fixed(16.0)),
@@ -2152,6 +3643,18 @@ impl App {
             Confirm::WhatsAppLogout => (
                 "Disconnect WhatsApp?",
                 "The bridge unlinks the phone and deletes its credentials. Conversations already on this server stay here.".to_owned(),
+            ),
+            Confirm::AccountDelete { display_name, .. } => (
+                "Delete this account?",
+                format!(
+                    "Deleting {display_name} stops the bridge and removes its stored credentials. Conversations already on this server stay here."
+                ),
+            ),
+            Confirm::AccountLogout { display_name, .. } => (
+                "Log out this account?",
+                format!(
+                    "Logging out {display_name} revokes its credentials on the bridge. You can add the account again with fresh credentials."
+                ),
             ),
             Confirm::Reveal { view_once, .. } => {
                 if *view_once {
@@ -2274,6 +3777,156 @@ impl App {
 /* ------------------------------------------------------------------------- */
 /* Standalone widgets                                                        */
 /* ------------------------------------------------------------------------- */
+
+fn source_rail_button(
+    label_text: &'static str,
+    short: &'static str,
+    active: bool,
+    unread: u32,
+    connected: bool,
+    message: Message,
+) -> Element<'static, Message> {
+    let color = if active { theme::SIGNAL } else { theme::MOSS };
+    let mut content = column![
+        medium(short, 10, color),
+        space().height(Length::Fixed(2.0)),
+        label(label_text, 8, color),
+        if unread > 0 {
+            Element::from(label(format!("{unread}"), 8, theme::SIGNAL))
+        } else {
+            Element::from(space().height(Length::Fixed(0.0)))
+        },
+    ]
+    .spacing(0)
+    .width(Length::Fill)
+    .align_x(Alignment::Center);
+    content = content.push(if connected {
+        glyph("●", theme::MOSS)
+    } else {
+        glyph("○", theme::SPINE_SOFT)
+    });
+    button(content)
+        .width(Length::Fill)
+        .padding(Padding::from([5, 2]))
+        .style(theme::choice(active))
+        .on_press(message)
+        .into()
+}
+
+fn toggle_action(
+    label_text: &'static str,
+    message: Message,
+    active: bool,
+) -> Element<'static, Message> {
+    button(label(
+        label_text,
+        10,
+        if active { theme::SIGNAL } else { theme::MOSS },
+    ))
+    .padding(Padding::from([3, 6]))
+    .style(theme::choice(active))
+    .on_press(message)
+    .into()
+}
+
+fn capability_summary(caps: &Capabilities) -> String {
+    let mut features = Vec::new();
+    for (capability, name) in [
+        (Capability::Media, "media"),
+        (Capability::Reactions, "reactions"),
+        (Capability::Replies, "replies"),
+        (Capability::Threads, "threads"),
+        (Capability::Edits, "edits"),
+        (Capability::Deletes, "deletes"),
+        (Capability::NativePolls, "native polls"),
+        (Capability::LocalPolls, "local polls"),
+        (Capability::Voice, "voice"),
+        (Capability::Stickers, "stickers"),
+        (Capability::Mentions, "mentions"),
+        (Capability::Presence, "presence"),
+    ] {
+        if caps.allows(capability) {
+            features.push(name);
+        }
+    }
+    if features.is_empty() {
+        "Text only".to_owned()
+    } else {
+        features.join(" · ")
+    }
+}
+
+fn disappearing_label(seconds: u64) -> String {
+    if seconds >= 86_400 {
+        format!("Disappearing · {}d", seconds / 86_400)
+    } else if seconds >= 3_600 {
+        format!("Disappearing · {}h", seconds / 3_600)
+    } else {
+        format!("Disappearing · {}m", (seconds / 60).max(1))
+    }
+}
+
+fn expiry_label(value: &str) -> String {
+    let Ok(time) = chrono::DateTime::parse_from_rfc3339(value) else {
+        return value.to_owned();
+    };
+    let local = time.with_timezone(&Local);
+    let seconds = (local.with_timezone(&Utc) - Utc::now()).num_seconds();
+    if seconds <= 0 {
+        "expired".to_owned()
+    } else if seconds < 3_600 {
+        format!("in {}m", (seconds / 60).max(1))
+    } else if seconds < 86_400 {
+        format!("in {}h", seconds / 3_600)
+    } else {
+        format!("in {}d", seconds / 86_400)
+    }
+}
+
+fn duration_label(duration_ms: u64) -> String {
+    let seconds = duration_ms / 1_000;
+    if seconds >= 3_600 {
+        format!(
+            "{}:{:02}:{:02}",
+            seconds / 3_600,
+            (seconds % 3_600) / 60,
+            seconds % 60
+        )
+    } else {
+        format!("{}:{:02}", seconds / 60, seconds % 60)
+    }
+}
+
+fn waveform_peaks(message: &WireMessage, _media: &MediaRef) -> Vec<f32> {
+    message
+        .raw_metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get("waveform"))
+        .and_then(|value| value.as_array())
+        .map(|peaks| {
+            peaks
+                .iter()
+                .filter_map(serde_json::Value::as_f64)
+                .map(|peak| peak.clamp(0.0, 1.0) as f32)
+                .take(96)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+}
+
+fn voice_transcript(message: &WireMessage) -> Option<String> {
+    message
+        .raw_metadata
+        .as_ref()
+        .and_then(|metadata| {
+            metadata
+                .get("transcript")
+                .or_else(|| metadata.get("caption"))
+        })
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
+}
 
 fn primary_action(
     label_text: &'static str,
@@ -2681,5 +4334,27 @@ mod tests {
         let value = "2026-12-02T12:00:00Z";
         assert!(format_day(value).contains("December"));
         assert_eq!(day_key(value).len(), 10);
+    }
+
+    #[test]
+    fn voice_durations_are_readable() {
+        assert_eq!(duration_label(65_000), "1:05");
+        assert_eq!(duration_label(3_725_000), "1:02:05");
+    }
+
+    #[test]
+    fn capability_summary_hides_unsupported_features() {
+        let caps = Capabilities::for_source("slack");
+        let summary = capability_summary(&caps);
+        assert!(summary.contains("threads"));
+        assert!(summary.contains("local polls"));
+        assert!(!summary.contains("native polls"));
+    }
+
+    #[test]
+    fn disappearing_labels_are_compact() {
+        assert_eq!(disappearing_label(7 * 86_400), "Disappearing · 7d");
+        assert_eq!(disappearing_label(3_600), "Disappearing · 1h");
+        assert_eq!(disappearing_label(90), "Disappearing · 1m");
     }
 }

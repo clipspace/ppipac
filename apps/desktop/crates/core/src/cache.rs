@@ -12,7 +12,9 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use crate::error::{CoreError, Result};
-use crate::models::{Chat, ChatWithLastMessage, Contact, Message, WhatsAppStatus};
+use crate::models::{
+    BridgeAccount, Chat, ChatMeta, ChatWithLastMessage, Contact, Message, Poll, WhatsAppStatus,
+};
 
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
@@ -37,7 +39,10 @@ CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY,
     chat_id TEXT NOT NULL,
     timestamp TEXT NOT NULL,
-    json TEXT NOT NULL
+    json TEXT NOT NULL,
+    thread_id TEXT,
+    source TEXT,
+    account_id TEXT
 );
 CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat_id, timestamp DESC, id DESC);
 
@@ -50,6 +55,39 @@ CREATE TABLE IF NOT EXISTS whatsapp (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     json TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS accounts (
+    id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    status TEXT NOT NULL,
+    json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS accounts_source ON accounts(source, status);
+
+CREATE TABLE IF NOT EXISTS polls (
+    message_id TEXT PRIMARY KEY,
+    chat_id TEXT NOT NULL,
+    json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS polls_chat ON polls(chat_id);
+
+CREATE TABLE IF NOT EXISTS chat_meta (
+    chat_id TEXT PRIMARY KEY,
+    json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS drafts (
+    chat_id TEXT PRIMARY KEY,
+    text TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS starred (
+    message_id TEXT PRIMARY KEY,
+    chat_id TEXT NOT NULL,
+    timestamp TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS starred_chat ON starred(chat_id);
 
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
@@ -88,6 +126,13 @@ impl Cache {
     fn from_connection(connection: Connection) -> Result<Self> {
         connection
             .execute_batch(SCHEMA)
+            .map_err(|error| CoreError::Cache(error.to_string()))?;
+        ensure_message_columns(&connection)?;
+        connection
+            .execute_batch(
+                "CREATE INDEX IF NOT EXISTS messages_thread ON messages(chat_id, thread_id);
+                 CREATE INDEX IF NOT EXISTS messages_source ON messages(source, account_id);",
+            )
             .map_err(|error| CoreError::Cache(error.to_string()))?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
@@ -240,15 +285,46 @@ impl Cache {
         let transaction = connection.transaction().map_err(cache_error)?;
         transaction
             .execute(
-                "INSERT INTO messages (id, chat_id, timestamp, json)
-                 VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO messages (id, chat_id, timestamp, json, thread_id, source, account_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(id) DO UPDATE SET
                     chat_id = excluded.chat_id,
                     timestamp = excluded.timestamp,
-                    json = excluded.json",
-                params![message.id, message.chat_id, message.timestamp, json],
+                    json = excluded.json,
+                    thread_id = excluded.thread_id,
+                    source = excluded.source,
+                    account_id = excluded.account_id",
+                params![
+                    message.id,
+                    message.chat_id,
+                    message.timestamp,
+                    json,
+                    message.thread_id,
+                    message.source,
+                    message.account_id
+                ],
             )
             .map_err(cache_error)?;
+
+        if let Some(poll) = &message.poll {
+            let poll_json = to_json(poll)?;
+            transaction
+                .execute(
+                    "INSERT INTO polls (message_id, chat_id, json) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(message_id) DO UPDATE SET
+                        chat_id = excluded.chat_id,
+                        json = excluded.json",
+                    params![message.id, message.chat_id, poll_json],
+                )
+                .map_err(cache_error)?;
+        } else {
+            transaction
+                .execute(
+                    "DELETE FROM polls WHERE message_id = ?1",
+                    params![message.id],
+                )
+                .map_err(cache_error)?;
+        }
 
         // Keep the chat's last-message summary in sync without moving it
         // backwards in time.
@@ -379,6 +455,7 @@ impl Cache {
         message.deleted_reason = reason.map(str::to_owned);
         message.text = None;
         message.media = None;
+        message.poll = None;
         self.upsert_message(&message)
     }
 
@@ -393,9 +470,18 @@ impl Cache {
     }
 
     pub fn remove_message(&self, id: &str) -> Result<()> {
-        self.lock()
+        let mut connection = self.lock();
+        let transaction = connection.transaction().map_err(cache_error)?;
+        transaction
             .execute("DELETE FROM messages WHERE id = ?1", params![id])
             .map_err(cache_error)?;
+        transaction
+            .execute("DELETE FROM polls WHERE message_id = ?1", params![id])
+            .map_err(cache_error)?;
+        transaction
+            .execute("DELETE FROM starred WHERE message_id = ?1", params![id])
+            .map_err(cache_error)?;
+        transaction.commit().map_err(cache_error)?;
         Ok(())
     }
 
@@ -496,6 +582,271 @@ impl Cache {
     }
 
     /* --------------------------------------------------------------------- */
+    /* Bridge accounts                                                       */
+    /* --------------------------------------------------------------------- */
+
+    pub fn upsert_account(&self, account: &BridgeAccount) -> Result<()> {
+        let json = to_json(account)?;
+        self.lock()
+            .execute(
+                "INSERT INTO accounts (id, source, status, json) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(id) DO UPDATE SET
+                    source = excluded.source,
+                    status = excluded.status,
+                    json = excluded.json",
+                params![account.id, account.source, account.status, json],
+            )
+            .map_err(cache_error)?;
+        Ok(())
+    }
+
+    /// Replace the cached account list with the server's authoritative list.
+    pub fn replace_accounts(&self, accounts: &[BridgeAccount]) -> Result<()> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction().map_err(cache_error)?;
+        transaction
+            .execute("DELETE FROM accounts", [])
+            .map_err(cache_error)?;
+        for account in accounts {
+            let json = to_json(account)?;
+            transaction
+                .execute(
+                    "INSERT INTO accounts (id, source, status, json) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(id) DO UPDATE SET json = excluded.json",
+                    params![account.id, account.source, account.status, json],
+                )
+                .map_err(cache_error)?;
+        }
+        transaction.commit().map_err(cache_error)?;
+        Ok(())
+    }
+
+    pub fn load_accounts(&self) -> Result<Vec<BridgeAccount>> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare("SELECT json FROM accounts ORDER BY source ASC, id ASC")
+            .map_err(cache_error)?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(cache_error)?;
+        Ok(rows
+            .filter_map(std::result::Result::ok)
+            .filter_map(|json| serde_json::from_str::<BridgeAccount>(&json).ok())
+            .collect())
+    }
+
+    pub fn remove_account(&self, id: &str) -> Result<()> {
+        self.lock()
+            .execute("DELETE FROM accounts WHERE id = ?1", params![id])
+            .map_err(cache_error)?;
+        Ok(())
+    }
+
+    pub fn update_account_status(
+        &self,
+        id: &str,
+        status: &str,
+        last_error: Option<&str>,
+    ) -> Result<()> {
+        let Some(mut account) = self
+            .load_accounts()?
+            .into_iter()
+            .find(|account| account.id == id)
+        else {
+            return Ok(());
+        };
+        account.status = status.to_owned();
+        account.last_error = last_error.map(str::to_owned);
+        self.upsert_account(&account)
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Poll state                                                            */
+    /* --------------------------------------------------------------------- */
+
+    pub fn upsert_poll(&self, message_id: &str, chat_id: &str, poll: &Poll) -> Result<()> {
+        let json = to_json(poll)?;
+        self.lock()
+            .execute(
+                "INSERT INTO polls (message_id, chat_id, json) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(message_id) DO UPDATE SET
+                    chat_id = excluded.chat_id,
+                    json = excluded.json",
+                params![message_id, chat_id, json],
+            )
+            .map_err(cache_error)?;
+        Ok(())
+    }
+
+    pub fn load_poll(&self, message_id: &str) -> Result<Option<Poll>> {
+        let json: Option<String> = self
+            .lock()
+            .query_row(
+                "SELECT json FROM polls WHERE message_id = ?1",
+                params![message_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(cache_error)?;
+        json.map(|json| from_json(&json)).transpose()
+    }
+
+    /// Apply a poll update without a full message payload.
+    pub fn apply_poll(&self, message_id: &str, poll: &Poll) -> Result<()> {
+        let Some(mut message) = self.get_message(message_id)? else {
+            return Ok(());
+        };
+        let chat_id = message.chat_id.clone();
+        message.poll = Some(poll.clone());
+        self.upsert_message(&message)?;
+        self.upsert_poll(message_id, &chat_id, poll)
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Local organisation                                                    */
+    /* --------------------------------------------------------------------- */
+
+    pub fn upsert_chat_meta(&self, meta: &ChatMeta) -> Result<()> {
+        let json = to_json(meta)?;
+        self.lock()
+            .execute(
+                "INSERT INTO chat_meta (chat_id, json) VALUES (?1, ?2)
+                 ON CONFLICT(chat_id) DO UPDATE SET json = excluded.json",
+                params![meta.chat_id, json],
+            )
+            .map_err(cache_error)?;
+        Ok(())
+    }
+
+    pub fn load_chat_meta(&self) -> Result<Vec<ChatMeta>> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare("SELECT json FROM chat_meta ORDER BY chat_id ASC")
+            .map_err(cache_error)?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(cache_error)?;
+        Ok(rows
+            .filter_map(std::result::Result::ok)
+            .filter_map(|json| serde_json::from_str::<ChatMeta>(&json).ok())
+            .collect())
+    }
+
+    pub fn set_draft(&self, chat_id: &str, text: &str) -> Result<()> {
+        if text.trim().is_empty() {
+            return self.clear_draft(chat_id);
+        }
+        let updated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        self.lock()
+            .execute(
+                "INSERT INTO drafts (chat_id, text, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(chat_id) DO UPDATE SET
+                    text = excluded.text,
+                    updated_at = excluded.updated_at",
+                params![chat_id, text, updated_at],
+            )
+            .map_err(cache_error)?;
+        Ok(())
+    }
+
+    pub fn draft(&self, chat_id: &str) -> Result<Option<String>> {
+        self.lock()
+            .query_row(
+                "SELECT text FROM drafts WHERE chat_id = ?1",
+                params![chat_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(cache_error)
+    }
+
+    pub fn clear_draft(&self, chat_id: &str) -> Result<()> {
+        self.lock()
+            .execute("DELETE FROM drafts WHERE chat_id = ?1", params![chat_id])
+            .map_err(cache_error)?;
+        Ok(())
+    }
+
+    pub fn set_starred(&self, message_id: &str, chat_id: &str, starred: bool) -> Result<()> {
+        if starred {
+            let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            self.lock()
+                .execute(
+                    "INSERT INTO starred (message_id, chat_id, timestamp) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(message_id) DO UPDATE SET chat_id = excluded.chat_id",
+                    params![message_id, chat_id, timestamp],
+                )
+                .map_err(cache_error)?;
+        } else {
+            self.lock()
+                .execute(
+                    "DELETE FROM starred WHERE message_id = ?1",
+                    params![message_id],
+                )
+                .map_err(cache_error)?;
+        }
+        Ok(())
+    }
+
+    pub fn load_starred(&self) -> Result<Vec<String>> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare("SELECT message_id FROM starred ORDER BY timestamp DESC")
+            .map_err(cache_error)?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(cache_error)?;
+        Ok(rows.filter_map(std::result::Result::ok).collect())
+    }
+
+    pub fn is_starred(&self, message_id: &str) -> Result<bool> {
+        let count: i64 = self
+            .lock()
+            .query_row(
+                "SELECT COUNT(*) FROM starred WHERE message_id = ?1",
+                params![message_id],
+                |row| row.get(0),
+            )
+            .map_err(cache_error)?;
+        Ok(count > 0)
+    }
+
+    /// Search locally cached message text. This includes redacted rows only as
+    /// "deleted" placeholders, never their erased content.
+    pub fn search_messages(&self, query: &str, limit: u32) -> Result<Vec<Message>> {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let limit = i64::from(limit.clamp(1, 200));
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare(
+                "SELECT json FROM messages
+                 WHERE json LIKE ?1
+                 ORDER BY timestamp DESC LIMIT ?2",
+            )
+            .map_err(cache_error)?;
+        let pattern = format!("%{}%", query.replace('\\', "\\\\"));
+        let rows = statement
+            .query_map(params![pattern, limit], |row| row.get::<_, String>(0))
+            .map_err(cache_error)?;
+        let mut matches = Vec::new();
+        for row in rows {
+            let Ok(json) = row else { continue };
+            let Ok(message) = serde_json::from_str::<Message>(&json) else {
+                continue;
+            };
+            let haystack = message.text.as_deref().unwrap_or("").to_lowercase();
+            let sender = message.sender_id.to_lowercase();
+            if haystack.contains(&query) || sender.contains(&query) {
+                matches.push(message);
+            }
+        }
+        Ok(matches)
+    }
+
+    /* --------------------------------------------------------------------- */
     /* Cursor and settings                                                   */
     /* --------------------------------------------------------------------- */
 
@@ -536,6 +887,11 @@ impl Cache {
                  DELETE FROM chats;
                  DELETE FROM contacts;
                  DELETE FROM whatsapp;
+                 DELETE FROM accounts;
+                 DELETE FROM polls;
+                 DELETE FROM chat_meta;
+                 DELETE FROM drafts;
+                 DELETE FROM starred;
                  DELETE FROM settings;
                  DELETE FROM meta;",
             )
@@ -556,6 +912,32 @@ fn cache_error(error: rusqlite::Error) -> CoreError {
     CoreError::Cache(error.to_string())
 }
 
+fn ensure_message_columns(connection: &Connection) -> Result<()> {
+    let mut statement = connection
+        .prepare("PRAGMA table_info(messages)")
+        .map_err(cache_error)?;
+    let columns = statement
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(cache_error)?
+        .filter_map(std::result::Result::ok)
+        .collect::<Vec<_>>();
+    for (name, declaration) in [
+        ("thread_id", "TEXT"),
+        ("source", "TEXT"),
+        ("account_id", "TEXT"),
+    ] {
+        if !columns.iter().any(|column| column == name) {
+            connection
+                .execute(
+                    &format!("ALTER TABLE messages ADD COLUMN {name} {declaration}"),
+                    [],
+                )
+                .map_err(cache_error)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -572,7 +954,9 @@ mod tests {
             archived: false,
             muted: false,
             source: "whatsapp".to_owned(),
+            account_id: None,
             last_message_preview: None,
+            disappearing_seconds: None,
         }
     }
 
@@ -592,8 +976,13 @@ mod tests {
             deleted_reason: None,
             view_once: false,
             viewed_at: None,
+            expires_at: None,
             reply_to: None,
             reactions: Vec::new(),
+            poll: None,
+            thread_id: None,
+            source: "whatsapp".to_owned(),
+            account_id: None,
             status: "sent".to_owned(),
             raw_metadata: None,
         }
@@ -701,5 +1090,134 @@ mod tests {
         let message = message("m1", "c1", "2026-12-02T18:00:01Z");
         assert!(!message.is_outgoing());
         assert_eq!(message.direction, "incoming");
+    }
+
+    fn account(id: &str, status: &str) -> BridgeAccount {
+        BridgeAccount {
+            id: id.to_owned(),
+            source: "discord".to_owned(),
+            display_name: "Studio".to_owned(),
+            remote_account_id: Some("remote-1".to_owned()),
+            status: status.to_owned(),
+            last_error: None,
+            capabilities: crate::models::Capabilities::for_source("discord"),
+            created_at: "2026-12-02T18:00:00Z".to_owned(),
+            updated_at: "2026-12-02T18:00:00Z".to_owned(),
+        }
+    }
+
+    fn poll() -> Poll {
+        Poll {
+            id: "p1".to_owned(),
+            question: "Lunch?".to_owned(),
+            options: vec![
+                crate::models::PollOption {
+                    id: "o1".to_owned(),
+                    text: "Yes".to_owned(),
+                },
+                crate::models::PollOption {
+                    id: "o2".to_owned(),
+                    text: "No".to_owned(),
+                },
+            ],
+            multiple: false,
+            anonymous: false,
+            expires_at: None,
+            closed: false,
+            native: false,
+            votes: vec![crate::models::PollVote {
+                option_id: "o1".to_owned(),
+                voter_id: "u1".to_owned(),
+                voter_name: Some("Alice".to_owned()),
+                at: "2026-12-02T18:00:00Z".to_owned(),
+            }],
+            totals: vec![crate::models::PollTotal {
+                option_id: "o1".to_owned(),
+                count: 1,
+            }],
+        }
+    }
+
+    #[test]
+    fn accounts_replace_and_status_update() {
+        let cache = Cache::open_in_memory().expect("cache");
+        cache
+            .replace_accounts(&[account("a1", "connected"), account("a2", "error")])
+            .expect("accounts");
+        assert_eq!(cache.load_accounts().expect("load").len(), 2);
+
+        cache
+            .update_account_status("a2", "connected", None)
+            .expect("status");
+        let accounts = cache.load_accounts().expect("load");
+        let updated = accounts.iter().find(|a| a.id == "a2").expect("a2");
+        assert!(updated.is_connected());
+
+        cache
+            .replace_accounts(&[account("a1", "connected")])
+            .expect("replace");
+        assert_eq!(cache.load_accounts().expect("load").len(), 1);
+        cache.remove_account("a1").expect("remove");
+        assert!(cache.load_accounts().expect("load").is_empty());
+    }
+
+    #[test]
+    fn polls_roundtrip_with_messages() {
+        let cache = Cache::open_in_memory().expect("cache");
+        cache.upsert_chat(&chat("c1")).expect("chat");
+        let mut message = message("m1", "c1", "2026-12-02T18:00:01Z");
+        message.kind = "poll".to_owned();
+        message.poll = Some(poll());
+        cache.upsert_message(&message).expect("message");
+
+        let stored = cache.load_poll("m1").expect("poll").expect("some");
+        assert_eq!(stored.total_votes(), 1);
+
+        let mut next = stored.clone();
+        next.closed = true;
+        cache.apply_poll("m1", &next).expect("apply");
+        let message = cache.get_message("m1").expect("get").expect("some");
+        assert!(message.poll.expect("poll").closed);
+    }
+
+    #[test]
+    fn chat_meta_drafts_and_stars_persist() {
+        let cache = Cache::open_in_memory().expect("cache");
+        let mut meta = ChatMeta::new("c1");
+        meta.pinned = true;
+        meta.muted = true;
+        meta.labels = vec!["family".to_owned()];
+        cache.upsert_chat_meta(&meta).expect("meta");
+        let loaded = cache.load_chat_meta().expect("load");
+        assert!(loaded[0].pinned);
+        assert_eq!(loaded[0].labels, vec!["family"]);
+
+        cache.set_draft("c1", "half written").expect("draft");
+        assert_eq!(
+            cache.draft("c1").expect("draft").as_deref(),
+            Some("half written")
+        );
+        cache.set_draft("c1", "   ").expect("clear");
+        assert!(cache.draft("c1").expect("draft").is_none());
+
+        cache.set_starred("m1", "c1", true).expect("star");
+        assert!(cache.is_starred("m1").expect("starred"));
+        assert_eq!(cache.load_starred().expect("stars"), vec!["m1"]);
+        cache.set_starred("m1", "c1", false).expect("unstar");
+        assert!(!cache.is_starred("m1").expect("starred"));
+    }
+
+    #[test]
+    fn searches_cached_message_text() {
+        let cache = Cache::open_in_memory().expect("cache");
+        cache
+            .upsert_message(&message("m1", "c1", "2026-12-02T18:00:01Z"))
+            .expect("message");
+        let matches = cache.search_messages("message m1", 20).expect("search");
+        assert_eq!(matches.len(), 1);
+        assert!(cache
+            .search_messages("no such text", 20)
+            .expect("search")
+            .is_empty());
     }
 }

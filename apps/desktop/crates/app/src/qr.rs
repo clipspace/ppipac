@@ -121,3 +121,45 @@ impl<Message> canvas::Program<Message> for TypingDots {
         vec![frame.into_geometry()]
     }
 }
+
+/// Voice-note envelope. Peaks are normalised 0..=1; the progress fraction is a
+/// visual hint only (this build does not decode or play audio).
+pub struct Waveform {
+    pub peaks: Vec<f32>,
+    pub progress: f32,
+    pub color: Color,
+}
+
+impl<Message> canvas::Program<Message> for Waveform {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        if self.peaks.is_empty() {
+            return vec![frame.into_geometry()];
+        }
+        let count = self.peaks.len().max(1);
+        let slot = bounds.width / count as f32;
+        let bar = (slot * 0.62).max(1.0);
+        let progress = self.progress.clamp(0.0, 1.0);
+        for (index, peak) in self.peaks.iter().enumerate() {
+            let height = (bounds.height * peak.clamp(0.05, 1.0)).max(2.0);
+            let x = index as f32 * slot + (slot - bar) / 2.0;
+            let y = (bounds.height - height) / 2.0;
+            let played = (index as f32 + 0.5) / count as f32 <= progress;
+            frame.fill_rectangle(
+                Point::new(x, y),
+                Size::new(bar, height),
+                if played { self.color } else { theme::RULE },
+            );
+        }
+        vec![frame.into_geometry()]
+    }
+}

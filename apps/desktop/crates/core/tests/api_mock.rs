@@ -1,7 +1,7 @@
 use ppipac_desktop_core::api::ApiClient;
 use ppipac_desktop_core::error::CoreError;
 use serde_json::json;
-use wiremock::matchers::{header, method, path, query_param};
+use wiremock::matchers::{body_partial_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn user_json() -> serde_json::Value {
@@ -107,6 +107,7 @@ async fn bridge_unavailable_is_typed() {
         media_ids: Vec::new(),
         reply_to: None,
         view_once: false,
+        ..Default::default()
     };
     assert!(matches!(
         client.send_message("c1", &input).await,
@@ -285,4 +286,289 @@ async fn login_stores_token_and_returns_vault() {
     let login = client.login("alice", "password").await.expect("login");
     assert_eq!(client.token().as_deref(), Some("pp_new"));
     assert!(login.vault.is_encrypted());
+}
+
+#[tokio::test]
+async fn sources_and_accounts_roundtrip() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/sources"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {
+                "id": "discord",
+                "label": "Discord",
+                "capabilities": {
+                    "text": true, "media": true, "threads": true,
+                    "native_polls": true, "local_polls": true
+                },
+                "credential_fields": [{
+                    "name": "bot_token", "label": "Bot token",
+                    "type": "password", "required": true
+                }],
+                "docs_url": "https://example.invalid/discord"
+            }
+        ])))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/accounts"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "accounts": [{
+                "id": "a1", "source": "discord", "display_name": "Studio",
+                "status": "connected", "capabilities": {"text": true, "threads": true}
+            }]
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v1/accounts"))
+        .and(body_partial_json(json!({
+            "source": "discord",
+            "display_name": "Studio",
+            "credentials": {"bot_token": "tok"}
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "id": "a2", "source": "discord", "display_name": "Studio",
+            "status": "connecting", "capabilities": {}
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("PATCH"))
+        .and(path("/api/v1/accounts/a2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "a2", "source": "discord", "display_name": "Renamed",
+            "status": "connected"
+        })))
+        .mount(&server)
+        .await;
+
+    for action in ["start", "stop", "logout"] {
+        Mock::given(method("POST"))
+            .and(path(format!("/api/v1/accounts/a2/{action}")))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("DELETE"))
+        .and(path("/api/v1/accounts/a2"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+
+    let client = ApiClient::new(&server.uri()).expect("client");
+    let sources = client.sources().await.expect("sources");
+    let sources = sources.into_sources();
+    assert_eq!(sources.len(), 1);
+    assert!(sources[0].effective_capabilities().threads);
+    assert!(sources[0].credential_fields[0].is_secret());
+
+    let accounts = client.accounts().await.expect("accounts");
+    assert_eq!(accounts.accounts[0].display_name, "Studio");
+
+    let mut credentials = std::collections::BTreeMap::new();
+    credentials.insert("bot_token".to_owned(), "tok".to_owned());
+    let created = client
+        .create_account(&ppipac_desktop_core::models::AccountCreateRequest {
+            source: "discord".to_owned(),
+            display_name: "Studio".to_owned(),
+            credentials,
+        })
+        .await
+        .expect("create");
+    assert_eq!(created.id, "a2");
+    assert_eq!(created.status, "connecting");
+
+    let renamed = client
+        .update_account(
+            "a2",
+            &ppipac_desktop_core::models::AccountUpdateRequest {
+                display_name: Some("Renamed".to_owned()),
+            },
+        )
+        .await
+        .expect("rename");
+    assert_eq!(renamed.display_name, "Renamed");
+
+    client.start_account("a2").await.expect("start");
+    client.stop_account("a2").await.expect("stop");
+    client.logout_account("a2").await.expect("logout");
+    client.delete_account("a2").await.expect("delete");
+}
+
+#[tokio::test]
+async fn chats_filter_by_source_and_account() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/chats"))
+        .and(query_param("source", "discord"))
+        .and(query_param("account_id", "a1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "chats": [{
+                "id": "c1", "title": "Studio", "kind": "group",
+                "source": "discord", "account_id": "a1"
+            }]
+        })))
+        .mount(&server)
+        .await;
+
+    let client = ApiClient::new(&server.uri()).expect("client");
+    let chats = client
+        .chats_filtered(Some("discord"), Some("a1"))
+        .await
+        .expect("chats");
+    assert_eq!(chats.chats[0].source, "discord");
+    assert_eq!(chats.chats[0].account_id.as_deref(), Some("a1"));
+}
+
+fn poll_message_json(closed: bool, native: bool) -> serde_json::Value {
+    json!({
+        "id": "m1",
+        "chat_id": "c1",
+        "sender_id": "you",
+        "direction": "outgoing",
+        "kind": "poll",
+        "timestamp": "2026-12-03T12:00:00Z",
+        "source": "discord",
+        "account_id": "a1",
+        "poll": {
+            "id": "p1",
+            "question": "Lunch?",
+            "options": [
+                {"id": "o1", "text": "Yes"},
+                {"id": "o2", "text": "No"}
+            ],
+            "multiple": false,
+            "anonymous": false,
+            "closed": closed,
+            "native": native,
+            "votes": [{"option_id": "o1", "voter_id": "u1", "at": "2026-12-03T12:01:00Z"}],
+            "totals": [{"option_id": "o1", "count": 1}]
+        }
+    })
+}
+
+#[tokio::test]
+async fn poll_create_vote_and_close() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/chats/c1/polls"))
+        .and(body_partial_json(json!({
+            "question": "Lunch?",
+            "options": ["Yes", "No"],
+            "multiple": false,
+            "anonymous": false
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(poll_message_json(false, false)))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v1/messages/m1/vote"))
+        .and(body_partial_json(json!({"option_ids": ["o2"]})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "message": poll_message_json(false, false)
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v1/messages/m1/poll/close"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "poll": {"id": "p1", "question": "Lunch?", "options": [], "closed": true}
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/messages/m1/poll"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(poll_message_json(true, false)))
+        .mount(&server)
+        .await;
+
+    let client = ApiClient::new(&server.uri()).expect("client");
+    let created = client
+        .create_poll(
+            "c1",
+            &ppipac_desktop_core::models::PollCreateRequest {
+                question: "Lunch?".to_owned(),
+                options: vec!["Yes".to_owned(), "No".to_owned()],
+                multiple: false,
+                anonymous: false,
+                expires_at: None,
+            },
+        )
+        .await
+        .expect("create");
+    assert!(created.is_poll());
+
+    let vote = client
+        .vote_poll("m1", &["o2".to_owned()])
+        .await
+        .expect("vote");
+    assert!(vote.into_message().expect("message").poll.is_some());
+
+    let close = client.close_poll("m1").await.expect("close");
+    assert!(close.into_poll().expect("poll").closed);
+
+    let state = client.poll("m1").await.expect("state");
+    assert!(state.into_message().expect("message").is_poll());
+}
+
+#[tokio::test]
+async fn poll_capability_errors_are_typed() {
+    let server = MockServer::start().await;
+    for (endpoint, status, code) in [
+        ("/api/v1/messages/m1/vote", 422, "unsupported_capability"),
+        ("/api/v1/messages/m2/poll/close", 409, "poll_closed"),
+        ("/api/v1/messages/m3/vote", 409, "already_voted"),
+        ("/api/v1/accounts/nope/start", 404, "account_not_found"),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(endpoint))
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({
+                "error": {"code": code, "message": code}
+            })))
+            .mount(&server)
+            .await;
+    }
+
+    let client = ApiClient::new(&server.uri()).expect("client");
+    assert!(matches!(
+        client.vote_poll("m1", &["o1".to_owned()]).await,
+        Err(CoreError::UnsupportedCapability(_))
+    ));
+    assert!(matches!(
+        client.close_poll("m2").await,
+        Err(CoreError::PollClosed)
+    ));
+    assert!(matches!(
+        client.vote_poll("m3", &["o1".to_owned()]).await,
+        Err(CoreError::AlreadyVoted)
+    ));
+    assert!(matches!(
+        client.start_account("nope").await,
+        Err(CoreError::AccountNotFound)
+    ));
+}
+
+#[tokio::test]
+async fn reaction_endpoint_returns_the_message() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/messages/m1/reactions"))
+        .and(body_partial_json(json!({"emoji": "👍"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "m1", "chat_id": "c1", "sender_id": "you",
+            "direction": "outgoing", "kind": "text",
+            "timestamp": "2026-12-03T12:00:00Z",
+            "reactions": [{"emoji": "👍", "sender_id": "you", "timestamp": "2026-12-03T12:01:00Z"}]
+        })))
+        .mount(&server)
+        .await;
+    let client = ApiClient::new(&server.uri()).expect("client");
+    let message = client.react("m1", "👍").await.expect("react");
+    assert_eq!(message.reactions.len(), 1);
 }
