@@ -208,6 +208,10 @@ export function messageKindLabel(kind: MessageKind | "poll"): string {
       return "Sticker";
     case "poll":
       return "Poll";
+    case "voice":
+      return "Voice message";
+    case "call":
+      return "Call";
     case "system":
       return "Notice";
   }

@@ -187,6 +187,89 @@ export interface SessionResponse {
 
 export type ChatKind = "direct" | "group" | "channel" | "unknown";
 
+/** Networks a bridge account can belong to. `local` is a legacy-only chat. */
+export type Source =
+  | "whatsapp"
+  | "telegram"
+  | "discord"
+  | "slack"
+  | "matrix"
+  | "instagram"
+  | "facebook";
+
+export type AccountStatus =
+  | "disconnected"
+  | "connecting"
+  | "connected"
+  | "error";
+
+/** Feature flags advertised by a source or bridge account. */
+export interface Capabilities {
+  text: boolean;
+  media: boolean;
+  attachments: boolean;
+  reactions: boolean;
+  replies: boolean;
+  threads: boolean;
+  edits: boolean;
+  deletes: boolean;
+  native_polls: boolean;
+  local_polls: boolean;
+  read_receipts: boolean;
+  typing: boolean;
+  presence: boolean;
+  voice: boolean;
+  stickers: boolean;
+  mentions: boolean;
+}
+
+/** One field in a source's credential form; values are never returned. */
+export interface CredentialField {
+  name: string;
+  label: string;
+  /** `string`, `secret`, or `url`. */
+  kind: "string" | "secret" | "url";
+  required: boolean;
+  secret: boolean;
+  help: string | null;
+}
+
+/** Secret-free metadata returned by `GET /sources`. */
+export interface SourceMetadata {
+  id: Source;
+  label: string;
+  capabilities: Capabilities;
+  credential_fields: CredentialField[];
+  docs_url: string;
+}
+
+/** A bridge account. Credentials are never part of this payload. */
+export interface BridgeAccount {
+  id: string;
+  source: Source;
+  display_name: string;
+  remote_account_id: string | null;
+  status: AccountStatus;
+  last_error: string | null;
+  capabilities: Capabilities;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AccountsResponse {
+  accounts: BridgeAccount[];
+}
+
+export interface CreateAccountRequest {
+  source: Source;
+  display_name: string;
+  credentials: Record<string, string>;
+}
+
+export interface UpdateAccountRequest {
+  display_name?: string;
+}
+
 /**
  * Public chat shape. The server tracks an internal `updated_at` column for
  * `/sync`, but it is not part of this payload; use the sync `cursor`.
@@ -201,7 +284,13 @@ export interface Chat {
   archived: boolean;
   muted: boolean;
   /** Where the chat originated. */
-  source: "whatsapp" | "local";
+  source: Source | "local";
+  /** Bridge account that owns the chat; null for legacy WhatsApp chats. */
+  account_id?: string | null;
+  /** Product state independent of the network. */
+  pinned?: boolean;
+  labels?: string[];
+  draft?: string | null;
   /**
    * Short preview of the newest message. Deleted messages render as
    * `Message deleted`; media without a caption renders as `Photo`, `Video`,
@@ -270,7 +359,10 @@ export type MessageKind =
   | "audio"
   | "document"
   | "sticker"
-  | "system";
+  | "system"
+  | "poll"
+  | "voice"
+  | "call";
 
 export type MediaKind = "image" | "video" | "audio" | "document" | "sticker";
 
@@ -291,6 +383,17 @@ export interface MediaRef {
   height: number | null;
   duration_ms: number | null;
   thumbnail_available: boolean;
+  /** Ephemeral media expires from the UI at this time. */
+  expires_at?: string | null;
+  view_once?: boolean;
+  viewed_at?: string | null;
+  revealed_at?: string | null;
+  ephemeral?: boolean;
+  /** Voice-note peaks, normalized 0-100. */
+  waveform?: number[] | null;
+  transcription?: string | null;
+  /** `pending`, `ready`, `failed`, or `unavailable`. */
+  transcription_status?: string | null;
 }
 
 export interface Reaction {
@@ -321,6 +424,60 @@ export interface Message {
   status: DeliveryStatus;
   /** Bridge-specific metadata. Opaque; do not rely on its shape. */
   raw_metadata: Record<string, unknown> | null;
+  /** Set when the owner explicitly reveals deleted or view-once content. */
+  revealed_at?: string | null;
+  starred?: boolean;
+  /** Poll state when `kind == "poll"`. */
+  poll?: Poll | null;
+  /** Network thread id (Discord/Slack/Matrix). */
+  thread_id?: string | null;
+  /** Denormalized source for capability-aware UI. */
+  source?: Source;
+  /** Bridge account that owns the message; null for legacy rows. */
+  account_id?: string | null;
+}
+
+export interface PollOption {
+  id: string;
+  text: string;
+}
+
+export interface PollVote {
+  option_id: string;
+  voter_id: string;
+  voter_name?: string | null;
+  at: string;
+}
+
+export interface PollTotal {
+  option_id: string;
+  count: number;
+}
+
+export interface Poll {
+  id: string;
+  question: string;
+  options: PollOption[];
+  multiple: boolean;
+  anonymous: boolean;
+  expires_at: string | null;
+  closed: boolean;
+  /** True when the network owns the poll; false for local ppipac polls. */
+  native: boolean;
+  votes: PollVote[];
+  totals: PollTotal[];
+}
+
+export interface PollCreateRequest {
+  question: string;
+  options: string[];
+  multiple: boolean;
+  anonymous: boolean;
+  expires_at?: string;
+}
+
+export interface VoteRequest {
+  option_ids: string[];
 }
 
 export interface MessagePage {
@@ -404,6 +561,9 @@ export const WS_EVENT_TYPES = [
   "message.updated",
   "message.deleted",
   "chat.updated",
+  "account.updated",
+  "connection",
+  "poll.updated",
   "receipt",
   "presence",
   "typing",
@@ -448,6 +608,43 @@ export interface MessageDeletedEvent {
 export interface ChatUpdatedEvent {
   type: "chat.updated";
   data: { chat: Chat };
+}
+
+export interface AccountUpdatedEvent {
+  type: "account.updated";
+  /** Newer servers send `account`; tolerant fields cover older deliveries. */
+  data: {
+    account?: BridgeAccount;
+    account_id?: string;
+    source?: Source;
+    status?: AccountStatus;
+    last_error?: string | null;
+    display_name?: string;
+  };
+}
+
+export interface ConnectionEvent {
+  type: "connection";
+  data: {
+    account_id?: string;
+    source?: Source;
+    status?: AccountStatus;
+    connected?: boolean;
+    last_error?: string | null;
+    remote_account_id?: string | null;
+    qr?: string | null;
+    expires_at?: string | null;
+  };
+}
+
+export interface PollUpdatedEvent {
+  type: "poll.updated";
+  data: {
+    message?: Message;
+    chat_id?: string;
+    message_id?: string;
+    poll?: Poll;
+  };
 }
 
 export interface ReceiptEvent {
@@ -519,6 +716,9 @@ export type WsEvent =
   | MessageUpdatedEvent
   | MessageDeletedEvent
   | ChatUpdatedEvent
+  | AccountUpdatedEvent
+  | ConnectionEvent
+  | PollUpdatedEvent
   | ReceiptEvent
   | PresenceEvent
   | TypingEvent
