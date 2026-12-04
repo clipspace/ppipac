@@ -1,0 +1,277 @@
+/* ppipac beta design tokens
+ *
+ * Paper, ink, signal. One desk, many lines.
+ *
+ * These are the canonical brand values for the beta. The web app may alias its
+ * existing --color-* tokens to these, or import this file before app CSS. Do
+ * not redefine these values inside components.
+ *
+ * Light is the primary theme. Dark follows the system preference with the same
+ * hierarchy, not a different personality.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* ---------------------------------------------------------------------
+   * Core palette
+   * ------------------------------------------------------------------ */
+  --pp-paper: #e8ece4;
+  --pp-paper-sunk: #e1e7dd;
+  --pp-paper-raised: #f2f4ee;
+
+  --pp-ink: #17211a;
+  --pp-moss: #55645a;
+  --pp-rule: #c2ccbd;
+  --pp-edge: #6f7f70;
+
+  /* Signal is the one lamp. Use it for attention, never decoration. */
+  --pp-signal: #a8500f;
+  /* Signal for small text on paper-sunk; 5.79:1. */
+  --pp-signal-ink: #8f3f08;
+  --pp-signal-wash: color-mix(in srgb, var(--pp-signal) 10%, var(--pp-paper));
+
+  /* Functional state colours. Always paired with a shape and a word. */
+  --pp-ok: #2f5d45;
+  --pp-sync: #7a5a18;
+  --pp-warn: #8a4b12;
+  --pp-danger: #9b2c1f;
+
+  /* The status column. */
+  --pp-spine: #16241b;
+  --pp-spine-ink: #e6ebdd;
+  --pp-spine-soft: #a9b8a9;
+  --pp-spine-signal: #f0a35f;
+
+  /* ---------------------------------------------------------------------
+   * Semantic aliases
+   * ------------------------------------------------------------------ */
+  --pp-bg: var(--pp-paper);
+  --pp-bg-sunk: var(--pp-paper-sunk);
+  --pp-bg-raised: var(--pp-paper-raised);
+  --pp-text: var(--pp-ink);
+  --pp-text-meta: var(--pp-moss);
+  --pp-text-muted: var(--pp-edge);
+  --pp-border: var(--pp-rule);
+  --pp-border-strong: var(--pp-edge);
+  --pp-accent: var(--pp-signal);
+  --pp-accent-text: var(--pp-signal-ink);
+  --pp-focus: var(--pp-signal);
+  --pp-selection-bg: var(--pp-signal);
+  --pp-selection-text: var(--pp-paper);
+
+  --pp-state-connected: var(--pp-ok);
+  --pp-state-syncing: var(--pp-sync);
+  --pp-state-error: var(--pp-danger);
+  --pp-state-offline: var(--pp-moss);
+  --pp-state-local: var(--pp-moss);
+  --pp-state-plain: var(--pp-warn);
+  --pp-state-locked: var(--pp-ink);
+  --pp-state-unlocked: var(--pp-moss);
+
+  /* ---------------------------------------------------------------------
+   * Type
+   * Familjen Grotesk for the instrument; Literata for correspondence.
+   * Self-host these; no remote font requests.
+   * ------------------------------------------------------------------ */
+  --pp-font-ui: "Familjen Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --pp-font-reading: "Literata", Georgia, "Times New Roman", serif;
+
+  --pp-weight-regular: 400;
+  --pp-weight-medium: 500;
+  --pp-weight-semibold: 600;
+  --pp-weight-bold: 700;
+
+  --pp-text-2xs: 0.6875rem; /* 11px */
+  --pp-text-2xs-line: 1rem;
+  --pp-text-xs: 0.75rem; /* 12px */
+  --pp-text-xs-line: 1.125rem;
+  --pp-text-sm: 0.8125rem; /* 13px */
+  --pp-text-sm-line: 1.25rem;
+  --pp-text-ui: 0.875rem; /* 14px */
+  --pp-text-ui-line: 1.5rem;
+  --pp-text-message-meta: 0.9375rem; /* 15px */
+  --pp-text-message-meta-line: 1.5rem;
+  --pp-text-message: 1.0625rem; /* 17px */
+  --pp-text-message-line: 1.7;
+  --pp-text-section: 1.25rem; /* 20px */
+  --pp-text-section-line: 1.5rem;
+  --pp-text-page: 1.625rem; /* 26px */
+  --pp-text-page-line: 1.2;
+  --pp-text-display: 2.75rem; /* 44px */
+
+  --pp-tracking-tight: -0.014em;
+  --pp-tracking-normal: 0;
+  --pp-tracking-code: 0.02em;
+
+  /* ---------------------------------------------------------------------
+   * Space, layout, shape
+   * 4px base. The desk is built from rules, not cards.
+   * ------------------------------------------------------------------ */
+  --pp-space-0: 0;
+  --pp-space-1: 0.25rem;
+  --pp-space-2: 0.5rem;
+  --pp-space-3: 0.75rem;
+  --pp-space-4: 1rem;
+  --pp-space-5: 1.25rem;
+  --pp-space-6: 1.5rem;
+  --pp-space-8: 2rem;
+  --pp-space-10: 2.5rem;
+  --pp-space-12: 3rem;
+  --pp-space-16: 4rem;
+  --pp-space-20: 5rem;
+
+  --pp-spine-width: 4.5rem; /* 72px */
+  --pp-spine-width-compact: 3.5rem; /* 56px */
+  --pp-list-width: 20rem; /* 320px */
+  --pp-list-width-compact: 18.75rem; /* 300px */
+  --pp-details-width: 18.75rem; /* 300px */
+  --pp-row-height: 4rem; /* 64px */
+  --pp-header-height: 3.5rem;
+
+  --pp-measure: 68ch;
+  --pp-measure-wide: 72ch;
+  --pp-measure-form: 44ch;
+
+  --pp-radius-none: 0;
+  --pp-radius-control: 2px;
+  --pp-radius-dialog: 2px;
+
+  --pp-border-hairline: 1px;
+  --pp-border-strong: 2px;
+  --pp-focus-ring: 2px;
+  --pp-focus-offset: 2px;
+
+  /* Dashed edges mean provisional, local, or archived. Never decoration. */
+  --pp-dash-color: var(--pp-edge);
+  --pp-dash-pattern: 2.5 2;
+
+  /* ---------------------------------------------------------------------
+   * Source port tags
+   * ------------------------------------------------------------------ */
+  --pp-source-size: 1.25rem; /* display 18-20px */
+  --pp-source-size-small: 1rem;
+  --pp-source-gap: 0.5rem;
+  --pp-source-border: color-mix(in srgb, var(--pp-ink) 45%, transparent);
+  --pp-source-code: var(--pp-ink);
+  --pp-source-label: var(--pp-ink);
+  --pp-source-active: var(--pp-signal);
+
+  /* ---------------------------------------------------------------------
+   * Voice messages
+   * ------------------------------------------------------------------ */
+  --pp-voice-bar-width: 2px;
+  --pp-voice-bar-gap: 2px;
+  --pp-voice-played: var(--pp-signal);
+  --pp-voice-unplayed: var(--pp-rule);
+  --pp-voice-playhead: var(--pp-ink);
+  --pp-voice-time: var(--pp-moss);
+
+  /* ---------------------------------------------------------------------
+   * Polls
+   * ------------------------------------------------------------------ */
+  --pp-poll-cell-size: 0.75rem;
+  --pp-poll-cell-gap: 0.3125rem;
+  --pp-poll-cell: var(--pp-rule);
+  --pp-poll-fill: var(--pp-ink);
+  --pp-poll-lead: var(--pp-signal);
+  --pp-poll-local: var(--pp-edge);
+
+  /* ---------------------------------------------------------------------
+   * Threads and quoted correspondence
+   * ------------------------------------------------------------------ */
+  --pp-thread-indent: 1.5rem;
+  --pp-thread-rule: var(--pp-rule);
+  --pp-thread-rule-active: var(--pp-signal);
+
+  /* ---------------------------------------------------------------------
+   * Status, ephemeral, archive
+   * ------------------------------------------------------------------ */
+  --pp-status-ring: var(--pp-ink);
+  --pp-status-unseen: var(--pp-signal);
+  --pp-status-seen: var(--pp-rule);
+  --pp-ephemeral-edge: var(--pp-edge);
+  --pp-archive-tab-bg: var(--pp-paper-raised);
+  --pp-archive-tab-text: var(--pp-moss);
+
+  /* Beta is a posture, not a global banner. */
+  --pp-beta-bg: transparent;
+  --pp-beta-text: var(--pp-moss);
+  --pp-beta-border: var(--pp-edge);
+
+  /* ---------------------------------------------------------------------
+   * Motion: explain a change; never loop.
+   * ------------------------------------------------------------------ */
+  --pp-dur-state: 120ms;
+  --pp-dur-reveal: 180ms;
+  --pp-dur-pane: 240ms;
+  --pp-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --pp-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --pp-ease-none: linear;
+}
+
+/* Dark follows the system preference unless the app explicitly sets a theme. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --pp-paper: #111711;
+    --pp-paper-sunk: #0d130e;
+    --pp-paper-raised: #172017;
+
+    --pp-ink: #e3e9df;
+    --pp-moss: #a3b0a5;
+    --pp-rule: #2e3b31;
+    --pp-edge: #7c8b7c;
+
+    --pp-signal: #e39a5c;
+    --pp-signal-ink: #f2b27f;
+    --pp-signal-wash: color-mix(in srgb, var(--pp-signal) 16%, var(--pp-paper));
+
+    --pp-ok: #8fc9a8;
+    --pp-sync: #d8b26a;
+    --pp-warn: #e0a06a;
+    --pp-danger: #e88978;
+
+    --pp-spine: #0b100c;
+    --pp-spine-ink: #dce5d8;
+    --pp-spine-soft: #93a394;
+    --pp-spine-signal: #f0a35f;
+
+    --pp-selection-text: #111711;
+    --pp-source-border: color-mix(in srgb, var(--pp-ink) 45%, transparent);
+    --pp-archive-tab-text: var(--pp-moss);
+  }
+}
+
+/* Explicit override for a theme switch in app settings. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --pp-paper: #111711;
+  --pp-paper-sunk: #0d130e;
+  --pp-paper-raised: #172017;
+
+  --pp-ink: #e3e9df;
+  --pp-moss: #a3b0a5;
+  --pp-rule: #2e3b31;
+  --pp-edge: #7c8b7c;
+
+  --pp-signal: #e39a5c;
+  --pp-signal-ink: #f2b27f;
+  --pp-signal-wash: color-mix(in srgb, var(--pp-signal) 16%, var(--pp-paper));
+
+  --pp-ok: #8fc9a8;
+  --pp-sync: #d8b26a;
+  --pp-warn: #e0a06a;
+  --pp-danger: #e88978;
+
+  --pp-spine: #0b100c;
+  --pp-spine-ink: #dce5d8;
+  --pp-spine-soft: #93a394;
+  --pp-spine-signal: #f0a35f;
+
+  --pp-selection-text: #111711;
+  --pp-source-border: color-mix(in srgb, var(--pp-ink) 45%, transparent);
+  --pp-archive-tab-text: var(--pp-moss);
+}
