@@ -21,8 +21,14 @@ describe("api error mapping", () => {
       "This view-once media has already been opened.",
     );
     expect(new ApiError(502, "bad_gateway", "down").displayMessage).toBe(
-      "The WhatsApp bridge is not reachable.",
+      "The bridge for this source is not reachable.",
     );
+    expect(new ApiError(501, "not_implemented", "down").displayMessage).toBe(
+      "This server does not support that action yet.",
+    );
+    expect(
+      new ApiError(409, "unsupported_capability", "no").displayMessage,
+    ).toBe("This source does not support that action.");
     expect(new ApiError(0, "server_unreachable", "down").displayMessage).toBe(
       "The server cannot be reached. Check that it is running.",
     );

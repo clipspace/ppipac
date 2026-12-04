@@ -8,16 +8,27 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
-import type { Message } from "@ppipac/contracts";
+import type { MediaKind, Message } from "@ppipac/contracts";
 
 import { Button } from "@/components/ui/button";
 import {
   CloseIcon,
   FileIcon,
   LockIcon,
+  MicIcon,
   PaperclipIcon,
+  PollIcon,
   SendIcon,
+  StickerIcon,
+  ThreadIcon,
 } from "@/components/ui/icons";
+import { PollComposer } from "@/components/poll-composer";
+import type {
+  Capabilities,
+  PollCreateRequest,
+  SourceId,
+} from "@/lib/beta";
+import { capabilityLimitations } from "@/lib/capabilities";
 import { formatBytes } from "@/lib/format";
 import { mediaKindForFile } from "@/lib/media";
 
@@ -26,45 +37,102 @@ export interface ComposerSendInput {
   file: File | null;
   viewOnce: boolean;
   replyTo: string | null;
+  kind: MediaKind | null;
+  threadId: string | null;
   onProgress: (percent: number) => void;
 }
 
 interface ComposerProps {
   locked: boolean;
   chatTitle: string;
+  capabilities: Capabilities;
+  source: SourceId;
   replyTo: Message | null;
   editing: Message | null;
+  threadId?: string | null;
+  draftKey?: string;
   onCancelReply: () => void;
   onCancelEdit: () => void;
   onSend: (input: ComposerSendInput) => Promise<boolean>;
   onSaveEdit: (text: string) => Promise<boolean>;
+  onCreatePoll?: (request: PollCreateRequest) => Promise<void>;
   onTyping: () => void;
+}
+
+function draftStorageKey(key: string | undefined): string | null {
+  return key ? `ppipac:draft:${key}` : null;
+}
+
+function readDraft(key: string | undefined): string {
+  const storageKey = draftStorageKey(key);
+  if (!storageKey) return "";
+  try {
+    return window.sessionStorage.getItem(storageKey) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeDraft(key: string | undefined, value: string): void {
+  const storageKey = draftStorageKey(key);
+  if (!storageKey) return;
+  try {
+    if (value) window.sessionStorage.setItem(storageKey, value);
+    else window.sessionStorage.removeItem(storageKey);
+  } catch {
+    // Storage can be unavailable in private modes. The draft is optional.
+  }
 }
 
 export function Composer({
   locked,
   chatTitle,
+  capabilities,
+  source,
   replyTo,
   editing,
+  threadId = null,
+  draftKey,
   onCancelReply,
   onCancelEdit,
   onSend,
   onSaveEdit,
+  onCreatePoll,
   onTyping,
 }: ComposerProps) {
   const [text, setText] = useState("");
   const [file, setFile] = useState<File | null>(null);
+  const [kindOverride, setKindOverride] = useState<MediaKind | null>(null);
   const [viewOnce, setViewOnce] = useState(false);
   const [pending, setPending] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pollOpen, setPollOpen] = useState(false);
+  const [limitsOpen, setLimitsOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const voiceInputRef = useRef<HTMLInputElement>(null);
+  const stickerInputRef = useRef<HTMLInputElement>(null);
+  const loadedDraftRef = useRef<string | null>(null);
+  const dirtyDraftRef = useRef(false);
+
+  useEffect(() => {
+    if (!draftKey || loadedDraftRef.current === draftKey) return;
+    loadedDraftRef.current = draftKey;
+    const draft = readDraft(draftKey);
+    if (draft) setText((current) => (current ? current : draft));
+  }, [draftKey]);
+
+  useEffect(() => {
+    if (!draftKey || editing || !dirtyDraftRef.current) return;
+    writeDraft(draftKey, text);
+  }, [draftKey, editing, text]);
 
   useEffect(() => {
     if (!editing) return;
     setText(editing.text ?? "");
     setFile(null);
+    setKindOverride(null);
     setViewOnce(false);
     setError(null);
     requestAnimationFrame(() => textareaRef.current?.focus());
@@ -82,9 +150,18 @@ export function Composer({
     textarea.style.height = `${Math.min(textarea.scrollHeight, 208)}px`;
   }, [text]);
 
+  const canAttach = capabilities.media || capabilities.attachments;
+  const canAttachMedia = capabilities.media;
+  const canAttachDocuments = capabilities.attachments;
+  const canPoll =
+    Boolean(onCreatePoll) &&
+    (capabilities.native_polls || capabilities.local_polls);
+  const limitations = capabilityLimitations(capabilities);
+
   const canSend =
     !pending &&
     !locked &&
+    capabilities.text &&
     (editing ? text.trim().length > 0 : text.trim().length > 0 || file !== null);
 
   async function submit() {
@@ -96,7 +173,11 @@ export function Composer({
       setPending(true);
       try {
         const saved = await onSaveEdit(value);
-        if (saved) setText("");
+        if (saved) {
+          setText("");
+          dirtyDraftRef.current = false;
+          writeDraft(draftKey, "");
+        }
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : "The edit was not saved.");
       } finally {
@@ -113,16 +194,25 @@ export function Composer({
         file,
         viewOnce: file ? viewOnce : false,
         replyTo: replyTo?.id ?? null,
+        kind: kindOverride,
+        threadId,
         onProgress: (percent) => setProgress(percent),
       });
       if (accepted) {
         setText("");
         setFile(null);
+        setKindOverride(null);
         setViewOnce(false);
         setError(null);
+        dirtyDraftRef.current = false;
+        writeDraft(draftKey, "");
         onCancelReply();
       } else {
-        setError("The attachment did not upload. It is still attached; try again.");
+        setError(
+          file
+            ? "The attachment did not upload. It is still attached; try again."
+            : "The message was not sent. Try again.",
+        );
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The message was not sent.");
@@ -144,16 +234,32 @@ export function Composer({
     void submit();
   }
 
-  function handleFile(event: ChangeEvent<HTMLInputElement>) {
+  function handleFile(
+    event: ChangeEvent<HTMLInputElement>,
+    kind: MediaKind | null = null,
+  ) {
     const selected = event.target.files?.[0] ?? null;
     setFile(selected);
+    setKindOverride(kind);
     setViewOnce(false);
     setError(null);
     event.target.value = "";
   }
 
-  const attachKind = file ? mediaKindForFile(file) : null;
-  const canViewOnce = attachKind === "image" || attachKind === "video" || attachKind === "audio";
+  const attachKind = file ? kindOverride ?? mediaKindForFile(file) : null;
+  const canViewOnce =
+    source === "whatsapp" &&
+    (attachKind === "image" ||
+      attachKind === "video" ||
+      attachKind === "audio");
+  const accept = [
+    canAttachMedia ? "image/*,video/*,audio/*" : "",
+    canAttachDocuments
+      ? ".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip"
+      : "",
+  ]
+    .filter(Boolean)
+    .join(",");
 
   if (locked) {
     return (
@@ -164,165 +270,293 @@ export function Composer({
     );
   }
 
+  if (!capabilities.text) {
+    return (
+      <div className="flex shrink-0 items-center gap-3 border-t border-rule bg-paper px-4 py-4 text-sm text-moss">
+        <p>This source does not advertise text messages. Sending is unavailable.</p>
+      </div>
+    );
+  }
+
   return (
-    <form
-      onSubmit={handleSubmit}
-      className="shrink-0 border-t border-rule bg-paper px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4"
-    >
-      {editing ? (
-        <div className="mb-2 flex items-start gap-2 border-l-2 border-signal bg-paper-sunk px-3 py-2">
-          <div className="min-w-0 flex-1">
-            <p className="text-2xs font-semibold text-ink">Editing message</p>
-            <p className="truncate text-xs text-moss">{editing.text ?? ""}</p>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              onCancelEdit();
-              setText("");
-              setError(null);
-            }}
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-moss hover:bg-paper hover:text-ink max-md:h-11 max-md:w-11"
-            aria-label="Cancel editing"
-          >
-            <CloseIcon className="h-4 w-4" />
-          </button>
-        </div>
-      ) : null}
-
-      {!editing && replyTo ? (
-        <div className="mb-2 flex items-start gap-2 border-l-2 border-rule bg-paper-sunk px-3 py-2">
-          <div className="min-w-0 flex-1">
+    <>
+      <form
+        onSubmit={handleSubmit}
+        className="shrink-0 border-t border-rule bg-paper px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4"
+      >
+        {threadId ? (
+          <div className="mb-2 flex items-center gap-2 border-l-2 border-ink bg-paper-sunk px-3 py-1.5">
+            <ThreadIcon className="h-3.5 w-3.5 text-moss" />
             <p className="text-2xs font-semibold text-ink">
-              Replying to {replyTo.direction === "outgoing" ? "yourself" : chatTitle}
-            </p>
-            <p className="truncate text-xs text-moss">
-              {replyTo.text ?? "Attachment"}
+              Replying in thread
+              <span className="ml-1.5 font-normal text-moss">
+                The message stays with this thread.
+              </span>
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onCancelReply}
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-moss hover:bg-paper hover:text-ink max-md:h-11 max-md:w-11"
-            aria-label="Cancel reply"
-          >
-            <CloseIcon className="h-4 w-4" />
-          </button>
-        </div>
-      ) : null}
+        ) : null}
 
-      {file ? (
-        <div className="mb-2 border border-rule bg-paper-raised px-3 py-2">
-          <div className="flex items-center gap-2">
-            <FileIcon className="h-4 w-4 shrink-0 text-moss" />
+        {editing ? (
+          <div className="mb-2 flex items-start gap-2 border-l-2 border-signal bg-paper-sunk px-3 py-2">
             <div className="min-w-0 flex-1">
-              <p className="truncate text-xs font-medium text-ink">{file.name}</p>
-              <p className="text-2xs text-moss">
-                {formatBytes(file.size)} · {attachKind}
-              </p>
+              <p className="text-2xs font-semibold text-ink">Editing message</p>
+              <p className="truncate text-xs text-moss">{editing.text ?? ""}</p>
             </div>
             <button
               type="button"
               onClick={() => {
-                setFile(null);
-                setViewOnce(false);
+                onCancelEdit();
+                setText("");
+                setError(null);
               }}
-              className="grid h-8 w-8 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink max-md:h-11 max-md:w-11"
-              aria-label="Remove attachment"
+              className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-moss hover:bg-paper hover:text-ink max-md:h-11 max-md:w-11"
+              aria-label="Cancel editing"
             >
               <CloseIcon className="h-4 w-4" />
             </button>
           </div>
-          {canViewOnce ? (
-            <label className="mt-2 flex items-center gap-2 text-xs text-moss">
-              <input
-                type="checkbox"
-                checked={viewOnce}
-                onChange={(event) => setViewOnce(event.target.checked)}
-                className="h-4 w-4 accent-ink"
-              />
-              Send as view once
-            </label>
-          ) : null}
-        </div>
-      ) : null}
+        ) : null}
 
-      <div className="flex items-end gap-2 rounded-control focus-within:ring-2 focus-within:ring-signal focus-within:ring-offset-2 focus-within:ring-offset-paper">
-        <textarea
-          ref={textareaRef}
-          value={text}
-          onChange={(event) => {
-            setText(event.target.value);
-            onTyping();
-          }}
-          onKeyDown={handleKeyDown}
-          rows={1}
-          placeholder={editing ? "Edit message…" : "Write a message…"}
-          aria-label={editing ? "Edit message" : "Write a message"}
-          maxLength={65536}
-          disabled={pending}
-          className="block max-h-52 min-h-11 w-full resize-none border-0 bg-transparent px-1 py-2.5 text-md leading-6 text-ink placeholder:text-moss/80 focus-visible:outline-none disabled:opacity-60"
-        />
-        <Button
-          type="submit"
-          variant="primary"
-          className="mb-0.5 shrink-0"
-          disabled={!canSend}
-          aria-label={editing ? "Save edit" : "Send message"}
-        >
-          <SendIcon className="h-4 w-4" />
-          <span className="hidden sm:inline">{editing ? "Save" : "Send"}</span>
-        </Button>
-      </div>
-
-      {progress !== null ? (
-        <div className="mt-1.5 flex items-center gap-2" aria-live="polite">
-          <div
-            className="h-1 flex-1 bg-rule"
-            role="progressbar"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={progress}
-            aria-label="Upload progress"
-          >
-            <div className="h-full bg-ink transition-[width]" style={{ width: `${progress}%` }} />
-          </div>
-          <span className="w-24 text-right text-2xs tabular-nums text-moss">
-            Uploading {progress}%
-          </span>
-        </div>
-      ) : (
-        <div className="mt-1 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-1">
-            <input
-              ref={fileInputRef}
-              type="file"
-              className="sr-only"
-              onChange={handleFile}
-              accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip"
-              tabIndex={-1}
-            />
+        {!editing && replyTo && capabilities.replies ? (
+          <div className="mb-2 flex items-start gap-2 border-l-2 border-rule bg-paper-sunk px-3 py-2">
+            <div className="min-w-0 flex-1">
+              <p className="text-2xs font-semibold text-ink">
+                Replying to {replyTo.direction === "outgoing" ? "yourself" : chatTitle}
+              </p>
+              <p className="truncate text-xs text-moss">
+                {replyTo.text ?? "Attachment"}
+              </p>
+            </div>
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex min-h-8 items-center gap-1.5 rounded-control px-2 text-xs text-moss hover:bg-paper-sunk hover:text-ink max-md:min-h-11"
+              onClick={onCancelReply}
+              className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-moss hover:bg-paper hover:text-ink max-md:h-11 max-md:w-11"
+              aria-label="Cancel reply"
             >
-              <PaperclipIcon className="h-4 w-4" />
-              Attach
+              <CloseIcon className="h-4 w-4" />
             </button>
+          </div>
+        ) : null}
+
+        {file ? (
+          <div className="mb-2 border border-rule bg-paper-raised px-3 py-2">
+            <div className="flex items-center gap-2">
+              <FileIcon className="h-4 w-4 shrink-0 text-moss" />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-medium text-ink">{file.name}</p>
+                <p className="text-2xs text-moss">
+                  {formatBytes(file.size)} ·{" "}
+                  {kindOverride === "audio"
+                    ? "Voice note"
+                    : kindOverride === "sticker"
+                      ? "Sticker"
+                      : attachKind}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setFile(null);
+                  setKindOverride(null);
+                  setViewOnce(false);
+                }}
+                className="grid h-8 w-8 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink max-md:h-11 max-md:w-11"
+                aria-label="Remove attachment"
+              >
+                <CloseIcon className="h-4 w-4" />
+              </button>
+            </div>
+            {canViewOnce ? (
+              <label className="mt-2 flex items-center gap-2 text-xs text-moss">
+                <input
+                  type="checkbox"
+                  checked={viewOnce}
+                  onChange={(event) => setViewOnce(event.target.checked)}
+                  className="h-4 w-4 accent-ink"
+                />
+                Send as view once
+              </label>
+            ) : null}
+          </div>
+        ) : null}
+
+        <div className="flex items-end gap-2 rounded-control focus-within:ring-2 focus-within:ring-signal focus-within:ring-offset-2 focus-within:ring-offset-paper">
+          <textarea
+            ref={textareaRef}
+            value={text}
+            onChange={(event) => {
+              setText(event.target.value);
+              dirtyDraftRef.current = true;
+              onTyping();
+            }}
+            onKeyDown={handleKeyDown}
+            rows={1}
+            placeholder={
+              editing
+                ? "Edit message…"
+                : threadId
+                  ? "Reply in thread…"
+                  : "Write a message…"
+            }
+            aria-label={
+              editing ? "Edit message" : threadId ? "Reply in thread" : "Write a message"
+            }
+            maxLength={65536}
+            disabled={pending}
+            className="block max-h-52 min-h-11 w-full resize-none border-0 bg-transparent px-1 py-2.5 text-md leading-6 text-ink placeholder:text-moss/80 focus-visible:outline-none disabled:opacity-60"
+          />
+          <Button
+            type="submit"
+            variant="primary"
+            className="mb-0.5 shrink-0"
+            disabled={!canSend}
+            aria-label={editing ? "Save edit" : "Send message"}
+          >
+            <SendIcon className="h-4 w-4" />
+            <span className="hidden sm:inline">{editing ? "Save" : "Send"}</span>
+          </Button>
+        </div>
+
+        {progress !== null ? (
+          <div className="mt-1.5 flex items-center gap-2" aria-live="polite">
+            <div
+              className="h-1 flex-1 bg-rule"
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={progress}
+              aria-label="Upload progress"
+            >
+              <div
+                className="h-full bg-ink transition-[width]"
+                style={{ width: `${progress}%` }}
+              />
+            </div>
+            <span className="w-24 text-right text-2xs tabular-nums text-moss">
+              Uploading {progress}%
+            </span>
+          </div>
+        ) : (
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1">
+              {canAttach ? (
+                <>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    className="sr-only"
+                    onChange={(event) => handleFile(event)}
+                    accept={accept}
+                    tabIndex={-1}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex min-h-8 items-center gap-1.5 rounded-control px-2 text-xs text-moss hover:bg-paper-sunk hover:text-ink max-md:min-h-11"
+                  >
+                    <PaperclipIcon className="h-4 w-4" />
+                    Attach
+                  </button>
+                </>
+              ) : null}
+
+              {capabilities.voice ? (
+                <>
+                  <input
+                    ref={voiceInputRef}
+                    type="file"
+                    className="sr-only"
+                    accept="audio/*"
+                    onChange={(event) => handleFile(event, "audio")}
+                    tabIndex={-1}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => voiceInputRef.current?.click()}
+                    className="inline-flex min-h-8 items-center gap-1.5 rounded-control px-2 text-xs text-moss hover:bg-paper-sunk hover:text-ink max-md:min-h-11"
+                    title="Upload an audio file as a voice note."
+                  >
+                    <MicIcon className="h-4 w-4" />
+                    Voice note
+                  </button>
+                </>
+              ) : null}
+
+              {capabilities.stickers ? (
+                <>
+                  <input
+                    ref={stickerInputRef}
+                    type="file"
+                    className="sr-only"
+                    accept="image/*"
+                    onChange={(event) => handleFile(event, "sticker")}
+                    tabIndex={-1}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => stickerInputRef.current?.click()}
+                    className="inline-flex min-h-8 items-center gap-1.5 rounded-control px-2 text-xs text-moss hover:bg-paper-sunk hover:text-ink max-md:min-h-11"
+                    title="Upload an image as a sticker."
+                  >
+                    <StickerIcon className="h-4 w-4" />
+                    Sticker
+                  </button>
+                </>
+              ) : null}
+
+              {canPoll ? (
+                <button
+                  type="button"
+                  onClick={() => setPollOpen(true)}
+                  className="inline-flex min-h-8 items-center gap-1.5 rounded-control px-2 text-xs text-moss hover:bg-paper-sunk hover:text-ink max-md:min-h-11"
+                >
+                  <PollIcon className="h-4 w-4" />
+                  Poll
+                </button>
+              ) : null}
+
+              {limitations.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setLimitsOpen((value) => !value)}
+                  aria-expanded={limitsOpen}
+                  className="inline-flex min-h-8 items-center gap-1 rounded-control px-2 text-2xs text-moss hover:bg-paper-sunk hover:text-ink max-md:min-h-11"
+                  title="What this source does not support"
+                >
+                  Limits
+                </button>
+              ) : null}
+            </div>
             <span className="hidden text-2xs text-moss sm:inline">
               Enter sends · Shift+Enter for a new line
             </span>
+            <span className="text-2xs text-moss sm:hidden">Enter sends</span>
           </div>
-          <span className="text-2xs text-moss sm:hidden">Enter sends</span>
-        </div>
-      )}
+        )}
 
-      {error ? (
-        <p role="alert" className="mt-1.5 text-2xs leading-5 text-danger">
-          {error}
-        </p>
+        {limitsOpen && limitations.length > 0 ? (
+          <div className="mt-2 border-t border-rule pt-2 text-2xs leading-5 text-moss">
+            <p className="font-medium text-ink">Not available on this source</p>
+            <p>{limitations.join(", ")}. The controls are hidden rather than failing after the fact.</p>
+          </div>
+        ) : null}
+
+        {error ? (
+          <p role="alert" className="mt-1.5 text-2xs leading-5 text-danger">
+            {error}
+          </p>
+        ) : null}
+      </form>
+
+      {onCreatePoll ? (
+        <PollComposer
+          open={pollOpen}
+          onClose={() => setPollOpen(false)}
+          source={source}
+          capabilities={capabilities}
+          onCreate={onCreatePoll}
+        />
       ) : null}
-    </form>
+    </>
   );
 }

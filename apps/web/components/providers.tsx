@@ -46,6 +46,7 @@ import {
 import { ToastProvider, useToast } from "@/components/ui/toast";
 import { InstanceProvider } from "@/components/instance-provider";
 import { RealtimeProvider } from "@/components/realtime-provider";
+import { ConnectionsProvider } from "@/components/connections-provider";
 
 export type AuthStatus = "loading" | "signedOut" | "locked" | "unlocked";
 
@@ -113,7 +114,9 @@ export function Providers({ children }: { children: React.ReactNode }) {
     <ToastProvider>
       <InstanceProvider>
         <AuthProvider>
-          <RealtimeProvider>{children}</RealtimeProvider>
+          <RealtimeProvider>
+            <ConnectionsProvider>{children}</ConnectionsProvider>
+          </RealtimeProvider>
         </AuthProvider>
       </InstanceProvider>
     </ToastProvider>

@@ -1,0 +1,314 @@
+import type { Chat, Message, Reaction } from "@ppipac/contracts";
+
+/**
+ * Beta multi-source shapes.
+ *
+ * The foundation agent is adding these to `@ppipac/contracts` in parallel.
+ * Until that lands, the web client keeps the additive shapes here and reads
+ * them defensively so a phase-1 server (WhatsApp only) keeps working.
+ */
+
+export const SOURCE_IDS = [
+  "whatsapp",
+  "telegram",
+  "discord",
+  "slack",
+  "matrix",
+  "instagram",
+  "facebook",
+] as const;
+
+export type SourceId = (typeof SOURCE_IDS)[number];
+
+export const ACCOUNT_STATUSES = [
+  "disconnected",
+  "connecting",
+  "connected",
+  "error",
+] as const;
+
+export type AccountStatus = (typeof ACCOUNT_STATUSES)[number];
+
+export interface Capabilities {
+  text: boolean;
+  media: boolean;
+  attachments: boolean;
+  reactions: boolean;
+  replies: boolean;
+  threads: boolean;
+  edits: boolean;
+  deletes: boolean;
+  native_polls: boolean;
+  local_polls: boolean;
+  read_receipts: boolean;
+  typing: boolean;
+  presence: boolean;
+  voice: boolean;
+  stickers: boolean;
+  mentions: boolean;
+}
+
+export type CapabilityKey = keyof Capabilities;
+
+export interface CredentialOption {
+  value: string;
+  label: string;
+}
+
+export interface CredentialField {
+  name: string;
+  label: string;
+  type: "text" | "password" | "url" | "textarea" | "number" | "select";
+  required?: boolean;
+  placeholder?: string;
+  help?: string;
+  /** The server should never return a value here, only the field shape. */
+  secret?: boolean;
+  options?: CredentialOption[];
+}
+
+export interface SourceDefinition {
+  id: SourceId;
+  label: string;
+  description: string;
+  docs_url: string | null;
+  credentials: CredentialField[];
+  capabilities: Partial<Capabilities>;
+  /** Present when the server exposes mock mode for this source. */
+  mock_supported?: boolean;
+}
+
+export interface BridgeAccount {
+  id: string;
+  source: SourceId;
+  display_name: string;
+  remote_account_id: string | null;
+  status: AccountStatus;
+  last_error: string | null;
+  capabilities: Partial<Capabilities> | null;
+  created_at: string;
+  updated_at: string;
+  /** Servers may label simulated bridges explicitly. Never hide it. */
+  mock?: boolean;
+  mode?: string | null;
+}
+
+export interface SourcesResponse {
+  sources: SourceDefinition[];
+}
+
+export interface AccountsResponse {
+  accounts: BridgeAccount[];
+}
+
+export interface CreateAccountRequest {
+  source: SourceId;
+  display_name: string;
+  credentials: Record<string, string>;
+}
+
+export interface UpdateAccountRequest {
+  display_name?: string;
+}
+
+export interface PollOption {
+  id: string;
+  text: string;
+}
+
+export interface PollVote {
+  option_id: string;
+  voter_id: string;
+  voter_name?: string | null;
+  at: string;
+}
+
+export interface PollTotal {
+  option_id: string;
+  count: number;
+}
+
+export interface Poll {
+  id: string;
+  question: string;
+  options: PollOption[];
+  multiple: boolean;
+  anonymous: boolean;
+  expires_at: string | null;
+  closed: boolean;
+  native: boolean;
+  votes?: PollVote[];
+  totals?: PollTotal[];
+}
+
+export interface PollCreateRequest {
+  question: string;
+  options: string[];
+  multiple: boolean;
+  anonymous: boolean;
+  expires_at?: string;
+}
+
+export interface ChatActionPatch {
+  archived?: boolean;
+  pinned?: boolean;
+  muted?: boolean;
+  starred?: boolean;
+  labels?: string[];
+}
+
+export interface VoteRequest {
+  option_ids: string[];
+}
+
+/** Message additions. `kind` can be "poll" at runtime; the base union is old. */
+export type BetaMessage = Message & {
+  kind: Message["kind"] | "poll";
+  poll?: Poll | null;
+  thread_id?: string | null;
+  thread_reply_count?: number | null;
+  source?: SourceId;
+  account_id?: string | null;
+};
+
+export type BetaMessageCreate = {
+  text?: string;
+  media_ids?: string[];
+  reply_to?: string;
+  view_once?: boolean;
+  thread_id?: string | null;
+  poll?: PollCreateRequest;
+};
+
+export type BetaChat = Chat & {
+  account_id?: string | null;
+  pinned?: boolean | null;
+  starred?: boolean | null;
+  labels?: string[] | null;
+};
+
+export function chatFlags(chat: Chat): {
+  pinned: boolean;
+  starred: boolean;
+  labels: string[];
+} {
+  const extra = chat as BetaChat;
+  return {
+    pinned: extra.pinned === true,
+    starred: extra.starred === true,
+    labels: Array.isArray(extra.labels)
+      ? extra.labels.filter((label): label is string => typeof label === "string")
+      : [],
+  };
+}
+
+export type BetaReaction = Reaction & {
+  sender_name?: string | null;
+};
+
+export function isSourceId(value: unknown): value is SourceId {
+  return (
+    typeof value === "string" &&
+    (SOURCE_IDS as readonly string[]).includes(value)
+  );
+}
+
+export function isAccountStatus(value: unknown): value is AccountStatus {
+  return (
+    typeof value === "string" &&
+    (ACCOUNT_STATUSES as readonly string[]).includes(value)
+  );
+}
+
+/** Read the source from a chat without forcing old chats to be upgraded. */
+export function chatSourceId(chat: Chat): SourceId {
+  const raw = (chat as BetaChat & { source?: unknown }).source;
+  return isSourceId(raw) ? raw : "whatsapp";
+}
+
+export function chatAccountId(chat: Chat): string | null {
+  const raw = (chat as BetaChat).account_id;
+  return typeof raw === "string" && raw.trim() ? raw : null;
+}
+
+export function messageSource(message: Message): SourceId | null {
+  const raw = (message as BetaMessage).source;
+  return isSourceId(raw) ? raw : null;
+}
+
+export function messageAccountId(message: Message): string | null {
+  const raw = (message as BetaMessage).account_id;
+  return typeof raw === "string" && raw.trim() ? raw : null;
+}
+
+export function messageThreadId(message: Message): string | null {
+  const raw = (message as BetaMessage).thread_id;
+  return typeof raw === "string" && raw.trim() ? raw : null;
+}
+
+export function messagePoll(message: Message): Poll | null {
+  const poll = (message as BetaMessage).poll;
+  return poll && typeof poll === "object" ? poll : null;
+}
+
+export function isMockAccount(account: BridgeAccount | null | undefined): boolean {
+  if (!account) return false;
+  if (account.mock === true) return true;
+  const mode = account.mode?.toLowerCase().trim();
+  return mode === "mock" || mode === "simulated" || mode === "simulation";
+}
+
+export function isPollMessage(message: Message): boolean {
+  return messagePoll(message) !== null || (message.kind as string) === "poll";
+}
+
+/** Tolerate either `{ accounts }` or a bare array from an early server. */
+export function unwrapAccounts(value: unknown): BridgeAccount[] | null {
+  if (Array.isArray(value)) return value as BridgeAccount[];
+  if (value && typeof value === "object" && Array.isArray((value as AccountsResponse).accounts)) {
+    return (value as AccountsResponse).accounts;
+  }
+  return null;
+}
+
+export function unwrapSources(value: unknown): SourceDefinition[] | null {
+  if (Array.isArray(value)) return value as SourceDefinition[];
+  if (value && typeof value === "object" && Array.isArray((value as SourcesResponse).sources)) {
+    return (value as SourcesResponse).sources;
+  }
+  return null;
+}
+
+export function unwrapAccount(value: unknown): BridgeAccount | null {
+  if (!value || typeof value !== "object") return null;
+  if (typeof (value as BridgeAccount).id === "string") {
+    return value as BridgeAccount;
+  }
+  const nested = (value as { account?: unknown }).account;
+  if (nested && typeof nested === "object" && typeof (nested as BridgeAccount).id === "string") {
+    return nested as BridgeAccount;
+  }
+  return null;
+}
+
+export function unwrapMessage(value: unknown): BetaMessage | null {
+  if (!value || typeof value !== "object") return null;
+  if (typeof (value as BetaMessage).id === "string") {
+    return value as BetaMessage;
+  }
+  const nested = (value as { message?: unknown }).message;
+  if (nested && typeof nested === "object" && typeof (nested as BetaMessage).id === "string") {
+    return nested as BetaMessage;
+  }
+  return null;
+}
+
+export function unwrapPoll(value: unknown): Poll | null {
+  if (!value || typeof value !== "object") return null;
+  if (Array.isArray((value as Poll).options)) return value as Poll;
+  const nested = (value as { poll?: unknown }).poll;
+  if (nested && typeof nested === "object" && Array.isArray((nested as Poll).options)) {
+    return nested as Poll;
+  }
+  return null;
+}

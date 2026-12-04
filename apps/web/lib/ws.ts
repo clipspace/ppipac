@@ -2,13 +2,60 @@ import { API_BASE_PATH } from "@ppipac/contracts";
 import type { WsEvent } from "@ppipac/contracts";
 
 import { API_ORIGIN } from "@/lib/api";
+import type {
+  AccountStatus,
+  BetaMessage,
+  BridgeAccount,
+  Poll,
+  SourceId,
+} from "@/lib/beta";
 
 /** Vault events are announced by the backend but are not in the published type union yet. */
 export type VaultEvent =
   | { type: "vault.locked"; data: Record<string, unknown> }
   | { type: "vault.unlocked"; data: Record<string, unknown> };
 
-export type RealtimeEvent = WsEvent | VaultEvent;
+export interface AccountUpdatedEvent {
+  type: "account.updated";
+  data: {
+    account?: BridgeAccount;
+    account_id?: string;
+    source?: SourceId;
+    status?: AccountStatus;
+    last_error?: string | null;
+    display_name?: string;
+  };
+}
+
+export interface ConnectionEvent {
+  type: "connection";
+  data: {
+    account_id?: string;
+    source?: SourceId;
+    status?: AccountStatus;
+    connected?: boolean;
+    last_error?: string | null;
+    qr?: string | null;
+    expires_at?: string | null;
+  };
+}
+
+export interface PollUpdatedEvent {
+  type: "poll.updated";
+  data: {
+    message?: BetaMessage;
+    chat_id?: string;
+    message_id?: string;
+    poll?: Poll;
+  };
+}
+
+export type RealtimeEvent =
+  | WsEvent
+  | VaultEvent
+  | AccountUpdatedEvent
+  | ConnectionEvent
+  | PollUpdatedEvent;
 
 export type RealtimeConnection =
   | "idle"

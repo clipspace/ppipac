@@ -75,13 +75,10 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
   return (
     <ControlRoomContext.Provider value={contextValue}>
       <div className="app-shell">
-        <StatusSpine onLock={handleLock} onOpenWhatsApp={openWhatsApp} />
+        <StatusSpine onLock={handleLock} />
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <MobileBar
-            onOpenStatus={() => setStatusOpen(true)}
-            onOpenWhatsApp={openWhatsApp}
-          />
+          <MobileBar onOpenStatus={() => setStatusOpen(true)} />
 
           {!online ? (
             <div className="flex shrink-0 items-center gap-2 border-b border-rule bg-paper-sunk px-4 py-2 text-xs text-ink">
@@ -104,7 +101,6 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
           open={statusOpen}
           onClose={() => setStatusOpen(false)}
           onLock={handleLock}
-          onOpenWhatsApp={openWhatsApp}
         />
       </div>
     </ControlRoomContext.Provider>

@@ -29,6 +29,24 @@ import {
   type WhatsAppStatus,
 } from "@ppipac/contracts";
 
+import {
+  unwrapAccount,
+  unwrapMessage,
+  unwrapPoll,
+  unwrapSources,
+  type BetaMessage,
+  type BetaMessageCreate,
+  type BridgeAccount,
+  type ChatActionPatch,
+  type CreateAccountRequest,
+  type Poll,
+  type PollCreateRequest,
+  type SourceDefinition,
+  type SourceId,
+  type UpdateAccountRequest,
+  type VoteRequest,
+} from "@/lib/beta";
+
 export const API_ORIGIN = (
   process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8080"
 ).replace(/\/+$/, "");
@@ -45,6 +63,7 @@ export type ApiErrorKind =
   | "gone"
   | "payload_too_large"
   | "bridge_unavailable"
+  | "unsupported"
   | "server_unreachable"
   | "internal_error"
   | "unknown";
@@ -55,11 +74,13 @@ const STATUS_KIND: Record<number, ApiErrorKind> = {
   401: "unauthorized",
   403: "forbidden",
   404: "not_found",
+  405: "unsupported",
   409: "conflict",
   410: "gone",
   413: "payload_too_large",
   423: "locked",
   500: "internal_error",
+  501: "unsupported",
   502: "bridge_unavailable",
   503: "server_unreachable",
   504: "server_unreachable",
@@ -87,11 +108,23 @@ export class ApiError extends Error {
 
   /** A short line suitable for inline UI copy. */
   get displayMessage(): string {
+    if (this.code === "unsupported_capability") {
+      return "This source does not support that action.";
+    }
+    if (this.code === "account_not_found") {
+      return "That account is no longer connected.";
+    }
+    if (this.code === "poll_closed") {
+      return "This poll is closed.";
+    }
+    if (this.code === "already_voted") {
+      return "You have already voted in this poll.";
+    }
     switch (this.kind) {
       case "unauthorized":
         return "Your session has ended. Sign in again.";
       case "forbidden":
-        return "This action is not allowed on this account.";
+        return this.message || "This action is not allowed on this account.";
       case "not_found":
         return "That item is no longer here.";
       case "conflict":
@@ -105,7 +138,9 @@ export class ApiError extends Error {
       case "payload_too_large":
         return "That file is larger than this server accepts.";
       case "bridge_unavailable":
-        return "The WhatsApp bridge is not reachable.";
+        return "The bridge for this source is not reachable.";
+      case "unsupported":
+        return "This server does not support that action yet.";
       case "server_unreachable":
         return "The server cannot be reached. Check that it is running.";
       case "internal_error":
@@ -230,6 +265,27 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 }
 
 /* ------------------------------------------------------------------------- */
+/* Small response helpers                                                    */
+/* ------------------------------------------------------------------------- */
+
+async function accountAction(
+  id: string,
+  action: "start" | "stop" | "logout",
+): Promise<BridgeAccount | null> {
+  const response = await request<unknown>(
+    `/accounts/${encodeURIComponent(id)}/${action}`,
+    { method: "POST" },
+  );
+  return unwrapAccount(response);
+}
+
+function requireMessage(value: unknown, message: string): BetaMessage {
+  const parsed = unwrapMessage(value);
+  if (!parsed) throw new ApiError(500, "invalid_response", message);
+  return parsed;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Auth                                                                      */
 /* ------------------------------------------------------------------------- */
 
@@ -307,23 +363,39 @@ export const api = {
   /* Chats                                                                   */
   /* ----------------------------------------------------------------------- */
 
-  listChats(signal?: AbortSignal): Promise<ChatsResponse> {
-    return request<ChatsResponse>("/chats", { signal });
+  listChats(
+    query: { source?: SourceId; account_id?: string } = {},
+    signal?: AbortSignal,
+  ): Promise<ChatsResponse> {
+    const params = new URLSearchParams();
+    if (query.source) params.set("source", query.source);
+    if (query.account_id) params.set("account_id", query.account_id);
+    const suffix = params.toString() ? `?${params.toString()}` : "";
+    return request<ChatsResponse>(`/chats${suffix}`, { signal });
   },
 
   getChat(id: string, signal?: AbortSignal): Promise<Chat> {
     return request<Chat>(`/chats/${encodeURIComponent(id)}`, { signal });
   },
 
+  /** Additive beta conversation settings. A 404/501 means the server is older. */
+  async updateChat(id: string, patch: ChatActionPatch): Promise<Chat> {
+    return request<Chat>(`/chats/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: patch,
+    });
+  },
+
   listMessages(
     chatId: string,
-    query: MessageListQuery = {},
+    query: MessageListQuery & { thread_id?: string } = {},
     signal?: AbortSignal,
   ): Promise<MessagePage> {
     const params = new URLSearchParams();
     if (query.before) params.set("before", query.before);
     if (query.limit) params.set("limit", String(query.limit));
     if (query.include_deleted) params.set("include_deleted", query.include_deleted);
+    if (query.thread_id) params.set("thread_id", query.thread_id);
     const suffix = params.toString() ? `?${params.toString()}` : "";
     return request<MessagePage>(
       `/chats/${encodeURIComponent(chatId)}/messages${suffix}`,
@@ -331,8 +403,11 @@ export const api = {
     );
   },
 
-  sendMessage(chatId: string, body: MessageCreate): Promise<Message> {
-    return request<Message>(`/chats/${encodeURIComponent(chatId)}/messages`, {
+  sendMessage(
+    chatId: string,
+    body: MessageCreate | BetaMessageCreate,
+  ): Promise<BetaMessage> {
+    return request<BetaMessage>(`/chats/${encodeURIComponent(chatId)}/messages`, {
       method: "POST",
       body,
     });
@@ -391,6 +466,130 @@ export const api = {
       if (isApiError(error) && [404, 405, 501].includes(error.status)) return;
       throw error;
     }
+  },
+
+  /* ----------------------------------------------------------------------- */
+  /* Sources and bridge accounts                                             */
+  /* ----------------------------------------------------------------------- */
+
+  async listSources(signal?: AbortSignal): Promise<SourceDefinition[]> {
+    const response = await request<unknown>("/sources", { signal });
+    const sources = unwrapSources(response);
+    if (!sources) {
+      throw new ApiError(500, "invalid_response", "The sources response was empty.");
+    }
+    return sources;
+  },
+
+  async listAccounts(signal?: AbortSignal): Promise<BridgeAccount[]> {
+    const response = await request<unknown>("/accounts", { signal });
+    const accounts = Array.isArray(response)
+      ? (response as BridgeAccount[])
+      : Array.isArray((response as { accounts?: unknown }).accounts)
+        ? ((response as { accounts: BridgeAccount[] }).accounts)
+        : null;
+    if (!accounts) {
+      throw new ApiError(500, "invalid_response", "The accounts response was empty.");
+    }
+    return accounts;
+  },
+
+  async createAccount(body: CreateAccountRequest): Promise<BridgeAccount> {
+    const response = await request<unknown>("/accounts", {
+      method: "POST",
+      body,
+    });
+    const account = unwrapAccount(response);
+    if (!account) {
+      throw new ApiError(500, "invalid_response", "The account response was empty.");
+    }
+    return account;
+  },
+
+  async startAccount(id: string): Promise<BridgeAccount | null> {
+    return accountAction(id, "start");
+  },
+
+  async stopAccount(id: string): Promise<BridgeAccount | null> {
+    return accountAction(id, "stop");
+  },
+
+  async logoutAccount(id: string): Promise<BridgeAccount | null> {
+    return accountAction(id, "logout");
+  },
+
+  async updateAccount(
+    id: string,
+    body: UpdateAccountRequest,
+  ): Promise<BridgeAccount> {
+    const response = await request<unknown>(`/accounts/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body,
+    });
+    const account = unwrapAccount(response);
+    if (!account) {
+      throw new ApiError(500, "invalid_response", "The account response was empty.");
+    }
+    return account;
+  },
+
+  async deleteAccount(id: string): Promise<void> {
+    await request<void>(`/accounts/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
+
+  /* ----------------------------------------------------------------------- */
+  /* Polls and reactions                                                     */
+  /* ----------------------------------------------------------------------- */
+
+  async createPoll(chatId: string, body: PollCreateRequest): Promise<BetaMessage> {
+    const response = await request<unknown>(
+      `/chats/${encodeURIComponent(chatId)}/polls`,
+      { method: "POST", body },
+    );
+    return requireMessage(response, "The poll response was empty.");
+  },
+
+  async getPoll(messageId: string): Promise<Poll> {
+    const response = await request<unknown>(
+      `/messages/${encodeURIComponent(messageId)}/poll`,
+    );
+    const poll = unwrapPoll(response);
+    if (!poll) {
+      throw new ApiError(500, "invalid_response", "The poll response was empty.");
+    }
+    return poll;
+  },
+
+  async votePoll(messageId: string, optionIds: string[]): Promise<Poll | null> {
+    const body: VoteRequest = { option_ids: optionIds };
+    const response = await request<unknown>(
+      `/messages/${encodeURIComponent(messageId)}/vote`,
+      { method: "POST", body },
+    );
+    return unwrapPoll(response);
+  },
+
+  async closePoll(messageId: string): Promise<Poll | null> {
+    const response = await request<unknown>(
+      `/messages/${encodeURIComponent(messageId)}/poll/close`,
+      { method: "POST" },
+    );
+    return unwrapPoll(response);
+  },
+
+  /**
+   * Reaction writes are not in the published beta server API.
+   * The server currently broadcasts/applies reaction events but exposes no
+   * public write endpoint; keep the UI honest instead of probing guesses.
+   */
+  async reactToMessage(_messageId: string, _emoji: string): Promise<BetaMessage | null> {
+    throw new ApiError(
+      501,
+      "not_implemented",
+      "Reaction writes are not available on this server yet.",
+    );
   },
 
   /* ----------------------------------------------------------------------- */

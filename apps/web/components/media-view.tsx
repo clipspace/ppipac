@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import type { Message } from "@ppipac/contracts";
 
 import { Button } from "@/components/ui/button";
@@ -9,6 +9,7 @@ import {
   EyeIcon,
   FileIcon,
   ImageIcon,
+  PauseIcon,
   PlayIcon,
 } from "@/components/ui/icons";
 import { ApiError, api } from "@/lib/api";
@@ -384,19 +385,23 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
           </p>
         </div>
       );
-    case "audio":
+    case "audio": {
+      const transcript =
+        message.raw_metadata &&
+        typeof message.raw_metadata.transcript === "string" &&
+        message.raw_metadata.transcript.trim()
+          ? message.raw_metadata.transcript.trim()
+          : null;
       return (
-        <div className="border border-rule bg-paper px-3 py-2">
-          <p className="mb-1 flex items-center gap-2 text-2xs text-moss">
-            <ImageIcon className="h-3.5 w-3.5" />
-            Voice message
-            {media.duration_ms ? ` · ${formatDuration(media.duration_ms)}` : ""}
-          </p>
-          <audio src={url} controls preload="metadata" className="w-full min-w-56" aria-label={description}>
-            <track kind="captions" />
-          </audio>
-        </div>
+        <VoicePlayer
+          url={url}
+          durationMs={media.duration_ms}
+          fileName={media.file_name}
+          description={description}
+          transcript={transcript}
+        />
       );
+    }
     default:
       return (
         <a href={url} download={media.file_name ?? undefined} className="text-sm underline">
@@ -404,6 +409,168 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
         </a>
       );
   }
+}
+
+function VoicePlayer({
+  url,
+  durationMs,
+  fileName,
+  description,
+  transcript,
+}: {
+  url: string;
+  durationMs: number | null;
+  fileName: string | null;
+  description: string;
+  transcript: string | null;
+}) {
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [current, setCurrent] = useState(0);
+  const [duration, setDuration] = useState(
+    durationMs && durationMs > 0 ? durationMs / 1000 : 0,
+  );
+  const [speed, setSpeed] = useState(1);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+
+  const bars = Array.from({ length: 42 }, (_, index) => 22 + ((index * 19) % 68));
+  const progress = duration > 0 ? Math.min(1, current / duration) : 0;
+
+  function toggle() {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (audio.paused) {
+      void audio.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
+    } else {
+      audio.pause();
+      setPlaying(false);
+    }
+  }
+
+  function seek(value: number) {
+    const audio = audioRef.current;
+    if (!audio || !Number.isFinite(value)) return;
+    audio.currentTime = value;
+    setCurrent(value);
+  }
+
+  function cycleSpeed() {
+    const next = speed === 1 ? 1.5 : speed === 1.5 ? 2 : 1;
+    setSpeed(next);
+    if (audioRef.current) audioRef.current.playbackRate = next;
+  }
+
+  return (
+    <div className="border border-rule bg-paper px-3 py-2">
+      <div className="flex items-center gap-2 text-2xs text-moss">
+        <span className="inline-flex items-center gap-1">
+          <ImageIcon className="h-3.5 w-3.5" />
+          Voice message
+        </span>
+        <span>·</span>
+        <span className="tabular-nums">
+          {formatClock(current)} / {formatClock(duration)}
+        </span>
+      </div>
+
+      <audio
+        ref={audioRef}
+        src={url}
+        preload="metadata"
+        aria-label={description}
+        onLoadedMetadata={(event) => {
+          const value = event.currentTarget.duration;
+          if (Number.isFinite(value) && value > 0) setDuration(value);
+        }}
+        onTimeUpdate={(event) => setCurrent(event.currentTarget.currentTime)}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => {
+          setPlaying(false);
+          setCurrent(0);
+        }}
+        className="sr-only"
+      />
+
+      <div className="mt-1.5 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={toggle}
+          className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-edge text-ink hover:bg-paper-sunk max-md:h-11 max-md:w-11"
+          aria-label={playing ? "Pause voice message" : "Play voice message"}
+        >
+          {playing ? <PauseIcon className="h-4 w-4" /> : <PlayIcon className="h-4 w-4" />}
+        </button>
+
+        <div className="relative min-w-0 flex-1">
+          <div className="flex h-8 items-center gap-[2px]" aria-hidden="true">
+            {bars.map((height, index) => (
+              <span
+                key={index}
+                className={`w-full ${
+                  index / bars.length <= progress ? "bg-ink" : "bg-rule"
+                }`}
+                style={{ height: `${height}%` }}
+              />
+            ))}
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={duration || 0}
+            step={0.05}
+            value={Math.min(current, duration || 0)}
+            onChange={(event: ChangeEvent<HTMLInputElement>) =>
+              seek(Number(event.target.value))
+            }
+            className="absolute inset-0 h-8 w-full cursor-pointer opacity-0"
+            aria-label="Seek voice message"
+          />
+        </div>
+
+        <button
+          type="button"
+          onClick={cycleSpeed}
+          className="min-h-8 shrink-0 rounded-control border border-rule px-1.5 text-2xs tabular-nums text-moss hover:border-edge hover:text-ink max-md:min-h-11"
+          aria-label={`Playback speed ${speed} times. Change speed.`}
+        >
+          {speed}x
+        </button>
+        <a
+          href={url}
+          download={fileName ?? "voice-message"}
+          className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink max-md:h-11 max-md:w-11"
+          aria-label="Download voice message"
+        >
+          <DownloadIcon className="h-4 w-4" />
+        </a>
+      </div>
+
+      {transcript ? (
+        <div className="mt-1.5 border-t border-rule pt-1.5">
+          <button
+            type="button"
+            onClick={() => setTranscriptOpen((value) => !value)}
+            aria-expanded={transcriptOpen}
+            className="text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
+          >
+            {transcriptOpen ? "Hide transcript" : "Show transcript"}
+          </button>
+          {transcriptOpen ? (
+            <p className="mt-1 text-xs leading-5 text-ink">{transcript}</p>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function formatClock(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const whole = Math.floor(seconds);
+  const minutes = Math.floor(whole / 60);
+  const rest = whole % 60;
+  return `${minutes}:${String(rest).padStart(2, "0")}`;
 }
 
 function RevealConfirm({

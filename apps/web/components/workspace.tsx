@@ -2,17 +2,28 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Chat, MediaRef, Message, MessageCreate } from "@ppipac/contracts";
+import type { Chat, MediaRef, Message } from "@ppipac/contracts";
 
 import { ChatList } from "@/components/chat-list";
 import { ComposerSendInput } from "@/components/composer";
-import { ControlRoom, useControlRoom } from "@/components/control-room";
+import { useConnections } from "@/components/connections-provider";
+import { ControlRoom } from "@/components/control-room";
 import { Conversation } from "@/components/conversation";
 import { DetailsDrawer } from "@/components/details-drawer";
+import { ThreadPanel } from "@/components/thread-panel";
 import { useAuth } from "@/components/providers";
 import { useRealtime } from "@/components/realtime-provider";
 import { useToast } from "@/components/ui/toast";
 import { api, isApiError } from "@/lib/api";
+import {
+  chatSourceId,
+  messageThreadId,
+  type BetaMessage,
+  type BetaMessageCreate,
+  type ChatActionPatch,
+  type Poll,
+  type PollCreateRequest,
+} from "@/lib/beta";
 import { mediaKindForFile } from "@/lib/media";
 import {
   applyDeleted,
@@ -34,13 +45,24 @@ interface WorkspaceProps {
 
 interface OutboxItem {
   chatId: string;
-  body: MessageCreate;
+  body: BetaMessageCreate;
 }
 
 function describeError(error: unknown): string {
   if (isApiError(error)) return error.displayMessage;
   if (error instanceof Error) return error.message;
   return "Something went wrong.";
+}
+
+function stored(message: BetaMessage): Message {
+  return message as Message;
+}
+
+function describeChatActionError(error: unknown): string {
+  if (isApiError(error) && [404, 405, 501].includes(error.status)) {
+    return "This server does not support conversation settings yet.";
+  }
+  return describeError(error);
 }
 
 export function Workspace({ chatId }: WorkspaceProps) {
@@ -54,7 +76,7 @@ export function Workspace({ chatId }: WorkspaceProps) {
 function WorkspaceBody({ chatId }: WorkspaceProps) {
   const { user, locked, lock } = useAuth();
   const { subscribe, readyCount } = useRealtime();
-  const { openWhatsApp } = useControlRoom();
+  const { accountForChat, capabilitiesForChat } = useConnections();
   const { pushToast } = useToast();
   const router = useRouter();
 
@@ -76,6 +98,11 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
   const [typing, setTyping] = useState(false);
   const [presence, setPresence] = useState<Record<string, boolean>>({});
 
+  const [threadParent, setThreadParent] = useState<Message | null>(null);
+  const [threadMessages, setThreadMessages] = useState<Message[]>([]);
+  const [threadLoading, setThreadLoading] = useState(false);
+  const [threadError, setThreadError] = useState<Error | null>(null);
+
   const outboxRef = useRef(new Map<string, OutboxItem>());
   const typingTimerRef = useRef<number | null>(null);
   const lastTypingSentRef = useRef(0);
@@ -86,11 +113,44 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
   chatsRef.current = chats;
   const messagesRef = useRef<Message[]>(messages);
   messagesRef.current = messages;
+  const threadParentRef = useRef<Message | null>(threadParent);
+  threadParentRef.current = threadParent;
 
   const activeChat = useMemo(
     () => chats.find((chat) => chat.id === chatId) ?? null,
     [chats, chatId],
   );
+  const activeSource = useMemo(
+    () => (activeChat ? chatSourceId(activeChat) : "whatsapp"),
+    [activeChat],
+  );
+  const activeAccount = useMemo(
+    () => accountForChat(activeChat),
+    [accountForChat, activeChat],
+  );
+  const activeCapabilities = useMemo(
+    () => capabilitiesForChat(activeChat),
+    [capabilitiesForChat, activeChat],
+  );
+  const mainMessages = useMemo(
+    () => messages.filter((message) => !messageThreadId(message)),
+    [messages],
+  );
+  const threadCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const message of messages) {
+      const threadId = messageThreadId(message);
+      if (!threadId) continue;
+      counts[threadId] = (counts[threadId] ?? 0) + 1;
+    }
+    for (const message of messages) {
+      const declared = (message as BetaMessage).thread_reply_count;
+      if (typeof declared === "number" && declared > (counts[message.id] ?? 0)) {
+        counts[message.id] = declared;
+      }
+    }
+    return counts;
+  }, [messages]);
 
   const loadChats = useCallback(async (silent = false) => {
     if (!silent) {
@@ -211,6 +271,9 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
   useEffect(() => {
     setDetailsOpen(window.matchMedia("(min-width: 1280px)").matches);
     setTyping(false);
+    setThreadParent(null);
+    setThreadMessages([]);
+    setThreadError(null);
   }, [chatId]);
 
   const loadOlder = useCallback(async () => {
@@ -231,7 +294,7 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
   }, [chatId, nextCursor, loadingOlder, pushToast]);
 
   const deliver = useCallback(
-    async (temporaryId: string, chatIdValue: string, body: MessageCreate) => {
+    async (temporaryId: string, chatIdValue: string, body: BetaMessageCreate) => {
       try {
         const saved = await api.sendMessage(chatIdValue, body);
         outboxRef.current.delete(temporaryId);
@@ -239,6 +302,11 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
           if (activeChatIdRef.current !== chatIdValue) return current;
           return replaceOptimistic(current, temporaryId, saved);
         });
+        if (saved.thread_id && saved.thread_id === threadParentRef.current?.id) {
+          setThreadMessages((current) =>
+            replaceOptimistic(current, temporaryId, saved),
+          );
+        }
         setPreviews((current) => ({
           ...current,
           [chatIdValue]: messageSnippet(saved),
@@ -259,6 +327,11 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
         if (isApiError(error) && error.status === 401) return;
         setMessages((current) =>
           activeChatIdRef.current === chatIdValue
+            ? markOptimisticFailed(current, temporaryId)
+            : current,
+        );
+        setThreadMessages((current) =>
+          threadParentRef.current
             ? markOptimisticFailed(current, temporaryId)
             : current,
         );
@@ -283,7 +356,7 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
       if (input.file) {
         try {
           mediaRef = await api.uploadMedia(input.file, {
-            kind: mediaKindForFile(input.file),
+            kind: input.kind ?? mediaKindForFile(input.file),
             viewOnce: input.viewOnce,
             onProgress: input.onProgress,
           });
@@ -295,11 +368,13 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
       }
 
       const text = input.text.trim();
+      const threadId = input.threadId ?? null;
       const common = {
         ...(input.replyTo ? { reply_to: input.replyTo } : {}),
         ...(input.viewOnce ? { view_once: true } : {}),
+        ...(threadId ? { thread_id: threadId } : {}),
       };
-      const body: MessageCreate = mediaRef
+      const body: BetaMessageCreate = mediaRef
         ? {
             media_ids: [mediaRef.id],
             ...(text ? { text } : {}),
@@ -308,7 +383,7 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
         : { text, ...common };
 
       const temporaryId = `local:${crypto.randomUUID()}`;
-      const optimistic: Message = {
+      const optimistic: BetaMessage = {
         id: temporaryId,
         chat_id: chatId,
         sender_id: user.id,
@@ -327,13 +402,23 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
         reactions: [],
         status: "pending",
         raw_metadata: null,
+        source: activeSource,
+        account_id: activeAccount?.id ?? null,
+        ...(threadId ? { thread_id: threadId } : {}),
       };
 
       setMessages((current) =>
         activeChatIdRef.current === chatId
-          ? upsertMessage(current, optimistic)
+          ? upsertMessage(current, stored(optimistic))
           : current,
       );
+      if (threadId) {
+        setThreadMessages((current) =>
+          threadParentRef.current?.id === threadId
+            ? upsertMessage(current, stored(optimistic))
+            : current,
+        );
+      }
       setPreviews((current) => ({ ...current, [chatId]: messageSnippet(optimistic) }));
       setChats((current) =>
         current.map((chat) =>
@@ -350,7 +435,7 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
       void deliver(temporaryId, chatId, body);
       return true;
     },
-    [chatId, deliver, locked, pushToast, user],
+    [activeAccount?.id, activeSource, chatId, deliver, locked, pushToast, user],
   );
 
   const retryMessage = useCallback(
@@ -361,6 +446,7 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
         return;
       }
       setMessages((current) => markOptimisticPending(current, message.id));
+      setThreadMessages((current) => markOptimisticPending(current, message.id));
       void deliver(message.id, item.chatId, item.body);
     },
     [deliver, pushToast],
@@ -375,6 +461,7 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
             ? upsertMessage(current, updated)
             : current,
         );
+        setThreadMessages((current) => upsertMessage(current, updated));
         setPreviews((current) => ({
           ...current,
           [updated.chat_id]: messageSnippet(updated),
@@ -392,6 +479,9 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
       if (isOptimisticId(message.id)) {
         outboxRef.current.delete(message.id);
         setMessages((current) => current.filter((item) => item.id !== message.id));
+        setThreadMessages((current) =>
+          current.filter((item) => item.id !== message.id),
+        );
         pushToast({ message: "Unsent message discarded.", tone: "success" });
         return;
       }
@@ -402,6 +492,7 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
             ? upsertMessage(current, updated)
             : current,
         );
+        setThreadMessages((current) => upsertMessage(current, updated));
         pushToast({
           message: forEveryone ? "Deleted for everyone." : "Deleted for you.",
           tone: "success",
@@ -422,6 +513,7 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
             ? upsertMessage(current, updated)
             : current,
         );
+        setThreadMessages((current) => upsertMessage(current, updated));
         pushToast({ message: "Archived content revealed.", tone: "success" });
       } catch (error) {
         throw new Error(describeError(error));
@@ -432,7 +524,177 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
 
   const updateMessage = useCallback((message: Message) => {
     setMessages((current) => upsertMessage(current, message));
+    setThreadMessages((current) => upsertMessage(current, message));
   }, []);
+
+  const reactToMessage = useCallback(
+    async (message: Message, emoji: string) => {
+      try {
+        const updated = await api.reactToMessage(message.id, emoji);
+        if (updated) updateMessage(updated);
+      } catch (error) {
+        throw new Error(describeError(error));
+      }
+    },
+    [updateMessage],
+  );
+
+  const applyPoll = useCallback(
+    (message: Message, poll: Poll) => {
+      updateMessage({ ...(message as BetaMessage), poll } as Message);
+    },
+    [updateMessage],
+  );
+
+  const votePoll = useCallback(
+    async (message: Message, optionIds: string[]) => {
+      try {
+        const updated = await api.votePoll(message.id, optionIds);
+        applyPoll(message, updated ?? (await api.getPoll(message.id)));
+        pushToast({ message: "Vote recorded.", tone: "success" });
+      } catch (error) {
+        throw new Error(describeError(error));
+      }
+    },
+    [applyPoll, pushToast, updateMessage],
+  );
+
+  const closePoll = useCallback(
+    async (message: Message) => {
+      try {
+        const updated = await api.closePoll(message.id);
+        applyPoll(message, updated ?? (await api.getPoll(message.id)));
+        pushToast({ message: "Poll closed.", tone: "success" });
+      } catch (error) {
+        throw new Error(describeError(error));
+      }
+    },
+    [applyPoll, pushToast, updateMessage],
+  );
+
+  const createPoll = useCallback(
+    async (request: PollCreateRequest) => {
+      if (!chatId) throw new Error("Choose a conversation first.");
+      try {
+        const saved = await api.createPoll(chatId, request);
+        updateMessage(saved);
+        setPreviews((current) => ({
+          ...current,
+          [chatId]: messageSnippet(saved),
+        }));
+        setChats((current) =>
+          current.map((chat) =>
+            chat.id === chatId
+              ? { ...chat, last_message_at: saved.timestamp, unread_count: 0 }
+              : chat,
+          ),
+        );
+      } catch (error) {
+        throw new Error(describeError(error));
+      }
+    },
+    [chatId, updateMessage],
+  );
+
+  const openThread = useCallback(
+    async (message: Message) => {
+      setThreadParent(message);
+      setDetailsOpen(false);
+      setThreadError(null);
+      setThreadMessages(
+        messagesRef.current.filter(
+          (entry) => messageThreadId(entry) === message.id,
+        ),
+      );
+      if (!chatId) return;
+      setThreadLoading(true);
+      try {
+        const page = await api.listMessages(chatId, {
+          limit: 100,
+          thread_id: message.id,
+        });
+        const replies = page.messages.filter(
+          (entry) => messageThreadId(entry) === message.id,
+        );
+        setThreadMessages((current) => mergeOlderMessages(current, replies));
+      } catch (error) {
+        // A server without thread filtering still returns the conversation;
+        // the client filters it above. Only a real failure is shown.
+        if (!isApiError(error) || ![404, 405, 501].includes(error.status)) {
+          setThreadError(error instanceof Error ? error : new Error(String(error)));
+        }
+      } finally {
+        setThreadLoading(false);
+      }
+    },
+    [chatId],
+  );
+
+  const closeThread = useCallback(() => {
+    setThreadParent(null);
+    setThreadMessages([]);
+    setThreadError(null);
+  }, []);
+
+  const updateChat = useCallback(
+    async (patch: ChatActionPatch) => {
+      if (!chatId) return;
+      try {
+        const updated = await api.updateChat(chatId, patch);
+        setChats((current) =>
+          current.map((chat) =>
+            chat.id === updated.id ? { ...chat, ...updated } : chat,
+          ),
+        );
+      } catch (error) {
+        throw new Error(describeChatActionError(error));
+      }
+    },
+    [chatId],
+  );
+
+  const exportChat = useCallback(() => {
+    if (!activeChat) return;
+    const payload = {
+      exported_at: new Date().toISOString(),
+      chat: {
+        id: activeChat.id,
+        title: activeChat.title,
+        kind: activeChat.kind,
+        source: activeSource,
+        account: activeAccount?.display_name ?? null,
+      },
+      note: "Only messages loaded in this tab are included.",
+      messages: messages.map((message) => ({
+        id: message.id,
+        timestamp: message.timestamp,
+        direction: message.direction,
+        sender_id: message.sender_id,
+        kind: message.kind,
+        text: message.text,
+        edited_at: message.edited_at,
+        deleted: message.deleted,
+        reply_to: message.reply_to,
+        thread_id: messageThreadId(message),
+        reactions: message.reactions,
+        media: message.media,
+        poll: (message as BetaMessage).poll ?? null,
+      })),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    const safe = activeChat.title.replace(/[^a-z0-9-_]+/gi, "-").slice(0, 60);
+    anchor.href = url;
+    anchor.download = `${safe || "conversation"}-${new Date()
+      .toISOString()
+      .slice(0, 10)}.json`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+    pushToast({ message: "Loaded conversation exported.", tone: "success" });
+  }, [activeAccount?.display_name, activeChat, activeSource, messages, pushToast]);
 
   const sendTyping = useCallback(() => {
     if (!chatId) return;
@@ -452,6 +714,7 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
         case "message.new": {
           const message = event.data.message;
           const isActive = message.chat_id === chatId;
+          const messageThread = messageThreadId(message);
           setPreviews((current) => ({
             ...current,
             [message.chat_id]: messageSnippet(message),
@@ -479,12 +742,36 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
             setMessages((current) => upsertMessage(current, message));
             if (message.direction === "incoming") void markRead(message.chat_id);
           }
+          if (
+            messageThread &&
+            messageThread === threadParentRef.current?.id
+          ) {
+            setThreadMessages((current) => upsertMessage(current, message));
+          }
+
+          // In-app notification for another conversation, while the app is open.
+          if (!isActive && message.direction === "incoming") {
+            const chat = chatsRef.current.find((entry) => entry.id === message.chat_id);
+            if (chat && !chat.muted && document.visibilityState === "visible") {
+              pushToast({
+                message: `${chat.title}: ${messageSnippet(message)}`,
+                tone: "info",
+                action: {
+                  label: "Open conversation",
+                  onClick: () => router.push(`/app/chat/${message.chat_id}`),
+                },
+              });
+            }
+          }
           break;
         }
         case "message.updated": {
           const message = event.data.message;
           if (message.chat_id === chatId) {
             setMessages((current) => upsertMessage(current, message));
+          }
+          if (messageThreadId(message) === threadParentRef.current?.id) {
+            setThreadMessages((current) => upsertMessage(current, message));
           }
           const chat = chatsRef.current.find((item) => item.id === message.chat_id);
           const isLatest =
@@ -513,6 +800,7 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
               }));
             }
           }
+          setThreadMessages((current) => applyDeleted(current, event.data));
           break;
         }
         case "chat.updated": {
@@ -527,6 +815,9 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
         case "receipt": {
           if (event.data.chat_id === chatId) {
             setMessages((current) =>
+              applyReceipt(current, event.data.message_ids, event.data.status),
+            );
+            setThreadMessages((current) =>
               applyReceipt(current, event.data.message_ids, event.data.status),
             );
           }
@@ -552,11 +843,35 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
           }
           break;
         }
+        case "poll.updated": {
+          const data = event.data;
+          const updated = data.message;
+          if (updated) {
+            if (updated.chat_id === chatId) updateMessage(updated);
+            return;
+          }
+          if (!data.message_id || !data.poll) return;
+          const current = messagesRef.current.find(
+            (message) => message.id === data.message_id,
+          );
+          if (current) applyPoll(current, data.poll);
+          break;
+        }
         default:
           break;
       }
     });
-  }, [subscribe, chatId, markRead, loadChats, user?.id]);
+  }, [
+    subscribe,
+    chatId,
+    markRead,
+    loadChats,
+    user?.id,
+    pushToast,
+    updateMessage,
+    applyPoll,
+    router,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -569,8 +884,11 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
   const chatForDetails = activeChat;
 
   function handleBack() {
+    closeThread();
     router.push("/app");
   }
+
+  const rightOpen = Boolean(threadParent) || Boolean(detailsOpen && chatForDetails);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -578,8 +896,8 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
 
       <div
         className={`grid min-h-0 flex-1 md:grid-cols-[18.75rem_minmax(0,1fr)] ${
-          detailsOpen && chatForDetails
-            ? "xl:grid-cols-[20rem_minmax(0,1fr)_18.75rem]"
+          rightOpen
+            ? "xl:grid-cols-[20rem_minmax(0,1fr)_22rem]"
             : "xl:grid-cols-[20rem_minmax(0,1fr)]"
         }`}
       >
@@ -591,7 +909,6 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
             activeId={chatId}
             previews={previews}
             onRetry={() => void loadChats()}
-            onOpenWhatsApp={openWhatsApp}
             className="w-full"
           />
         </div>
@@ -601,7 +918,7 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
             chat={activeChat}
             chatId={chatId}
             chatsLoading={chatsLoading}
-            messages={messagesChatId === chatId ? messages : []}
+            messages={mainMessages}
             loading={messagesLoading || Boolean(chatId && messagesChatId !== chatId)}
             loadingOlder={loadingOlder}
             hasMore={hasMore}
@@ -609,6 +926,11 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
             catalogError={chatsError}
             typing={Boolean(typing)}
             online={chatId ? Boolean(presence[chatId]) : false}
+            source={activeSource}
+            account={activeAccount}
+            capabilities={activeCapabilities}
+            currentUserId={user?.id ?? ""}
+            threadCounts={threadCounts}
             onBack={handleBack}
             onLoadOlder={loadOlder}
             onRetry={() => {
@@ -622,26 +944,67 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
             onRetryMessage={retryMessage}
             onUpdated={updateMessage}
             onTyping={sendTyping}
-            onToggleDetails={() => setDetailsOpen((value) => !value)}
+            onToggleDetails={() => {
+              closeThread();
+              setDetailsOpen((value) => !value);
+            }}
             detailsOpen={detailsOpen}
-            onOpenWhatsApp={openWhatsApp}
+            onOpenSources={() => router.push("/app/sources")}
+            onReact={reactToMessage}
+            onVotePoll={votePoll}
+            onClosePoll={closePoll}
+            onOpenThread={(message) => void openThread(message)}
+            onCreatePoll={createPoll}
           />
         </div>
 
-        {detailsOpen && chatForDetails ? (
+        {rightOpen ? (
           <>
             <div
               aria-hidden="true"
-              onClick={() => setDetailsOpen(false)}
+              onClick={() => {
+                closeThread();
+                setDetailsOpen(false);
+              }}
               className="fixed inset-0 z-30 bg-[color-mix(in_srgb,#0a120c_30%,transparent)] xl:hidden"
             />
-            <DetailsDrawer
-              chat={chatForDetails}
-              open={detailsOpen}
-              onClose={() => setDetailsOpen(false)}
-              onLock={lock}
-              onOpenWhatsApp={openWhatsApp}
-            />
+            {threadParent && chatForDetails ? (
+              <ThreadPanel
+                chat={chatForDetails}
+                parent={threadParent}
+                messages={threadMessages}
+                loading={threadLoading}
+                error={threadError}
+                capabilities={activeCapabilities}
+                source={activeSource}
+                currentUserId={user?.id ?? ""}
+                onClose={closeThread}
+                onSend={sendMessage}
+                onSaveEdit={saveEdit}
+                onDelete={deleteMessage}
+                onReveal={revealMessage}
+                onRetry={retryMessage}
+                onUpdated={updateMessage}
+                onReact={reactToMessage}
+                onTyping={sendTyping}
+              />
+            ) : detailsOpen && chatForDetails ? (
+              <DetailsDrawer
+                chat={chatForDetails}
+                open={detailsOpen}
+                onClose={() => setDetailsOpen(false)}
+                onLock={lock}
+                onManageSources={() => {
+                  closeThread();
+                  router.push("/app/sources");
+                }}
+                source={activeSource}
+                account={activeAccount}
+                capabilities={activeCapabilities}
+                onUpdateChat={updateChat}
+                onExport={exportChat}
+              />
+            ) : null}
           </>
         ) : null}
       </div>

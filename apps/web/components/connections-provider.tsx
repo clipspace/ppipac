@@ -1,0 +1,307 @@
+"use client";
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
+import type { Chat } from "@ppipac/contracts";
+
+import { useAuth } from "@/components/providers";
+import { useRealtime } from "@/components/realtime-provider";
+import { api, isApiError } from "@/lib/api";
+import {
+  isAccountStatus,
+  isSourceId,
+  chatAccountId,
+  chatSourceId,
+  type AccountStatus,
+  type BridgeAccount,
+  type Capabilities,
+  type SourceDefinition,
+  type SourceId,
+} from "@/lib/beta";
+import { resolveCapabilities, SOURCE_LABELS } from "@/lib/capabilities";
+import { FALLBACK_SOURCES, mergeSourceDefinitions } from "@/lib/sources";
+import type { RealtimeEvent } from "@/lib/ws";
+
+interface ConnectionsContextValue {
+  sources: SourceDefinition[];
+  accounts: BridgeAccount[];
+  loading: boolean;
+  error: string | null;
+  /** `GET /sources` answered. */
+  sourcesAvailable: boolean;
+  /** `GET /accounts` answered. */
+  accountsAvailable: boolean;
+  refresh: () => Promise<void>;
+  sourceById: (source: SourceId) => SourceDefinition;
+  accountsForSource: (source: SourceId) => BridgeAccount[];
+  accountById: (id: string | null | undefined) => BridgeAccount | null;
+  accountForChat: (chat: Chat | null) => BridgeAccount | null;
+  capabilitiesFor: (
+    source: SourceId,
+    accountId?: string | null,
+  ) => Capabilities;
+  capabilitiesForChat: (chat: Chat | null) => Capabilities;
+  upsertAccount: (account: BridgeAccount) => void;
+  removeAccount: (id: string) => void;
+}
+
+const ConnectionsContext = createContext<ConnectionsContextValue | null>(null);
+
+export function useConnections(): ConnectionsContextValue {
+  const value = useContext(ConnectionsContext);
+  if (!value) {
+    throw new Error("useConnections must be used inside ConnectionsProvider");
+  }
+  return value;
+}
+
+function optionalError(error: unknown): boolean {
+  return (
+    isApiError(error) &&
+    ([404, 405, 501].includes(error.status) ||
+      error.code === "not_implemented" ||
+      error.code === "unsupported_capability")
+  );
+}
+
+function readableError(error: unknown): string {
+  if (isApiError(error)) {
+    if ([401, 423].includes(error.status)) return "";
+    return error.displayMessage;
+  }
+  if (error instanceof Error) return error.message;
+  return "The source list could not be read.";
+}
+
+function normalizeAccountStatus(value: unknown): AccountStatus | null {
+  if (isAccountStatus(value)) return value;
+  if (value === true) return "connected";
+  if (value === false) return "disconnected";
+  return null;
+}
+
+export function ConnectionsProvider({ children }: { children: React.ReactNode }) {
+  const { status } = useAuth();
+  const { subscribe } = useRealtime();
+  const enabled = status === "unlocked";
+
+  const [sources, setSources] = useState<SourceDefinition[]>(FALLBACK_SOURCES);
+  const [accounts, setAccounts] = useState<BridgeAccount[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [sourcesAvailable, setSourcesAvailable] = useState(false);
+  const [accountsAvailable, setAccountsAvailable] = useState(false);
+
+  const refresh = useCallback(async () => {
+    if (!enabled) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    const [sourceResult, accountResult] = await Promise.allSettled([
+      api.listSources(),
+      api.listAccounts(),
+    ]);
+
+    let nextError: string | null = null;
+    let sourceOk = false;
+    let accountOk = false;
+
+    if (sourceResult.status === "fulfilled") {
+      sourceOk = true;
+      setSources(mergeSourceDefinitions(sourceResult.value));
+    } else if (!optionalError(sourceResult.reason)) {
+      nextError = readableError(sourceResult.reason) || nextError;
+    }
+
+    if (accountResult.status === "fulfilled") {
+      accountOk = true;
+      setAccounts(accountResult.value);
+    } else if (!optionalError(accountResult.reason)) {
+      nextError = readableError(accountResult.reason) || nextError;
+    }
+
+    setSourcesAvailable(sourceOk);
+    setAccountsAvailable(accountOk);
+    setError(nextError);
+    setLoading(false);
+  }, [enabled]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  // Reconnect after a WebSocket reconnect so status is not stale.
+  const { readyCount } = useRealtime();
+  useEffect(() => {
+    if (readyCount <= 1) return;
+    void refresh();
+  }, [readyCount, refresh]);
+
+  const upsertAccount = useCallback((account: BridgeAccount) => {
+    setAccounts((current) => {
+      const index = current.findIndex((entry) => entry.id === account.id);
+      if (index === -1) return [...current, account];
+      const next = [...current];
+      next[index] = { ...current[index], ...account };
+      return next;
+    });
+  }, []);
+
+  const removeAccount = useCallback((id: string) => {
+    setAccounts((current) => current.filter((entry) => entry.id !== id));
+  }, []);
+
+  useEffect(() => {
+    return subscribe((event: RealtimeEvent) => {
+      if (event.type === "account.updated") {
+        const data = event.data;
+        if (data.account) {
+          upsertAccount(data.account);
+          return;
+        }
+        if (!data.account_id) return;
+        const statusValue = normalizeAccountStatus(data.status);
+        setAccounts((current) =>
+          current.map((entry) => {
+            if (entry.id !== data.account_id) return entry;
+            return {
+              ...entry,
+              status: statusValue ?? entry.status,
+              last_error:
+                data.last_error === undefined ? entry.last_error : data.last_error,
+              display_name: data.display_name ?? entry.display_name,
+              source: isSourceId(data.source) ? data.source : entry.source,
+              updated_at: new Date().toISOString(),
+            };
+          }),
+        );
+        return;
+      }
+
+      if (event.type === "connection") {
+        const data = event.data;
+        if (!data.account_id) return;
+        const statusValue =
+          normalizeAccountStatus(data.status) ??
+          normalizeAccountStatus(data.connected);
+        if (!statusValue && data.last_error === undefined) return;
+        setAccounts((current) =>
+          current.map((entry) => {
+            if (entry.id !== data.account_id) return entry;
+            return {
+              ...entry,
+              status: statusValue ?? entry.status,
+              last_error:
+                data.last_error === undefined ? entry.last_error : data.last_error,
+              updated_at: new Date().toISOString(),
+            };
+          }),
+        );
+      }
+    });
+  }, [subscribe, upsertAccount]);
+
+  const sourceById = useCallback(
+    (source: SourceId): SourceDefinition =>
+      sources.find((entry) => entry.id === source) ??
+      FALLBACK_SOURCES.find((entry) => entry.id === source) ??
+      FALLBACK_SOURCES[0]!,
+    [sources],
+  );
+
+  const accountsForSource = useCallback(
+    (source: SourceId) => accounts.filter((account) => account.source === source),
+    [accounts],
+  );
+
+  const accountById = useCallback(
+    (id: string | null | undefined) =>
+      id ? accounts.find((account) => account.id === id) ?? null : null,
+    [accounts],
+  );
+
+  const accountForChat = useCallback(
+    (chat: Chat | null) => {
+      if (!chat) return null;
+      const direct = accountById(chatAccountId(chat));
+      if (direct) return direct;
+      const source = chatSourceId(chat);
+      const candidates = accounts.filter((account) => account.source === source);
+      return candidates.length === 1 ? candidates[0]! : null;
+    },
+    [accountById, accounts],
+  );
+
+  const capabilitiesFor = useCallback(
+    (source: SourceId, accountId?: string | null) =>
+      resolveCapabilities(source, accountById(accountId), sourceById(source)),
+    [accountById, sourceById],
+  );
+
+  const capabilitiesForChat = useCallback(
+    (chat: Chat | null) =>
+      chat
+        ? resolveCapabilities(
+            chatSourceId(chat),
+            accountForChat(chat),
+            sourceById(chatSourceId(chat)),
+          )
+        : resolveCapabilities("whatsapp", null, sourceById("whatsapp")),
+    [accountForChat, sourceById],
+  );
+
+  const value = useMemo<ConnectionsContextValue>(
+    () => ({
+      sources,
+      accounts,
+      loading,
+      error,
+      sourcesAvailable,
+      accountsAvailable,
+      refresh,
+      sourceById,
+      accountsForSource,
+      accountById,
+      accountForChat,
+      capabilitiesFor,
+      capabilitiesForChat,
+      upsertAccount,
+      removeAccount,
+    }),
+    [
+      sources,
+      accounts,
+      loading,
+      error,
+      sourcesAvailable,
+      accountsAvailable,
+      refresh,
+      sourceById,
+      accountsForSource,
+      accountById,
+      accountForChat,
+      capabilitiesFor,
+      capabilitiesForChat,
+      upsertAccount,
+      removeAccount,
+    ],
+  );
+
+  return (
+    <ConnectionsContext.Provider value={value}>
+      {children}
+    </ConnectionsContext.Provider>
+  );
+}
+
+/** Used by the source rail when a chat predates the source field. */
+export function sourceLabelFor(source: SourceId): string {
+  return SOURCE_LABELS[source];
+}

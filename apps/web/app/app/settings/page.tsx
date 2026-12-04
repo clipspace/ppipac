@@ -2,12 +2,13 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import Link from "next/link";
 
 import { RequireAuth } from "@/components/auth/require-auth";
-import { ControlRoom, useControlRoom } from "@/components/control-room";
+import { ConnectionsPanel } from "@/components/connections-panel";
+import { ControlRoom } from "@/components/control-room";
 import { InstanceSettings } from "@/components/instance-settings";
 import { useAuth } from "@/components/providers";
-import { useRealtime } from "@/components/realtime-provider";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm";
 import { LockIcon } from "@/components/ui/icons";
@@ -25,18 +26,8 @@ export default function SettingsPage() {
 
 function SettingsBody() {
   const { user, storageMode, locked, lock, logout } = useAuth();
-  const { bridgeStatus } = useRealtime();
-  const { openWhatsApp } = useControlRoom();
   const router = useRouter();
   const [logoutOpen, setLogoutOpen] = useState(false);
-
-  const bridgeLabel = bridgeStatus?.connected
-    ? "Connected"
-    : bridgeStatus?.state === "pairing"
-      ? "Pairing"
-      : bridgeStatus?.state === "error"
-        ? "Bridge error"
-        : "Disconnected";
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
@@ -150,19 +141,19 @@ function SettingsBody() {
             </p>
           </section>
 
-          <section className="py-6">
-            <h2 className="text-md font-semibold text-ink">WhatsApp bridge</h2>
-            <p className="mt-2 text-sm text-moss">
-              Status: <span className="text-ink">{bridgeLabel}</span>
-              {bridgeStatus?.phone_number ? ` · ${bridgeStatus.phone_number}` : ""}
-            </p>
-            <p className="mt-1 text-xs leading-5 text-moss">
-              Pairing is available from the status spine at any time. The bridge
-              is a linked WhatsApp device, not a separate account.
-            </p>
-            <Button variant="secondary" className="mt-3" onClick={openWhatsApp}>
-              Manage WhatsApp connection
-            </Button>
+          <section className="py-6" aria-labelledby="sources-settings-title">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 id="sources-settings-title" className="text-md font-semibold text-ink">
+                Sources and accounts
+              </h2>
+              <Link
+                href="/app/sources"
+                className="text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
+              >
+                Open the sources page
+              </Link>
+            </div>
+            <ConnectionsPanel compact />
           </section>
 
           <section className="py-6">

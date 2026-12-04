@@ -167,6 +167,14 @@ export function PlayIcon(props: IconProps) {
   );
 }
 
+export function PauseIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M8 5v14M16 5v14" />
+    </svg>
+  );
+}
+
 export function FileIcon(props: IconProps) {
   return (
     <svg {...base(props)}>
@@ -239,6 +247,124 @@ export function WifiOffIcon(props: IconProps) {
       <path d="M5 11.2A11 11 0 0 1 8 9" />
       <path d="M10 15.5a3 3 0 0 1 4 0" />
       <circle cx="12" cy="19" r=".75" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function PollIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M5 19V9M10 19V5M15 19v-7" />
+      <path d="M3.5 19.5h17" />
+    </svg>
+  );
+}
+
+export function ThreadIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M4 5.5h11v8H8l-4 3z" />
+      <path d="M19 10.5h1v8h-3l-3 2v-2h-4" />
+    </svg>
+  );
+}
+
+export function MicIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <rect x="9" y="3.5" width="6" height="11" rx="3" />
+      <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7" />
+    </svg>
+  );
+}
+
+export function StickerIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v8L14.5 20h-9A1.5 1.5 0 0 1 4 18.5z" />
+      <path d="M14 20v-4.5a1.5 1.5 0 0 1 1.5-1.5H20" />
+      <path d="M8.5 10h.01M15.5 10h.01M9 13.5a4 4 0 0 0 6 0" />
+    </svg>
+  );
+}
+
+export function SmileIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M8.5 14a4.5 4.5 0 0 0 7 0" />
+      <path d="M9 9.5h.01M15 9.5h.01" />
+    </svg>
+  );
+}
+
+export function ChevronDownIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="m5 9 7 7 7-7" />
+    </svg>
+  );
+}
+
+export function ExternalIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M13 4h7v7M20 4l-9 9" />
+      <path d="M18 14v5.5H4.5V6H10" />
+    </svg>
+  );
+}
+
+export function PlusIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M12 4.5v15M4.5 12h15" />
+    </svg>
+  );
+}
+
+export function PinIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M9 3.5h6l-1 6 3.5 3.5H6.5L10 9.5z" />
+      <path d="M12 13v7.5" />
+    </svg>
+  );
+}
+
+export function ArchiveIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <rect x="3.5" y="4.5" width="17" height="4" />
+      <path d="M5 8.5v11h14v-11M10 12h4" />
+    </svg>
+  );
+}
+
+export function BellOffIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M4 4l16 16" />
+      <path d="M8.5 5.5A5.5 5.5 0 0 1 17.5 10v4.5l1.5 2h-4" />
+      <path d="M6.5 7.5A5.5 5.5 0 0 0 6.5 10v4.5l-1.5 2h9" />
+      <path d="M10 20a2 2 0 0 0 4 0" />
+    </svg>
+  );
+}
+
+export function StarIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="m12 3.5 2.6 5.6 6.1.7-4.5 4.2 1.2 6-5.4-3-5.4 3 1.2-6-4.5-4.2 6.1-.7z" />
+    </svg>
+  );
+}
+
+export function ForwardIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="m14 5 6 5-6 5" />
+      <path d="M20 10H9a5 5 0 0 0-5 5v4" />
     </svg>
   );
 }

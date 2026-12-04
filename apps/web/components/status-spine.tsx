@@ -4,17 +4,19 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { WhatsAppStatus } from "@ppipac/contracts";
 
+import { useConnections } from "@/components/connections-provider";
 import { useAuth } from "@/components/providers";
 import { useRealtime } from "@/components/realtime-provider";
 import { Modal } from "@/components/ui/dialog";
 import { BridgeIcon, LockIcon, SettingsIcon, SyncIcon } from "@/components/ui/icons";
+import type { BridgeAccount } from "@/lib/beta";
 import { initials } from "@/lib/format";
 import type { RealtimeConnection } from "@/lib/ws";
 
 type NodeState = "on" | "off" | "partial" | "error";
 
 interface Circuit {
-  key: "vault" | "whatsapp" | "sync";
+  key: "vault" | "sources" | "sync";
   name: string;
   state: string;
   node: NodeState;
@@ -87,6 +89,24 @@ function bridgeCircuitState(
   }
 }
 
+function sourcesCircuitState(accounts: BridgeAccount[]): {
+  state: string;
+  node: NodeState;
+} {
+  if (accounts.length === 0) return { state: "None", node: "off" };
+  const connected = accounts.filter((account) => account.status === "connected").length;
+  const connecting = accounts.filter(
+    (account) => account.status === "connecting",
+  ).length;
+  const errors = accounts.filter((account) => account.status === "error").length;
+  if (errors > 0) return { state: "Account error", node: "error" };
+  if (connected === accounts.length) return { state: "Connected", node: "on" };
+  if (connected > 0 || connecting > 0) {
+    return { state: `${connected}/${accounts.length}`, node: "partial" };
+  }
+  return { state: "Stopped", node: "off" };
+}
+
 function syncCircuitState(connection: RealtimeConnection): {
   state: string;
   node: NodeState;
@@ -103,17 +123,15 @@ function syncCircuitState(connection: RealtimeConnection): {
   }
 }
 
-interface CircuitActions {
-  onLock: () => void;
-  onOpenWhatsApp: () => void;
-}
-
-function useCircuits({ onLock, onOpenWhatsApp }: CircuitActions): Circuit[] {
+function useCircuits({ onLock }: { onLock: () => void }): Circuit[] {
   const { locked, storageMode } = useAuth();
   const { connection, bridgeStatus, retryNow } = useRealtime();
+  const { accounts, accountsAvailable } = useConnections();
   const router = useRouter();
 
-  const bridge = bridgeCircuitState(bridgeStatus, false);
+  const sources = accountsAvailable
+    ? sourcesCircuitState(accounts)
+    : bridgeCircuitState(bridgeStatus, false);
   const sync = syncCircuitState(connection);
 
   return [
@@ -136,13 +154,13 @@ function useCircuits({ onLock, onOpenWhatsApp }: CircuitActions): Circuit[] {
       },
     },
     {
-      key: "whatsapp",
-      name: "WhatsApp",
-      state: bridge.state,
-      node: bridge.node,
-      action: "Manage connection",
+      key: "sources",
+      name: accountsAvailable ? "Sources" : "WhatsApp",
+      state: sources.state,
+      node: sources.node,
+      action: accountsAvailable ? "Manage sources" : "Manage connection",
       icon: <BridgeIcon className="h-3.5 w-3.5" />,
-      onAction: onOpenWhatsApp,
+      onAction: () => router.push("/app/sources"),
     },
     {
       key: "sync",
@@ -158,9 +176,9 @@ function useCircuits({ onLock, onOpenWhatsApp }: CircuitActions): Circuit[] {
   ];
 }
 
-export function StatusSpine({ onLock, onOpenWhatsApp }: CircuitActions) {
+export function StatusSpine({ onLock }: { onLock: () => void }) {
   const { user, locked } = useAuth();
-  const circuits = useCircuits({ onLock, onOpenWhatsApp });
+  const circuits = useCircuits({ onLock });
 
   return (
     <aside className="hidden w-14 shrink-0 flex-col bg-spine text-spine-ink md:flex xl:w-[72px]">
@@ -226,16 +244,13 @@ export function StatusSpine({ onLock, onOpenWhatsApp }: CircuitActions) {
   );
 }
 
-export function MobileBar({
-  onOpenStatus,
-  onOpenWhatsApp,
-}: {
-  onOpenStatus: () => void;
-  onOpenWhatsApp: () => void;
-}) {
+export function MobileBar({ onOpenStatus }: { onOpenStatus: () => void }) {
   const { connection, bridgeStatus } = useRealtime();
   const { locked } = useAuth();
-  const bridge = bridgeCircuitState(bridgeStatus, false);
+  const { accounts, accountsAvailable } = useConnections();
+  const sources = accountsAvailable
+    ? sourcesCircuitState(accounts)
+    : bridgeCircuitState(bridgeStatus, false);
   const sync = syncCircuitState(connection);
 
   const summary = locked
@@ -244,9 +259,9 @@ export function MobileBar({
       ? sync.state === "Paused"
         ? "Sync paused"
         : `Sync ${sync.state.toLowerCase()}`
-      : bridge.state === "connected"
+      : sources.state === "Connected"
         ? "Live"
-        : bridge.state;
+        : sources.state;
 
   return (
     <header className="flex min-h-14 shrink-0 items-center justify-between gap-3 border-b border-rule bg-paper px-3 pt-[env(safe-area-inset-top)] md:hidden">
@@ -269,7 +284,7 @@ export function MobileBar({
               locked
                 ? "off"
                 : connection === "open"
-                  ? bridge.node === "error"
+                  ? sources.node === "error"
                     ? "error"
                     : "on"
                   : "partial"
@@ -278,20 +293,19 @@ export function MobileBar({
           <span className="max-w-24 truncate">{summary}</span>
         </button>
         <Link
+          href="/app/sources"
+          className="grid h-11 w-11 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink"
+          aria-label="Sources and accounts"
+        >
+          <BridgeIcon className="h-5 w-5" />
+        </Link>
+        <Link
           href="/app/settings"
           className="grid h-11 w-11 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink"
           aria-label="Account settings"
         >
           <SettingsIcon className="h-5 w-5" />
         </Link>
-        <button
-          type="button"
-          onClick={onOpenWhatsApp}
-          className="grid h-11 w-11 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink"
-          aria-label={`WhatsApp: ${bridge.state}. Manage connection.`}
-        >
-          <BridgeIcon className="h-5 w-5" />
-        </button>
       </div>
     </header>
   );
@@ -301,17 +315,20 @@ export function StatusSheet({
   open,
   onClose,
   onLock,
-  onOpenWhatsApp,
-}: CircuitActions & { open: boolean; onClose: () => void }) {
+}: {
+  open: boolean;
+  onClose: () => void;
+  onLock: () => void;
+}) {
   const { user } = useAuth();
-  const circuits = useCircuits({ onLock, onOpenWhatsApp });
+  const circuits = useCircuits({ onLock });
 
   return (
     <Modal
       open={open}
       onClose={onClose}
       title="Status"
-      description="The three circuits that decide whether ppipac can work."
+      description="The circuits that decide whether ppipac can work."
     >
       <div className="divide-y divide-rule">
         {circuits.map((circuit) => (

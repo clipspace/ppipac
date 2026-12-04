@@ -1,0 +1,105 @@
+import { describe, expect, it } from "vitest";
+
+import type { BridgeAccount, SourceDefinition } from "@/lib/beta";
+import {
+  FALLBACK_CAPABILITIES,
+  capabilityLimitations,
+  pollKindCopy,
+  resolveCapabilities,
+  supports,
+  supportsPolls,
+} from "@/lib/capabilities";
+
+function account(overrides: Partial<BridgeAccount> = {}): BridgeAccount {
+  return {
+    id: "acc-1",
+    source: "discord",
+    display_name: "Discord",
+    remote_account_id: null,
+    status: "connected",
+    last_error: null,
+    capabilities: FALLBACK_CAPABILITIES.discord,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+    ...overrides,
+  };
+}
+
+describe("source capability fallback", () => {
+  it("enables threads only on Discord, Slack, and Matrix", () => {
+    expect(FALLBACK_CAPABILITIES.whatsapp.threads).toBe(false);
+    expect(FALLBACK_CAPABILITIES.telegram.threads).toBe(false);
+    expect(FALLBACK_CAPABILITIES.discord.threads).toBe(true);
+    expect(FALLBACK_CAPABILITIES.slack.threads).toBe(true);
+    expect(FALLBACK_CAPABILITIES.matrix.threads).toBe(true);
+    expect(FALLBACK_CAPABILITIES.instagram.threads).toBe(false);
+    expect(FALLBACK_CAPABILITIES.facebook.threads).toBe(false);
+  });
+
+  it("keeps Slack native polls off but local polls on", () => {
+    expect(FALLBACK_CAPABILITIES.slack.native_polls).toBe(false);
+    expect(FALLBACK_CAPABILITIES.slack.local_polls).toBe(true);
+    expect(supportsPolls(FALLBACK_CAPABILITIES.slack)).toBe(true);
+  });
+
+  it("hides edits on Meta sources", () => {
+    expect(FALLBACK_CAPABILITIES.instagram.edits).toBe(false);
+    expect(FALLBACK_CAPABILITIES.facebook.edits).toBe(false);
+    expect(supports(FALLBACK_CAPABILITIES.instagram, "edits")).toBe(false);
+    expect(supports(FALLBACK_CAPABILITIES.whatsapp, "edits")).toBe(true);
+  });
+});
+
+describe("resolveCapabilities", () => {
+  it("lets the account override the source matrix", () => {
+    const resolved = resolveCapabilities(
+      "discord",
+      account({ capabilities: { native_polls: false, local_polls: true } }),
+    );
+    expect(resolved.native_polls).toBe(false);
+    expect(resolved.local_polls).toBe(true);
+    expect(resolved.threads).toBe(true);
+  });
+
+  it("uses source metadata before the fallback matrix", () => {
+    const definition: SourceDefinition = {
+      id: "matrix",
+      label: "Matrix",
+      description: "",
+      docs_url: null,
+      credentials: [],
+      capabilities: { stickers: false },
+    };
+    const resolved = resolveCapabilities("matrix", null, definition);
+    expect(resolved.stickers).toBe(false);
+    expect(resolved.threads).toBe(true);
+  });
+
+  it("ignores non-boolean override values", () => {
+    const resolved = resolveCapabilities("telegram", {
+      ...account({ source: "telegram" }),
+      capabilities: { reactions: undefined, threads: true },
+    });
+    expect(resolved.reactions).toBe(true);
+    expect(resolved.threads).toBe(true);
+  });
+});
+
+describe("capability copy", () => {
+  it("lists unavailable actions without listing text", () => {
+    const limitations = capabilityLimitations(FALLBACK_CAPABILITIES.slack);
+    expect(limitations).toContain("Native polls");
+    expect(limitations).toContain("Stickers");
+    expect(limitations).not.toContain("Text");
+  });
+
+  it("describes native and local poll behaviour honestly", () => {
+    const native = pollKindCopy(FALLBACK_CAPABILITIES.discord, "discord");
+    expect(native.native).toBe(true);
+    expect(native.detail).toMatch(/cannot vote on your behalf/i);
+
+    const local = pollKindCopy(FALLBACK_CAPABILITIES.instagram, "instagram");
+    expect(local.native).toBe(false);
+    expect(local.detail).toMatch(/no poll API/i);
+  });
+});

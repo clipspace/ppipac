@@ -6,19 +6,28 @@ import type { Chat, Message } from "@ppipac/contracts";
 
 import { Composer, type ComposerSendInput } from "@/components/composer";
 import { MessageItem } from "@/components/message-item";
+import { SourceBadge } from "@/components/source-badge";
+import { ConnectionState } from "@/components/connection-state";
 import { Button } from "@/components/ui/button";
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
   RetryIcon,
+  SearchIcon,
 } from "@/components/ui/icons";
 import {
-  chatSource,
   formatTime,
   groupMessages,
   initials,
 } from "@/lib/format";
 import { isApiError } from "@/lib/api";
+import type {
+  BridgeAccount,
+  Capabilities,
+  PollCreateRequest,
+  SourceId,
+} from "@/lib/beta";
+import { SOURCE_LABELS } from "@/lib/capabilities";
 
 interface ConversationProps {
   chat: Chat | null;
@@ -32,6 +41,11 @@ interface ConversationProps {
   catalogError?: Error | null;
   typing: boolean;
   online: boolean;
+  source: SourceId;
+  account: BridgeAccount | null;
+  capabilities: Capabilities;
+  currentUserId: string;
+  threadCounts: Record<string, number>;
   onBack: () => void;
   onLoadOlder: () => Promise<void>;
   onRetry: () => void;
@@ -44,7 +58,12 @@ interface ConversationProps {
   onTyping: () => void;
   onToggleDetails: () => void;
   detailsOpen: boolean;
-  onOpenWhatsApp: () => void;
+  onOpenSources: () => void;
+  onReact: (message: Message, emoji: string) => Promise<void>;
+  onVotePoll: (message: Message, optionIds: string[]) => Promise<void>;
+  onClosePoll: (message: Message) => Promise<void>;
+  onOpenThread: (message: Message) => void;
+  onCreatePoll: (request: PollCreateRequest) => Promise<void>;
 }
 
 function senderName(message: Message, chat: Chat): string {
@@ -69,6 +88,11 @@ export function Conversation({
   catalogError,
   typing,
   online,
+  source,
+  account,
+  capabilities,
+  currentUserId,
+  threadCounts,
   onBack,
   onLoadOlder,
   onRetry,
@@ -81,17 +105,26 @@ export function Conversation({
   onTyping,
   onToggleDetails,
   detailsOpen,
-  onOpenWhatsApp,
+  onOpenSources,
+  onReact,
+  onVotePoll,
+  onClosePoll,
+  onOpenThread,
+  onCreatePoll,
 }: ConversationProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const previousChatRef = useRef<string | null>(null);
   const previousCountRef = useRef(0);
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [editing, setEditing] = useState<Message | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState("");
 
   useEffect(() => {
     setReplyTo(null);
     setEditing(null);
+    setSearchOpen(false);
+    setQuery("");
   }, [chatId]);
 
   const days = useMemo(() => groupMessages(messages), [messages]);
@@ -100,6 +133,21 @@ export function Conversation({
     for (const message of messages) map.set(message.id, message);
     return map;
   }, [messages]);
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const visibleMessages = useMemo(
+    () =>
+      normalizedQuery
+        ? messages.filter((message) => {
+            const text = message.text?.toLocaleLowerCase() ?? "";
+            return text.includes(normalizedQuery);
+          })
+        : messages,
+    [messages, normalizedQuery],
+  );
+  const visibleDays = useMemo(
+    () => (normalizedQuery ? groupMessages(visibleMessages) : days),
+    [days, normalizedQuery, visibleMessages],
+  );
 
   // Reset to the newest message when the conversation changes.
   useEffect(() => {
@@ -147,8 +195,8 @@ export function Conversation({
           Unread counts and source labels stay in the list. The reading column
           opens here.
         </p>
-        <Button variant="secondary" size="sm" className="mt-5" onClick={onOpenWhatsApp}>
-          Connect WhatsApp
+        <Button variant="secondary" size="sm" className="mt-5" onClick={onOpenSources}>
+          Connect a source
         </Button>
       </section>
     );
@@ -206,8 +254,6 @@ export function Conversation({
     );
   }
 
-  const source = chatSource(chat);
-
   return (
     <section className="flex h-full min-h-0 flex-1 flex-col bg-paper" aria-label="Conversation">
       <header className="flex h-16 shrink-0 items-center gap-3 border-b border-rule px-3 sm:px-4">
@@ -236,12 +282,23 @@ export function Conversation({
               <span className="text-signal">typing…</span>
             ) : (
               <>
-                {source}
+                <SourceBadge source={source} className="mr-1.5 align-middle" />
+                {account ? account.display_name : SOURCE_LABELS[source]}
                 {online ? " · online" : ""}
               </>
             )}
           </p>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setSearchOpen((value) => !value)}
+          aria-expanded={searchOpen}
+          aria-label="Search this conversation"
+          className="grid h-11 w-11 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink"
+        >
+          <SearchIcon className="h-4 w-4" />
+        </button>
 
         <button
           type="button"
@@ -254,6 +311,36 @@ export function Conversation({
           <ChevronRightIcon className="h-4 w-4" />
         </button>
       </header>
+
+      {searchOpen ? (
+        <div className="shrink-0 border-b border-rule bg-paper-sunk px-3 py-2 sm:px-4">
+          <div className="mx-auto flex w-full max-w-[72ch] items-center gap-2">
+            <SearchIcon className="h-4 w-4 shrink-0 text-moss" />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search loaded messages"
+              aria-label="Search loaded messages"
+              className="min-h-9 w-full border-0 bg-transparent text-sm text-ink placeholder:text-moss/80 focus-visible:outline-none"
+            />
+            <span className="shrink-0 text-2xs text-moss">
+              {normalizedQuery
+                ? `${visibleMessages.length} ${visibleMessages.length === 1 ? "match" : "matches"}`
+                : "Loaded messages only"}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setQuery("");
+                setSearchOpen(false);
+              }}
+              className="min-h-9 shrink-0 rounded-control px-2 text-2xs text-moss hover:bg-paper hover:text-ink"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       <div
         ref={scrollRef}
@@ -311,13 +398,23 @@ export function Conversation({
                 <div className="py-10 text-center">
                   <p className="font-serif text-lg text-ink">No messages yet.</p>
                   <p className="mt-2 text-sm text-moss">
-                    Write the first message below. Replies from WhatsApp appear
-                    here when the bridge is connected.
+                    Write the first message below. Replies from {SOURCE_LABELS[source]}{" "}
+                    appear here when the bridge is connected.
                   </p>
                 </div>
               ) : null}
 
-              {days.map((day) => (
+              {normalizedQuery && visibleMessages.length === 0 ? (
+                <div className="py-8 text-center">
+                  <p className="text-sm font-medium text-ink">No loaded messages match.</p>
+                  <p className="mt-1 text-xs leading-5 text-moss">
+                    Search covers the messages loaded in this conversation. Load older
+                    messages, then search again.
+                  </p>
+                </div>
+              ) : null}
+
+              {visibleDays.map((day) => (
                 <div key={day.key}>
                   <div className="my-5 flex items-center gap-3">
                     <span className="h-px flex-1 bg-rule" aria-hidden="true" />
@@ -360,6 +457,10 @@ export function Conversation({
                               showDelivery={
                                 outgoing && (index === lastIndex || message.status === "failed")
                               }
+                              capabilities={capabilities}
+                              source={source}
+                              currentUserId={currentUserId}
+                              threadReplies={threadCounts[message.id] ?? 0}
                               onReply={setReplyTo}
                               onEdit={(target) => {
                                 setEditing(target);
@@ -369,6 +470,10 @@ export function Conversation({
                               onReveal={onReveal}
                               onRetry={onRetryMessage}
                               onUpdated={onUpdated}
+                              onReact={onReact}
+                              onVotePoll={onVotePoll}
+                              onClosePoll={onClosePoll}
+                              onOpenThread={onOpenThread}
                             />
                           ))}
                         </ul>
@@ -383,11 +488,14 @@ export function Conversation({
       </div>
 
       <Composer
-        key={chat.id}
+        key={`${chat.id}:${currentUserId}`}
         locked={false}
         chatTitle={chat.title}
+        capabilities={capabilities}
+        source={source}
         replyTo={replyTo}
         editing={editing}
+        draftKey={chat.id}
         onCancelReply={() => setReplyTo(null)}
         onCancelEdit={() => setEditing(null)}
         onSend={onSend}
@@ -397,6 +505,7 @@ export function Conversation({
           if (saved) setEditing(null);
           return saved;
         }}
+        onCreatePoll={onCreatePoll}
         onTyping={onTyping}
       />
     </section>

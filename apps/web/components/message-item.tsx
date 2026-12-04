@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import type { Message } from "@ppipac/contracts";
 
 import { MediaView } from "@/components/media-view";
+import { PollCard } from "@/components/poll-card";
+import { ReactionPicker } from "@/components/reaction-picker";
 import { useToast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/dialog";
@@ -16,8 +18,12 @@ import {
   PencilIcon,
   ReplyIcon,
   RetryIcon,
+  ThreadIcon,
   TrashIcon,
 } from "@/components/ui/icons";
+import type { Capabilities, SourceId } from "@/lib/beta";
+import { messagePoll } from "@/lib/beta";
+import { SOURCE_LABELS } from "@/lib/capabilities";
 import { formatFullTimestamp, formatTime, linkify, messageSnippet } from "@/lib/format";
 import { isOptimisticId } from "@/lib/message-store";
 
@@ -27,12 +33,20 @@ interface MessageItemProps {
   senderLabel: string;
   replyMessage: Message | null;
   showDelivery: boolean;
+  capabilities: Capabilities;
+  source: SourceId;
+  currentUserId: string;
+  threadReplies?: number;
   onReply: (message: Message) => void;
   onEdit: (message: Message) => void;
   onDelete: (message: Message, forEveryone: boolean) => Promise<void>;
   onReveal: (message: Message) => Promise<void>;
   onRetry: (message: Message) => void;
   onUpdated: (message: Message) => void;
+  onReact?: (message: Message, emoji: string) => Promise<void>;
+  onVotePoll?: (message: Message, optionIds: string[]) => Promise<void>;
+  onClosePoll?: (message: Message) => Promise<void>;
+  onOpenThread?: (message: Message) => void;
 }
 
 const STATUS_COPY = {
@@ -49,12 +63,20 @@ export function MessageItem({
   senderLabel,
   replyMessage,
   showDelivery,
+  capabilities,
+  source,
+  currentUserId,
+  threadReplies = 0,
   onReply,
   onEdit,
   onDelete,
   onReveal,
   onRetry,
   onUpdated,
+  onReact,
+  onVotePoll,
+  onClosePoll,
+  onOpenThread,
 }: MessageItemProps) {
   const { pushToast } = useToast();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -98,8 +120,16 @@ export function MessageItem({
   const outgoing = message.direction === "outgoing";
   const hidden = message.deleted && !message.text && !message.media;
   const failed = message.status === "failed";
+  const poll = messagePoll(message);
   const canEdit =
-    outgoing && !message.deleted && Boolean(message.text) && message.kind === "text";
+    capabilities.edits &&
+    outgoing &&
+    !message.deleted &&
+    Boolean(message.text) &&
+    message.kind === "text";
+  const canDelete = capabilities.deletes && !message.deleted;
+  const canReply = capabilities.replies && !message.deleted;
+  const canThread = capabilities.threads && !message.deleted;
 
   async function copyText() {
     if (!message.text) return;
@@ -152,7 +182,9 @@ export function MessageItem({
             /
           </span>
           <span>
-            {replyMessage ? messageSnippet(replyMessage) : "This reply points to a message outside the loaded history."}
+            {replyMessage
+              ? messageSnippet(replyMessage)
+              : "This reply points to a message outside the loaded history."}
           </span>
         </div>
       ) : null}
@@ -173,19 +205,38 @@ export function MessageItem({
             disabled={revealing}
           >
             <EyeIcon className="h-3.5 w-3.5" />
-            {revealing ? "Revealing…" : "Reveal archived copy"}
+            {revealing ? "Revealing…" : "Reveal archived message"}
           </Button>
         </div>
       ) : (
         <>
           {message.media ? (
-            <div className={outgoing ? "max-w-[min(28rem,100%)]" : "max-w-[min(28rem,100%)]"}>
+            <div className="max-w-[min(30rem,100%)]">
               <MediaView
                 message={message}
                 senderLabel={senderLabel}
                 onUpdated={onUpdated}
               />
             </div>
+          ) : null}
+
+          {poll && onVotePoll && onClosePoll ? (
+            <PollCard
+              poll={poll}
+              message={message}
+              source={source}
+              currentUserId={currentUserId}
+              canClose={outgoing}
+              disabled={message.status === "pending"}
+              onVote={(optionIds) => onVotePoll(message, optionIds)}
+              onClosePoll={() => onClosePoll(message)}
+            />
+          ) : null}
+
+          {!poll && (message.kind as string) === "poll" ? (
+            <p className="my-1 border-l-2 border-rule pl-2.5 text-sm text-moss">
+              Poll details are not available in this message payload.
+            </p>
           ) : null}
 
           {message.text ? (
@@ -216,15 +267,28 @@ export function MessageItem({
               groups[reaction.emoji] = (groups[reaction.emoji] ?? 0) + 1;
               return groups;
             }, {}),
-          ).map(([emoji, count]) => (
-            <span
-              key={emoji}
-              className="inline-flex items-center gap-1 border border-rule bg-paper px-1.5 py-0.5 text-xs"
-            >
-              <span aria-hidden="true">{emoji}</span>
-              <span className="text-2xs text-moss">{count}</span>
-            </span>
-          ))}
+          ).map(([emoji, count]) => {
+            const mine = message.reactions.some(
+              (reaction) =>
+                reaction.emoji === emoji && reaction.sender_id === currentUserId,
+            );
+            return (
+              <span
+                key={emoji}
+                className={`inline-flex items-center gap-1 border px-1.5 py-0.5 text-xs ${
+                  mine ? "border-edge bg-paper-sunk" : "border-rule bg-paper"
+                }`}
+                title={`${count} ${count === 1 ? "reaction" : "reactions"}${mine ? " including you" : ""}`}
+              >
+                <span aria-hidden="true">{emoji}</span>
+                <span className="text-2xs text-moss">{count}</span>
+                <span className="sr-only">
+                  {count} {count === 1 ? "reaction" : "reactions"}
+                  {mine ? ", including you" : ""}
+                </span>
+              </span>
+            );
+          })}
         </div>
       ) : null}
 
@@ -233,6 +297,14 @@ export function MessageItem({
           <span className="text-danger">Deleted · revealed</span>
         ) : null}
         {message.edited_at ? <span>Edited</span> : null}
+        {message.raw_metadata &&
+        (message.raw_metadata.expires_at ||
+          message.raw_metadata.disappearing === true ||
+          message.raw_metadata.ephemeral === true) ? (
+          <span title="The bridge reports a disappearing-message timer">
+            Disappearing
+          </span>
+        ) : null}
 
         {outgoing && showDelivery ? (
           failed ? (
@@ -241,7 +313,10 @@ export function MessageItem({
               {STATUS_COPY.failed}
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1" title={formatFullTimestamp(message.timestamp)}>
+            <span
+              className="inline-flex items-center gap-1"
+              title={formatFullTimestamp(message.timestamp)}
+            >
               {message.status === "read" || message.status === "delivered" ? (
                 <DoubleCheckIcon className="h-3.5 w-3.5" />
               ) : (
@@ -263,73 +338,108 @@ export function MessageItem({
           </button>
         ) : null}
 
-        <div ref={menuRef} className="relative ml-auto">
+        {threadReplies > 0 && onOpenThread ? (
           <button
             type="button"
-            onClick={() => setMenuOpen((value) => !value)}
-            className="grid h-7 w-7 place-items-center rounded-control text-moss opacity-0 transition-opacity hover:bg-paper-sunk hover:text-ink focus-visible:opacity-100 group-hover/message:opacity-100 max-md:h-11 max-md:w-11 max-md:opacity-100"
-            aria-label="Message actions"
-            aria-expanded={menuOpen}
-            aria-haspopup="menu"
+            onClick={() => onOpenThread(message)}
+            className="inline-flex min-h-6 items-center gap-1 text-ink underline decoration-rule underline-offset-2 hover:decoration-signal"
           >
-            <MoreIcon className="h-4 w-4" />
+            <ThreadIcon className="h-3.5 w-3.5" />
+            {threadReplies} {threadReplies === 1 ? "reply" : "replies"}
           </button>
+        ) : null}
 
-          {menuOpen ? (
-            <div
-              role="menu"
-              className="absolute right-0 top-full z-20 mt-1 w-44 border border-edge bg-paper-raised py-1 shadow-none"
-            >
-              <button
-                type="button"
-                role="menuitem"
-                className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
-                onClick={() => {
-                  onReply(message);
-                  setMenuOpen(false);
-                }}
-              >
-                <ReplyIcon className="h-3.5 w-3.5" />
-                Reply
-              </button>
-              {message.text ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
-                  onClick={copyText}
-                >
-                  Copy text
-                </button>
-              ) : null}
-              {canEdit ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
-                  onClick={() => {
-                    onEdit(message);
-                    setMenuOpen(false);
-                  }}
-                >
-                  <PencilIcon className="h-3.5 w-3.5" />
-                  Edit
-                </button>
-              ) : null}
-              <button
-                type="button"
-                role="menuitem"
-                className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-danger hover:bg-paper-sunk max-md:min-h-11"
-                onClick={() => {
-                  setDeleteOpen(true);
-                  setMenuOpen(false);
-                }}
-              >
-                <TrashIcon className="h-3.5 w-3.5" />
-                Delete
-              </button>
-            </div>
+        <div className="ml-auto flex items-center gap-0.5">
+          {capabilities.reactions && onReact && !message.deleted ? (
+            <ReactionPicker onReact={(emoji) => onReact(message, emoji)} />
           ) : null}
+
+          <div ref={menuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setMenuOpen((value) => !value)}
+              className="grid h-7 w-7 place-items-center rounded-control text-moss opacity-0 transition-opacity hover:bg-paper-sunk hover:text-ink focus-visible:opacity-100 group-hover/message:opacity-100 max-md:h-11 max-md:w-11 max-md:opacity-100"
+              aria-label="Message actions"
+              aria-expanded={menuOpen}
+              aria-haspopup="menu"
+            >
+              <MoreIcon className="h-4 w-4" />
+            </button>
+
+            {menuOpen ? (
+              <div
+                role="menu"
+                className="absolute right-0 top-full z-20 mt-1 w-48 border border-edge bg-paper-raised py-1 shadow-none"
+              >
+                {canReply ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
+                    onClick={() => {
+                      onReply(message);
+                      setMenuOpen(false);
+                    }}
+                  >
+                    <ReplyIcon className="h-3.5 w-3.5" />
+                    Reply
+                  </button>
+                ) : null}
+                {canThread && onOpenThread ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
+                    onClick={() => {
+                      onOpenThread(message);
+                      setMenuOpen(false);
+                    }}
+                  >
+                    <ThreadIcon className="h-3.5 w-3.5" />
+                    Reply in thread
+                  </button>
+                ) : null}
+                {message.text ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
+                    onClick={copyText}
+                  >
+                    Copy text
+                  </button>
+                ) : null}
+                {canEdit ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
+                    onClick={() => {
+                      onEdit(message);
+                      setMenuOpen(false);
+                    }}
+                  >
+                    <PencilIcon className="h-3.5 w-3.5" />
+                    Edit
+                  </button>
+                ) : null}
+                {canDelete ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-danger hover:bg-paper-sunk max-md:min-h-11"
+                    onClick={() => {
+                      setDeleteOpen(true);
+                      setMenuOpen(false);
+                    }}
+                  >
+                    <TrashIcon className="h-3.5 w-3.5" />
+                    Delete
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
         </div>
       </div>
 
@@ -373,8 +483,8 @@ export function MessageItem({
                   : "Delete for everyone"}
               </span>
               <span className="mt-0.5 block text-xs leading-5 text-moss">
-                Also asks WhatsApp to revoke it for other people. A copy stays
-                on your server.
+                Also asks {SOURCE_LABELS[source]} to revoke it for other people. A
+                copy stays on your server.
               </span>
             </button>
           ) : null}

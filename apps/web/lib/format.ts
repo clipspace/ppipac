@@ -6,6 +6,9 @@ import type {
   MessageKind,
 } from "@ppipac/contracts";
 
+import { chatSourceId, messagePoll } from "@/lib/beta";
+import { SOURCE_LABELS } from "@/lib/capabilities";
+
 const DEFAULT_LOCALE = "en-GB";
 
 function asDate(value: string | number | Date): Date | null {
@@ -189,7 +192,7 @@ export function mediaKindLabel(kind: MediaKind): string {
   }
 }
 
-export function messageKindLabel(kind: MessageKind): string {
+export function messageKindLabel(kind: MessageKind | "poll"): string {
   switch (kind) {
     case "text":
       return "Message";
@@ -203,6 +206,8 @@ export function messageKindLabel(kind: MessageKind): string {
       return "Document";
     case "sticker":
       return "Sticker";
+    case "poll":
+      return "Poll";
     case "system":
       return "Notice";
   }
@@ -211,6 +216,8 @@ export function messageKindLabel(kind: MessageKind): string {
 /** A short, truthful line for a chat row or a reply preview. */
 export function messageSnippet(message: Message): string {
   if (message.deleted) return "Message deleted";
+  const poll = messagePoll(message);
+  if (poll) return `Poll: ${truncate(poll.question, 120)}`;
   if (message.view_once) {
     const label = message.media
       ? mediaKindLabel(message.media.kind)
@@ -348,13 +355,7 @@ export type ChatWithPreview = Chat & {
 };
 
 export function chatSource(chat: Chat): string {
-  const extra = chat as ChatWithPreview;
-  if (typeof extra.source === "string" && extra.source.trim().length > 0) {
-    return extra.source.trim();
-  }
-  // Phase 1 chats arrive through the WhatsApp bridge. This is a label for the
-  // source, not a claim about a second bridge.
-  return "WhatsApp";
+  return SOURCE_LABELS[chatSourceId(chat)];
 }
 
 export function chatPreview(chat: Chat, fallback?: string | null): string {

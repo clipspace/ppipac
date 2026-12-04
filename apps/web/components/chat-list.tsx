@@ -1,15 +1,27 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Chat } from "@ppipac/contracts";
 
+import { useConnections } from "@/components/connections-provider";
+import { SourceBadge } from "@/components/source-badge";
 import { Button } from "@/components/ui/button";
 import { SearchIcon } from "@/components/ui/icons";
-import { formatRelativeTime, chatPreview, chatSource, initials } from "@/lib/format";
+import {
+  chatSourceId,
+  chatAccountId,
+  isMockAccount,
+  type SourceId,
+} from "@/lib/beta";
+import { SOURCE_LABELS } from "@/lib/capabilities";
+import { sourceOrder } from "@/lib/sources";
+import { formatRelativeTime, chatPreview, initials } from "@/lib/format";
 import { isApiError } from "@/lib/api";
 
-type Filter = "all" | "unread";
+type Filter = "all" | "unread" | "archived";
+type SourceFilter = SourceId | "all";
+type AccountFilter = string | "all";
 
 interface ChatListProps {
   chats: Chat[];
@@ -18,7 +30,6 @@ interface ChatListProps {
   activeId: string | null;
   previews: Record<string, string>;
   onRetry: () => void;
-  onOpenWhatsApp: () => void;
   className?: string;
 }
 
@@ -29,46 +40,112 @@ export function ChatList({
   activeId,
   previews,
   onRetry,
-  onOpenWhatsApp,
   className = "",
 }: ChatListProps) {
+  const { accounts } = useConnections();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
+  const [accountFilter, setAccountFilter] = useState<AccountFilter>("all");
 
   const unreadTotal = chats.reduce((sum, chat) => sum + chat.unread_count, 0);
+  const archivedTotal = chats.filter((chat) => chat.archived).length;
   const serverUnreachable =
     error !== null && isApiError(error) && error.kind === "server_unreachable";
 
+  const sourceOptions = useMemo(() => {
+    const present = new Set<SourceId>();
+    for (const chat of chats) present.add(chatSourceId(chat));
+    for (const account of accounts) present.add(account.source);
+    return [...present].sort((a, b) => sourceOrder(a) - sourceOrder(b));
+  }, [accounts, chats]);
+
+  useEffect(() => {
+    if (sourceFilter !== "all" && !sourceOptions.includes(sourceFilter)) {
+      setSourceFilter("all");
+    }
+  }, [sourceFilter, sourceOptions]);
+
+  useEffect(() => {
+    if (accountFilter === "all") return;
+    const account = accounts.find((entry) => entry.id === accountFilter);
+    if (!account) {
+      setAccountFilter("all");
+      return;
+    }
+    if (sourceFilter !== "all" && account.source !== sourceFilter) {
+      setAccountFilter("all");
+    }
+  }, [accountFilter, accounts, sourceFilter]);
+
+  const accountOptions = useMemo(
+    () =>
+      sourceFilter === "all"
+        ? accounts
+        : accounts.filter((account) => account.source === sourceFilter),
+    [accounts, sourceFilter],
+  );
+
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return chats.filter((chat) => {
-      if (filter === "unread" && chat.unread_count === 0) return false;
-      if (!needle) return true;
-      const source = chatSource(chat).toLowerCase();
-      const preview = chatPreview(chat, previews[chat.id]).toLowerCase();
-      return (
-        chat.title.toLowerCase().includes(needle) ||
-        source.includes(needle) ||
-        preview.includes(needle)
-      );
-    });
-  }, [chats, filter, previews, query]);
+    return chats
+      .filter((chat) => {
+        if (filter === "unread" && chat.unread_count === 0) return false;
+        if (filter === "archived") {
+          if (!chat.archived) return false;
+        } else if (chat.archived) {
+          return false;
+        }
+        if (sourceFilter !== "all" && chatSourceId(chat) !== sourceFilter) {
+          return false;
+        }
+        if (accountFilter !== "all" && chatAccountId(chat) !== accountFilter) {
+          return false;
+        }
+        if (!needle) return true;
+        const source = SOURCE_LABELS[chatSourceId(chat)].toLowerCase();
+        const preview = chatPreview(chat, previews[chat.id]).toLowerCase();
+        const account = accounts.find(
+          (entry) => entry.id === chatAccountId(chat),
+        );
+        const accountName = account?.display_name.toLowerCase() ?? "";
+        return (
+          chat.title.toLowerCase().includes(needle) ||
+          source.includes(needle) ||
+          accountName.includes(needle) ||
+          preview.includes(needle)
+        );
+      })
+      .sort((a, b) => {
+        const at = a.last_message_at ? new Date(a.last_message_at).getTime() : 0;
+        const bt = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
+        return bt - at;
+      });
+  }, [accounts, accountFilter, chats, filter, previews, query, sourceFilter]);
 
   return (
     <section
       className={`flex h-full min-h-0 flex-col border-rule bg-paper-sunk md:border-r ${className}`}
       aria-label="Conversations"
     >
-      <div className="shrink-0 border-b border-rule px-4 pt-4 pb-3">
+      <div className="shrink-0 border-b border-rule px-4 pt-4 pb-2">
         <div className="flex items-baseline justify-between gap-3">
           <h2 className="text-xl font-semibold tracking-tight text-ink">
             Conversations
           </h2>
-          {unreadTotal > 0 ? (
-            <span className="text-2xs text-moss" aria-live="polite">
-              {unreadTotal} unread
-            </span>
-          ) : null}
+          <div className="flex items-center gap-3">
+            {unreadTotal > 0 ? (
+              <span className="text-2xs text-moss" aria-live="polite">
+                {unreadTotal} unread
+              </span>
+            ) : null}
+            <Link
+              href="/app/sources"
+              className="text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
+            >
+              Sources
+            </Link>
+          </div>
         </div>
 
         <div className="relative mt-3">
@@ -84,7 +161,7 @@ export function ChatList({
         </div>
 
         <div className="mt-2 flex items-center gap-4 border-b border-rule/70">
-          {(["all", "unread"] as const).map((value) => (
+          {(["all", "unread", "archived"] as const).map((value) => (
             <button
               key={value}
               type="button"
@@ -100,9 +177,71 @@ export function ChatList({
               {value === "unread" && unreadTotal > 0 ? (
                 <span className="ml-1.5 text-signal">{unreadTotal}</span>
               ) : null}
+              {value === "archived" && archivedTotal > 0 ? (
+                <span className="ml-1.5 text-moss">{archivedTotal}</span>
+              ) : null}
             </button>
           ))}
+          {accountOptions.length > 0 ? (
+            <label className="ml-auto flex min-w-0 items-center gap-1.5 text-2xs text-moss">
+              <span className="sr-only">Filter by account</span>
+              <select
+                value={accountFilter}
+                onChange={(event) => setAccountFilter(event.target.value)}
+                className="max-w-[9.5rem] rounded-control border border-rule bg-paper py-1 pl-1.5 pr-6 text-2xs text-ink focus-visible:border-signal focus-visible:outline-none"
+                aria-label="Filter by account"
+              >
+                <option value="all">All accounts</option>
+                {accountOptions.map((account) => (
+                  <option key={account.id} value={account.id}>
+                    {account.display_name}
+                    {isMockAccount(account) ? " (mock)" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
         </div>
+
+        {sourceOptions.length > 0 ? (
+          <div
+            role="group"
+            aria-label="Filter by source"
+            className="mt-2 flex gap-1 overflow-x-auto pb-1"
+          >
+            <button
+              type="button"
+              onClick={() => setSourceFilter("all")}
+              aria-pressed={sourceFilter === "all"}
+              className={`min-h-8 shrink-0 border px-2 text-2xs ${
+                sourceFilter === "all"
+                  ? "border-ink bg-ink text-paper"
+                  : "border-rule text-moss hover:border-edge hover:text-ink"
+              } max-md:min-h-11`}
+            >
+              All
+            </button>
+            {sourceOptions.map((source) => {
+              const count = chats.filter((chat) => chatSourceId(chat) === source).length;
+              return (
+                <button
+                  key={source}
+                  type="button"
+                  onClick={() => setSourceFilter(source)}
+                  aria-pressed={sourceFilter === source}
+                  className={`min-h-8 shrink-0 border px-2 text-2xs ${
+                    sourceFilter === source
+                      ? "border-ink bg-ink text-paper"
+                      : "border-rule text-moss hover:border-edge hover:text-ink"
+                  } max-md:min-h-11`}
+                >
+                  {SOURCE_LABELS[source]}
+                  <span className="ml-1 opacity-70">{count}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -138,22 +277,31 @@ export function ChatList({
           <div className="px-4 py-6">
             <p className="text-sm font-medium text-ink">No conversations yet.</p>
             <p className="mt-1 text-xs leading-5 text-moss">
-              WhatsApp chats appear here after you connect a number. Messages
-              already on the server load as soon as one exists.
+              Connect WhatsApp, Telegram, Discord, Slack, Matrix, Instagram, or
+              Facebook. Each source appears here with its own badge.
             </p>
-            <Button variant="secondary" size="sm" className="mt-3" onClick={onOpenWhatsApp}>
-              Connect WhatsApp
-            </Button>
+            <Link
+              href="/app/sources"
+              className="mt-3 inline-flex min-h-9 items-center rounded-control border border-edge px-2.5 text-xs font-medium text-ink hover:bg-paper-sunk"
+            >
+              Connect a source
+            </Link>
           </div>
         ) : visible.length === 0 ? (
           <div className="px-4 py-6">
             <p className="text-sm font-medium text-ink">
-              {filter === "unread" ? "Nothing unread." : "No conversations match."}
+              {filter === "unread"
+                ? "Nothing unread."
+                : filter === "archived"
+                  ? "Nothing archived."
+                  : "No conversations match."}
             </p>
             <p className="mt-1 text-xs leading-5 text-moss">
               {filter === "unread"
-                ? "Every conversation has been read."
-                : `Nothing here matches “${query.trim()}”.`}
+                ? "Every conversation in this filter has been read."
+                : filter === "archived"
+                  ? "Archived conversations stay here until you unarchive them."
+                  : `Nothing here matches “${query.trim()}”.`}
             </p>
             <Button
               variant="quiet"
@@ -162,82 +310,96 @@ export function ChatList({
               onClick={() => {
                 setQuery("");
                 setFilter("all");
+                setSourceFilter("all");
+                setAccountFilter("all");
               }}
             >
-              Clear search and filter
+              Clear search and filters
             </Button>
           </div>
         ) : (
           <ul>
-            {visible.map((chat) => (
-              <li key={chat.id} className="border-b border-rule/70">
-                <Link
-                  href={`/app/chat/${chat.id}`}
-                  aria-current={activeId === chat.id ? "page" : undefined}
-                  className={`flex gap-3 px-4 py-3 transition-colors ${
-                    activeId === chat.id
-                      ? "bg-paper"
-                      : "hover:bg-[color-mix(in_srgb,var(--color-paper)_55%,transparent)]"
-                  }`}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full border text-2xs font-semibold uppercase ${
-                      chat.unread_count > 0
-                        ? "border-ink bg-ink text-paper"
-                        : "border-rule bg-paper text-moss"
+            {visible.map((chat) => {
+              const source = chatSourceId(chat);
+              const account = accounts.find(
+                (entry) => entry.id === chatAccountId(chat),
+              );
+              return (
+                <li key={chat.id} className="border-b border-rule/70">
+                  <Link
+                    href={`/app/chat/${chat.id}`}
+                    aria-current={activeId === chat.id ? "page" : undefined}
+                    className={`flex gap-3 px-4 py-3 transition-colors ${
+                      activeId === chat.id
+                        ? "bg-paper"
+                        : "hover:bg-[color-mix(in_srgb,var(--color-paper)_55%,transparent)]"
                     }`}
                   >
-                    {initials(chat.title)}
-                  </span>
-
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-baseline justify-between gap-2">
-                      <span
-                        className={`truncate text-sm ${
-                          chat.unread_count > 0
-                            ? "font-semibold text-ink"
-                            : "font-medium text-ink"
-                        }`}
-                      >
-                        {chat.title}
-                      </span>
-                      <span className="shrink-0 text-2xs text-moss">
-                        {chat.last_message_at
-                          ? formatRelativeTime(chat.last_message_at)
-                          : ""}
-                      </span>
-                    </span>
-
-                    <span className="mt-0.5 flex items-center gap-1.5">
-                      <span className="text-2xs text-moss">{chatSource(chat)}</span>
-                      {chat.archived ? (
-                        <span className="text-2xs text-moss">· Archived</span>
-                      ) : null}
-                      {chat.muted ? (
-                        <span className="text-2xs text-moss">· Muted</span>
-                      ) : null}
-                      {chat.unread_count > 0 ? (
-                        <span
-                          className="ml-auto inline-flex min-h-4 min-w-4 items-center justify-center bg-signal px-1 text-2xs leading-4 font-semibold text-paper"
-                          aria-label={`${chat.unread_count} unread`}
-                        >
-                          {chat.unread_count > 99 ? "99+" : chat.unread_count}
-                        </span>
-                      ) : null}
-                    </span>
-
                     <span
-                      className={`mt-0.5 block truncate text-xs ${
-                        chat.unread_count > 0 ? "text-ink" : "text-moss"
+                      aria-hidden="true"
+                      className={`mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full border text-2xs font-semibold uppercase ${
+                        chat.unread_count > 0
+                          ? "border-ink bg-ink text-paper"
+                          : "border-rule bg-paper text-moss"
                       }`}
                     >
-                      {chatPreview(chat, previews[chat.id])}
+                      {initials(chat.title)}
                     </span>
-                  </span>
-                </Link>
-              </li>
-            ))}
+
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-baseline justify-between gap-2">
+                        <span
+                          className={`truncate text-sm ${
+                            chat.unread_count > 0
+                              ? "font-semibold text-ink"
+                              : "font-medium text-ink"
+                          }`}
+                        >
+                          {chat.title}
+                        </span>
+                        <span className="shrink-0 text-2xs text-moss">
+                          {chat.last_message_at
+                            ? formatRelativeTime(chat.last_message_at)
+                            : ""}
+                        </span>
+                      </span>
+
+                      <span className="mt-0.5 flex items-center gap-1.5">
+                        <SourceBadge source={source} />
+                        {account ? (
+                          <span className="min-w-0 truncate text-2xs text-moss">
+                            {account.display_name}
+                            {isMockAccount(account) ? " · mock" : ""}
+                          </span>
+                        ) : null}
+                        {chat.archived ? (
+                          <span className="text-2xs text-moss">· Archived</span>
+                        ) : null}
+                        {chat.muted ? (
+                          <span className="text-2xs text-moss">· Muted</span>
+                        ) : null}
+                        {chat.unread_count > 0 ? (
+                          <span
+                            className="ml-auto inline-flex min-h-4 min-w-4 items-center justify-center bg-signal px-1 text-2xs leading-4 font-semibold text-paper"
+                            aria-label={`${chat.unread_count} unread`}
+                          >
+                            {chat.unread_count > 99 ? "99+" : chat.unread_count}
+                          </span>
+                        ) : null}
+                      </span>
+
+                      <span
+                        className={`mt-0.5 block truncate text-xs ${
+                          chat.unread_count > 0 ? "text-ink" : "text-moss"
+                        }`}
+                      >
+                        {chatPreview(chat, previews[chat.id])}
+                      </span>
+                    </span>
+                  </Link>
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>

@@ -2,13 +2,35 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import type { Chat } from "@ppipac/contracts";
 
 import { useAuth } from "@/components/providers";
 import { useRealtime } from "@/components/realtime-provider";
+import { SourceBadge } from "@/components/source-badge";
+import { ConnectionState } from "@/components/connection-state";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm";
-import { CloseIcon, LockIcon, UnlockIcon } from "@/components/ui/icons";
+import {
+  ArchiveIcon,
+  BellOffIcon,
+  CloseIcon,
+  DownloadIcon,
+  LockIcon,
+  UnlockIcon,
+} from "@/components/ui/icons";
+import type {
+  BridgeAccount,
+  Capabilities,
+  ChatActionPatch,
+  SourceId,
+} from "@/lib/beta";
+import { chatFlags, isMockAccount } from "@/lib/beta";
+import {
+  CAPABILITY_KEYS,
+  CAPABILITY_LABELS,
+  capabilityLimitations,
+} from "@/lib/capabilities";
 import {
   chatSource,
   formatFullTimestamp,
@@ -20,7 +42,12 @@ interface DetailsDrawerProps {
   open: boolean;
   onClose: () => void;
   onLock: () => Promise<void>;
-  onOpenWhatsApp: () => void;
+  onManageSources: () => void;
+  source: SourceId;
+  account: BridgeAccount | null;
+  capabilities: Capabilities;
+  onUpdateChat?: (patch: ChatActionPatch) => Promise<void>;
+  onExport?: () => void;
 }
 
 const KIND_LABEL: Record<Chat["kind"], string> = {
@@ -35,15 +62,25 @@ export function DetailsDrawer({
   open,
   onClose,
   onLock,
-  onOpenWhatsApp,
+  onManageSources,
+  source,
+  account,
+  capabilities,
+  onUpdateChat,
+  onExport,
 }: DetailsDrawerProps) {
   const { user, locked, storageMode, logout } = useAuth();
   const { bridgeStatus } = useRealtime();
   const router = useRouter();
   const [logoutOpen, setLogoutOpen] = useState(false);
+  const [chatPending, setChatPending] = useState<string | null>(null);
+  const [chatError, setChatError] = useState<string | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const restoreRef = useRef<HTMLElement | null>(null);
+  const flags = chatFlags(chat);
+  const limitations = capabilityLimitations(capabilities);
+  const available = CAPABILITY_KEYS.filter((key) => capabilities[key]);
 
   useEffect(() => {
     if (!open) return;
@@ -64,7 +101,7 @@ export function DetailsDrawer({
     };
   }, [open]);
 
-  const bridgeLabel = bridgeStatus?.connected
+  const legacyBridgeLabel = bridgeStatus?.connected
     ? bridgeStatus.phone_number
       ? `Connected · ${bridgeStatus.phone_number}`
       : "Connected"
@@ -73,6 +110,21 @@ export function DetailsDrawer({
       : bridgeStatus?.state === "error"
         ? "Bridge error"
         : "Disconnected";
+
+  async function updateChat(patch: ChatActionPatch, label: string) {
+    if (!onUpdateChat) return;
+    setChatPending(label);
+    setChatError(null);
+    try {
+      await onUpdateChat(patch);
+    } catch (cause) {
+      setChatError(
+        cause instanceof Error ? cause.message : "The conversation was not changed.",
+      );
+    } finally {
+      setChatPending(null);
+    }
+  }
 
   return (
     <>
@@ -112,14 +164,36 @@ export function DetailsDrawer({
             <dl className="mt-4 space-y-2 text-xs">
               <div className="flex justify-between gap-3">
                 <dt className="text-moss">Source</dt>
-                <dd className="text-right text-ink">{chatSource(chat)}</dd>
-              </div>
-              <div className="flex justify-between gap-3">
-                <dt className="text-moss">Bridge</dt>
-                <dd className="max-w-[11rem] truncate text-right text-ink" title={bridgeLabel}>
-                  {bridgeLabel}
+                <dd className="text-right text-ink">
+                  <SourceBadge source={source} />
                 </dd>
               </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-moss">Account</dt>
+                <dd className="max-w-[11rem] truncate text-right text-ink" title={account?.display_name ?? undefined}>
+                  {account
+                    ? `${account.display_name}${isMockAccount(account) ? " · mock" : ""}`
+                    : "Legacy WhatsApp bridge"}
+                </dd>
+              </div>
+              {account ? (
+                <div className="flex justify-between gap-3">
+                  <dt className="text-moss">Bridge</dt>
+                  <dd className="text-right">
+                    <ConnectionState
+                      status={account.status}
+                      mock={isMockAccount(account)}
+                    />
+                  </dd>
+                </div>
+              ) : (
+                <div className="flex justify-between gap-3">
+                  <dt className="text-moss">Bridge</dt>
+                  <dd className="max-w-[11rem] truncate text-right text-ink" title={legacyBridgeLabel}>
+                    {legacyBridgeLabel}
+                  </dd>
+                </div>
+              )}
               <div className="flex justify-between gap-3">
                 <dt className="text-moss">Last activity</dt>
                 <dd className="text-right text-ink">
@@ -132,15 +206,122 @@ export function DetailsDrawer({
                 <dt className="text-moss">Unread</dt>
                 <dd className="text-right text-ink">{chat.unread_count}</dd>
               </div>
+              {flags.labels.length > 0 ? (
+                <div className="flex justify-between gap-3">
+                  <dt className="text-moss">Labels</dt>
+                  <dd className="text-right text-ink">{flags.labels.join(", ")}</dd>
+                </div>
+              ) : null}
             </dl>
+            {account?.last_error ? (
+              <p className="mt-3 border-l-2 border-danger pl-3 text-2xs leading-5 text-danger">
+                {account.last_error}
+              </p>
+            ) : null}
             <Button
               variant="secondary"
               size="sm"
               className="mt-3 w-full"
-              onClick={onOpenWhatsApp}
+              onClick={onManageSources}
             >
-              Manage WhatsApp connection
+              Manage sources and accounts
             </Button>
+          </section>
+
+          <section className="border-t border-rule pt-5">
+            <h3 className="text-xs font-semibold text-ink">Conversation controls</h3>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!onUpdateChat || chatPending !== null}
+                onClick={() =>
+                  void updateChat({ pinned: !flags.pinned }, "pin")
+                }
+                title={
+                  onUpdateChat
+                    ? undefined
+                    : "This server does not expose conversation settings yet."
+                }
+              >
+                {chatPending === "pin"
+                  ? "Saving…"
+                  : flags.pinned
+                    ? "Unpin"
+                    : "Pin"}
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!onUpdateChat || chatPending !== null}
+                onClick={() =>
+                  void updateChat({ muted: !chat.muted }, "mute")
+                }
+                title={
+                  onUpdateChat
+                    ? undefined
+                    : "This server does not expose conversation settings yet."
+                }
+              >
+                {chatPending === "mute" ? "Saving…" : chat.muted ? "Unmute" : "Mute"}
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!onUpdateChat || chatPending !== null}
+                onClick={() =>
+                  void updateChat({ archived: !chat.archived }, "archive")
+                }
+                title={
+                  onUpdateChat
+                    ? undefined
+                    : "This server does not expose conversation settings yet."
+                }
+              >
+                <ArchiveIcon className="h-3.5 w-3.5" />
+                {chatPending === "archive"
+                  ? "Saving…"
+                  : chat.archived
+                    ? "Unarchive"
+                    : "Archive"}
+              </Button>
+              {onExport ? (
+                <Button variant="quiet" size="sm" onClick={onExport}>
+                  <DownloadIcon className="h-3.5 w-3.5" />
+                  Export loaded chat
+                </Button>
+              ) : null}
+            </div>
+            <p className="mt-2 text-2xs leading-5 text-moss">
+              Pin, mute, and archive are stored by the server when it exposes
+              conversation settings. Export includes the messages currently loaded
+              in this tab.
+            </p>
+            {chatError ? (
+              <p role="alert" className="mt-1 text-2xs leading-5 text-danger">
+                {chatError}
+              </p>
+            ) : null}
+          </section>
+
+          <section className="border-t border-rule pt-5">
+            <h3 className="text-xs font-semibold text-ink">What this source supports</h3>
+            <p className="mt-1 text-2xs leading-5 text-moss">
+              {available.map((key) => CAPABILITY_LABELS[key]).join(", ")}
+            </p>
+            {limitations.length > 0 ? (
+              <p className="mt-1.5 text-2xs leading-5 text-moss">
+                <span className="font-medium text-ink">Unavailable: </span>
+                {limitations.join(", ")}.
+              </p>
+            ) : null}
+            {source === "whatsapp" ? (
+              <p className="mt-2 text-2xs leading-5 text-moss">
+                Status updates and call audio are not exposed by the beta bridge.
+                A call appears only as a log entry when WhatsApp reports one.
+                Disappearing-message timers are shown when the bridge sends them.
+              </p>
+            ) : null}
           </section>
 
           <section className="border-t border-rule pt-5">
@@ -165,7 +346,12 @@ export function DetailsDrawer({
                   : "The server holds the key in memory while unlocked so it can sync messages. It drops the key after the idle timeout or when you lock."}
             </p>
             {!locked && storageMode === "encrypted" ? (
-              <Button variant="secondary" size="sm" className="mt-3 w-full" onClick={() => void onLock()}>
+              <Button
+                variant="secondary"
+                size="sm"
+                className="mt-3 w-full"
+                onClick={() => void onLock()}
+              >
                 <LockIcon className="h-4 w-4" />
                 Lock now
               </Button>
@@ -177,8 +363,16 @@ export function DetailsDrawer({
             <ul className="mt-2 space-y-1.5 text-2xs leading-5 text-moss">
               <li>Deleting a message keeps an archived copy on your server.</li>
               <li>View-once media is best effort; screenshots cannot be prevented.</li>
+              <li>
+                Messages sent through {chatSource(chat)} are still visible to that
+                network.
+              </li>
               <li>System notices from the bridge are shown inline.</li>
             </ul>
+            <p className="mt-2 flex items-center gap-1.5 text-2xs text-moss">
+              <BellOffIcon className="h-3.5 w-3.5" />
+              In-app notifications appear only for unmuted conversations.
+            </p>
           </section>
 
           <section className="border-t border-rule pt-5">
@@ -195,6 +389,13 @@ export function DetailsDrawer({
             >
               Log out
             </Button>
+            <Link
+              href="/app/sources"
+              onClick={onClose}
+              className="mt-2 inline-block text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
+            >
+              Manage connected sources
+            </Link>
           </section>
         </div>
       </aside>

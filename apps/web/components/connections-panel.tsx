@@ -1,0 +1,727 @@
+"use client";
+
+import { useEffect, useState, type FormEvent } from "react";
+
+import { ConnectionState } from "@/components/connection-state";
+import { SourceBadge } from "@/components/source-badge";
+import { useConnections } from "@/components/connections-provider";
+import { useControlRoom } from "@/components/control-room";
+import { useToast } from "@/components/ui/toast";
+import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm";
+import { Modal } from "@/components/ui/dialog";
+import { Field, inputClass } from "@/components/ui/field";
+import {
+  ExternalIcon,
+  RetryIcon,
+} from "@/components/ui/icons";
+import { api, isApiError } from "@/lib/api";
+import {
+  accountNeedsStart,
+  accountSecondaryLabel,
+  credentialFieldId,
+  initialCredentialValues,
+  validateAccountForm,
+  type AccountFormErrors,
+} from "@/lib/account-form";
+import type {
+  BridgeAccount,
+  Capabilities,
+  SourceDefinition,
+} from "@/lib/beta";
+import { isMockAccount } from "@/lib/beta";
+import {
+  CAPABILITY_KEYS,
+  CAPABILITY_LABELS,
+  capabilityLimitations,
+} from "@/lib/capabilities";
+
+function errorMessage(error: unknown): string {
+  if (isApiError(error)) return error.displayMessage;
+  if (error instanceof Error) return error.message;
+  return "That action did not complete.";
+}
+
+interface ConnectionsPanelProps {
+  compact?: boolean;
+}
+
+export function ConnectionsPanel({ compact = false }: ConnectionsPanelProps) {
+  const {
+    sources,
+    loading,
+    error,
+    sourcesAvailable,
+    accountsAvailable,
+    accountsForSource,
+    refresh,
+    upsertAccount,
+    removeAccount,
+  } = useConnections();
+  const { openWhatsApp } = useControlRoom();
+  const { pushToast } = useToast();
+  const [connectSource, setConnectSource] = useState<SourceDefinition | null>(null);
+  const [renameAccount, setRenameAccount] = useState<BridgeAccount | null>(null);
+  const [confirm, setConfirm] = useState<{
+    kind: "delete" | "logout";
+    account: BridgeAccount;
+  } | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const canConnect = accountsAvailable;
+
+  async function runAccountAction(
+    account: BridgeAccount,
+    action: "start" | "stop" | "logout",
+  ) {
+    setBusyId(account.id);
+    setActionError(null);
+    try {
+      const next =
+        action === "start"
+          ? await api.startAccount(account.id)
+          : action === "stop"
+            ? await api.stopAccount(account.id)
+            : await api.logoutAccount(account.id);
+      if (next) upsertAccount(next);
+      else await refresh();
+      pushToast({
+        message:
+          action === "start"
+            ? `${account.display_name} is starting.`
+            : action === "stop"
+              ? `${account.display_name} stopped.`
+              : `${account.display_name} was logged out.`,
+        tone: "success",
+      });
+    } catch (cause) {
+      setActionError(errorMessage(cause));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function deleteAccount(account: BridgeAccount) {
+    setBusyId(account.id);
+    setActionError(null);
+    try {
+      await api.deleteAccount(account.id);
+      removeAccount(account.id);
+      pushToast({ message: `${account.display_name} removed.`, tone: "success" });
+    } catch (cause) {
+      setActionError(errorMessage(cause));
+      throw cause;
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  return (
+    <div className={compact ? "py-2" : "py-2"}>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="text-sm leading-6 text-moss">
+            Each source has its own bridge and its own limits. ppipac only shows
+            actions the bridge advertises.
+          </p>
+          {!accountsAvailable && !loading ? (
+            <p className="mt-2 border-l-2 border-signal pl-3 text-xs leading-5 text-ink">
+              {sourcesAvailable
+                ? "This server lists sources but does not expose account management yet. WhatsApp pairing still works."
+                : "This server does not expose the multi-source account API yet. WhatsApp pairing still works."}
+            </p>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {!accountsAvailable ? (
+            <Button variant="secondary" size="sm" onClick={openWhatsApp}>
+              Open WhatsApp pairing
+            </Button>
+          ) : null}
+          <Button
+            variant="quiet"
+            size="sm"
+            onClick={() => void refresh()}
+            disabled={loading}
+          >
+            <RetryIcon className="h-3.5 w-3.5" />
+            {loading ? "Reading…" : "Refresh"}
+          </Button>
+        </div>
+      </div>
+
+      {error ? (
+        <p role="alert" className="mt-3 border-l-2 border-danger pl-3 text-xs leading-5 text-danger">
+          {error}
+        </p>
+      ) : null}
+      {actionError ? (
+        <p role="alert" className="mt-3 border-l-2 border-danger pl-3 text-xs leading-5 text-danger">
+          {actionError}
+        </p>
+      ) : null}
+
+      {loading && sources.length === 0 ? (
+        <p className="mt-4 text-sm text-moss" aria-live="polite">
+          Reading sources…
+        </p>
+      ) : null}
+
+      <div className="mt-2 divide-y divide-rule">
+        {sources.map((source) => {
+          const sourceAccounts = accountsForSource(source.id);
+          return (
+            <section key={source.id} className="py-5" aria-labelledby={`source-${source.id}`}>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h3
+                    id={`source-${source.id}`}
+                    className="flex flex-wrap items-center gap-2 text-md font-semibold text-ink"
+                  >
+                    {source.label}
+                    <SourceBadge source={source.id} />
+                  </h3>
+                  <p className="mt-1 max-w-prose text-xs leading-5 text-moss">
+                    {source.description}
+                  </p>
+                  {source.docs_url ? (
+                    <a
+                      href={source.docs_url}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="mt-1 inline-flex items-center gap-1 text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
+                    >
+                      Setup documentation
+                      <ExternalIcon className="h-3 w-3" />
+                    </a>
+                  ) : null}
+                </div>
+
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={!canConnect && source.id !== "whatsapp"}
+                  title={
+                    canConnect || source.id === "whatsapp"
+                      ? undefined
+                      : "This server does not expose account management yet."
+                  }
+                  onClick={() => {
+                    if (source.id === "whatsapp") openWhatsApp();
+                    else setConnectSource(source);
+                  }}
+                >
+                  {source.id === "whatsapp"
+                    ? sourceAccounts.length > 0
+                      ? "Pair another device"
+                      : "Pair WhatsApp"
+                    : sourceAccounts.length > 0
+                      ? `Add ${source.label} account`
+                      : `Connect ${source.label}`}
+                </Button>
+              </div>
+
+              <div className="mt-3">
+                {sourceAccounts.length === 0 ? (
+                  <p className="text-xs text-moss">
+                    No account connected.
+                    {source.id === "whatsapp"
+                      ? " Pairing uses a QR code and is available even on older servers."
+                      : ""}
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-rule border-t border-rule">
+                    {sourceAccounts.map((account) => (
+                      <AccountRow
+                        key={account.id}
+                        account={account}
+                        busy={busyId === account.id}
+                        onStart={() => void runAccountAction(account, "start")}
+                        onStop={() => void runAccountAction(account, "stop")}
+                        onLogout={() => setConfirm({ kind: "logout", account })}
+                        onRename={() => setRenameAccount(account)}
+                        onDelete={() => setConfirm({ kind: "delete", account })}
+                      />
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </section>
+          );
+        })}
+      </div>
+
+      <ConnectDialog
+        source={connectSource}
+        onClose={() => setConnectSource(null)}
+        onCreated={(account) => {
+          upsertAccount(account);
+          setConnectSource(null);
+          pushToast({
+            message: `${account.display_name} connected. Credentials are stored encrypted and are not shown again.`,
+            tone: "success",
+          });
+        }}
+      />
+
+      <RenameDialog
+        account={renameAccount}
+        onClose={() => setRenameAccount(null)}
+        onRenamed={(account) => {
+          upsertAccount(account);
+          setRenameAccount(null);
+          pushToast({ message: "Account renamed.", tone: "success" });
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirm?.kind === "logout"}
+        onClose={() => setConfirm(null)}
+        title="Log out this account?"
+        description="The bridge stops and the network credentials should be revoked. Messages already synced stay on your server."
+        confirmLabel="Log out account"
+        tone="danger"
+        onConfirm={async () => {
+          if (!confirm) return;
+          await runAccountAction(confirm.account, "logout");
+          setConfirm(null);
+        }}
+      >
+        <p className="text-sm leading-6 text-moss">
+          {confirm?.account.display_name} will stop receiving new messages. You can
+          start it again only after supplying credentials again. This is separate
+          from logging out of ppipac itself.
+        </p>
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={confirm?.kind === "delete"}
+        onClose={() => setConfirm(null)}
+        title="Remove this account?"
+        description="The bridge stops and the server deletes the stored credentials. Messages already synced stay in your archive."
+        confirmLabel="Remove account"
+        tone="danger"
+        onConfirm={async () => {
+          if (!confirm) return;
+          try {
+            await deleteAccount(confirm.account);
+            setConfirm(null);
+          } catch {
+            // The panel already shows the specific error.
+          }
+        }}
+      >
+        <p className="text-sm leading-6 text-moss">
+          Removing {confirm?.account.display_name} cannot be undone from the web
+          client. The network may still hold data according to its own retention
+          rules.
+        </p>
+      </ConfirmDialog>
+
+      <p className="mt-4 border-t border-rule pt-4 text-2xs leading-5 text-moss">
+        Credentials are sent once to your server, stored encrypted at rest, and
+        never returned by the public API. A bridge receives them only while
+        starting. Mock accounts are labelled wherever they appear.
+        {!sourcesAvailable ? " The source list shown here is the client fallback." : ""}
+      </p>
+    </div>
+  );
+}
+
+function AccountRow({
+  account,
+  busy,
+  onStart,
+  onStop,
+  onLogout,
+  onRename,
+  onDelete,
+}: {
+  account: BridgeAccount;
+  busy: boolean;
+  onStart: () => void;
+  onStop: () => void;
+  onLogout: () => void;
+  onRename: () => void;
+  onDelete: () => void;
+}) {
+  const mock = isMockAccount(account);
+  return (
+    <li className="py-3">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-ink">
+            {account.display_name}
+            {mock ? (
+              <span className="border border-signal px-1 text-2xs font-normal text-signal">
+                Mock bridge
+              </span>
+            ) : null}
+          </p>
+          <p className="mt-0.5 text-2xs text-moss">
+            {accountSecondaryLabel(account)}
+            {account.remote_account_id ? "" : " · local label"}
+          </p>
+          <ConnectionState
+            status={account.status}
+            mock={mock}
+            className="mt-1"
+          />
+          {account.last_error ? (
+            <p className="mt-1 max-w-prose text-2xs leading-5 text-danger">
+              {account.last_error}
+            </p>
+          ) : null}
+          {mock ? (
+            <p className="mt-1 text-2xs leading-5 text-moss">
+              Simulated bridge. Messages stay local and do not reach the network.
+            </p>
+          ) : null}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {accountNeedsStart(account) ? (
+            <Button variant="secondary" size="sm" onClick={onStart} disabled={busy}>
+              {busy ? "Starting…" : "Start"}
+            </Button>
+          ) : (
+            <Button variant="secondary" size="sm" onClick={onStart} disabled={busy}>
+              {busy ? "Working…" : "Reconnect"}
+            </Button>
+          )}
+          {account.status === "connected" || account.status === "connecting" ? (
+            <Button variant="quiet" size="sm" onClick={onStop} disabled={busy}>
+              Stop
+            </Button>
+          ) : null}
+          <Button variant="quiet" size="sm" onClick={onRename} disabled={busy}>
+            Rename
+          </Button>
+          <Button variant="quiet" size="sm" onClick={onLogout} disabled={busy}>
+            Log out
+          </Button>
+          <Button variant="danger" size="sm" onClick={onDelete} disabled={busy}>
+            Remove
+          </Button>
+        </div>
+      </div>
+
+      <CapabilityList account={account} />
+    </li>
+  );
+}
+
+function CapabilityList({ account }: { account: BridgeAccount }) {
+  const { capabilitiesFor } = useConnections();
+  const capabilities: Capabilities = capabilitiesFor(account.source, account.id);
+  const available = CAPABILITY_KEYS.filter((key) => capabilities[key]);
+  const missing = capabilityLimitations(capabilities);
+
+  return (
+    <details className="mt-2">
+      <summary className="cursor-pointer text-2xs text-moss hover:text-ink">
+        Capabilities and limits
+      </summary>
+      <div className="mt-1.5 space-y-1 text-2xs leading-5 text-moss">
+        <p>
+          <span className="font-medium text-ink">Available: </span>
+          {available.map((key) => CAPABILITY_LABELS[key]).join(", ") || "None advertised"}
+        </p>
+        {missing.length > 0 ? (
+          <p>
+            <span className="font-medium text-ink">Unavailable: </span>
+            {missing.join(", ")}
+          </p>
+        ) : null}
+      </div>
+    </details>
+  );
+}
+
+function ConnectDialog({
+  source,
+  onClose,
+  onCreated,
+}: {
+  source: SourceDefinition | null;
+  onClose: () => void;
+  onCreated: (account: BridgeAccount) => void;
+}) {
+  const [displayName, setDisplayName] = useState("");
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState<AccountFormErrors>({});
+  const [formError, setFormError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+
+  useEffect(() => {
+    if (!source) return;
+    setDisplayName(source.label);
+    setValues(initialCredentialValues(source));
+    setErrors({});
+    setFormError(null);
+    setPending(false);
+  }, [source]);
+
+  if (!source) return null;
+
+  function close() {
+    setValues({});
+    setFormError(null);
+    setErrors({});
+    onClose();
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+    const result = validateAccountForm(source!, displayName, values);
+    if (!result.ok) {
+      setErrors(result.errors);
+      return;
+    }
+
+    setPending(true);
+    setErrors({});
+    setFormError(null);
+    try {
+      const account = await api.createAccount({
+        source: source!.id,
+        display_name: result.displayName,
+        credentials: result.credentials,
+      });
+      // Do not keep credentials in memory after the server accepted them.
+      setValues(initialCredentialValues(source!));
+      let finalAccount = account;
+      if (accountNeedsStart(account)) {
+        try {
+          const started = await api.startAccount(account.id);
+          if (started) finalAccount = started;
+        } catch {
+          // The account exists; its row will show the bridge error.
+        }
+      }
+      onCreated(finalAccount);
+    } catch (cause) {
+      setFormError(errorMessage(cause));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Modal
+      open={Boolean(source)}
+      onClose={pending ? () => undefined : close}
+      title={`Connect ${source.label}`}
+      description={source.description}
+      width="md"
+      footer={
+        <>
+          <Button variant="quiet" onClick={close} disabled={pending}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            type="submit"
+            form={`connect-${source.id}-form`}
+            disabled={pending}
+          >
+            {pending ? "Connecting…" : "Connect and start"}
+          </Button>
+        </>
+      }
+    >
+      <form
+        id={`connect-${source.id}-form`}
+        onSubmit={submit}
+        className="space-y-4"
+        autoComplete="off"
+      >
+        <Field
+          label="Account name"
+          htmlFor={`account-name-${source.id}`}
+          hint="A local label. It is never sent to the network."
+          error={errors.display_name}
+        >
+          <input
+            id={`account-name-${source.id}`}
+            value={displayName}
+            onChange={(event) => setDisplayName(event.target.value)}
+            className={inputClass}
+            maxLength={80}
+          />
+        </Field>
+
+        {source.credentials.map((field) => {
+          const id = credentialFieldId(source.id, field.name);
+          const error = errors[field.name];
+          return (
+            <Field
+              key={field.name}
+              label={field.label}
+              htmlFor={id}
+              optional={!field.required}
+              hint={field.help}
+              error={error}
+            >
+              {field.type === "textarea" ? (
+                <textarea
+                  id={id}
+                  value={values[field.name] ?? ""}
+                  onChange={(event) =>
+                    setValues((current) => ({
+                      ...current,
+                      [field.name]: event.target.value,
+                    }))
+                  }
+                  placeholder={field.placeholder}
+                  className={`${inputClass} min-h-24`}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={Boolean(error)}
+                />
+              ) : field.type === "select" ? (
+                <select
+                  id={id}
+                  value={values[field.name] ?? ""}
+                  onChange={(event) =>
+                    setValues((current) => ({
+                      ...current,
+                      [field.name]: event.target.value,
+                    }))
+                  }
+                  className={inputClass}
+                  aria-invalid={Boolean(error)}
+                >
+                  <option value="">Choose…</option>
+                  {(field.options ?? []).map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  id={id}
+                  type={field.type === "password" ? "password" : field.type === "number" ? "number" : "text"}
+                  value={values[field.name] ?? ""}
+                  onChange={(event) =>
+                    setValues((current) => ({
+                      ...current,
+                      [field.name]: event.target.value,
+                    }))
+                  }
+                  placeholder={field.placeholder}
+                  className={inputClass}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={Boolean(error)}
+                />
+              )}
+            </Field>
+          );
+        })}
+
+        <p className="border-l-2 border-rule pl-3 text-2xs leading-5 text-moss">
+          Credentials are sent once over the connection to your server and stored
+          encrypted. They are never shown again, and the public API never returns
+          them. A bridge can receive them only while it starts.
+        </p>
+
+        {formError ? (
+          <p role="alert" className="text-xs leading-5 text-danger">
+            {formError}
+          </p>
+        ) : null}
+      </form>
+    </Modal>
+  );
+}
+
+function RenameDialog({
+  account,
+  onClose,
+  onRenamed,
+}: {
+  account: BridgeAccount | null;
+  onClose: () => void;
+  onRenamed: (account: BridgeAccount) => void;
+}) {
+  const [name, setName] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+
+  useEffect(() => {
+    if (!account) return;
+    setName(account.display_name);
+    setError(null);
+    setPending(false);
+  }, [account]);
+
+  if (!account) return null;
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+    const value = name.trim();
+    if (!value) {
+      setError("Give the account a name.");
+      return;
+    }
+    setPending(true);
+    setError(null);
+    try {
+      const updated = await api.updateAccount(account!.id, { display_name: value });
+      onRenamed(updated);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Modal
+      open={Boolean(account)}
+      onClose={pending ? () => undefined : onClose}
+      title="Rename account"
+      description="The display name is a local label. It does not change anything on the network."
+      footer={
+        <>
+          <Button variant="quiet" onClick={onClose} disabled={pending}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            type="submit"
+            form="rename-account-form"
+            disabled={pending}
+          >
+            {pending ? "Saving…" : "Save name"}
+          </Button>
+        </>
+      }
+    >
+      <form id="rename-account-form" onSubmit={submit} className="space-y-3">
+        <Field label="Account name" htmlFor="rename-account-name" error={error}>
+          <input
+            id="rename-account-name"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            className={inputClass}
+            maxLength={80}
+          />
+        </Field>
+      </form>
+    </Modal>
+  );
+}
+
+/** A short truthful status for the sources page heading. */
+export function connectionsSummary(accounts: BridgeAccount[]): string {
+  if (accounts.length === 0) return "No accounts connected";
+  const connected = accounts.filter((account) => account.status === "connected").length;
+  const mock = accounts.filter(isMockAccount).length;
+  return `${connected} of ${accounts.length} connected${mock > 0 ? ` · ${mock} mock` : ""}`;
+}

@@ -1,0 +1,203 @@
+import type {
+  BridgeAccount,
+  Capabilities,
+  CapabilityKey,
+  SourceDefinition,
+  SourceId,
+} from "@/lib/beta";
+
+/**
+ * The beta contract's capability matrix as a client fallback. `partial` rows
+ * are treated as available, because the bridge advertises what it can actually
+ * do; the honest limit is spelled out in the source notes.
+ */
+export const CAPABILITY_KEYS: CapabilityKey[] = [
+  "text",
+  "media",
+  "attachments",
+  "reactions",
+  "replies",
+  "threads",
+  "edits",
+  "deletes",
+  "native_polls",
+  "local_polls",
+  "read_receipts",
+  "typing",
+  "presence",
+  "voice",
+  "stickers",
+  "mentions",
+];
+
+export const CAPABILITY_LABELS: Record<CapabilityKey, string> = {
+  text: "Text",
+  media: "Media",
+  attachments: "Attachments",
+  reactions: "Reactions",
+  replies: "Replies",
+  threads: "Threads",
+  edits: "Edits",
+  deletes: "Deletes",
+  native_polls: "Native polls",
+  local_polls: "Local polls",
+  read_receipts: "Read receipts",
+  typing: "Typing",
+  presence: "Presence",
+  voice: "Voice notes",
+  stickers: "Stickers",
+  mentions: "Mentions",
+};
+
+const ALL: Capabilities = {
+  text: true,
+  media: true,
+  attachments: true,
+  reactions: true,
+  replies: true,
+  threads: true,
+  edits: true,
+  deletes: true,
+  native_polls: true,
+  local_polls: true,
+  read_receipts: true,
+  typing: true,
+  presence: true,
+  voice: true,
+  stickers: true,
+  mentions: true,
+};
+
+function capabilities(
+  overrides: Partial<Capabilities> = {},
+): Capabilities {
+  return { ...ALL, ...overrides };
+}
+
+export const FALLBACK_CAPABILITIES: Record<SourceId, Capabilities> = {
+  whatsapp: capabilities({ threads: false }),
+  telegram: capabilities({
+    threads: false,
+    native_polls: true,
+    read_receipts: false,
+    presence: false,
+  }),
+  discord: capabilities({}),
+  slack: capabilities({ native_polls: false, stickers: false, typing: false }),
+  matrix: capabilities({}),
+  instagram: capabilities({
+    threads: false,
+    edits: false,
+    native_polls: false,
+    presence: false,
+    stickers: false,
+  }),
+  facebook: capabilities({
+    threads: false,
+    edits: false,
+    native_polls: false,
+    presence: false,
+    stickers: false,
+  }),
+};
+
+export const SOURCE_LABELS: Record<SourceId, string> = {
+  whatsapp: "WhatsApp",
+  telegram: "Telegram",
+  discord: "Discord",
+  slack: "Slack",
+  matrix: "Matrix",
+  instagram: "Instagram",
+  facebook: "Facebook",
+};
+
+export function emptyCapabilities(): Capabilities {
+  return Object.fromEntries(
+    CAPABILITY_KEYS.map((key) => [key, false]),
+  ) as unknown as Capabilities;
+}
+
+function mergeCapabilities(
+  base: Capabilities,
+  override: Partial<Capabilities> | null | undefined,
+): Capabilities {
+  if (!override) return { ...base };
+  const next = { ...base };
+  for (const key of CAPABILITY_KEYS) {
+    const value = override[key];
+    if (typeof value === "boolean") next[key] = value;
+  }
+  return next;
+}
+
+/**
+ * Account capabilities win over source metadata, which wins over the contract
+ * matrix. An account created by a bridge owns the truth for that account.
+ */
+export function resolveCapabilities(
+  source: SourceId,
+  account?: BridgeAccount | null,
+  sourceDefinition?: SourceDefinition | null,
+): Capabilities {
+  const base = mergeCapabilities(
+    FALLBACK_CAPABILITIES[source],
+    sourceDefinition?.capabilities ?? null,
+  );
+  return mergeCapabilities(base, account?.capabilities ?? null);
+}
+
+export function supports(
+  capabilities: Capabilities,
+  key: CapabilityKey,
+): boolean {
+  return capabilities[key] === true;
+}
+
+export function supportsPolls(capabilities: Capabilities): boolean {
+  return capabilities.native_polls || capabilities.local_polls;
+}
+
+export function capabilityLimitations(capabilities: Capabilities): string[] {
+  return CAPABILITY_KEYS.filter(
+    (key) => !capabilities[key] && key !== "text",
+  ).map((key) => CAPABILITY_LABELS[key]);
+}
+
+/** A compact, honest list of what is missing on this source. */
+export function capabilityNotice(
+  capabilities: Capabilities,
+  source: SourceId,
+): string | null {
+  if (capabilities.threads) return null;
+  if (source === "discord" || source === "slack" || source === "matrix") {
+    return null;
+  }
+  return "Threads are not available on this source.";
+}
+
+export function pollKindCopy(
+  capabilities: Capabilities,
+  source: SourceId,
+): { native: boolean; label: string; detail: string } {
+  const label = SOURCE_LABELS[source];
+  if (capabilities.native_polls) {
+    return {
+      native: true,
+      label: "Native poll",
+      detail: `Votes arrive from ${label}. ppipac cannot vote on your behalf.`,
+    };
+  }
+  return {
+    native: false,
+    label: "Local poll",
+    detail:
+      "This source has no poll API. ppipac stores the poll and posts a readable summary; votes are counted here.",
+  };
+}
+
+export function capabilitySummary(capabilities: Capabilities): string {
+  const available = CAPABILITY_KEYS.filter((key) => capabilities[key]);
+  if (available.length === CAPABILITY_KEYS.length) return "All advertised actions";
+  if (available.length === 0) return "No actions advertised";
+  return available.map((key) => CAPABILITY_LABELS[key]).join(", ");
+}
