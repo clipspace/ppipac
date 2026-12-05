@@ -103,16 +103,48 @@ impl Database {
 
     /// Existing databases keyed bridge events by `event_id` alone. Rebuild the
     /// table so deduplication is scoped to `(account_id, event_id)`.
+    ///
+    /// This also recovers from a crash between `DROP TABLE bridge_events` and
+    /// the rename: in that state only `bridge_events_scoped` exists.
     async fn ensure_bridge_event_scope(&self) -> Result<(), sqlx::Error> {
         let columns = sqlx::query("PRAGMA table_info(bridge_events)")
             .fetch_all(&self.pool)
             .await?;
+        let scoped_exists = sqlx::query(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bridge_events_scoped'",
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .is_some();
+
+        if columns.is_empty() {
+            if scoped_exists {
+                sqlx::query("ALTER TABLE bridge_events_scoped RENAME TO bridge_events")
+                    .execute(&self.pool)
+                    .await?;
+                sqlx::query(
+                    "CREATE INDEX IF NOT EXISTS idx_bridge_events_received_at \
+                     ON bridge_events(received_at)",
+                )
+                .execute(&self.pool)
+                .await?;
+            }
+            return Ok(());
+        }
+
         let primary_keys: Vec<String> = columns
             .iter()
             .filter(|row| row.try_get::<i64, _>("pk").is_ok_and(|pk| pk > 0))
             .filter_map(|row| row.try_get::<String, _>("name").ok())
             .collect();
         if primary_keys.len() > 1 {
+            // A previous run may have left the temporary table behind after
+            // the real table was already scoped.
+            if scoped_exists {
+                sqlx::query("DROP TABLE bridge_events_scoped")
+                    .execute(&self.pool)
+                    .await?;
+            }
             return Ok(());
         }
         sqlx::query(
