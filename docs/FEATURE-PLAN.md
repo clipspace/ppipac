@@ -172,10 +172,23 @@ at-least-once and reuse remote ids. DST and “tomorrow 9am” need server-time
 presets. Non-goals: recurring/natural-language reminders, push, recurring sends,
 scheduled polls, >1 attachment, remote delivery guarantees.
 
-## 3. Rules engine (inbox actions v1) (8–10 days)
+## 3. Rules engine (inbox actions v1) (8–10 days) — shipped
+**Status (December 2026).** Landed server-first with contracts, web, mobile, and
+tests. Deviations from the original sketch: no `regex` crate (the matcher is
+linear `eq`/`neq`/`contains`/`prefix`/`in`/`gt`/`lt`); no `stop_processing`
+column (rules are ordered and every matching rule runs); columns are
+`conditions`/`conditions_enc` and `actions`/`actions_enc` with a `position`, not
+`match_enc`; `rule_runs` has a unique `(rule_id, message_id)` index and stores
+only matched runs. Actions v1 shipped as `add_label`, `remove_label`, `archive`,
+`mute`, `pin`, `star`, `mark_read`, `forward`, signed `webhook`, and
+`supersede`. Rules evaluate on all ingested messages (bridge, historical
+imports, local sends); forwarded copies carry `raw_metadata.rule_origin = <rule
+id>` so the same rule does not loop. Webhook signing and the retry queue are
+documented in `docs/API.md` and `docs/BETA-CONTRACT.md`.
+
 **Outcome.** Order rules like “Telegram + text contains invoice → label Finance,
-pin” or “any archived source + unknown sender → mute”. Rules run on new incoming
-messages, can stop later rules, and have a read-only preview over recent history.
+pin” or “any archived source + unknown sender → mute”. Rules run when messages
+arrive or are sent, and have a read-only preview over recent history.
 Every applied action is audited: the Gmail-filter model, local and free.
 **Server, API, schema.**
 - Add to `MESSAGES_SCHEMA` (`storage/mod.rs:42`), in the user’s encrypted DB:
@@ -225,9 +238,10 @@ while locked (bridge events already fail). No rule text in logs, errors, or WS
 payloads. Preview is read-only, rate-limited, and requires unlock. Malformed
 JSON, unknown fields, bad regex, or over-limit rules → `400` with a field path.
 Action errors do not roll back earlier actions; record an error code in
-`rule_runs`. No webhook/auto-reply in v1, so a rule cannot exfiltrate content.
-Manual chat changes race with a rule: last write wins; rules only affect new
-incoming messages, never history.
+`rule_runs`. The shipped webhook is explicit opt-in, HMAC-signed, and bounded;
+there is still no auto-reply, so a rule cannot converse on its own. Manual chat
+changes race with a rule: last write wins. Rules never run retroactively over
+stored history; they do evaluate historical imports as they arrive.
 **Tests, effort, risks, non-goals.** Unit: operators, priority/stop, disabled
 rules, regex safety/limits, `in`/`exists`, empty rules. Integration: inbound
 message gets label/archive/mute/pin/read; unread does not increment when marked

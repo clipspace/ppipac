@@ -56,6 +56,72 @@ bridge protocol (not part of the public API).
 | GET | `/api/v1/media/:id` | yes | Download bytes; view-once rules apply |
 | GET | `/api/v1/media/:id/thumbnail` | yes | Download a generated thumbnail (JPEG, ≤512×512) |
 
+### Rules
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| GET | `/api/v1/rules` | yes | List rules in evaluation order |
+| POST | `/api/v1/rules` | yes | Create a rule (`name`, `enabled?`, `conditions`, `actions`) |
+| GET | `/api/v1/rules/:id` | yes | One rule |
+| PATCH | `/api/v1/rules/:id` | yes | Update any rule field |
+| DELETE | `/api/v1/rules/:id` | yes | Delete the rule and its run history |
+| POST | `/api/v1/rules/:id/enable` | yes | `{enabled}` toggle |
+| POST | `/api/v1/rules/reorder` | yes | `{ids}` replaces positions with `0..n` |
+| POST | `/api/v1/rules/preview` | yes | Dry-run `conditions` over up to 200 recent messages |
+| GET | `/api/v1/rules/:id/runs` | yes | Recent matched runs (`limit`, default 50, max 200) |
+
+Rules evaluate on every ingested message — bridge events, historical imports,
+and messages sent from the local UI. Conditions are a versioned JSON group; use
+`all` or `any` at each level and an optional `not`:
+
+```json
+{"version": 1, "all": [
+  {"field": "source", "op": "eq", "value": "telegram"},
+  {"field": "text", "op": "contains", "value": "invoice"}
+], "not": {"all": [
+  {"field": "chat_id", "op": "eq", "value": "…"}
+]}}
+```
+
+Fields: `source`, `account_id`, `chat_id`, `sender`, `text`, `kind`,
+`has_media`, `is_group`, `time_window`. Operators: `eq`, `neq`, `contains`,
+`prefix`, `in`, `gt`, `lt`. Matching is linear string/bool/time comparison —
+there is no regex, scripting, or network access. `time_window` is UTC `HH:MM` or
+`HH:MM-HH:MM` and may wrap midnight.
+
+Actions are ordered:
+
+```json
+{"version": 1, "actions": [
+  {"type": "add_label", "label": "Finance"},
+  {"type": "pin"},
+  {"type": "forward", "chat_id": "…"},
+  {"type": "webhook", "url": "https://example.test/hook", "secret": "…"}
+]}
+```
+
+Supported types: `add_label`, `remove_label`, `archive`, `mute`, `pin`, `star`,
+`mark_read`, `forward`, `webhook`, `supersede` (mute plus a label). A forward
+needs a local destination and the source's send capability; otherwise the run
+records `unsupported`. Each action is audited by description (for example
+`add_label:Finance`) and never by message text.
+
+`rule_runs` stores only matched runs, at most once per `(rule_id, message_id)`.
+Failed actions do not roll back earlier actions; the run keeps an `error` code
+and is retried up to three times in the background. A forwarded copy carries
+`raw_metadata.rule_origin = <rule id>` so the same rule cannot re-trigger on it.
+
+Webhooks are opt-in and short-lived. The request body is JSON with `version`,
+`rule`, `message`, and audit `actions`. Every request carries
+`X-Ppipac-Timestamp` and `X-Ppipac-Signature: sha256=<hex>`, an HMAC-SHA256 over
+`<timestamp>.<body>` with the rule's `secret`. Verify the timestamp freshness
+and signature before trusting the payload; the server abandons the call after a
+few seconds.
+
+In encrypted mode `conditions` and `actions` are encrypted at rest under
+`rule.conditions` / `rule.actions`; the rule `name` stays plaintext for listing.
+All rule routes return `423` while the vault is locked.
+
 ### WhatsApp
 
 | Method | Path | Auth | Purpose |

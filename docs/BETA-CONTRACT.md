@@ -130,6 +130,43 @@ migrated. New sources always have an account.
 Errors: same envelope. New codes: `unsupported_capability`, `account_not_found`,
 `bridge_unavailable`, `poll_closed`, `already_voted`.
 
+## Rules engine (v1)
+
+Rules are per-user automations evaluated on the server after a message is
+inserted. The JSON is versioned and validated before storage:
+
+```json
+{"version": 1, "all": [
+  {"field": "source", "op": "eq", "value": "slack"},
+  {"field": "text", "op": "contains", "value": "invoice"}
+]}
+```
+
+- Fields: `source`, `account_id`, `chat_id`, `sender`, `text`, `kind`,
+  `has_media`, `is_group`, `time_window`. Ops: `eq`, `neq`, `contains`,
+  `prefix`, `in`, `gt`, `lt`. Groups combine with `all`/`any` and may add one
+  nested `not`. No regex or scripts.
+- Actions are ordered: `add_label`, `remove_label`, `archive`, `mute`, `pin`,
+  `star`, `mark_read`, `forward` (local chat plus source send capability, else
+  `unsupported`), `webhook` (explicit opt-in, HMAC-signed, short timeout), and
+  `supersede` (mute + label).
+- Rules run for all ingested messages, including historical imports and local
+  sends. Only matched runs are stored, at most once per `(rule, message)`; the
+  unique index is the duplicate guard.
+- Loop safety: a forwarded/copied message records
+  `raw_metadata.rule_origin = <rule id>`; that rule skips the copy.
+- Encrypted users: `conditions`/`actions` are encrypted at rest and decrypted
+  into a memory-only cache cleared on lock/logout. Rule `name` remains
+  plaintext. A locked vault returns `423` for rule routes and aborts bridge
+  ingest before storing anything.
+- Several actions can fail independently: earlier actions stay applied, the
+  first failure is recorded as a stable code in `rule_runs.error`, and a bounded
+  background queue retries up to three times while the vault stays unlocked.
+
+Routes: `GET/POST /rules`, `GET/PATCH/DELETE /rules/{id}`,
+`POST /rules/{id}/enable`, `POST /rules/reorder`, `POST /rules/preview`,
+`GET /rules/{id}/runs`. Preview is read-only and samples the newest messages.
+
 ## Internal bridge protocol
 
 The server routes by source:
