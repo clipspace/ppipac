@@ -22,6 +22,7 @@ export type ErrorCode =
   | "forbidden"
   | "not_found"
   | "conflict"
+  | "index_building"
   | "locked"
   | "gone"
   | "payload_too_large"
@@ -32,6 +33,8 @@ export type ErrorCode =
 export interface ApiError {
   code: ErrorCode | (string & {});
   message: string;
+  /** Present on `409 index_building`; clients should retry after this delay. */
+  retry_after_ms?: number;
 }
 
 export interface ErrorEnvelope {
@@ -526,6 +529,59 @@ export type MessageListQuery = {
   include_deleted?: "1";
   thread_id?: string;
 };
+
+/** Chat metadata attached to search results so they render without a chat list. */
+export interface SearchChatRef {
+  id: string;
+  title: string;
+  kind: ChatKind;
+  source: Source | (string & {});
+  account_id: string | null;
+}
+
+/**
+ * Message search response. `messages` is the backwards-compatible list;
+ * `snippets` and `chats` are additive and keyed by id. `snippets` contain
+ * `\u0001`/`\u0002` markers around the match, not HTML.
+ */
+export interface SearchResponse {
+  messages: Message[];
+  snippets: Record<string, string>;
+  chats: Record<string, SearchChatRef>;
+  mode: "index" | "scan";
+  indexed_messages: number;
+  has_more: boolean;
+  next_offset: number | null;
+}
+
+export interface SearchQuery {
+  q: string;
+  source?: string;
+  account_id?: string;
+  chat_id?: string;
+  kind?: MessageKind;
+  has_media?: boolean;
+  starred?: boolean;
+  is_group?: boolean;
+  /** RFC 3339 timestamp or epoch milliseconds. */
+  since?: string | number;
+  /** RFC 3339 timestamp or epoch milliseconds. */
+  until?: string | number;
+  limit?: number;
+  offset?: number;
+  include_deleted?: boolean;
+}
+
+/** A message plus its nearest neighbours in the same chat. */
+export interface MessageContext {
+  message: Message;
+  /** Oldest first. */
+  before: Message[];
+  /** Oldest first. */
+  after: Message[];
+  has_more_before: boolean;
+  has_more_after: boolean;
+}
 
 /* ------------------------------------------------------------------------- */
 /* Media                                                                     */

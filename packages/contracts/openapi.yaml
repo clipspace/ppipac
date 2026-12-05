@@ -817,6 +817,136 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/search:
+    get:
+      tags: [chats]
+      operationId: searchMessages
+      summary: Search the authenticated user's messages
+      description: |
+        Owner-scoped message search. The server keeps an in-memory FTS5 trigram
+        index per user, built after unlock and dropped on lock. Queries shorter
+        than three characters, a locked-in-progress index, or an unavailable
+        index fall back to a bounded decrypt scan.
+
+        Results are ranked by exactness/occurrence then recency. `messages` is
+        the backwards-compatible list; `snippets` and `chats` are additive maps
+        keyed by id. Snippets wrap the match in `\u0001` / `\u0002` markers and
+        never contain HTML.
+
+        `423` means the vault is locked. `409 index_building` includes
+        `retry_after_ms` and a `Retry-After` header; retry the same request.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+        - name: source
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/Source"
+        - name: account_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: chat_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: kind
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/MessageKind"
+        - name: has_media
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: starred
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: is_group
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: since
+          in: query
+          required: false
+          description: RFC 3339 timestamp or epoch milliseconds, inclusive.
+          schema:
+            oneOf:
+              - type: string
+                format: date-time
+              - type: integer
+        - name: until
+          in: query
+          required: false
+          description: RFC 3339 timestamp or epoch milliseconds, inclusive.
+          schema:
+            oneOf:
+              - type: string
+                format: date-time
+              - type: integer
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: include_deleted
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: Ranked search results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SearchResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: |
+            The per-user index is still building. Retry after
+            `error.retry_after_ms` (also sent as `Retry-After`).
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before retrying.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/v1/messages/starred:
     get:
       tags: [chats]
@@ -980,6 +1110,50 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/messages/{id}/context:
+    get:
+      tags: [chats]
+      operationId: getMessageContext
+      summary: Load a message with surrounding conversation
+      description: |
+        Returns the target message plus up to `before` older and `after` newer
+        neighbours in the same chat. Used to jump from a search result to its
+        place in the conversation. Neighbours hide deleted content; the target
+        is returned as stored.
+      parameters:
+        - $ref: "#/components/parameters/MessageId"
+        - name: before
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 200
+            default: 25
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 200
+            default: 25
+      responses:
+        "200":
+          description: Message context
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "423":
@@ -1660,6 +1834,10 @@ components:
             message:
               type: string
               description: Human-readable message safe to display or log.
+            retry_after_ms:
+              type: integer
+              minimum: 1
+              description: Present on `409 index_building`; retry after this many milliseconds.
 
     InstanceResponse:
       type: object
@@ -2246,6 +2424,81 @@ components:
         next_cursor:
           type: [string, "null"]
           description: Pass as `before` to fetch the next page.
+
+    MessageContext:
+      type: object
+      required: [message, before, after, has_more_before, has_more_after]
+      properties:
+        message:
+          $ref: "#/components/schemas/Message"
+        before:
+          type: array
+          description: Older neighbours, oldest first.
+          items:
+            $ref: "#/components/schemas/Message"
+        after:
+          type: array
+          description: Newer neighbours, oldest first.
+          items:
+            $ref: "#/components/schemas/Message"
+        has_more_before:
+          type: boolean
+        has_more_after:
+          type: boolean
+
+    SearchChatRef:
+      type: object
+      required: [id, title, kind, source, account_id]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        kind:
+          type: string
+          enum: [direct, group, channel, unknown]
+        source:
+          $ref: "#/components/schemas/Source"
+        account_id:
+          type: [string, "null"]
+          format: uuid
+
+    SearchResponse:
+      type: object
+      required:
+        [messages, snippets, chats, mode, indexed_messages, has_more, next_offset]
+      properties:
+        messages:
+          type: array
+          description: Ranked messages, kept for older clients.
+          items:
+            $ref: "#/components/schemas/Message"
+        snippets:
+          type: object
+          description: |
+            Snippet keyed by message id. Matches are wrapped in `\u0001` and
+            `\u0002`. Plain text; never HTML.
+          additionalProperties:
+            type: string
+        chats:
+          type: object
+          description: Chat metadata keyed by chat id.
+          additionalProperties:
+            $ref: "#/components/schemas/SearchChatRef"
+        mode:
+          type: string
+          enum: [index, scan]
+          description: Whether the FTS5 index or the decrypt scan served the request.
+        indexed_messages:
+          type: integer
+          minimum: 0
+          description: Documents in the in-memory index; 0 for scan mode.
+        has_more:
+          type: boolean
+        next_offset:
+          type: [integer, "null"]
+          description: Pass as `offset` for the next page.
 
     MessageCreate:
       type: object
