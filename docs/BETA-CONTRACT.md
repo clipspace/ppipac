@@ -94,6 +94,34 @@ Message additions:
 Chat additions:
   source: Source
   account_id: uuid | null
+  snoozed_until: string | null
+
+ScheduledMessage {
+  id: uuid
+  chat_id: uuid
+  text: string | null            // decrypted for the owner only
+  media_ids: [uuid]
+  reply_to: uuid | null
+  thread_id: string | null
+  send_at: string
+  status: pending | sending | blocked_locked | sent | failed | canceled
+  attempts: integer
+  idempotency_key: string | null
+  message_id: uuid | null
+  last_error: string | null
+  created_at, sent_at: string | null
+}
+
+Reminder {
+  id: uuid
+  message_id: uuid
+  chat_id: uuid
+  note: string | null            // decrypted for the owner only
+  due_at: string
+  done_at: string | null
+  fired_at: string | null
+  created_at: string
+}
 ```
 
 Existing WhatsApp chats keep `source: "whatsapp"` and `account_id: null` until
@@ -124,8 +152,18 @@ migrated. New sources always have an account.
   the current user's reaction; returns the updated message and emits
   `message.updated`. Requires the source `reactions` capability.
 - Message send gains optional `poll` (same shape as create) and `thread_id`.
+- `POST /api/v1/chats/:id/snooze` `{ until }` / `DELETE /api/v1/chats/:id/snooze`
+  — local inbox state; `GET /chats?include_snoozed=1` also returns hidden chats.
+- `POST /api/v1/scheduled` `{ chat_id, text?, media_ids?, reply_to?, thread_id?,
+  send_at, idempotency_key? }` — queue a message for later delivery; the key is
+  scoped to the user. `GET /scheduled?status=`, `PATCH/DELETE /scheduled/:id`,
+  `POST /scheduled/:id/retry`.
+- `POST /api/v1/messages/:id/remind` `{ at, note? }` — create a reminder that
+  fires `reminder.due` and never sends. `GET /reminders?include_done=1`,
+  `PATCH/DELETE /reminders/:id`.
 - WS events add: `account.updated`, `poll.updated`, `connection` (per account),
-  `qr` (WhatsApp only). Existing events keep working.
+  `qr` (WhatsApp only), `scheduled.updated` (queue state, no text) and
+  `reminder.due` (ids only). Existing events keep working.
 
 Errors: same envelope. New codes: `unsupported_capability`, `account_not_found`,
 `bridge_unavailable`, `poll_closed`, `already_voted`.

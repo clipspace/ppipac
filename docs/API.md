@@ -96,6 +96,8 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 | `whatsapp.status` | WhatsApp status object | Bridge connection changed |
 | `vault.locked` | `{}` | DEK dropped; data routes return `423` until unlocked |
 | `vault.unlocked` | `{}` | DEK available again |
+| `scheduled.updated` | `id`, `status`, `send_at`, `last_error` | Queue state changed (no text) |
+| `reminder.due` | `id`, `message_id`, `chat_id`, `due_at` | A reminder is due; nothing is sent |
 | `error` | `code`, `message`, `request_id` | Recoverable stream error |
 
 ## Beta multi-source API
@@ -117,9 +119,21 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 | GET | `/api/v1/messages/starred` | yes | List saved (starred) messages |
 | POST | `/api/v1/messages/{id}/star` | yes | Save/unsave a message; omit `starred` to toggle |
 | GET | `/api/v1/search?q=…` | yes | Search the authenticated user's messages |
-| POST | `/api/v1/chats/{id}/snooze` | planned | Hide a chat until a time (see `docs/FEATURE-PLAN.md`) |
+| POST | `/api/v1/chats/{id}/snooze` | yes | Hide a chat until a time `{until}` |
+| DELETE | `/api/v1/chats/{id}/snooze` | yes | Return a snoozed chat to the inbox |
+| GET | `/api/v1/scheduled?status=` | yes | List queued messages (owner, decrypted) |
+| POST | `/api/v1/scheduled` | yes | Queue a message for later delivery |
+| PATCH | `/api/v1/scheduled/{id}` | yes | Move a pending message to another time |
+| DELETE | `/api/v1/scheduled/{id}` | yes | Cancel a pending message |
+| POST | `/api/v1/scheduled/{id}/retry` | yes | Re-queue a failed message immediately |
+| POST | `/api/v1/messages/{id}/remind` | yes | Create a reminder `{at,note?}` |
+| GET | `/api/v1/reminders?include_done=1` | yes | List reminders |
+| PATCH | `/api/v1/reminders/{id}` | yes | Reschedule, annotate, or complete a reminder |
+| DELETE | `/api/v1/reminders/{id}` | yes | Delete a reminder |
 
-Chat/list query filters: `source`, `account_id`, `thread_id`
+Chat/list query filters: `source`, `account_id`, `thread_id`, `include_snoozed`
+(`1` also returns chats whose snooze is still in the future; `/bootstrap` always
+includes them).
 
 `GET /messages/starred` accepts `limit` (1–200, default 50) and `offset`.
 `has_more` is exact (the server fetches one extra row) and `next_offset` is the
@@ -132,6 +146,35 @@ Because message text is encrypted at rest, the server pages through the newest
 rows (up to 5,000) decrypting and matching in memory, so matches older than the
 first page are still found. An empty `q` is `400`; a filtered query with no
 hits returns `{"messages": []}`.
+
+### Snooze, send later, reminders
+
+Snooze is local chat state: `POST /chats/{id}/snooze` `{"until"}` sets
+`snoozed_until` and the chat leaves the default inbox until that time;
+`DELETE /chats/{id}/snooze` returns it immediately. `/bootstrap` always includes
+snoozed chats so a reload does not lose them.
+
+Scheduled messages are queued server-side. `POST /scheduled`
+`{chat_id,text?,media_ids?,reply_to?,thread_id?,send_at,idempotency_key?}`
+returns `201`; the key is scoped to the user, so replaying it returns the same
+row. `send_at` must be in the future and within one year. `PATCH` moves a
+pending row; `DELETE` cancels it; `POST /scheduled/{id}/retry` re-queues a
+failed row. The worker sends through the normal bridge path, then stores the
+message with the scheduled id (so a crash between local insert and bridge send
+does not duplicate the local row) and emits `message.new` plus
+`scheduled.updated`. Bridge errors become `failed` with a short code. Delivery
+is at-least-once: a transport timeout retry can duplicate remotely.
+
+Encrypted users keep scheduled text and reminder notes encrypted at rest; the
+worker only reads them while the vault is unlocked and never extends the unlock
+window. A locked vault parks the row as `blocked_locked` ("will send when
+unlocked") and unlock wakes the worker. The operator can still see
+`user_id`, `chat_id`, and `send_at` metadata. `GET /scheduled` returns `423`
+while an encrypted vault is locked.
+
+Reminders never send anything: `POST /messages/{id}/remind` `{at,note?}` fires
+`reminder.due` when due (`GET /reminders`; `PATCH` reschedules, annotates, or
+completes; `DELETE` removes).
 
 A fresh database starts with `setup_complete = false`, `user_count = 0`, and
 `registration_open = true`. The web app calls the public endpoint first:
@@ -530,6 +573,8 @@ First event after connecting:
 | `whatsapp.status` | WhatsApp status object | Bridge connection changed |
 | `vault.locked` | `{}` | DEK dropped; data routes return `423` until unlocked |
 | `vault.unlocked` | `{}` | DEK available again |
+| `scheduled.updated` | `id`, `status`, `send_at`, `last_error` | Queue state changed (no text) |
+| `reminder.due` | `id`, `message_id`, `chat_id`, `due_at` | A reminder is due; nothing is sent |
 | `error` | `code`, `message`, `request_id` | Recoverable stream error |
 
 Rules:
