@@ -50,8 +50,11 @@ import type {
   BetaMessagePage,
   BridgeAccount,
   ChatSource,
+  MessageContext,
   Poll,
   PollCreate,
+  SearchOptions,
+  SearchResponse,
   SourcesResponse,
   SyncPayload,
   UploadAsset,
@@ -178,6 +181,8 @@ export function describeError(error: unknown): string {
         return "You have already voted in this poll.";
       case "plain_mode_unsupported":
         return "Bridge accounts need encrypted storage. This account is in plain mode.";
+      case "index_building":
+        return "Search is still indexing. Try again in a moment.";
       default:
         break;
     }
@@ -279,6 +284,65 @@ export const api = {
         }),
       };
     });
+  },
+
+  /** Full-text search across the authenticated user's messages. */
+  search: async (options: SearchOptions): Promise<SearchResponse> => {
+    const query: Record<string, string | number> = { q: options.q };
+    if (options.source) query.source = options.source;
+    if (options.account_id) query.account_id = options.account_id;
+    if (options.chat_id) query.chat_id = options.chat_id;
+    if (options.kind) query.kind = options.kind;
+    if (options.has_media !== undefined)
+      query.has_media = options.has_media ? "1" : "0";
+    if (options.starred !== undefined)
+      query.starred = options.starred ? "1" : "0";
+    if (options.is_group !== undefined)
+      query.is_group = options.is_group ? "1" : "0";
+    if (options.since !== undefined) query.since = String(options.since);
+    if (options.until !== undefined) query.until = String(options.until);
+    query.limit = options.limit ?? 30;
+    if (options.offset) query.offset = options.offset;
+    if (options.include_deleted) query.include_deleted = "1";
+
+    const response = await guarded(() =>
+      requireClient().get<SearchResponse>(`${API}/search`, { query }),
+    );
+    return {
+      ...response,
+      messages: response.messages.flatMap((message) => {
+        const normalized = normalizeMessage(message);
+        return normalized ? [normalized] : [];
+      }),
+    };
+  },
+
+  /** The target message plus older/newer neighbours, for search jumps. */
+  messageContext: async (
+    messageId: string,
+    before = 25,
+    after = 25,
+  ): Promise<MessageContext> => {
+    const response = await guarded(() =>
+      requireClient().get<MessageContext>(
+        `${API}/messages/${encodeURIComponent(messageId)}/context`,
+        { query: { before, after } },
+      ),
+    );
+    const normalize = (message: Message): BetaMessage | null =>
+      normalizeMessage(message);
+    return {
+      ...response,
+      message: normalize(response.message) ?? (response.message as BetaMessage),
+      before: response.before.flatMap((message) => {
+        const normalized = normalize(message);
+        return normalized ? [normalized] : [];
+      }),
+      after: response.after.flatMap((message) => {
+        const normalized = normalize(message);
+        return normalized ? [normalized] : [];
+      }),
+    };
   },
 
   sendMessage: async (

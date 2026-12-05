@@ -175,6 +175,56 @@ export type BetaMessagePage = {
   next_cursor: string | null;
 };
 
+/** Chat metadata attached to search results so they render without the chat list. */
+export interface SearchChatRef {
+  id: string;
+  title: string;
+  kind: Chat["kind"];
+  source: ChatSource;
+  account_id: string | null;
+}
+
+/**
+ * Message search response. `snippets` contain `\u0001`/`\u0002` highlight
+ * markers, not HTML.
+ */
+export interface SearchResponse {
+  messages: BetaMessage[];
+  snippets: Record<string, string>;
+  chats: Record<string, SearchChatRef>;
+  mode: "index" | "scan";
+  indexed_messages: number;
+  has_more: boolean;
+  next_offset: number | null;
+}
+
+export interface SearchOptions {
+  q: string;
+  source?: ChatSource;
+  account_id?: string | null;
+  chat_id?: string | null;
+  kind?: string;
+  has_media?: boolean;
+  starred?: boolean;
+  is_group?: boolean;
+  since?: string | number;
+  until?: string | number;
+  limit?: number;
+  offset?: number;
+  include_deleted?: boolean;
+}
+
+/** A message plus its nearest neighbours, used to open a chat at a search hit. */
+export interface MessageContext {
+  message: BetaMessage;
+  /** Older neighbours, oldest first. */
+  before: BetaMessage[];
+  /** Newer neighbours, oldest first. */
+  after: BetaMessage[];
+  has_more_before: boolean;
+  has_more_after: boolean;
+}
+
 /** A chat plus the newest message when the server can supply it. */
 export interface ChatRow {
   chat: BetaChat;
