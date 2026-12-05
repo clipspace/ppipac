@@ -8,6 +8,7 @@ use crate::auth::{AuthService, UnlockEvent, UnlockRegistry};
 use crate::bridge::BridgeClient;
 use crate::config::Config;
 use crate::db::Database;
+use crate::engine::{OwnedServices, RuleEngine};
 use crate::error::AppError;
 use crate::models::{InstanceSettings, Source, StorageMode, User};
 use crate::storage::{StorageManager, UserStorage};
@@ -25,6 +26,8 @@ pub struct AppState {
     pub bridge_chat: BridgeClient,
     pub bridge_meta: BridgeClient,
     pub ws: WsHub,
+    /// Decrypted rule cache and bounded action retry queue.
+    pub rules: Arc<RuleEngine>,
     /// Runtime copy of the singleton instance row. Updated by setup and PATCH.
     pub instance: Arc<RwLock<InstanceSettings>>,
 }
@@ -41,6 +44,7 @@ impl std::fmt::Debug for AppState {
             .field("bridge_chat", &self.bridge_chat)
             .field("bridge_meta", &self.bridge_meta)
             .field("ws", &self.ws)
+            .field("rules", &self.rules)
             .field("instance", &"<instance>")
             .finish()
     }
@@ -68,6 +72,19 @@ impl AppState {
             Arc::clone(&instance),
         ));
         let ws = WsHub::new(1024);
+        let rules = Arc::new(RuleEngine::new(config.rules_timeout_ms));
+        rules.spawn_retry_worker(
+            Arc::clone(&db),
+            Arc::clone(&storage),
+            Arc::clone(&unlocks),
+            OwnedServices::new(
+                Arc::clone(&db),
+                ws.clone(),
+                bridge.clone(),
+                bridge_chat.clone(),
+                bridge_meta.clone(),
+            ),
+        );
 
         let state = Self {
             config,
@@ -79,6 +96,7 @@ impl AppState {
             bridge_chat,
             bridge_meta,
             ws,
+            rules,
             instance,
         };
         state.spawn_unlock_listener();
@@ -102,6 +120,7 @@ impl AppState {
     fn spawn_unlock_listener(&self) {
         let mut events = self.unlocks.subscribe();
         let storage = Arc::clone(&self.storage);
+        let rules = Arc::clone(&self.rules);
         let bridge = self.bridge.clone();
         let ws = self.ws.clone();
 
@@ -110,6 +129,7 @@ impl AppState {
                 match events.recv().await {
                     Ok(UnlockEvent::Locked(user_id)) => {
                         storage.invalidate(user_id).await;
+                        rules.invalidate(user_id).await;
                         if let Err(error) = bridge.stop_session(user_id).await {
                             tracing::debug!(
                                 kind = %bridge_error_kind(&error),
@@ -144,6 +164,7 @@ impl AppState {
 
     pub async fn shutdown(&self) {
         self.unlocks.lock_all();
+        self.rules.clear().await;
         self.storage.clear().await;
         self.db.close().await;
     }

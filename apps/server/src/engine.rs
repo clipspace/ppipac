@@ -1,0 +1,830 @@
+//! Rule evaluation, action application, and the bounded retry queue.
+//!
+//! Evaluation happens on the request or bridge-event task with a hard
+//! [`tokio::time::timeout`]. Failed actions are recorded in `rule_runs` and
+//! retried in the background at most [`RETRY_ATTEMPTS`] times. Nothing here
+//! runs for a locked vault: opening the user's storage fails with `423` and
+//! the retry job is parked.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use chrono::Utc;
+use hmac::{Hmac, Mac};
+use serde_json::json;
+use sha2::Sha256;
+use tokio::sync::{Mutex, Notify, RwLock};
+use uuid::Uuid;
+
+use crate::auth::UnlockRegistry;
+use crate::bridge::{
+    AccountSendRequest, BridgeClient, BridgeMedia, SendMessageRequest, SendResult,
+};
+use crate::db::Database;
+use crate::error::AppError;
+use crate::models::{
+    now, BridgeAccount, Capabilities, Chat, DeliveryStatus, Direction, Message, MessageKind,
+    NewMessage, Source, StorageMode, User,
+};
+use crate::rules::{self, Action, ActionSet, ConditionSet, MatchContext, Rule, RuleRunInsert};
+use crate::state::AppState;
+use crate::storage::{StorageManager, UserStorage};
+use crate::ws::WsHub;
+
+/// Maximum queued retry jobs across all users.
+const RETRY_QUEUE_LIMIT: usize = 512;
+/// Attempts per failed action set.
+const RETRY_ATTEMPTS: u8 = 3;
+/// Delay before a retry is considered (and before re-checking a locked vault).
+const RETRY_DELAY: Duration = Duration::from_secs(2);
+/// Hard cap for a webhook request, regardless of the ingest budget.
+const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Rule data after validation. Parsed values stay in memory only.
+struct CompiledRule {
+    rule: Rule,
+    conditions: ConditionSet,
+    actions: ActionSet,
+}
+
+/// Services needed to perform actions. The background worker builds the same
+/// shape from clones, which keeps the evaluator independent of `AppState`.
+pub struct ActionServices<'a> {
+    pub db: &'a Database,
+    pub ws: &'a WsHub,
+    pub bridge: &'a BridgeClient,
+    pub bridge_chat: &'a BridgeClient,
+    pub bridge_meta: &'a BridgeClient,
+}
+
+impl<'a> ActionServices<'a> {
+    #[must_use]
+    pub fn from_state(state: &'a AppState) -> Self {
+        Self {
+            db: &state.db,
+            ws: &state.ws,
+            bridge: &state.bridge,
+            bridge_chat: &state.bridge_chat,
+            bridge_meta: &state.bridge_meta,
+        }
+    }
+
+    const fn bridge_for(&self, source: Source) -> &BridgeClient {
+        match source {
+            Source::Whatsapp => self.bridge,
+            Source::Telegram | Source::Discord | Source::Slack | Source::Matrix => self.bridge_chat,
+            Source::Instagram | Source::Facebook => self.bridge_meta,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct RetryJob {
+    user_id: Uuid,
+    rule_id: Uuid,
+    message_id: Uuid,
+    attempts: u8,
+}
+
+struct ActionResult {
+    applied: Vec<String>,
+    error: Option<String>,
+    changed_chats: HashSet<Uuid>,
+}
+
+/// Decrypted rule cache plus the retry queue.
+pub struct RuleEngine {
+    cache: RwLock<HashMap<Uuid, Arc<Vec<CompiledRule>>>>,
+    retry: Mutex<VecDeque<RetryJob>>,
+    wake: Notify,
+    timeout: Duration,
+}
+
+impl std::fmt::Debug for RuleEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RuleEngine")
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RuleEngine {
+    #[must_use]
+    pub fn new(timeout_ms: u64) -> Self {
+        Self {
+            cache: RwLock::new(HashMap::new()),
+            retry: Mutex::new(VecDeque::new()),
+            wake: Notify::new(),
+            timeout: Duration::from_millis(timeout_ms.clamp(100, 10_000)),
+        }
+    }
+
+    /// Drop decrypted rules after lock/logout or any CRUD write.
+    pub async fn invalidate(&self, user_id: Uuid) {
+        self.cache.write().await.remove(&user_id);
+    }
+
+    pub async fn clear(&self) {
+        self.cache.write().await.clear();
+    }
+
+    async fn compiled_rules(
+        &self,
+        storage: &UserStorage,
+        user_id: Uuid,
+    ) -> Result<Arc<Vec<CompiledRule>>, AppError> {
+        if let Some(cached) = self.cache.read().await.get(&user_id) {
+            return Ok(Arc::clone(cached));
+        }
+        let rules = storage.list_rules().await?;
+        let mut compiled = Vec::with_capacity(rules.len());
+        for rule in rules {
+            match rules::validate_rule_document(&rule.conditions, &rule.actions) {
+                Ok((conditions, actions)) => compiled.push(CompiledRule {
+                    rule,
+                    conditions,
+                    actions,
+                }),
+                Err(error) => {
+                    tracing::warn!(
+                        rule_id = %rule.id,
+                        code = error.code(),
+                        "skipping a rule with invalid stored JSON"
+                    );
+                }
+            }
+        }
+        let compiled = Arc::new(compiled);
+        self.cache
+            .write()
+            .await
+            .insert(user_id, Arc::clone(&compiled));
+        Ok(compiled)
+    }
+
+    /// Evaluate every enabled rule against one newly inserted message.
+    ///
+    /// A bridge event or local send must never wait longer than the configured
+    /// budget. On timeout the message is already stored and the rule simply
+    /// does not run; it is not re-evaluated later because `rule_runs` is the
+    /// once-only marker.
+    pub async fn evaluate_message(
+        &self,
+        storage: &UserStorage,
+        user: &User,
+        message: &Message,
+        services: &ActionServices<'_>,
+    ) -> Result<(), AppError> {
+        if let Ok(result) = tokio::time::timeout(
+            self.timeout,
+            self.evaluate_inner(storage, user, message, services),
+        )
+        .await
+        {
+            result
+        } else {
+            tracing::debug!("rule evaluation exceeded the ingest budget");
+            Ok(())
+        }
+    }
+
+    async fn evaluate_inner(
+        &self,
+        storage: &UserStorage,
+        user: &User,
+        message: &Message,
+        services: &ActionServices<'_>,
+    ) -> Result<(), AppError> {
+        let Some(chat) = storage.get_chat(message.chat_id).await? else {
+            return Ok(());
+        };
+        let compiled = self.compiled_rules(storage, user.id).await?;
+        let origin = crate::rules::rule_origin(message);
+        for compiled in compiled.iter() {
+            if !compiled.rule.enabled || origin == Some(compiled.rule.id) {
+                continue;
+            }
+            if storage
+                .rule_run_exists(compiled.rule.id, message.id)
+                .await?
+            {
+                continue;
+            }
+            let context = MatchContext {
+                message,
+                chat: &chat,
+            };
+            if !crate::rules::matches(&compiled.conditions, &context) {
+                continue;
+            }
+            let inserted = storage
+                .insert_rule_run(RuleRunInsert {
+                    rule_id: compiled.rule.id,
+                    message_id: message.id,
+                    matched: true,
+                })
+                .await?;
+            if !inserted {
+                continue;
+            }
+            let outcome = self
+                .apply_actions(
+                    storage,
+                    user,
+                    &compiled.rule,
+                    &compiled.actions.actions,
+                    message,
+                    &chat,
+                    services,
+                )
+                .await;
+            storage
+                .finish_rule_run(
+                    compiled.rule.id,
+                    message.id,
+                    &outcome.applied,
+                    outcome.error.as_deref(),
+                )
+                .await?;
+            if let Some(error) = &outcome.error {
+                tracing::warn!(
+                    rule_id = %compiled.rule.id,
+                    code = %error,
+                    "rule action failed"
+                );
+                self.enqueue_retry(RetryJob {
+                    user_id: user.id,
+                    rule_id: compiled.rule.id,
+                    message_id: message.id,
+                    attempts: 0,
+                })
+                .await;
+            }
+            self.broadcast_changed(services, user.id, storage, outcome.changed_chats)
+                .await;
+        }
+        Ok(())
+    }
+
+    async fn broadcast_changed(
+        &self,
+        services: &ActionServices<'_>,
+        user_id: Uuid,
+        storage: &UserStorage,
+        chats: HashSet<Uuid>,
+    ) {
+        for chat_id in chats {
+            if let Ok(Some(chat)) = storage.get_chat(chat_id).await {
+                let mut value = serde_json::to_value(&chat).unwrap_or_else(|_| json!({}));
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("source".to_owned(), json!(chat.source.as_str()));
+                }
+                services.ws.broadcast(
+                    user_id,
+                    json!({"type": "chat.updated", "data": {"chat": value}}),
+                );
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn apply_actions(
+        &self,
+        storage: &UserStorage,
+        user: &User,
+        rule: &Rule,
+        actions: &[Action],
+        message: &Message,
+        chat: &Chat,
+        services: &ActionServices<'_>,
+    ) -> ActionResult {
+        let mut result = ActionResult {
+            applied: Vec::new(),
+            error: None,
+            changed_chats: HashSet::new(),
+        };
+        for action in actions {
+            match self
+                .apply_action(storage, user, rule, action, message, chat, services)
+                .await
+            {
+                Ok(changed) => {
+                    result.applied.push(action.audit());
+                    result.changed_chats.extend(changed);
+                }
+                Err(code) => {
+                    if result.error.is_none() {
+                        result.error = Some(code.to_owned());
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    async fn apply_action(
+        &self,
+        storage: &UserStorage,
+        user: &User,
+        rule: &Rule,
+        action: &Action,
+        message: &Message,
+        chat: &Chat,
+        services: &ActionServices<'_>,
+    ) -> Result<HashSet<Uuid>, &'static str> {
+        match action {
+            Action::AddLabel(label) => {
+                self.add_label(storage, chat, label)
+                    .await
+                    .map_err(|_| "label_failed")?;
+                Ok(HashSet::from([chat.id]))
+            }
+            Action::RemoveLabel(label) => {
+                let mut labels = chat.labels.clone();
+                labels.retain(|existing| existing != label);
+                storage
+                    .update_chat_meta(chat.id, None, None, None, None, None, Some(labels), None)
+                    .await
+                    .map_err(|_| "label_failed")?;
+                Ok(HashSet::from([chat.id]))
+            }
+            Action::Archive => {
+                storage
+                    .update_chat_meta(chat.id, None, None, Some(true), None, None, None, None)
+                    .await
+                    .map_err(|_| "chat_update_failed")?;
+                Ok(HashSet::from([chat.id]))
+            }
+            Action::Mute => {
+                storage
+                    .update_chat_meta(chat.id, None, None, None, Some(true), None, None, None)
+                    .await
+                    .map_err(|_| "chat_update_failed")?;
+                Ok(HashSet::from([chat.id]))
+            }
+            Action::Pin => {
+                storage
+                    .update_chat_meta(chat.id, None, None, None, None, Some(true), None, None)
+                    .await
+                    .map_err(|_| "chat_update_failed")?;
+                Ok(HashSet::from([chat.id]))
+            }
+            Action::Star => {
+                storage
+                    .set_starred(message.id, true)
+                    .await
+                    .map_err(|_| "star_failed")?;
+                if let Ok(message) = storage
+                    .get_message(message.id)
+                    .await
+                    .map_err(|_| "star_failed")?
+                    .ok_or("star_failed")
+                {
+                    services.ws.broadcast(
+                        user.id,
+                        json!({"type": "message.updated", "data": {"message": message}}),
+                    );
+                }
+                Ok(HashSet::new())
+            }
+            Action::MarkRead => {
+                storage
+                    .mark_read(chat.id)
+                    .await
+                    .map_err(|_| "read_failed")?;
+                Ok(HashSet::from([chat.id]))
+            }
+            Action::Forward(target_id) => {
+                self.forward(storage, user, rule, message, *target_id, services)
+                    .await
+            }
+            Action::Webhook { url, secret } => {
+                self.webhook(rule, message, chat, url, secret).await?;
+                Ok(HashSet::new())
+            }
+            Action::Supersede(label) => {
+                let mut labels = chat.labels.clone();
+                if !labels.iter().any(|existing| existing == label) {
+                    labels.push(label.clone());
+                }
+                storage
+                    .update_chat_meta(
+                        chat.id,
+                        None,
+                        None,
+                        None,
+                        Some(true),
+                        None,
+                        Some(labels),
+                        None,
+                    )
+                    .await
+                    .map_err(|_| "supersede_failed")?;
+                Ok(HashSet::from([chat.id]))
+            }
+        }
+    }
+
+    async fn add_label(
+        &self,
+        storage: &UserStorage,
+        chat: &Chat,
+        label: &str,
+    ) -> Result<(), AppError> {
+        let mut labels = chat.labels.clone();
+        if !labels.iter().any(|existing| existing == label) {
+            labels.push(label.to_owned());
+        }
+        storage
+            .update_chat_meta(chat.id, None, None, None, None, None, Some(labels), None)
+            .await?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn forward(
+        &self,
+        storage: &UserStorage,
+        user: &User,
+        rule: &Rule,
+        message: &Message,
+        target_id: Uuid,
+        services: &ActionServices<'_>,
+    ) -> Result<HashSet<Uuid>, &'static str> {
+        if message.poll.is_some() || message.kind == MessageKind::Poll {
+            return Err("unsupported");
+        }
+        let Some(target) = storage
+            .get_chat(target_id)
+            .await
+            .map_err(|_| "forward_failed")?
+        else {
+            return Err("unsupported");
+        };
+        if target.id == message.chat_id {
+            return Err("unsupported");
+        }
+        let (source, account, capabilities) = target_capabilities(services.db, user.id, &target)
+            .await
+            .map_err(|_| "forward_failed")?;
+        if message.text.is_some() && !capabilities.text {
+            return Err("unsupported");
+        }
+        if message.media.is_some() && !capabilities.media {
+            return Err("unsupported");
+        }
+
+        let copy = storage
+            .insert_message(NewMessage {
+                id: None,
+                chat_id: target.id,
+                remote_id: None,
+                sender_id: Some(user.id.to_string()),
+                sender_name: Some(user.username.clone()),
+                direction: Direction::Outgoing,
+                kind: message.kind,
+                text: message.text.clone(),
+                media_id: message.media.as_ref().map(|media| media.id),
+                timestamp: now(),
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Pending,
+                raw_metadata: Some(json!({
+                    "forwarded_from": message.id,
+                    "rule_origin": rule.id.to_string(),
+                    "rule_message_id": message.id,
+                })),
+                poll: None,
+                thread_id: None,
+                source,
+                account_id: target.account_id,
+            })
+            .await
+            .map_err(|_| "forward_failed")?;
+
+        let media_payload = message.media.as_ref().map(|media| BridgeMedia {
+            id: media.id,
+            kind: media.kind.as_str().to_owned(),
+            mime_type: media.mime_type.clone(),
+            file_name: media.file_name.clone(),
+            view_once: media.view_once,
+        });
+        let delivery = if let (Some(account), Some(remote_id)) =
+            (account.as_ref(), target.remote_id.as_deref())
+        {
+            services
+                .bridge_for(source)
+                .send_account(
+                    account.id,
+                    &AccountSendRequest {
+                        remote_id: remote_id.to_owned(),
+                        kind: message.kind.as_str().to_owned(),
+                        text: message.text.clone(),
+                        media: media_payload,
+                        poll: None,
+                        reply_to: None,
+                        thread_id: None,
+                    },
+                )
+                .await
+        } else if let Some(remote_id) = target.remote_id.as_deref() {
+            services
+                .bridge
+                .send_message(
+                    user.id,
+                    &SendMessageRequest {
+                        remote_id: remote_id.to_owned(),
+                        text: message.text.clone(),
+                        reply_to_remote_id: None,
+                        view_once: false,
+                        media: media_payload,
+                    },
+                )
+                .await
+        } else {
+            Ok(SendResult {
+                remote_message_id: String::new(),
+                timestamp: now().to_rfc3339(),
+            })
+        };
+
+        let mut send_failed = false;
+        match delivery {
+            Ok(result) => {
+                if !result.remote_message_id.is_empty() {
+                    let _ = storage
+                        .set_remote_id(copy.id, &result.remote_message_id)
+                        .await;
+                }
+                let _ = storage.set_status(copy.id, DeliveryStatus::Sent).await;
+            }
+            Err(error) => {
+                let error: AppError = error.into();
+                tracing::debug!(code = error.code(), "rule forward delivery failed");
+                send_failed = true;
+                let _ = storage.set_status(copy.id, DeliveryStatus::Failed).await;
+            }
+        }
+        if let Ok(Some(copy)) = storage.get_message(copy.id).await {
+            services.ws.broadcast(
+                user.id,
+                json!({"type": "message.new", "data": {"message": copy}}),
+            );
+        }
+        if send_failed {
+            return Err("forward_failed");
+        }
+        Ok(HashSet::from([target.id]))
+    }
+
+    async fn webhook(
+        &self,
+        rule: &Rule,
+        message: &Message,
+        chat: &Chat,
+        url: &str,
+        secret: &str,
+    ) -> Result<(), &'static str> {
+        let timestamp = Utc::now().timestamp().to_string();
+        let audits: Vec<String> = rules::parse_actions(&rule.actions).map_or_else(
+            |_| Vec::new(),
+            |set| set.actions.iter().map(Action::audit).collect(),
+        );
+        let body = json!({
+            "version": rules::RULES_VERSION,
+            "rule": {"id": rule.id, "name": rule.name},
+            "message": {
+                "id": message.id,
+                "chat_id": message.chat_id,
+                "chat_title": chat.title,
+                "source": message.source.as_str(),
+                "kind": message.kind.as_str(),
+                "sender": message.sender_id,
+                "timestamp": message.timestamp.to_rfc3339(),
+                "text": message.text,
+                "has_media": message.media.is_some(),
+            },
+            "actions": audits,
+        })
+        .to_string();
+        let signature = sign_webhook(secret, &timestamp, &body);
+        let client = reqwest::Client::builder()
+            .timeout(WEBHOOK_TIMEOUT.min(self.timeout))
+            .build()
+            .map_err(|_| "webhook_failed")?;
+        let response = client
+            .post(url)
+            .header("content-type", "application/json")
+            .header("x-ppipac-timestamp", &timestamp)
+            .header("x-ppipac-signature", format!("sha256={signature}"))
+            .header("x-ppipac-rule", rule.id.to_string())
+            .body(body)
+            .send()
+            .await
+            .map_err(|_| "webhook_failed")?;
+        if !response.status().is_success() {
+            tracing::debug!(status = response.status().as_u16(), "rule webhook rejected");
+            return Err("webhook_failed");
+        }
+        Ok(())
+    }
+
+    async fn enqueue_retry(&self, job: RetryJob) {
+        let mut queue = self.retry.lock().await;
+        if queue.len() < RETRY_QUEUE_LIMIT {
+            queue.push_back(job);
+            drop(queue);
+            self.wake.notify_one();
+        }
+    }
+
+    /// Spawn the retry worker. It survives with a `Weak` engine reference and
+    /// parks jobs while the vault is locked.
+    pub fn spawn_retry_worker(
+        self: &Arc<Self>,
+        db: Arc<Database>,
+        storage: Arc<StorageManager>,
+        unlocks: Arc<UnlockRegistry>,
+        services: OwnedServices,
+    ) {
+        let weak: Weak<Self> = Arc::downgrade(self);
+        tokio::spawn(async move {
+            while let Some(engine) = weak.upgrade() {
+                let job = engine.retry.lock().await.pop_front();
+                let Some(mut job) = job else {
+                    engine.wake.notified().await;
+                    continue;
+                };
+                let Ok(Some(user)) = db.find_user_by_id(job.user_id).await else {
+                    continue;
+                };
+                let key = match user.storage_mode {
+                    StorageMode::Plain => None,
+                    StorageMode::Encrypted => {
+                        let Some(key) = unlocks.key(user.id) else {
+                            let mut queue = engine.retry.lock().await;
+                            queue.push_front(job);
+                            drop(queue);
+                            tokio::time::sleep(RETRY_DELAY).await;
+                            continue;
+                        };
+                        Some(key)
+                    }
+                };
+                let Ok(storage) = storage.open(&user, key).await else {
+                    let mut queue = engine.retry.lock().await;
+                    queue.push_front(job);
+                    drop(queue);
+                    tokio::time::sleep(RETRY_DELAY).await;
+                    continue;
+                };
+                let context = services.as_services();
+                job.attempts = job.attempts.saturating_add(1);
+                let retry = engine.retry_one(&storage, &user, &job, &context).await;
+                if retry {
+                    if job.attempts < RETRY_ATTEMPTS {
+                        tokio::time::sleep(RETRY_DELAY).await;
+                        engine.enqueue_retry(job).await;
+                    }
+                } else {
+                    tokio::time::sleep(RETRY_DELAY).await;
+                }
+            }
+        });
+    }
+
+    async fn retry_one(
+        &self,
+        storage: &UserStorage,
+        user: &User,
+        job: &RetryJob,
+        services: &ActionServices<'_>,
+    ) -> bool {
+        let Some(rule) = storage.get_rule(job.rule_id).await.ok().flatten() else {
+            return false;
+        };
+        let Some(message) = storage.get_message(job.message_id).await.ok().flatten() else {
+            return false;
+        };
+        let Some(chat) = storage.get_chat(message.chat_id).await.ok().flatten() else {
+            return false;
+        };
+        let Ok((_, actions)) = rules::validate_rule_document(&rule.conditions, &rule.actions)
+        else {
+            return false;
+        };
+        let outcome = self
+            .apply_actions(
+                storage,
+                user,
+                &rule,
+                &actions.actions,
+                &message,
+                &chat,
+                services,
+            )
+            .await;
+        let _ = storage
+            .finish_rule_run(
+                rule.id,
+                message.id,
+                &outcome.applied,
+                outcome.error.as_deref(),
+            )
+            .await;
+        self.broadcast_changed(services, user.id, storage, outcome.changed_chats)
+            .await;
+        outcome.error.is_some()
+    }
+}
+
+/// Owned service handles used by the retry worker.
+pub struct OwnedServices {
+    db: Arc<Database>,
+    ws: WsHub,
+    bridge: BridgeClient,
+    bridge_chat: BridgeClient,
+    bridge_meta: BridgeClient,
+}
+
+impl OwnedServices {
+    #[must_use]
+    pub const fn new(
+        db: Arc<Database>,
+        ws: WsHub,
+        bridge: BridgeClient,
+        bridge_chat: BridgeClient,
+        bridge_meta: BridgeClient,
+    ) -> Self {
+        Self {
+            db,
+            ws,
+            bridge,
+            bridge_chat,
+            bridge_meta,
+        }
+    }
+
+    fn as_services(&self) -> ActionServices<'_> {
+        ActionServices {
+            db: &self.db,
+            ws: &self.ws,
+            bridge: &self.bridge,
+            bridge_chat: &self.bridge_chat,
+            bridge_meta: &self.bridge_meta,
+        }
+    }
+}
+
+async fn target_capabilities(
+    db: &Database,
+    user_id: Uuid,
+    chat: &Chat,
+) -> Result<(Source, Option<BridgeAccount>, Capabilities), AppError> {
+    if let Some(account_id) = chat.account_id {
+        let account = db
+            .get_bridge_account(user_id, account_id)
+            .await?
+            .ok_or_else(|| AppError::account_not_found("chat account not found"))?;
+        Ok((account.source, Some(account.clone()), account.capabilities))
+    } else {
+        Ok((chat.source, None, chat.source.capabilities()))
+    }
+}
+
+fn sign_webhook(secret: &str, timestamp: &str, body: &str) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC accepts any key");
+    mac.update(format!("{timestamp}.{body}").as_bytes());
+    hex_bytes(mac.finalize().into_bytes().as_slice())
+}
+
+pub(crate) fn hex_bytes(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        output.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        output.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+    }
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webhook_signature_is_stable() {
+        let signature = sign_webhook("0123456789abcdef", "1700000000", "{\"a\":1}");
+        assert_eq!(signature.len(), 64);
+        assert_eq!(
+            signature,
+            sign_webhook("0123456789abcdef", "1700000000", "{\"a\":1}")
+        );
+        assert_ne!(
+            signature,
+            sign_webhook("fedcba9876543210", "1700000000", "{\"a\":1}")
+        );
+    }
+}

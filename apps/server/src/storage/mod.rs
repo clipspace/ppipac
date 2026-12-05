@@ -38,6 +38,9 @@ use crate::models::{
     Direction, Media, MediaKind, Message, MessageKind, MessagePage, NewChat, NewContact, NewMedia,
     NewMessage, Poll, PollVote, Reaction, Source, StorageMode, User, Vault,
 };
+use crate::rules::{
+    MessageWithChat, Rule, RuleDraft, RulePatch, RuleRun, RuleRunInsert, MAX_RULES,
+};
 
 const MESSAGES_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS chats (
@@ -126,6 +129,32 @@ const MESSAGES_SCHEMA: &[&str] = &[
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
     )",
+    // Rule conditions/actions are versioned JSON. Encrypted users store the
+    // JSON as XChaCha20-Poly1305 ciphertext with the `*_enc` flag set.
+    "CREATE TABLE IF NOT EXISTS rules (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        position INTEGER NOT NULL DEFAULT 0,
+        conditions TEXT NOT NULL,
+        conditions_enc INTEGER NOT NULL DEFAULT 0,
+        actions TEXT NOT NULL,
+        actions_enc INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    )",
+    // One row per (rule, message) that matched. `actions` stores audit
+    // descriptions only (ids and labels), never message text.
+    "CREATE TABLE IF NOT EXISTS rule_runs (
+        id TEXT PRIMARY KEY,
+        rule_id TEXT NOT NULL REFERENCES rules(id) ON DELETE CASCADE,
+        message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        matched INTEGER NOT NULL,
+        actions TEXT NOT NULL DEFAULT '[]',
+        error_code TEXT,
+        at INTEGER NOT NULL,
+        UNIQUE(rule_id, message_id)
+    )",
 ];
 
 /// Indexes are created after [`migrate_messages_schema`] because older
@@ -146,6 +175,9 @@ const MESSAGES_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_messages_starred ON messages(starred) WHERE starred = 1",
     "CREATE INDEX IF NOT EXISTS idx_media_viewed_at ON media(viewed_at)",
     "CREATE INDEX IF NOT EXISTS idx_contacts_updated ON contacts(updated_at)",
+    "CREATE INDEX IF NOT EXISTS idx_rules_position ON rules(position, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_rule_runs_rule_at ON rule_runs(rule_id, at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_rule_runs_message ON rule_runs(message_id)",
 ];
 
 const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.sender_id, m.sender_name, \
@@ -2034,6 +2066,303 @@ impl UserStorage {
     }
 
     /* --------------------------------------------------------------------- */
+    /* Rules                                                                 */
+    /* --------------------------------------------------------------------- */
+
+    pub async fn list_rules(&self) -> Result<Vec<Rule>, AppError> {
+        let rows = sqlx::query(
+            "SELECT id, name, enabled, position, conditions, conditions_enc, actions, \
+             actions_enc, created_at, updated_at FROM rules \
+             ORDER BY position ASC, created_at ASC, id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(|row| self.rule_from_row(row)).collect()
+    }
+
+    pub async fn get_rule(&self, id: Uuid) -> Result<Option<Rule>, AppError> {
+        let row = sqlx::query(
+            "SELECT id, name, enabled, position, conditions, conditions_enc, actions, \
+             actions_enc, created_at, updated_at FROM rules WHERE id = ?",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(|row| self.rule_from_row(row)).transpose()
+    }
+
+    pub async fn create_rule(&self, draft: RuleDraft) -> Result<Rule, AppError> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM rules")
+            .fetch_one(&self.pool)
+            .await?;
+        if usize::try_from(count).unwrap_or(usize::MAX) >= MAX_RULES {
+            return Err(AppError::bad_request("too many rules"));
+        }
+        let id = Uuid::new_v4();
+        let now = now_ms();
+        let position = if let Some(position) = draft.position {
+            position.max(0)
+        } else {
+            let next: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(position), -1) + 1 FROM rules")
+                .fetch_one(&self.pool)
+                .await?;
+            next.max(0)
+        };
+        let conditions = serde_json::to_string(&draft.conditions)
+            .map_err(|error| AppError::bad_request(format!("invalid conditions: {error}")))?;
+        let actions = serde_json::to_string(&draft.actions)
+            .map_err(|error| AppError::bad_request(format!("invalid actions: {error}")))?;
+        let (conditions, conditions_enc) =
+            self.encrypt_text("rule.conditions", id, Some(&conditions))?;
+        let (actions, actions_enc) = self.encrypt_text("rule.actions", id, Some(&actions))?;
+
+        sqlx::query(
+            "INSERT INTO rules \
+             (id, name, enabled, position, conditions, conditions_enc, actions, actions_enc, \
+              created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(id.to_string())
+        .bind(&draft.name)
+        .bind(i64::from(draft.enabled))
+        .bind(position)
+        .bind(conditions)
+        .bind(conditions_enc)
+        .bind(actions)
+        .bind(actions_enc)
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+
+        self.get_rule(id)
+            .await?
+            .ok_or_else(|| AppError::internal("rule disappeared after insert"))
+    }
+
+    pub async fn update_rule(&self, id: Uuid, patch: RulePatch) -> Result<Rule, AppError> {
+        let current = self
+            .get_rule(id)
+            .await?
+            .ok_or_else(|| AppError::not_found("rule not found"))?;
+        let name = patch.name.unwrap_or(current.name);
+        let enabled = patch.enabled.unwrap_or(current.enabled);
+        let position = patch.position.unwrap_or(current.position).max(0);
+        let conditions = patch.conditions.unwrap_or(current.conditions);
+        let actions = patch.actions.unwrap_or(current.actions);
+        let conditions = serde_json::to_string(&conditions)
+            .map_err(|error| AppError::bad_request(format!("invalid conditions: {error}")))?;
+        let actions = serde_json::to_string(&actions)
+            .map_err(|error| AppError::bad_request(format!("invalid actions: {error}")))?;
+        let (conditions, conditions_enc) =
+            self.encrypt_text("rule.conditions", id, Some(&conditions))?;
+        let (actions, actions_enc) = self.encrypt_text("rule.actions", id, Some(&actions))?;
+
+        sqlx::query(
+            "UPDATE rules SET name = ?, enabled = ?, position = ?, conditions = ?, \
+             conditions_enc = ?, actions = ?, actions_enc = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(name)
+        .bind(i64::from(enabled))
+        .bind(position)
+        .bind(conditions)
+        .bind(conditions_enc)
+        .bind(actions)
+        .bind(actions_enc)
+        .bind(now_ms())
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+
+        self.get_rule(id)
+            .await?
+            .ok_or_else(|| AppError::internal("rule disappeared after update"))
+    }
+
+    pub async fn delete_rule(&self, id: Uuid) -> Result<bool, AppError> {
+        let result = sqlx::query("DELETE FROM rules WHERE id = ?")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Positions become `0..n` in the order of `ids`. Unknown ids are ignored
+    /// and a partial list leaves the remaining rules at their old positions.
+    pub async fn reorder_rules(&self, ids: &[Uuid]) -> Result<(), AppError> {
+        let mut tx = self.pool.begin().await?;
+        for (position, id) in ids.iter().enumerate() {
+            sqlx::query("UPDATE rules SET position = ?, updated_at = ? WHERE id = ?")
+                .bind(i64::try_from(position).unwrap_or(i64::MAX))
+                .bind(now_ms())
+                .bind(id.to_string())
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Record the start of a matched run. Returns `false` when this
+    /// `(rule, message)` pair already ran, which is the loop/duplicate guard.
+    pub async fn insert_rule_run(&self, run: RuleRunInsert) -> Result<bool, AppError> {
+        let result = sqlx::query(
+            "INSERT OR IGNORE INTO rule_runs \
+             (id, rule_id, message_id, matched, actions, error_code, at) \
+             VALUES (?, ?, ?, ?, '[]', NULL, ?)",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(run.rule_id.to_string())
+        .bind(run.message_id.to_string())
+        .bind(i64::from(run.matched))
+        .bind(now_ms())
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    pub async fn finish_rule_run(
+        &self,
+        rule_id: Uuid,
+        message_id: Uuid,
+        actions: &[String],
+        error: Option<&str>,
+    ) -> Result<(), AppError> {
+        let actions = serde_json::to_string(actions)
+            .map_err(|error| AppError::internal(format_args!("invalid run actions: {error}")))?;
+        sqlx::query(
+            "UPDATE rule_runs SET actions = ?, error_code = ? \
+             WHERE rule_id = ? AND message_id = ?",
+        )
+        .bind(actions)
+        .bind(error)
+        .bind(rule_id.to_string())
+        .bind(message_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        // Keep the audit trail bounded per rule.
+        sqlx::query(
+            "DELETE FROM rule_runs WHERE rule_id = ? AND id NOT IN (\
+               SELECT id FROM rule_runs WHERE rule_id = ? ORDER BY at DESC LIMIT 1000\
+             )",
+        )
+        .bind(rule_id.to_string())
+        .bind(rule_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn rule_run_exists(&self, rule_id: Uuid, message_id: Uuid) -> Result<bool, AppError> {
+        let row = sqlx::query("SELECT 1 FROM rule_runs WHERE rule_id = ? AND message_id = ?")
+            .bind(rule_id.to_string())
+            .bind(message_id.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.is_some())
+    }
+
+    pub async fn list_rule_runs(
+        &self,
+        rule_id: Uuid,
+        limit: u32,
+    ) -> Result<Vec<RuleRun>, AppError> {
+        let limit = i64::from(limit.clamp(1, 200));
+        let rows = sqlx::query(
+            "SELECT id, rule_id, message_id, matched, actions, error_code, at FROM rule_runs \
+             WHERE rule_id = ? ORDER BY at DESC, id DESC LIMIT ?",
+        )
+        .bind(rule_id.to_string())
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let id: String = row.try_get("id")?;
+                let id = Uuid::parse_str(&id)
+                    .map_err(|error| AppError::internal(format_args!("invalid run id: {error}")))?;
+                let rule_id: String = row.try_get("rule_id")?;
+                let rule_id = Uuid::parse_str(&rule_id).map_err(|error| {
+                    AppError::internal(format_args!("invalid run rule id: {error}"))
+                })?;
+                let message_id: String = row.try_get("message_id")?;
+                let message_id = Uuid::parse_str(&message_id).map_err(|error| {
+                    AppError::internal(format_args!("invalid run message id: {error}"))
+                })?;
+                let actions: String = row.try_get("actions")?;
+                let actions: Vec<String> = serde_json::from_str(&actions).map_err(|error| {
+                    AppError::internal(format_args!("invalid run actions: {error}"))
+                })?;
+                let at: i64 = row.try_get("at")?;
+                Ok(RuleRun {
+                    id,
+                    rule_id,
+                    message_id,
+                    matched: row.try_get::<i64, _>("matched")? != 0,
+                    actions,
+                    error: row.try_get("error_code")?,
+                    at: from_ms(at),
+                })
+            })
+            .collect()
+    }
+
+    /// Newest messages, newest first, for rule preview. Bounded by the caller.
+    pub async fn recent_messages(&self, limit: u32) -> Result<Vec<MessageWithChat>, AppError> {
+        let limit = i64::from(limit.clamp(1, 200));
+        let query = format!(
+            "{MESSAGE_SELECT} WHERE m.deleted_at IS NULL \
+             ORDER BY m.timestamp DESC, m.id DESC LIMIT ?"
+        );
+        let rows = sqlx::query(&query)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?;
+        let mut messages = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let message = self.message_from_row(row)?;
+            let Some(chat) = self.get_chat(message.chat_id).await? else {
+                continue;
+            };
+            messages.push(MessageWithChat { message, chat });
+        }
+        Ok(messages)
+    }
+
+    fn rule_from_row(&self, row: &sqlx::sqlite::SqliteRow) -> Result<Rule, AppError> {
+        let id: String = row.try_get("id")?;
+        let id = Uuid::parse_str(&id)
+            .map_err(|error| AppError::internal(format_args!("invalid rule id: {error}")))?;
+        let conditions: String = row.try_get("conditions")?;
+        let conditions_enc: i64 = row.try_get("conditions_enc")?;
+        let conditions = self
+            .decrypt_text("rule.conditions", id, Some(conditions), conditions_enc)?
+            .ok_or_else(|| AppError::internal("rule conditions are missing"))?;
+        let actions: String = row.try_get("actions")?;
+        let actions_enc: i64 = row.try_get("actions_enc")?;
+        let actions = self
+            .decrypt_text("rule.actions", id, Some(actions), actions_enc)?
+            .ok_or_else(|| AppError::internal("rule actions are missing"))?;
+        let conditions = serde_json::from_str(&conditions).map_err(|error| {
+            AppError::internal(format_args!("invalid rule conditions: {error}"))
+        })?;
+        let actions = serde_json::from_str(&actions)
+            .map_err(|error| AppError::internal(format_args!("invalid rule actions: {error}")))?;
+        let created_at: i64 = row.try_get("created_at")?;
+        let updated_at: i64 = row.try_get("updated_at")?;
+        Ok(Rule {
+            id,
+            name: row.try_get("name")?,
+            enabled: row.try_get::<i64, _>("enabled")? != 0,
+            position: row.try_get("position")?,
+            conditions,
+            actions,
+            created_at: from_ms(created_at),
+            updated_at: from_ms(updated_at),
+        })
+    }
+
+    /* --------------------------------------------------------------------- */
     /* Row mapping                                                           */
     /* --------------------------------------------------------------------- */
 
@@ -2710,6 +3039,39 @@ mod tests {
             .expect("text");
         assert_ne!(stored_text, secret);
         assert!(!stored_text.contains(secret));
+
+        let rule = storage
+            .create_rule(RuleDraft {
+                name: "Secret rule".to_owned(),
+                enabled: true,
+                position: None,
+                conditions: serde_json::json!({"all": [
+                    {"field": "text", "op": "contains", "value": secret}
+                ]}),
+                actions: serde_json::json!({"actions": [
+                    {"type": "add_label", "label": "secret-label"}
+                ]}),
+            })
+            .await
+            .expect("rule");
+        assert_eq!(
+            rule.conditions["all"][0]["value"].as_str(),
+            Some(secret),
+            "decrypted rule round-trips"
+        );
+        let stored_conditions: String =
+            sqlx::query_scalar("SELECT conditions FROM rules WHERE id = ?")
+                .bind(rule.id.to_string())
+                .fetch_one(storage.pool())
+                .await
+                .expect("rule conditions");
+        assert!(!stored_conditions.contains(secret));
+        let stored_actions: String = sqlx::query_scalar("SELECT actions FROM rules WHERE id = ?")
+            .bind(rule.id.to_string())
+            .fetch_one(storage.pool())
+            .await
+            .expect("rule actions");
+        assert!(!stored_actions.contains("secret-label"));
 
         let media_bytes = b"plaintext media bytes that must not hit the disk".to_vec();
         let media = storage
