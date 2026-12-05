@@ -183,6 +183,11 @@ export default function ChatListScreen() {
       <View style={styles.titleRow}>
         <AppText variant="title">Conversations</AppText>
         <IconButton
+          icon="search"
+          label="Search all messages"
+          onPress={() => router.push("/(app)/search")}
+        />
+        <IconButton
           icon="star"
           label="Saved messages"
           onPress={() => router.push("/(app)/saved")}

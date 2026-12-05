@@ -31,6 +31,7 @@ export default function WorkspaceLayout() {
         <Stack.Screen name="accounts" />
         <Stack.Screen name="saved" />
         <Stack.Screen name="rules" />
+        <Stack.Screen name="search" />
         <Stack.Screen
           name="connect"
           options={{ presentation: "modal", animation: "slide_from_bottom" }}

@@ -1,0 +1,394 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { useRouter } from "expo-router";
+import { FlashList } from "@shopify/flash-list";
+
+import { AppText } from "@/components/ui/app-text";
+import { IconButton } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Icon } from "@/components/ui/icons";
+import { Notice } from "@/components/ui/notice";
+import { Rule } from "@/components/ui/rule";
+import { Screen } from "@/components/ui/screen";
+import { api, describeError } from "@/lib/api";
+import { formatRelativeTime } from "@/lib/format";
+import { colors, fonts, layout } from "@/lib/theme";
+import type { BetaMessage, SearchResponse } from "@/lib/types";
+
+const SNIPPET_START = "\u0001";
+const SNIPPET_END = "\u0002";
+
+function Snippet({ value }: { value: string }) {
+  const parts: { text: string; marked: boolean }[] = [];
+  let marked = false;
+  let buffer = "";
+  const flush = () => {
+    if (buffer) parts.push({ text: buffer, marked });
+    buffer = "";
+  };
+  for (const char of value) {
+    if (char === SNIPPET_START) {
+      flush();
+      marked = true;
+    } else if (char === SNIPPET_END) {
+      flush();
+      marked = false;
+    } else {
+      buffer += char;
+    }
+  }
+  flush();
+  return (
+    <Text style={styles.snippet} numberOfLines={3}>
+      {parts.map((part, index) =>
+        part.marked ? (
+          <Text key={index} style={styles.snippetMatch}>
+            {part.text}
+          </Text>
+        ) : (
+          <Text key={index}>{part.text}</Text>
+        ),
+      )}
+    </Text>
+  );
+}
+
+function ResultRow({
+  message,
+  title,
+  snippet,
+  onPress,
+}: {
+  message: BetaMessage;
+  title: string;
+  snippet: string;
+  onPress: () => void;
+}) {
+  const meta = [
+    title,
+    message.deleted ? "Deleted" : null,
+    message.starred ? "Saved" : null,
+    formatRelativeTime(message.timestamp),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${meta}. ${message.text ?? "Message"}`}
+      accessibilityHint="Opens the conversation at this message"
+      style={({ pressed }) => [styles.row, pressed ? styles.rowPressed : null]}
+    >
+      <View style={styles.rowBody}>
+        <AppText variant="micro" color={colors.moss} numberOfLines={1} style={styles.meta}>
+          {meta}
+        </AppText>
+        {snippet ? (
+          <Snippet value={snippet} />
+        ) : (
+          <AppText variant="meta" numberOfLines={2}>
+            {message.deleted ? "Deleted message" : "No preview available"}
+          </AppText>
+        )}
+      </View>
+      <Icon name="chevronRight" size={16} color={colors.moss} />
+    </Pressable>
+  );
+}
+
+export default function SearchScreen() {
+  const router = useRouter();
+  const [query, setQuery] = useState("");
+  const [response, setResponse] = useState<SearchResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const requestRef = useRef(0);
+
+  const run = useCallback(async (term: string, offset: number, append: boolean) => {
+    const needle = term.trim();
+    if (!needle) {
+      setResponse(null);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+    const request = ++requestRef.current;
+    if (append) setLoadingMore(true);
+    else setLoading(true);
+    setError(null);
+    try {
+      const page = await api.search({ q: needle, offset, limit: 30 });
+      if (requestRef.current !== request) return;
+      setResponse((current) =>
+        append && current
+          ? {
+              ...page,
+              messages: [
+                ...current.messages,
+                ...page.messages.filter(
+                  (message) =>
+                    !current.messages.some((existing) => existing.id === message.id),
+                ),
+              ],
+            }
+          : page,
+      );
+    } catch (cause) {
+      if (requestRef.current !== request) return;
+      setError(describeError(cause));
+    } finally {
+      if (requestRef.current === request) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const needle = query.trim();
+    if (!needle) {
+      setResponse(null);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+    const handle = setTimeout(() => {
+      void run(needle, 0, false);
+    }, 280);
+    return () => clearTimeout(handle);
+  }, [query, run]);
+
+  const loadMore = useCallback(() => {
+    if (!response?.has_more || loading || loadingMore) return;
+    if (response.next_offset === null) return;
+    const needle = query.trim();
+    if (!needle) return;
+    void run(needle, response.next_offset, true);
+  }, [loading, loadingMore, query, response]);
+
+  const open = useCallback(
+    (message: BetaMessage) => {
+      router.push({
+        pathname: "/(app)/chat/[id]",
+        params: { id: message.chat_id, message: message.id },
+      });
+    },
+    [router],
+  );
+
+  const empty = () => {
+    if (loading) {
+      return (
+        <View style={styles.empty} accessibilityLabel="Searching messages" accessibilityRole="progressbar">
+          <AppText variant="meta" color={colors.moss}>
+            Searching…
+          </AppText>
+        </View>
+      );
+    }
+    if (error) {
+      return (
+        <View style={styles.empty}>
+          <EmptyState title="Search failed." body={error} />
+          <Notice tone="danger">{error}</Notice>
+        </View>
+      );
+    }
+    if (query.trim().length > 0) {
+      return (
+        <View style={styles.empty}>
+          <EmptyState
+            title="No messages match."
+            body="Try a shorter or different search. Deleted messages stay hidden."
+          />
+        </View>
+      );
+    }
+    return (
+      <View style={styles.empty}>
+        <EmptyState
+          title="Search every conversation."
+          body="Type at least two characters. Results open the conversation at the matching message."
+        />
+      </View>
+    );
+  };
+
+  return (
+    <Screen edges={["top"]}>
+      <View style={styles.header}>
+        <IconButton
+          icon="back"
+          label="Back"
+          onPress={() => {
+            if (router.canGoBack()) router.back();
+            else router.replace("/(app)");
+          }}
+        />
+        <AppText variant="section" style={styles.title}>
+          Search
+        </AppText>
+      </View>
+      <Rule />
+
+      <View style={styles.searchRow}>
+        <Icon name="search" size={17} color={colors.moss} />
+        <TextInput
+          value={query}
+          onChangeText={setQuery}
+          placeholder="Search all messages"
+          placeholderTextColor={colors.moss}
+          accessibilityLabel="Search all messages"
+          autoFocus
+          autoCapitalize="none"
+          autoCorrect={false}
+          returnKeyType="search"
+          clearButtonMode="while-editing"
+          selectionColor={colors.signal}
+          style={styles.searchInput}
+        />
+        {query.length > 0 ? (
+          <IconButton
+            icon="close"
+            label="Clear search"
+            size={15}
+            color={colors.moss}
+            onPress={() => setQuery("")}
+          />
+        ) : null}
+      </View>
+      <Rule />
+
+      <View style={styles.resultMeta}>
+        <AppText variant="micro" color={colors.moss} accessibilityLiveRegion="polite">
+          {loading
+            ? "Searching…"
+            : response
+              ? `${response.messages.length}${response.has_more ? "+" : ""} ${
+                  response.messages.length === 1 ? "message" : "messages"
+                }`
+              : "Searches all messages you can read"}
+        </AppText>
+        {response ? (
+          <AppText variant="micro" color={colors.moss}>
+            {response.mode === "index" ? "Indexed" : "Scanned"}
+          </AppText>
+        ) : null}
+      </View>
+
+      <FlashList
+        data={response?.messages ?? []}
+        keyExtractor={(message) => message.id}
+        renderItem={({ item }) => (
+          <ResultRow
+            message={item}
+            title={response?.chats[item.chat_id]?.title ?? "Conversation"}
+            snippet={response?.snippets[item.id] ?? ""}
+            onPress={() => open(item)}
+          />
+        )}
+        ItemSeparatorComponent={() => <View style={styles.separator} />}
+        ListEmptyComponent={empty}
+        ListFooterComponent={
+          loadingMore ? (
+            <View style={styles.footer}>
+              <AppText variant="micro" color={colors.moss}>
+                Loading more…
+              </AppText>
+            </View>
+          ) : response?.has_more ? (
+            <View style={styles.footer}>
+              <AppText variant="micro" color={colors.moss}>
+                Scroll for more
+              </AppText>
+            </View>
+          ) : (
+            <View style={styles.footerSpacer} />
+          )
+        }
+        onEndReached={loadMore}
+        onEndReachedThreshold={0.6}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={styles.list}
+        accessibilityLabel="Message search results"
+      />
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    minHeight: 54,
+    paddingLeft: 4,
+    paddingRight: 20,
+  },
+  title: { flex: 1 },
+  searchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: layout.screenPadding,
+    minHeight: 48,
+  },
+  searchInput: {
+    flex: 1,
+    minHeight: 44,
+    color: colors.ink,
+    fontFamily: fonts.ui,
+    fontSize: 15,
+  },
+  resultMeta: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    paddingHorizontal: layout.screenPadding,
+    paddingVertical: 10,
+  },
+  list: { paddingBottom: 24 },
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingHorizontal: layout.screenPadding,
+    paddingVertical: 12,
+    minHeight: 64,
+  },
+  rowPressed: { backgroundColor: colors.wash },
+  rowBody: { flex: 1, gap: 4 },
+  meta: { fontFamily: fonts.uiMedium },
+  snippet: {
+    color: colors.ink,
+    fontFamily: fonts.reading,
+    fontSize: 15,
+    lineHeight: 21,
+  },
+  snippetMatch: {
+    color: colors.ink,
+    backgroundColor: colors.wash,
+    fontFamily: fonts.readingMedium,
+  },
+  separator: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: colors.rule,
+    marginLeft: layout.screenPadding,
+  },
+  empty: {
+    paddingHorizontal: layout.screenPadding,
+    paddingTop: 24,
+    gap: 12,
+  },
+  footer: {
+    paddingVertical: 18,
+    alignItems: "center",
+  },
+  footerSpacer: { height: 16 },
+});

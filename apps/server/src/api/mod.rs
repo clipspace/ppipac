@@ -40,6 +40,7 @@ use crate::models::{
     User, UserRole, WhatsAppConnectionState, WhatsAppStatus,
 };
 use crate::rules::{self, ActionSet, ConditionSet, Rule, RuleDraft, RulePatch, RuleRun};
+use crate::search::{SearchDocument, SearchFilters};
 use crate::state::AppState;
 use crate::storage::{atomic_write_private, UserPaths, UserStorage};
 use crate::ws;
@@ -122,6 +123,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             axum::routing::patch(edit_message).delete(delete_message),
         )
         .route("/messages/{id}/reveal", post(reveal_message))
+        .route("/messages/{id}/context", get(message_context))
         .route("/messages/{id}/viewed", post(mark_viewed))
         .route("/messages/{id}/star", post(star_message))
         .route("/messages/starred", get(list_saved_messages))
@@ -1176,6 +1178,8 @@ async fn send_message(
         })
         .await?;
 
+    index_message(&state, session.user.id, &storage, &message).await;
+
     // A local poll is mirrored as readable text on the network; a native poll
     // is sent as the network poll object.
     let bridge_text = match &poll {
@@ -1312,6 +1316,7 @@ async fn edit_message(
     }
 
     let updated = storage.update_message_text(id, text, now()).await?;
+    index_message(&state, session.user.id, &storage, &updated).await;
     broadcast_message(&state, session.user.id, "message.updated", &updated);
     broadcast_chat(&state, &storage, session.user.id, chat).await?;
     Ok(Json(updated))
@@ -1363,6 +1368,7 @@ async fn delete_message(
         "deleted_locally"
     };
     let mut deleted = storage.mark_deleted(id, Some(reason)).await?;
+    state.search.set_deleted(session.user.id, id, true).await;
     let deleted_at = deleted.deleted_at;
     let deleted_reason = deleted.deleted_reason.clone();
     deleted.text = None;
@@ -1391,6 +1397,7 @@ async fn reveal_message(
 ) -> Result<Json<Message>, AppError> {
     let storage = state.storage_for(&session.user).await?;
     let message = storage.mark_revealed(id, now()).await?;
+    index_message(&state, session.user.id, &storage, &message).await;
     broadcast_message(&state, session.user.id, "message.updated", &message);
     Ok(Json(message))
 }
@@ -1863,6 +1870,8 @@ async fn create_chat_poll(
         })
         .await?;
 
+    index_message(&state, session.user.id, &storage, &message).await;
+
     let summary = if poll.native {
         poll.question.clone()
     } else {
@@ -2027,13 +2036,56 @@ struct SearchQuery {
     q: String,
     source: Option<String>,
     account_id: Option<Uuid>,
+    chat_id: Option<Uuid>,
+    kind: Option<String>,
+    has_media: Option<String>,
+    starred: Option<String>,
+    is_group: Option<String>,
+    since: Option<String>,
+    until: Option<String>,
     limit: Option<u32>,
+    offset: Option<u32>,
     include_deleted: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
+struct SearchChatRef {
+    id: Uuid,
+    title: String,
+    kind: ChatKind,
+    source: &'static str,
+    account_id: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize)]
 struct SearchResponse {
+    /// Kept for older clients that only read `messages`.
     messages: Vec<Message>,
+    /// Snippets keyed by message id, with `\u0001`/`\u0002` highlight markers.
+    snippets: std::collections::HashMap<String, String>,
+    /// Chat metadata keyed by chat id, so results can render without a chat list.
+    chats: std::collections::HashMap<String, SearchChatRef>,
+    /// `index` for the in-memory FTS5 index, `scan` for the decrypt fallback.
+    mode: &'static str,
+    indexed_messages: usize,
+    has_more: bool,
+    next_offset: Option<u32>,
+}
+
+fn parse_optional_bool(value: Option<&str>) -> Option<bool> {
+    value.map(parse_flag)
+}
+
+fn parse_time_filter(value: Option<&str>) -> Result<Option<i64>, AppError> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    if let Ok(milliseconds) = value.parse::<i64>() {
+        return Ok(Some(milliseconds));
+    }
+    DateTime::parse_from_rfc3339(value)
+        .map(|time| Some(time.timestamp_millis()))
+        .map_err(|_| AppError::bad_request("time filters must be RFC 3339 or epoch milliseconds"))
 }
 
 async fn search_messages(
@@ -2052,17 +2104,180 @@ async fn search_messages(
                 .ok_or_else(|| AppError::bad_request("unknown source filter"))
         })
         .transpose()?;
+    let kind = query
+        .kind
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| {
+            MessageKind::parse(value.trim())
+                .ok_or_else(|| AppError::bad_request("unknown message kind filter"))
+        })
+        .transpose()?;
+    let filters = SearchFilters {
+        source,
+        account_id: query.account_id,
+        chat_id: query.chat_id,
+        kind,
+        has_media: parse_optional_bool(query.has_media.as_deref()),
+        starred: parse_optional_bool(query.starred.as_deref()),
+        is_group: parse_optional_bool(query.is_group.as_deref()),
+        since_ms: parse_time_filter(query.since.as_deref())?,
+        until_ms: parse_time_filter(query.until.as_deref())?,
+    };
+    let include_deleted = parse_optional_flag(query.include_deleted.as_deref());
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let offset = query.offset.unwrap_or(0).min(100_000);
+    let needle = query.q.trim().to_owned();
+    if needle.is_empty() {
+        return Err(AppError::bad_request("search query cannot be empty"));
+    }
+
     let storage = state.storage_for(&session.user).await?;
-    let messages = storage
-        .search_messages(
-            &query.q,
-            source,
-            query.account_id,
-            query.limit.unwrap_or(50),
-            parse_optional_flag(query.include_deleted.as_deref()),
+
+    // Trigram FTS cannot match fewer than three characters; use the bounded
+    // decrypt scan for those queries and whenever the index is unavailable.
+    if needle.chars().count() >= crate::search::MIN_INDEXED_QUERY_CHARS {
+        match state
+            .search
+            .ensure(session.user.id, Arc::clone(&storage))
+            .await
+        {
+            Ok(index) => {
+                match index
+                    .search(
+                        &needle,
+                        &filters,
+                        limit.saturating_add(1),
+                        offset,
+                        include_deleted,
+                    )
+                    .await
+                {
+                    Ok(hits) => {
+                        let has_more = hits.len() > usize::try_from(limit).unwrap_or(usize::MAX);
+                        let mut hits = hits;
+                        hits.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+                        let indexed_messages = index.document_count();
+                        let mut messages = Vec::with_capacity(hits.len());
+                        let mut snippets = std::collections::HashMap::new();
+                        let mut chats = std::collections::HashMap::new();
+                        for hit in &hits {
+                            let Some(message) = storage.get_message(hit.message_id).await? else {
+                                continue;
+                            };
+                            if message.deleted && !include_deleted {
+                                continue;
+                            }
+                            snippets.insert(message.id.to_string(), hit.snippet.clone());
+                            chats.entry(message.chat_id.to_string()).or_insert_with(|| {
+                                SearchChatRef {
+                                    id: hit.chat_id,
+                                    title: hit.chat_title.clone(),
+                                    kind: hit.chat_kind,
+                                    source: message.source.as_str(),
+                                    account_id: message.account_id,
+                                }
+                            });
+                            messages.push(message);
+                        }
+                        return Ok(Json(SearchResponse {
+                            messages,
+                            snippets,
+                            chats,
+                            mode: "index",
+                            indexed_messages,
+                            has_more,
+                            next_offset: has_more.then(|| offset.saturating_add(limit)),
+                        }));
+                    }
+                    Err(error) => {
+                        tracing::warn!(error = %error, "search index query failed; scanning");
+                    }
+                }
+            }
+            Err(error) if error.code() == "index_building" => return Err(error),
+            Err(error) => {
+                tracing::warn!(error = %error, "search index unavailable; scanning");
+            }
+        }
+    }
+
+    let mut messages = storage
+        .search_messages_filtered(
+            &needle,
+            &filters,
+            limit.saturating_add(1),
+            offset,
+            include_deleted,
         )
         .await?;
-    Ok(Json(SearchResponse { messages }))
+    let has_more = messages.len() > usize::try_from(limit).unwrap_or(usize::MAX);
+    messages.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    let mut snippets = std::collections::HashMap::new();
+    let mut chats = std::collections::HashMap::new();
+    for message in &messages {
+        if let Some(text) = &message.text {
+            snippets.insert(
+                message.id.to_string(),
+                crate::search::make_snippet(text, &needle),
+            );
+        }
+        let chat_key = message.chat_id.to_string();
+        if let std::collections::hash_map::Entry::Vacant(entry) = chats.entry(chat_key) {
+            if let Some(chat) = storage.get_chat(message.chat_id).await? {
+                entry.insert(SearchChatRef {
+                    id: chat.id,
+                    title: chat.title,
+                    kind: chat.kind,
+                    source: chat.source.as_str(),
+                    account_id: chat.account_id,
+                });
+            }
+        }
+    }
+    Ok(Json(SearchResponse {
+        messages,
+        snippets,
+        chats,
+        mode: "scan",
+        indexed_messages: 0,
+        has_more,
+        next_offset: has_more.then(|| offset.saturating_add(limit)),
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+struct MessageContextQuery {
+    before: Option<u32>,
+    after: Option<u32>,
+}
+
+async fn message_context(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Query(query): Query<MessageContextQuery>,
+) -> Result<Json<crate::models::MessageContext>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let context = storage
+        .message_context(
+            id,
+            query.before.unwrap_or(25).min(200),
+            query.after.unwrap_or(25).min(200),
+        )
+        .await?;
+    Ok(Json(context))
+}
+
+/// Best-effort incremental index update after a message mutation. Index
+/// absence or a build in progress is fine: the next build reads storage.
+async fn index_message(state: &AppState, user_id: Uuid, storage: &UserStorage, message: &Message) {
+    let Ok(Some(chat)) = storage.get_chat(message.chat_id).await else {
+        return;
+    };
+    if let Some(document) = SearchDocument::from_message(message, &chat.title, chat.kind) {
+        state.search.upsert_message(user_id, document).await;
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2426,6 +2641,7 @@ async fn star_message(
     let message = load_message(&storage, id).await?;
     let starred = input.starred.unwrap_or(!message.starred);
     let message = storage.set_starred(id, starred).await?;
+    state.search.set_starred(session.user.id, id, starred).await;
     broadcast_message(&state, session.user.id, "message.updated", &message);
     Ok(Json(message))
 }
@@ -2611,6 +2827,8 @@ async fn forward_message(
             account_id: target.account_id,
         })
         .await?;
+
+    index_message(&state, session.user.id, &storage, &message).await;
 
     let media_payload = source_message.media.as_ref().map(|media| BridgeMedia {
         id: media.id,
@@ -3759,6 +3977,8 @@ async fn handle_bridge_message(
         })
         .await?;
 
+    index_message(state, user_id, storage, &message).await;
+
     let historical = event.message.historical;
     if !historical && event.message.direction == Direction::Incoming {
         storage.increment_unread(chat.id).await?;
@@ -3819,6 +4039,7 @@ async fn handle_message_update(
     }
 
     let message = load_message(storage, message.id).await?;
+    index_message(state, user_id, storage, &message).await;
     broadcast_message(state, user_id, "message.updated", &message);
     Ok(())
 }
@@ -3840,6 +4061,7 @@ async fn handle_message_delete(
 
     let reason = event.reason.as_deref().unwrap_or("deleted_for_everyone");
     let deleted = storage.mark_deleted(message.id, Some(reason)).await?;
+    state.search.set_deleted(user_id, deleted.id, true).await;
     state.ws.broadcast(
         user_id,
         json!({
@@ -4385,6 +4607,35 @@ mod tests {
         remote_id: &str,
         text: &str,
     ) -> Message {
+        seed_message_at(storage, chat_id, remote_id, text, now()).await
+    }
+
+    async fn seed_message_at(
+        storage: &UserStorage,
+        chat_id: Uuid,
+        remote_id: &str,
+        text: &str,
+        timestamp: chrono::DateTime<chrono::Utc>,
+    ) -> Message {
+        seed_message_at_with_source(
+            storage,
+            chat_id,
+            remote_id,
+            text,
+            timestamp,
+            Source::Whatsapp,
+        )
+        .await
+    }
+
+    async fn seed_message_at_with_source(
+        storage: &UserStorage,
+        chat_id: Uuid,
+        remote_id: &str,
+        text: &str,
+        timestamp: chrono::DateTime<chrono::Utc>,
+        source: Source,
+    ) -> Message {
         storage
             .insert_message(NewMessage {
                 id: None,
@@ -4396,14 +4647,14 @@ mod tests {
                 kind: MessageKind::Text,
                 text: Some(text.to_owned()),
                 media_id: None,
-                timestamp: now(),
+                timestamp,
                 view_once: false,
                 reply_to: None,
                 status: DeliveryStatus::Delivered,
                 raw_metadata: None,
                 poll: None,
                 thread_id: None,
-                source: Source::Whatsapp,
+                source,
                 account_id: None,
             })
             .await
@@ -6558,6 +6809,339 @@ mod tests {
         let messages = body["messages"].as_array().expect("messages");
         assert_eq!(messages.len(), 1, "{body}");
         assert_eq!(messages[0]["text"], "ancient needle");
+    }
+
+    #[tokio::test]
+    async fn search_index_reports_snippets_chat_metadata_and_filters() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "filter-search").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let direct = seed_chat_source(&storage, "Alice", Source::Whatsapp).await;
+        let group = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: None,
+                title: "Team".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Telegram,
+                account_id: None,
+            })
+            .await
+            .expect("group chat");
+        let direct_message =
+            seed_message(&storage, direct.id, "wa-1", "quarterly budget review").await;
+        let group_message = seed_message_at_with_source(
+            &storage,
+            group.id,
+            "tg-1",
+            "budget for the group",
+            now(),
+            Source::Telegram,
+        )
+        .await;
+
+        let (status, body) = server
+            .json(get_request("/api/v1/search?q=budget", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["mode"], "index", "{body}");
+        assert_eq!(body["indexed_messages"], 2, "{body}");
+        assert_eq!(body["messages"].as_array().expect("messages").len(), 2);
+        let snippet = body["snippets"][direct_message.id.to_string()]
+            .as_str()
+            .expect("snippet");
+        assert!(snippet.contains("\u{1}budget\u{2}"), "{snippet}");
+        assert_eq!(body["chats"][direct.id.to_string()]["title"], "Alice");
+        assert_eq!(body["chats"][group.id.to_string()]["title"], "Team");
+        assert_eq!(body["chats"][group.id.to_string()]["kind"], "group");
+
+        let (status, body) = server
+            .json(get_request(
+                "/api/v1/search?q=budget&source=whatsapp",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 1, "{body}");
+        assert_eq!(messages[0]["text"], "quarterly budget review");
+
+        let (status, body) = server
+            .json(get_request("/api/v1/search?q=budget&is_group=1", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 1, "{body}");
+        assert_eq!(messages[0]["text"], "budget for the group");
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/search?q=budget&chat_id={}", group.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 1, "{body}");
+        assert_eq!(messages[0]["id"], group_message.id.to_string());
+
+        // Starring updates the live index, not only the next rebuild.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/star", direct_message.id),
+                &json!({"starred": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(get_request("/api/v1/search?q=budget&starred=1", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 1, "{body}");
+        assert_eq!(messages[0]["id"], direct_message.id.to_string());
+    }
+
+    #[tokio::test]
+    async fn search_ranks_exact_then_frequent_then_recent() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "rank-search").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat_source(&storage, "Ranking", Source::Whatsapp).await;
+        let base = now();
+        let frequent = seed_message_at(
+            &storage,
+            chat.id,
+            "rank-1",
+            "budget budget budget",
+            base - chrono::Duration::minutes(3),
+        )
+        .await;
+        let once = seed_message_at(
+            &storage,
+            chat.id,
+            "rank-2",
+            "budget once",
+            base - chrono::Duration::minutes(2),
+        )
+        .await;
+        let exact = seed_message_at(
+            &storage,
+            chat.id,
+            "rank-3",
+            "budget",
+            base - chrono::Duration::minutes(1),
+        )
+        .await;
+
+        let (status, body) = server
+            .json(get_request("/api/v1/search?q=budget", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let ids: Vec<String> = body["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .map(|message| message["id"].as_str().expect("id").to_owned())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                exact.id.to_string(),
+                frequent.id.to_string(),
+                once.id.to_string()
+            ],
+            "{body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn edits_deletes_and_stars_update_the_index_incrementally() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "mutating-search").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat_source(&storage, "Mutations", Source::Whatsapp).await;
+        let (status, message) =
+            send_text(&server, &token, chat.id, json!({"text": "first draft"})).await;
+        assert_eq!(status, StatusCode::CREATED, "{message}");
+        let id = message["id"].as_str().expect("id").to_owned();
+
+        // Build the index before mutating so the test exercises incremental
+        // updates rather than a rebuild from storage.
+        let (status, body) = server
+            .json(get_request("/api/v1/search?q=draft", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["mode"], "index", "{body}");
+        assert_eq!(body["messages"].as_array().expect("messages").len(), 1);
+
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/messages/{id}"),
+                &json!({"text": "final copy"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(get_request("/api/v1/search?q=draft", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["messages"].as_array().expect("messages").len(), 0);
+        let (status, body) = server
+            .json(get_request("/api/v1/search?q=copy", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["messages"].as_array().expect("messages").len(), 1);
+
+        let (status, body) = server
+            .json(json_request(
+                Method::DELETE,
+                &format!("/api/v1/messages/{id}"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(get_request("/api/v1/search?q=copy", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["messages"].as_array().expect("messages").len(), 0);
+        let (status, body) = server
+            .json(get_request(
+                "/api/v1/search?q=copy&include_deleted=1",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 1, "{body}");
+        assert_eq!(messages[0]["deleted"], true);
+    }
+
+    #[tokio::test]
+    async fn search_index_is_dropped_on_lock_and_rebuilt_on_unlock() {
+        let server = TestServer::new().await;
+        let (token, user, key) = register_encrypted(&server, "vault-search").await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/unlock",
+                &json!({"dek_b64": crypto::b64_encode(key.as_bytes())}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat_source(&storage, "Vault chat", Source::Whatsapp).await;
+        let message = seed_message(&storage, chat.id, "vault-1", "vault needle").await;
+        // Direct storage writes bypass the API's incremental index hooks. Drop
+        // the prefetched index so the first search exercises a rebuild.
+        server.state.search.drop_user(user.id).await;
+
+        let (status, body) = server
+            .json(get_request("/api/v1/search?q=needle", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["mode"], "index", "{body}");
+        assert_eq!(body["messages"][0]["id"], message.id.to_string());
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/lock",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(get_request("/api/v1/search?q=needle", &token))
+            .await;
+        assert_eq!(status, StatusCode::LOCKED, "{body}");
+        assert_eq!(body["error"]["code"], "locked");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/unlock",
+                &json!({"dek_b64": crypto::b64_encode(key.as_bytes())}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(get_request("/api/v1/search?q=needle", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["mode"], "index", "{body}");
+        assert_eq!(body["messages"][0]["id"], message.id.to_string());
+
+        // Dropping the in-memory index while unlocked must rebuild it from
+        // storage on the next query.
+        server.state.search.drop_user(user.id).await;
+        let (status, body) = server
+            .json(get_request("/api/v1/search?q=needle", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["mode"], "index", "{body}");
+        assert_eq!(body["messages"][0]["id"], message.id.to_string());
+    }
+
+    #[tokio::test]
+    async fn message_context_returns_ordered_neighbours() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "context-search").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat_source(&storage, "Context", Source::Whatsapp).await;
+        let base = now();
+        let mut ids = Vec::new();
+        for index in 0..5 {
+            let message = seed_message_at(
+                &storage,
+                chat.id,
+                &format!("context-{index}"),
+                &format!("message {index}"),
+                base + chrono::Duration::seconds(index),
+            )
+            .await;
+            ids.push(message.id);
+        }
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/messages/{}/context?before=1&after=1", ids[2]),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["message"]["id"], ids[2].to_string());
+        let before = body["before"].as_array().expect("before");
+        let after = body["after"].as_array().expect("after");
+        assert_eq!(before.len(), 1);
+        assert_eq!(after.len(), 1);
+        assert_eq!(before[0]["id"], ids[1].to_string());
+        assert_eq!(after[0]["id"], ids[3].to_string());
+        assert_eq!(body["has_more_before"], true);
+        assert_eq!(body["has_more_after"], true);
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/messages/{}/context?before=0&after=0", ids[0]),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["before"].as_array().expect("before").len(), 0);
+        assert_eq!(body["after"].as_array().expect("after").len(), 0);
+        assert_eq!(body["has_more_before"], false);
+        assert_eq!(body["has_more_after"], true);
     }
 
     #[tokio::test]

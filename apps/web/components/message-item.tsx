@@ -49,6 +49,8 @@ interface MessageItemProps {
   onVotePoll?: (message: Message, optionIds: string[]) => Promise<void>;
   onClosePoll?: (message: Message) => Promise<void>;
   onOpenThread?: (message: Message) => void;
+  /** Search jump target; drawn with a temporary highlight. */
+  highlighted?: boolean;
 }
 
 const STATUS_COPY = {
@@ -80,6 +82,7 @@ export function MessageItem({
   onVotePoll,
   onClosePoll,
   onOpenThread,
+  highlighted = false,
 }: MessageItemProps) {
   const { pushToast } = useToast();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -175,7 +178,15 @@ export function MessageItem({
   }
 
   return (
-    <li className="group/message relative py-1">
+    <li
+      id={`message-${message.id}`}
+      data-message-id={message.id}
+      className={`group/message relative scroll-mt-24 py-1 ${
+        highlighted
+          ? "-mx-2 rounded-control bg-signal/10 px-2 ring-1 ring-signal/40 transition-colors"
+          : ""
+      }`}
+    >
       {message.reply_to ? (
         <div className="mb-1 border-l-2 border-rule pl-2.5 text-2xs leading-5 text-moss">
           <span className="font-medium text-ink">

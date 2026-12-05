@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Chat, MediaRef, Message } from "@ppipac/contracts";
 
 import { ChatList } from "@/components/chat-list";
+import { CommandPalette } from "@/components/command-palette";
 import { ComposerSendInput } from "@/components/composer";
 import { useConnections } from "@/components/connections-provider";
 import { ControlRoom } from "@/components/control-room";
@@ -41,6 +42,8 @@ import type { RealtimeEvent } from "@/lib/ws";
 
 interface WorkspaceProps {
   chatId: string | null;
+  /** `?message=` target from a search result. */
+  messageId?: string | null;
 }
 
 interface OutboxItem {
@@ -65,15 +68,15 @@ function describeChatActionError(error: unknown): string {
   return describeError(error);
 }
 
-export function Workspace({ chatId }: WorkspaceProps) {
+export function Workspace({ chatId, messageId = null }: WorkspaceProps) {
   return (
     <ControlRoom>
-      <WorkspaceBody chatId={chatId} />
+      <WorkspaceBody chatId={chatId} messageId={messageId} />
     </ControlRoom>
   );
 }
 
-function WorkspaceBody({ chatId }: WorkspaceProps) {
+function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   const { user, locked, lock } = useAuth();
   const { subscribe, readyCount } = useRealtime();
   const { accountForChat, capabilitiesForChat } = useConnections();
@@ -97,6 +100,9 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [typing, setTyping] = useState(false);
   const [presence, setPresence] = useState<Record<string, boolean>>({});
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [highlightMessageId, setHighlightMessageId] = useState<string | null>(null);
+  const jumpAttemptRef = useRef<string | null>(null);
 
   const [threadParent, setThreadParent] = useState<Message | null>(null);
   const [threadMessages, setThreadMessages] = useState<Message[]>([]);
@@ -263,6 +269,48 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
       controller.abort();
     };
   }, [chatId, refreshNonce]);
+
+  // Jump from a search result. When the target is outside the newest page,
+  // load a window around it through the context endpoint and merge it in.
+  useEffect(() => {
+    if (!chatId || !messageId) {
+      setHighlightMessageId(null);
+      jumpAttemptRef.current = null;
+      return;
+    }
+    if (messagesChatId !== chatId || messagesLoading) return;
+    setHighlightMessageId(messageId);
+    if (messagesRef.current.some((message) => message.id === messageId)) return;
+    if (jumpAttemptRef.current === messageId) return;
+    jumpAttemptRef.current = messageId;
+
+    const requestedChat = chatId;
+    const controller = new AbortController();
+    api
+      .messageContext(messageId, 25, 25, controller.signal)
+      .then((context) => {
+        if (activeChatIdRef.current !== requestedChat) return;
+        setMessages((current) =>
+          mergeOlderMessages(current, [
+            ...context.before,
+            context.message,
+            ...context.after,
+          ]),
+        );
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        pushToast({ message: describeError(error), tone: "error" });
+      });
+    return () => controller.abort();
+  }, [chatId, messageId, messagesChatId, messagesLoading, pushToast]);
+
+  // The highlight is a temporary cue, not a persistent read state.
+  useEffect(() => {
+    if (!highlightMessageId) return;
+    const handle = window.setTimeout(() => setHighlightMessageId(null), 3200);
+    return () => window.clearTimeout(handle);
+  }, [highlightMessageId]);
 
   // Details starts open on wide screens; below 1280 it is an overlay drawer.
   useEffect(() => {
@@ -1011,6 +1059,7 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
             activeId={chatId}
             previews={previews}
             onRetry={() => void loadChats()}
+            onOpenSearch={() => setPaletteOpen(true)}
             className="w-full"
           />
         </div>
@@ -1033,6 +1082,7 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
             capabilities={activeCapabilities}
             currentUserId={user?.id ?? ""}
             threadCounts={threadCounts}
+            highlightMessageId={highlightMessageId}
             onBack={handleBack}
             onLoadOlder={loadOlder}
             onRetry={() => {
@@ -1116,6 +1166,12 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
           ? `${chatForDetails.title}, ${chatForDetails.unread_count} unread, last activity ${chatForDetails.last_message_at ? formatRelativeTime(chatForDetails.last_message_at) : "never"}.`
           : ""}
       </p>
+
+      <CommandPalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        chats={chats}
+      />
     </div>
   );
 }

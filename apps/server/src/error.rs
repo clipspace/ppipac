@@ -6,7 +6,8 @@
 
 #![allow(dead_code)]
 
-use axum::http::StatusCode;
+use axum::http::header::RETRY_AFTER;
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Serialize;
@@ -18,6 +19,7 @@ pub struct AppError {
     status: StatusCode,
     code: &'static str,
     message: String,
+    retry_after_ms: Option<u64>,
 }
 
 impl AppError {
@@ -26,6 +28,7 @@ impl AppError {
             status,
             code,
             message: message.into(),
+            retry_after_ms: None,
         }
     }
 
@@ -70,6 +73,17 @@ impl AppError {
     #[must_use]
     pub fn locked(message: impl Into<String>) -> Self {
         Self::new(StatusCode::LOCKED, "locked", message)
+    }
+
+    /// The search index is still being built; retry after `retry_after_ms`.
+    #[must_use]
+    pub fn index_building(retry_after_ms: u64) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "index_building",
+            message: "the search index is building; retry shortly".to_owned(),
+            retry_after_ms: Some(retry_after_ms),
+        }
     }
 
     #[must_use]
@@ -186,17 +200,29 @@ pub struct ApiErrorBody {
 pub struct ApiErrorDetail {
     pub code: &'static str,
     pub message: String,
+    /// Present on `409 index_building` so clients know when to retry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u64>,
 }
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
+        let retry_after = self.retry_after_ms;
         let body = ApiErrorBody {
             error: ApiErrorDetail {
                 code: self.code,
                 message: self.message,
+                retry_after_ms: self.retry_after_ms,
             },
         };
-        (self.status, Json(body)).into_response()
+        let mut response = (self.status, Json(body)).into_response();
+        if let Some(milliseconds) = retry_after {
+            let seconds = milliseconds.div_ceil(1000).max(1).to_string();
+            if let Ok(value) = HeaderValue::from_str(&seconds) {
+                response.headers_mut().insert(RETRY_AFTER, value);
+            }
+        }
+        response
     }
 }
 

@@ -38,6 +38,8 @@ interface MessageRowProps {
   userId: string;
   threadCount?: number;
   pollBusy?: boolean;
+  /** Search jump target, drawn with a temporary highlight. */
+  highlighted?: boolean;
   onReply: (message: BetaMessage) => void;
   onActions: (message: BetaMessage) => void;
   onRetry: (message: BetaMessage) => void;
@@ -78,6 +80,7 @@ export const MessageRow = memo(function MessageRow({
   userId,
   threadCount = 0,
   pollBusy = false,
+  highlighted = false,
   onReply,
   onActions,
   onRetry,
@@ -158,6 +161,7 @@ export const MessageRow = memo(function MessageRow({
       style={({ pressed }) => [
         styles.row,
         showMeta ? styles.groupStart : null,
+        highlighted ? styles.highlighted : null,
         pressed ? { opacity: 0.96 } : null,
       ]}
     >
@@ -396,6 +400,11 @@ export const MessageRow = memo(function MessageRow({
 const styles = StyleSheet.create({
   row: { paddingHorizontal: 16, paddingVertical: 2 },
   groupStart: { marginTop: 10 },
+  highlighted: {
+    backgroundColor: colors.wash,
+    borderLeftWidth: 2,
+    borderLeftColor: colors.signal,
+  },
   swipeContainer: { backgroundColor: colors.paper },
   swipeAction: {
     width: 76,

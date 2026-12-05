@@ -86,6 +86,25 @@ path skips the helper. Non-goals: semantic/embedding search, transcript/OCR
 indexing before encrypted derivatives, searching media bytes, cross-device index
 persistence, saved searches.
 
+**Status: shipped (December 2026).** Server, web, mobile, contracts, and docs are
+in this branch. What shipped: a per-user in-memory FTS5 trigram index on
+`AppState` (built on unlock, dropped on lock/shutdown, incremental updates for
+send/edit/delete/reveal/star and bridge ingest), the bounded decrypt-scan
+fallback for short queries or index failure, additive `/search` filters
+(`source`, `account_id`, `chat_id`, `kind`, `has_media`, `starred`, `is_group`,
+`since`, `until`, `offset`), plain-text `\u0001`/`\u0002` snippets, chat metadata
+in the response, relevance/recency ranking, `423` when locked, and
+`409 index_building` with `retry_after_ms` + `Retry-After`. `GET
+/messages/{id}/context` powers jump-to-message. Web adds a `Cmd/Ctrl+K`
+command palette with local chat filtering, recent searches, filter chips, and a
+discoverable “Search all messages” entry. Mobile adds `app/(app)/search.tsx`,
+an inbox header action, snippet rendering, paging, and chat scroll/highlight.
+Deferred deliberately: the iced desktop client, cursor-based search paging
+(offset paging shipped instead), an FTS `hits` array with per-hit rank/timing,
+`took_ms`, idle-index eviction beyond dropping on lock/shutdown, saved searches,
+and indexing transcripts/OCR/media bytes. The response `mode` field is the
+degraded/healthy signal instead of a separate `index_state`.
+
 ## 2. Snooze, send later, reminders (8–10 days)
 **Outcome.** Hide a chat until “tonight”, “tomorrow 9am”, or a custom time.
 Compose now and send later from a clock menu; remind me about any message.

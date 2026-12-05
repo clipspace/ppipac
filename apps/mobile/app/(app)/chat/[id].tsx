@@ -140,8 +140,12 @@ function MessageSkeleton() {
 }
 
 export default function ConversationScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, message: jumpId } = useLocalSearchParams<{
+    id: string;
+    message?: string;
+  }>();
   const chatId = typeof id === "string" ? id : "";
+  const jumpToMessageId = typeof jumpId === "string" ? jumpId : null;
   const router = useRouter();
   const auth = useAuth();
   const realtime = useRealtime();
@@ -162,6 +166,9 @@ export default function ConversationScreen() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [jumpMessages, setJumpMessages] = useState<BetaMessage[]>([]);
+  const [highlightId, setHighlightId] = useState<string | null>(null);
+  const jumpAttempt = useRef<string | null>(null);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const typingSent = useRef(false);
   const readSent = useRef(false);
@@ -213,18 +220,77 @@ export default function ConversationScreen() {
     () => messagesQuery.data?.pages.flatMap((page) => page.messages) ?? [],
     [messagesQuery.data],
   );
+  // A search jump can land outside the newest page. Merge the context window
+  // without disturbing the paging cache so older pages still load normally.
+  const mergedMessages = useMemo(() => {
+    if (jumpMessages.length === 0) return flatMessages;
+    const map = new Map<string, BetaMessage>();
+    for (const message of [...jumpMessages, ...flatMessages]) {
+      map.set(message.id, message);
+    }
+    return [...map.values()].sort((left, right) => {
+      const leftTime = new Date(left.timestamp).getTime();
+      const rightTime = new Date(right.timestamp).getTime();
+      return rightTime - leftTime;
+    });
+  }, [flatMessages, jumpMessages]);
   const visibleMessages = useMemo(() => {
     const needle = search.trim().toLowerCase();
-    if (!needle) return flatMessages;
-    return flatMessages.filter((message) =>
+    if (!needle) return mergedMessages;
+    return mergedMessages.filter((message) =>
       [message.text ?? "", messageSnippet(message), message.transcript ?? ""]
         .join(" ")
         .toLowerCase()
         .includes(needle),
     );
-  }, [flatMessages, search]);
-  const replies = useMemo(() => messageMap(flatMessages), [flatMessages]);
+  }, [mergedMessages, search]);
+  const replies = useMemo(() => messageMap(mergedMessages), [mergedMessages]);
   const items = useMemo(() => buildConversationItems(visibleMessages), [visibleMessages]);
+
+  // Open at a search result: load a context window when the target is not in
+  // the newest page, then highlight it briefly.
+  useEffect(() => {
+    if (!chatId || !jumpToMessageId) return;
+    if (jumpMessages.some((message) => message.id === jumpToMessageId)) return;
+    if (flatMessages.some((message) => message.id === jumpToMessageId)) {
+      setHighlightId(jumpToMessageId);
+      return;
+    }
+    if (jumpAttempt.current === jumpToMessageId) return;
+    jumpAttempt.current = jumpToMessageId;
+    let cancelled = false;
+    api
+      .messageContext(jumpToMessageId, 25, 25)
+      .then((context) => {
+        if (cancelled) return;
+        setJumpMessages([...context.before, context.message, ...context.after]);
+        setHighlightId(jumpToMessageId);
+      })
+      .catch((cause: unknown) => {
+        if (!cancelled) setError(describeError(cause));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [chatId, flatMessages, jumpMessages, jumpToMessageId]);
+
+  useEffect(() => {
+    if (!highlightId) return;
+    const index = items.findIndex(
+      (item) => item.kind === "message" && item.message.id === highlightId,
+    );
+    if (index < 0) return;
+    const handle = setTimeout(() => {
+      listRef.current?.scrollToIndex({ index, animated: false, viewPosition: 0.5 });
+    }, 80);
+    return () => clearTimeout(handle);
+  }, [highlightId, items]);
+
+  useEffect(() => {
+    if (!highlightId) return;
+    const handle = setTimeout(() => setHighlightId(null), 3200);
+    return () => clearTimeout(handle);
+  }, [highlightId]);
   const threadCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const message of flatMessages) {
@@ -740,6 +806,7 @@ export default function ConversationScreen() {
           message={item.message}
           chatTitle={chatTitle}
           showMeta={item.showMeta}
+          highlighted={highlightId === item.message.id}
           replyMessage={
             item.message.reply_to ? (replies.get(item.message.reply_to) ?? null) : null
           }
@@ -774,6 +841,7 @@ export default function ConversationScreen() {
       chat?.source,
       chatTitle,
       closePoll,
+      highlightId,
       markViewed,
       openThread,
       pollBusyId,

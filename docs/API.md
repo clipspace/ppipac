@@ -198,6 +198,7 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 | POST | `/api/v1/messages/{id}/vote` | yes | Vote on a poll |
 | POST | `/api/v1/messages/{id}/poll/close` | yes | Close a poll on a message |
 | GET | `/api/v1/messages/starred` | yes | List saved (starred) messages |
+| GET | `/api/v1/messages/{id}/context?before=25&after=25` | yes | Load a message with older/newer neighbours for jump-to-message |
 | POST | `/api/v1/messages/{id}/star` | yes | Save/unsave a message; omit `starred` to toggle |
 | GET | `/api/v1/search?q=…` | yes | Search the authenticated user's messages |
 | POST | `/api/v1/chats/{id}/snooze` | planned | Hide a chat until a time (see `docs/FEATURE-PLAN.md`) |
@@ -208,13 +209,33 @@ Chat/list query filters: `source`, `account_id`, `thread_id`
 `has_more` is exact (the server fetches one extra row) and `next_offset` is the
 offset for the next page.
 
-`GET /search` accepts `q` (required), `source`, `account_id`, `limit`
-(1–200, default 50) and `include_deleted=1`. Results are scoped to the
+`GET /search` accepts `q` (required), `source`, `account_id`, `chat_id`,
+`kind`, `has_media`, `starred`, `is_group`, `since`, `until`, `limit`
+(1–200, default 50), `offset`, and `include_deleted=1`. `since`/`until` accept
+RFC 3339 or epoch milliseconds, inclusive. Results are scoped to the
 authenticated user's storage for every role; there is no owner-only backdoor.
-Because message text is encrypted at rest, the server pages through the newest
-rows (up to 5,000) decrypting and matching in memory, so matches older than the
-first page are still found. An empty `q` is `400`; a filtered query with no
-hits returns `{"messages": []}`.
+
+The server keeps a per-user in-memory FTS5 trigram index, built after unlock and
+dropped on lock, logout, or shutdown. It is never written to disk and never
+contains ciphertext. Queries of three or more characters use the index; shorter
+queries, plain-mode vaults, and index failures fall back to the bounded decrypt
+scan (newest 5,000 rows). A response carries `mode` (`index` or `scan`) and
+`indexed_messages` so clients can be honest about coverage.
+
+`messages` is the backwards-compatible result list, ranked by exactness, then
+match count, then recency. `snippets` maps message id to plain text around the
+match, with `\u0001`/`\u0002` around the highlighted span — never HTML. `chats`
+maps chat id to `{id,title,kind,source,account_id}` so results render without a
+separate chat list. `has_more` and `next_offset` support paging.
+
+An empty `q` is `400`. A filtered query with no hits returns empty maps/lists.
+A locked vault returns `423`. While the index is still building the server
+returns `409 index_building` with `error.retry_after_ms` and a `Retry-After`
+header; retry the same request after that delay.
+
+`GET /messages/{id}/context` returns `{message, before, after,
+has_more_before, has_more_after}`. Neighbours are oldest-first and hide deleted
+content; `before` and `after` are capped at 200.
 
 A fresh database starts with `setup_complete = false`, `user_count = 0`, and
 `registration_open = true`. The web app calls the public endpoint first:

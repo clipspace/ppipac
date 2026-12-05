@@ -30,6 +30,8 @@ interface ChatListProps {
   activeId: string | null;
   previews: Record<string, string>;
   onRetry: () => void;
+  /** Opens the global search palette. */
+  onOpenSearch?: () => void;
   className?: string;
 }
 
@@ -40,6 +42,7 @@ export function ChatList({
   activeId,
   previews,
   onRetry,
+  onOpenSearch,
   className = "",
 }: ChatListProps) {
   const { accounts } = useConnections();
@@ -159,6 +162,20 @@ export function ChatList({
             className="block w-full rounded-control border border-rule bg-paper py-2 pr-2.5 pl-8 text-xs text-ink placeholder:text-moss/80 focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
           />
         </div>
+
+        {onOpenSearch ? (
+          <button
+            type="button"
+            onClick={onOpenSearch}
+            className="mt-2 flex min-h-8 w-full items-center justify-between gap-2 rounded-control border border-dashed border-rule px-2.5 text-2xs text-moss hover:border-edge hover:text-ink"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <SearchIcon className="h-3.5 w-3.5" />
+              Search all messages
+            </span>
+            <kbd className="rounded border border-rule px-1 py-0.5">⌘K</kbd>
+          </button>
+        ) : null}
 
         <div className="mt-2 flex items-center gap-4 border-b border-rule/70">
           {(["all", "unread", "archived"] as const).map((value) => (
