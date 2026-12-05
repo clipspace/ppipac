@@ -32,6 +32,8 @@ pub const STALE_CLAIM_MS: i64 = 5 * 60 * 1000;
 const LOCKED_RETRY_MS: i64 = 30 * 1000;
 const CLAIM_BATCH: u32 = 32;
 const REMINDER_BATCH: u32 = 64;
+/// Attempts before a row with a persistent transient error is marked failed.
+const MAX_SEND_ATTEMPTS: i64 = 5;
 
 /// Start the background worker. Called once from `AppState::new`.
 pub fn spawn(state: &AppState) {
@@ -73,10 +75,39 @@ pub async fn tick(state: &AppState) -> Result<(), AppError> {
     }
 
     let now = now_ms();
+    // A process that panicked mid-send leaves the row in `sending`; reclaim it
+    // once its claim is old. Running this every tick also covers a crash that
+    // happened less than the cutoff before the next restart.
+    recover_stale(state, now).await?;
+
     let claims = state.db.claim_due_scheduled(now, CLAIM_BATCH).await?;
     for claim in claims {
+        let id = claim.id;
+        let user_id = claim.user_id;
+        let send_at = claim.send_at;
         if let Err(error) = process(state, claim).await {
-            tracing::debug!(code = error.code(), "scheduled message attempt failed");
+            let code = error.code();
+            tracing::debug!(code, "scheduled message attempt failed");
+            match state
+                .db
+                .requeue_scheduled(id, code, MAX_SEND_ATTEMPTS)
+                .await
+            {
+                Ok(status) if status == "failed" => {
+                    broadcast_scheduled(
+                        state,
+                        user_id,
+                        id,
+                        ScheduledStatus::Failed,
+                        send_at,
+                        Some(code),
+                    );
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "could not requeue a failed scheduled message");
+                }
+            }
         }
     }
 
@@ -192,6 +223,9 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
             return fail(state, &claim, "storage_error").await;
         }
     };
+
+    // Scheduled sends bypass the HTTP send handler, so index them here too.
+    crate::api::index_message(state, user.id, &storage, &message).await;
 
     // The remote send already succeeded on an earlier attempt. Reusing the
     // remote id is the only safe retry.

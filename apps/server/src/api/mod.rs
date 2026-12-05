@@ -1861,7 +1861,17 @@ async fn delete_account(
     let chat_ids = storage.chat_ids_for_account(account.id).await?;
     storage.delete_account_chats_and_media(account.id).await?;
     storage.delete_account_credentials(account.id)?;
+    if let Err(error) = state
+        .db
+        .delete_queue_for_chats(session.user.id, &chat_ids)
+        .await
+    {
+        tracing::debug!(code = error.code(), "could not purge account queues");
+    }
     state.db.delete_bridge_account(session.user.id, id).await?;
+    // The per-user index still holds the removed chats; rebuilding on the next
+    // search is cheaper than a targeted delete and cannot leave stale hits.
+    state.search.drop_user(session.user.id).await;
     for chat_id in chat_ids {
         state.ws.broadcast(
             session.user.id,
@@ -2593,20 +2603,26 @@ async fn search_messages(
                     .await
                 {
                     Ok(hits) => {
-                        let has_more = hits.len() > usize::try_from(limit).unwrap_or(usize::MAX);
-                        let mut hits = hits;
-                        hits.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+                        let limit_rows = usize::try_from(limit).unwrap_or(usize::MAX);
                         let indexed_messages = index.document_count();
-                        let mut messages = Vec::with_capacity(hits.len());
+                        let mut messages = Vec::with_capacity(limit_rows);
                         let mut snippets = std::collections::HashMap::new();
                         let mut chats = std::collections::HashMap::new();
                         for hit in &hits {
                             let Some(message) = storage.get_message(hit.message_id).await? else {
                                 continue;
                             };
+                            // A stale index entry (deleted message or removed
+                            // account) must not make an empty page claim to
+                            // have more results.
                             if message.deleted && !include_deleted {
                                 continue;
                             }
+                            messages.push(message);
+                            if messages.len() > limit_rows {
+                                break;
+                            }
+                            let message = messages.last().expect("just pushed");
                             snippets.insert(message.id.to_string(), hit.snippet.clone());
                             chats.entry(message.chat_id.to_string()).or_insert_with(|| {
                                 SearchChatRef {
@@ -2617,8 +2633,9 @@ async fn search_messages(
                                     account_id: message.account_id,
                                 }
                             });
-                            messages.push(message);
                         }
+                        let has_more = messages.len() > limit_rows;
+                        messages.truncate(limit_rows);
                         return Ok(Json(SearchResponse {
                             messages,
                             snippets,
@@ -2710,7 +2727,12 @@ async fn message_context(
 
 /// Best-effort incremental index update after a message mutation. Index
 /// absence or a build in progress is fine: the next build reads storage.
-async fn index_message(state: &AppState, user_id: Uuid, storage: &UserStorage, message: &Message) {
+pub(crate) async fn index_message(
+    state: &AppState,
+    user_id: Uuid,
+    storage: &UserStorage,
+    message: &Message,
+) {
     let Ok(Some(chat)) = storage.get_chat(message.chat_id).await else {
         return;
     };
@@ -5344,7 +5366,7 @@ mod tests {
         assert_eq!(body["user_count"], 0);
         assert_eq!(body["registration_open"], true);
         assert_eq!(body["max_users"], 1);
-        assert_eq!(body["version"], "0.1.0");
+        assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
 
         for (public_url, max_users) in [
             ("chat.example.com", 1),
@@ -9740,6 +9762,13 @@ mod tests {
             .expect("source");
         let target = seed_chat(&storage, "Target").await;
 
+        let index = server
+            .state
+            .search
+            .ensure(user.id, Arc::clone(&storage))
+            .await
+            .expect("index");
+
         let (status, rule) = create_rule_api(
             &server,
             &token,
@@ -9782,6 +9811,18 @@ mod tests {
                 .and_then(Value::as_str),
             Some(rule_id.to_string().as_str())
         );
+        let hits = index
+            .search(
+                "route",
+                &crate::search::SearchFilters::default(),
+                10,
+                0,
+                false,
+            )
+            .await
+            .expect("search");
+        assert_eq!(hits.len(), 2, "the rule forward is indexed");
+        assert!(hits.iter().any(|hit| hit.chat_id == target.id));
 
         // Even if the copy is evaluated directly, the origin marker prevents
         // the same rule from forwarding it again.
@@ -10099,6 +10140,12 @@ mod tests {
         assert_eq!(first["id"], second["id"], "the key returns the same row");
 
         let id: Uuid = serde_json::from_value(first["id"].clone()).expect("id");
+        let index = server
+            .state
+            .search
+            .ensure(user.id, Arc::clone(&storage))
+            .await
+            .expect("index");
         server
             .state
             .db
@@ -10106,6 +10153,17 @@ mod tests {
             .await
             .expect("force due");
         crate::scheduler::tick(&server.state).await.expect("tick");
+        let hits = index
+            .search(
+                "only",
+                &crate::search::SearchFilters::default(),
+                10,
+                0,
+                false,
+            )
+            .await
+            .expect("search");
+        assert_eq!(hits.len(), 1, "scheduled sends are indexed incrementally");
 
         assert_eq!(
             server
@@ -10454,6 +10512,31 @@ mod tests {
                 .await
                 .expect("scheduled"),
             0
+        );
+
+        // Moving a fired reminder into the future re-arms it.
+        server
+            .state
+            .db
+            .update_reminder(
+                &user,
+                None,
+                reminder_id,
+                Some(now() + chrono::Duration::hours(2)),
+                None,
+                None,
+            )
+            .await
+            .expect("reschedule");
+        let reminders = server
+            .state
+            .db
+            .list_reminders(&user, None, true)
+            .await
+            .expect("reminders");
+        assert!(
+            reminders[0].fired_at.is_none(),
+            "reschedule clears fired_at"
         );
     }
 

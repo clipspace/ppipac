@@ -465,7 +465,17 @@ impl StorageManager {
             return Ok(existing);
         }
 
-        let storage = UserStorage::open(user, key, &self.data_dir).await?;
+        let storage = match UserStorage::open(user, key.clone(), &self.data_dir).await {
+            Ok(storage) => storage,
+            // Opening runs schema migrations on the user's SQLite file. Under
+            // heavy parallel load SQLite can briefly report a busy/locked
+            // database; one short retry is safe because opening is idempotent.
+            Err(error) if error.status() == axum::http::StatusCode::INTERNAL_SERVER_ERROR => {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                UserStorage::open(user, key, &self.data_dir).await?
+            }
+            Err(error) => return Err(error),
+        };
         let storage = Arc::new(storage);
 
         let mut cache = self.cache.write().await;
@@ -1749,9 +1759,13 @@ impl UserStorage {
         sql.push_str(" ORDER BY m.timestamp DESC, m.id DESC LIMIT ? OFFSET ?");
 
         let limit_rows = usize::try_from(limit).unwrap_or(usize::MAX);
+        // `offset` counts matching messages, not raw rows: applying it in SQL
+        // before the decrypt filter made page 2 repeat page 1.
+        let skip_rows = usize::try_from(offset).unwrap_or(usize::MAX);
+        let mut matched = 0usize;
         let mut messages = Vec::new();
         let mut scanned = 0i64;
-        let mut scan_offset = i64::from(offset.min(100_000));
+        let mut scan_offset = 0i64;
         while messages.len() < limit_rows && scanned < SCAN_MAX {
             let mut db_query = sqlx::query(&sql);
             if let Some(source) = filters.source {
@@ -1789,6 +1803,11 @@ impl UserStorage {
                     .as_deref()
                     .is_some_and(|text| text.to_lowercase().contains(&needle))
                 {
+                    if matched < skip_rows {
+                        matched += 1;
+                        continue;
+                    }
+                    matched += 1;
                     messages.push(message);
                     if messages.len() >= limit_rows {
                         break;
@@ -3188,6 +3207,47 @@ mod tests {
             source: Source::Whatsapp,
             account_id: None,
         }
+    }
+
+    #[tokio::test]
+    async fn scan_search_offset_counts_matches_not_raw_rows() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = make_chat(&storage, "jid-search", "Search").await;
+        // Non-matching rows sit between matches: an SQL OFFSET over raw rows
+        // would repeat matches across pages.
+        let texts = [
+            "budget one",
+            "lunch plans",
+            "budget two",
+            "standup notes",
+            "budget three",
+            "weekend",
+        ];
+        for (index, text) in texts.iter().enumerate() {
+            let timestamp = 1_000 + i64::try_from(index).unwrap() * 1_000;
+            storage
+                .insert_message(new_message(chat.id, text, timestamp))
+                .await
+                .expect("message");
+        }
+
+        let filters = crate::search::SearchFilters::default();
+        let first = storage
+            .search_messages_filtered("BUDGET", &filters, 2, 0, false)
+            .await
+            .expect("page one");
+        let second = storage
+            .search_messages_filtered("BUDGET", &filters, 2, 2, false)
+            .await
+            .expect("page two");
+        assert_eq!(first.len(), 2, "{first:?}");
+        assert_eq!(second.len(), 1, "{second:?}");
+        assert_eq!(first[0].text.as_deref(), Some("budget three"));
+        assert_eq!(first[1].text.as_deref(), Some("budget two"));
+        assert_eq!(second[0].text.as_deref(), Some("budget one"));
+        assert!(first
+            .iter()
+            .all(|message| second.iter().all(|other| other.id != message.id)));
     }
 
     #[tokio::test]

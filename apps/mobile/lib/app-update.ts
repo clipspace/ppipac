@@ -1,5 +1,6 @@
 import Constants, { ExecutionEnvironment } from "expo-constants";
 import * as Application from "expo-application";
+import { File } from "expo-file-system";
 import * as FileSystem from "expo-file-system/legacy";
 import * as IntentLauncher from "expo-intent-launcher";
 import { Platform } from "react-native";
@@ -115,6 +116,18 @@ export function downloadAndInstall(
     const info = await FileSystem.getInfoAsync(result.uri);
     if (!info.exists || !info.size || info.size < 1_000_000) {
       throw new Error("The downloaded update looks incomplete. Try again.");
+    }
+
+    // The manifest carries a SHA-256; verify it before handing the file to
+    // Android's installer. A mismatch means a truncated or swapped download.
+    if (update.sha256) {
+      const digest = await new File(result.uri).digest("SHA-256");
+      if (digest.toLowerCase() !== update.sha256.trim().toLowerCase()) {
+        await FileSystem.deleteAsync(result.uri, { idempotent: true });
+        throw new Error(
+          "The downloaded update failed verification. Try again.",
+        );
+      }
     }
 
     const contentUri = await FileSystem.getContentUriAsync(result.uri);

@@ -28,6 +28,7 @@ use crate::models::{
     NewMessage, Source, StorageMode, User,
 };
 use crate::rules::{self, Action, ActionSet, ConditionSet, MatchContext, Rule, RuleRunInsert};
+use crate::search::{SearchDocument, SearchIndexRegistry};
 use crate::state::AppState;
 use crate::storage::{StorageManager, UserStorage};
 use crate::ws::WsHub;
@@ -53,6 +54,7 @@ struct CompiledRule {
 pub struct ActionServices<'a> {
     pub db: &'a Database,
     pub ws: &'a WsHub,
+    pub search: &'a SearchIndexRegistry,
     pub bridge: &'a BridgeClient,
     pub bridge_chat: &'a BridgeClient,
     pub bridge_meta: &'a BridgeClient,
@@ -64,6 +66,7 @@ impl<'a> ActionServices<'a> {
         Self {
             db: &state.db,
             ws: &state.ws,
+            search: &state.search,
             bridge: &state.bridge,
             bridge_chat: &state.bridge_chat,
             bridge_meta: &state.bridge_meta,
@@ -84,12 +87,18 @@ struct RetryJob {
     user_id: Uuid,
     rule_id: Uuid,
     message_id: Uuid,
+    /// Only the actions that failed; retrying the whole set could duplicate a
+    /// forward or a webhook.
+    actions: Vec<Action>,
+    /// Audits that already succeeded; a retry must not erase them from the run.
+    applied: Vec<String>,
     attempts: u8,
 }
 
 struct ActionResult {
     applied: Vec<String>,
     error: Option<String>,
+    failed_actions: Vec<Action>,
     changed_chats: HashSet<Uuid>,
 }
 
@@ -257,6 +266,8 @@ impl RuleEngine {
                     user_id: user.id,
                     rule_id: compiled.rule.id,
                     message_id: message.id,
+                    actions: outcome.failed_actions.clone(),
+                    applied: outcome.applied.clone(),
                     attempts: 0,
                 })
                 .await;
@@ -302,6 +313,7 @@ impl RuleEngine {
         let mut result = ActionResult {
             applied: Vec::new(),
             error: None,
+            failed_actions: Vec::new(),
             changed_chats: HashSet::new(),
         };
         for action in actions {
@@ -317,6 +329,7 @@ impl RuleEngine {
                     if result.error.is_none() {
                         result.error = Some(code.to_owned());
                     }
+                    result.failed_actions.push(action.clone());
                 }
             }
         }
@@ -376,6 +389,7 @@ impl RuleEngine {
                     .set_starred(message.id, true)
                     .await
                     .map_err(|_| "star_failed")?;
+                services.search.set_starred(user.id, message.id, true).await;
                 if let Ok(message) = storage
                     .get_message(message.id)
                     .await
@@ -504,6 +518,12 @@ impl RuleEngine {
             .await
             .map_err(|_| "forward_failed")?;
 
+        // Rule forwards bypass the HTTP send handler; index the copy so it is
+        // searchable without waiting for a lock/unlock rebuild.
+        if let Some(document) = SearchDocument::from_message(&copy, &target.title, target.kind) {
+            services.search.upsert_message(user.id, document).await;
+        }
+
         let media_payload = message.media.as_ref().map(|media| BridgeMedia {
             id: media.id,
             kind: media.kind.as_str().to_owned(),
@@ -612,6 +632,8 @@ impl RuleEngine {
         let signature = sign_webhook(secret, &timestamp, &body);
         let client = reqwest::Client::builder()
             .timeout(WEBHOOK_TIMEOUT.min(self.timeout))
+            // A redirect could point at a private address after validation.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| "webhook_failed")?;
         let response = client
@@ -682,9 +704,10 @@ impl RuleEngine {
                 };
                 let context = services.as_services();
                 job.attempts = job.attempts.saturating_add(1);
-                let retry = engine.retry_one(&storage, &user, &job, &context).await;
-                if retry {
+                let retry = engine.retry_one(&storage, &user, &mut job, &context).await;
+                if let Some(remaining) = retry {
                     if job.attempts < RETRY_ATTEMPTS {
+                        job.actions = remaining;
                         tokio::time::sleep(RETRY_DELAY).await;
                         engine.enqueue_retry(job).await;
                     }
@@ -699,44 +722,39 @@ impl RuleEngine {
         &self,
         storage: &UserStorage,
         user: &User,
-        job: &RetryJob,
+        job: &mut RetryJob,
         services: &ActionServices<'_>,
-    ) -> bool {
+    ) -> Option<Vec<Action>> {
         let Some(rule) = storage.get_rule(job.rule_id).await.ok().flatten() else {
-            return false;
+            return None;
         };
         let Some(message) = storage.get_message(job.message_id).await.ok().flatten() else {
-            return false;
+            return None;
         };
         let Some(chat) = storage.get_chat(message.chat_id).await.ok().flatten() else {
-            return false;
+            return None;
         };
-        let Ok((_, actions)) = rules::validate_rule_document(&rule.conditions, &rule.actions)
-        else {
-            return false;
-        };
+        if job.actions.is_empty() {
+            return None;
+        }
         let outcome = self
             .apply_actions(
                 storage,
                 user,
                 &rule,
-                &actions.actions,
+                &job.actions,
                 &message,
                 &chat,
                 services,
             )
             .await;
+        job.applied.extend(outcome.applied.iter().cloned());
         let _ = storage
-            .finish_rule_run(
-                rule.id,
-                message.id,
-                &outcome.applied,
-                outcome.error.as_deref(),
-            )
+            .finish_rule_run(rule.id, message.id, &job.applied, outcome.error.as_deref())
             .await;
         self.broadcast_changed(services, user.id, storage, outcome.changed_chats)
             .await;
-        outcome.error.is_some()
+        (!outcome.failed_actions.is_empty()).then_some(outcome.failed_actions)
     }
 }
 
@@ -744,6 +762,7 @@ impl RuleEngine {
 pub struct OwnedServices {
     db: Arc<Database>,
     ws: WsHub,
+    search: Arc<SearchIndexRegistry>,
     bridge: BridgeClient,
     bridge_chat: BridgeClient,
     bridge_meta: BridgeClient,
@@ -751,9 +770,10 @@ pub struct OwnedServices {
 
 impl OwnedServices {
     #[must_use]
-    pub const fn new(
+    pub fn new(
         db: Arc<Database>,
         ws: WsHub,
+        search: Arc<SearchIndexRegistry>,
         bridge: BridgeClient,
         bridge_chat: BridgeClient,
         bridge_meta: BridgeClient,
@@ -761,6 +781,7 @@ impl OwnedServices {
         Self {
             db,
             ws,
+            search,
             bridge,
             bridge_chat,
             bridge_meta,
@@ -771,6 +792,7 @@ impl OwnedServices {
         ActionServices {
             db: &self.db,
             ws: &self.ws,
+            search: &self.search,
             bridge: &self.bridge,
             bridge_chat: &self.bridge_chat,
             bridge_meta: &self.bridge_meta,

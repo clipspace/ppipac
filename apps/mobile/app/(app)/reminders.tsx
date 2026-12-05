@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { RefreshControl, ScrollView, StyleSheet, View } from "react-native";
+import { Alert, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
 import type { Reminder } from "@ppipac/contracts";
 
@@ -72,7 +72,7 @@ export default function RemindersScreen() {
         <AppText variant="meta">
           {reminder.done_at
             ? `Done ${formatDueTime(reminder.done_at)}`
-            : `${formatDueTime(reminder.due_at)} · ${relativeDueTime(reminder.due_at)}`}
+            : `${formatDueTime(reminder.due_at)} · ${relativeDueTime(reminder.due_at)}${reminder.fired_at ? " · Missed" : ""}`}
         </AppText>
         <View style={styles.itemActions}>
           {!reminder.done_at ? (
@@ -109,10 +109,18 @@ export default function RemindersScreen() {
           <TextButton
             color={colors.danger}
             onPress={() =>
-              void replace(reminder.id, async () => {
-                await api.deleteReminder(reminder.id);
-                return null;
-              })
+              Alert.alert("Delete reminder?", "This cannot be undone.", [
+                { text: "Keep", style: "cancel" },
+                {
+                  text: "Delete",
+                  style: "destructive",
+                  onPress: () =>
+                    void replace(reminder.id, async () => {
+                      await api.deleteReminder(reminder.id);
+                      return null;
+                    }),
+                },
+              ])
             }
           >
             Delete

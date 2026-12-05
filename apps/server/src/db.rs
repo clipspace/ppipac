@@ -1004,6 +1004,34 @@ impl Database {
         Ok(result.rows_affected())
     }
 
+    /// Return a claimed row to the queue after a transient failure. After
+    /// `max_attempts` the row is marked failed so a permanent error cannot
+    /// spin forever. Returns the status it ended in.
+    pub async fn requeue_scheduled(
+        &self,
+        id: Uuid,
+        code: &str,
+        max_attempts: i64,
+    ) -> Result<String, AppError> {
+        let row = sqlx::query(
+            "UPDATE scheduled_messages \
+             SET status = CASE WHEN attempts >= ? THEN 'failed' ELSE 'pending' END, \
+                 claimed_at = NULL, last_error = ? \
+             WHERE id = ? AND status = 'sending' \
+             RETURNING status",
+        )
+        .bind(max_attempts)
+        .bind(code)
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row
+            .as_ref()
+            .map(|row| row.try_get::<String, _>("status"))
+            .transpose()?
+            .unwrap_or_default())
+    }
+
     pub async fn mark_scheduled_sending(&self, id: Uuid, at: i64) -> Result<(), AppError> {
         sqlx::query(
             "UPDATE scheduled_messages SET status = 'sending', claimed_at = ? \
@@ -1326,13 +1354,17 @@ impl Database {
                 (row.try_get("note_enc")?, row.try_get("note_is_enc")?)
             }
         };
+        // Reopening or moving the due time must re-arm a reminder that already
+        // fired, otherwise it can never notify again.
         sqlx::query(
-            "UPDATE reminders SET note_enc = ?, note_is_enc = ?, due_at = ?, done_at = ? \
+            "UPDATE reminders SET note_enc = ?, note_is_enc = ?, due_at = ?, done_at = ?, \
+             fired_at = CASE WHEN ? IS NULL THEN NULL ELSE fired_at END \
              WHERE user_id = ? AND id = ?",
         )
         .bind(note_enc)
         .bind(note_is_enc)
         .bind(due_ms)
+        .bind(done_ms)
         .bind(done_ms)
         .bind(user.id.to_string())
         .bind(id.to_string())
@@ -1341,6 +1373,35 @@ impl Database {
         self.get_reminder(user, key, user.id, id)
             .await?
             .ok_or_else(|| AppError::internal("reminder disappeared after update"))
+    }
+
+    /// Drop queued sends and reminders for chats that are being deleted.
+    pub async fn delete_queue_for_chats(
+        &self,
+        user_id: Uuid,
+        chat_ids: &[Uuid],
+    ) -> Result<u64, AppError> {
+        let mut removed = 0;
+        for chunk in chat_ids.chunks(100) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "DELETE FROM scheduled_messages WHERE user_id = ? AND chat_id IN ({placeholders})"
+            );
+            let mut query = sqlx::query(&sql).bind(user_id.to_string());
+            for chat_id in chunk {
+                query = query.bind(chat_id.to_string());
+            }
+            removed += query.execute(&self.pool).await?.rows_affected();
+
+            let sql =
+                format!("DELETE FROM reminders WHERE user_id = ? AND chat_id IN ({placeholders})");
+            let mut query = sqlx::query(&sql).bind(user_id.to_string());
+            for chat_id in chunk {
+                query = query.bind(chat_id.to_string());
+            }
+            removed += query.execute(&self.pool).await?.rows_affected();
+        }
+        Ok(removed)
     }
 
     pub async fn delete_reminder(&self, user_id: Uuid, id: Uuid) -> Result<bool, AppError> {
@@ -1805,6 +1866,57 @@ mod tests {
         let config = Config::test(dir.path());
         let db = Database::connect(&config).await.expect("connect");
         (dir, db)
+    }
+
+    #[tokio::test]
+    async fn transient_scheduled_errors_are_requeued_then_failed() {
+        let (_dir, db) = database().await;
+        let user = db
+            .create_user("queue", "phc-hash", StorageMode::Plain, UserRole::Owner, 1)
+            .await
+            .expect("create");
+        let id = Uuid::new_v4();
+        db.create_scheduled(
+            &user,
+            None,
+            NewScheduled {
+                id,
+                chat_id: Uuid::new_v4(),
+                text: Some("later".to_owned()),
+                media_ids: Vec::new(),
+                reply_to: None,
+                thread_id: None,
+                send_at: chrono::Utc::now(),
+                idempotency_key: None,
+            },
+        )
+        .await
+        .expect("create scheduled");
+        db.force_scheduled_due(id, 0).await.expect("due");
+
+        let claims = db.claim_due_scheduled(now_ms(), 10).await.expect("claim");
+        assert_eq!(claims.len(), 1);
+        assert_eq!(
+            db.requeue_scheduled(id, "storage_error", 5)
+                .await
+                .expect("requeue"),
+            "pending"
+        );
+
+        let claims = db.claim_due_scheduled(now_ms(), 10).await.expect("reclaim");
+        assert_eq!(claims.len(), 1, "a requeued row is claimed again");
+        assert_eq!(
+            db.requeue_scheduled(id, "storage_error", 1)
+                .await
+                .expect("fail"),
+            "failed"
+        );
+        assert_eq!(
+            db.scheduled_status_count(user.id, ScheduledStatus::Failed)
+                .await
+                .expect("count"),
+            1
+        );
     }
 
     #[tokio::test]

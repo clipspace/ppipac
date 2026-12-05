@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
 use crate::error::AppError;
@@ -132,6 +132,17 @@ pub struct UserSearchIndex {
     pool: SqlitePool,
     status: RwLock<IndexStatus>,
     document_count: AtomicUsize,
+    /// Serializes incremental mutations with the transition to `Ready`, so a
+    /// write that lands during a build is replayed instead of being lost.
+    mutation_lock: Mutex<()>,
+    pending: std::sync::Mutex<Vec<SearchMutation>>,
+}
+
+/// A write that arrived while the index was still building.
+enum SearchMutation {
+    Upsert(SearchDocument),
+    Deleted(Uuid, bool),
+    Starred(Uuid, bool),
 }
 
 impl std::fmt::Debug for UserSearchIndex {
@@ -190,6 +201,8 @@ impl UserSearchIndex {
             pool,
             status: RwLock::new(IndexStatus::Building),
             document_count: AtomicUsize::new(0),
+            mutation_lock: Mutex::new(()),
+            pending: std::sync::Mutex::new(Vec::new()),
         })
     }
 
@@ -210,6 +223,36 @@ impl UserSearchIndex {
 
     async fn set_failed(&self, reason: String) {
         *self.status.write().await = IndexStatus::Failed(reason);
+    }
+
+    /// Apply a mutation unless a build is running, in which case queue it for
+    /// replay after `replace_all`.
+    async fn mutate(&self, mutation: SearchMutation) {
+        let _guard = self.mutation_lock.lock().await;
+        if !matches!(self.status().await, IndexStatus::Ready) {
+            if let Ok(mut pending) = self.pending.lock() {
+                pending.push(mutation);
+            }
+            return;
+        }
+        if let Err(error) = self.apply_mutation(mutation).await {
+            tracing::debug!(%error, "search index mutation failed");
+        }
+    }
+
+    async fn apply_mutation(&self, mutation: SearchMutation) -> Result<(), AppError> {
+        match mutation {
+            SearchMutation::Upsert(document) => self.upsert(&document).await,
+            SearchMutation::Deleted(id, deleted) => self.set_deleted(id, deleted).await,
+            SearchMutation::Starred(id, starred) => self.set_starred(id, starred).await,
+        }
+    }
+
+    fn take_pending(&self) -> Vec<SearchMutation> {
+        self.pending
+            .lock()
+            .map(|mut pending| std::mem::take(&mut *pending))
+            .unwrap_or_default()
     }
 
     async fn replace_all(&self, documents: &[SearchDocument]) -> Result<(), AppError> {
@@ -654,37 +697,31 @@ impl SearchIndexRegistry {
         self.indexes.write().await.clear();
     }
 
-    async fn ready(&self, user_id: Uuid) -> Option<Arc<UserSearchIndex>> {
-        let index = self.indexes.read().await.get(&user_id).cloned()?;
-        (index.status().await == IndexStatus::Ready).then_some(index)
+    async fn index_for(&self, user_id: Uuid) -> Option<Arc<UserSearchIndex>> {
+        self.indexes.read().await.get(&user_id).cloned()
     }
 
     /// Best-effort incremental insert/update. Index absence or a build in
     /// progress is not an error: the next build reads the row from storage.
     pub async fn upsert_message(&self, user_id: Uuid, document: SearchDocument) {
-        let Some(index) = self.ready(user_id).await else {
-            return;
-        };
-        if let Err(error) = index.upsert(&document).await {
-            tracing::debug!(%user_id, error = %error, "search index upsert failed");
+        if let Some(index) = self.index_for(user_id).await {
+            index.mutate(SearchMutation::Upsert(document)).await;
         }
     }
 
     pub async fn set_deleted(&self, user_id: Uuid, message_id: Uuid, deleted: bool) {
-        let Some(index) = self.ready(user_id).await else {
-            return;
-        };
-        if let Err(error) = index.set_deleted(message_id, deleted).await {
-            tracing::debug!(%user_id, error = %error, "search index delete flag failed");
+        if let Some(index) = self.index_for(user_id).await {
+            index
+                .mutate(SearchMutation::Deleted(message_id, deleted))
+                .await;
         }
     }
 
     pub async fn set_starred(&self, user_id: Uuid, message_id: Uuid, starred: bool) {
-        let Some(index) = self.ready(user_id).await else {
-            return;
-        };
-        if let Err(error) = index.set_starred(message_id, starred).await {
-            tracing::debug!(%user_id, error = %error, "search index starred flag failed");
+        if let Some(index) = self.index_for(user_id).await {
+            index
+                .mutate(SearchMutation::Starred(message_id, starred))
+                .await;
         }
     }
 }
@@ -693,7 +730,15 @@ fn spawn_build(index: Arc<UserSearchIndex>, storage: Arc<UserStorage>, max_messa
     tokio::spawn(async move {
         match storage.search_documents(max_messages).await {
             Ok(documents) => match index.replace_all(&documents).await {
-                Ok(()) => index.set_ready(documents.len()).await,
+                Ok(()) => {
+                    let _guard = index.mutation_lock.lock().await;
+                    index.set_ready(documents.len()).await;
+                    for mutation in index.take_pending() {
+                        if let Err(error) = index.apply_mutation(mutation).await {
+                            tracing::debug!(%error, "replaying queued search mutation failed");
+                        }
+                    }
+                }
                 Err(error) => index.set_failed(error.to_string()).await,
             },
             Err(error) => index.set_failed(error.to_string()).await,

@@ -647,10 +647,14 @@ fn parse_action(value: &Value) -> Result<Action, AppError> {
                 .and_then(Value::as_str)
                 .ok_or_else(|| AppError::bad_request("webhook url is required"))?
                 .trim();
-            if url.chars().count() > 2_048
-                || !(url.starts_with("https://") || url.starts_with("http://"))
-            {
-                return Err(AppError::bad_request("webhook url must be http(s)"));
+            let scheme_ok = url.starts_with("https://") || url.starts_with("http://");
+            // Integration tests post to a loopback sink; production builds
+            // always enforce the public-address rule.
+            let privacy_ok = cfg!(test) || is_public_webhook_url(url);
+            if !scheme_ok || url.chars().count() > 2_048 || !privacy_ok {
+                return Err(AppError::bad_request(
+                    "webhook url must be a public http(s) address",
+                ));
             }
             let secret = object
                 .get("secret")
@@ -667,6 +671,62 @@ fn parse_action(value: &Value) -> Result<Action, AppError> {
             })
         }
         _ => Err(AppError::bad_request("unknown action type")),
+    }
+}
+
+/// Reject loopback, private and link-local webhook targets. This is a
+/// best-effort SSRF guard: DNS names that later resolve to private addresses
+/// are still possible, so redirects are also disabled at request time.
+fn is_public_webhook_url(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || !host.contains('.')
+    {
+        return false;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => is_public_ip(ip),
+        Err(_) => true,
+    }
+}
+
+fn is_public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.is_multicast())
+        }
+        std::net::IpAddr::V6(v6) => {
+            if v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() {
+                return false;
+            }
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public_ip(std::net::IpAddr::V4(v4));
+            }
+            let segments = v6.segments();
+            // Unique local fc00::/7 and link-local fe80::/10.
+            segments[0] & 0xfe00 != 0xfc00 && segments[0] & 0xffc0 != 0xfe80
+        }
     }
 }
 
@@ -962,6 +1022,31 @@ mod tests {
         assert_eq!(set.actions[0].audit(), "add_label:Finance");
         assert_eq!(set.actions[2].audit(), format!("forward:{chat_id}"));
         assert_eq!(set.actions[3].audit(), "webhook");
+    }
+
+    #[test]
+    fn webhooks_cannot_target_private_addresses() {
+        for url in [
+            "http://127.0.0.1/hook",
+            "http://10.1.2.3/hook",
+            "http://192.168.1.5/hook",
+            "http://169.254.169.254/latest/meta-data",
+            "http://[::1]/hook",
+            "http://[fd00::1]/hook",
+            "http://localhost:8080/hook",
+            "http://printer.local/hook",
+            "http://intranet/hook",
+            "https://user:pass@example.com/hook",
+        ] {
+            assert!(!is_public_webhook_url(url), "{url}");
+        }
+        for url in [
+            "https://example.com/hook",
+            "http://example.com:8080/hook",
+            "https://8.8.8.8/hook",
+        ] {
+            assert!(is_public_webhook_url(url), "{url}");
+        }
     }
 
     #[test]

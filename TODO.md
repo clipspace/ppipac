@@ -88,12 +88,13 @@ License: AGPL-3.0. Public repo: <https://github.com/OckoTajny/ppipac>.
   - **Self-update downloads served by the API**: `/downloads/latest.json` and
     streamed `/downloads/{file}.apk` from `DOWNLOAD_DIR`, so the Android
     updater works on LAN, Tailscale, tunnel or the public domain.
-  - Server tests: 143 passed (reactions, thread filters, poll, auth, token
+  - Server tests: 146 passed (reactions, thread filters, poll, auth, token
     groups, connection ids, owner derivation, account media, account delete,
     media cleanup, locked-vault delete, capability persistence, name
     preservation, cross-user spoofing, legacy WhatsApp events, saved messages,
     saved max-page boundary, search paging, search index/snippets/context,
-    scheduling, snooze, reminders, rules CRUD/preview/runs, downloads).
+    scheduling, snooze, reminders, rules CRUD/preview/runs, downloads,
+    webhook URL privacy, scheduled requeue/failure, scan-search paging).
 - `services/bridge-chat`: Telegram/Discord/Slack/Matrix, 82 tests.
 - `services/bridge-meta`: Instagram/Facebook, 47 tests.
 - WhatsApp bridge beta work: polls, voice notes, view-once, reactions,
@@ -115,13 +116,13 @@ License: AGPL-3.0. Public repo: <https://github.com/OckoTajny/ppipac>.
 
 | Area | Command | Result |
 | --- | --- | --- |
-| Server | `cargo test -p ppipac-server` | 143 passed |
+| Server | `cargo test -p ppipac-server` | 146 passed |
 | Desktop | `cargo test --workspace` | green (app 10 + core 57 + api_mock 15) |
 | Chat bridge | `npm test` | 82 passed |
 | Meta bridge | `npm test` | 47 passed |
 | Compose | `docker compose --env-file deploy/.env config` | valid |
 | Web | `npm run typecheck`, `npm test`, `npm run build` | 83 tests + build green |
-| Mobile | `npm run typecheck`, `npm test` | 37 tests green |
+| Mobile | `npm run typecheck`, `npm test` | 40 tests green |
 | WhatsApp bridge | `npm run build`, `npm test` | 57 passed |
 | Contracts | `npm run build` + Redocly lint | valid, 8 warnings (pre-existing) |
 
@@ -142,6 +143,10 @@ License: AGPL-3.0. Public repo: <https://github.com/OckoTajny/ppipac>.
   (route present) over IPv6.
 - Bridge-event migration now recovers from a partial run instead of refusing
   to start.
+- Mobile **0.3.1** (versionCode 7) built and published at
+  `/downloads/ppipac-mobile-0.3.1-beta.apk`
+  (`sha256 3479b850…aff2`) and on GitHub release `mobile-v0.3.1-beta`; this is
+  the critic-fix build (hash verification, confirmations, reminder re-arm).
 - Mobile **0.3.0** (versionCode 6) built and published at
   `/downloads/ppipac-mobile-0.3.0-beta.apk`
   (`sha256 1f698ca1…5803`) and on GitHub release `mobile-v0.3.0-beta`.
@@ -152,7 +157,29 @@ License: AGPL-3.0. Public repo: <https://github.com/OckoTajny/ppipac>.
 - 0.3.0 deploy verified over IPv6: `/api/v1/health` 200, manifest and
   114 MB APK 200 from the API/Caddy, `/search`, `/rules`, `/scheduled` and
   `/reminders` 401 without a session (routes present). Test matrix: server
-  143, web 83, mobile 40, chat 82, Meta 47, WhatsApp 57, desktop 10/57/15.
+  146, web 83, mobile 40, chat 82, Meta 47, WhatsApp 57, desktop 10/57/15.
+- Independent critic review of the merged features scored 6.5/10 and found
+  real defects; all must-fix items are fixed:
+  - a stranded scheduler row is now requeued after transient errors (max 5
+    attempts) and stale `sending` rows are reclaimed every tick, not only at
+    spawn; run history keeps earlier applied actions across retries;
+  - scheduled sends and rule forwards/star now update the search index
+    incrementally instead of waiting for a rebuild; a build replays mutations
+    that land while it runs;
+  - the version test no longer hardcodes `0.1.0` and the server crate reports
+    `0.3.1`;
+  - webhook targets reject loopback/private/link-local/single-label hosts
+    (production builds) and redirects are not followed; only failed rule
+    actions are retried, so a webhook retry cannot duplicate a forward;
+  - mobile verifies the manifest `sha256` before opening the installer;
+  - scan search applies `offset` to matches, not raw rows; index `has_more` is
+    computed after filtering stale entries;
+  - moving/reopening a reminder clears `fired_at`; clients show missed entries;
+    account deletion purges its scheduled rows/reminders and drops the user
+    search index;
+  - cancel/delete actions for schedules and reminders ask for confirmation on
+    web and mobile; the bogus `409` on snooze and the unimplemented
+    `Accept-Ranges` header are gone.
 - Rollout order: deploy the server before the bridges. The new server accepts
   bridges without `user_id` for account events (it resolves the owner from the
   account), while a new bridge talking to an old server fails account starts.

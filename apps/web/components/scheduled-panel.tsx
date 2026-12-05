@@ -158,12 +158,19 @@ export function ScheduledPanel({ open, onClose, onOpenChat }: ScheduledPanelProp
                 variant="quiet"
                 size="sm"
                 disabled={busyId !== null}
-                onClick={() =>
-                  withBusy(item.id, async () => {
+                onClick={() => {
+                  if (
+                    !window.confirm(
+                      "Cancel this scheduled message? The text will be discarded.",
+                    )
+                  ) {
+                    return;
+                  }
+                  void withBusy(item.id, async () => {
                     const next = await api.cancelScheduled(item.id);
                     await replaceItem(next);
-                  })
-                }
+                  });
+                }}
               >
                 Cancel
               </Button>
@@ -288,7 +295,7 @@ export function ScheduledPanel({ open, onClose, onOpenChat }: ScheduledPanelProp
                   <p className="mt-0.5 text-2xs text-moss">
                     {reminder.done_at
                       ? `Done ${formatDueTime(reminder.done_at)}`
-                      : `${formatDueTime(reminder.due_at)} · ${relativeDueTime(reminder.due_at)}`}
+                      : `${formatDueTime(reminder.due_at)} · ${relativeDueTime(reminder.due_at)}${reminder.fired_at ? " · Missed" : ""}`}
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
@@ -337,14 +344,15 @@ export function ScheduledPanel({ open, onClose, onOpenChat }: ScheduledPanelProp
                     variant="quiet"
                     size="sm"
                     disabled={busyId !== null}
-                    onClick={() =>
-                      withBusy(reminder.id, async () => {
+                    onClick={() => {
+                      if (!window.confirm("Delete this reminder?")) return;
+                      void withBusy(reminder.id, async () => {
                         await api.deleteReminder(reminder.id);
                         setReminders((current) =>
                           current.filter((entry) => entry.id !== reminder.id),
                         );
-                      })
-                    }
+                      });
+                    }}
                   >
                     Delete
                   </Button>

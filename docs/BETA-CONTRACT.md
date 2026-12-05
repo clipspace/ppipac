@@ -167,7 +167,9 @@ migrated. New sources always have an account.
   `POST /scheduled/:id/retry`.
 - `POST /api/v1/messages/:id/remind` `{ at, note? }` — create a reminder that
   fires `reminder.due` and never sends. `GET /reminders?include_done=1`,
-  `PATCH/DELETE /reminders/:id`.
+  `PATCH/DELETE /reminders/:id`. A `PATCH` that moves `due_at` or reopens the
+  reminder clears `fired_at` so it can fire again; clients show fired but
+  undone entries as missed.
 - WS events add: `account.updated`, `poll.updated`, `connection` (per account),
   `qr` (WhatsApp only), `scheduled.updated` (queue state, no text) and
   `reminder.due` (ids only). Existing events keep working.

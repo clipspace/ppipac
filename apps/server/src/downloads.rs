@@ -112,9 +112,6 @@ async fn serve(dir: &Path, name: &str) -> Response {
         }),
     );
     response
-        .headers_mut()
-        .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    response
 }
 
 /// Stream the file in fixed chunks so a 100 MB APK never has to fit in memory.

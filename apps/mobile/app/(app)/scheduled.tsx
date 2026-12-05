@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { RefreshControl, ScrollView, StyleSheet, View } from "react-native";
+import { Alert, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
 import type { ScheduledMessage } from "@ppipac/contracts";
 
@@ -109,7 +109,19 @@ export default function ScheduledScreen() {
               <TextButton onPress={() => setRescheduleId(item.id)}>Reschedule</TextButton>
               <TextButton
                 onPress={() =>
-                  void mutate(item.id, () => api.cancelScheduled(item.id))
+                  Alert.alert(
+                    "Cancel scheduled message?",
+                    "The text will be discarded.",
+                    [
+                      { text: "Keep", style: "cancel" },
+                      {
+                        text: "Cancel message",
+                        style: "destructive",
+                        onPress: () =>
+                          void mutate(item.id, () => api.cancelScheduled(item.id)),
+                      },
+                    ],
+                  )
                 }
                 color={colors.danger}
               >

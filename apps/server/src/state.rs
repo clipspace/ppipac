@@ -78,6 +78,7 @@ impl AppState {
             Arc::clone(&instance),
         ));
         let ws = WsHub::new(1024);
+        let search = Arc::new(SearchIndexRegistry::new(config.search_index_max_messages));
         let rules = Arc::new(RuleEngine::new(config.rules_timeout_ms));
         rules.spawn_retry_worker(
             Arc::clone(&db),
@@ -86,12 +87,12 @@ impl AppState {
             OwnedServices::new(
                 Arc::clone(&db),
                 ws.clone(),
+                Arc::clone(&search),
                 bridge.clone(),
                 bridge_chat.clone(),
                 bridge_meta.clone(),
             ),
         );
-        let search = Arc::new(SearchIndexRegistry::new(config.search_index_max_messages));
         let scheduler_enabled = config.scheduler_enabled;
 
         let state = Self {

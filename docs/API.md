@@ -108,7 +108,8 @@ records `unsupported`. Each action is audited by description (for example
 
 `rule_runs` stores only matched runs, at most once per `(rule_id, message_id)`.
 Failed actions do not roll back earlier actions; the run keeps an `error` code
-and is retried up to three times in the background. A forwarded copy carries
+and only the failed actions are retried up to three times in the background, so
+a retried webhook cannot replay a forward. A forwarded copy carries
 `raw_metadata.rule_origin = <rule id>` so the same rule cannot re-trigger on it.
 
 Webhooks are opt-in and short-lived. The request body is JSON with `version`,
@@ -116,7 +117,9 @@ Webhooks are opt-in and short-lived. The request body is JSON with `version`,
 `X-Ppipac-Timestamp` and `X-Ppipac-Signature: sha256=<hex>`, an HMAC-SHA256 over
 `<timestamp>.<body>` with the rule's `secret`. Verify the timestamp freshness
 and signature before trusting the payload; the server abandons the call after a
-few seconds.
+few seconds. Webhook targets must be public `http(s)` URLs: loopback, private,
+link-local and single-label hosts are rejected at save time, and redirects are
+not followed.
 
 In encrypted mode `conditions` and `actions` are encrypted at rest under
 `rule.conditions` / `rule.actions`; the rule `name` stays plaintext for listing.
@@ -143,10 +146,12 @@ address the client already uses (LAN, Tailscale, tunnel or the public domain):
 
 Files come from `DOWNLOAD_DIR` (default `./downloads`). Only `latest.json` and
 conservative `*.apk` names are served; directory traversal and other files are
-`404`. Responses set `Content-Length` and `Accept-Ranges`, `latest.json` is
+`404`. Responses set `Content-Length`; `latest.json` is
 `no-cache`, release APKs are cached briefly. The Android client checks the
 manifest at launch and on foreground, then downloads and installs a newer
-`versionCode` by itself.
+`versionCode` by itself. `apk_url` may be a relative path such as
+`/downloads/app.apk`; the client resolves it against the server that served the
+manifest, and verifies `sha256` before opening the installer.
 
 ## WebSocket
 
@@ -278,7 +283,10 @@ while an encrypted vault is locked.
 
 Reminders never send anything: `POST /messages/{id}/remind` `{at,note?}` fires
 `reminder.due` when due (`GET /reminders`; `PATCH` reschedules, annotates, or
-completes; `DELETE` removes).
+completes; `DELETE` removes). Moving the due time or reopening a reminder
+clears `fired_at`, so it can notify again. A scheduled row with a transient
+error is requeued for up to five attempts before it is marked failed; a
+periodic recovery pass reclaims rows stranded in `sending` by a crash.
 
 A fresh database starts with `setup_complete = false`, `user_count = 0`, and
 `registration_open = true`. The web app calls the public endpoint first:
