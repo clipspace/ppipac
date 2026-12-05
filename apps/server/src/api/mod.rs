@@ -15,7 +15,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
@@ -30,13 +30,14 @@ use crate::bridge::{
     AccountSendRequest, AccountStartRequest, BridgeMedia, BridgeStatus, SendMessageRequest,
 };
 use crate::crypto;
-use crate::db::BridgeAccountUpdate;
+use crate::db::{BridgeAccountUpdate, NewReminder, NewScheduled};
 use crate::error::AppError;
 use crate::models::{
     now, AccountStatus, BridgeAccount, Capabilities, Chat, ChatKind, ChatWithLastMessage, Contact,
     DeliveryStatus, Direction, InstanceSettings, Media, MediaKind, MediaRef, Message, MessageKind,
-    NewChat, NewContact, NewMedia, NewMessage, NewPoll, Poll, PollOption, Source, StorageMode,
-    UserRole, WhatsAppConnectionState, WhatsAppStatus,
+    NewChat, NewContact, NewMedia, NewMessage, NewPoll, Poll, PollOption, Reminder,
+    ScheduledMessage, ScheduledStatus, Source, StorageMode, UserRole, WhatsAppConnectionState,
+    WhatsAppStatus,
 };
 use crate::state::AppState;
 use crate::storage::{atomic_write_private, UserPaths, UserStorage};
@@ -105,7 +106,26 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/chats/{id}/typing", post(chat_typing))
         .route("/chats/{id}/polls", post(create_chat_poll))
         .route("/chats/{id}/export", get(export_chat))
+        .route(
+            "/chats/{id}/snooze",
+            post(snooze_chat).delete(unsnooze_chat),
+        )
         .route("/search", get(search_messages))
+        .route(
+            "/scheduled",
+            get(list_scheduled_messages).post(create_scheduled_message),
+        )
+        .route(
+            "/scheduled/{id}",
+            patch(reschedule_scheduled_message).delete(cancel_scheduled_message),
+        )
+        .route("/scheduled/{id}/retry", post(retry_scheduled_message))
+        .route("/reminders", get(list_reminders))
+        .route(
+            "/reminders/{id}",
+            patch(update_reminder).delete(delete_reminder),
+        )
+        .route("/messages/{id}/remind", post(create_message_reminder))
         .route(
             "/messages/{id}",
             axum::routing::patch(edit_message).delete(delete_message),
@@ -271,6 +291,16 @@ fn broadcast_message(state: &AppState, user_id: Uuid, event: &str, message: &Mes
     );
 }
 
+/// Reusable by the scheduler, which lives outside this module.
+pub(crate) fn broadcast_message_event(
+    state: &AppState,
+    user_id: Uuid,
+    event: &str,
+    message: &Message,
+) {
+    broadcast_message(state, user_id, event, message);
+}
+
 async fn broadcast_chat(
     state: &AppState,
     storage: &UserStorage,
@@ -283,6 +313,18 @@ async fn broadcast_chat(
         json!({"type": "chat.updated", "data": {"chat": &dto}}),
     );
     Ok(dto)
+}
+
+/// Scheduler-facing wrapper: broadcasts the same `chat.updated` payload as the
+/// HTTP handlers without exposing `ChatDto` outside this module.
+pub(crate) async fn broadcast_chat_update(
+    state: &AppState,
+    storage: &UserStorage,
+    user_id: Uuid,
+    chat: Chat,
+) -> Result<(), AppError> {
+    broadcast_chat(state, storage, user_id, chat).await?;
+    Ok(())
 }
 
 fn broadcast_account(state: &AppState, user_id: Uuid, account: &BridgeAccount) {
@@ -308,7 +350,7 @@ fn broadcast_poll(state: &AppState, user_id: Uuid, message: &Message, poll: &Pol
 
 /// Resolve the capabilities that apply to a chat. Account-backed chats use the
 /// account's stored snapshot; legacy chats fall back to the static source matrix.
-async fn chat_capabilities(
+pub(crate) async fn chat_capabilities(
     state: &AppState,
     user_id: Uuid,
     chat: &Chat,
@@ -896,6 +938,7 @@ struct ChatsResponse {
 struct ChatsQuery {
     source: Option<String>,
     account_id: Option<Uuid>,
+    include_snoozed: Option<String>,
 }
 
 async fn list_chats(
@@ -914,7 +957,11 @@ async fn list_chats(
         .transpose()?;
     let storage = state.storage_for(&session.user).await?;
     let summaries = storage
-        .list_chats_with_last_message_filtered(source, query.account_id)
+        .list_chats_with_last_message_filtered(
+            source,
+            query.account_id,
+            parse_optional_flag(query.include_snoozed.as_deref()),
+        )
         .await?;
     let chats = summaries
         .into_iter()
@@ -1793,6 +1840,398 @@ async fn delete_account(
             session.user.id,
             json!({"type": "chat.deleted", "data": {"chat_id": chat_id}}),
         );
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
+/* ------------------------------------------------------------------------- */
+/* Snooze, scheduled messages, and reminders                                 */
+/* ------------------------------------------------------------------------- */
+
+fn parse_future_time(raw: &str, field: &str) -> Result<DateTime<Utc>, AppError> {
+    let at = DateTime::parse_from_rfc3339(raw.trim())
+        .map_err(|_| AppError::bad_request(format!("invalid {field} timestamp")))?
+        .with_timezone(&Utc);
+    let now = now();
+    if at <= now {
+        return Err(AppError::bad_request(format!(
+            "{field} must be in the future"
+        )));
+    }
+    if at > now + chrono::Duration::days(366) {
+        return Err(AppError::bad_request(format!(
+            "{field} must be within one year"
+        )));
+    }
+    Ok(at)
+}
+
+fn content_key(
+    state: &AppState,
+    user: &crate::models::User,
+) -> Result<Option<crate::crypto::UserKey>, AppError> {
+    match user.storage_mode {
+        StorageMode::Plain => Ok(None),
+        StorageMode::Encrypted => state
+            .unlocks
+            .key(user.id)
+            .map(Some)
+            .ok_or_else(|| AppError::locked("vault is locked; unlock to continue")),
+    }
+}
+
+fn broadcast_scheduled_update(state: &AppState, user_id: Uuid, scheduled: &ScheduledMessage) {
+    state.ws.broadcast(
+        user_id,
+        json!({
+            "type": "scheduled.updated",
+            "data": crate::scheduler::scheduled_event_data(scheduled),
+        }),
+    );
+}
+
+#[derive(Debug, Deserialize)]
+struct SnoozeInput {
+    until: String,
+}
+
+async fn snooze_chat(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<SnoozeInput>,
+) -> Result<Json<ChatDto>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let until = parse_future_time(&input.until, "until")?;
+    let chat = storage.set_chat_snooze(id, Some(until)).await?;
+    Ok(Json(
+        broadcast_chat(&state, &storage, session.user.id, chat).await?,
+    ))
+}
+
+async fn unsnooze_chat(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ChatDto>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let chat = storage.set_chat_snooze(id, None).await?;
+    Ok(Json(
+        broadcast_chat(&state, &storage, session.user.id, chat).await?,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateScheduledInput {
+    chat_id: Uuid,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    media_ids: Vec<Uuid>,
+    #[serde(default)]
+    reply_to: Option<Uuid>,
+    #[serde(default)]
+    thread_id: Option<String>,
+    send_at: String,
+    #[serde(default)]
+    idempotency_key: Option<String>,
+}
+
+#[allow(clippy::too_many_lines)]
+async fn create_scheduled_message(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Json(input): Json<CreateScheduledInput>,
+) -> Result<(StatusCode, Json<ScheduledMessage>), AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let chat = load_chat(&storage, input.chat_id).await?;
+    let (_source, _account, capabilities) =
+        chat_capabilities(&state, session.user.id, &chat).await?;
+    let send_at = parse_future_time(&input.send_at, "send_at")?;
+
+    if input.media_ids.len() > 1 {
+        return Err(AppError::bad_request(
+            "only one media attachment is supported",
+        ));
+    }
+    if input.thread_id.is_some() && !capabilities.threads {
+        return Err(AppError::unsupported_capability(
+            "this source does not support threads",
+        ));
+    }
+    if let Some(thread_id) = input.thread_id.as_deref() {
+        if thread_id.trim().is_empty() || thread_id.chars().count() > 256 {
+            return Err(AppError::bad_request("invalid thread_id"));
+        }
+    }
+    let text = input
+        .text
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| text.trim().to_owned());
+    if text
+        .as_ref()
+        .is_some_and(|text| text.chars().count() > 65_536)
+    {
+        return Err(AppError::bad_request("message text is too long"));
+    }
+    if let Some(media_id) = input.media_ids.first() {
+        if storage.get_media(*media_id).await?.is_none() {
+            return Err(AppError::not_found("media not found"));
+        }
+    }
+    if let Some(reply_to) = input.reply_to {
+        let replied = load_message(&storage, reply_to).await?;
+        if replied.chat_id != chat.id {
+            return Err(AppError::bad_request(
+                "reply_to must belong to the same chat",
+            ));
+        }
+    }
+    if text.is_none() && input.media_ids.is_empty() {
+        return Err(AppError::bad_request("a message needs text or media"));
+    }
+    let idempotency_key = input
+        .idempotency_key
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if idempotency_key
+        .as_ref()
+        .is_some_and(|key| key.chars().count() > 128)
+    {
+        return Err(AppError::bad_request(
+            "idempotency_key must be 1-128 characters",
+        ));
+    }
+    let key = content_key(&state, &session.user)?;
+
+    let scheduled = state
+        .db
+        .create_scheduled(
+            &session.user,
+            key.as_ref(),
+            NewScheduled {
+                id: Uuid::new_v4(),
+                chat_id: chat.id,
+                text,
+                media_ids: input.media_ids,
+                reply_to: input.reply_to,
+                thread_id: input.thread_id.as_deref().map(str::trim).map(str::to_owned),
+                send_at,
+                idempotency_key,
+            },
+        )
+        .await?;
+    broadcast_scheduled_update(&state, session.user.id, &scheduled);
+    Ok((StatusCode::CREATED, Json(scheduled)))
+}
+
+#[derive(Debug, Deserialize)]
+struct ScheduledListQuery {
+    status: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct ScheduledListResponse {
+    scheduled: Vec<ScheduledMessage>,
+}
+
+async fn list_scheduled_messages(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Query(query): Query<ScheduledListQuery>,
+) -> Result<Json<ScheduledListResponse>, AppError> {
+    let status = query
+        .status
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| {
+            ScheduledStatus::parse(value.trim())
+                .ok_or_else(|| AppError::bad_request("unknown scheduled status"))
+        })
+        .transpose()?;
+    let _storage = state.storage_for(&session.user).await?;
+    let key = content_key(&state, &session.user)?;
+    let scheduled = state
+        .db
+        .list_scheduled(&session.user, key.as_ref(), status)
+        .await?;
+    Ok(Json(ScheduledListResponse { scheduled }))
+}
+
+#[derive(Debug, Deserialize)]
+struct RescheduleInput {
+    send_at: String,
+}
+
+async fn reschedule_scheduled_message(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<RescheduleInput>,
+) -> Result<Json<ScheduledMessage>, AppError> {
+    let _storage = state.storage_for(&session.user).await?;
+    let send_at = parse_future_time(&input.send_at, "send_at")?;
+    let key = content_key(&state, &session.user)?;
+    let scheduled = state
+        .db
+        .reschedule_scheduled(&session.user, key.as_ref(), id, send_at)
+        .await?;
+    broadcast_scheduled_update(&state, session.user.id, &scheduled);
+    Ok(Json(scheduled))
+}
+
+async fn cancel_scheduled_message(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ScheduledMessage>, AppError> {
+    let _storage = state.storage_for(&session.user).await?;
+    let key = content_key(&state, &session.user)?;
+    let scheduled = state
+        .db
+        .cancel_scheduled(&session.user, key.as_ref(), id)
+        .await?;
+    broadcast_scheduled_update(&state, session.user.id, &scheduled);
+    Ok(Json(scheduled))
+}
+
+async fn retry_scheduled_message(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ScheduledMessage>, AppError> {
+    let _storage = state.storage_for(&session.user).await?;
+    let key = content_key(&state, &session.user)?;
+    let scheduled = state
+        .db
+        .retry_scheduled(&session.user, key.as_ref(), id, crate::models::now_ms())
+        .await?;
+    broadcast_scheduled_update(&state, session.user.id, &scheduled);
+    Ok(Json(scheduled))
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateReminderInput {
+    at: String,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+async fn create_message_reminder(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<CreateReminderInput>,
+) -> Result<(StatusCode, Json<Reminder>), AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let message = load_message(&storage, id).await?;
+    let due_at = parse_future_time(&input.at, "at")?;
+    let note = input
+        .note
+        .filter(|note| !note.trim().is_empty())
+        .map(|note| note.trim().to_owned());
+    if note
+        .as_ref()
+        .is_some_and(|note| note.chars().count() > 1000)
+    {
+        return Err(AppError::bad_request("reminder note is too long"));
+    }
+    let key = content_key(&state, &session.user)?;
+    let reminder = state
+        .db
+        .create_reminder(
+            &session.user,
+            key.as_ref(),
+            NewReminder {
+                id: Uuid::new_v4(),
+                message_id: message.id,
+                chat_id: message.chat_id,
+                note,
+                due_at,
+            },
+        )
+        .await?;
+    Ok((StatusCode::CREATED, Json(reminder)))
+}
+
+#[derive(Debug, Deserialize)]
+struct ReminderListQuery {
+    include_done: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct ReminderListResponse {
+    reminders: Vec<Reminder>,
+}
+
+async fn list_reminders(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Query(query): Query<ReminderListQuery>,
+) -> Result<Json<ReminderListResponse>, AppError> {
+    let _storage = state.storage_for(&session.user).await?;
+    let key = content_key(&state, &session.user)?;
+    let reminders = state
+        .db
+        .list_reminders(
+            &session.user,
+            key.as_ref(),
+            parse_optional_flag(query.include_done.as_deref()),
+        )
+        .await?;
+    Ok(Json(ReminderListResponse { reminders }))
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateReminderInput {
+    #[serde(default)]
+    at: Option<String>,
+    /// Outer `None` leaves the note alone, `null` clears it.
+    #[serde(default)]
+    note: Option<Option<String>>,
+    #[serde(default)]
+    done: Option<bool>,
+}
+
+async fn update_reminder(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<UpdateReminderInput>,
+) -> Result<Json<Reminder>, AppError> {
+    let _storage = state.storage_for(&session.user).await?;
+    let due_at = input
+        .at
+        .as_deref()
+        .map(|raw| parse_future_time(raw, "at"))
+        .transpose()?;
+    let note = input.note.map(|note| {
+        note.map(|note| note.trim().to_owned())
+            .filter(|note| !note.is_empty())
+    });
+    if note
+        .as_ref()
+        .and_then(Option::as_ref)
+        .is_some_and(|note| note.chars().count() > 1000)
+    {
+        return Err(AppError::bad_request("reminder note is too long"));
+    }
+    let key = content_key(&state, &session.user)?;
+    let reminder = state
+        .db
+        .update_reminder(&session.user, key.as_ref(), id, due_at, note, input.done)
+        .await?;
+    Ok(Json(reminder))
+}
+
+async fn delete_reminder(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let _storage = state.storage_for(&session.user).await?;
+    if !state.db.delete_reminder(session.user.id, id).await? {
+        return Err(AppError::not_found("reminder not found"));
     }
     Ok(Json(json!({"ok": true})))
 }
@@ -8039,5 +8478,628 @@ mod tests {
         let stored = load_message(&storage, message.id).await.expect("message");
         assert_eq!(stored.reactions.len(), 1, "{:?}", stored.reactions);
         assert_eq!(stored.reactions[0].sender_id, "other@example");
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Snooze, scheduled messages, reminders                                 */
+    /* --------------------------------------------------------------------- */
+
+    async fn enqueue_scheduled(
+        server: &TestServer,
+        user: &User,
+        key: Option<&UserKey>,
+        chat_id: Uuid,
+        text: &str,
+        send_at: DateTime<Utc>,
+    ) -> Uuid {
+        let id = Uuid::new_v4();
+        server
+            .state
+            .db
+            .create_scheduled(
+                user,
+                key,
+                crate::db::NewScheduled {
+                    id,
+                    chat_id,
+                    text: Some(text.to_owned()),
+                    media_ids: Vec::new(),
+                    reply_to: None,
+                    thread_id: None,
+                    send_at,
+                    idempotency_key: None,
+                },
+            )
+            .await
+            .expect("scheduled");
+        id
+    }
+
+    async fn message_count(server: &TestServer, user: &User, chat_id: Uuid) -> usize {
+        let storage = server.state.storage_for(user).await.expect("storage");
+        storage
+            .list_messages(chat_id, None, 100, false, None)
+            .await
+            .expect("messages")
+            .messages
+            .len()
+    }
+
+    #[tokio::test]
+    async fn scheduler_fires_a_due_item_once_under_concurrent_ticks() {
+        let server = TestServer::with_config(|config| config.scheduler_enabled = false).await;
+        let (_token, user) = register_plain(&server, "zoe").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Later").await;
+        let id = enqueue_scheduled(
+            &server,
+            &user,
+            None,
+            chat.id,
+            "two ticks",
+            crate::models::from_ms(crate::models::now_ms() - 1_000),
+        )
+        .await;
+
+        let (first, second) = tokio::join!(
+            crate::scheduler::tick(&server.state),
+            crate::scheduler::tick(&server.state)
+        );
+        first.expect("tick one");
+        second.expect("tick two");
+
+        assert_eq!(
+            server
+                .state
+                .db
+                .scheduled_status_count(user.id, ScheduledStatus::Sent)
+                .await
+                .expect("count"),
+            1
+        );
+        let messages = storage
+            .list_messages(chat.id, None, 10, false, None)
+            .await
+            .expect("messages")
+            .messages;
+        assert_eq!(messages.len(), 1, "the scheduled row sends once");
+        assert_eq!(messages[0].id, id, "the local id is the scheduled id");
+    }
+
+    #[tokio::test]
+    async fn idempotency_key_prevents_a_second_scheduled_row_and_send() {
+        let server = TestServer::with_config(|config| config.scheduler_enabled = false).await;
+        let (token, user) = register_plain(&server, "yuri").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Idempotent").await;
+        let send_at = (now() + chrono::Duration::hours(1)).to_rfc3339();
+        let body = json!({
+            "chat_id": chat.id,
+            "text": "only once",
+            "send_at": send_at,
+            "idempotency_key": "compose-1"
+        });
+
+        let (status, first) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/scheduled",
+                &body,
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{first}");
+        let (status, second) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/scheduled",
+                &body,
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{second}");
+        assert_eq!(first["id"], second["id"], "the key returns the same row");
+
+        let id: Uuid = serde_json::from_value(first["id"].clone()).expect("id");
+        server
+            .state
+            .db
+            .force_scheduled_due(id, crate::models::now_ms() - 1_000)
+            .await
+            .expect("force due");
+        crate::scheduler::tick(&server.state).await.expect("tick");
+
+        assert_eq!(
+            server
+                .state
+                .db
+                .scheduled_status_count(user.id, ScheduledStatus::Sent)
+                .await
+                .expect("count"),
+            1
+        );
+        assert_eq!(message_count(&server, &user, chat.id).await, 1);
+    }
+
+    #[tokio::test]
+    async fn restart_recovery_requeues_only_stale_sending_rows() {
+        let server = TestServer::with_config(|config| config.scheduler_enabled = false).await;
+        let (_token, user) = register_plain(&server, "xena").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Restart").await;
+        let stale = enqueue_scheduled(
+            &server,
+            &user,
+            None,
+            chat.id,
+            "crashed while sending",
+            now(),
+        )
+        .await;
+        let fresh = enqueue_scheduled(&server, &user, None, chat.id, "live worker", now()).await;
+
+        let stale_claim = crate::models::now_ms() - 6 * 60 * 1000;
+        server
+            .state
+            .db
+            .mark_scheduled_sending(stale, stale_claim)
+            .await
+            .expect("stale claim");
+        server
+            .state
+            .db
+            .mark_scheduled_sending(fresh, crate::models::now_ms())
+            .await
+            .expect("fresh claim");
+
+        let recovered = crate::scheduler::recover_stale(&server.state, crate::models::now_ms())
+            .await
+            .expect("recover");
+        assert_eq!(recovered, 1);
+        assert_eq!(
+            server
+                .state
+                .db
+                .scheduled_status_count(user.id, ScheduledStatus::Pending)
+                .await
+                .expect("pending"),
+            1
+        );
+        assert_eq!(
+            server
+                .state
+                .db
+                .scheduled_status_count(user.id, ScheduledStatus::Sending)
+                .await
+                .expect("sending"),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn locked_vault_parks_a_scheduled_row_then_sends_after_unlock() {
+        let server = TestServer::with_config(|config| config.scheduler_enabled = false).await;
+        let (token, user, key) = register_encrypted(&server, "wren").await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/unlock",
+                &json!({"dek_b64": crypto::b64_encode(key.as_bytes())}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Locked").await;
+        let id = enqueue_scheduled(
+            &server,
+            &user,
+            Some(&key),
+            chat.id,
+            "wait for the key",
+            crate::models::from_ms(crate::models::now_ms() - 1_000),
+        )
+        .await;
+
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/lock",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        crate::scheduler::tick(&server.state).await.expect("tick");
+        assert_eq!(
+            server
+                .state
+                .db
+                .scheduled_status_count(user.id, ScheduledStatus::BlockedLocked)
+                .await
+                .expect("parked"),
+            1
+        );
+        assert_eq!(
+            server
+                .state
+                .db
+                .scheduled_status_count(user.id, ScheduledStatus::Sent)
+                .await
+                .expect("not sent"),
+            0
+        );
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/unlock",
+                &json!({"dek_b64": crypto::b64_encode(key.as_bytes())}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        crate::scheduler::tick(&server.state).await.expect("tick");
+        assert_eq!(
+            server
+                .state
+                .db
+                .scheduled_status_count(user.id, ScheduledStatus::Sent)
+                .await
+                .expect("sent"),
+            1
+        );
+        assert_eq!(message_count(&server, &user, chat.id).await, 1);
+        let messages = storage
+            .list_messages(chat.id, None, 10, false, None)
+            .await
+            .expect("messages")
+            .messages;
+        assert_eq!(messages[0].id, id);
+        assert_eq!(messages[0].text.as_deref(), Some("wait for the key"));
+    }
+
+    #[tokio::test]
+    async fn scheduled_messages_can_be_rescheduled_and_canceled() {
+        let server = TestServer::with_config(|config| config.scheduler_enabled = false).await;
+        let (token, user) = register_plain(&server, "victor").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Reschedule").await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/scheduled",
+                &json!({
+                    "chat_id": chat.id,
+                    "text": "move me",
+                    "send_at": (now() + chrono::Duration::hours(1)).to_rfc3339()
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let id: Uuid = serde_json::from_value(body["id"].clone()).expect("id");
+
+        let later = (now() + chrono::Duration::hours(2)).to_rfc3339();
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/scheduled/{id}"),
+                &json!({"send_at": later}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "pending");
+        let send_at: DateTime<Utc> =
+            serde_json::from_value(body["send_at"].clone()).expect("send_at");
+        assert_eq!(
+            send_at.timestamp_millis(),
+            later
+                .parse::<DateTime<Utc>>()
+                .expect("later")
+                .timestamp_millis()
+        );
+
+        let (status, body) = server
+            .json(json_request(
+                Method::DELETE,
+                &format!("/api/v1/scheduled/{id}"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "canceled");
+        assert_eq!(
+            server
+                .state
+                .db
+                .scheduled_status_count(user.id, ScheduledStatus::Canceled)
+                .await
+                .expect("canceled"),
+            1
+        );
+
+        // A canceled row cannot be rescheduled or canceled twice.
+        let (status, _body) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/scheduled/{id}"),
+                &json!({"send_at": (now() + chrono::Duration::hours(3)).to_rfc3339()}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn snooze_hides_a_chat_and_unsnooze_brings_it_back() {
+        let server = TestServer::with_config(|config| config.scheduler_enabled = false).await;
+        let (token, user) = register_plain(&server, "uma").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Snoozed").await;
+        let until = (now() + chrono::Duration::hours(1)).to_rfc3339();
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/snooze", chat.id),
+                &json!({"until": until}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let until_parsed = until.parse::<DateTime<Utc>>().expect("until");
+        let snoozed: DateTime<Utc> =
+            serde_json::from_value(body["snoozed_until"].clone()).expect("snoozed_until");
+        assert_eq!(snoozed.timestamp_millis(), until_parsed.timestamp_millis());
+
+        let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["chats"].as_array().expect("chats").len(), 0);
+
+        let (status, body) = server
+            .json(get_request("/api/v1/chats?include_snoozed=1", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["chats"].as_array().expect("chats").len(), 1);
+        let snoozed: DateTime<Utc> =
+            serde_json::from_value(body["chats"][0]["snoozed_until"].clone())
+                .expect("snoozed_until");
+        assert_eq!(snoozed.timestamp_millis(), until_parsed.timestamp_millis());
+
+        // Bootstrap keeps snoozed rows so the Snoozed view survives a reload.
+        let (status, body) = server.json(get_request("/api/v1/bootstrap", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["chats"].as_array().expect("chats").len(), 1);
+
+        let (status, body) = server
+            .json(json_request(
+                Method::DELETE,
+                &format!("/api/v1/chats/{}/snooze", chat.id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["snoozed_until"].is_null());
+
+        let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["chats"].as_array().expect("chats").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_due_reminder_emits_an_event_without_sending_a_message() {
+        let server = TestServer::with_config(|config| config.scheduler_enabled = false).await;
+        let (token, user) = register_plain(&server, "tina").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Remind me").await;
+        let message = seed_message(&storage, chat.id, "remote-remind", "look here").await;
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/remind", message.id),
+                &json!({"at": (now() + chrono::Duration::hours(1)).to_rfc3339(), "note": "check this"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["note"], "check this");
+        let reminder_id: Uuid = serde_json::from_value(body["id"].clone()).expect("id");
+
+        server
+            .state
+            .db
+            .update_reminder(
+                &user,
+                None,
+                reminder_id,
+                Some(crate::models::from_ms(crate::models::now_ms() - 1_000)),
+                None,
+                None,
+            )
+            .await
+            .expect("make due");
+
+        let mut events = server.state.ws.subscribe();
+        crate::scheduler::tick(&server.state).await.expect("tick");
+        let event: Value =
+            serde_json::from_str(&events.try_recv().expect("reminder event").payload)
+                .expect("json");
+        assert_eq!(event["type"], "reminder.due");
+        assert_eq!(event["data"]["message_id"], message.id.to_string());
+        assert!(
+            !event.to_string().contains("check this"),
+            "no note in the event"
+        );
+
+        let reminders = server
+            .state
+            .db
+            .list_reminders(&user, None, true)
+            .await
+            .expect("reminders");
+        assert_eq!(reminders.len(), 1);
+        assert!(reminders[0].fired_at.is_some());
+        assert_eq!(message_count(&server, &user, chat.id).await, 1);
+        assert_eq!(
+            server
+                .state
+                .db
+                .scheduled_status_count(user.id, ScheduledStatus::Pending)
+                .await
+                .expect("scheduled"),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn scheduled_and_reminder_rows_are_scoped_to_their_owner() {
+        let server = TestServer::with_config(|config| {
+            config.scheduler_enabled = false;
+            config.max_users = 2;
+        })
+        .await;
+        let (alice_token, alice) = register_plain(&server, "alice").await;
+        let (bob_token, bob) = register_plain(&server, "bob").await;
+        let alice_storage = server.state.storage_for(&alice).await.expect("storage");
+        let chat = seed_chat(&alice_storage, "Alice only").await;
+        let message = seed_message(&alice_storage, chat.id, "remote-private", "secret").await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/scheduled",
+                &json!({
+                    "chat_id": chat.id,
+                    "text": "alice's queue",
+                    "send_at": (now() + chrono::Duration::hours(1)).to_rfc3339()
+                }),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let scheduled_id: Uuid = serde_json::from_value(body["id"].clone()).expect("id");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/remind", message.id),
+                &json!({"at": (now() + chrono::Duration::hours(1)).to_rfc3339()}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let reminder_id: Uuid = serde_json::from_value(body["id"].clone()).expect("id");
+
+        let (status, body) = server
+            .json(get_request("/api/v1/scheduled", &bob_token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["scheduled"].as_array().expect("scheduled").len(), 0);
+        let (status, _body) = server
+            .json(json_request(
+                Method::DELETE,
+                &format!("/api/v1/scheduled/{scheduled_id}"),
+                &json!({}),
+                Some(&bob_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _body) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/scheduled/{scheduled_id}"),
+                &json!({"send_at": (now() + chrono::Duration::hours(2)).to_rfc3339()}),
+                Some(&bob_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, body) = server
+            .json(get_request("/api/v1/reminders", &bob_token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["reminders"].as_array().expect("reminders").len(), 0);
+        let (status, _body) = server
+            .json(json_request(
+                Method::DELETE,
+                &format!("/api/v1/reminders/{reminder_id}"),
+                &json!({}),
+                Some(&bob_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let _ = bob;
+    }
+
+    #[tokio::test]
+    async fn encrypted_scheduled_text_and_reminder_notes_are_not_plaintext_at_rest() {
+        let server = TestServer::with_config(|config| config.scheduler_enabled = false).await;
+        let (token, user, key) = register_encrypted(&server, "sam").await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/unlock",
+                &json!({"dek_b64": crypto::b64_encode(key.as_bytes())}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Encrypted queue").await;
+        let message = seed_message(&storage, chat.id, "remote-enc", "hi").await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/scheduled",
+                &json!({
+                    "chat_id": chat.id,
+                    "text": "secret launch codes",
+                    "send_at": (now() + chrono::Duration::hours(1)).to_rfc3339()
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let id: Uuid = serde_json::from_value(body["id"].clone()).expect("id");
+        let (ciphertext, encrypted) = server
+            .state
+            .db
+            .scheduled_text_ciphertext(id)
+            .await
+            .expect("ciphertext")
+            .expect("row");
+        assert_eq!(encrypted, 1);
+        let ciphertext = ciphertext.expect("text");
+        assert_ne!(ciphertext, "secret launch codes");
+        assert!(!ciphertext.contains("launch"));
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/remind", message.id),
+                &json!({
+                    "at": (now() + chrono::Duration::hours(1)).to_rfc3339(),
+                    "note": "private reminder note"
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["note"], "private reminder note");
+
+        // The owner can still list both, decrypted in memory only.
+        let (status, body) = server.json(get_request("/api/v1/scheduled", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["scheduled"][0]["text"], "secret launch codes");
+        let (status, body) = server.json(get_request("/api/v1/reminders", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["reminders"][0]["note"], "private reminder note");
     }
 }

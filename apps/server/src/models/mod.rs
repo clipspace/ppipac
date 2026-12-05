@@ -134,6 +134,15 @@ wire_enum!(WhatsAppConnectionState {
     Error => "error",
 });
 
+wire_enum!(ScheduledStatus {
+    Pending => "pending",
+    Sending => "sending",
+    BlockedLocked => "blocked_locked",
+    Sent => "sent",
+    Failed => "failed",
+    Canceled => "canceled",
+});
+
 /* ------------------------------------------------------------------------- */
 /* Users and vault                                                           */
 /* ------------------------------------------------------------------------- */
@@ -240,6 +249,8 @@ pub struct Chat {
     pub pinned: bool,
     pub labels: Vec<String>,
     pub draft: Option<String>,
+    /// When set and in the future, the chat is hidden from the default inbox.
+    pub snoozed_until: Option<DateTime<Utc>>,
     /// Internal sync cursor column. Never serialized; `/sync` uses it to find
     /// chats changed since a client cursor.
     #[serde(skip)]
@@ -250,6 +261,40 @@ pub struct Chat {
 pub struct ChatWithLastMessage {
     pub chat: Chat,
     pub last_message: Option<Message>,
+}
+
+/// A message queued for later delivery. `text` is only populated on the API
+/// responses that are allowed to decrypt it, never on WebSocket events.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledMessage {
+    pub id: Uuid,
+    pub chat_id: Uuid,
+    pub text: Option<String>,
+    pub media_ids: Vec<Uuid>,
+    pub reply_to: Option<Uuid>,
+    pub thread_id: Option<String>,
+    pub send_at: DateTime<Utc>,
+    pub status: ScheduledStatus,
+    pub attempts: u32,
+    pub idempotency_key: Option<String>,
+    pub message_id: Option<Uuid>,
+    pub last_error: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub sent_at: Option<DateTime<Utc>>,
+}
+
+/// A reminder about one message. The note is encrypted at rest and decrypted
+/// only for the owner's API responses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reminder {
+    pub id: Uuid,
+    pub message_id: Uuid,
+    pub chat_id: Uuid,
+    pub note: Option<String>,
+    pub due_at: DateTime<Utc>,
+    pub done_at: Option<DateTime<Utc>>,
+    pub fired_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
 }
 
 /* ------------------------------------------------------------------------- */

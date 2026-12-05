@@ -55,6 +55,7 @@ const MESSAGES_SCHEMA: &[&str] = &[
         pinned INTEGER NOT NULL DEFAULT 0,
         labels TEXT NOT NULL DEFAULT '[]',
         draft TEXT,
+        snoozed_until INTEGER,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
     )",
@@ -164,7 +165,8 @@ const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.sender_id, m.sender_name
     FROM messages m LEFT JOIN media md ON md.id = m.media_id";
 
 const CHAT_COLUMNS: &str = "id, remote_id, title, kind, avatar_url, last_message_at, \
-    unread_count, archived, muted, source, account_id, pinned, labels, draft, updated_at";
+    unread_count, archived, muted, source, account_id, pinned, labels, draft, snoozed_until, \
+    updated_at";
 
 /// Longest thumbnail edge in pixels.
 const THUMBNAIL_MAX_EDGE: u32 = 512;
@@ -684,15 +686,18 @@ impl UserStorage {
     }
 
     pub async fn list_chats_with_last_message(&self) -> Result<Vec<ChatWithLastMessage>, AppError> {
-        self.list_chats_with_last_message_filtered(None, None).await
+        self.list_chats_with_last_message_filtered(None, None, true)
+            .await
     }
 
     /// Filtered chat list for the unified inbox. `source` and `account_id` are
-    /// optional; both are applied with `AND`.
+    /// optional; both are applied with `AND`. Unless `include_snoozed`, chats
+    /// whose snooze is still in the future are hidden.
     pub async fn list_chats_with_last_message_filtered(
         &self,
         source: Option<Source>,
         account_id: Option<Uuid>,
+        include_snoozed: bool,
     ) -> Result<Vec<ChatWithLastMessage>, AppError> {
         let mut sql = format!("SELECT {CHAT_COLUMNS} FROM chats WHERE 1 = 1");
         if source.is_some() {
@@ -700,6 +705,9 @@ impl UserStorage {
         }
         if account_id.is_some() {
             sql.push_str(" AND account_id = ?");
+        }
+        if !include_snoozed {
+            sql.push_str(" AND (snoozed_until IS NULL OR snoozed_until <= ?)");
         }
         sql.push_str(
             " ORDER BY pinned DESC, last_message_at IS NULL, last_message_at DESC, id ASC",
@@ -711,6 +719,9 @@ impl UserStorage {
         }
         if let Some(account_id) = account_id {
             query = query.bind(account_id.to_string());
+        }
+        if !include_snoozed {
+            query = query.bind(now_ms());
         }
         let rows = query.fetch_all(&self.pool).await?;
 
@@ -818,6 +829,27 @@ impl UserStorage {
         self.get_chat(chat_id)
             .await?
             .ok_or_else(|| AppError::internal("chat disappeared after update"))
+    }
+
+    /// Hide a chat until `until`; `None` clears the snooze. The chat remains
+    /// readable everywhere else, including `/bootstrap` and `/sync`.
+    pub async fn set_chat_snooze(
+        &self,
+        chat_id: Uuid,
+        until: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<Chat, AppError> {
+        let result = sqlx::query("UPDATE chats SET snoozed_until = ?, updated_at = ? WHERE id = ?")
+            .bind(until.map(to_ms))
+            .bind(now_ms())
+            .bind(chat_id.to_string())
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("chat not found"));
+        }
+        self.get_chat(chat_id)
+            .await?
+            .ok_or_else(|| AppError::internal("chat disappeared after snooze"))
     }
 
     /* --------------------------------------------------------------------- */
@@ -2228,6 +2260,7 @@ fn chat_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Chat, AppError> {
         .transpose()?;
     let labels: String = row.try_get("labels")?;
     let labels: Vec<String> = serde_json::from_str(&labels).unwrap_or_default();
+    let snoozed_until: Option<i64> = row.try_get("snoozed_until")?;
     let updated_at: i64 = row.try_get("updated_at")?;
     Ok(Chat {
         id,
@@ -2242,6 +2275,7 @@ fn chat_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Chat, AppError> {
         pinned: pinned != 0,
         labels,
         draft: row.try_get("draft")?,
+        snoozed_until: snoozed_until.map(from_ms),
         source,
         account_id,
         updated_at: from_ms(updated_at),
@@ -2385,6 +2419,7 @@ async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
         ("pinned", "INTEGER NOT NULL DEFAULT 0"),
         ("labels", "TEXT NOT NULL DEFAULT '[]'"),
         ("draft", "TEXT"),
+        ("snoozed_until", "INTEGER"),
     ] {
         ensure_column(pool, "chats", name, definition).await?;
     }
@@ -2462,6 +2497,7 @@ async fn migrate_chats_uniqueness(pool: &SqlitePool) -> Result<(), AppError> {
             pinned INTEGER NOT NULL DEFAULT 0,
             labels TEXT NOT NULL DEFAULT '[]',
             draft TEXT,
+            snoozed_until INTEGER,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         )",
@@ -2471,9 +2507,10 @@ async fn migrate_chats_uniqueness(pool: &SqlitePool) -> Result<(), AppError> {
     sqlx::query(
         "INSERT INTO chats_scoped \
          (id, remote_id, title, kind, avatar_url, last_message_at, unread_count, archived, \
-          muted, source, account_id, pinned, labels, draft, created_at, updated_at) \
+          muted, source, account_id, pinned, labels, draft, snoozed_until, created_at, updated_at) \
          SELECT id, remote_id, title, kind, avatar_url, last_message_at, unread_count, archived, \
-          muted, source, account_id, pinned, labels, draft, created_at, updated_at FROM chats",
+          muted, source, account_id, pinned, labels, draft, snoozed_until, created_at, updated_at \
+         FROM chats",
     )
     .execute(&mut *conn)
     .await?;
