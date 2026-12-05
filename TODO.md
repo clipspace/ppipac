@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-05
-Branch: `beta` (local commits ahead of `origin/beta`)
+Branch: `beta` (pushed; deploy verification in progress)
 
 ## What ppipac is
 
@@ -48,8 +48,12 @@ License: AGPL-3.0. Public repo: <https://github.com/OckoTajny/ppipac>.
   - Connection events and start/status responses persist bridge-reported
     `capabilities`, `display_name` and `remote_account_id`, so narrower real
     capabilities (for example Meta without mentions) replace the static matrix.
-  - Saved messages: `GET /messages/starred`, star toggle, and Saved views in
-    web (`/app/saved`) and mobile.
+  - Saved messages: `GET /messages/starred` with exact paging, star toggle,
+    and Saved views in web (`/app/saved`) and mobile.
+  - Follow-up review scored 8.5/10; its one must-fix (a saved page of exactly
+    200 items reported `has_more: false`) is fixed and covered by
+    `saved_messages_have_more_at_the_maximum_page_size`. The chat bridge now
+    also rejects `user_id: null`, and mobile leaves a deleted open chat.
   - `/search` is no longer owner-only: every authenticated user searches their
     own storage (tested with two users), and the decrypt scan pages up to 5,000
     rows instead of only the newest page.
@@ -101,15 +105,17 @@ License: AGPL-3.0. Public repo: <https://github.com/OckoTajny/ppipac>.
   account-event owner resolution (C1), account-scoped media (C2), account
   deletion stranding chats (H1), and ignored bridge capabilities (H2); then the
   follow-up review items M1/M2/S1-S4.
-- Commit/push and the redeploy are pending for this batch; the tree currently
-  holds the reviewed-but-uncommitted changes.
-- Last deploy (previous batch) restarted with all three bridges; server,
-  WhatsApp bridge, chat bridge, Meta bridge and web all reported healthy.
+- This batch is committed and pushed to `beta` (`79bfc7d`, `2b46c0c`).
+- Deployed with `deploy/run.sh`: server, WhatsApp bridge, chat bridge, Meta
+  bridge and web all report healthy; `https://ppipac.solta.tech/api/v1/health`
+  is `200` and `/api/v1/messages/starred` answers `401` without a session
+  (route present) over IPv6.
 - Bridge-event migration now recovers from a partial run instead of refusing
   to start.
-- Mobile **0.2.0** (versionCode 3) APK built and published at
-  `/downloads/ppipac-mobile-0.2.0-beta.apk`; `latest.json` points at
-  `https://ppipac.solta.tech/downloads/...` and serves over IPv6.
+- Mobile **0.2.1** (versionCode 4) APK built and published at
+  `/downloads/ppipac-mobile-0.2.1-beta.apk`
+  (`sha256 aa98aaff…2b2e`); `latest.json` points at it and at
+  `/downloads/ppipac-mobile-latest.apk`, and serves over IPv6.
 - Rollout order: deploy the server before the bridges. The new server accepts
   bridges without `user_id` for account events (it resolves the owner from the
   account), while a new bridge talking to an old server fails account starts.
