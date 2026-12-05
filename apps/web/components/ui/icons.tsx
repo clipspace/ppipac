@@ -323,6 +323,16 @@ export function PlusIcon(props: IconProps) {
   );
 }
 
+export function RulesIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M4.5 7h9M17 7h2.5M4.5 17h2.5M10.5 17h9" />
+      <circle cx="15" cy="7" r="2" />
+      <circle cx="8.5" cy="17" r="2" />
+    </svg>
+  );
+}
+
 export function PinIcon(props: IconProps) {
   return (
     <svg {...base(props)}>

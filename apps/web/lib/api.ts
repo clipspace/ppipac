@@ -19,7 +19,17 @@ import {
   type MessagePage,
   type MessagePatch,
   type OkResponse,
+  type EnableRuleRequest,
   type RegisterRequest,
+  type ReorderRulesRequest,
+  type Rule,
+  type RuleInput,
+  type RulePatch,
+  type RulePreviewRequest,
+  type RulePreviewResponse,
+  type RuleRun,
+  type RuleRunsResponse,
+  type RulesResponse,
   type SavedMessages,
   type SessionResponse,
   type SetupRequest,
@@ -611,6 +621,64 @@ export const api = {
       offset: String(offset),
     });
     return request<SavedMessages>(`/messages/starred?${params.toString()}`);
+  },
+
+  /* ----------------------------------------------------------------------- */
+  /* Rules                                                                   */
+  /* ----------------------------------------------------------------------- */
+
+  async listRules(signal?: AbortSignal): Promise<Rule[]> {
+    const response = await request<RulesResponse>("/rules", { signal });
+    return response.rules;
+  },
+
+  createRule(body: RuleInput): Promise<Rule> {
+    return request<Rule>("/rules", { method: "POST", body });
+  },
+
+  getRule(id: string, signal?: AbortSignal): Promise<Rule> {
+    return request<Rule>(`/rules/${encodeURIComponent(id)}`, { signal });
+  },
+
+  updateRule(id: string, body: RulePatch): Promise<Rule> {
+    return request<Rule>(`/rules/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body,
+    });
+  },
+
+  setRuleEnabled(id: string, enabled: boolean): Promise<Rule> {
+    const body: EnableRuleRequest = { enabled };
+    return request<Rule>(`/rules/${encodeURIComponent(id)}/enable`, {
+      method: "POST",
+      body,
+    });
+  },
+
+  deleteRule(id: string): Promise<void> {
+    return request<void>(`/rules/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
+
+  reorderRules(ids: string[]): Promise<OkResponse> {
+    const body: ReorderRulesRequest = { ids };
+    return request<OkResponse>("/rules/reorder", { method: "POST", body });
+  },
+
+  previewRule(body: RulePreviewRequest): Promise<RulePreviewResponse> {
+    return request<RulePreviewResponse>("/rules/preview", {
+      method: "POST",
+      body,
+    });
+  },
+
+  async listRuleRuns(id: string, limit = 50): Promise<RuleRun[]> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    const response = await request<RuleRunsResponse>(
+      `/rules/${encodeURIComponent(id)}/runs?${params.toString()}`,
+    );
+    return response.runs;
   },
 
   /* ----------------------------------------------------------------------- */
