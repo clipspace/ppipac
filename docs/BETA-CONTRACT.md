@@ -110,6 +110,8 @@ migrated. New sources always have an account.
 - `PATCH /api/v1/accounts/:id` `{ display_name? }`
 - `DELETE /api/v1/accounts/:id` — stop and delete credentials.
 - `GET /api/v1/chats?source=&account_id=` — filter the unified inbox.
+- `GET /api/v1/chats/:id/messages?thread_id=` — page one network thread. The
+  source must advertise `threads`; blank or oversized ids are rejected.
 - `POST /api/v1/chats/:id/polls` `{ question, options: string[], multiple,
   anonymous, expires_at? }` — create a native or local poll depending on source
   capability; returns the stored message with `poll`.
@@ -118,6 +120,9 @@ migrated. New sources always have an account.
 - `POST /api/v1/messages/:id/poll/close` — close a local poll / native poll where
   supported.
 - `GET /api/v1/messages/:id/poll` — current poll state (or use message fetch).
+- `POST /api/v1/messages/:id/react` `{ emoji, remove? }` — add, remove, or toggle
+  the current user's reaction; returns the updated message and emits
+  `message.updated`. Requires the source `reactions` capability.
 - Message send gains optional `poll` (same shape as create) and `thread_id`.
 - WS events add: `account.updated`, `poll.updated`, `connection` (per account),
   `qr` (WhatsApp only). Existing events keep working.
@@ -157,10 +162,28 @@ Event types: `connection`, `qr`, `chat`, `message`, `message_update`,
 `message_delete`, `reaction`, `receipt`, `presence`, `typing`, `poll`,
 `poll_update`, `contacts`, `history`. The server deduplicates by `event_id`.
 
-Media: incoming media is uploaded to
-`POST /internal/users/:userId/media`; outgoing media is fetched from
-`GET /internal/users/:userId/media/:id`. Credentials are stored encrypted at
-rest by the server and passed to the bridge at start.
+Media: legacy WhatsApp uses `POST /internal/users/:userId/media` and
+`GET /internal/users/:userId/media/:id`. Account-scoped bridges use
+`POST /internal/accounts/:accountId/media` and
+`GET /internal/accounts/:accountId/media/:id`; the token group must match the
+account source and a message from another account is rejected. Credentials are
+stored encrypted at rest by the server and passed to the bridge at start.
+
+Bridge tokens are scoped: `BRIDGE_TOKEN` (WhatsApp), `BRIDGE_TOKEN_CHAT`
+(Telegram/Discord/Slack/Matrix) and `BRIDGE_TOKEN_META` (Instagram/Facebook).
+The values must be distinct; the server refuses to start when a scoped token
+equals `BRIDGE_TOKEN`, because a shared token cannot be authorized for one
+group only. A bridge event whose `source` or `account_id` does not belong to
+the token's group is rejected with `403`.
+
+Reaction events include `from_me` when the bridge account itself sent the
+reaction. Account bridges that omit it are still deduplicated when
+`sender_remote_id` matches the account's `remote_account_id`. A removal with
+an empty `emoji` (WhatsApp sends this) clears every reaction from that sender.
+
+`Poll.id` must be a UUID. Bridges that identify polls by network ids derive a
+stable v5-style UUID from the id (WhatsApp, chat and Meta bridges all do) so
+poll updates keep matching the original poll.
 
 ## Credentials
 

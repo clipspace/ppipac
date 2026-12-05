@@ -432,7 +432,7 @@ export interface Message {
   /** Network thread id (Discord/Slack/Matrix). */
   thread_id?: string | null;
   /** Denormalized source for capability-aware UI. */
-  source?: Source;
+  source?: Source | "local";
   /** Bridge account that owns the message; null for legacy rows. */
   account_id?: string | null;
 }
@@ -480,6 +480,13 @@ export interface VoteRequest {
   option_ids: string[];
 }
 
+export interface ReactRequest {
+  emoji: string;
+  remove?: boolean;
+}
+
+export type ReactResponse = Message;
+
 export interface MessagePage {
   messages: Message[];
   has_more: boolean;
@@ -510,6 +517,7 @@ export type MessageListQuery = {
   before?: string;
   limit?: number;
   include_deleted?: "1";
+  thread_id?: string;
 };
 
 /* ------------------------------------------------------------------------- */

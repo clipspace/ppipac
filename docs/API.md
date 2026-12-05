@@ -38,7 +38,7 @@ bridge protocol (not part of the public API).
 | GET | `/api/v1/sync?since=` | yes | Delta sync since an RFC 3339 cursor |
 | GET | `/api/v1/chats` | yes | List chats by recent activity |
 | GET | `/api/v1/chats/:id` | yes | Single chat |
-| GET | `/api/v1/chats/:id/messages` | yes | Page messages (`before`, `limit`, `include_deleted=1`) |
+| GET | `/api/v1/chats/:id/messages` | yes | Page messages (`before`, `limit`, `include_deleted=1`, `thread_id`) |
 | POST | `/api/v1/chats/:id/messages` | yes | Send text and/or media |
 | POST | `/api/v1/chats/:id/read` | yes | Clear unread and acknowledge via bridge |
 | POST | `/api/v1/chats/:id/typing` | yes | Forward a typing indicator |
@@ -46,6 +46,7 @@ bridge protocol (not part of the public API).
 | DELETE | `/api/v1/messages/:id` | yes | Soft delete; `for_everyone=true` revokes on WhatsApp |
 | POST | `/api/v1/messages/:id/reveal` | yes | Owner reveal of deleted/view-once content |
 | POST | `/api/v1/messages/:id/viewed` | yes | Record view-once consumption |
+| POST | `/api/v1/messages/:id/react` | yes | Add or remove a reaction; body `{emoji, remove?}` |
 
 ### Media
 
@@ -72,7 +73,48 @@ Browsers cannot set an `Authorization` header on a WebSocket handshake, hence
 the query token. Keep session lifetimes short and redact the query from proxy
 logs.
 
-## First-run setup and instance settings
+#### Subscribable events
+
+The WebSocket event stream includes the following event types. Clients should
+handle unknown event types gracefully and rely on `/sync` for a durable log.
+
+| Type | Data | Meaning |
+| --- | --- | --- |
+| `ready` | `version`, `protocol` | Connection accepted |
+| `message.new` | `message` | New incoming/outgoing message |
+| `message.updated` | `message` | Edit, status, or reaction change |
+| `message.deleted` | `message_id`, `chat_id`, `deleted_at`, `deleted_reason` | Soft delete |
+| `chat.updated` | `chat` | Title, unread count, last activity |
+| `account.updated` | `account` | Bridge account connection state change |
+| `connection` | `account_id`, `source`, `status`, `connected`, `last_error`, `remote_account_id`, `qr`, `expires_at` | Per-account connection state change |
+| `poll.updated` | `message_id`, `chat_id`, `poll` | Poll state change |
+| `receipt` | `chat_id`, `message_ids[]`, `status`, `timestamp` | Sent/delivered/read |
+| `presence` | `chat_id`, `user_id`, `status`, `timestamp` | Online/offline |
+| `typing` | `chat_id`, `user_id`, `is_typing`, `timestamp` | Typing indicator |
+| `whatsapp.qr` | `qr`, `expires_at` | Pairing QR payload |
+| `whatsapp.status` | WhatsApp status object | Bridge connection changed |
+| `vault.locked` | `{}` | DEK dropped; data routes return `423` until unlocked |
+| `vault.unlocked` | `{}` | DEK available again |
+| `error` | `code`, `message`, `request_id` | Recoverable stream error |
+
+## Beta multi-source API
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| GET | `/api/v1/sources` | yes | List source metadata (id, label, capabilities, credential fields, docs URL) |
+| GET | `/api/v1/accounts` | yes | List the user's bridge accounts |
+| POST | `/api/v1/accounts` | yes | Create a new bridge account; validate and encrypt credentials |
+| PATCH | `/api/v1/accounts/{id}` | yes | Update account display name |
+| DELETE | `/api/v1/accounts/{id}` | yes | Stop and delete a bridge account |
+| POST | `/api/v1/accounts/{id}/start` | yes | Start a bridge account |
+| POST | `/api/v1/accounts/{id}/stop` | yes | Stop a bridge account |
+| POST | `/api/v1/accounts/{id}/logout` | yes | Log out of a bridge account |
+| POST | `/api/v1/chats/{id}/polls` | yes | Create a poll in a chat |
+| GET | `/api/v1/messages/{id}/poll` | yes | Get current poll state of a message |
+| POST | `/api/v1/messages/{id}/vote` | yes | Vote on a poll |
+| POST | `/api/v1/messages/{id}/poll/close` | yes | Close a poll on a message |
+
+Chat/list query filters: `source`, `account_id`, `thread_id`
 
 A fresh database starts with `setup_complete = false`, `user_count = 0`, and
 `registration_open = true`. The web app calls the public endpoint first:
@@ -256,6 +298,36 @@ Response `201` is the stored `Message`. For WhatsApp chats the server forwards
 it synchronously: `status` is `sent` on success and `failed` when the bridge is
 unavailable (the UI offers retry). Local chats are always `sent`. Later
 delivery updates arrive as WebSocket `receipt` / `message.updated` events.
+
+### React to a message
+
+```http
+POST /api/v1/messages/4a9…/react
+Authorization: Bearer pp_…
+Content-Type: application/json
+
+{
+  "emoji": "👍"
+}
+```
+
+Omit `remove` to add the reaction, set `remove: true` to remove it. If the
+user already has the given emoji reaction, omitting `remove` will remove it
+(toggling). Requires `reactions` capability. Returns the updated `Message`
+and emits `message.updated` via WebSocket.
+
+```http
+POST /api/v1/messages/4a9…/react
+Authorization: Bearer pp_…
+Content-Type: application/json
+
+{
+  "emoji": "👍",
+  "remove": true
+}
+```
+
+Response `200` is the updated `Message` with the reaction added or removed.
 
 ### Message history
 

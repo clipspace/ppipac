@@ -59,6 +59,288 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/sources:
+    get:
+      tags: [system]
+      operationId: listSources
+      summary: List source metadata
+      responses:
+        "200":
+          description: List of source metadata
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SourceMetadata"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/accounts:
+    get:
+      tags: [chats]
+      operationId: listAccounts
+      summary: List the user's bridge accounts
+      responses:
+        "200":
+          description: List of bridge accounts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      tags: [chats]
+      operationId: createAccount
+      summary: Create a new bridge account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAccountRequest"
+      responses:
+        "201":
+          description: Account created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BridgeAccount"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/accounts/{id}:
+    get:
+      tags: [chats]
+      operationId: getAccount
+      summary: Get a bridge account
+      parameters:
+        - $ref: "#/components/parameters/ChatId"
+      responses:
+        "200":
+          description: Bridge account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BridgeAccount"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [chats]
+      operationId: patchAccount
+      summary: Update a bridge account display name
+      parameters:
+        - $ref: "#/components/parameters/ChatId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateAccountRequest"
+      responses:
+        "200":
+          description: Updated account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BridgeAccount"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      tags: [chats]
+      operationId: deleteAccount
+      summary: Stop and delete a bridge account
+      parameters:
+        - $ref: "#/components/parameters/ChatId"
+      responses:
+        "200":
+          description: Account stopped and deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/accounts/{id}/start:
+    post:
+      tags: [chats]
+      operationId: startAccount
+      summary: Start a bridge account
+      parameters:
+        - $ref: "#/components/parameters/ChatId"
+      responses:
+        "200":
+          description: Account started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BridgeAccount"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/accounts/{id}/stop:
+    post:
+      tags: [chats]
+      operationId: stopAccount
+      summary: Stop a bridge account
+      parameters:
+        - $ref: "#/components/parameters/ChatId"
+      responses:
+        "204":
+          description: Account stopped
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/accounts/{id}/logout:
+    post:
+      tags: [chats]
+      operationId: logoutAccount
+      summary: Log out of a bridge account
+      parameters:
+        - $ref: "#/components/parameters/ChatId"
+      responses:
+        "200":
+          description: Logged out
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/chats/{id}/polls:
+    post:
+      tags: [chats]
+      operationId: createChatPoll
+      summary: Create a poll in a chat
+      parameters:
+        - $ref: "#/components/parameters/ChatId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PollCreateRequest"
+      responses:
+        "201":
+          description: Poll created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/messages/{id}/poll:
+    get:
+      tags: [chats]
+      operationId: getMessagePoll
+      summary: Get current poll state of a message
+      parameters:
+        - $ref: "#/components/parameters/MessageId"
+      responses:
+        "200":
+          description: Poll state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Poll"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/messages/{id}/vote:
+    post:
+      tags: [chats]
+      operationId: voteMessage
+      summary: Vote on a poll
+      parameters:
+        - $ref: "#/components/parameters/MessageId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VoteRequest"
+      responses:
+        "200":
+          description: Vote recorded
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/v1/messages/{id}/poll/close:
+    post:
+      tags: [chats]
+      operationId: closeMessagePoll
+      summary: Close a poll on a message
+      parameters:
+        - $ref: "#/components/parameters/MessageId"
+      responses:
+        "200":
+          description: Poll closed
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/messages/{id}/react:
+    post:
+      tags: [chats]
+      operationId: reactMessage
+      summary: Add or remove a reaction on a message
+      parameters:
+        - $ref: "#/components/parameters/MessageId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReactInput"
+      responses:
+        "200":
+          description: Updated message with reaction
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /api/v1/instance:
     get:
       tags: [instance]
@@ -418,6 +700,13 @@ paths:
           schema:
             type: string
             enum: ["1"]
+        - name: thread_id
+          in: query
+          required: false
+          description: Restrict messages to a network thread. Requires `threads` capability.
+          schema:
+            type: string
+            maxLength: 256
       responses:
         "200":
           description: Page of messages
@@ -1011,6 +1300,263 @@ components:
         version:
           type: string
           description: Server version.
+
+    ReactInput:
+      type: object
+      required: [emoji]
+      properties:
+        emoji:
+          type: string
+          minLength: 1
+          maxLength: 64
+        remove:
+          type: boolean
+          description: Remove the reaction instead of adding it
+
+    Source:
+      type: string
+      description: Messaging source network.
+      enum: [whatsapp, telegram, discord, slack, matrix, instagram, facebook]
+
+    AccountStatus:
+      type: string
+      description: Bridge account connection status.
+      enum: [disconnected, connecting, connected, error]
+
+    Capabilities:
+      type: object
+      description: Feature flags for one source or account.
+      properties:
+        text:
+          type: boolean
+        media:
+          type: boolean
+        attachments:
+          type: boolean
+        reactions:
+          type: boolean
+        replies:
+          type: boolean
+        threads:
+          type: boolean
+        edits:
+          type: boolean
+        deletes:
+          type: boolean
+        native_polls:
+          type: boolean
+        local_polls:
+          type: boolean
+        read_receipts:
+          type: boolean
+        typing:
+          type: boolean
+        presence:
+          type: boolean
+        voice:
+          type: boolean
+        stickers:
+          type: boolean
+        mentions:
+          type: boolean
+
+    CredentialField:
+      type: object
+      description: One field in a source's credential form; values are never returned.
+      properties:
+        name:
+          type: string
+          description: Field name used in the credential JSON object.
+        label:
+          type: string
+          description: human-readable label shown to the user.
+        kind:
+          type: string
+          description: One of `string`, `secret`, or `url`.
+          enum: [string, secret, url]
+        required:
+          type: boolean
+        secret:
+          type: boolean
+          description: Secret fields must be masked by clients and are never returned by the API.
+
+    SourceMetadata:
+      type: object
+      description: Secret-free metadata returned by GET /sources.
+      properties:
+        id:
+          $ref: "#/components/schemas/Source"
+        label:
+          type: string
+        capabilities:
+          $ref: "#/components/schemas/Capabilities"
+        credential_fields:
+          type: array
+          items:
+            $ref: "#/components/schemas/CredentialField"
+        docs_url:
+          type: string
+          format: uri
+          description: Documentation URL for the source.
+
+    BridgeAccount:
+      type: object
+      description: A bridge account. Credentials are never part of this payload.
+      properties:
+        id:
+          type: string
+          format: uuid
+        source:
+          $ref: "#/components/schemas/Source"
+        display_name:
+          type: string
+        remote_account_id:
+          type: [string, "null"]
+        status:
+          $ref: "#/components/schemas/AccountStatus"
+        last_error:
+          type: [string, "null"]
+        capabilities:
+          $ref: "#/components/schemas/Capabilities"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    PollOption:
+      type: object
+      required: [id, text]
+      properties:
+        id:
+          type: string
+          format: uuid
+        text:
+          type: string
+
+    PollVote:
+      type: object
+      required: [option_id, voter_id, at]
+      properties:
+        option_id:
+          type: string
+          format: uuid
+        voter_id:
+          type: string
+          format: uuid
+        voter_name:
+          type: [string, "null"]
+        at:
+          type: string
+          format: date-time
+
+    PollTotal:
+      type: object
+      required: [option_id, count]
+      properties:
+        option_id:
+          type: string
+          format: uuid
+        count:
+          type: integer
+          minimum: 0
+
+    Poll:
+      type: object
+      required: [id, question, options, multiple, anonymous, expires_at, closed, native, votes, totals]
+      properties:
+        id:
+          type: string
+          format: uuid
+        question:
+          type: string
+        options:
+          type: array
+          items:
+            $ref: "#/components/schemas/PollOption"
+        multiple:
+          type: boolean
+        anonymous:
+          type: boolean
+        expires_at:
+          type: [string, "null"]
+          format: date-time
+        closed:
+          type: boolean
+        native:
+          type: boolean
+        votes:
+          type: array
+          items:
+            $ref: "#/components/schemas/PollVote"
+        totals:
+          type: array
+          items:
+            $ref: "#/components/schemas/PollTotal"
+
+    PollCreateRequest:
+      type: object
+      description: Request body for POST /chats/{id}/polls.
+      properties:
+        question:
+          type: string
+        options:
+          type: array
+          items:
+            type: string
+        multiple:
+          type: boolean
+          default: false
+        anonymous:
+          type: boolean
+          default: false
+        expires_at:
+          type: [string, "null"]
+          format: date-time
+      required: [question, options]
+
+    VoteRequest:
+      type: object
+      description: Request body for POST /messages/{id}/vote.
+      properties:
+        option_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+          minItems: 1
+      required: [option_ids]
+
+    CreateAccountRequest:
+      type: object
+      description: Request body for POST /api/v1/accounts.
+      required: [source, display_name, credentials]
+      properties:
+        source:
+          $ref: "#/components/schemas/Source"
+        display_name:
+          type: string
+        credentials:
+          type: object
+          description: Credential JSON object; secret values are never returned.
+
+    UpdateAccountRequest:
+      type: object
+      description: Request body for PATCH /api/v1/accounts/{id}.
+      properties:
+        display_name:
+          type: string
+          description: Optional account display name override.
+
+    AccountsResponse:
+      type: object
+      description: Response for GET /api/v1/accounts.
+      properties:
+        accounts:
+          type: array
+          items:
+            $ref: "#/components/schemas/BridgeAccount"
 
     ErrorEnvelope:
       type: object
