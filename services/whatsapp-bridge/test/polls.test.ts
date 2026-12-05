@@ -6,10 +6,17 @@ import {
   normalizePollInput,
   optionHash,
   optionIdsFromHashes,
+  pollUuid,
   pollWithTotals,
   totalsFromBallots,
 } from "../src/polls.js";
-import { callEvent, chatExtras, contactEvent, groupEvent } from "../src/whatsapp/extras.js";
+import {
+  callEvent,
+  chatExtras,
+  contactEvent,
+  groupEvent,
+  reactionEvent,
+} from "../src/whatsapp/extras.js";
 import {
   extractEphemeralInfo,
   extractMediaInfo,
@@ -42,7 +49,7 @@ describe("poll normalization", () => {
     const poll = extractPoll(content, "poll-message-1");
     expect(poll).not.toBeNull();
     expect(poll).toMatchObject({
-      id: "poll-message-1",
+      id: pollUuid("poll-message-1"),
       question: "Lunch?",
       options: [
         { id: "opt-1", text: "Pizza" },
@@ -134,6 +141,27 @@ describe("poll normalization", () => {
       { option_id: "opt-1", count: 2 },
       { option_id: "opt-2", count: 1 },
     ]);
+  });
+
+  it("maps poll ids to the server's UUID contract", () => {
+    const uuidRe =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+    // The server deserializes Poll.id as a Uuid; WhatsApp message ids and mock
+    // ids are not UUIDs, so extractPoll must map them deterministically.
+    const first = extractPoll(content, "poll-message-1");
+    expect(first?.id).toMatch(uuidRe);
+    expect(first?.id).toBe(pollUuid("poll-message-1"));
+    expect(extractPoll(content, "poll-message-1")?.id).toBe(first?.id);
+    expect(extractPoll(content, "poll-message-2")?.id).not.toBe(first?.id);
+
+    // A real UUID (sent by the server for a native poll) passes through.
+    const serverId = "2f1c0000-0000-4000-8000-000000000070";
+    expect(
+      emptyPoll(
+        normalizePollInput({ question: "Q?", options: ["A", "B"] }, "ignored"),
+        { id: serverId, native: true },
+      ).id,
+    ).toBe(serverId);
   });
 
   it("serializes poll state without losing fields", () => {
@@ -231,6 +259,63 @@ describe("ephemeral, voice, and extra surfaces", () => {
     });
     expect(info).toMatchObject({ kind: "audio", durationMs: 3_000 });
     expect(info?.waveform ?? null).toBeNull();
+  });
+
+  it("strips MIME parameters the server does not accept", () => {
+    // WhatsApp commonly sends `audio/ogg; codecs=opus`, but the server
+    // matches exact MIME types and would reject the upload with 400.
+    const info = extractMediaInfo({
+      audioMessage: {
+        ptt: true,
+        seconds: 2,
+        mimetype: "audio/ogg; codecs=opus",
+      },
+    });
+    expect(info?.mimeType).toBe("audio/ogg");
+
+    const plain = extractMediaInfo({
+      imageMessage: { mimetype: "image/jpeg; name=photo.jpg", width: 1, height: 1 },
+    });
+    expect(plain?.mimeType).toBe("image/jpeg");
+  });
+
+  it("marks the account's own reactions with from_me", () => {
+    const own = reactionEvent(
+      "15551234567@s.whatsapp.net",
+      "msg-1",
+      {
+        text: "👍",
+        key: { remoteJid: "15551234567@s.whatsapp.net", fromMe: true },
+        senderTimestampMs: 1_700_000_000_000,
+      },
+    );
+    expect(own).toMatchObject({
+      chat_remote_id: "15551234567@s.whatsapp.net",
+      message_remote_id: "msg-1",
+      emoji: "👍",
+      from_me: true,
+      sender_remote_id: "15551234567@s.whatsapp.net",
+    });
+    expect(own.timestamp).toBe(new Date(1_700_000_000_000).toISOString());
+
+    const other = reactionEvent("1203630@g.us", "msg-2", {
+      text: "❤️",
+      key: {
+        remoteJid: "1203630@g.us",
+        participant: "15550001111@s.whatsapp.net",
+        fromMe: false,
+      },
+      senderTimestampMs: 1_700_000_000_000,
+    });
+    expect(other.from_me).toBe(false);
+    expect(other.sender_remote_id).toBe("15550001111@s.whatsapp.net");
+
+    const removed = reactionEvent("15551234567@s.whatsapp.net", "msg-3", {
+      text: "",
+      key: { remoteJid: "15551234567@s.whatsapp.net", fromMe: true },
+      senderTimestampMs: 1_700_000_000_000,
+    });
+    expect(removed).toMatchObject({ emoji: "", remove: true, from_me: true });
   });
 
   it("maps contact avatars, group participants, chat flags, and calls", () => {
@@ -372,6 +457,10 @@ describe("mock poll and reaction routes", () => {
         { option_id: "opt-2", count: 0 },
       ],
     });
+    const sentPollId = send.json().poll.id as string;
+    expect(sentPollId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
 
     await waitFor(() =>
       collector.events.some(
@@ -395,6 +484,7 @@ describe("mock poll and reaction routes", () => {
     }
     expect(pollUpdate.data.poll.votes).toEqual([]);
     expect(pollUpdate.data.poll.anonymous).toBe(true);
+    expect(pollUpdate.data.poll.id).toBe(sentPollId);
 
     const react = await app.inject({
       method: "POST",

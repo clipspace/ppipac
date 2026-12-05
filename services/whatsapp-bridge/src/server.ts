@@ -411,6 +411,8 @@ function parseReactRequest(body: unknown): ReactRequest {
     remote_id: requireString(record, "remote_id", 256),
     message_remote_id: requireString(record, "message_remote_id", 256),
     emoji,
+    // The server sends `remove` for an un-react; older servers omit it.
+    remove: optionalBoolean(record, "remove", false),
   };
 }
 

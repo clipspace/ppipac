@@ -208,11 +208,29 @@ class MockSession implements WhatsAppSession {
     };
   }
 
-  async react(_request: ReactRequest): Promise<void> {
+  async react(request: ReactRequest): Promise<void> {
     if (!this.running) {
       throw new BridgeUnavailableError("WhatsApp session is not connected", 503);
     }
-    // The fake adapter has no durable reaction state.
+    const remove = request.remove === true;
+    // Mirror Baileys: a removal is sent as an empty reaction text, so the
+    // server clears this sender's reaction instead of matching one emoji.
+    const emoji = remove ? "" : request.emoji;
+    this.later(() => {
+      if (!this.running) return;
+      this.emit({
+        type: "reaction",
+        data: {
+          chat_remote_id: request.remote_id,
+          message_remote_id: request.message_remote_id,
+          emoji,
+          sender_remote_id: MOCK_PHONE_NUMBER,
+          timestamp: nowRfc3339(),
+          from_me: true,
+          ...(remove ? { remove: true } : {}),
+        },
+      });
+    }, ECHO_DELAY_MS);
   }
 
   async vote(_request: VoteRequest): Promise<void> {
@@ -376,6 +394,10 @@ function mockMediaRef(request: SendRequest): MediaRef {
     height: null,
     duration_ms: media.duration_ms ?? null,
     thumbnail_available: false,
+    // Required by the server's MediaRef deserializer (serde has no implicit
+    // default for bools); the mock must match the upload response shape.
+    view_once: media.view_once,
+    ephemeral: false,
     ...(media.kind === "audio"
       ? {
           voice_note: media.voice_note === true,

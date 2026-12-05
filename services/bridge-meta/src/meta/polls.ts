@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import type {
   PollInput,
@@ -6,6 +6,7 @@ import type {
   PollState,
   PollVote,
 } from "../types.js";
+import { isUuid } from "../validation.js";
 
 interface LocalPollRecord {
   poll: PollState;
@@ -15,6 +16,19 @@ interface LocalPollRecord {
 }
 
 const MAX_STORED_POLLS = 500;
+
+/**
+ * The server deserializes `Poll.id` as a UUID. Meta's local polls use random
+ * ids and inbound polls use network ids, so map both to a stable v5-style UUID.
+ */
+export function pollUuid(value: string): string {
+  if (isUuid(value)) return value;
+  const digest = createHash("sha256").update(value).digest();
+  digest[6] = (digest[6]! & 0x0f) | 0x50;
+  digest[8] = (digest[8]! & 0x3f) | 0x80;
+  const hex = digest.subarray(0, 16).toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
 function messageKey(chatId: string, messageId: string): string {
@@ -48,7 +62,7 @@ export function draftPollState(input: PollInput): PollState {
   const options = uniqueOptions(input.options);
   const requestedId = input.id?.trim() ?? "";
   return {
-    id: requestedId === "" ? `local-${randomUUID()}` : requestedId,
+    id: pollUuid(requestedId === "" ? `local-${randomUUID()}` : requestedId),
     question: input.question,
     options,
     multiple: input.multiple,
@@ -244,6 +258,7 @@ export class LocalPollStore {
     if (pollId === "" || this.byId.has(pollId)) {
       pollId = `local-${randomUUID()}`;
     }
+    pollId = pollUuid(pollId);
 
     const options = uniqueOptions(input.options);
     const poll: PollState = {

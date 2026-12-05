@@ -8,6 +8,7 @@ import type {
   PollVote,
   SendPollInput,
 } from "./types.js";
+import { isUuid } from "./validation.js";
 
 /**
  * Poll helpers shared by the adapters and the HTTP layer.
@@ -31,6 +32,24 @@ export interface NormalizedPollInput {
 
 export function pollOptionId(index: number): string {
   return `opt-${index + 1}`;
+}
+
+/**
+ * Map any poll id to the server's `Poll.id` contract, which is a UUID.
+ *
+ * WhatsApp identifies a poll by its creation message id and the mock uses its
+ * own prefixed ids, none of which parse as a UUID. A v5-style UUID derived from
+ * SHA-256 keeps the mapping deterministic (the same WhatsApp poll keeps the
+ * same id across updates and reconnects) while real UUIDs pass through.
+ */
+export function pollUuid(value: string): string {
+  if (isUuid(value)) return value;
+  const digest = createHash("sha256").update(value).digest();
+  const bytes = Buffer.from(digest.subarray(0, 16));
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 export function normalizePollOptions(
@@ -66,7 +85,9 @@ export function emptyPoll(
   options: { id?: string; native: boolean } = { native: true },
 ): BridgePoll {
   return {
-    id: options.id ?? input.id,
+    // The server deserializes `Poll.id` as a UUID, so never forward a raw
+    // WhatsApp message id here.
+    id: pollUuid(options.id ?? input.id),
     question: input.question,
     options: input.options,
     multiple: input.multiple,

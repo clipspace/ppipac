@@ -1,4 +1,10 @@
-import type { Chat, Contact, GroupMetadata, WACallEvent } from "baileys";
+import type {
+  Chat,
+  Contact,
+  GroupMetadata,
+  proto,
+  WACallEvent,
+} from "baileys";
 
 import type {
   CallEventData,
@@ -6,6 +12,7 @@ import type {
   ContactEventData,
   GroupEventData,
   GroupParticipantData,
+  ReactionEventData,
 } from "../types.js";
 import { timestampToRfc3339, toE164 } from "./normalize.js";
 
@@ -34,6 +41,31 @@ export function contactEvent(contact: Partial<Contact>): ContactEventData | null
     ...(typeof contact.status === "string" && contact.status !== ""
       ? { status_text: contact.status }
       : {}),
+  };
+}
+
+/**
+ * Map one Baileys reaction update to the wire event.
+ *
+ * `from_me` is what lets the server attribute the linked account's own
+ * reactions to the local user: in a DM `reaction.key.participant` is absent and
+ * `remoteJid` is the other party, so the key alone cannot identify the sender.
+ */
+export function reactionEvent(
+  chatId: string,
+  messageId: string,
+  reaction: proto.IReaction,
+): ReactionEventData {
+  const emoji = typeof reaction.text === "string" ? reaction.text : "";
+  return {
+    chat_remote_id: chatId,
+    message_remote_id: messageId,
+    emoji,
+    sender_remote_id:
+      reaction.key?.participant ?? reaction.key?.remoteJid ?? chatId,
+    from_me: reaction.key?.fromMe === true,
+    timestamp: timestampToRfc3339(reaction.senderTimestampMs ?? Date.now()),
+    ...(emoji === "" ? { remove: true } : {}),
   };
 }
 

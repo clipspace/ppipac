@@ -10,6 +10,7 @@ import {
   normalizeDiscordPoll,
 } from "../src/adapters/discord.js";
 import { normalizeSlackMessage } from "../src/adapters/slack.js";
+import { pollUuid } from "../src/polls.js";
 import {
   normalizeMatrixMessage,
   normalizeMatrixPollStart,
@@ -94,7 +95,7 @@ describe("telegram normalization", () => {
       close_date: 1_700_003_600,
     });
     expect(poll).toMatchObject({
-      id: "poll-1",
+      id: pollUuid("poll-1"),
       question: "Lunch?",
       native: true,
       anonymous: true,
@@ -220,7 +221,7 @@ describe("discord normalization", () => {
       "poll-message-id",
     );
     expect(poll).toMatchObject({
-      id: "poll-message-id",
+      id: pollUuid("poll-message-id"),
       question: "Lunch?",
       multiple: true,
       closed: true,
@@ -364,7 +365,7 @@ describe("matrix normalization", () => {
       },
     });
     expect(poll).toMatchObject({
-      id: "$poll",
+      id: pollUuid("$poll"),
       question: "Lunch?",
       multiple: true,
       anonymous: true,

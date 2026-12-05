@@ -405,6 +405,8 @@ export interface ReactionEventData {
   sender_name?: string | null;
   timestamp: string;
   remove: boolean;
+  /** True when the bridge account itself sent the reaction. */
+  from_me?: boolean;
 }
 
 export type ReceiptStatus = "sent" | "delivered" | "read";

@@ -188,6 +188,7 @@ export class MockSession extends BaseChatSession {
       sender_remote_id: `mock-${this.context.source}-bot`,
       timestamp: nowRfc3339(),
       remove: request.remove === true,
+      from_me: true,
     });
   }
 

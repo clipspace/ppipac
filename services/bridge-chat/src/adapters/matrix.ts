@@ -591,6 +591,7 @@ export class MatrixSession extends BaseChatSession {
       sender_remote_id: sender,
       timestamp: matrixTimestamp(event),
       remove: false,
+      from_me: this.ownUserId !== null && sender === this.ownUserId,
     });
   }
 

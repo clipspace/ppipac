@@ -84,6 +84,7 @@ import {
   contactEvent,
   groupEvent,
   groupParticipant,
+  reactionEvent,
 } from "./extras.js";
 import {
   chatKindFromJid,
@@ -435,7 +436,8 @@ class BaileysSession implements WhatsAppSession {
     const sock = this.requireSocket();
     await sock.sendMessage(request.remote_id, {
       react: {
-        text: request.emoji,
+        // WhatsApp removes a reaction when the text is empty.
+        text: request.remove === true ? "" : request.emoji,
         key: this.messageKey(request.remote_id, request.message_remote_id),
       },
     });
@@ -1110,21 +1112,9 @@ class BaileysSession implements WhatsAppSession {
         continue;
       }
       const reaction = entry.reaction;
-      const emoji = typeof reaction.text === "string" ? reaction.text : "";
-      const sender =
-        reaction.key?.participant ?? reaction.key?.remoteJid ?? chatId;
       this.emit({
         type: "reaction",
-        data: {
-          chat_remote_id: chatId,
-          message_remote_id: targetId,
-          emoji,
-          sender_remote_id: sender,
-          timestamp: timestampToRfc3339(
-            reaction.senderTimestampMs ?? Date.now(),
-          ),
-          ...(emoji === "" ? { remove: true } : {}),
-        },
+        data: reactionEvent(chatId, targetId, reaction),
       });
     }
   }

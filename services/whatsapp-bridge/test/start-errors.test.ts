@@ -4,6 +4,7 @@ import type { FastifyInstance } from "fastify";
 import { BridgeUnavailableError, LockedError } from "../src/errors.js";
 import { buildServer } from "../src/server.js";
 import type { ServerClient } from "../src/server-client.js";
+import type { ReactRequest } from "../src/types.js";
 import type {
   WhatsAppAdapter,
   WhatsAppSession,
@@ -119,5 +120,68 @@ describe("start credential handling", () => {
     });
     expect(response.statusCode).toBe(200);
     expect(response.json().state).toBe("connected");
+  });
+
+  it("forwards reaction removal to the adapter", async () => {
+    const seen: ReactRequest[] = [];
+    const session: WhatsAppSession = {
+      ...fakeSession(),
+      react: async (request) => {
+        seen.push(request);
+      },
+    };
+    const app = buildServer(testConfig(), {
+      server: fakeServer(async () => null),
+      adapter: { name: "baileys", createSession: () => session },
+    });
+    apps.push(app);
+
+    const start = await app.inject({
+      method: "POST",
+      url: `/sessions/${USER_ID}/start`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: START_BODY,
+    });
+    expect(start.statusCode).toBe(200);
+
+    const remove = await app.inject({
+      method: "POST",
+      url: `/sessions/${USER_ID}/messages/react`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: {
+        remote_id: "15551234567@s.whatsapp.net",
+        message_remote_id: "remote-message-1",
+        emoji: "👍",
+        remove: true,
+      },
+    });
+    expect(remove.statusCode).toBe(200);
+
+    const add = await app.inject({
+      method: "POST",
+      url: `/sessions/${USER_ID}/messages/react`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: {
+        remote_id: "15551234567@s.whatsapp.net",
+        message_remote_id: "remote-message-2",
+        emoji: "❤️",
+      },
+    });
+    expect(add.statusCode).toBe(200);
+
+    expect(seen).toEqual([
+      {
+        remote_id: "15551234567@s.whatsapp.net",
+        message_remote_id: "remote-message-1",
+        emoji: "👍",
+        remove: true,
+      },
+      {
+        remote_id: "15551234567@s.whatsapp.net",
+        message_remote_id: "remote-message-2",
+        emoji: "❤️",
+        remove: false,
+      },
+    ]);
   });
 });

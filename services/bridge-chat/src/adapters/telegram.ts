@@ -1,4 +1,5 @@
 import { UpstreamError, UnsupportedCapabilityError } from "../errors.js";
+import { pollUuid } from "../polls.js";
 import type {
   BridgeMessage,
   ChatKind,
@@ -197,7 +198,7 @@ export function normalizeTelegramPoll(raw: unknown): Poll | null {
   }));
   const closeDate = num(record, "close_date");
   return {
-    id: pollId,
+    id: pollUuid(pollId),
     question,
     options,
     multiple: bool(record, "allows_multiple_answers") === true,
@@ -534,6 +535,7 @@ export class TelegramSession extends BaseChatSession {
         sender_name: userName,
         timestamp: at,
         remove: false,
+        from_me: this.botId !== null && userId === this.botId,
       });
     }
     for (const emoji of oldSet) {
@@ -546,6 +548,7 @@ export class TelegramSession extends BaseChatSession {
         sender_name: userName,
         timestamp: at,
         remove: true,
+        from_me: this.botId !== null && userId === this.botId,
       });
     }
   }

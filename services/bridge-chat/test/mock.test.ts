@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { pollUuid } from "../src/polls.js";
 import { buildServer } from "../src/server.js";
 import type { EventEnvelope, Source } from "../src/types.js";
 import {
@@ -235,11 +236,11 @@ describe.each(SOURCES)("mock %s adapter through the full HTTP surface", (source)
 
     await waitFor(() =>
       events(accountId, source, "poll").some(
-        (event) => event.data.poll.id === `poll-${source}`,
+        (event) => event.data.poll.id === pollUuid(`poll-${source}`),
       ),
     );
     const created = events(accountId, source, "poll").find(
-      (event) => event.data.poll.id === `poll-${source}`,
+      (event) => event.data.poll.id === pollUuid(`poll-${source}`),
     );
     expect(created?.data.poll.native).toBe(
       source === "telegram" || source === "discord" || source === "matrix",

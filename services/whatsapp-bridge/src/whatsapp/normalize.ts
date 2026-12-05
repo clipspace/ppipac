@@ -193,9 +193,12 @@ export function extractMediaInfo(content: unknown): ExtractedMediaInfo | null {
   const kind = MEDIA_KIND_BY_TYPE[type];
   if (kind === undefined) return null;
 
+  const rawMime = inner["mimetype"];
   const mimeType =
-    typeof inner["mimetype"] === "string" && inner["mimetype"].length > 0
-      ? inner["mimetype"]
+    typeof rawMime === "string" && rawMime.length > 0
+      ? // WhatsApp sends parameters such as `audio/ogg; codecs=opus`, while
+        // the server matches exact MIME types and rejects anything else.
+        (rawMime.split(";")[0]?.trim() || defaultMimeType(kind))
       : defaultMimeType(kind);
   const fileName =
     typeof inner["fileName"] === "string"

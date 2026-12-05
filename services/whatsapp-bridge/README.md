@@ -26,7 +26,7 @@ server over loopback HTTP and is never exposed to browsers.
 | POST | `/sessions/:userId/messages/edit` | Edit an outgoing message |
 | POST | `/sessions/:userId/messages/delete` | Delete an outgoing message |
 | POST | `/sessions/:userId/messages/read` | Mark messages read (receipts) |
-| POST | `/sessions/:userId/messages/react` | Send/remove a reaction (`emoji: ""` removes) |
+| POST | `/sessions/:userId/messages/react` | Send/remove a reaction (`emoji: ""` or `remove: true` removes) |
 | POST | `/sessions/:userId/messages/vote` | Native poll vote (always `409 unsupported_capability`) |
 | POST | `/sessions/:userId/messages/poll/close` | Native poll close (always `409 unsupported_capability`) |
 | GET | `/sessions/:userId/profile-picture?remote_id=…` | Profile picture URL, or `null` |
@@ -53,6 +53,11 @@ optional `poll`:
 Poll sends return the normal `{remote_message_id, timestamp}` plus a canonical
 `poll` with stable option ids (`opt-1`, `opt-2`, …) and zeroed `totals`. Media
 additions accept `voice_note` (push-to-talk) and `duration_ms` for audio.
+
+This bridge implements the legacy user-level protocol only
+(`/sessions/:userId/*`); the server's account-scoped
+`/accounts/:accountId/*` protocol is served by the chat/meta bridges, because
+WhatsApp sessions are still paired per user.
 
 Errors use `{ "error": { "code": "…", "message": "…" } }`; JSON bodies are
 limited to 2 MiB. Errors include `unsupported_capability` (409) for actions
@@ -82,8 +87,26 @@ content, or media bytes). Run with `LOG_LEVEL=info` in production: Baileys
 ## Events
 
 Events are posted to `event_url` as
-`{type, user_id, event_id, timestamp, data}` with at-least-once delivery and
-stable `event_id` retries. Existing event types keep their shape; the beta
+
+```json
+{
+  "type": "message",
+  "user_id": "2f1c…",
+  "account_id": null,
+  "source": "whatsapp",
+  "event_id": "01J…",
+  "timestamp": "2026-12-04T14:00:00.000Z",
+  "data": {}
+}
+```
+
+`account_id` and `source` are the beta routing fields: WhatsApp sessions are
+still user-level (legacy) on this bridge, so every envelope carries
+`account_id: null` and `source: "whatsapp"`, which is exactly the combination
+the server accepts for its WhatsApp bridge token (any other `source` on a
+legacy event is rejected). Delivery is at-least-once with stable `event_id`
+retries; `event_id` is a UUID, so it always satisfies the server's
+`[A-Za-z0-9._:-]{8,200}` rule. Existing event types keep their shape; the beta
 additions are additive.
 
 | Type | Data |
@@ -91,7 +114,7 @@ additions are additive.
 | `qr`, `connection`, `chat`, `contacts`, `history` | existing |
 | `message` | existing; polls add `kind: "poll"` + `poll`; ephemeral messages add `ephemeral`, `expires_at`; `starred` when known |
 | `message_update`, `message_delete` | existing (edits/replies map through `reply_to_remote_id`/`chat_remote_id`) |
-| `reaction` | existing; now also emitted when sending is not required |
+| `reaction` | existing; now also emitted when sending is not required; `from_me` marks the linked account's own reactions |
 | `receipt`, `presence`, `typing` | existing |
 | `poll` | poll state (`chat_remote_id`, `message_remote_id`, `poll`) |
 | `poll_update` | ballot tally after a WhatsApp user votes |
@@ -110,7 +133,9 @@ contacts add `avatar_url`/`status_text` when WhatsApp supplies them.
   more than 12 options.
 - **Receive:** `pollCreationMessage`, `…V2`, `…V3` are normalized to the generic
   `Poll` shape; option ids are stable and SHA-256(option text) is used to map
-  encrypted ballots back to options.
+  encrypted ballots back to options. The server deserializes `Poll.id` as a
+  UUID, so the WhatsApp poll message id (and mock ids) are mapped to a stable
+  UUID deterministically; real UUIDs sent by the server pass through unchanged.
 - **Votes:** `pollUpdateMessage` ballots are decrypted with the poll creation
   message secret and applied one ballot per voter. `poll_update` carries the new
   totals. If a poll was created before this session cached its message secret,
@@ -141,16 +166,34 @@ timer expires; the server should hide messages at `expires_at`.
 ## Voice notes
 
 Outgoing audio can set `voice_note: true` (Baileys `ptt`) and `duration_ms`
-(the wire `seconds` field). Incoming audio exposes `media.duration_ms` and, when
-present, `media.voice_note` and a base64 `media.waveform`. The server's media
-upload form receives `voice_note`/`waveform` fields; servers that predate them
-ignore the extra fields.
+(the wire `seconds` field). No waveform is attached to outgoing voice notes:
+Baileys does not generate one and decoding the audio would require an extra
+dependency, so the bridge sends none rather than a fabricated one.
+
+Incoming audio exposes `media.duration_ms` and `media.voice_note`. When
+WhatsApp supplied a waveform, the bridge converts the base64 byte string to the
+server's peak list (integers clamped to 0-100) and uploads it as a JSON array —
+`POST /internal/users/:userId/media` parses the field with
+`serde_json::from_str::<Vec<u32>>`, so a base64 value would make the upload
+fail with `400`. `media.waveform` in events is the peak array the server
+returns; when the legacy upload route drops it (it parses the field but stores
+`None`), the bridge re-attaches the peaks it computed, just like `voice_note`.
+The bridge never invents a waveform or a transcript.
+Transcription stays server-owned (`transcription`/`transcription_status`); the
+bridge emits no transcription fields at all.
 
 ## Statuses, channels, groups, avatars, archive, and calls
 
-- **Statuses/stories:** live `status@broadcast` messages are emitted as `status`
-  with freshly archived media. History statuses are not replayed. Status votes
-  are ignored.
+- **Statuses/stories (receive):** live `status@broadcast` messages are emitted
+  as `status` with freshly archived media (`forceMedia`, so the bytes are saved
+  before the 24-hour window closes). History statuses are not replayed. Status
+  votes are ignored. See "Known server-side gaps" below: the server does not
+  accept the `status` event type yet.
+- **Statuses (send):** not exposed. There is no status route on the bridge, and
+  Baileys only fans a status out to recipients when the caller passes a
+  `statusJidList` of the viewer set, which this bridge cannot derive. The
+  WhatsApp capability matrix does not advertise status posting, so the UI must
+  not offer it.
 - **Channels/newsletters:** messages from `@newsletter` chats flow as normal
   messages with `chat.kind: "channel"`; reaction/view/participant/settings
   updates are emitted as `newsletter`. Channel media is archived like chat media.
@@ -167,6 +210,41 @@ ignore the extra fields.
 - **Calls:** only signalling (`offer`, `ringing`, `accept`, `reject`, …) is
   emitted as `call`. There is no call audio, recording, dialing, or answering.
   Do not advertise calls as supported.
+
+## Known server-side gaps (beta)
+
+Reported here because the fix belongs to `apps/server` (out of this bridge's
+ownership):
+
+1. **`status`, `call`, `group`, `newsletter` events are rejected.** The event
+   route in `apps/server/src/api/mod.rs` accepts `qr`, `connection`, `chat`,
+   `message`, `message_update`, `message_delete`, `reaction`, `receipt`,
+   `presence`, `typing`, `poll`, `poll_update`, `contacts`, and `history`, then
+   answers `400 unknown bridge event type` for everything else. Those four types
+   are emitted by this bridge (documented above) and are dropped by the
+   dispatcher as non-retryable, with a warning that carries routing metadata
+   only.
+2. **Native polls need an account-owned chat.** The server computes
+   `native = capabilities.native_polls && account.is_some()`, so on legacy
+   WhatsApp chats (`account_id: null`) it sends a local-poll text summary
+   instead of the `poll` payload, and the bridge's native
+   `pollCreationMessage` send is never reached from the UI.
+3. **`voice_note` is dropped by the upload route.** The server's `MediaRef` has
+   no `voice_note` column and `parse_upload` ignores the field. The bridge still
+   sends it and re-attaches it on `message` events (unknown media fields are
+   ignored by serde), so nothing fails; the flag simply has no server-side
+   storage yet.
+4. **Waveform persistence.** The server parses `waveform` as `Vec<u32>` JSON,
+   but the legacy `/internal/users/:userId/media` route stores `None`. The
+   bridge now uploads a JSON peak array (older bridge builds sent base64 and
+   failed with `400 invalid waveform JSON`) and re-attaches the peaks to the
+   event, so clients still receive them; only server-side persistence is
+   missing.
+5. **Native poll totals are recomputed from votes.** `UserStorage::set_poll`
+   calls `Poll::recompute_totals()`, which derives `totals` only from `votes`.
+   WhatsApp polls are anonymous, so the bridge deliberately keeps `votes`
+   empty and sends aggregate `totals`; the server then stores every total as
+   zero. Fixing this needs the server to trust bridge totals for native polls.
 
 ## Mock adapter
 

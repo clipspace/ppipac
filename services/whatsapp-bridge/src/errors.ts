@@ -61,9 +61,26 @@ export class InternalError extends BridgeError {
   }
 }
 
-/** Never include credentials, message content, or tokens in error logs. */
+/**
+ * Loggable error text.
+ *
+ * Never includes credentials or message content, and anything that looks like
+ * a URL is redacted first: WhatsApp media URLs carry short-lived path tokens,
+ * so they must not reach the log file. Output is length-capped so a hostile
+ * payload cannot flood the logs.
+ */
 export function safeErrorMessage(error: unknown): string {
-  if (error instanceof BridgeError) return `${error.code}: ${error.message}`;
-  if (error instanceof Error) return error.message;
-  return "unknown error";
+  const raw =
+    error instanceof BridgeError
+      ? `${error.code}: ${error.message}`
+      : error instanceof Error
+        ? error.message
+        : "unknown error";
+  return redactUrls(raw).slice(0, 500);
+}
+
+const URL_PATTERN = /\b[a-z][a-z0-9+.-]*:\/\/\S+/gi;
+
+function redactUrls(value: string): string {
+  return value.replace(URL_PATTERN, "[url-redacted]");
 }

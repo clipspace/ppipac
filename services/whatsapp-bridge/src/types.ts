@@ -90,6 +90,8 @@ export interface ReactRequest {
   message_remote_id: string;
   /** Empty string removes the current reaction. */
   emoji: string;
+  /** The server asks to remove `emoji` instead of adding it. */
+  remove?: boolean;
 }
 
 export interface VoteRequest {
@@ -150,6 +152,9 @@ export interface MediaRef {
   height: number | null;
   duration_ms: number | null;
   thumbnail_available: boolean;
+  /** Server media flags; required by the server's MediaRef deserializer. */
+  view_once: boolean;
+  ephemeral: boolean;
   /** Audio only: the sender used the voice-note (push-to-talk) recorder. */
   voice_note?: boolean;
   /**
@@ -301,6 +306,8 @@ export interface ReactionEventData {
   sender_name?: string;
   timestamp: string;
   remove?: boolean;
+  /** True when the linked account itself sent the reaction. */
+  from_me: boolean;
 }
 
 export interface PollEventData {

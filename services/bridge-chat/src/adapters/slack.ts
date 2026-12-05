@@ -515,6 +515,7 @@ export class SlackSession extends BaseChatSession {
       sender_remote_id: userId,
       timestamp: isoFromUnix(num(event, "event_ts") ?? Date.parse(str(event, "event_ts") ?? "")),
       remove,
+      from_me: this.botUserId !== null && userId === this.botUserId,
     });
   }
 

@@ -1,4 +1,7 @@
+import { createHash } from "node:crypto";
+
 import { nowRfc3339 } from "./util.js";
+import { isUuid } from "./validation.js";
 import type {
   Poll,
   PollInput,
@@ -17,6 +20,22 @@ export interface NormalizedPollInput {
   expires_at: string | null;
 }
 
+/**
+ * Map any network poll id to the server's `Poll.id` contract, which is a UUID.
+ *
+ * Telegram/Discord/Slack/Matrix all identify a poll by a network message or
+ * event id that is not a UUID. Deriving a stable v5-style UUID from SHA-256
+ * keeps the same poll id across updates and reconnects; real UUIDs pass through.
+ */
+export function pollUuid(value: string): string {
+  if (isUuid(value)) return value;
+  const digest = createHash("sha256").update(value).digest();
+  digest[6] = (digest[6]! & 0x0f) | 0x50;
+  digest[8] = (digest[8]! & 0x3f) | 0x80;
+  const hex = digest.subarray(0, 16).toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
 export function normalizePollOptions(
   options: Array<string | PollInputOption>,
 ): PollOption[] {
@@ -33,7 +52,7 @@ export function normalizePollOptions(
 
 export function normalizePollInput(input: PollInput, fallbackId: string): NormalizedPollInput {
   return {
-    id: input.id ?? fallbackId,
+    id: pollUuid(input.id ?? fallbackId),
     question: input.question,
     options: normalizePollOptions(input.options),
     multiple: input.multiple ?? false,
@@ -48,7 +67,7 @@ export function emptyPoll(
   pollId: string = input.id,
 ): Poll {
   return {
-    id: pollId,
+    id: pollUuid(pollId),
     question: input.question,
     options: input.options,
     multiple: input.multiple,

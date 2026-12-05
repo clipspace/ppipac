@@ -7,6 +7,7 @@ import {
   emptyPoll,
   normalizePollInput,
   normalizePollOptions,
+  pollUuid,
 } from "../src/polls.js";
 import { normalizeTelegramPoll } from "../src/adapters/telegram.js";
 import { normalizeDiscordPoll } from "../src/adapters/discord.js";
@@ -39,7 +40,7 @@ describe("poll input normalization", () => {
       "fallback",
     );
     expect(input).toMatchObject({
-      id: "local-1",
+      id: pollUuid("local-1"),
       question: "Lunch?",
       multiple: true,
       anonymous: false,
@@ -131,7 +132,7 @@ describe("native poll mapping", () => {
       },
       "msg-1",
     );
-    expect(poll?.id).toBe("msg-1");
+    expect(poll?.id).toBe(pollUuid("msg-1"));
     expect(poll?.closed).toBe(false);
     expect(poll?.totals).toEqual([
       { option_id: "a", count: 0 },

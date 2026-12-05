@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { parseCredentials } from "../src/credentials.js";
+import { pollUuid } from "../src/meta/polls.js";
 import { UnsupportedCapabilityError } from "../src/errors.js";
 import type {
   GraphAttachmentInput,
@@ -321,8 +322,8 @@ describe("Facebook Messenger send adapter", () => {
     expect(message["text"]).toContain("1. Pizza");
     expect(message["text"]).toContain("never synced to Meta");
     expect(message["quick_replies"]).toMatchObject([
-      { payload: "ppipac-poll:local-poll-1:opt-1" },
-      { payload: "ppipac-poll:local-poll-1:opt-2" },
+      { payload: `ppipac-poll:${pollUuid("local-poll-1")}:opt-1` },
+      { payload: `ppipac-poll:${pollUuid("local-poll-1")}:opt-2` },
     ]);
   });
 

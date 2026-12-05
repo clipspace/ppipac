@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { safeErrorMessage } from "./errors.js";
 import type {
   BridgeEventDataMap,
   BridgeEventType,
@@ -223,7 +224,7 @@ export class EventDispatcher {
           userId: task.envelope.user_id,
           status,
           failures: task.failures,
-          error: error === null ? null : error instanceof Error ? error.message : "unknown",
+          error: error === null ? null : safeErrorMessage(error),
         },
         "event delivery failed permanently",
       );

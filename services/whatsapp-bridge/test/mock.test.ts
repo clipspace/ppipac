@@ -132,6 +132,98 @@ describe("mock adapter through Fastify inject", () => {
   });
 });
 
+describe("mock adapter reactions", () => {
+  const REACTION_USER_ID = "2f1c0000-0000-4000-8000-000000000012";
+
+  it("echoes an added and a removed reaction", async () => {
+    const start = await app.inject({
+      method: "POST",
+      url: `/sessions/${REACTION_USER_ID}/start`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: { event_url: collector.url, internal_base_url: collector.url },
+    });
+    expect(start.statusCode).toBe(200);
+    await waitFor(() =>
+      collector.events.some(
+        (event) =>
+          isType(event, "connection") &&
+          event.data.state === "connected" &&
+          event.user_id === REACTION_USER_ID,
+      ),
+    );
+
+    const add = await app.inject({
+      method: "POST",
+      url: `/sessions/${REACTION_USER_ID}/messages/react`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: {
+        remote_id: "15551234567@s.whatsapp.net",
+        message_remote_id: "mock-message-1",
+        emoji: "👍",
+      },
+    });
+    expect(add.statusCode).toBe(200);
+
+    await waitFor(() =>
+      collector.events.some(
+        (event) =>
+          isType(event, "reaction") &&
+          event.user_id === REACTION_USER_ID &&
+          event.data.message_remote_id === "mock-message-1" &&
+          !event.data.remove,
+      ),
+    );
+    const added = collector.events.find(
+      (event) =>
+        isType(event, "reaction") &&
+        event.user_id === REACTION_USER_ID &&
+        event.data.message_remote_id === "mock-message-1" &&
+        !event.data.remove,
+    );
+    if (added === undefined || !isType(added, "reaction")) {
+      throw new Error("missing added reaction event");
+    }
+    expect(added.data.emoji).toBe("👍");
+    expect(added.data.from_me).toBe(true);
+
+    const remove = await app.inject({
+      method: "POST",
+      url: `/sessions/${REACTION_USER_ID}/messages/react`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: {
+        remote_id: "15551234567@s.whatsapp.net",
+        message_remote_id: "mock-message-1",
+        emoji: "👍",
+        remove: true,
+      },
+    });
+    expect(remove.statusCode).toBe(200);
+
+    await waitFor(() =>
+      collector.events.some(
+        (event) =>
+          isType(event, "reaction") &&
+          event.user_id === REACTION_USER_ID &&
+          event.data.message_remote_id === "mock-message-1" &&
+          event.data.remove === true,
+      ),
+    );
+    const removed = collector.events.find(
+      (event) =>
+        isType(event, "reaction") &&
+        event.user_id === REACTION_USER_ID &&
+        event.data.message_remote_id === "mock-message-1" &&
+        event.data.remove === true,
+    );
+    if (removed === undefined || !isType(removed, "reaction")) {
+      throw new Error("missing removed reaction event");
+    }
+    // Baileys sends an empty reaction text to remove; the server clears the
+    // sender's reactions when it sees this shape.
+    expect(removed.data.emoji).toBe("");
+  });
+});
+
 describe("mock adapter voice notes", () => {
   const VOICE_USER_ID = "2f1c0000-0000-4000-8000-000000000011";
 
@@ -196,6 +288,9 @@ describe("mock adapter voice notes", () => {
       kind: "audio",
       duration_ms: 7_000,
       voice_note: true,
+      // Required by the server's MediaRef deserializer.
+      view_once: true,
+      ephemeral: false,
     });
 
     await app.inject({

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { EventDispatcher, createEventEnvelope, type LoggerLike } from "../src/events.js";
+import { safeErrorMessage } from "../src/errors.js";
 import { HttpServerClient } from "../src/server-client.js";
 import { buildServer } from "../src/server.js";
 import {
@@ -124,6 +125,21 @@ describe("token and redirect handling", () => {
     expect(logs).not.toContain("secret-token-value");
     expect(logs).not.toContain("private message body");
     expect(logs).not.toContain("15551234567@s.whatsapp.net");
+  });
+
+  it("redacts URLs and caps length in logged error messages", () => {
+    const withUrl = new Error(
+      "failed to download media from https://mmg.whatsapp.net/v/abc123?hash=secret-token",
+    );
+    const logged = safeErrorMessage(withUrl);
+    expect(logged).not.toContain("mmg.whatsapp.net");
+    expect(logged).not.toContain("secret-token");
+    expect(logged).toContain("[url-redacted]");
+
+    expect(safeErrorMessage(new Error("x".repeat(5_000))).length).toBeLessThanOrEqual(
+      500,
+    );
+    expect(safeErrorMessage("not an error")).toBe("unknown error");
   });
 });
 

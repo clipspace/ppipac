@@ -47,7 +47,8 @@ export async function uploadIncomingMedia(
   userId: string,
   media: IncomingMediaUpload,
 ): Promise<MediaRef> {
-  return server.uploadMedia(internalBaseUrl, userId, {
+  const peaks = waveformPeaks(media.info.waveform);
+  const uploaded = await server.uploadMedia(internalBaseUrl, userId, {
     buffer: media.buffer,
     kind: media.info.kind,
     mimeType: media.info.mimeType,
@@ -59,10 +60,22 @@ export async function uploadIncomingMedia(
     ...(media.info.voiceNote !== undefined
       ? { voiceNote: media.info.voiceNote }
       : {}),
-    ...(media.info.waveform !== undefined
-      ? { waveform: media.info.waveform }
-      : {}),
+    ...(peaks !== null ? { waveform: peaks } : {}),
   });
+  // The server's MediaRef has no voice_note column and its legacy upload route
+  // drops the waveform, so the bridge re-attaches what it already knows from
+  // the wire message. The server ignores unknown media fields, and the mock
+  // adapter reports the same shape.
+  if (media.info.kind !== "audio") return uploaded;
+  const missingWaveform =
+    uploaded.waveform === undefined || uploaded.waveform === null;
+  return {
+    ...uploaded,
+    ...(media.info.voiceNote !== undefined
+      ? { voice_note: media.info.voiceNote }
+      : {}),
+    ...(missingWaveform && peaks !== null ? { waveform: peaks } : {}),
+  };
 }
 
 /** Fetch bytes for an outgoing message and prefer the server's content type. */
