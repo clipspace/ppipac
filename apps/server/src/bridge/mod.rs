@@ -419,6 +419,27 @@ impl BridgeClient {
         .await
     }
 
+    /// Legacy WhatsApp session reaction (chats without a bridge account).
+    pub async fn react(
+        &self,
+        user_id: Uuid,
+        remote_id: &str,
+        message_remote_id: &str,
+        emoji: &str,
+        remove: bool,
+    ) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.session_path(user_id, "messages/react"),
+            &ReactRequest {
+                remote_id,
+                message_remote_id,
+                emoji,
+                remove,
+            },
+        )
+        .await
+    }
+
     pub async fn react_account(
         &self,
         account_id: Uuid,

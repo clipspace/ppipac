@@ -113,6 +113,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/messages/{id}/reveal", post(reveal_message))
         .route("/messages/{id}/viewed", post(mark_viewed))
         .route("/messages/{id}/star", post(star_message))
+        .route("/messages/{id}/react", post(react_message))
         .route("/messages/{id}/forward", post(forward_message))
         .route("/messages/{id}/transcript", get(message_transcript))
         .route("/messages/{id}/poll", get(get_message_poll))
@@ -951,6 +952,8 @@ struct MessagesQuery {
     before: Option<Uuid>,
     limit: Option<u32>,
     include_deleted: Option<String>,
+    /// Restrict the page to one network thread. Requires `threads`.
+    thread_id: Option<String>,
 }
 
 async fn list_messages(
@@ -960,13 +963,27 @@ async fn list_messages(
     Query(query): Query<MessagesQuery>,
 ) -> Result<Json<crate::models::MessagePage>, AppError> {
     let storage = state.storage_for(&session.user).await?;
-    load_chat(&storage, id).await?;
+    let chat = load_chat(&storage, id).await?;
+    let thread_id = query.thread_id.as_deref().map(str::trim);
+    if let Some(thread_id) = thread_id {
+        if thread_id.is_empty() || thread_id.chars().count() > 256 {
+            return Err(AppError::bad_request("invalid thread_id"));
+        }
+        let (_source, _account, capabilities) =
+            chat_capabilities(&state, session.user.id, &chat).await?;
+        if !capabilities.threads {
+            return Err(AppError::unsupported_capability(
+                "this source does not support threads",
+            ));
+        }
+    }
     let page = storage
         .list_messages(
             id,
             query.before,
             query.limit.unwrap_or(50),
             parse_optional_flag(query.include_deleted.as_deref()),
+            thread_id,
         )
         .await?;
     Ok(Json(page))
@@ -1026,6 +1043,8 @@ async fn send_message(
             return Err(AppError::bad_request("invalid thread_id"));
         }
     }
+    // Normalize thread id so it matches the trimmed `thread_id` filter on read.
+    let thread_id = input.thread_id.as_deref().map(str::trim).map(str::to_owned);
     if input.poll.is_some() && !capabilities.supports_polls() {
         return Err(AppError::unsupported_capability(
             "this source does not support polls",
@@ -1110,7 +1129,7 @@ async fn send_message(
             status: DeliveryStatus::Pending,
             raw_metadata: None,
             poll: poll.clone(),
-            thread_id: input.thread_id.clone(),
+            thread_id: thread_id.clone(),
             source,
             account_id: chat.account_id,
         })
@@ -1141,7 +1160,7 @@ async fn send_message(
                 media: media_payload,
                 poll: poll_payload,
                 reply_to: reply_to_remote_id,
-                thread_id: input.thread_id.clone(),
+                thread_id: thread_id.clone(),
             };
             state
                 .bridge_for(account.source)
@@ -2064,6 +2083,92 @@ async fn star_message(
 }
 
 #[derive(Debug, Deserialize)]
+struct ReactInput {
+    emoji: String,
+    /// `true` removes the reaction, `false` adds it. Omit to toggle.
+    #[serde(default)]
+    remove: Option<bool>,
+}
+
+async fn react_message(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<ReactInput>,
+) -> Result<Json<Message>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let message = load_message(&storage, id).await?;
+    if message.deleted {
+        return Err(AppError::bad_request(
+            "deleted messages cannot be reacted to",
+        ));
+    }
+    let chat = load_chat(&storage, message.chat_id).await?;
+    let (source, account, capabilities) = chat_capabilities(&state, session.user.id, &chat).await?;
+    if !capabilities.reactions {
+        return Err(AppError::unsupported_capability(
+            "this source does not support reactions",
+        ));
+    }
+
+    let emoji = input.emoji.trim();
+    if emoji.is_empty() || emoji.chars().count() > 64 {
+        return Err(AppError::bad_request("invalid emoji"));
+    }
+    let user_id = session.user.id.to_string();
+    let already_reacted = message
+        .reactions
+        .iter()
+        .any(|reaction| reaction.sender_id == user_id && reaction.emoji == emoji);
+    let remove = input.remove.unwrap_or(already_reacted);
+
+    let mut reactions = message.reactions;
+    reactions.retain(|reaction| !(reaction.sender_id == user_id && reaction.emoji == emoji));
+    if !remove {
+        reactions.push(crate::models::Reaction {
+            emoji: emoji.to_owned(),
+            sender_id: user_id,
+            timestamp: now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        });
+    }
+    let value = serde_json::to_value(&reactions)
+        .map_err(|error| AppError::internal(format_args!("invalid reactions: {error}")))?;
+    storage.set_reactions(message.id, &value).await?;
+
+    // The local state is authoritative for this client; a bridge failure is
+    // logged rather than turning a successful local reaction into an error.
+    if let Some(remote_id) = chat.remote_id.as_deref() {
+        if let Some(message_remote_id) = storage.get_remote_id(message.id).await? {
+            let result = if let Some(account) = account.as_ref() {
+                state
+                    .bridge_for(source)
+                    .react_account(account.id, remote_id, &message_remote_id, emoji, remove)
+                    .await
+            } else {
+                state
+                    .bridge
+                    .react(
+                        session.user.id,
+                        remote_id,
+                        &message_remote_id,
+                        emoji,
+                        remove,
+                    )
+                    .await
+            };
+            if let Err(error) = result {
+                let error: AppError = error.into();
+                tracing::debug!(code = error.code(), "bridge reaction failed");
+            }
+        }
+    }
+
+    let message = load_message(&storage, message.id).await?;
+    broadcast_message(&state, session.user.id, "message.updated", &message);
+    Ok(Json(message))
+}
+
+#[derive(Debug, Deserialize)]
 struct ForwardInput {
     chat_id: Uuid,
 }
@@ -2751,6 +2856,10 @@ struct ReactionEvent {
     timestamp: String,
     #[serde(default)]
     remove: bool,
+    /// Bridge marks reactions the account itself sent. Stored under the local
+    /// user id so they dedupe with locally-added reactions.
+    #[serde(default)]
+    from_me: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -3303,14 +3412,44 @@ async fn handle_reaction(
         .await?
         .ok_or_else(|| AppError::not_found("message not found"))?;
 
+    // A reaction we sent ourselves must be stored under our local user id, not
+    // a network sender id, so it dedupes with locally-added reactions and can
+    // be removed again. Bridges flag this with `from_me`; account bridges that
+    // echo the bot's own reaction without the flag are caught by matching the
+    // account's remote id.
+    let sender_id = if event.from_me
+        || reaction_from_own_account(state, user_id, context, &event.sender_remote_id).await?
+    {
+        user_id.to_string()
+    } else {
+        event.sender_remote_id.clone()
+    };
+
+    // An empty emoji only means "remove" (WhatsApp's wire format); adding an
+    // empty reaction would create a blank chip, so ignore it.
+    if !event.remove && event.emoji.is_empty() {
+        return Ok(());
+    }
+
     let mut reactions = message.reactions;
+    // WhatsApp removes a reaction by sending an empty emoji; the bridge cannot
+    // know which emoji was previously set, so a removal with no emoji clears
+    // every reaction from that sender. A removal that names the emoji (local
+    // toggle or an account bridge echoing a delete) only drops that one.
+    let remove_all_for_sender = event.remove && event.emoji.is_empty();
     reactions.retain(|reaction| {
-        !(reaction.sender_id == event.sender_remote_id && reaction.emoji == event.emoji)
+        if reaction.sender_id != sender_id {
+            return true;
+        }
+        if remove_all_for_sender {
+            return false;
+        }
+        reaction.emoji != event.emoji
     });
     if !event.remove {
         reactions.push(crate::models::Reaction {
             emoji: event.emoji,
-            sender_id: event.sender_remote_id,
+            sender_id,
             timestamp: event.timestamp,
         });
     }
@@ -3321,6 +3460,27 @@ async fn handle_reaction(
     let message = load_message(storage, message.id).await?;
     broadcast_message(state, user_id, "message.updated", &message);
     Ok(())
+}
+
+/// True when this reaction's sender is the bridge account itself, i.e. our own
+/// reaction echoed back. Matches the account's `remote_account_id`.
+async fn reaction_from_own_account(
+    state: &AppState,
+    user_id: Uuid,
+    context: EventContext,
+    sender_remote_id: &str,
+) -> Result<bool, AppError> {
+    let Some(account_id) = context.account_id else {
+        return Ok(false);
+    };
+    if sender_remote_id.is_empty() {
+        return Ok(false);
+    }
+    let account = state.db.get_bridge_account(user_id, account_id).await?;
+    Ok(account
+        .as_ref()
+        .and_then(|account| account.remote_account_id.as_deref())
+        .is_some_and(|remote_account_id| remote_account_id == sender_remote_id))
 }
 
 async fn handle_receipt(
@@ -6152,5 +6312,863 @@ mod tests {
             }
         }
         assert!(saw_qr);
+    }
+    /* ----------------------------------------------------------------- */
+    /* Reaction + thread integration tests                               */
+    /* ----------------------------------------------------------------- */
+
+    async fn seed_threaded_message(
+        storage: &UserStorage,
+        chat_id: Uuid,
+        remote_id: &str,
+        text: &str,
+        thread_id: Option<&str>,
+        timestamp: DateTime<Utc>,
+        source: Source,
+    ) -> Message {
+        storage
+            .insert_message(NewMessage {
+                id: None,
+                chat_id,
+                remote_id: Some(remote_id.to_owned()),
+                sender_id: Some("bob".to_owned()),
+                sender_name: Some("Bob".to_owned()),
+                direction: Direction::Incoming,
+                kind: MessageKind::Text,
+                text: Some(text.to_owned()),
+                media_id: None,
+                timestamp,
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Delivered,
+                raw_metadata: None,
+                poll: None,
+                thread_id: thread_id.map(str::to_owned),
+                source,
+                account_id: None,
+            })
+            .await
+            .expect("message")
+    }
+
+    fn count_message_updated(
+        rx: &mut tokio::sync::broadcast::Receiver<crate::ws::ServerEvent>,
+        message_id: Uuid,
+    ) -> usize {
+        let mut count = 0;
+        while let Ok(event) = rx.try_recv() {
+            let payload: Value = serde_json::from_str(&event.payload).expect("json");
+            if payload["type"] == "message.updated"
+                && payload["data"]["message"]["id"] == message_id.to_string()
+            {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    #[tokio::test]
+    async fn react_add_then_toggle_removes_and_emits_message_updated() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "alice").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat_source(&storage, "Reactions", Source::Discord).await;
+        let message = seed_message(&storage, chat.id, "remote-1", "hi").await;
+
+        let mut rx = server.state.ws.subscribe();
+
+        // Add a reaction (toggle when `remove` omitted; nothing present -> add).
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/react", message.id),
+                &json!({"emoji": "👍"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reactions = body["reactions"].as_array().expect("reactions");
+        assert_eq!(reactions.len(), 1, "{body}");
+        assert_eq!(reactions[0]["emoji"], "👍");
+        assert_eq!(reactions[0]["sender_id"], user.id.to_string());
+        assert!(
+            count_message_updated(&mut rx, message.id) >= 1,
+            "message.updated not emitted on add"
+        );
+
+        // Toggle (omit `remove`) removes it.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/react", message.id),
+                &json!({"emoji": "👍"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            body["reactions"].as_array().expect("reactions").is_empty(),
+            "{body}"
+        );
+        assert!(
+            count_message_updated(&mut rx, message.id) >= 1,
+            "message.updated not emitted on toggle-remove"
+        );
+    }
+
+    #[tokio::test]
+    async fn react_explicit_remove_flag_adds_and_removes_without_duplicates() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "cara").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat_source(&storage, "Reactions", Source::Discord).await;
+        let message = seed_message(&storage, chat.id, "remote-1", "hi").await;
+        let url = format!("/api/v1/messages/{}/react", message.id);
+
+        // remove=false adds.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"emoji": "🎉", "remove": false}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["reactions"].as_array().unwrap().len(), 1);
+
+        // remove=false again does not duplicate.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"emoji": "🎉", "remove": false}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reactions = body["reactions"].as_array().unwrap();
+        assert_eq!(reactions.len(), 1, "duplicate reaction added: {body}");
+        assert_eq!(reactions[0]["sender_id"], user.id.to_string());
+
+        // remove=true removes.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"emoji": "🎉", "remove": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["reactions"].as_array().unwrap().is_empty(), "{body}");
+
+        // remove=true when nothing present is a no-op.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"emoji": "🎉", "remove": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["reactions"].as_array().unwrap().is_empty(), "{body}");
+
+        // A different emoji from the same user is independent.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"emoji": "🎉", "remove": false}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"emoji": "🔥", "remove": false}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["reactions"].as_array().unwrap().len(), 2, "{body}");
+    }
+
+    #[tokio::test]
+    async fn reacting_to_deleted_message_is_400() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "dan").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat_source(&storage, "Reactions", Source::Discord).await;
+        let message = seed_message(&storage, chat.id, "remote-1", "hi").await;
+        storage
+            .mark_deleted(message.id, None)
+            .await
+            .expect("delete");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/react", message.id),
+                &json!({"emoji": "👍"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    #[tokio::test]
+    async fn reacting_with_empty_or_oversized_emoji_is_400() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "erin").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat_source(&storage, "Reactions", Source::Discord).await;
+        let message = seed_message(&storage, chat.id, "remote-1", "hi").await;
+        let url = format!("/api/v1/messages/{}/react", message.id);
+
+        let oversized = "x".repeat(65);
+        for bad in ["", "   ", "\t\n", oversized.as_str()] {
+            let (status, body) = server
+                .json(json_request(
+                    Method::POST,
+                    &url,
+                    &json!({"emoji": bad}),
+                    Some(&token),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "emoji={bad:?} -> {body}");
+        }
+
+        // No reaction should have been recorded.
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            body["messages"][0]["reactions"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "{body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn reacting_on_source_without_reaction_capability_is_409() {
+        // Reactions can be disabled per account; construct such a chat and
+        // verify capability enforcement (409 unsupported_capability).
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "fay").await;
+        let caps = Capabilities {
+            reactions: false,
+            ..Capabilities::FULL
+        };
+        let account = make_account(&server, user.id, Source::Discord, caps).await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: None,
+                title: "No reactions".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Discord,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        let message = seed_message(&storage, chat.id, "remote-1", "hi").await;
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/react", message.id),
+                &json!({"emoji": "👍"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability", "{body}");
+    }
+
+    /// Seeds a chat with interleaved threads. Returns `(chat, t1_ids_newest_first, total)`.
+    async fn seed_thread_set(storage: &UserStorage, source: Source) -> (Chat, Vec<Uuid>, usize) {
+        let chat = seed_chat_source(storage, "Threads", source).await;
+        let base = now();
+        let mk = |i: i64, thread: Option<&str>, tag: &str| {
+            (
+                thread.map(str::to_owned),
+                format!("{tag}-{i}"),
+                base + chrono::Duration::milliseconds(i),
+            )
+        };
+        let mut plan = Vec::new();
+        // t1 has 3 messages, t2 has 2, plus 1 unthreaded.
+        for i in 0..3 {
+            plan.push(mk(2 * i, Some("t1"), "t1"));
+        }
+        for i in 0..2 {
+            plan.push(mk(2 * i + 1, Some("t2"), "t2"));
+        }
+        plan.push(mk(100, None, "none"));
+        plan.sort_by_key(|(_, _, ts)| *ts);
+        let total = plan.len();
+        let mut t1_ids = Vec::new();
+        for (idx, (thread, tag, ts)) in plan.iter().enumerate() {
+            let remote = format!("r-{idx}");
+            let msg = seed_threaded_message(
+                storage,
+                chat.id,
+                &remote,
+                tag,
+                thread.as_deref(),
+                *ts,
+                source,
+            )
+            .await;
+            if thread.as_deref() == Some("t1") {
+                t1_ids.push(msg.id);
+            }
+        }
+        t1_ids.reverse(); // list_messages returns newest-first.
+        (chat, t1_ids, total)
+    }
+
+    fn message_ids(body: &Value) -> Vec<String> {
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn thread_filtering_returns_only_requested_thread() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "gail").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let (chat, t1_ids, total) = seed_thread_set(&storage, Source::Discord).await;
+        let expected: Vec<String> = t1_ids.iter().map(Uuid::to_string).collect();
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages?thread_id=t1", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(message_ids(&body), expected, "{body}");
+        assert!(
+            body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|m| m["thread_id"] == "t1"),
+            "{body}"
+        );
+        assert_eq!(body["has_more"], false);
+
+        // Without thread filter, everything is returned.
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages?limit=200", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["messages"].as_array().unwrap().len(), total, "{body}");
+    }
+
+    #[tokio::test]
+    async fn thread_filtering_paginates_with_before_within_thread() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "gail2").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let (chat, t1_ids, _total) = seed_thread_set(&storage, Source::Discord).await;
+        let expected: Vec<String> = t1_ids.iter().map(Uuid::to_string).collect();
+
+        let (status, page1) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages?thread_id=t1&limit=2", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page1}");
+        let p1 = message_ids(&page1);
+        assert_eq!(p1, expected[0..2].to_vec(), "{page1}");
+        assert_eq!(page1["has_more"], true, "{page1}");
+        let cursor = page1["next_cursor"]
+            .as_str()
+            .expect("next_cursor")
+            .to_owned();
+        assert_eq!(cursor, p1[1]);
+
+        let (status, page2) = server
+            .json(get_request(
+                &format!(
+                    "/api/v1/chats/{}/messages?thread_id=t1&limit=2&before={cursor}",
+                    chat.id
+                ),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page2}");
+        assert_eq!(message_ids(&page2), expected[2..].to_vec(), "{page2}");
+        assert!(
+            page2["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|m| m["thread_id"] == "t1"),
+            "{page2}"
+        );
+        assert_eq!(page2["has_more"], false, "{page2}");
+    }
+
+    #[tokio::test]
+    async fn sent_thread_id_is_trimmed_and_roundtrips_through_filter() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "kim").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat_source(&storage, "Threads", Source::Discord).await;
+
+        let (status, body) =
+            send_text(&server, &token, chat.id, json!({"thread_id": "  t1  "})).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["thread_id"], "t1", "{body}");
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages?thread_id=t1", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["messages"].as_array().unwrap().len(), 1, "{body}");
+        assert_eq!(body["messages"][0]["thread_id"], "t1", "{body}");
+    }
+
+    #[tokio::test]
+    async fn thread_id_on_source_without_threads_is_409() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "hank").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        // WhatsApp does not support threads.
+        let chat = seed_chat_source(&storage, "WA", Source::Whatsapp).await;
+        let _ = seed_message(&storage, chat.id, "remote-1", "hi").await;
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages?thread_id=t1", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability", "{body}");
+    }
+
+    #[tokio::test]
+    async fn invalid_or_blank_thread_id_is_400() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "ivy").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat_source(&storage, "Threads", Source::Discord).await;
+        let _ = seed_message(&storage, chat.id, "remote-1", "hi").await;
+
+        let oversized = "x".repeat(257);
+        let blanks = ["", "%20", "%20%20", "%09"];
+        for blank in blanks {
+            let (status, body) = server
+                .json(get_request(
+                    &format!("/api/v1/chats/{}/messages?thread_id={blank}", chat.id),
+                    &token,
+                ))
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "blank={blank:?} -> {body}");
+        }
+        // Oversized thread id.
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages?thread_id={oversized}", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    #[tokio::test]
+    async fn cursor_from_a_different_thread_is_rejected() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "jan").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat_source(&storage, "Threads", Source::Discord).await;
+        let base = now();
+
+        let t1 = seed_threaded_message(
+            &storage,
+            chat.id,
+            "a",
+            "t1",
+            Some("t1"),
+            base,
+            Source::Discord,
+        )
+        .await;
+        let t2 = seed_threaded_message(
+            &storage,
+            chat.id,
+            "b",
+            "t2",
+            Some("t2"),
+            base + chrono::Duration::milliseconds(1),
+            Source::Discord,
+        )
+        .await;
+        let _ = t1;
+
+        // Cursor message lives in thread t2; requesting thread t1 must reject.
+        let (status, body) = server
+            .json(get_request(
+                &format!(
+                    "/api/v1/chats/{}/messages?thread_id=t1&before={}",
+                    chat.id, t2.id
+                ),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+        // Cursor in matching thread t2 with thread filter t2 is fine.
+        let (status, body) = server
+            .json(get_request(
+                &format!(
+                    "/api/v1/chats/{}/messages?thread_id=t2&before={}",
+                    chat.id, t2.id
+                ),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /* ----------------------------------------------------------------- */
+    /* Reaction echo dedupe (bridge -> local user)                       */
+    /* ----------------------------------------------------------------- */
+
+    #[tokio::test]
+    async fn reaction_event_from_me_dedupes_with_local_reaction() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "kay").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("chat-remote".to_owned()),
+                title: "Echo".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let message = seed_threaded_message(
+            &storage,
+            chat.id,
+            "msg-remote",
+            "hi",
+            None,
+            now(),
+            Source::Whatsapp,
+        )
+        .await;
+
+        // Local reaction add.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/react", message.id),
+                &json!({"emoji": "👍"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["reactions"].as_array().unwrap().len(), 1, "{body}");
+
+        // Bridge echoes our own reaction back with from_me.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/internal/bridge/events",
+                &json!({
+                    "type": "reaction",
+                    "user_id": user.id,
+                    "event_id": "evt-reaction-echo-1",
+                    "timestamp": "2026-12-02T18:00:00Z",
+                    "data": {
+                        "chat_remote_id": "chat-remote",
+                        "message_remote_id": "msg-remote",
+                        "emoji": "👍",
+                        "sender_remote_id": "some-network-id@example",
+                        "timestamp": "2026-12-02T18:00:01Z",
+                        "from_me": true
+                    }
+                }),
+                Some(&server.state.config.bridge_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let message = load_message(&storage, message.id).await.expect("message");
+        assert_eq!(
+            message.reactions.len(),
+            1,
+            "duplicate reaction: {:?}",
+            message.reactions
+        );
+        assert_eq!(message.reactions[0].sender_id, user.id.to_string());
+        assert_eq!(message.reactions[0].emoji, "👍");
+    }
+
+    #[tokio::test]
+    async fn reaction_event_from_own_account_dedupes_without_from_me_flag() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "liam").await;
+
+        // Account-based bridge (Discord) with a known remote account id.
+        let account = server
+            .state
+            .db
+            .create_bridge_account(
+                user.id,
+                Source::Discord,
+                "bot",
+                Some("bot-123"),
+                AccountStatus::Connected,
+                Capabilities::FULL,
+                None,
+            )
+            .await
+            .expect("account");
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("chat-remote".to_owned()),
+                title: "Account echo".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Discord,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        let message = seed_threaded_message(
+            &storage,
+            chat.id,
+            "msg-remote",
+            "hi",
+            None,
+            now(),
+            Source::Discord,
+        )
+        .await;
+
+        // Local reaction add (account chat).
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/react", message.id),
+                &json!({"emoji": "🎉"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["reactions"].as_array().unwrap().len(), 1, "{body}");
+
+        // Account bridge echoes our reaction without from_me; sender == account remote id.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/internal/bridge/events",
+                &json!({
+                    "type": "reaction",
+                    "user_id": user.id,
+                    "account_id": account.id,
+                    "source": "discord",
+                    "event_id": "evt-reaction-echo-2",
+                    "timestamp": "2026-12-02T18:00:00Z",
+                    "data": {
+                        "chat_remote_id": "chat-remote",
+                        "message_remote_id": "msg-remote",
+                        "emoji": "🎉",
+                        "sender_remote_id": "bot-123",
+                        "timestamp": "2026-12-02T18:00:01Z"
+                    }
+                }),
+                Some(&server.state.config.bridge_token_chat),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let message = load_message(&storage, message.id).await.expect("message");
+        assert_eq!(
+            message.reactions.len(),
+            1,
+            "duplicate reaction: {:?}",
+            message.reactions
+        );
+        assert_eq!(message.reactions[0].sender_id, user.id.to_string());
+        assert_eq!(message.reactions[0].emoji, "🎉");
+    }
+
+    #[tokio::test]
+    async fn reaction_event_from_other_sender_keeps_network_sender_id() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "mia2").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("chat-remote".to_owned()),
+                title: "Other".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let message = seed_threaded_message(
+            &storage,
+            chat.id,
+            "msg-remote",
+            "hi",
+            None,
+            now(),
+            Source::Whatsapp,
+        )
+        .await;
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/internal/bridge/events",
+                &json!({
+                    "type": "reaction",
+                    "user_id": user.id,
+                    "event_id": "evt-reaction-other-1",
+                    "timestamp": "2026-12-02T18:00:00Z",
+                    "data": {
+                        "chat_remote_id": "chat-remote",
+                        "message_remote_id": "msg-remote",
+                        "emoji": "👍",
+                        "sender_remote_id": "someone-else@example",
+                        "timestamp": "2026-12-02T18:00:01Z"
+                    }
+                }),
+                Some(&server.state.config.bridge_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let message = load_message(&storage, message.id).await.expect("message");
+        assert_eq!(message.reactions.len(), 1, "{:?}", message.reactions);
+        assert_eq!(message.reactions[0].sender_id, "someone-else@example");
+    }
+
+    #[tokio::test]
+    async fn empty_emoji_removal_clears_that_senders_reactions_only() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "nora").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("chat-remote".to_owned()),
+                title: "Removal".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let message = seed_threaded_message(
+            &storage,
+            chat.id,
+            "msg-remote",
+            "hi",
+            None,
+            now(),
+            Source::Whatsapp,
+        )
+        .await;
+
+        let send_event = |emoji: &str, sender: &str, remove: bool, event_id: &str| {
+            let data = json!({
+                "chat_remote_id": "chat-remote",
+                "message_remote_id": "msg-remote",
+                "emoji": emoji,
+                "sender_remote_id": sender,
+                "timestamp": "2026-12-02T18:00:01Z",
+                "remove": remove,
+            });
+            json_request(
+                Method::POST,
+                "/internal/bridge/events",
+                &json!({
+                    "type": "reaction",
+                    "user_id": user.id,
+                    "event_id": event_id,
+                    "timestamp": "2026-12-02T18:00:00Z",
+                    "data": data,
+                }),
+                Some(&server.state.config.bridge_token),
+            )
+        };
+
+        for (emoji, sender, event_id) in [
+            ("👍", "friend@example", "evt-add-1"),
+            ("🔥", "friend@example", "evt-add-2"),
+            ("👍", "other@example", "evt-add-3"),
+        ] {
+            let (status, body) = server
+                .json(send_event(emoji, sender, false, event_id))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        let stored = load_message(&storage, message.id).await.expect("message");
+        assert_eq!(stored.reactions.len(), 3, "{:?}", stored.reactions);
+
+        // WhatsApp un-reacts with an empty emoji: drop all of that sender's
+        // reactions, leave everyone else alone.
+        let (status, body) = server
+            .json(send_event("", "friend@example", true, "evt-remove"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let stored = load_message(&storage, message.id).await.expect("message");
+        assert_eq!(stored.reactions.len(), 1, "{:?}", stored.reactions);
+        assert_eq!(stored.reactions[0].sender_id, "other@example");
+        assert_eq!(stored.reactions[0].emoji, "👍");
+
+        // An "add" with an empty emoji is not a valid reaction; ignore it
+        // instead of storing a blank chip.
+        let (status, body) = server
+            .json(send_event("", "friend@example", false, "evt-empty-add"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let stored = load_message(&storage, message.id).await.expect("message");
+        assert_eq!(stored.reactions.len(), 1, "{:?}", stored.reactions);
+        assert_eq!(stored.reactions[0].sender_id, "other@example");
     }
 }

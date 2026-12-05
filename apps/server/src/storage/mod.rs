@@ -946,43 +946,57 @@ impl UserStorage {
         before: Option<Uuid>,
         limit: u32,
         include_deleted: bool,
+        thread_id: Option<&str>,
     ) -> Result<MessagePage, AppError> {
         let limit = if limit == 0 { 50 } else { limit.min(200) };
         let fetch_limit = i64::from(limit) + 1;
+        let thread_clause = if thread_id.is_some() {
+            " AND m.thread_id = ?"
+        } else {
+            ""
+        };
 
         let rows = if let Some(before) = before {
-            let cursor = sqlx::query("SELECT timestamp FROM messages WHERE id = ? AND chat_id = ?")
+            let cursor_query = if thread_id.is_some() {
+                "SELECT timestamp FROM messages WHERE id = ? AND chat_id = ? AND thread_id = ?"
+            } else {
+                "SELECT timestamp FROM messages WHERE id = ? AND chat_id = ?"
+            };
+            let mut cursor_query = sqlx::query(cursor_query)
                 .bind(before.to_string())
-                .bind(chat_id.to_string())
-                .fetch_optional(&self.pool)
-                .await?;
+                .bind(chat_id.to_string());
+            if let Some(thread_id) = thread_id {
+                cursor_query = cursor_query.bind(thread_id);
+            }
+            let cursor = cursor_query.fetch_optional(&self.pool).await?;
             let Some(cursor) = cursor else {
                 return Err(AppError::bad_request("invalid message cursor"));
             };
             let cursor_timestamp: i64 = cursor.try_get("timestamp")?;
             let query = format!(
                 "{MESSAGE_SELECT} WHERE m.chat_id = ? AND \
-                 (m.timestamp < ? OR (m.timestamp = ? AND m.id < ?)) \
+                 (m.timestamp < ? OR (m.timestamp = ? AND m.id < ?)){thread_clause} \
                  ORDER BY m.timestamp DESC, m.id DESC LIMIT ?"
             );
-            sqlx::query(&query)
+            let mut query = sqlx::query(&query)
                 .bind(chat_id.to_string())
                 .bind(cursor_timestamp)
                 .bind(cursor_timestamp)
-                .bind(before.to_string())
-                .bind(fetch_limit)
-                .fetch_all(&self.pool)
-                .await?
+                .bind(before.to_string());
+            if let Some(thread_id) = thread_id {
+                query = query.bind(thread_id);
+            }
+            query.bind(fetch_limit).fetch_all(&self.pool).await?
         } else {
             let query = format!(
-                "{MESSAGE_SELECT} WHERE m.chat_id = ? \
+                "{MESSAGE_SELECT} WHERE m.chat_id = ?{thread_clause} \
                  ORDER BY m.timestamp DESC, m.id DESC LIMIT ?"
             );
-            sqlx::query(&query)
-                .bind(chat_id.to_string())
-                .bind(fetch_limit)
-                .fetch_all(&self.pool)
-                .await?
+            let mut query = sqlx::query(&query).bind(chat_id.to_string());
+            if let Some(thread_id) = thread_id {
+                query = query.bind(thread_id);
+            }
+            query.bind(fetch_limit).fetch_all(&self.pool).await?
         };
 
         let mut messages = Vec::with_capacity(rows.len());
@@ -2538,7 +2552,7 @@ mod tests {
         }
 
         let first_page = storage
-            .list_messages(chat.id, None, 2, false)
+            .list_messages(chat.id, None, 2, false, None)
             .await
             .expect("page");
         assert!(first_page.has_more);
@@ -2548,7 +2562,7 @@ mod tests {
         let cursor = first_page.next_cursor.expect("cursor");
 
         let second_page = storage
-            .list_messages(chat.id, Some(cursor), 2, false)
+            .list_messages(chat.id, Some(cursor), 2, false, None)
             .await
             .expect("page");
         assert!(!second_page.has_more);
@@ -2653,7 +2667,7 @@ mod tests {
         assert_eq!(deleted.text.as_deref(), Some("delete me"));
 
         let hidden = storage
-            .list_messages(chat.id, None, 50, false)
+            .list_messages(chat.id, None, 50, false, None)
             .await
             .expect("list");
         assert_eq!(hidden.messages[0].text, None);
@@ -2664,7 +2678,7 @@ mod tests {
         );
 
         let revealed = storage
-            .list_messages(chat.id, None, 50, true)
+            .list_messages(chat.id, None, 50, true, None)
             .await
             .expect("list");
         assert_eq!(revealed.messages[0].text.as_deref(), Some("delete me"));
