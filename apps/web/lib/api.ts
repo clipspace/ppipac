@@ -14,6 +14,7 @@ import {
   type MediaRef,
   type MediaResponse,
   type Message,
+  type MessageContext,
   type MessageCreate,
   type MessageListQuery,
   type MessagePage,
@@ -21,6 +22,8 @@ import {
   type OkResponse,
   type RegisterRequest,
   type SavedMessages,
+  type SearchQuery,
+  type SearchResponse,
   type SessionResponse,
   type SetupRequest,
   type UnlockRequest,
@@ -120,6 +123,9 @@ export class ApiError extends Error {
     }
     if (this.code === "already_voted") {
       return "You have already voted in this poll.";
+    }
+    if (this.code === "index_building") {
+      return "Search is still indexing. Try again in a moment.";
     }
     switch (this.kind) {
       case "unauthorized":
@@ -611,6 +617,44 @@ export const api = {
       offset: String(offset),
     });
     return request<SavedMessages>(`/messages/starred?${params.toString()}`);
+  },
+
+  /** Full-text search across the authenticated user's messages. */
+  search(query: SearchQuery, signal?: AbortSignal): Promise<SearchResponse> {
+    const params = new URLSearchParams({ q: query.q });
+    if (query.source) params.set("source", query.source);
+    if (query.account_id) params.set("account_id", query.account_id);
+    if (query.chat_id) params.set("chat_id", query.chat_id);
+    if (query.kind) params.set("kind", query.kind);
+    if (query.has_media !== undefined)
+      params.set("has_media", query.has_media ? "1" : "0");
+    if (query.starred !== undefined)
+      params.set("starred", query.starred ? "1" : "0");
+    if (query.is_group !== undefined)
+      params.set("is_group", query.is_group ? "1" : "0");
+    if (query.since !== undefined) params.set("since", String(query.since));
+    if (query.until !== undefined) params.set("until", String(query.until));
+    if (query.limit) params.set("limit", String(query.limit));
+    if (query.offset) params.set("offset", String(query.offset));
+    if (query.include_deleted) params.set("include_deleted", "1");
+    return request<SearchResponse>(`/search?${params.toString()}`, { signal });
+  },
+
+  /** The target message plus older/newer neighbours for jump-to-context. */
+  messageContext(
+    messageId: string,
+    before = 25,
+    after = 25,
+    signal?: AbortSignal,
+  ): Promise<MessageContext> {
+    const params = new URLSearchParams({
+      before: String(before),
+      after: String(after),
+    });
+    return request<MessageContext>(
+      `/messages/${encodeURIComponent(messageId)}/context?${params.toString()}`,
+      { signal },
+    );
   },
 
   /* ----------------------------------------------------------------------- */

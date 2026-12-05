@@ -47,6 +47,8 @@ interface ConversationProps {
   capabilities: Capabilities;
   currentUserId: string;
   threadCounts: Record<string, number>;
+  /** Message to scroll to after a search jump. */
+  highlightMessageId?: string | null;
   onBack: () => void;
   onLoadOlder: () => Promise<void>;
   onRetry: () => void;
@@ -95,6 +97,7 @@ export function Conversation({
   capabilities,
   currentUserId,
   threadCounts,
+  highlightMessageId = null,
   onBack,
   onLoadOlder,
   onRetry,
@@ -164,6 +167,16 @@ export function Conversation({
     const element = scrollRef.current;
     if (!element) return;
     if (loading) return;
+    if (highlightMessageId) {
+      const target = document.getElementById(`message-${highlightMessageId}`);
+      if (target) {
+        requestAnimationFrame(() => {
+          target.scrollIntoView({ block: "center" });
+        });
+      }
+      previousCountRef.current = messages.length;
+      return;
+    }
     const chatChanged = previousChatRef.current === chatId;
     const grew = messages.length > previousCountRef.current;
     const nearBottom =
@@ -175,7 +188,7 @@ export function Conversation({
     }
     previousCountRef.current = messages.length;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messages.length, loading, chatId]);
+  }, [messages.length, loading, chatId, highlightMessageId]);
 
   async function loadOlder() {
     const element = scrollRef.current;
@@ -478,6 +491,7 @@ export function Conversation({
                               onVotePoll={onVotePoll}
                               onClosePoll={onClosePoll}
                               onOpenThread={onOpenThread}
+                              highlighted={highlightMessageId === message.id}
                             />
                           ))}
                         </ul>
