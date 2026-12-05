@@ -50,6 +50,8 @@ pub struct Config {
     pub session_ttl_days: u32,
     pub unlock_idle_minutes: u32,
     pub max_upload_bytes: usize,
+    /// Upper bound on messages loaded into a user's in-memory search index.
+    pub search_index_max_messages: usize,
     pub rust_log: String,
     pub web_origins: Vec<HeaderValue>,
 }
@@ -102,6 +104,7 @@ impl Config {
         let session_ttl_days = parse_env("SESSION_TTL_DAYS", 30_u32)?;
         let unlock_idle_minutes = parse_env("UNLOCK_IDLE_MINUTES", 15_u32)?;
         let max_upload_bytes = parse_env("MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES)?;
+        let search_index_max_messages = parse_env("SEARCH_INDEX_MAX_MESSAGES", 200_000_usize)?;
         let rust_log = env::var("RUST_LOG").unwrap_or_else(|_| "info".to_owned());
 
         let origins = env::var("WEB_ORIGIN").unwrap_or_else(|_| DEFAULT_WEB_ORIGINS.to_owned());
@@ -149,6 +152,7 @@ impl Config {
             session_ttl_days,
             unlock_idle_minutes,
             max_upload_bytes,
+            search_index_max_messages,
             rust_log,
             web_origins,
         })
@@ -218,6 +222,7 @@ impl Config {
             session_ttl_days: 30,
             unlock_idle_minutes: 15,
             max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
+            search_index_max_messages: 200_000,
             rust_log: "info".to_owned(),
             web_origins: Vec::new(),
         }
@@ -242,6 +247,7 @@ impl fmt::Debug for Config {
             .field("session_ttl_days", &self.session_ttl_days)
             .field("unlock_idle_minutes", &self.unlock_idle_minutes)
             .field("max_upload_bytes", &self.max_upload_bytes)
+            .field("search_index_max_messages", &self.search_index_max_messages)
             .field("rust_log", &self.rust_log)
             .field("web_origins", &self.web_origins)
             .finish()

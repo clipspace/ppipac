@@ -35,9 +35,10 @@ use crate::crypto::{self, UserKey};
 use crate::error::AppError;
 use crate::models::{
     from_ms, now_ms, to_ms, Chat, ChatKind, ChatWithLastMessage, Contact, DeliveryStatus,
-    Direction, Media, MediaKind, Message, MessageKind, MessagePage, NewChat, NewContact, NewMedia,
-    NewMessage, Poll, PollVote, Reaction, Source, StorageMode, User, Vault,
+    Direction, Media, MediaKind, Message, MessageContext, MessageKind, MessagePage, NewChat,
+    NewContact, NewMedia, NewMessage, Poll, PollVote, Reaction, Source, StorageMode, User, Vault,
 };
+use crate::search::{SearchDocument, SearchFilters};
 
 const MESSAGES_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS chats (
@@ -1609,6 +1610,25 @@ impl UserStorage {
         limit: u32,
         include_deleted: bool,
     ) -> Result<Vec<Message>, AppError> {
+        let filters = SearchFilters {
+            source,
+            account_id,
+            ..SearchFilters::default()
+        };
+        self.search_messages_filtered(query, &filters, limit, 0, include_deleted)
+            .await
+    }
+
+    /// Bounded decrypt scan used when the in-memory index is unavailable or
+    /// the query is too short for trigram matching.
+    pub async fn search_messages_filtered(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+        limit: u32,
+        offset: u32,
+        include_deleted: bool,
+    ) -> Result<Vec<Message>, AppError> {
         // Text is encrypted at rest in encrypted mode, so matching happens after
         // decryption. Page through the newest rows until we have enough hits or
         // hit the scan cap; a single page would miss matches older than it.
@@ -1619,38 +1639,85 @@ impl UserStorage {
             return Err(AppError::bad_request("search query cannot be empty"));
         }
         let limit = i64::from(limit.clamp(1, 200));
-        let mut sql = format!("{MESSAGE_SELECT} WHERE 1 = 1");
+        let mut sql = format!("{MESSAGE_SELECT} LEFT JOIN chats c ON c.id = m.chat_id WHERE 1 = 1");
         if !include_deleted {
             sql.push_str(" AND m.deleted_at IS NULL");
         }
-        if source.is_some() {
+        if filters.source.is_some() {
             sql.push_str(" AND m.source = ?");
         }
-        if account_id.is_some() {
+        if filters.account_id.is_some() {
             sql.push_str(" AND m.account_id = ?");
+        }
+        if filters.chat_id.is_some() {
+            sql.push_str(" AND m.chat_id = ?");
+        }
+        if filters.kind.is_some() {
+            sql.push_str(" AND m.kind = ?");
+        }
+        if let Some(has_media) = filters.has_media {
+            sql.push_str(if has_media {
+                " AND m.media_id IS NOT NULL"
+            } else {
+                " AND m.media_id IS NULL"
+            });
+        }
+        if let Some(starred) = filters.starred {
+            sql.push_str(if starred {
+                " AND m.starred = 1"
+            } else {
+                " AND m.starred = 0"
+            });
+        }
+        if let Some(is_group) = filters.is_group {
+            sql.push_str(if is_group {
+                " AND c.kind = 'group'"
+            } else {
+                " AND c.kind != 'group'"
+            });
+        }
+        if filters.since_ms.is_some() {
+            sql.push_str(" AND m.timestamp >= ?");
+        }
+        if filters.until_ms.is_some() {
+            sql.push_str(" AND m.timestamp <= ?");
         }
         sql.push_str(" ORDER BY m.timestamp DESC, m.id DESC LIMIT ? OFFSET ?");
 
         let limit_rows = usize::try_from(limit).unwrap_or(usize::MAX);
         let mut messages = Vec::new();
-        let mut offset = 0i64;
-        while messages.len() < limit_rows && offset < SCAN_MAX {
+        let mut scanned = 0i64;
+        let mut scan_offset = i64::from(offset.min(100_000));
+        while messages.len() < limit_rows && scanned < SCAN_MAX {
             let mut db_query = sqlx::query(&sql);
-            if let Some(source) = source {
+            if let Some(source) = filters.source {
                 db_query = db_query.bind(source.as_str());
             }
-            if let Some(account_id) = account_id {
+            if let Some(account_id) = filters.account_id {
                 db_query = db_query.bind(account_id.to_string());
+            }
+            if let Some(chat_id) = filters.chat_id {
+                db_query = db_query.bind(chat_id.to_string());
+            }
+            if let Some(kind) = filters.kind {
+                db_query = db_query.bind(kind.as_str());
+            }
+            if let Some(since_ms) = filters.since_ms {
+                db_query = db_query.bind(since_ms);
+            }
+            if let Some(until_ms) = filters.until_ms {
+                db_query = db_query.bind(until_ms);
             }
             let rows = db_query
                 .bind(SCAN_BATCH)
-                .bind(offset)
+                .bind(scan_offset)
                 .fetch_all(&self.pool)
                 .await?;
             if rows.is_empty() {
                 break;
             }
-            offset += i64::try_from(rows.len()).unwrap_or(i64::MAX);
+            scanned += i64::try_from(rows.len()).unwrap_or(i64::MAX);
+            scan_offset += i64::try_from(rows.len()).unwrap_or(i64::MAX);
             for row in &rows {
                 let message = self.message_from_row(row)?;
                 if message
@@ -1666,6 +1733,117 @@ impl UserStorage {
             }
         }
         Ok(messages)
+    }
+
+    /// Decrypted documents for the in-memory index, newest first. `limit`
+    /// bounds how much of a very large vault is indexed; older messages remain
+    /// reachable through the bounded scan.
+    pub async fn search_documents(&self, limit: usize) -> Result<Vec<SearchDocument>, AppError> {
+        let mut chats: HashMap<Uuid, (String, ChatKind)> = HashMap::new();
+        let chat_rows = sqlx::query("SELECT id, title, kind FROM chats")
+            .fetch_all(&self.pool)
+            .await?;
+        for row in &chat_rows {
+            let id: String = row.try_get("id")?;
+            let Ok(id) = Uuid::parse_str(&id) else {
+                continue;
+            };
+            let kind: String = row.try_get("kind")?;
+            let kind = ChatKind::parse(&kind).unwrap_or(ChatKind::Unknown);
+            chats.insert(id, (row.try_get("title")?, kind));
+        }
+
+        let query = format!("{MESSAGE_SELECT} ORDER BY m.timestamp DESC, m.id DESC LIMIT ?");
+        let rows = sqlx::query(&query)
+            .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+            .fetch_all(&self.pool)
+            .await?;
+        let mut documents = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let message = self.message_from_row(row)?;
+            let Some((title, kind)) = chats.get(&message.chat_id) else {
+                continue;
+            };
+            if let Some(document) = SearchDocument::from_message(&message, title, *kind) {
+                documents.push(document);
+            }
+        }
+        Ok(documents)
+    }
+
+    /// A message plus up to `before` older and `after` newer neighbours in the
+    /// same chat, used to jump from search into context.
+    pub async fn message_context(
+        &self,
+        id: Uuid,
+        before: u32,
+        after: u32,
+    ) -> Result<MessageContext, AppError> {
+        let message = self
+            .get_message(id)
+            .await?
+            .ok_or_else(|| AppError::not_found("message not found"))?;
+        let before_limit = before.min(200);
+        let after_limit = after.min(200);
+        let timestamp = message.timestamp.timestamp_millis();
+        let message_id = message.id.to_string();
+
+        let before_query = format!(
+            "{MESSAGE_SELECT} WHERE m.chat_id = ? AND \
+             (m.timestamp < ? OR (m.timestamp = ? AND m.id < ?)) \
+             ORDER BY m.timestamp DESC, m.id DESC LIMIT ?"
+        );
+        let before_rows = sqlx::query(&before_query)
+            .bind(message.chat_id.to_string())
+            .bind(timestamp)
+            .bind(timestamp)
+            .bind(&message_id)
+            .bind(i64::from(before_limit) + 1)
+            .fetch_all(&self.pool)
+            .await?;
+        let has_more_before = before_rows.len() > usize::try_from(before_limit).unwrap_or(0);
+        let mut before_messages = Vec::with_capacity(before_rows.len());
+        for row in before_rows
+            .iter()
+            .take(usize::try_from(before_limit).unwrap_or(0))
+        {
+            let mut neighbour = self.message_from_row(row)?;
+            hide_deleted_content(&mut neighbour);
+            before_messages.push(neighbour);
+        }
+        before_messages.reverse();
+
+        let after_query = format!(
+            "{MESSAGE_SELECT} WHERE m.chat_id = ? AND \
+             (m.timestamp > ? OR (m.timestamp = ? AND m.id > ?)) \
+             ORDER BY m.timestamp ASC, m.id ASC LIMIT ?"
+        );
+        let after_rows = sqlx::query(&after_query)
+            .bind(message.chat_id.to_string())
+            .bind(timestamp)
+            .bind(timestamp)
+            .bind(&message_id)
+            .bind(i64::from(after_limit) + 1)
+            .fetch_all(&self.pool)
+            .await?;
+        let has_more_after = after_rows.len() > usize::try_from(after_limit).unwrap_or(0);
+        let mut after_messages = Vec::with_capacity(after_rows.len());
+        for row in after_rows
+            .iter()
+            .take(usize::try_from(after_limit).unwrap_or(0))
+        {
+            let mut neighbour = self.message_from_row(row)?;
+            hide_deleted_content(&mut neighbour);
+            after_messages.push(neighbour);
+        }
+
+        Ok(MessageContext {
+            message,
+            before: before_messages,
+            after: after_messages,
+            has_more_before,
+            has_more_after,
+        })
     }
 
     /// All messages in a chat, oldest first, for owner-triggered export.

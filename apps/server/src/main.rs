@@ -11,6 +11,7 @@ mod crypto;
 mod db;
 mod error;
 mod models;
+mod search;
 mod state;
 mod storage;
 mod ws;

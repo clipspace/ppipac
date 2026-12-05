@@ -124,6 +124,13 @@ migrated. New sources always have an account.
   the current user's reaction; returns the updated message and emits
   `message.updated`. Requires the source `reactions` capability.
 - Message send gains optional `poll` (same shape as create) and `thread_id`.
+- `GET /api/v1/search` is now index-backed per user and accepts extra filters
+  (`chat_id`, `kind`, `has_media`, `starred`, `is_group`, `since`, `until`,
+  `offset`). `messages` stays for compatibility; `snippets`, `chats`, `mode`,
+  `indexed_messages`, `has_more`, and `next_offset` are additive. Snippets use
+  `\u0001`/`\u0002` markers, never HTML. `409 index_building` carries
+  `retry_after_ms`. `GET /api/v1/messages/:id/context?before=&after=` returns
+  a message with ordered neighbours for jump-to-message.
 - WS events add: `account.updated`, `poll.updated`, `connection` (per account),
   `qr` (WhatsApp only). Existing events keep working.
 

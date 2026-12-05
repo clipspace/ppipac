@@ -10,6 +10,7 @@ use crate::config::Config;
 use crate::db::Database;
 use crate::error::AppError;
 use crate::models::{InstanceSettings, Source, StorageMode, User};
+use crate::search::SearchIndexRegistry;
 use crate::storage::{StorageManager, UserStorage};
 use crate::ws::WsHub;
 
@@ -21,6 +22,8 @@ pub struct AppState {
     pub unlocks: Arc<UnlockRegistry>,
     pub auth: Arc<AuthService>,
     pub storage: Arc<StorageManager>,
+    /// Per-user in-memory full-text indexes. Dropped on lock.
+    pub search: Arc<SearchIndexRegistry>,
     pub bridge: BridgeClient,
     pub bridge_chat: BridgeClient,
     pub bridge_meta: BridgeClient,
@@ -37,6 +40,7 @@ impl std::fmt::Debug for AppState {
             .field("unlocks", &self.unlocks)
             .field("auth", &self.auth)
             .field("storage", &"<storage>")
+            .field("search", &self.search)
             .field("bridge", &self.bridge)
             .field("bridge_chat", &self.bridge_chat)
             .field("bridge_meta", &self.bridge_meta)
@@ -68,6 +72,7 @@ impl AppState {
             Arc::clone(&instance),
         ));
         let ws = WsHub::new(1024);
+        let search = Arc::new(SearchIndexRegistry::new(config.search_index_max_messages));
 
         let state = Self {
             config,
@@ -75,6 +80,7 @@ impl AppState {
             unlocks,
             auth,
             storage,
+            search,
             bridge,
             bridge_chat,
             bridge_meta,
@@ -102,6 +108,9 @@ impl AppState {
     fn spawn_unlock_listener(&self) {
         let mut events = self.unlocks.subscribe();
         let storage = Arc::clone(&self.storage);
+        let search = Arc::clone(&self.search);
+        let db = Arc::clone(&self.db);
+        let unlocks = Arc::clone(&self.unlocks);
         let bridge = self.bridge.clone();
         let ws = self.ws.clone();
 
@@ -109,6 +118,7 @@ impl AppState {
             loop {
                 match events.recv().await {
                     Ok(UnlockEvent::Locked(user_id)) => {
+                        search.drop_user(user_id).await;
                         storage.invalidate(user_id).await;
                         if let Err(error) = bridge.stop_session(user_id).await {
                             tracing::debug!(
@@ -120,6 +130,33 @@ impl AppState {
                     }
                     Ok(UnlockEvent::Unlocked(user_id)) => {
                         ws.broadcast(user_id, json!({"type": "vault.unlocked", "data": {}}));
+                        // Warm the index while the DEK is in memory. This is
+                        // best effort: the first search falls back to a scan if
+                        // the build cannot start or finish.
+                        let storage = Arc::clone(&storage);
+                        let search = Arc::clone(&search);
+                        let db = Arc::clone(&db);
+                        let unlocks = Arc::clone(&unlocks);
+                        tokio::spawn(async move {
+                            let Ok(Some(user)) = db.find_user_by_id(user_id).await else {
+                                return;
+                            };
+                            let key = match user.storage_mode {
+                                StorageMode::Plain => None,
+                                StorageMode::Encrypted => match unlocks.key(user_id) {
+                                    Some(key) => Some(key),
+                                    None => return,
+                                },
+                            };
+                            match storage.open(&user, key).await {
+                                Ok(storage) => search.prefetch(user_id, storage).await,
+                                Err(error) => tracing::debug!(
+                                    %user_id,
+                                    error = %error,
+                                    "could not open storage to warm search index"
+                                ),
+                            }
+                        });
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {}
                     Err(broadcast::error::RecvError::Closed) => break,
@@ -144,6 +181,7 @@ impl AppState {
 
     pub async fn shutdown(&self) {
         self.unlocks.lock_all();
+        self.search.clear().await;
         self.storage.clear().await;
         self.db.close().await;
     }

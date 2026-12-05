@@ -340,6 +340,17 @@ pub struct MessagePage {
     pub next_cursor: Option<Uuid>,
 }
 
+/// A message plus its nearest neighbours, used to jump from search results
+/// into the surrounding conversation. `before` is oldest-first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageContext {
+    pub message: Message,
+    pub before: Vec<Message>,
+    pub after: Vec<Message>,
+    pub has_more_before: bool,
+    pub has_more_after: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Media {
     pub id: Uuid,
