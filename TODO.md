@@ -117,10 +117,11 @@ License: AGPL-3.0. Public repo: <https://github.com/OckoTajny/ppipac>.
   (route present) over IPv6.
 - Bridge-event migration now recovers from a partial run instead of refusing
   to start.
-- Mobile **0.2.1** (versionCode 4) APK built and published at
-  `/downloads/ppipac-mobile-0.2.1-beta.apk`
-  (`sha256 aa98aaff…2b2e`); `latest.json` points at it and at
-  `/downloads/ppipac-mobile-latest.apk`, and serves over IPv6.
+- Mobile **0.2.2** (versionCode 5) APK built and published at
+  `/downloads/ppipac-mobile-0.2.2-beta.apk`
+  (`sha256 a2b0fd50…c313`); `latest.json` points at it and at
+  `/downloads/ppipac-mobile-latest.apk`, and serves over IPv6. This build
+  installs future versions by itself.
 - Rollout order: deploy the server before the bridges. The new server accepts
   bridges without `user_id` for account events (it resolves the owner from the
   account), while a new bridge talking to an old server fails account starts.
