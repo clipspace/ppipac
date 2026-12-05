@@ -85,14 +85,20 @@ impl Config {
             .trim_end_matches('/')
             .to_owned();
         let bridge_token = env::var("BRIDGE_TOKEN").unwrap_or_default();
-        let bridge_token_chat = env::var("BRIDGE_TOKEN_CHAT")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| bridge_token.clone());
-        let bridge_token_meta = env::var("BRIDGE_TOKEN_META")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| bridge_token.clone());
+        // Scoped tokens must be configured separately. Falling back to the
+        // WhatsApp token would make every bridge resolve to the WhatsApp group
+        // and defeat the token-group isolation in `bridge_group_for_token`.
+        let bridge_token_chat = env::var("BRIDGE_TOKEN_CHAT").unwrap_or_default();
+        let bridge_token_meta = env::var("BRIDGE_TOKEN_META").unwrap_or_default();
+        if !bridge_token_chat.is_empty() && bridge_token_chat == bridge_token {
+            anyhow::bail!("BRIDGE_TOKEN_CHAT must differ from BRIDGE_TOKEN");
+        }
+        if !bridge_token_meta.is_empty() && bridge_token_meta == bridge_token {
+            anyhow::bail!("BRIDGE_TOKEN_META must differ from BRIDGE_TOKEN");
+        }
+        if !bridge_token_chat.is_empty() && bridge_token_chat == bridge_token_meta {
+            anyhow::bail!("BRIDGE_TOKEN_CHAT must differ from BRIDGE_TOKEN_META");
+        }
         let session_ttl_days = parse_env("SESSION_TTL_DAYS", 30_u32)?;
         let unlock_idle_minutes = parse_env("UNLOCK_IDLE_MINUTES", 15_u32)?;
         let max_upload_bytes = parse_env("MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES)?;
@@ -104,6 +110,16 @@ impl Config {
         if bridge_token.trim().is_empty() {
             tracing::warn!(
                 "BRIDGE_TOKEN is empty; bridge session routes must fail closed until it is configured"
+            );
+        }
+        if bridge_token_chat.is_empty() {
+            tracing::warn!(
+                "BRIDGE_TOKEN_CHAT is empty; Telegram/Discord/Slack/Matrix bridge events will be rejected"
+            );
+        }
+        if bridge_token_meta.is_empty() {
+            tracing::warn!(
+                "BRIDGE_TOKEN_META is empty; Instagram/Facebook bridge events will be rejected"
             );
         }
 

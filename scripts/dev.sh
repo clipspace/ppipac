@@ -13,6 +13,12 @@ if [[ -f .env ]]; then
   set +a
 fi
 
+# Scoped bridge tokens must differ from BRIDGE_TOKEN. Derive local development
+# defaults so the beta bridges work without extra .env entries.
+BRIDGE_TOKEN_CHAT="${BRIDGE_TOKEN_CHAT:-${BRIDGE_TOKEN:-dev-only-insecure-token}-chat}"
+BRIDGE_TOKEN_META="${BRIDGE_TOKEN_META:-${BRIDGE_TOKEN:-dev-only-insecure-token}-meta}"
+export BRIDGE_TOKEN_CHAT BRIDGE_TOKEN_META
+
 if [[ ! -d node_modules ]]; then
   echo "node_modules is missing. Run: npm install" >&2
   exit 1
@@ -52,7 +58,7 @@ if [[ "${START_BETA_BRIDGES:-0}" == "1" ]]; then
     cd services/bridge-chat
     BRIDGE_PORT="${BRIDGE_CHAT_PORT:-3101}" \
     BRIDGE_BIND_ADDR=127.0.0.1 \
-    BRIDGE_TOKEN="${BRIDGE_TOKEN:-dev-only-insecure-token}" \
+    BRIDGE_TOKEN="${BRIDGE_TOKEN_CHAT}" \
     INTERNAL_URL="${INTERNAL_URL:-http://127.0.0.1:${PORT:-8080}}" \
     npm run dev
   ) &
@@ -63,7 +69,7 @@ if [[ "${START_BETA_BRIDGES:-0}" == "1" ]]; then
     cd services/bridge-meta
     BRIDGE_PORT="${BRIDGE_META_PORT:-3102}" \
     BRIDGE_BIND_ADDR=127.0.0.1 \
-    BRIDGE_TOKEN="${BRIDGE_TOKEN:-dev-only-insecure-token}" \
+    BRIDGE_TOKEN="${BRIDGE_TOKEN_META}" \
     INTERNAL_URL="${INTERNAL_URL:-http://127.0.0.1:${PORT:-8080}}" \
     npm run dev
   ) &

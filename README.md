@@ -221,9 +221,10 @@ VPN, or behind a firewall, then expose the server.
 `PUBLIC_URL` is the address people use. `INTERNAL_URL` is the direct address the
 bridges use for `/internal/*` events and media; keep it loopback (or the Compose
 service name) and never expose it through the reverse proxy. The beta chat and
-Meta bridges use `BRIDGE_CHAT_URL` / `BRIDGE_META_URL` and can be given separate
-tokens with `BRIDGE_TOKEN_CHAT` / `BRIDGE_TOKEN_META`. `MAX_USERS` sets the
-initial limit; the owner can raise it at runtime (1–1000).
+Meta bridges use `BRIDGE_CHAT_URL` / `BRIDGE_META_URL` and require distinct
+`BRIDGE_TOKEN_CHAT` / `BRIDGE_TOKEN_META` values (they must differ from
+`BRIDGE_TOKEN`). `MAX_USERS` sets the initial limit; the owner can raise it at
+runtime (1–1000).
 
 ## Performance and motion
 

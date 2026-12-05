@@ -3091,6 +3091,13 @@ async fn bridge_events(
             let data = parse_event_data::<ConnectionEvent>(envelope.data, "connection")?;
             if let Some(account_id) = context.account_id {
                 let status = AccountStatus::from_bridge_state(&data.state);
+                // Account bridges send `remote_account_id`; WhatsApp sends
+                // `phone_number`. Keep the stored id when the event omits both
+                // instead of clearing it on every status change.
+                let remote_account_id = data
+                    .remote_account_id
+                    .clone()
+                    .or_else(|| data.phone_number.clone());
                 let updated = state
                     .db
                     .update_bridge_account(
@@ -3099,7 +3106,7 @@ async fn bridge_events(
                         BridgeAccountUpdate {
                             status: Some(status),
                             last_error: Some(data.last_error.clone()),
-                            remote_account_id: Some(data.phone_number.clone()),
+                            remote_account_id: remote_account_id.clone().map(Some),
                             ..BridgeAccountUpdate::default()
                         },
                     )
@@ -3113,7 +3120,7 @@ async fn bridge_events(
                             "source": context.source,
                             "status": status,
                             "last_error": data.last_error,
-                            "remote_account_id": data.phone_number,
+                            "remote_account_id": remote_account_id,
                         }
                     }),
                 );
@@ -3235,6 +3242,10 @@ struct ConnectionEvent {
     state: String,
     #[serde(default)]
     phone_number: Option<String>,
+    /// Account bridges (Telegram/Discord/Slack/Matrix/Meta) report the bot or
+    /// app id here instead of a phone number.
+    #[serde(default)]
+    remote_account_id: Option<String>,
     #[serde(default)]
     last_error: Option<String>,
 }
@@ -3308,7 +3319,10 @@ async fn handle_bridge_message(
             }),
             raw_metadata,
             poll: event.message.poll,
-            thread_id: event.message.thread_id,
+            thread_id: event.message.thread_id.and_then(|id| {
+                let trimmed = id.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            }),
             source: context.source,
             account_id: context.account_id,
         })
@@ -6270,7 +6284,7 @@ mod tests {
                 account.id,
                 Source::Telegram,
                 "evt-conn-1",
-                json!({"state": "connected", "phone_number": "+15550001111", "last_error": null}),
+                json!({"state": "connected", "remote_account_id": "tg-42", "last_error": null}),
                 &token,
             ))
             .await;
@@ -6288,6 +6302,37 @@ mod tests {
         }
         assert!(saw_connection);
         assert!(saw_account_updated);
+
+        let stored = server
+            .state
+            .db
+            .get_bridge_account(user.id, account.id)
+            .await
+            .expect("account lookup")
+            .expect("account");
+        assert_eq!(stored.remote_account_id.as_deref(), Some("tg-42"));
+
+        // A later status-only event must not wipe the stored remote id.
+        let (status, _b) = server
+            .json(account_event_request(
+                "connection",
+                user.id,
+                account.id,
+                Source::Telegram,
+                "evt-conn-2",
+                json!({"state": "connected", "last_error": null}),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let stored = server
+            .state
+            .db
+            .get_bridge_account(user.id, account.id)
+            .await
+            .expect("account lookup")
+            .expect("account");
+        assert_eq!(stored.remote_account_id.as_deref(), Some("tg-42"));
 
         // qr event -> "qr" broadcast with account scope.
         let (status, _b) = server

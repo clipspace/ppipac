@@ -32,10 +32,11 @@ The beta stack starts three bridge processes on loopback:
 - chat bridge (Telegram, Discord, Slack, Matrix) on `18101`
 - Meta bridge (Instagram, Facebook Messenger) on `18102`
 
-They share `BRIDGE_TOKEN` by default. Set `BRIDGE_TOKEN_CHAT` or
-`BRIDGE_TOKEN_META` on the server and the matching bridge to separate them.
-Set `MOCK_BRIDGES=1` to run the chat/Meta bridges with in-process mock
-transports; never use mock mode for a real deployment.
+Each bridge group uses its own token: `BRIDGE_TOKEN` for WhatsApp,
+`BRIDGE_TOKEN_CHAT` for the chat bridge, and `BRIDGE_TOKEN_META` for the Meta
+bridge. They must be distinct; the server refuses to start if a scoped token
+equals `BRIDGE_TOKEN`. Set `MOCK_BRIDGES=1` to run the chat/Meta bridges with
+in-process mock transports; never use mock mode for a real deployment.
 
 The host Caddy must proxy the domain to the web port (default `18092`) and
 `/api/*` to the server (default `18090`), and return `404` for `/internal/*`.

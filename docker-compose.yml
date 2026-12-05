@@ -21,8 +21,8 @@ services:
       BRIDGE_CHAT_URL: http://bridge-chat:3101
       BRIDGE_META_URL: http://bridge-meta:3102
       BRIDGE_TOKEN: ${BRIDGE_TOKEN:?set BRIDGE_TOKEN in .env}
-      BRIDGE_TOKEN_CHAT: ${BRIDGE_TOKEN_CHAT:-}
-      BRIDGE_TOKEN_META: ${BRIDGE_TOKEN_META:-}
+      BRIDGE_TOKEN_CHAT: ${BRIDGE_TOKEN_CHAT:?set BRIDGE_TOKEN_CHAT in .env}
+      BRIDGE_TOKEN_META: ${BRIDGE_TOKEN_META:?set BRIDGE_TOKEN_META in .env}
       MAX_USERS: ${MAX_USERS:-1}
       SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-30}
       UNLOCK_IDLE_MINUTES: ${UNLOCK_IDLE_MINUTES:-15}
@@ -73,7 +73,7 @@ services:
     environment:
       BRIDGE_PORT: "3101"
       BRIDGE_BIND_ADDR: 0.0.0.0
-      BRIDGE_TOKEN: ${BRIDGE_TOKEN:?set BRIDGE_TOKEN in .env}
+      BRIDGE_TOKEN: ${BRIDGE_TOKEN_CHAT:?set BRIDGE_TOKEN_CHAT in .env}
       BRIDGE_LOG_LEVEL: ${BRIDGE_LOG_LEVEL:-info}
       # The server is the only origin allowed to receive bridge events/media.
       INTERNAL_URL: http://server:8080
@@ -103,7 +103,7 @@ services:
     environment:
       BRIDGE_PORT: "3102"
       BRIDGE_BIND_ADDR: 0.0.0.0
-      BRIDGE_TOKEN: ${BRIDGE_TOKEN:?set BRIDGE_TOKEN in .env}
+      BRIDGE_TOKEN: ${BRIDGE_TOKEN_META:?set BRIDGE_TOKEN_META in .env}
       BRIDGE_LOG_LEVEL: ${BRIDGE_LOG_LEVEL:-info}
       INTERNAL_URL: http://server:8080
       BRIDGE_ALLOWED_ORIGINS: http://server:8080

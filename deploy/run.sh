@@ -16,6 +16,13 @@ set -a
 source deploy/.env
 set +a
 
+# The beta bridges get their own token groups. Derive stable defaults when the
+# .env predates BRIDGE_TOKEN_CHAT / BRIDGE_TOKEN_META; the server rejects a
+# chat/meta token that equals BRIDGE_TOKEN, so these must differ.
+BRIDGE_TOKEN_CHAT="${BRIDGE_TOKEN_CHAT:-${BRIDGE_TOKEN}-chat}"
+BRIDGE_TOKEN_META="${BRIDGE_TOKEN_META:-${BRIDGE_TOKEN}-meta}"
+export BRIDGE_TOKEN_CHAT BRIDGE_TOKEN_META
+
 mkdir -p data .run
 # shellcheck disable=SC1091
 source "$HOME/.cargo/env" 2>/dev/null || true
@@ -48,7 +55,7 @@ echo $! > .run/bridge.pid
 echo "starting chat bridge on 127.0.0.1:${BRIDGE_CHAT_PORT:-18101} (MOCK_BRIDGES=${MOCK_BRIDGES:-0})"
 BRIDGE_PORT="${BRIDGE_CHAT_PORT:-18101}" \
 BRIDGE_BIND_ADDR=127.0.0.1 \
-BRIDGE_TOKEN="$BRIDGE_TOKEN" \
+BRIDGE_TOKEN="$BRIDGE_TOKEN_CHAT" \
 INTERNAL_URL="$INTERNAL_URL" \
 BRIDGE_ALLOWED_ORIGINS="$INTERNAL_URL" \
 BRIDGE_ALLOW_LOOPBACK_SERVER_URLS=0 \
@@ -59,7 +66,7 @@ echo $! > .run/bridge-chat.pid
 echo "starting Meta bridge on 127.0.0.1:${BRIDGE_META_PORT:-18102}"
 BRIDGE_PORT="${BRIDGE_META_PORT:-18102}" \
 BRIDGE_BIND_ADDR=127.0.0.1 \
-BRIDGE_TOKEN="$BRIDGE_TOKEN" \
+BRIDGE_TOKEN="$BRIDGE_TOKEN_META" \
 INTERNAL_URL="$INTERNAL_URL" \
 BRIDGE_ALLOWED_ORIGINS="$INTERNAL_URL" \
 MOCK_BRIDGES="${MOCK_BRIDGES:-0}" \
