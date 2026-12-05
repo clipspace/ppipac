@@ -1,0 +1,247 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { useRouter } from "expo-router";
+
+import { AppText } from "@/components/ui/app-text";
+import { IconButton } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Icon } from "@/components/ui/icons";
+import { Notice } from "@/components/ui/notice";
+import { Rule } from "@/components/ui/rule";
+import { Screen } from "@/components/ui/screen";
+import { api, describeError } from "@/lib/api";
+import { messageSnippet } from "@/lib/format";
+import { queryKeys, useCachedData } from "@/lib/query";
+import { colors } from "@/lib/theme";
+import type { BetaMessage, ChatRow } from "@/lib/types";
+
+function formatSavedAt(timestamp: string): string {
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return timestamp;
+  return date.toLocaleString();
+}
+
+export default function SavedScreen() {
+  const router = useRouter();
+  const rows = useCachedData<ChatRow[]>(queryKeys.chats);
+  const [messages, setMessages] = useState<BetaMessage[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [nextOffset, setNextOffset] = useState<number | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const saved = await api.savedMessages(SAVED_PAGE_SIZE, 0);
+      setMessages(saved.messages);
+      setNextOffset(saved.has_more ? saved.next_offset : null);
+    } catch (cause) {
+      setError(describeError(cause));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const loadMore = useCallback(async () => {
+    if (nextOffset === null || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const saved = await api.savedMessages(SAVED_PAGE_SIZE, nextOffset);
+      setMessages((current) => {
+        const seen = new Set(current.map((message) => message.id));
+        return [...current, ...saved.messages.filter((message) => !seen.has(message.id))];
+      });
+      setNextOffset(saved.has_more ? saved.next_offset : null);
+    } catch (cause) {
+      setError(describeError(cause));
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [loadingMore, nextOffset]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const chatById = useMemo(() => {
+    const map = new Map<string, ChatRow>();
+    for (const row of rows ?? []) map.set(row.chat.id, row);
+    return map;
+  }, [rows]);
+
+  const remove = useCallback(async (message: BetaMessage) => {
+    setBusyId(message.id);
+    try {
+      await api.setStarred(message.id, false);
+      setMessages((current) => current.filter((item) => item.id !== message.id));
+      setNextOffset((current) =>
+        current === null ? null : Math.max(0, current - 1),
+      );
+    } catch (cause) {
+      setError(describeError(cause));
+    } finally {
+      setBusyId(null);
+    }
+  }, []);
+
+  return (
+    <Screen>
+      <View style={styles.header}>
+        <IconButton icon="back" label="Back" onPress={() => router.back()} />
+        <View style={styles.headerBody}>
+          <AppText variant="title">Saved</AppText>
+          <AppText variant="micro">
+            {loading
+              ? "Reading saved messages…"
+              : `${messages.length} saved ${messages.length === 1 ? "message" : "messages"} · kept on this server`}
+          </AppText>
+        </View>
+        <IconButton icon="retry" label="Refresh saved messages" onPress={() => void load()} />
+      </View>
+      <Rule />
+      <ScrollView contentContainerStyle={styles.list}>
+        {error ? (
+          <View style={styles.notice}>
+            <Notice tone="danger">{error}</Notice>
+          </View>
+        ) : null}
+        {!loading && messages.length === 0 ? (
+          <EmptyState
+            title="Nothing saved yet."
+            body="Open a conversation, long-press a message and choose Save message. Saved items are local to this ppipac server."
+            action={
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => router.push("/(app)")}
+                style={({ pressed }) => [
+                  styles.primary,
+                  pressed ? { backgroundColor: colors.wash } : null,
+                ]}
+              >
+                <AppText variant="label" color={colors.paper}>
+                  Back to conversations
+                </AppText>
+              </Pressable>
+            }
+          />
+        ) : null}
+        {messages.map((message) => {
+          const row = chatById.get(message.chat_id);
+          const title = row?.chat.title ?? "Unknown conversation";
+          const source = row?.chat.source ?? message.source ?? "local";
+          return (
+            <View key={message.id} style={styles.item}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Open ${title}`}
+                onPress={() =>
+                  router.push({
+                    pathname: "/(app)/chat/[id]",
+                    params: { id: message.chat_id },
+                  })
+                }
+                style={({ pressed }) => [
+                  styles.itemBody,
+                  pressed ? { backgroundColor: colors.wash } : null,
+                ]}
+              >
+                <View style={styles.itemHeader}>
+                  <AppText variant="label" numberOfLines={1} style={styles.itemTitle}>
+                    {title}
+                  </AppText>
+                  <AppText variant="micro">{source}</AppText>
+                </View>
+                <AppText variant="body" numberOfLines={4} style={styles.snippet}>
+                  {message.deleted
+                    ? "Deleted message — the archived copy stays on your server."
+                    : messageSnippet(message) || "Attachment"}
+                </AppText>
+                <AppText variant="micro">
+                  Sent {formatSavedAt(message.timestamp)}
+                </AppText>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Remove from saved"
+                disabled={busyId === message.id}
+                onPress={() => void remove(message)}
+                style={({ pressed }) => [
+                  styles.remove,
+                  pressed ? { backgroundColor: colors.wash } : null,
+                ]}
+              >
+                <Icon name="star" size={16} color={colors.signal} />
+              </Pressable>
+            </View>
+          );
+        })}
+        {nextOffset !== null ? (
+          <Pressable
+            accessibilityRole="button"
+            disabled={loadingMore}
+            onPress={() => void loadMore()}
+            style={({ pressed }) => [
+              styles.loadMore,
+              pressed ? { backgroundColor: colors.wash } : null,
+            ]}
+          >
+            <AppText variant="label">
+              {loadingMore ? "Loading…" : "Load older saved messages"}
+            </AppText>
+          </Pressable>
+        ) : null}
+      </ScrollView>
+    </Screen>
+  );
+}
+
+const SAVED_PAGE_SIZE = 100;
+
+const styles = StyleSheet.create({
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  headerBody: { flex: 1, gap: 2 },
+  list: { paddingHorizontal: 16, paddingBottom: 40 },
+  notice: { paddingTop: 12 },
+  item: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.rule,
+  },
+  itemBody: { flex: 1, paddingVertical: 12, paddingRight: 8, gap: 4 },
+  itemHeader: { flexDirection: "row", alignItems: "baseline", gap: 8 },
+  itemTitle: { flex: 1 },
+  snippet: { lineHeight: 21 },
+  remove: {
+    width: 44,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 4,
+  },
+  loadMore: {
+    alignSelf: "center",
+    marginTop: 20,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 4,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.rule,
+  },
+  primary: {
+    alignSelf: "center",
+    backgroundColor: colors.ink,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 4,
+  },
+});

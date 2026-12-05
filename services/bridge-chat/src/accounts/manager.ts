@@ -143,6 +143,14 @@ export class AccountManager {
   async start(accountId: string, request: StartAccountRequest): Promise<AccountStatus> {
     if (this.shuttingDown) throw new NotFoundError("bridge is shutting down");
 
+    // The server derives the event owner from the account id, but it also
+    // rejects envelopes without a user id. Fail before creating a dispatcher so
+    // a bad start leaves no resources behind.
+    const userId = request.user_id;
+    if (userId === undefined || userId === null || userId === "") {
+      throw new BadRequestError("start request is missing user_id");
+    }
+
     // Validate both caller-supplied URLs before any token can be attached or
     // any socket/event delivery is created. This is the SSRF/token-exfiltration
     // boundary from the security review (B-3).
@@ -178,7 +186,7 @@ export class AccountManager {
         } else {
           existing.eventUrl = eventUrl;
           existing.internalBaseUrl = internalBaseUrl;
-          existing.userId = request.user_id ?? existing.userId;
+          existing.userId = userId;
           this.logger.info(
             { accountId, source: request.source },
             "account start is idempotent",
@@ -202,7 +210,6 @@ export class AccountManager {
       logger: this.logger,
     });
 
-    const userId = request.user_id ?? "";
     const emit = <T extends BridgeEventType>(
       type: T,
       data: BridgeEventDataMap[T],
@@ -212,7 +219,7 @@ export class AccountManager {
       dispatcher.enqueue(
         entry.eventUrl,
         createEventEnvelope({
-          userId: entry.userId === "" ? accountId : entry.userId,
+          userId: entry.userId,
           accountId,
           source: entry.source,
           type,

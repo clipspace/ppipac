@@ -791,7 +791,7 @@ export class MatrixSession extends BaseChatSession {
           "application/octet-stream";
         return await this.context.media.uploadMedia(
           this.context.internalBaseUrl,
-          this.context.userId,
+          this.context.accountId,
           {
             buffer,
             kind: media.kind,

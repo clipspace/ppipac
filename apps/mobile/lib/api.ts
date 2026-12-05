@@ -579,6 +579,48 @@ export const api = {
     return normalizeMessage(messageEnvelope(raw)) ?? (raw as BetaMessage);
   },
 
+  /** Saved messages are local; starring never touches the source network. */
+  setStarred: async (
+    messageId: string,
+    starred: boolean,
+  ): Promise<BetaMessage> => {
+    const raw = await guarded(() =>
+      requireClient().post<Message>(
+        `${API}/messages/${encodeURIComponent(messageId)}/star`,
+        { starred },
+      ),
+    );
+    return normalizeMessage(messageEnvelope(raw)) ?? (raw as BetaMessage);
+  },
+
+  savedMessages: async (
+    limit = 100,
+    offset = 0,
+  ): Promise<{
+    messages: BetaMessage[];
+    has_more: boolean;
+    next_offset: number | null;
+  }> => {
+    const raw = await guarded(() =>
+      requireClient().get<{
+        messages?: unknown[];
+        has_more?: unknown;
+        next_offset?: unknown;
+      }>(`${API}/messages/starred?limit=${limit}&offset=${offset}`),
+    );
+    const list = Array.isArray(raw.messages) ? raw.messages : [];
+    return {
+      messages: list
+        .map((item) => normalizeMessage(messageEnvelope(item)))
+        .filter((item): item is BetaMessage => item !== null),
+      has_more: raw.has_more === true,
+      next_offset:
+        typeof raw.next_offset === "number" && Number.isFinite(raw.next_offset)
+          ? raw.next_offset
+          : null,
+    };
+  },
+
   /* --------------------------------------------------------------- WhatsApp */
 
   whatsappStatus: (): Promise<WhatsAppStatus> =>

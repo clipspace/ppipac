@@ -125,6 +125,13 @@ export class MetaSessionManager {
       throw new NotFoundError("bridge is shutting down");
     }
 
+    // Validate the owner id before touching an existing session, so a bad
+    // start can neither leave a dispatcher behind nor reuse a stale one.
+    const userId = request.user_id;
+    if (userId === undefined || userId === null || userId === "") {
+      throw new BadRequestError("start request is missing user_id");
+    }
+
     const existing = this.sessions.get(accountId);
     if (existing !== undefined) {
       const status = existing.session.status();
@@ -145,8 +152,6 @@ export class MetaSessionManager {
       throw new BadRequestError(`unsupported Meta source: ${request.source}`);
     }
 
-    const userId =
-      request.user_id ?? request.credentials.user_id ?? accountId;
     const dispatcher = new EventDispatcher({
       token: this.config.bridgeToken,
       retryAttempts: this.config.eventRetryAttempts,

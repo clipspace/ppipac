@@ -169,6 +169,7 @@ export abstract class BaseChatSession implements ChatSession {
       state: this.state,
       remote_account_id: this.remoteAccountId,
       display_name: this.displayName,
+      capabilities: this.status().capabilities,
       last_error: this.lastError,
     });
   }
@@ -198,13 +199,6 @@ export abstract class BaseChatSession implements ChatSession {
       durationMs?: number | null;
     },
   ): Promise<MediaRef | null> {
-    if (this.context.userId === "") {
-      this.context.logger.warn(
-        { accountId: this.context.accountId, source: this.context.source },
-        "skipping inbound media upload: start request did not provide user_id",
-      );
-      return null;
-    }
     try {
       const response = await fetch(url, {
         method: "GET",
@@ -242,7 +236,7 @@ export abstract class BaseChatSession implements ChatSession {
         options.mimeType ??
         response.headers.get("content-type")?.split(";")[0]?.trim() ??
         "application/octet-stream";
-      return await this.context.media.uploadMedia(this.context.internalBaseUrl, this.context.userId, {
+      return await this.context.media.uploadMedia(this.context.internalBaseUrl, this.context.accountId, {
         buffer,
         kind: options.kind,
         mimeType: contentType,
@@ -271,7 +265,7 @@ export abstract class BaseChatSession implements ChatSession {
   }> {
     return this.context.media.fetchMedia(
       this.context.internalBaseUrl,
-      this.context.userId,
+      this.context.accountId,
       mediaId,
     );
   }

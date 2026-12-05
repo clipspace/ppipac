@@ -162,7 +162,7 @@ export default function AccountsScreen() {
   function confirmDelete(account: BridgeAccount) {
     Alert.alert(
       `Delete ${account.display_name}?`,
-      "This stops the bridge and deletes the stored credentials from your server. Messages already synced stay in ppipac.",
+      "This stops the bridge and deletes the stored credentials, conversations and attachments for this account from your server. This cannot be undone.",
       [
         { text: "Cancel", style: "cancel" },
         {

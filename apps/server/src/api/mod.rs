@@ -113,6 +113,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/messages/{id}/reveal", post(reveal_message))
         .route("/messages/{id}/viewed", post(mark_viewed))
         .route("/messages/{id}/star", post(star_message))
+        .route("/messages/starred", get(list_saved_messages))
         .route("/messages/{id}/react", post(react_message))
         .route("/messages/{id}/forward", post(forward_message))
         .route("/messages/{id}/transcript", get(message_transcript))
@@ -394,6 +395,37 @@ fn build_poll(draft: NewPoll, native: bool) -> Poll {
     poll
 }
 
+/// A bridge may report the account's own name. Only adopt it while the stored
+/// name is still the source default, so a user rename (`PATCH /accounts/{id}`)
+/// is never reverted by the next reconnect.
+fn bridge_reported_display_name(account: &BridgeAccount, reported: Option<&str>) -> Option<String> {
+    let reported = reported.map(str::trim).filter(|name| !name.is_empty())?;
+    let stored = account.display_name.trim();
+    let is_default = stored.is_empty() || stored == account.source.label();
+    is_default.then(|| reported.to_owned())
+}
+
+/// Bridge `remote_account_id` wins. WhatsApp reports a phone number instead;
+/// never let it overwrite an account id when a bridge sends both.
+fn bridge_reported_remote_id(
+    account: &BridgeAccount,
+    status: &BridgeStatus,
+) -> Option<Option<String>> {
+    status
+        .remote_account_id
+        .clone()
+        .or_else(|| {
+            if account.source == Source::Whatsapp {
+                status.phone_number.clone()
+            } else {
+                None
+            }
+        })
+        .map(Some)
+        // `None` keeps the stored value because updates treat it as "unchanged".
+        .or(Some(account.remote_account_id.clone()))
+}
+
 async fn refresh_account_status(
     state: &AppState,
     user_id: Uuid,
@@ -409,11 +441,9 @@ async fn refresh_account_status(
             BridgeAccountUpdate {
                 status: Some(account_status),
                 last_error: Some(status.last_error.clone()),
-                remote_account_id: status
-                    .phone_number
-                    .clone()
-                    .map(Some)
-                    .or(Some(account.remote_account_id.clone())),
+                remote_account_id: bridge_reported_remote_id(account, status),
+                display_name: bridge_reported_display_name(account, status.display_name.as_deref()),
+                capabilities: status.capabilities,
                 ..BridgeAccountUpdate::default()
             },
         )
@@ -1491,11 +1521,13 @@ fn validate_credentials(source: Source, credentials: &Value) -> Result<(), AppEr
 
 fn account_start_request(
     state: &AppState,
+    user: &crate::models::User,
     account: &BridgeAccount,
     credentials: Value,
 ) -> AccountStartRequest {
     let base = state.config.internal_url.trim_end_matches('/').to_owned();
     AccountStartRequest {
+        user_id: user.id,
         source: account.source.as_str().to_owned(),
         event_url: format!("{base}/internal/bridge/events"),
         internal_base_url: base,
@@ -1510,7 +1542,7 @@ async fn start_account_bridge(
 ) -> Result<BridgeAccount, AppError> {
     let storage = state.storage_for(user).await?;
     let credentials = storage.read_account_credentials(account.id, account.source)?;
-    let request = account_start_request(state, account, credentials);
+    let request = account_start_request(state, user, account, credentials);
     match state
         .bridge_for(account.source)
         .start_account(account.id, &request)
@@ -1735,7 +1767,14 @@ async fn delete_account(
     AuthUser(session): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
-    let account = state.db.delete_bridge_account(session.user.id, id).await?;
+    // Resolve storage before deleting anything: if the vault is locked, the
+    // request fails without leaving chats behind.
+    let storage = state.storage_for(&session.user).await?;
+    let account = state
+        .db
+        .get_bridge_account(session.user.id, id)
+        .await?
+        .ok_or_else(|| AppError::account_not_found("account not found"))?;
     if let Err(error) = state
         .bridge_for(account.source)
         .stop_account(account.id)
@@ -1743,8 +1782,18 @@ async fn delete_account(
     {
         tracing::debug!(kind = ?error, "bridge stop failed during account delete");
     }
-    let storage = state.storage_for(&session.user).await?;
+    // Delete the local conversations first: if the server-DB delete fails
+    // afterwards the account row remains and the request can simply be retried.
+    let chat_ids = storage.chat_ids_for_account(account.id).await?;
+    storage.delete_account_chats_and_media(account.id).await?;
     storage.delete_account_credentials(account.id)?;
+    state.db.delete_bridge_account(session.user.id, id).await?;
+    for chat_id in chat_ids {
+        state.ws.broadcast(
+            session.user.id,
+            json!({"type": "chat.deleted", "data": {"chat_id": chat_id}}),
+        );
+    }
     Ok(Json(json!({"ok": true})))
 }
 
@@ -1972,11 +2021,8 @@ async fn search_messages(
     AuthUser(session): AuthUser,
     Query(query): Query<SearchQuery>,
 ) -> Result<Json<SearchResponse>, AppError> {
-    if session.user.role != UserRole::Owner {
-        return Err(AppError::forbidden(
-            "only the instance owner can search message content",
-        ));
-    }
+    // Storage is already scoped to the authenticated user, so every role can
+    // search their own messages. There is no cross-user owner backdoor.
     let source = query
         .source
         .as_deref()
@@ -2080,6 +2126,52 @@ async fn star_message(
     let message = storage.set_starred(id, starred).await?;
     broadcast_message(&state, session.user.id, "message.updated", &message);
     Ok(Json(message))
+}
+
+#[derive(Debug, Deserialize)]
+struct SavedQuery {
+    limit: Option<u32>,
+    offset: Option<u32>,
+    include_deleted: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct SavedMessagesResponse {
+    messages: Vec<Message>,
+    has_more: bool,
+    next_offset: Option<u32>,
+}
+
+/// Saved messages are the user's own starred messages, across every chat.
+/// Starring is a local product flag; it never touches the source network.
+async fn list_saved_messages(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Query(query): Query<SavedQuery>,
+) -> Result<Json<SavedMessagesResponse>, AppError> {
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let offset = query.offset.unwrap_or(0);
+    let storage = state.storage_for(&session.user).await?;
+    // Fetch one extra row so `has_more` is exact instead of guessing from a
+    // full page.
+    let mut messages = storage
+        .list_starred_messages(
+            limit.saturating_add(1),
+            offset,
+            parse_optional_flag(query.include_deleted.as_deref()),
+        )
+        .await?;
+    let has_more = messages.len() > usize::try_from(limit).unwrap_or(usize::MAX);
+    if has_more {
+        messages.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    }
+    let next_offset =
+        has_more.then(|| offset.saturating_add(u32::try_from(messages.len()).unwrap_or(u32::MAX)));
+    Ok(Json(SavedMessagesResponse {
+        messages,
+        has_more,
+        next_offset,
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -2992,62 +3084,72 @@ async fn bridge_events(
         }
     }
 
-    let user = state
-        .db
-        .find_user_by_id(envelope.user_id)
-        .await?
-        .ok_or_else(|| AppError::not_found("unknown user"))?;
+    let user = if let Some(account_id) = envelope.account_id {
+        // Account events are authorized by the account, not by the claimed
+        // user id: the bridge may run before it knows the owner, and older
+        // bridges substituted the account id here. Resolve the owner from the
+        // authenticated account so events can never cross users.
+        let (owner_id, account) = state
+            .db
+            .find_bridge_account(account_id)
+            .await?
+            .ok_or_else(|| AppError::account_not_found("unknown account"))?;
+        let source = envelope
+            .source
+            .ok_or_else(|| AppError::bad_request("source is required for account events"))?;
+        if source != account.source {
+            return Err(AppError::bad_request(
+                "event source does not match the account",
+            ));
+        }
+        if bridge_group_for_source(source) != group {
+            return Err(AppError::forbidden(
+                "bridge token is not valid for this account",
+            ));
+        }
+        state
+            .db
+            .find_user_by_id(owner_id)
+            .await?
+            .ok_or_else(|| AppError::not_found("unknown user"))?
+    } else {
+        // Legacy user-level WhatsApp events remain supported, but only the
+        // WhatsApp bridge token may send them.
+        if group != BridgeGroup::Whatsapp {
+            return Err(AppError::forbidden(
+                "account_id and source are required for this bridge",
+            ));
+        }
+        if envelope
+            .source
+            .is_some_and(|source| source != Source::Whatsapp)
+        {
+            return Err(AppError::bad_request("legacy events are WhatsApp-only"));
+        }
+        state
+            .db
+            .find_user_by_id(envelope.user_id)
+            .await?
+            .ok_or_else(|| AppError::not_found("unknown user"))?
+    };
 
     let (context, scope_key) = match envelope.account_id {
-        Some(account_id) => {
-            let account = state
-                .db
-                .get_bridge_account(user.id, account_id)
-                .await?
-                .ok_or_else(|| AppError::account_not_found("unknown account"))?;
-            let source = envelope
-                .source
-                .ok_or_else(|| AppError::bad_request("source is required for account events"))?;
-            if source != account.source {
-                return Err(AppError::bad_request(
-                    "event source does not match the account",
-                ));
-            }
-            if bridge_group_for_source(source) != group {
-                return Err(AppError::forbidden(
-                    "bridge token is not valid for this account",
-                ));
-            }
-            (
-                EventContext {
-                    source,
-                    account_id: Some(account_id),
-                },
-                account_id.to_string(),
-            )
-        }
-        None => {
-            // Legacy user-level WhatsApp events remain supported, but only the
-            // WhatsApp bridge token may send them.
-            if group != BridgeGroup::Whatsapp {
-                return Err(AppError::forbidden(
-                    "account_id and source are required for this bridge",
-                ));
-            }
-            if envelope
-                .source
-                .is_some_and(|source| source != Source::Whatsapp)
-            {
-                return Err(AppError::bad_request("legacy events are WhatsApp-only"));
-            }
-            (
-                EventContext {
-                    source: Source::Whatsapp,
-                    account_id: None,
-                },
-                String::new(),
-            )
-        }
+        Some(account_id) => (
+            EventContext {
+                source: envelope.source.ok_or_else(|| {
+                    AppError::bad_request("source is required for account events")
+                })?,
+                account_id: Some(account_id),
+            },
+            account_id.to_string(),
+        ),
+        None => (
+            EventContext {
+                source: Source::Whatsapp,
+                account_id: None,
+            },
+            String::new(),
+        ),
     };
 
     if state
@@ -3091,6 +3193,12 @@ async fn bridge_events(
             let data = parse_event_data::<ConnectionEvent>(envelope.data, "connection")?;
             if let Some(account_id) = context.account_id {
                 let status = AccountStatus::from_bridge_state(&data.state);
+                let stored = state
+                    .db
+                    .find_bridge_account(account_id)
+                    .await?
+                    .ok_or_else(|| AppError::account_not_found("unknown account"))?
+                    .1;
                 // Account bridges send `remote_account_id`; WhatsApp sends
                 // `phone_number`. Keep the stored id when the event omits both
                 // instead of clearing it on every status change.
@@ -3107,6 +3215,11 @@ async fn bridge_events(
                             status: Some(status),
                             last_error: Some(data.last_error.clone()),
                             remote_account_id: remote_account_id.clone().map(Some),
+                            display_name: bridge_reported_display_name(
+                                &stored,
+                                data.display_name.as_deref(),
+                            ),
+                            capabilities: data.capabilities,
                             ..BridgeAccountUpdate::default()
                         },
                     )
@@ -3246,6 +3359,12 @@ struct ConnectionEvent {
     /// app id here instead of a phone number.
     #[serde(default)]
     remote_account_id: Option<String>,
+    #[serde(default)]
+    display_name: Option<String>,
+    /// Real capabilities reported by the bridge, which can be narrower than the
+    /// static source matrix (for example Meta has no mentions).
+    #[serde(default)]
+    capabilities: Option<Capabilities>,
     #[serde(default)]
     last_error: Option<String>,
 }
@@ -5282,7 +5401,7 @@ mod tests {
             .create_bridge_account(
                 user_id,
                 source,
-                "test account",
+                source.label(),
                 None,
                 crate::models::AccountStatus::Connected,
                 capabilities,
@@ -5896,6 +6015,711 @@ mod tests {
                 Some(token),
             ))
             .await
+    }
+
+    #[tokio::test]
+    async fn saved_messages_lists_starred_across_chats() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "sam").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat_a = seed_chat_source(&storage, "Alpha", Source::Whatsapp).await;
+        let chat_b = seed_chat_source(&storage, "Beta", Source::Whatsapp).await;
+
+        let (status, first) = send_text(&server, &token, chat_a.id, json!({"text": "first"})).await;
+        assert_eq!(status, StatusCode::CREATED, "{first}");
+        let (status, second) =
+            send_text(&server, &token, chat_b.id, json!({"text": "second"})).await;
+        assert_eq!(status, StatusCode::CREATED, "{second}");
+        let (status, _) = send_text(&server, &token, chat_a.id, json!({"text": "third"})).await;
+        assert_eq!(status, StatusCode::CREATED);
+
+        let first_id = first["id"].as_str().expect("first id");
+        let second_id = second["id"].as_str().expect("second id");
+
+        for id in [first_id, second_id] {
+            let (status, body) = server
+                .json(json_request(
+                    Method::POST,
+                    &format!("/api/v1/messages/{id}/star"),
+                    &json!({"starred": true}),
+                    Some(&token),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["starred"], true);
+        }
+
+        let (status, body) = server
+            .json(get_request("/api/v1/messages/starred", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 2, "{body}");
+        assert!(!messages.iter().any(|message| message["text"] == "third"));
+        assert_eq!(body["has_more"], false);
+
+        // Unstarring removes it from the saved list but keeps the message.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{first_id}/star"),
+                &json!({"starred": false}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server
+            .json(get_request("/api/v1/messages/starred", &token))
+            .await;
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["id"], second_id);
+
+        // One saved item is exactly one page, so there is no next page.
+        let (status, body) = server
+            .json(get_request("/api/v1/messages/starred?limit=1", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["messages"].as_array().expect("messages").len(), 1);
+        assert_eq!(body["has_more"], false);
+        assert!(body["next_offset"].is_null(), "{body}");
+
+        // Star both again: limit=1 now has a real next page.
+        for id in [first_id, second_id] {
+            let (status, _) = server
+                .json(json_request(
+                    Method::POST,
+                    &format!("/api/v1/messages/{id}/star"),
+                    &json!({"starred": true}),
+                    Some(&token),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        let (status, body) = server
+            .json(get_request("/api/v1/messages/starred?limit=1", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["messages"].as_array().expect("messages").len(), 1);
+        assert_eq!(body["has_more"], true);
+        assert_eq!(body["next_offset"], 1);
+        let (status, body) = server
+            .json(get_request(
+                "/api/v1/messages/starred?limit=1&offset=1",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["messages"].as_array().expect("messages").len(), 1);
+        assert_eq!(body["has_more"], false);
+    }
+
+    #[tokio::test]
+    async fn saved_messages_have_more_at_the_maximum_page_size() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "hoarder").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat_source(&storage, "Hoard", Source::Whatsapp).await;
+        for index in 0..201 {
+            let message = seed_message(
+                &storage,
+                chat.id,
+                &format!("hoard-{index}"),
+                &format!("saved {index}"),
+            )
+            .await;
+            storage
+                .set_starred(message.id, true)
+                .await
+                .expect("star message");
+        }
+
+        let (status, body) = server
+            .json(get_request("/api/v1/messages/starred?limit=200", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["messages"].as_array().expect("messages").len(), 200);
+        assert_eq!(body["has_more"], true, "{body}");
+        assert_eq!(body["next_offset"], 200);
+
+        let (status, body) = server
+            .json(get_request(
+                "/api/v1/messages/starred?limit=200&offset=200",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["messages"].as_array().expect("messages").len(), 1);
+        assert_eq!(body["has_more"], false);
+    }
+
+    #[tokio::test]
+    async fn non_owner_search_is_scoped_to_their_own_messages() {
+        let server = TestServer::new().await;
+        let (_owner_token, owner) =
+            setup_plain(&server, "https://chat.example.com/", 2, "admin").await;
+        let (token, member) = register_plain(&server, "member").await;
+
+        let member_storage = server.state.storage_for(&member).await.expect("storage");
+        let member_chat = seed_chat_source(&member_storage, "Member chat", Source::Whatsapp).await;
+        seed_message(&member_storage, member_chat.id, "member-1", "needle member").await;
+
+        let owner_storage = server.state.storage_for(&owner).await.expect("storage");
+        let owner_chat = seed_chat_source(&owner_storage, "Owner chat", Source::Whatsapp).await;
+        seed_message(&owner_storage, owner_chat.id, "owner-1", "needle owner").await;
+
+        // A regular member can search their own content...
+        let (status, body) = server
+            .json(get_request("/api/v1/search?q=needle", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 1, "{body}");
+        assert_eq!(messages[0]["text"], "needle member");
+
+        // ...but never another user's, even with the same query.
+        let (status, body) = server
+            .json(get_request("/api/v1/search?q=needle", &_owner_token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 1, "{body}");
+        assert_eq!(messages[0]["text"], "needle owner");
+    }
+
+    #[tokio::test]
+    async fn search_pages_past_the_first_batch_of_messages() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "deep-search").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat_source(&storage, "Deep history", Source::Whatsapp).await;
+
+        // The only match is the oldest of 250 messages, beyond the 200-row
+        // decrypt batch. A single-page scan would miss it.
+        for index in 0..250 {
+            storage
+                .insert_message(NewMessage {
+                    id: None,
+                    chat_id: chat.id,
+                    remote_id: Some(format!("deep-{index}")),
+                    sender_id: Some("bob".to_owned()),
+                    sender_name: Some("Bob".to_owned()),
+                    direction: Direction::Incoming,
+                    kind: MessageKind::Text,
+                    text: Some(if index == 0 {
+                        "ancient needle".to_owned()
+                    } else {
+                        "filler".to_owned()
+                    }),
+                    media_id: None,
+                    timestamp: now() - chrono::Duration::seconds(i64::from(index) * 2),
+                    view_once: false,
+                    reply_to: None,
+                    status: DeliveryStatus::Delivered,
+                    raw_metadata: None,
+                    poll: None,
+                    thread_id: None,
+                    source: Source::Whatsapp,
+                    account_id: None,
+                })
+                .await
+                .expect("message");
+        }
+
+        let (status, body) = server
+            .json(get_request("/api/v1/search?q=needle", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 1, "{body}");
+        assert_eq!(messages[0]["text"], "ancient needle");
+    }
+
+    #[tokio::test]
+    async fn account_events_derive_owner_from_account_id() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "owen").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Telegram,
+            Source::Telegram.capabilities(),
+        )
+        .await;
+        // Older bridges echoed the account id as the envelope user_id. The
+        // authenticated account must resolve to its real owner anyway.
+        let (status, body) = server
+            .json(account_event_request(
+                "chat",
+                account.id,
+                account.id,
+                Source::Telegram,
+                "evt-owner-derive",
+                json!({
+                    "remote_id": "chat-owner-derive",
+                    "title": "Owner derived",
+                    "kind": "direct",
+                }),
+                &server.state.config.bridge_token_chat.clone(),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chats = storage.list_chats_with_last_message().await.expect("chats");
+        assert!(
+            chats.iter().any(|chat| chat.chat.title == "Owner derived"
+                && chat.chat.account_id == Some(account.id)),
+            "{chats:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn account_scoped_media_uses_the_account_token_group() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "media-owner").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Telegram,
+            Source::Telegram.capabilities(),
+        )
+        .await;
+        let png = tiny_png();
+        let chat_token = server.state.config.bridge_token_chat.clone();
+
+        let (status, body) = server
+            .json(upload_request(
+                &format!("/internal/accounts/{}/media", account.id),
+                &chat_token,
+                &png,
+                false,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let media_id = body["media"]["id"].as_str().expect("media id").to_owned();
+
+        // Account-scoped fetch is for media attached to an account message;
+        // inbound uploads are returned inline to the bridge instead.
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("media-chat".to_owned()),
+                title: "Media".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Telegram,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        storage
+            .insert_message(NewMessage {
+                id: None,
+                chat_id: chat.id,
+                remote_id: Some("media-message".to_owned()),
+                sender_id: Some("remote-sender".to_owned()),
+                sender_name: None,
+                direction: Direction::Incoming,
+                kind: MessageKind::Image,
+                text: None,
+                media_id: Some(Uuid::parse_str(&media_id).expect("media uuid")),
+                timestamp: now(),
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Sent,
+                raw_metadata: None,
+                poll: None,
+                thread_id: None,
+                source: Source::Telegram,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("message");
+
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/internal/accounts/{}/media/{}", account.id, media_id),
+                &chat_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, png);
+
+        // A different bridge token group cannot touch this account's media.
+        let (status, _body) = server
+            .json(upload_request(
+                &format!("/internal/accounts/{}/media", account.id),
+                &server.state.config.bridge_token.clone(),
+                &png,
+                false,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _body) = server
+            .json(get_request(
+                &format!("/internal/accounts/{}/media/{}", account.id, media_id),
+                &server.state.config.bridge_token_meta.clone(),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn deleting_account_removes_its_chats() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "deleter").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Telegram,
+            Source::Telegram.capabilities(),
+        )
+        .await;
+        let (status, body) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                account.id,
+                Source::Telegram,
+                "evt-del-chat",
+                json!({
+                    "remote_id": "chat-to-delete",
+                    "title": "Gone soon",
+                    "kind": "direct",
+                }),
+                &server.state.config.bridge_token_chat.clone(),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::DELETE,
+                &format!("/api/v1/accounts/{}", account.id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chats = storage.list_chats_with_last_message().await.expect("chats");
+        assert!(
+            chats
+                .iter()
+                .all(|chat| chat.chat.account_id != Some(account.id)),
+            "{chats:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn connection_event_persists_reported_capabilities_and_identity() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "caps").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Telegram,
+            Source::Telegram.capabilities(),
+        )
+        .await;
+        let mut capabilities =
+            serde_json::to_value(Source::Telegram.capabilities()).expect("capabilities");
+        capabilities["mentions"] = json!(false);
+        capabilities["threads"] = json!(true);
+
+        let (status, body) = server
+            .json(account_event_request(
+                "connection",
+                user.id,
+                account.id,
+                Source::Telegram,
+                "evt-conn-caps",
+                json!({
+                    "state": "connected",
+                    "remote_account_id": "bot-42",
+                    "display_name": "Real Bot",
+                    "capabilities": capabilities,
+                }),
+                &server.state.config.bridge_token_chat.clone(),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/accounts/{}", account.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["remote_account_id"], "bot-42");
+        assert_eq!(body["display_name"], "Real Bot");
+        assert_eq!(body["capabilities"]["mentions"], false);
+        assert_eq!(body["capabilities"]["threads"], true);
+    }
+
+    #[tokio::test]
+    async fn deleting_account_removes_its_media_rows_and_files() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "media-cleaner").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Telegram,
+            Source::Telegram.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("media-chat".to_owned()),
+                title: "Attachments".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Telegram,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        let media = storage
+            .insert_media(
+                NewMedia {
+                    id: None,
+                    kind: MediaKind::Image,
+                    mime_type: "image/png".to_owned(),
+                    file_name: Some("photo.png".to_owned()),
+                    width: None,
+                    height: None,
+                    duration_ms: None,
+                    view_once: false,
+                    ephemeral: false,
+                    expires_at: None,
+                    waveform: None,
+                    transcription: None,
+                    transcription_status: None,
+                },
+                &tiny_png(),
+            )
+            .await
+            .expect("media");
+        storage
+            .insert_message(NewMessage {
+                id: None,
+                chat_id: chat.id,
+                remote_id: Some("media-message".to_owned()),
+                sender_id: Some("remote".to_owned()),
+                sender_name: None,
+                direction: Direction::Incoming,
+                kind: MessageKind::Image,
+                text: None,
+                media_id: Some(media.id),
+                timestamp: now(),
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Sent,
+                raw_metadata: None,
+                poll: None,
+                thread_id: None,
+                source: Source::Telegram,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("message");
+        let file = storage.paths().media_dir().join(media.id.to_string());
+        assert!(file.exists(), "media file should exist after upload");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::DELETE,
+                &format!("/api/v1/accounts/{}", account.id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            !file.exists(),
+            "media file should be deleted with the account"
+        );
+        assert!(
+            storage
+                .get_media(media.id)
+                .await
+                .expect("media lookup")
+                .is_none(),
+            "media row should be deleted with the account"
+        );
+    }
+
+    #[tokio::test]
+    async fn deleting_account_requires_an_unlocked_vault() {
+        let server = TestServer::new().await;
+        let (token, user) = register_encrypted_unlocked(&server, "vault-deleter").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Telegram,
+            Source::Telegram.capabilities(),
+        )
+        .await;
+
+        let (status, _) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/lock",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body) = server
+            .json(json_request(
+                Method::DELETE,
+                &format!("/api/v1/accounts/{}", account.id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::LOCKED, "{body}");
+        assert!(
+            server
+                .state
+                .db
+                .get_bridge_account(user.id, account.id)
+                .await
+                .expect("account lookup")
+                .is_some(),
+            "a locked vault must not delete the account"
+        );
+    }
+
+    #[tokio::test]
+    async fn user_renamed_account_is_not_reverted_by_connection_events() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "renamer").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Telegram,
+            Source::Telegram.capabilities(),
+        )
+        .await;
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/accounts/{}", account.id),
+                &json!({"display_name": "Work bot"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(account_event_request(
+                "connection",
+                user.id,
+                account.id,
+                Source::Telegram,
+                "evt-rename-conn",
+                json!({"state": "connected", "display_name": "Telegram Bot"}),
+                &server.state.config.bridge_token_chat.clone(),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/accounts/{}", account.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["display_name"], "Work bot");
+    }
+
+    #[tokio::test]
+    async fn account_events_cannot_be_spoofed_with_another_users_id() {
+        let server = TestServer::new().await;
+        let (owner_two_token, owner) =
+            setup_plain(&server, "https://chat.example.com/", 2, "admin").await;
+        let (token, member) = register_plain(&server, "member-two").await;
+        let member_account = make_account(
+            &server,
+            member.id,
+            Source::Telegram,
+            Source::Telegram.capabilities(),
+        )
+        .await;
+
+        // The member owns the account; sending the other user's id must still
+        // resolve to the member, so the owner never sees the chat.
+        let (status, body) = server
+            .json(account_event_request(
+                "chat",
+                owner.id,
+                member_account.id,
+                Source::Telegram,
+                "evt-spoof-owner",
+                json!({"remote_id": "spoof-chat", "title": "Spoofed", "kind": "direct"}),
+                &server.state.config.bridge_token_chat.clone(),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let member_storage = server.state.storage_for(&member).await.expect("storage");
+        let member_chats = member_storage
+            .list_chats_with_last_message()
+            .await
+            .expect("chats");
+        assert!(
+            member_chats.iter().any(|chat| chat.chat.title == "Spoofed"),
+            "{member_chats:?}"
+        );
+        let owner_storage = server.state.storage_for(&owner).await.expect("storage");
+        let owner_chats = owner_storage
+            .list_chats_with_last_message()
+            .await
+            .expect("chats");
+        assert!(
+            owner_chats.iter().all(|chat| chat.chat.title != "Spoofed"),
+            "{owner_chats:?}"
+        );
+        assert!(!owner_two_token.is_empty());
+        assert!(!token.is_empty());
+    }
+
+    #[tokio::test]
+    async fn legacy_whatsapp_events_without_an_account_still_apply() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "legacy-owner").await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/internal/bridge/events",
+                &json!({
+                    "type": "chat",
+                    "user_id": user.id,
+                    "event_id": "evt-legacy-chat",
+                    "timestamp": "2026-12-02T18:00:00Z",
+                    "data": {"remote_id": "legacy-chat", "title": "Legacy", "kind": "direct"},
+                }),
+                Some(&server.state.config.bridge_token.clone()),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chats = storage.list_chats_with_last_message().await.expect("chats");
+        assert!(
+            chats
+                .iter()
+                .any(|chat| chat.chat.title == "Legacy" && chat.chat.account_id.is_none()),
+            "{chats:?}"
+        );
     }
 
     #[tokio::test]

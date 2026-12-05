@@ -219,6 +219,7 @@ export interface MessageEventData {
 }
 
 export interface ConnectionEventData {
+  capabilities?: Capabilities | null;
   state: ConnectionState;
   remote_account_id?: string;
   display_name?: string;

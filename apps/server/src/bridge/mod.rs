@@ -67,6 +67,9 @@ pub struct BridgeMedia {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AccountStartRequest {
+    /// Owner user UUID. Bridges echo this in event envelopes; the server also
+    /// derives the owner from `account_id`, so a bad value cannot cross users.
+    pub user_id: Uuid,
     pub source: String,
     pub event_url: String,
     pub internal_base_url: String,
@@ -123,6 +126,13 @@ pub struct BridgeStatus {
     pub connected: bool,
     #[serde(default)]
     pub phone_number: Option<String>,
+    #[serde(default)]
+    pub remote_account_id: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    /// Real capability set reported by the bridge; static matrix when absent.
+    #[serde(default)]
+    pub capabilities: Option<crate::models::Capabilities>,
     #[serde(default)]
     pub last_error: Option<String>,
     #[serde(default)]

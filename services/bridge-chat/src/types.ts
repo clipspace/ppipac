@@ -159,13 +159,8 @@ export interface StartAccountRequest {
   source: Source;
   event_url: string;
   internal_base_url: string;
-  /**
-   * The server's user UUID. The beta contract omits this from the start body
-   * even though event envelopes and media routes require it, so it is accepted
-   * as an optional additive field (and as a `user_id` query parameter on
-   * event_url / internal_base_url as a fallback).
-   */
-  user_id?: string;
+  /** Owner user UUID; the server requires it in every start request. */
+  user_id?: string | null;
   /**
    * Optional per-account token minted by the server. When present it is used
    * for outbound events and media calls, and is accepted for this account's
@@ -470,6 +465,8 @@ export interface ConnectionEventData {
   state: ConnectionState;
   remote_account_id?: string | null;
   display_name?: string | null;
+  /** Real capabilities for this account; narrower than the source default. */
+  capabilities?: Capabilities;
   last_error?: string | null;
 }
 

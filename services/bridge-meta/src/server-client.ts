@@ -22,12 +22,12 @@ export interface UploadMediaInput {
 export interface ServerClient {
   fetchMedia(
     baseUrl: string,
-    userId: string,
+    accountId: string,
     mediaId: string,
   ): Promise<FetchedMedia>;
   uploadMedia(
     baseUrl: string,
-    userId: string,
+    accountId: string,
     input: UploadMediaInput,
   ): Promise<MediaRef>;
 }
@@ -57,11 +57,11 @@ export class HttpServerClient implements ServerClient {
 
   async fetchMedia(
     baseUrl: string,
-    userId: string,
+    accountId: string,
     mediaId: string,
   ): Promise<FetchedMedia> {
     const response = await this.request(
-      `${trimBase(baseUrl)}/internal/users/${encodeURIComponent(userId)}/media/${encodeURIComponent(mediaId)}`,
+      `${trimBase(baseUrl)}/internal/accounts/${encodeURIComponent(accountId)}/media/${encodeURIComponent(mediaId)}`,
       { method: "GET" },
       "fetch media",
     );
@@ -77,7 +77,7 @@ export class HttpServerClient implements ServerClient {
 
   async uploadMedia(
     baseUrl: string,
-    userId: string,
+    accountId: string,
     input: UploadMediaInput,
   ): Promise<MediaRef> {
     const form = new FormData();
@@ -97,7 +97,7 @@ export class HttpServerClient implements ServerClient {
     form.append("view_once", input.viewOnce ? "true" : "false");
 
     const response = await this.request(
-      `${trimBase(baseUrl)}/internal/users/${encodeURIComponent(userId)}/media`,
+      `${trimBase(baseUrl)}/internal/accounts/${encodeURIComponent(accountId)}/media`,
       { method: "POST", body: form },
       "upload media",
     );

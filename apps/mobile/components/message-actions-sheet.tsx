@@ -63,6 +63,7 @@ export function MessageActionsSheet({
   onReveal,
   onThread,
   onReact,
+  onStar,
 }: {
   message: BetaMessage | null;
   chatTitle: string;
@@ -74,6 +75,7 @@ export function MessageActionsSheet({
   onReveal: (message: BetaMessage) => Promise<void>;
   onThread?: (message: BetaMessage) => void;
   onReact?: (message: BetaMessage, emoji: string) => Promise<void>;
+  onStar?: (message: BetaMessage, starred: boolean) => Promise<void>;
 }) {
   const lastMessage = useRef<BetaMessage | null>(null);
   if (message) lastMessage.current = message;
@@ -151,6 +153,23 @@ export function MessageActionsSheet({
     }
   }
 
+  async function star() {
+    if (!active || !onStar) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onStar(active, !active.starred);
+      tapLight();
+      onClose();
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "The message was not saved.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function react(emoji: string) {
     if (!active || !onReact) return;
     setBusy(true);
@@ -218,6 +237,18 @@ export function MessageActionsSheet({
               onThread?.(active);
               onClose();
             }}
+          />
+        ) : null}
+        {onStar ? (
+          <ActionRow
+            icon="star"
+            label={active.starred ? "Remove from saved" : "Save message"}
+            hint={
+              active.starred
+                ? "Only this ppipac server keeps the saved copy."
+                : "Keep it in Saved; the other network is not told."
+            }
+            onPress={() => void star()}
           />
         ) : null}
         {active.text ? (

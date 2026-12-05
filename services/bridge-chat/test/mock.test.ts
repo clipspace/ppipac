@@ -153,6 +153,22 @@ describe("bridge-chat auth and validation", () => {
 describe.each(SOURCES)("mock %s adapter through the full HTTP surface", (source) => {
   const accountId = ACCOUNT_IDS[source];
 
+  it("rejects a start without the owner user_id", async () => {
+    const response = await app.inject({
+      method: "POST",
+      url: `/accounts/${ACCOUNT_IDS.telegram}/start`,
+      headers: authHeaders(),
+      payload: {
+        source: "telegram",
+        event_url: collector.url,
+        internal_base_url: collector.url,
+        credentials: {},
+      },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.json().error.code).toBe("bad_request");
+  });
+
   it("starts, reports capabilities, and emits an authenticated envelope", async () => {
     const response = await app.inject({
       method: "POST",

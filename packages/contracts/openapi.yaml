@@ -118,7 +118,7 @@ paths:
       operationId: getAccount
       summary: Get a bridge account
       parameters:
-        - $ref: "#/components/parameters/ChatId"
+        - $ref: "#/components/parameters/AccountId"
       responses:
         "200":
           description: Bridge account
@@ -135,7 +135,7 @@ paths:
       operationId: patchAccount
       summary: Update a bridge account display name
       parameters:
-        - $ref: "#/components/parameters/ChatId"
+        - $ref: "#/components/parameters/AccountId"
       requestBody:
         required: true
         content:
@@ -160,7 +160,7 @@ paths:
       operationId: deleteAccount
       summary: Stop and delete a bridge account
       parameters:
-        - $ref: "#/components/parameters/ChatId"
+        - $ref: "#/components/parameters/AccountId"
       responses:
         "200":
           description: Account stopped and deleted
@@ -179,7 +179,7 @@ paths:
       operationId: startAccount
       summary: Start a bridge account
       parameters:
-        - $ref: "#/components/parameters/ChatId"
+        - $ref: "#/components/parameters/AccountId"
       responses:
         "200":
           description: Account started
@@ -198,7 +198,7 @@ paths:
       operationId: stopAccount
       summary: Stop a bridge account
       parameters:
-        - $ref: "#/components/parameters/ChatId"
+        - $ref: "#/components/parameters/AccountId"
       responses:
         "204":
           description: Account stopped
@@ -213,7 +213,7 @@ paths:
       operationId: logoutAccount
       summary: Log out of a bridge account
       parameters:
-        - $ref: "#/components/parameters/ChatId"
+        - $ref: "#/components/parameters/AccountId"
       responses:
         "200":
           description: Logged out
@@ -817,6 +817,84 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/messages/starred:
+    get:
+      tags: [chats]
+      operationId: listSavedMessages
+      summary: List saved (starred) messages
+      description: |
+        Returns the current user's starred messages across every chat, newest
+        save first. Starring is a local product flag; it never changes the
+        source network. Deleted content stays hidden unless
+        `include_deleted=1`.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: include_deleted
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: Saved messages
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SavedMessages"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/messages/{id}/star:
+    post:
+      tags: [chats]
+      operationId: starMessage
+      summary: Save or unsave a message
+      description: |
+        Sets the local `starred` flag. Omit `starred` to toggle. Saved messages
+        appear in `/messages/starred`. This never touches the source network.
+      parameters:
+        - $ref: "#/components/parameters/MessageId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StarRequest"
+      responses:
+        "200":
+          description: Updated message
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/v1/messages/{id}:
     patch:
       tags: [chats]
@@ -1186,6 +1264,7 @@ paths:
         - message.updated
         - message.deleted
         - chat.updated
+        - chat.deleted
         - receipt
         - presence
         - typing
@@ -1202,6 +1281,14 @@ components:
       description: Opaque session token from register/login. Never put it in a URL except the WebSocket query parameter.
 
   parameters:
+    AccountId:
+      name: id
+      in: path
+      required: true
+      description: Bridge account id
+      schema:
+        type: string
+        format: uuid
     ChatId:
       name: id
       in: path
@@ -2102,9 +2189,49 @@ components:
             $ref: "#/components/schemas/Reaction"
         status:
           $ref: "#/components/schemas/DeliveryStatus"
+        starred:
+          type: boolean
+          default: false
+          description: Local saved flag; set via `/messages/{id}/star`.
+        poll:
+          oneOf:
+            - $ref: "#/components/schemas/Poll"
+            - type: "null"
+        thread_id:
+          type: [string, "null"]
+          description: Network thread id when the source reports one.
+        source:
+          type: string
+          description: Source network, or `local` for server-generated messages.
+          enum:
+            [whatsapp, telegram, discord, slack, matrix, instagram, facebook, local]
+        account_id:
+          type: [string, "null"]
+          format: uuid
         raw_metadata:
           type: [object, "null"]
           additionalProperties: true
+
+    StarRequest:
+      type: object
+      properties:
+        starred:
+          type: boolean
+          description: Omit to toggle the current value.
+
+    SavedMessages:
+      type: object
+      required: [messages, has_more, next_offset]
+      properties:
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/Message"
+        has_more:
+          type: boolean
+        next_offset:
+          type: [integer, "null"]
+          description: Pass as `offset` for the next page.
 
     MessagePage:
       type: object
@@ -2301,6 +2428,21 @@ components:
             chat:
               $ref: "#/components/schemas/Chat"
 
+    ChatDeletedEvent:
+      type: object
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          const: chat.deleted
+        data:
+          type: object
+          required: [chat_id]
+          properties:
+            chat_id:
+              type: string
+              format: uuid
+
     ReceiptEvent:
       type: object
       required: [type, data]
@@ -2449,6 +2591,7 @@ components:
         - $ref: "#/components/schemas/MessageUpdatedEvent"
         - $ref: "#/components/schemas/MessageDeletedEvent"
         - $ref: "#/components/schemas/ChatUpdatedEvent"
+        - $ref: "#/components/schemas/ChatDeletedEvent"
         - $ref: "#/components/schemas/ReceiptEvent"
         - $ref: "#/components/schemas/PresenceEvent"
         - $ref: "#/components/schemas/TypingEvent"

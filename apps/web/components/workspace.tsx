@@ -577,6 +577,33 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
     [threadMessages, updateMessage, user?.id],
   );
 
+  const starMessage = useCallback(
+    async (message: Message, starred: boolean) => {
+      if (isOptimisticId(message.id)) {
+        pushToast({
+          message: "Wait for the message to send before saving it.",
+          tone: "error",
+        });
+        return;
+      }
+      const previous =
+        messagesRef.current.find((item) => item.id === message.id) ?? message;
+      updateMessage({ ...previous, starred } as Message);
+      try {
+        const updated = await api.setMessageStarred(message.id, starred);
+        updateMessage(updated);
+        pushToast({
+          message: starred ? "Saved for later." : "Removed from saved.",
+          tone: "success",
+        });
+      } catch (error) {
+        updateMessage(previous);
+        pushToast({ message: describeError(error), tone: "error" });
+      }
+    },
+    [pushToast, updateMessage],
+  );
+
   const applyPoll = useCallback(
     (message: Message, poll: Poll) => {
       updateMessage({ ...(message as BetaMessage), poll } as Message);
@@ -873,6 +900,20 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
           });
           break;
         }
+        case "chat.deleted": {
+          const removedId = event.data.chat_id;
+          setChats((current) => current.filter((item) => item.id !== removedId));
+          setPreviews((current) => {
+            if (!(removedId in current)) return current;
+            const next = { ...current };
+            delete next[removedId];
+            return next;
+          });
+          if (removedId === chatId) {
+            router.replace("/app");
+          }
+          break;
+        }
         case "receipt": {
           if (event.data.chat_id === chatId) {
             setMessages((current) =>
@@ -1012,6 +1053,7 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
             detailsOpen={detailsOpen}
             onOpenSources={() => router.push("/app/sources")}
             onReact={reactToMessage}
+            onStar={starMessage}
             onVotePoll={votePoll}
             onClosePoll={closePoll}
             onOpenThread={(message) => void openThread(message)}

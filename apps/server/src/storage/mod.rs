@@ -1303,6 +1303,96 @@ impl UserStorage {
             .ok_or_else(|| AppError::internal("message disappeared after star"))
     }
 
+    /// Chat ids owned by a bridge account, used to tell connected clients that
+    /// the conversations disappeared.
+    pub async fn chat_ids_for_account(&self, account_id: Uuid) -> Result<Vec<Uuid>, AppError> {
+        let rows: Vec<String> = sqlx::query_scalar("SELECT id FROM chats WHERE account_id = ?")
+            .bind(account_id.to_string())
+            .fetch_all(&self.pool)
+            .await?;
+        rows.into_iter()
+            .map(|id| {
+                Uuid::parse_str(&id)
+                    .map_err(|error| AppError::internal(format_args!("invalid chat id: {error}")))
+            })
+            .collect()
+    }
+
+    /// Delete every chat owned by a bridge account, then the media rows and
+    /// files that only those chats referenced. Messages are removed by the
+    /// `ON DELETE CASCADE` foreign key. Used when the account is deleted so its
+    /// conversations do not become stranded and its attachments do not leak
+    /// disk forever.
+    pub async fn delete_account_chats_and_media(&self, account_id: Uuid) -> Result<u64, AppError> {
+        let media_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT m.media_id FROM messages m \
+             JOIN chats c ON c.id = m.chat_id \
+             WHERE c.account_id = ? AND m.media_id IS NOT NULL",
+        )
+        .bind(account_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+
+        let result = sqlx::query("DELETE FROM chats WHERE account_id = ?")
+            .bind(account_id.to_string())
+            .execute(&self.pool)
+            .await?;
+
+        for media_id in media_ids {
+            let id = Uuid::parse_str(&media_id)
+                .map_err(|error| AppError::internal(format_args!("invalid media id: {error}")))?;
+            // Only remove media that no remaining message references (a media
+            // row can be attached to more than one message).
+            let removed = sqlx::query(
+                "DELETE FROM media WHERE id = ? AND NOT EXISTS \
+                 (SELECT 1 FROM messages WHERE media_id = ?)",
+            )
+            .bind(&media_id)
+            .bind(&media_id)
+            .execute(&self.pool)
+            .await?;
+            if removed.rows_affected() > 0 {
+                // A missing file is fine; the row is what holds the reference.
+                let _ = self.delete_media_file(id);
+            }
+        }
+        Ok(result.rows_affected())
+    }
+
+    /// Saved (starred) messages across every chat, newest save first.
+    ///
+    /// `offset` paginates a stable-ish snapshot: unstarring a message while
+    /// paging can shift later rows, which is acceptable for a personal saved
+    /// list. Deleted content is hidden unless the caller asks for it.
+    pub async fn list_starred_messages(
+        &self,
+        limit: u32,
+        offset: u32,
+        include_deleted: bool,
+    ) -> Result<Vec<Message>, AppError> {
+        // The caller validates the public limit; keep one extra row so the
+        // handler can compute `has_more` exactly at the 200-item boundary.
+        let limit = i64::from(if limit == 0 { 50 } else { limit.min(201) });
+        let query = format!(
+            "{MESSAGE_SELECT} WHERE m.starred = 1 \
+             ORDER BY m.updated_at DESC, m.id DESC LIMIT ? OFFSET ?"
+        );
+        let rows = sqlx::query(&query)
+            .bind(limit)
+            .bind(i64::from(offset))
+            .fetch_all(&self.pool)
+            .await?;
+        let mut messages = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let mut message = self.message_from_row(row)?;
+            if !include_deleted {
+                hide_deleted_content(&mut message);
+            }
+            messages.push(message);
+        }
+        Ok(messages)
+    }
+
     /* --------------------------------------------------------------------- */
     /* Polls                                                                 */
     /* --------------------------------------------------------------------- */
@@ -1519,6 +1609,11 @@ impl UserStorage {
         limit: u32,
         include_deleted: bool,
     ) -> Result<Vec<Message>, AppError> {
+        // Text is encrypted at rest in encrypted mode, so matching happens after
+        // decryption. Page through the newest rows until we have enough hits or
+        // hit the scan cap; a single page would miss matches older than it.
+        const SCAN_BATCH: i64 = 200;
+        const SCAN_MAX: i64 = 5_000;
         let needle = query.trim().to_lowercase();
         if needle.is_empty() {
             return Err(AppError::bad_request("search query cannot be empty"));
@@ -1534,26 +1629,40 @@ impl UserStorage {
         if account_id.is_some() {
             sql.push_str(" AND m.account_id = ?");
         }
-        sql.push_str(" ORDER BY m.timestamp DESC, m.id DESC LIMIT ?");
+        sql.push_str(" ORDER BY m.timestamp DESC, m.id DESC LIMIT ? OFFSET ?");
 
-        let mut db_query = sqlx::query(&sql);
-        if let Some(source) = source {
-            db_query = db_query.bind(source.as_str());
-        }
-        if let Some(account_id) = account_id {
-            db_query = db_query.bind(account_id.to_string());
-        }
-        let rows = db_query.bind(limit).fetch_all(&self.pool).await?;
-
+        let limit_rows = usize::try_from(limit).unwrap_or(usize::MAX);
         let mut messages = Vec::new();
-        for row in &rows {
-            let message = self.message_from_row(row)?;
-            if message
-                .text
-                .as_deref()
-                .is_some_and(|text| text.to_lowercase().contains(&needle))
-            {
-                messages.push(message);
+        let mut offset = 0i64;
+        while messages.len() < limit_rows && offset < SCAN_MAX {
+            let mut db_query = sqlx::query(&sql);
+            if let Some(source) = source {
+                db_query = db_query.bind(source.as_str());
+            }
+            if let Some(account_id) = account_id {
+                db_query = db_query.bind(account_id.to_string());
+            }
+            let rows = db_query
+                .bind(SCAN_BATCH)
+                .bind(offset)
+                .fetch_all(&self.pool)
+                .await?;
+            if rows.is_empty() {
+                break;
+            }
+            offset += i64::try_from(rows.len()).unwrap_or(i64::MAX);
+            for row in &rows {
+                let message = self.message_from_row(row)?;
+                if message
+                    .text
+                    .as_deref()
+                    .is_some_and(|text| text.to_lowercase().contains(&needle))
+                {
+                    messages.push(message);
+                    if messages.len() >= limit_rows {
+                        break;
+                    }
+                }
             }
         }
         Ok(messages)

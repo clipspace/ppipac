@@ -299,7 +299,7 @@ export function ConnectionsPanel({ compact = false }: ConnectionsPanelProps) {
         open={confirm?.kind === "delete"}
         onClose={() => setConfirm(null)}
         title="Remove this account?"
-        description="The bridge stops and the server deletes the stored credentials. Messages already synced stay in your archive."
+        description="The bridge stops and the server deletes the stored credentials, its conversations, and their attachments from this server. This cannot be undone."
         confirmLabel="Remove account"
         tone="danger"
         onConfirm={async () => {

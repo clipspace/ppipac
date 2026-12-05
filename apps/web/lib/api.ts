@@ -20,6 +20,7 @@ import {
   type MessagePatch,
   type OkResponse,
   type RegisterRequest,
+  type SavedMessages,
   type SessionResponse,
   type SetupRequest,
   type UnlockRequest,
@@ -589,6 +590,27 @@ export const api = {
       { method: "POST", body: { emoji } },
     );
     return requireMessage(response, "The reaction response was empty.");
+  },
+
+  /** Save or unsave a message. Starring is local and never hits the network. */
+  async setMessageStarred(
+    messageId: string,
+    starred: boolean,
+  ): Promise<BetaMessage> {
+    const response = await request<unknown>(
+      `/messages/${encodeURIComponent(messageId)}/star`,
+      { method: "POST", body: { starred } },
+    );
+    return requireMessage(response, "The saved-message response was empty.");
+  },
+
+  /** Starred messages across every chat, newest save first. */
+  savedMessages(limit = 50, offset = 0): Promise<SavedMessages> {
+    const params = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+    });
+    return request<SavedMessages>(`/messages/starred?${params.toString()}`);
   },
 
   /* ----------------------------------------------------------------------- */

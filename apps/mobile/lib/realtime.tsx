@@ -15,6 +15,7 @@ import {
   type ReactNode,
 } from "react";
 import { AppState, type AppStateStatus } from "react-native";
+import { router, usePathname } from "expo-router";
 import {
   RealtimeClient,
   type RealtimeStatus,
@@ -118,6 +119,9 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   const [reconnectNonce, setReconnectNonce] = useState(0);
 
   const activeChatRef = useRef<string | null>(null);
+  const pathname = usePathname();
+  const pathnameRef = useRef(pathname);
+  pathnameRef.current = pathname;
   const seenRef = useRef<Set<string>>(new Set());
   const typingTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const clientRef = useRef<RealtimeClient | null>(null);
@@ -293,6 +297,22 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           if (chat?.id) {
             updateChat(chat);
             scheduleQueryCacheSave();
+          }
+          return;
+        }
+        case "chat.deleted": {
+          const removedId = (data as { chat_id?: string } | null)?.chat_id;
+          if (!removedId) return;
+          const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
+          queryClient.setQueryData(
+            queryKeys.chats,
+            rows.filter((row) => row.chat.id !== removedId),
+          );
+          queryClient.removeQueries({ queryKey: queryKeys.messages(removedId) });
+          scheduleQueryCacheSave();
+          if (pathnameRef.current?.endsWith(`/chat/${removedId}`)) {
+            // The open conversation no longer exists; return to the inbox.
+            router.replace("/(app)");
           }
           return;
         }

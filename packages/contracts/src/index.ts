@@ -494,6 +494,13 @@ export interface MessagePage {
   next_cursor: string | null;
 }
 
+export interface SavedMessages {
+  messages: Message[];
+  has_more: boolean;
+  /** Pass as `offset` for the next page. */
+  next_offset: number | null;
+}
+
 interface MessageCreateBase {
   reply_to?: string;
   view_once?: boolean;
@@ -569,6 +576,7 @@ export const WS_EVENT_TYPES = [
   "message.updated",
   "message.deleted",
   "chat.updated",
+  "chat.deleted",
   "account.updated",
   "connection",
   "poll.updated",
@@ -616,6 +624,11 @@ export interface MessageDeletedEvent {
 export interface ChatUpdatedEvent {
   type: "chat.updated";
   data: { chat: Chat };
+}
+
+export interface ChatDeletedEvent {
+  type: "chat.deleted";
+  data: { chat_id: string };
 }
 
 export interface AccountUpdatedEvent {
@@ -724,6 +737,7 @@ export type WsEvent =
   | MessageUpdatedEvent
   | MessageDeletedEvent
   | ChatUpdatedEvent
+  | ChatDeletedEvent
   | AccountUpdatedEvent
   | ConnectionEvent
   | PollUpdatedEvent

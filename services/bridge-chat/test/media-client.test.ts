@@ -1,0 +1,50 @@
+import { describe, expect, it } from "vitest";
+
+import { HttpMediaClient } from "../src/media.js";
+
+const ACCOUNT_ID = "2f1c0000-0000-4000-8000-000000000101";
+const MEDIA_ID = "2f1c0000-0000-4000-8000-000000000201";
+const BASE = "http://127.0.0.1:18090";
+
+describe("HttpMediaClient", () => {
+  it("uses account-scoped media routes", async () => {
+    const calls: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.endsWith(`/media/${MEDIA_ID}`)) {
+        return new Response(new Uint8Array([1, 2, 3]), {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          media: {
+            id: MEDIA_ID,
+            kind: "image",
+            mime_type: "image/png",
+            size_bytes: 3,
+          },
+        }),
+        { status: 201, headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    const client = new HttpMediaClient({ token: "test", fetchImpl });
+    const fetched = await client.fetchMedia(BASE, ACCOUNT_ID, MEDIA_ID);
+    expect(fetched.contentType).toBe("image/png");
+    expect(calls[0]).toBe(
+      `${BASE}/internal/accounts/${ACCOUNT_ID}/media/${MEDIA_ID}`,
+    );
+
+    const uploaded = await client.uploadMedia(BASE, ACCOUNT_ID, {
+      buffer: Buffer.from([1, 2, 3]),
+      kind: "image",
+      mimeType: "image/png",
+      fileName: "photo.png",
+    });
+    expect(uploaded.id).toBe(MEDIA_ID);
+    expect(calls[1]).toBe(`${BASE}/internal/accounts/${ACCOUNT_ID}/media`);
+  });
+});

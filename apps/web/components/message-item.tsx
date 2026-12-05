@@ -18,6 +18,7 @@ import {
   PencilIcon,
   ReplyIcon,
   RetryIcon,
+  StarIcon,
   ThreadIcon,
   TrashIcon,
 } from "@/components/ui/icons";
@@ -44,6 +45,7 @@ interface MessageItemProps {
   onRetry: (message: Message) => void;
   onUpdated: (message: Message) => void;
   onReact?: (message: Message, emoji: string) => Promise<void>;
+  onStar?: (message: Message, starred: boolean) => Promise<void>;
   onVotePoll?: (message: Message, optionIds: string[]) => Promise<void>;
   onClosePoll?: (message: Message) => Promise<void>;
   onOpenThread?: (message: Message) => void;
@@ -74,6 +76,7 @@ export function MessageItem({
   onRetry,
   onUpdated,
   onReact,
+  onStar,
   onVotePoll,
   onClosePoll,
   onOpenThread,
@@ -428,6 +431,22 @@ export function MessageItem({
                   >
                     <ThreadIcon className="h-3.5 w-3.5" />
                     Reply in thread
+                  </button>
+                ) : null}
+                {onStar ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      void onStar(message, !message.starred);
+                    }}
+                  >
+                    <StarIcon
+                      className={`h-3.5 w-3.5${message.starred ? " text-signal" : ""}`}
+                    />
+                    {message.starred ? "Remove from saved" : "Save message"}
                   </button>
                 ) : null}
                 {message.text ? (

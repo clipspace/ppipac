@@ -19,8 +19,8 @@ export interface UploadMediaInput {
 
 /** Server media endpoints the bridge depends on. */
 export interface MediaClient {
-  fetchMedia(baseUrl: string, userId: string, mediaId: string): Promise<FetchedMedia>;
-  uploadMedia(baseUrl: string, userId: string, input: UploadMediaInput): Promise<MediaRef>;
+  fetchMedia(baseUrl: string, accountId: string, mediaId: string): Promise<FetchedMedia>;
+  uploadMedia(baseUrl: string, accountId: string, input: UploadMediaInput): Promise<MediaRef>;
 }
 
 export interface HttpMediaClientOptions {
@@ -51,11 +51,11 @@ export class HttpMediaClient implements MediaClient {
 
   async fetchMedia(
     baseUrl: string,
-    userId: string,
+    accountId: string,
     mediaId: string,
   ): Promise<FetchedMedia> {
     const response = await this.request(
-      `${trimBase(baseUrl)}/internal/users/${encodeURIComponent(userId)}/media/${encodeURIComponent(mediaId)}`,
+      `${trimBase(baseUrl)}/internal/accounts/${encodeURIComponent(accountId)}/media/${encodeURIComponent(mediaId)}`,
       { method: "GET" },
       "fetch media",
     );
@@ -78,7 +78,7 @@ export class HttpMediaClient implements MediaClient {
 
   async uploadMedia(
     baseUrl: string,
-    userId: string,
+    accountId: string,
     input: UploadMediaInput,
   ): Promise<MediaRef> {
     if (input.buffer.byteLength > this.maxBytes) {
@@ -104,7 +104,7 @@ export class HttpMediaClient implements MediaClient {
     }
 
     const response = await this.request(
-      `${trimBase(baseUrl)}/internal/users/${encodeURIComponent(userId)}/media`,
+      `${trimBase(baseUrl)}/internal/accounts/${encodeURIComponent(accountId)}/media`,
       { method: "POST", body: form },
       "upload media",
     );

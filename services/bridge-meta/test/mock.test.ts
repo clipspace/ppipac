@@ -105,6 +105,22 @@ describe("mock Meta bridge", () => {
     });
   });
 
+  it("rejects a start without the owner user_id", async () => {
+    const response = await app.inject({
+      method: "POST",
+      url: `/accounts/2f1c0000-0000-4000-8000-0000000000aa/start`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: {
+        source: "instagram",
+        event_url: collector.url,
+        internal_base_url: collector.url,
+        credentials: facebookCredentials(),
+      },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.json().error.code).toBe("bad_request");
+  });
+
   it("sends a local poll card and records a reply vote as poll_update", async () => {
     const send = await app.inject({
       method: "POST",

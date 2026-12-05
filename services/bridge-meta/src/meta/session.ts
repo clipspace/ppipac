@@ -821,7 +821,7 @@ export class BaseMetaSession implements MetaSession {
         });
         const media = await this.server.uploadMedia(
           this.context.internalBaseUrl,
-          this.userId,
+          this.accountId,
           {
             buffer: downloaded.buffer,
             kind: mediaKindForAttachment(attachment.type),
@@ -1001,6 +1001,7 @@ export class BaseMetaSession implements MetaSession {
 
     const data: ConnectionEventData = {
       state,
+      capabilities: cloneCapabilities(this.capabilities),
       ...(remoteId === null ? {} : { remote_account_id: remoteId }),
       ...(displayName === null ? {} : { display_name: displayName }),
       ...(lastError === null ? {} : { last_error: lastError }),
@@ -1060,7 +1061,7 @@ export class BaseMetaSession implements MetaSession {
     }
     const fetched = await this.server.fetchMedia(
       this.context.internalBaseUrl,
-      this.userId,
+      this.accountId,
       media.id,
     );
     const attachmentId = await this.graph.uploadAttachment(

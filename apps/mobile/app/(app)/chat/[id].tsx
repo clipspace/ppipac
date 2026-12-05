@@ -690,6 +690,24 @@ export default function ConversationScreen() {
     [auth.user, patchInCache],
   );
 
+  const starMessageFor = useCallback(
+    async (message: BetaMessage, starred: boolean) => {
+      patchInCache({ ...message, starred });
+      try {
+        const saved = await api.setStarred(message.id, starred);
+        patchInCache(saved);
+      } catch (cause) {
+        patchInCache({ ...message, starred: !starred });
+        throw new Error(
+          isUnsupported(cause)
+            ? "This server does not support saved messages."
+            : describeError(cause),
+        );
+      }
+    },
+    [patchInCache],
+  );
+
   const exportConversation = useCallback(async () => {
     const lines = [...flatMessages].reverse().map((message) => {
       const author = message.direction === "outgoing" ? "You" : chatTitle;
@@ -971,6 +989,7 @@ export default function ConversationScreen() {
         onReveal={revealMessage}
         onThread={openThread}
         onReact={toggleReactionFor}
+        onStar={starMessageFor}
       />
       <PollComposer
         visible={pollOpen}

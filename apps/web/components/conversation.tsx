@@ -61,6 +61,7 @@ interface ConversationProps {
   detailsOpen: boolean;
   onOpenSources: () => void;
   onReact: (message: Message, emoji: string) => Promise<void>;
+  onStar: (message: Message, starred: boolean) => Promise<void>;
   onVotePoll: (message: Message, optionIds: string[]) => Promise<void>;
   onClosePoll: (message: Message) => Promise<void>;
   onOpenThread: (message: Message) => void;
@@ -108,6 +109,7 @@ export function Conversation({
   detailsOpen,
   onOpenSources,
   onReact,
+  onStar,
   onVotePoll,
   onClosePoll,
   onOpenThread,
@@ -472,6 +474,7 @@ export function Conversation({
                               onRetry={onRetryMessage}
                               onUpdated={onUpdated}
                               onReact={onReact}
+                              onStar={onStar}
                               onVotePoll={onVotePoll}
                               onClosePoll={onClosePoll}
                               onOpenThread={onOpenThread}
