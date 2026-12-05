@@ -74,6 +74,24 @@ export async function pickDocument(): Promise<UploadAsset | null> {
   };
 }
 
+/** Pick an audio file to send as a voice note (no recorder dependency). */
+export async function pickAudio(): Promise<UploadAsset | null> {
+  const result = await DocumentPicker.getDocumentAsync({
+    type: "audio/*",
+    multiple: false,
+    copyToCacheDirectory: true,
+  });
+  if (result.canceled) return null;
+  const asset = result.assets[0];
+  if (!asset) return null;
+  return {
+    uri: asset.uri,
+    name: asset.name,
+    type: asset.mimeType ?? "audio/mpeg",
+    ...(asset.size ? { size: asset.size } : {}),
+  };
+}
+
 export async function uploadAsset(
   asset: UploadAsset,
   options: {

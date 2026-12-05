@@ -5,6 +5,7 @@ import { useRouter } from "expo-router";
 import { useAuth } from "@/lib/auth";
 import { formatPhone } from "@/lib/format";
 import { useRealtime } from "@/lib/realtime";
+import { useCachedAccounts } from "@/lib/use-beta";
 import { colors } from "@/lib/theme";
 import type { SyncPhase } from "@/lib/types";
 import { AppText } from "./ui/app-text";
@@ -47,6 +48,7 @@ export function StatusStrip({ compact = false }: { compact?: boolean }) {
   const auth = useAuth();
   const realtime = useRealtime();
   const router = useRouter();
+  const { accounts } = useCachedAccounts();
   const [open, setOpen] = useState(false);
   const [locking, setLocking] = useState(false);
 
@@ -60,6 +62,29 @@ export function StatusStrip({ compact = false }: { compact?: boolean }) {
           ? "Error"
           : "Offline";
   const sync = syncLabel(realtime.phase);
+  const connectedAccounts = accounts.filter(
+    (account) => account.status === "connected",
+  ).length;
+  const bridgeLabel =
+    accounts.length > 0
+      ? `${connectedAccounts}/${accounts.length} accounts`
+      : `WhatsApp ${whatsapp.toLowerCase()}`;
+  const bridgeFilled =
+    accounts.length > 0
+      ? connectedAccounts === accounts.length
+        ? "full"
+        : connectedAccounts > 0
+          ? "half"
+          : "none"
+      : realtime.whatsapp?.state === "connected"
+        ? "full"
+        : realtime.whatsapp?.state === "pairing"
+          ? "half"
+          : "none";
+  const bridgeAttention =
+    accounts.length > 0
+      ? accounts.some((account) => account.status === "error" || account.status === "connecting")
+      : realtime.whatsapp?.state === "pairing" || realtime.whatsapp?.state === "error";
 
   const close = () => setOpen(false);
 
@@ -78,7 +103,7 @@ export function StatusStrip({ compact = false }: { compact?: boolean }) {
     <>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`Connection status. Vault ${vault}. WhatsApp ${whatsapp}. Sync ${sync}.`}
+        accessibilityLabel={`Connection status. Vault ${vault}. ${bridgeLabel}. Sync ${sync}.`}
         accessibilityHint="Opens the status panel"
         onPress={() => setOpen(true)}
         style={({ pressed }) => [styles.strip, pressed ? { opacity: 0.65 } : null]}
@@ -90,21 +115,9 @@ export function StatusStrip({ compact = false }: { compact?: boolean }) {
           </AppText>
         </View>
         <View style={styles.segment}>
-          <Shape
-            filled={
-              realtime.whatsapp?.state === "connected"
-                ? "full"
-                : realtime.whatsapp?.state === "pairing"
-                  ? "half"
-                  : "none"
-            }
-            attention={
-              realtime.whatsapp?.state === "pairing" ||
-              realtime.whatsapp?.state === "error"
-            }
-          />
+          <Shape filled={bridgeFilled} attention={bridgeAttention} />
           <AppText variant="micro" style={styles.segmentText} numberOfLines={1}>
-            WhatsApp {whatsapp.toLowerCase()}
+            {bridgeLabel}
           </AppText>
         </View>
         <View style={styles.segment}>
@@ -175,6 +188,38 @@ export function StatusStrip({ compact = false }: { compact?: boolean }) {
           </View>
 
           <Rule />
+
+          {accounts.length > 0 ? (
+            <>
+              <View style={styles.circuit}>
+                <View style={styles.circuitTop}>
+                  <Shape
+                    filled={connectedAccounts === accounts.length ? "full" : "half"}
+                    attention={bridgeAttention}
+                  />
+                  <AppText variant="body">Sources</AppText>
+                  <AppText variant="meta" color={colors.moss}>
+                    {connectedAccounts} of {accounts.length} connected
+                  </AppText>
+                </View>
+                {accounts.map((account) => (
+                  <AppText key={account.id} variant="micro">
+                    {account.display_name} · {account.status}
+                    {account.last_error ? ` · ${account.last_error}` : ""}
+                  </AppText>
+                ))}
+                <TextButton
+                  onPress={() => {
+                    close();
+                    router.push("/(app)/accounts");
+                  }}
+                >
+                  Manage accounts &amp; sources
+                </TextButton>
+              </View>
+              <Rule />
+            </>
+          ) : null}
 
           <View style={styles.circuit}>
             <View style={styles.circuitTop}>

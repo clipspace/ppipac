@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   AppState,
   KeyboardAvoidingView,
   Platform,
   Pressable,
+  Share,
   StyleSheet,
+  TextInput,
   View,
 } from "react-native";
 import {
@@ -15,17 +18,15 @@ import {
 } from "expo-router";
 import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import type {
-  Chat,
-  Message,
-  MessageCreate,
-  MessagePage,
-} from "@ppipac/contracts";
+import type { MessagePage } from "@ppipac/contracts";
+import * as Clipboard from "expo-clipboard";
 
 import { Composer } from "@/components/composer";
 import { DetailsSheet } from "@/components/details-sheet";
 import { MessageActionsSheet } from "@/components/message-actions-sheet";
 import { MessageRow } from "@/components/message-row";
+import { PollComposer } from "@/components/poll-composer";
+import { ThreadSheet } from "@/components/thread-sheet";
 import { TypingDots } from "@/components/typing-indicator";
 import { AppText } from "@/components/ui/app-text";
 import { IconButton } from "@/components/ui/button";
@@ -33,8 +34,18 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
-import { api, describeError } from "@/lib/api";
+import { api, describeError, isUnsupported } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import {
+  accountForChat,
+  applyPollVote,
+  canCreateNativePoll,
+  canCreatePoll,
+  capabilitiesForChat,
+  sourceLabel,
+  threadReplies,
+  toggleReaction,
+} from "@/lib/beta";
 import {
   buildConversationItems,
   messageMap,
@@ -53,12 +64,28 @@ import {
   queryKeys,
   useCachedData,
 } from "@/lib/query";
+import { useAccounts, useSources } from "@/lib/use-beta";
 import { useRealtime, useTyping } from "@/lib/realtime";
 import { updateChat } from "@/lib/sync";
 import { colors, fonts } from "@/lib/theme";
-import type { ChatRow } from "@/lib/types";
+import type {
+  BetaChat,
+  BetaMessage,
+  BetaMessageCreate,
+  BetaMessagePage,
+  ChatRow,
+  Poll,
+  PollCreate,
+} from "@/lib/types";
+import { formatFullTimestamp, messageSnippet } from "@/lib/format";
+import { useDraft } from "@/lib/local-prefs";
 
-function optimisticMessage(chatId: string, body: MessageCreate, userId: string): Message {
+function optimisticMessage(
+  chatId: string,
+  body: BetaMessageCreate,
+  userId: string,
+  chat?: BetaChat | null,
+): BetaMessage {
   const timestamp = new Date().toISOString();
   return {
     id: `local:${Date.now()}:${Math.round(Math.random() * 1_000_000)}`,
@@ -79,6 +106,11 @@ function optimisticMessage(chatId: string, body: MessageCreate, userId: string):
     reactions: [],
     status: "pending",
     raw_metadata: null,
+    poll: null,
+    thread_id: body.thread_id ?? null,
+    source: chat?.source,
+    account_id: chat?.account_id ?? null,
+    transcript: null,
   };
 }
 
@@ -113,11 +145,22 @@ export default function ConversationScreen() {
   const router = useRouter();
   const auth = useAuth();
   const realtime = useRealtime();
+  const { accounts } = useAccounts();
+  const { sources } = useSources();
+  const { draft, setDraft } = useDraft(chatId);
   const listRef = useRef<FlashListRef<ConversationItem>>(null);
-  const [replyTo, setReplyTo] = useState<Message | null>(null);
-  const [editing, setEditing] = useState<Message | null>(null);
-  const [actionMessage, setActionMessage] = useState<Message | null>(null);
+  const [replyTo, setReplyTo] = useState<BetaMessage | null>(null);
+  const [editing, setEditing] = useState<BetaMessage | null>(null);
+  const [actionMessage, setActionMessage] = useState<BetaMessage | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [pollOpen, setPollOpen] = useState(false);
+  const [pollBusyId, setPollBusyId] = useState<string | null>(null);
+  const [threadRoot, setThreadRoot] = useState<BetaMessage | null>(null);
+  const [threadList, setThreadList] = useState<BetaMessage[]>([]);
+  const [threadSending, setThreadSending] = useState(false);
+  const [threadError, setThreadError] = useState<string | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [search, setSearch] = useState("");
   const [error, setError] = useState<string | null>(null);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const typingSent = useRef(false);
@@ -134,15 +177,20 @@ export default function ConversationScreen() {
     staleTime: 60_000,
   });
 
-  const chat: Chat | null = row?.chat ?? chatQuery.data ?? null;
+  const chat: BetaChat | null = row?.chat ?? chatQuery.data ?? null;
   const chatTitle = chat?.title ?? "Conversation";
+  const capabilities = capabilitiesForChat(chat, accounts, sources);
+  const account = accountForChat(chat, accounts);
+  // The server only creates a native poll when a real bridge account owns the
+  // chat; legacy WhatsApp chats fall back to a local ppipac poll.
+  const nativePoll = canCreateNativePoll(capabilities, account);
   const typing = useTyping(chatId);
-  const online = realtime.presence[chatId] ?? false;
+  const online = capabilities.presence ? (realtime.presence[chatId] ?? false) : false;
 
   const messagesQuery = useInfiniteQuery<
-    MessagePage,
+    BetaMessagePage,
     Error,
-    { pages: MessagePage[]; pageParams: (string | null)[] },
+    { pages: BetaMessagePage[]; pageParams: (string | null)[] },
     readonly unknown[],
     string | null
   >({
@@ -165,10 +213,29 @@ export default function ConversationScreen() {
     () => messagesQuery.data?.pages.flatMap((page) => page.messages) ?? [],
     [messagesQuery.data],
   );
+  const visibleMessages = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    if (!needle) return flatMessages;
+    return flatMessages.filter((message) =>
+      [message.text ?? "", messageSnippet(message), message.transcript ?? ""]
+        .join(" ")
+        .toLowerCase()
+        .includes(needle),
+    );
+  }, [flatMessages, search]);
   const replies = useMemo(() => messageMap(flatMessages), [flatMessages]);
-  const items = useMemo(() => buildConversationItems(flatMessages), [flatMessages]);
+  const items = useMemo(() => buildConversationItems(visibleMessages), [visibleMessages]);
+  const threadCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const message of flatMessages) {
+      if (!message.thread_id) continue;
+      counts.set(message.thread_id, (counts.get(message.thread_id) ?? 0) + 1);
+    }
+    return counts;
+  }, [flatMessages]);
 
   const sendRead = useCallback(() => {
+    if (!capabilities.read_receipts) return;
     void api
       .markRead(chatId)
       .then(() => {
@@ -183,7 +250,7 @@ export default function ConversationScreen() {
             ),
           );
         }
-        const cachedChat = queryClient.getQueryData<Chat>(queryKeys.chat(chatId));
+        const cachedChat = queryClient.getQueryData<BetaChat>(queryKeys.chat(chatId));
         if (cachedChat) {
           queryClient.setQueryData(queryKeys.chat(chatId), {
             ...cachedChat,
@@ -192,7 +259,7 @@ export default function ConversationScreen() {
         }
       })
       .catch(() => {});
-  }, [chatId]);
+  }, [capabilities.read_receipts, chatId]);
 
   useFocusEffect(
     useCallback(() => {
@@ -233,6 +300,7 @@ export default function ConversationScreen() {
   }, [chatId]);
 
   const onTyping = useCallback(() => {
+    if (!capabilities.typing) return;
     if (!typingSent.current) {
       typingSent.current = true;
       void api.sendTyping(chatId, true).catch(() => {});
@@ -242,10 +310,10 @@ export default function ConversationScreen() {
       typingSent.current = false;
       void api.sendTyping(chatId, false).catch(() => {});
     }, 1_500);
-  }, [chatId]);
+  }, [capabilities.typing, chatId]);
 
   const rememberChatMessage = useCallback(
-    (message: Message) => {
+    (message: BetaMessage) => {
       const current = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
       queryClient.setQueryData(
         queryKeys.chats,
@@ -256,9 +324,9 @@ export default function ConversationScreen() {
   );
 
   const send = useCallback(
-    (body: MessageCreate) => {
+    (body: BetaMessageCreate) => {
       setError(null);
-      const temp = optimisticMessage(chatId, body, auth.user?.id ?? "");
+      const temp = optimisticMessage(chatId, body, auth.user?.id ?? "", chat);
       const cache = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
       if (cache) {
         queryClient.setQueryData(queryKeys.messages(chatId), insertMessage(cache, temp));
@@ -301,11 +369,11 @@ export default function ConversationScreen() {
           setError(describeError(cause));
         });
     },
-    [auth.user?.id, chatId, rememberChatMessage],
+    [auth.user?.id, chat, chatId, rememberChatMessage],
   );
 
   const retry = useCallback(
-    (message: Message) => {
+    (message: BetaMessage) => {
       if (!message.id.startsWith("local:")) return;
       setError(null);
       const data = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
@@ -319,8 +387,9 @@ export default function ConversationScreen() {
         ...(message.text ? { text: message.text } : {}),
         ...(message.media ? { media_ids: [message.media.id] } : {}),
         ...(message.reply_to ? { reply_to: message.reply_to } : {}),
+        ...(message.thread_id ? { thread_id: message.thread_id } : {}),
         ...(message.view_once ? { view_once: true } : {}),
-      } as MessageCreate;
+      } as BetaMessageCreate;
 
       void api
         .sendMessage(chatId, body)
@@ -377,7 +446,7 @@ export default function ConversationScreen() {
   );
 
   const deleteMessage = useCallback(
-    async (message: Message, forEveryone: boolean) => {
+    async (message: BetaMessage, forEveryone: boolean) => {
       const saved = await api.deleteMessage(message.id, forEveryone);
       const data = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
       if (data) {
@@ -392,7 +461,7 @@ export default function ConversationScreen() {
   );
 
   const revealMessage = useCallback(
-    async (message: Message) => {
+    async (message: BetaMessage) => {
       const saved = await api.revealMessage(message.id);
       const data = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
       if (data) {
@@ -407,7 +476,7 @@ export default function ConversationScreen() {
   );
 
   const markViewed = useCallback(
-    (message: Message) => {
+    (message: BetaMessage) => {
       const stamp = new Date().toISOString();
       const data = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
       if (data) {
@@ -425,8 +494,219 @@ export default function ConversationScreen() {
 
   const openChatDetails = useCallback(() => setDetailsOpen(true), []);
 
+  const patchInCache = useCallback(
+    (message: BetaMessage) => {
+      const data = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
+      if (data) {
+        queryClient.setQueryData(
+          queryKeys.messages(chatId),
+          patchMessage(data, message.id, message),
+        );
+      }
+      rememberChatMessage(message);
+    },
+    [chatId, rememberChatMessage],
+  );
+
+  const createPoll = useCallback(
+    async (poll: PollCreate) => {
+      const saved = await api.createPoll(chatId, poll);
+      const data = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
+      if (data) {
+        queryClient.setQueryData(queryKeys.messages(chatId), insertMessage(data, saved));
+      }
+      rememberChatMessage(saved);
+      tapLight();
+    },
+    [chatId, rememberChatMessage],
+  );
+
+  const voteOnPoll = useCallback(
+    async (message: BetaMessage, optionIds: string[]) => {
+      if (!message.poll || !auth.user) return;
+      setPollBusyId(message.id);
+      setError(null);
+      const optimistic = applyPollVote(message.poll, optionIds, {
+        id: auth.user.id,
+        name: auth.user.username,
+      });
+      patchInCache({ ...message, poll: optimistic });
+      try {
+        const updated = await api.votePoll(message.id, optionIds);
+        patchInCache({ ...message, poll: updated });
+      } catch (cause) {
+        setError(describeError(cause));
+        const fresh = await api.poll(message.id).catch(() => null);
+        if (fresh) patchInCache({ ...message, poll: fresh });
+      } finally {
+        setPollBusyId(null);
+      }
+    },
+    [auth.user, patchInCache],
+  );
+
+  const closePoll = useCallback(
+    async (message: BetaMessage) => {
+      if (!message.poll) return;
+      setPollBusyId(message.id);
+      setError(null);
+      try {
+        const updated = await api.closePoll(message.id);
+        patchInCache({ ...message, poll: updated });
+      } catch (cause) {
+        setError(describeError(cause));
+      } finally {
+        setPollBusyId(null);
+      }
+    },
+    [patchInCache],
+  );
+
+  const openThread = useCallback(
+    (message: BetaMessage) => {
+      const threadId = message.thread_id;
+      // Threads only exist where a bridge already assigned a thread id; there
+      // is no thread-creation endpoint and no bridge that mints thread ids.
+      if (!threadId) return;
+      const root = flatMessages.find((candidate) => candidate.id === threadId) ?? message;
+      setThreadRoot(root);
+      setThreadError(null);
+      setThreadList(threadReplies(flatMessages, threadId));
+      // Thread history rides the regular message list, filtered by thread_id.
+      void api
+        .messages(chatId, { thread_id: threadId, limit: 100 })
+        .then((page) => {
+          setThreadList(threadReplies([...flatMessages, ...page.messages], threadId));
+        })
+        .catch((cause: unknown) => {
+          // Surface failures honestly: a 404/409 from the server is real feedback
+          // about the thread, not something to swallow quietly.
+          setThreadError(describeError(cause));
+        });
+    },
+    [flatMessages, chatId],
+  );
+
+  const closeThread = useCallback(() => {
+    setThreadRoot(null);
+    setThreadList([]);
+    setThreadError(null);
+  }, []);
+
+  const sendThreadReply = useCallback(
+    (text: string) => {
+      const root = threadRoot;
+      const threadId = root?.thread_id;
+      // Only messages that already belong to a thread can be replied to; there
+      // is no thread-creation path, so never invent a thread id. Sending is
+      // also gated on the source capability, not just the UI affordance.
+      if (!root || !threadId || !capabilities.threads) {
+        if (!threadId) setThreadError(null);
+        return;
+      }
+      setThreadSending(true);
+      setThreadError(null);
+      const body: BetaMessageCreate = {
+        text,
+        reply_to: root.id,
+        thread_id: threadId,
+      };
+      const temp = optimisticMessage(chatId, body, auth.user?.id ?? "", chat);
+      const cache = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
+      if (cache) {
+        queryClient.setQueryData(queryKeys.messages(chatId), insertMessage(cache, temp));
+      } else {
+        queryClient.setQueryData(queryKeys.messages(chatId), {
+          pages: [{ messages: [temp], has_more: false, next_cursor: null }],
+          pageParams: [null],
+        });
+      }
+      setThreadList((current) => [...current, temp]);
+      void api
+        .sendMessage(chatId, body)
+        .then((saved) => {
+          const data = readMessagePages(
+            queryClient.getQueryData(queryKeys.messages(chatId)),
+          );
+          if (data) {
+            queryClient.setQueryData(
+              queryKeys.messages(chatId),
+              replaceOptimistic(data, temp.id, saved),
+            );
+          }
+          setThreadList((current) =>
+            current.map((message) => (message.id === temp.id ? saved : message)),
+          );
+          rememberChatMessage(saved);
+        })
+        .catch((cause: unknown) => {
+          const data = readMessagePages(
+            queryClient.getQueryData(queryKeys.messages(chatId)),
+          );
+          if (data) {
+            queryClient.setQueryData(
+              queryKeys.messages(chatId),
+              patchMessage(data, temp.id, { status: "failed" }),
+            );
+          }
+          setThreadList((current) =>
+            current.map((message) =>
+              message.id === temp.id ? { ...message, status: "failed" } : message,
+            ),
+          );
+          setThreadError(describeError(cause));
+        })
+        .finally(() => setThreadSending(false));
+    },
+    [auth.user?.id, capabilities, chat, chatId, rememberChatMessage, threadRoot],
+  );
+
+  const toggleReactionFor = useCallback(
+    async (message: BetaMessage, emoji: string) => {
+      if (!auth.user) return;
+      if (!capabilities.reactions) {
+        setError("Reactions are not available for this source.");
+        return;
+      }
+      const mine = message.reactions.some(
+        (reaction) => reaction.sender_id === auth.user?.id && reaction.emoji === emoji,
+      );
+      const optimistic = toggleReaction(message.reactions, emoji, auth.user.id);
+      patchInCache({ ...message, reactions: optimistic });
+      try {
+        const saved = mine
+          ? await api.unreact(message.id, emoji)
+          : await api.react(message.id, emoji);
+        if (Array.isArray(saved.reactions)) patchInCache(saved);
+      } catch (cause) {
+        patchInCache({ ...message, reactions: message.reactions });
+        setError(
+          isUnsupported(cause)
+            ? "This server does not support reactions."
+            : describeError(cause),
+        );
+      }
+    },
+    [auth.user, patchInCache],
+  );
+
+  const exportConversation = useCallback(async () => {
+    const lines = [...flatMessages].reverse().map((message) => {
+      const author = message.direction === "outgoing" ? "You" : chatTitle;
+      const archived = message.deleted ? "[deleted · archived copy] " : "";
+      return `${formatFullTimestamp(message.timestamp)} · ${author}: ${archived}${messageSnippet(message)}`;
+    });
+    const body = `${chatTitle}\n${sourceLabel(chat?.source ?? "local")}\n\n${lines.join("\n")}`;
+    try {
+      await Share.share({ title: chatTitle, message: body });
+    } catch {
+      await Clipboard.setStringAsync(body);
+      setError("The share sheet was not available; the export was copied to the clipboard.");
+    }
+  }, [chat?.source, chatTitle, flatMessages]);
+
   const revealForRow = useCallback(
-    (message: Message) => {
+    (message: BetaMessage) => {
       void revealMessage(message).catch((cause: unknown) =>
         setError(describeError(cause)),
       );
@@ -445,15 +725,47 @@ export default function ConversationScreen() {
           replyMessage={
             item.message.reply_to ? (replies.get(item.message.reply_to) ?? null) : null
           }
+          capabilities={capabilities}
+          source={chat?.source ?? "local"}
+          userId={auth.user?.id ?? ""}
+          threadCount={
+            item.message.thread_id
+              ? Math.max(
+                  0,
+                  (threadCounts.get(item.message.thread_id) ?? 0) -
+                    (item.message.id === item.message.thread_id ? 0 : 1),
+                )
+              : 0
+          }
+          pollBusy={pollBusyId === item.message.id}
           onReply={setReplyTo}
           onActions={setActionMessage}
           onRetry={retry}
           onViewed={markViewed}
           onReveal={revealForRow}
+          onOpenThread={openThread}
+          onVotePoll={(message, optionIds) => void voteOnPoll(message, optionIds)}
+          onClosePoll={(message) => void closePoll(message)}
+          onToggleReaction={(message, emoji) => void toggleReactionFor(message, emoji)}
         />
       );
     },
-    [chatTitle, markViewed, replies, retry, revealForRow],
+    [
+      auth.user?.id,
+      capabilities,
+      chat?.source,
+      chatTitle,
+      closePoll,
+      markViewed,
+      openThread,
+      pollBusyId,
+      replies,
+      retry,
+      revealForRow,
+      threadCounts,
+      toggleReactionFor,
+      voteOnPoll,
+    ],
   );
 
   const loadOlder = useCallback(() => {
@@ -480,6 +792,14 @@ export default function ConversationScreen() {
               </AppText>
             </Pressable>
           }
+        />
+      );
+    }
+    if (search.trim() && flatMessages.length > 0) {
+      return (
+        <EmptyState
+          title="No matches."
+          body={`Nothing in the loaded messages matches “${search.trim()}”.`}
         />
       );
     }
@@ -528,7 +848,9 @@ export default function ConversationScreen() {
           </AppText>
           <View style={styles.headerMeta}>
             <AppText variant="micro" numberOfLines={1}>
-              {chat?.source === "whatsapp" ? "WhatsApp" : "Local"}
+              {sourceLabel(chat?.source ?? "local")}
+              {account ? ` · ${account.display_name}` : ""}
+              {chat?.kind === "channel" ? " · channel" : ""}
             </AppText>
             {typing ? (
               <>
@@ -540,9 +862,48 @@ export default function ConversationScreen() {
             ) : null}
           </View>
         </Pressable>
+        <IconButton
+          icon="search"
+          label="Search loaded messages"
+          onPress={() => {
+            setSearchOpen((value) => !value);
+            if (searchOpen) setSearch("");
+          }}
+        />
         <IconButton icon="more" label="Conversation details" onPress={openChatDetails} />
       </View>
       <Rule />
+
+      {searchOpen ? (
+        <View style={styles.searchRow}>
+          <TextInput
+            value={search}
+            onChangeText={setSearch}
+            placeholder="Search loaded messages"
+            placeholderTextColor={colors.moss}
+            accessibilityLabel="Search loaded messages"
+            autoCapitalize="none"
+            autoCorrect={false}
+            selectionColor={colors.signal}
+            style={styles.searchInput}
+          />
+          {search.trim().length > 0 ? (
+            <AppText variant="micro">
+              {visibleMessages.length} {visibleMessages.length === 1 ? "match" : "matches"}
+            </AppText>
+          ) : null}
+          <IconButton
+            icon="close"
+            label="Close search"
+            size={16}
+            color={colors.moss}
+            onPress={() => {
+              setSearch("");
+              setSearchOpen(false);
+            }}
+          />
+        </View>
+      ) : null}
 
       {error ? (
         <View style={styles.errorWrap}>
@@ -577,11 +938,18 @@ export default function ConversationScreen() {
           replyTo={replyTo}
           editing={editing}
           chatTitle={chatTitle}
+          capabilities={capabilities}
+          viewOnceAllowed={chat?.source === "whatsapp"}
           onCancelReply={() => setReplyTo(null)}
           onCancelEdit={() => setEditing(null)}
           onSend={send}
           onEditSubmit={submitEdit}
           onTyping={onTyping}
+          onCreatePoll={() => {
+            if (canCreatePoll(capabilities)) setPollOpen(true);
+          }}
+          initialText={draft}
+          onTextChange={setDraft}
         />
       </KeyboardAvoidingView>
 
@@ -590,15 +958,36 @@ export default function ConversationScreen() {
         chat={chat}
         onClose={() => setDetailsOpen(false)}
         onMarkRead={sendRead}
+        onExport={() => void exportConversation()}
       />
       <MessageActionsSheet
         message={actionMessage}
         chatTitle={chatTitle}
+        capabilities={capabilities}
         onClose={() => setActionMessage(null)}
         onReply={setReplyTo}
         onEdit={setEditing}
         onDelete={deleteMessage}
         onReveal={revealMessage}
+        onThread={openThread}
+        onReact={toggleReactionFor}
+      />
+      <PollComposer
+        visible={pollOpen}
+        source={chat?.source ?? "local"}
+        native={nativePoll}
+        onClose={() => setPollOpen(false)}
+        onSubmit={createPoll}
+      />
+      <ThreadSheet
+        open={Boolean(threadRoot)}
+        root={threadRoot}
+        replies={threadList}
+        chatTitle={chatTitle}
+        sending={threadSending}
+        error={threadError}
+        onClose={closeThread}
+        onSend={sendThreadReply}
       />
     </Screen>
   );
@@ -617,6 +1006,21 @@ const styles = StyleSheet.create({
   headerBody: { flex: 1, gap: 1, paddingVertical: 6 },
   headerTitle: { fontFamily: fonts.uiSemibold, fontSize: 16, lineHeight: 21 },
   headerMeta: { flexDirection: "row", alignItems: "center", gap: 4 },
+  searchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 20,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.rule,
+  },
+  searchInput: {
+    flex: 1,
+    minHeight: 42,
+    color: colors.ink,
+    fontFamily: fonts.ui,
+    fontSize: 15,
+  },
   errorWrap: { paddingHorizontal: 20, paddingVertical: 8 },
   day: {
     flexDirection: "row",

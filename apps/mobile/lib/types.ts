@@ -2,14 +2,183 @@ import type {
   Chat,
   Contact,
   Message,
+  MessageCreate,
   User,
   WhatsAppStatus,
 } from "@ppipac/contracts";
 
+/* -------------------------------------------------------------------------- */
+/* Beta multi-source contract                                                 */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Sources understood by the beta bridge. `local` is the server's own chat
+ * kind and is kept separate from the bridge sources in the public contract.
+ */
+export type Source =
+  | "whatsapp"
+  | "telegram"
+  | "discord"
+  | "slack"
+  | "matrix"
+  | "instagram"
+  | "facebook";
+
+/** Chat.source in the beta contract plus the pre-beta `local` value. */
+export type ChatSource = Source | "local";
+
+export interface Capabilities {
+  text: boolean;
+  media: boolean;
+  attachments: boolean;
+  reactions: boolean;
+  replies: boolean;
+  threads: boolean;
+  edits: boolean;
+  deletes: boolean;
+  native_polls: boolean;
+  local_polls: boolean;
+  read_receipts: boolean;
+  typing: boolean;
+  presence: boolean;
+  voice: boolean;
+  stickers: boolean;
+  mentions: boolean;
+}
+
+export type CapabilityKey = keyof Capabilities;
+
+export type AccountStatus = "disconnected" | "connecting" | "connected" | "error";
+
+/** Never contains credentials: the public API never returns them. */
+export interface BridgeAccount {
+  id: string;
+  source: Source;
+  display_name: string;
+  remote_account_id: string | null;
+  status: AccountStatus;
+  last_error: string | null;
+  capabilities: Capabilities;
+  created_at: string;
+  updated_at: string;
+}
+
+export type CredentialFieldType =
+  | "text"
+  | "password"
+  | "textarea"
+  | "url"
+  | "number"
+  | "select";
+
+export interface CredentialField {
+  name: string;
+  label: string;
+  type: CredentialFieldType;
+  required: boolean;
+  placeholder?: string | null;
+  help?: string | null;
+  /** Only for `select` fields. */
+  options?: Array<{ value: string; label: string }> | null;
+}
+
+/** Static metadata returned by `GET /sources`. */
+export interface SourceInfo {
+  id: Source;
+  label: string;
+  capabilities: Capabilities;
+  credential_fields: CredentialField[];
+  docs_url: string | null;
+}
+
+/** Local, honest fallback metadata when the server predates `/sources`. */
+export interface SourceMeta extends Omit<SourceInfo, "id"> {
+  id: ChatSource;
+  /** One-line limit shown next to the connect form and in details. */
+  limit: string;
+  /** Features that are only partially supported by the network API. */
+  partial: string[];
+}
+
+export interface PollOption {
+  id: string;
+  text: string;
+}
+
+export interface PollVote {
+  option_id: string;
+  voter_id: string;
+  voter_name?: string | null;
+  at: string;
+}
+
+export interface PollTotal {
+  option_id: string;
+  count: number;
+}
+
+export interface Poll {
+  id: string;
+  question: string;
+  options: PollOption[];
+  multiple: boolean;
+  anonymous: boolean;
+  expires_at: string | null;
+  closed: boolean;
+  native: boolean;
+  votes: PollVote[];
+  totals: PollTotal[];
+}
+
+export interface PollCreate {
+  question: string;
+  options: string[];
+  multiple: boolean;
+  anonymous: boolean;
+  expires_at?: string | null;
+}
+
+export interface PollVoteRequest {
+  option_ids: string[];
+}
+
+/** A chat plus the beta fields. Older servers simply omit them. */
+export type BetaChat = Omit<Chat, "source"> & {
+  source: ChatSource;
+  account_id?: string | null;
+};
+
+/**
+ * A message plus polls/threads/source context. All additions are optional.
+ * `source` is overridden because the server may label legacy chats `local`.
+ */
+export type BetaMessage = Omit<Message, "source"> & {
+  source?: ChatSource;
+  poll?: Poll | null;
+  thread_id?: string | null;
+  account_id?: string | null;
+  /** Optional speech-to-text supplied by a bridge or the server. */
+  transcript?: string | null;
+  /** Disappearing-message / ephemeral metadata, when the source exposes it. */
+  ephemeral?: boolean;
+  expires_at?: string | null;
+};
+
+export type BetaMessageCreate = MessageCreate & {
+  poll?: PollCreate;
+  thread_id?: string | null;
+};
+
+export type BetaMessagePage = {
+  messages: BetaMessage[];
+  has_more: boolean;
+  next_cursor: string | null;
+};
+
 /** A chat plus the newest message when the server can supply it. */
 export interface ChatRow {
-  chat: Chat;
-  last_message: Message | null;
+  chat: BetaChat;
+  last_message: BetaMessage | null;
 }
 
 export interface BootstrapPayload {
@@ -17,17 +186,38 @@ export interface BootstrapPayload {
   chats: ChatRow[];
   contacts: Contact[];
   whatsapp: WhatsAppStatus | null;
+  /** Beta servers may include these; older servers do not. */
+  accounts?: BridgeAccount[];
   cursor: string | null;
   server_time: string;
 }
 
 export interface SyncPayload {
   chats: ChatRow[];
-  messages: Message[];
+  messages: BetaMessage[];
   contacts: Contact[];
   whatsapp: WhatsAppStatus | null;
+  accounts?: BridgeAccount[];
   cursor: string | null;
   has_more: boolean;
+}
+
+export interface SourcesResponse {
+  sources: SourceInfo[];
+}
+
+export interface AccountsResponse {
+  accounts: BridgeAccount[];
+}
+
+export interface AccountCreate {
+  source: Source;
+  display_name: string;
+  credentials: Record<string, string>;
+}
+
+export interface AccountPatch {
+  display_name?: string;
 }
 
 export interface PairingQr {

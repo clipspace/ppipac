@@ -10,9 +10,11 @@ import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { useAuth } from "@/lib/auth";
+import { accountStatusLabel } from "@/lib/beta";
 import { formatFullTimestamp, formatPhone } from "@/lib/format";
 import { useRealtime } from "@/lib/realtime";
 import { readLastSyncedAt } from "@/lib/settings";
+import { useAccounts } from "@/lib/use-beta";
 import { colors, fonts } from "@/lib/theme";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -55,6 +57,7 @@ export default function SettingsScreen() {
   const auth = useAuth();
   const realtime = useRealtime();
   const router = useRouter();
+  const { accounts } = useAccounts();
   const [lastSynced, setLastSynced] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -192,6 +195,29 @@ export default function SettingsScreen() {
             {realtime.whatsapp?.state === "connected"
               ? "Manage WhatsApp"
               : "Connect WhatsApp"}
+          </TextButton>
+        </Section>
+
+        <Rule />
+
+        <Section title="Accounts">
+          <AppText variant="body">
+            {accounts.length === 0
+              ? "No bridge accounts"
+              : `${accounts.filter((account) => account.status === "connected").length} of ${accounts.length} connected`}
+          </AppText>
+          {accounts.map((account) => (
+            <AppText key={account.id} variant="meta">
+              {account.display_name} · {accountStatusLabel(account.status)}
+              {account.last_error ? ` · ${account.last_error}` : ""}
+            </AppText>
+          ))}
+          <AppText variant="meta">
+            Each source keeps its own capabilities. The app only shows actions a
+            source advertises.
+          </AppText>
+          <TextButton onPress={() => router.push("/(app)/accounts")}>
+            Manage accounts &amp; sources
           </TextButton>
         </Section>
 

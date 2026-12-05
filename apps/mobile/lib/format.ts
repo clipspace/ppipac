@@ -3,7 +3,9 @@
  * metadata stays quiet, and nothing depends on a third-party date library.
  */
 
-import type { MediaKind, Message } from "@ppipac/contracts";
+import type { MediaKind } from "@ppipac/contracts";
+
+import type { BetaMessage } from "./types";
 
 const LOCALE = "en-GB";
 
@@ -168,10 +170,11 @@ export function mediaKindLabel(kind: MediaKind): string {
   }
 }
 
-export function messageSnippet(message: Message | null | undefined): string {
+export function messageSnippet(message: BetaMessage | null | undefined): string {
   if (!message) return "";
   if (message.deleted) return "Message deleted";
   if (message.kind === "system") return message.text ?? "System notice";
+  if (message.poll) return `Poll: ${message.poll.question}`;
   const media = message.media ? mediaKindLabel(message.media.kind) : null;
   if (message.view_once && media) return `View-once ${media.toLowerCase()}`;
   if (message.text && media) return `${media}: ${message.text}`;
@@ -181,7 +184,7 @@ export function messageSnippet(message: Message | null | undefined): string {
 
 export function chatPreview(
   preview: string | null | undefined,
-  lastMessage: Message | null | undefined,
+  lastMessage: BetaMessage | null | undefined,
 ): string {
   if (lastMessage) return messageSnippet(lastMessage);
   return preview ?? "No messages yet";
@@ -203,7 +206,7 @@ export function linkify(text: string): Array<{ type: "text" | "link"; value: str
   return parts.length > 0 ? parts : [{ type: "text", value: text }];
 }
 
-export function deliveryLabel(status: Message["status"]): string {
+export function deliveryLabel(status: BetaMessage["status"]): string {
   switch (status) {
     case "pending":
       return "Sending";

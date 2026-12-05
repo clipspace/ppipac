@@ -3,9 +3,10 @@
  * reconnect and on foreground if the socket had been down. No polling.
  */
 
-import type { Chat, Contact, WhatsAppStatus } from "@ppipac/contracts";
+import type { Contact, WhatsAppStatus } from "@ppipac/contracts";
 
 import { api, isNotFound } from "./api";
+import { normalizeAccounts, normalizeChat, normalizeMessage } from "./beta";
 import {
   mergeMessages,
   normalizeChatRows,
@@ -14,7 +15,8 @@ import {
 } from "./message-cache";
 import { queryClient, queryKeys } from "./query";
 import { readSyncCursor, writeSyncCursor } from "./settings";
-import type { BootstrapPayload, ChatRow, SyncPayload } from "./types";
+import type { BetaChat, BetaMessage, BootstrapPayload, ChatRow, SyncPayload } from "./types";
+import { setAccountsCache } from "./use-beta";
 
 function setWhatsapp(status: WhatsAppStatus | null | undefined): void {
   if (status) queryClient.setQueryData(queryKeys.whatsapp, status);
@@ -22,6 +24,11 @@ function setWhatsapp(status: WhatsAppStatus | null | undefined): void {
 
 function setContacts(contacts: Contact[] | undefined): void {
   if (contacts) queryClient.setQueryData(queryKeys.contacts, contacts);
+}
+
+function setAccounts(accounts: unknown): void {
+  if (accounts === null || accounts === undefined) return;
+  setAccountsCache(normalizeAccounts(accounts));
 }
 
 function mergeChats(incoming: ChatRow[]): void {
@@ -34,8 +41,10 @@ function mergeChats(incoming: ChatRow[]): void {
 }
 
 function mergeDeltaMessages(payload: SyncPayload): void {
-  const byChat = new Map<string, typeof payload.messages>();
-  for (const message of payload.messages ?? []) {
+  const byChat = new Map<string, BetaMessage[]>();
+  for (const incoming of payload.messages ?? []) {
+    const message = normalizeMessage(incoming);
+    if (!message) continue;
     const bucket = byChat.get(message.chat_id) ?? [];
     bucket.push(message);
     byChat.set(message.chat_id, bucket);
@@ -62,6 +71,7 @@ export async function bootstrapAll(): Promise<BootstrapPayload | null> {
     queryClient.setQueryData(queryKeys.chats, chats);
     setContacts(payload.contacts);
     setWhatsapp(payload.whatsapp);
+    setAccounts(payload.accounts);
     void writeSyncCursor(payload.cursor);
     return { ...payload, chats };
   } catch (error) {
@@ -111,6 +121,7 @@ export async function syncDelta(): Promise<boolean> {
     mergeDeltaMessages(payload);
     setContacts(payload.contacts);
     setWhatsapp(payload.whatsapp);
+    setAccounts(payload.accounts);
     applied = true;
 
     if (payload.cursor) {
@@ -123,7 +134,7 @@ export async function syncDelta(): Promise<boolean> {
 }
 
 /** Merge a single chat returned by /chats/:id or a WS event. */
-export function updateChat(chat: Chat): void {
+export function updateChat(chat: BetaChat): void {
   const current = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
   queryClient.setQueryData(queryKeys.chats, upsertChatRow(current, chat));
   queryClient.setQueryData(queryKeys.chat(chat.id), chat);

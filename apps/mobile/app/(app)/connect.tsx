@@ -141,6 +141,12 @@ export default function ConnectScreen() {
         />
         <AppText variant="section">WhatsApp</AppText>
         <View style={styles.headerSpacer} />
+        <TextButton
+          onPress={() => router.push("/(app)/accounts")}
+          color={colors.moss}
+        >
+          All sources
+        </TextButton>
       </View>
       <Rule />
 

@@ -1,0 +1,232 @@
+/**
+ * Device-local conversation preferences.
+ *
+ * The beta server has no public endpoints for pinning, starring or labels, and
+ * no draft API. These are deliberately stored on this device only, and the UI
+ * labels them as such. They never leave the phone and are not synced.
+ */
+
+import { useCallback, useSyncExternalStore } from "react";
+
+import { kvStore } from "./settings";
+
+const PREFS_KEY = "ppipac.localChatPrefs.v1";
+const DRAFTS_KEY = "ppipac.localDrafts.v1";
+
+export interface LocalChatPrefs {
+  starred?: boolean;
+  pinned?: boolean;
+  labels?: string[];
+}
+
+type PrefsMap = Record<string, LocalChatPrefs>;
+type DraftsMap = Record<string, string>;
+
+const EMPTY_PREFS: PrefsMap = {};
+const EMPTY_DRAFTS: DraftsMap = {};
+
+let prefs: PrefsMap | null = null;
+let drafts: DraftsMap | null = null;
+let prefsLoading: Promise<void> | null = null;
+let draftsLoading: Promise<void> | null = null;
+
+const prefsListeners = new Set<() => void>();
+const draftListeners = new Set<() => void>();
+
+function notify(listeners: Set<() => void>) {
+  for (const listener of listeners) listener();
+}
+
+async function loadPrefs(): Promise<void> {
+  if (prefs) return;
+  prefsLoading ??= (async () => {
+    try {
+      const raw = await kvStore.getItem(PREFS_KEY);
+      const parsed = raw ? (JSON.parse(raw) as unknown) : {};
+      prefs =
+        parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? (parsed as PrefsMap)
+          : {};
+    } catch {
+      prefs = {};
+    }
+    notify(prefsListeners);
+  })();
+  await prefsLoading;
+}
+
+async function loadDrafts(): Promise<void> {
+  if (drafts) return;
+  draftsLoading ??= (async () => {
+    try {
+      const raw = await kvStore.getItem(DRAFTS_KEY);
+      const parsed = raw ? (JSON.parse(raw) as unknown) : {};
+      drafts =
+        parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? (parsed as DraftsMap)
+          : {};
+    } catch {
+      drafts = {};
+    }
+    notify(draftListeners);
+  })();
+  await draftsLoading;
+}
+
+function subscribePrefs(listener: () => void) {
+  void loadPrefs();
+  prefsListeners.add(listener);
+  return () => {
+    prefsListeners.delete(listener);
+  };
+}
+
+function subscribeDrafts(listener: () => void) {
+  void loadDrafts();
+  draftListeners.add(listener);
+  return () => {
+    draftListeners.delete(listener);
+  };
+}
+
+export function getChatPrefs(chatId: string): LocalChatPrefs {
+  return prefs?.[chatId] ?? {};
+}
+
+async function writePrefs(next: PrefsMap): Promise<void> {
+  prefs = next;
+  notify(prefsListeners);
+  try {
+    await kvStore.setItem(PREFS_KEY, JSON.stringify(next));
+  } catch {
+    // Device-local preferences are an optimisation, not user-visible truth.
+  }
+}
+
+export async function toggleChatStar(chatId: string): Promise<void> {
+  await loadPrefs();
+  const current = prefs ?? {};
+  const entry = current[chatId] ?? {};
+  await writePrefs({
+    ...current,
+    [chatId]: { ...entry, starred: !entry.starred },
+  });
+}
+
+export async function toggleChatPin(chatId: string): Promise<void> {
+  await loadPrefs();
+  const current = prefs ?? {};
+  const entry = current[chatId] ?? {};
+  await writePrefs({
+    ...current,
+    [chatId]: { ...entry, pinned: !entry.pinned },
+  });
+}
+
+export async function setChatLabels(
+  chatId: string,
+  labels: string[],
+): Promise<void> {
+  await loadPrefs();
+  const current = prefs ?? {};
+  const entry = current[chatId] ?? {};
+  const cleaned = Array.from(
+    new Set(labels.map((label) => label.trim()).filter(Boolean)),
+  ).slice(0, 8);
+  await writePrefs({
+    ...current,
+    [chatId]: { ...entry, labels: cleaned },
+  });
+}
+
+export function useChatPrefs(): {
+  prefs: PrefsMap;
+  toggleStar: (chatId: string) => void;
+  togglePin: (chatId: string) => void;
+  setLabels: (chatId: string, labels: string[]) => void;
+} {
+  const snapshot = useSyncExternalStore(
+    subscribePrefs,
+    () => prefs ?? EMPTY_PREFS,
+    () => prefs ?? EMPTY_PREFS,
+  );
+
+  const toggleStar = useCallback((chatId: string) => {
+    void toggleChatStar(chatId);
+  }, []);
+  const togglePin = useCallback((chatId: string) => {
+    void toggleChatPin(chatId);
+  }, []);
+  const setLabels = useCallback((chatId: string, labels: string[]) => {
+    void setChatLabels(chatId, labels);
+  }, []);
+
+  return { prefs: snapshot, toggleStar, togglePin, setLabels };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Drafts                                                                     */
+/* -------------------------------------------------------------------------- */
+
+export async function readDraft(chatId: string): Promise<string> {
+  await loadDrafts();
+  return drafts?.[chatId] ?? "";
+}
+
+export function getDraft(chatId: string): string {
+  return drafts?.[chatId] ?? "";
+}
+
+export async function saveDraft(chatId: string, text: string): Promise<void> {
+  await loadDrafts();
+  const current = drafts ?? {};
+  const trimmedEnd = text.replace(/\s+$/, "");
+  const next = { ...current };
+  if (trimmedEnd) next[chatId] = trimmedEnd;
+  else delete next[chatId];
+  drafts = next;
+  notify(draftListeners);
+  scheduleDraftSave();
+}
+
+let draftSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleDraftSave(): void {
+  if (draftSaveTimer) clearTimeout(draftSaveTimer);
+  draftSaveTimer = setTimeout(() => {
+    draftSaveTimer = null;
+    const snapshot = drafts ?? {};
+    void kvStore.setItem(DRAFTS_KEY, JSON.stringify(snapshot)).catch(() => {});
+  }, 450);
+}
+
+export async function clearDraft(chatId: string): Promise<void> {
+  await saveDraft(chatId, "");
+}
+
+export function useDraft(chatId: string): {
+  draft: string;
+  setDraft: (text: string) => void;
+} {
+  const draft = useSyncExternalStore(
+    subscribeDrafts,
+    () => getDraft(chatId),
+    () => getDraft(chatId),
+  );
+  const setDraft = useCallback(
+    (text: string) => {
+      void saveDraft(chatId, text);
+    },
+    [chatId],
+  );
+  return { draft, setDraft };
+}
+
+/** All drafts, for the chat list's "Draft:" preview. */
+export function useDrafts(): DraftsMap {
+  return useSyncExternalStore(
+    subscribeDrafts,
+    () => drafts ?? EMPTY_DRAFTS,
+    () => drafts ?? EMPTY_DRAFTS,
+  );
+}

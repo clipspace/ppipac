@@ -10,6 +10,7 @@
     "web": "expo start --web",
     "export:web": "expo export --platform web",
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
     "doctor": "expo-doctor"
   },
   "dependencies": {

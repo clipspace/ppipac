@@ -11,6 +11,7 @@ import { FlashList } from "@shopify/flash-list";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ChatRowItem } from "@/components/chat-row";
+import { SourceRail } from "@/components/source-rail";
 import { StatusStrip } from "@/components/status-sheet";
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
@@ -20,14 +21,17 @@ import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError } from "@/lib/api";
+import { chatMatchesFilters, SOURCE_IDS } from "@/lib/beta";
+import { useChatPrefs, useDrafts } from "@/lib/local-prefs";
 import { normalizeChatRows } from "@/lib/message-cache";
 import { queryClient, queryKeys, useCachedData } from "@/lib/query";
 import { useRealtime } from "@/lib/realtime";
+import { useAccounts } from "@/lib/use-beta";
 import { colors, fonts } from "@/lib/theme";
-import type { ChatRow } from "@/lib/types";
+import type { ChatRow, ChatSource } from "@/lib/types";
 import type { WhatsAppStatus } from "@ppipac/contracts";
 
-type Filter = "all" | "unread";
+type Filter = "all" | "unread" | "archived" | "starred";
 
 function SkeletonRows() {
   return (
@@ -54,34 +58,93 @@ export default function ChatListScreen() {
   const insets = useSafeAreaInsets();
   const realtime = useRealtime();
   const rows = useCachedData<ChatRow[]>(queryKeys.chats);
+  const { accounts, refetch: refetchAccounts } = useAccounts();
+  const { prefs } = useChatPrefs();
+  const drafts = useDrafts();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
+  const [sourceFilter, setSourceFilter] = useState<ChatSource | "all">("all");
+  const [accountFilter, setAccountFilter] = useState<string | "all">("all");
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
 
+  const accountNames = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const account of accounts) map.set(account.id, account.display_name);
+    return map;
+  }, [accounts]);
+
+  const availableSources = useMemo(() => {
+    const seen = new Set<ChatSource>();
+    for (const row of rows ?? []) seen.add(row.chat.source);
+    for (const account of accounts) seen.add(account.source);
+    if (seen.size === 0) {
+      return ["whatsapp"] as ChatSource[];
+    }
+    const ordered: ChatSource[] = SOURCE_IDS.filter((source) => seen.has(source));
+    if (seen.has("local")) ordered.push("local");
+    return ordered;
+  }, [accounts, rows]);
+
   const unreadTotal = useMemo(
-    () => (rows ?? []).reduce((sum, row) => sum + row.chat.unread_count, 0),
-    [rows],
+    () =>
+      (rows ?? []).reduce(
+        (sum, row) =>
+          chatMatchesFilters(row.chat, {
+            source: sourceFilter,
+            accountId: accountFilter,
+          })
+            ? sum + row.chat.unread_count
+            : sum,
+        0,
+      ),
+    [accountFilter, rows, sourceFilter],
   );
 
   const visible = useMemo(() => {
     const source = rows ?? [];
     const needle = query.trim().toLowerCase();
-    return source.filter((row) => {
+    const matching = source.filter((row) => {
+      if (
+        !chatMatchesFilters(row.chat, {
+          source: sourceFilter,
+          accountId: accountFilter,
+        })
+      ) {
+        return false;
+      }
       if (filter === "unread" && row.chat.unread_count === 0) return false;
+      if (filter === "archived" && !row.chat.archived) return false;
+      if (filter === "starred" && !prefs[row.chat.id]?.starred) return false;
       if (!needle) return true;
       const haystack = [
         row.chat.title,
         row.chat.last_message_preview ?? "",
         row.last_message?.text ?? "",
         row.chat.source,
+        row.chat.account_id ? (accountNames.get(row.chat.account_id) ?? "") : "",
+        ...(prefs[row.chat.id]?.labels ?? []),
       ]
         .join(" ")
         .toLowerCase();
       return haystack.includes(needle);
     });
-  }, [filter, query, rows]);
+
+    return [...matching].sort((a, b) => {
+      const pinnedA = prefs[a.chat.id]?.pinned ? 1 : 0;
+      const pinnedB = prefs[b.chat.id]?.pinned ? 1 : 0;
+      return pinnedB - pinnedA;
+    });
+  }, [
+    accountFilter,
+    accountNames,
+    filter,
+    prefs,
+    query,
+    rows,
+    sourceFilter,
+  ]);
 
   const openChat = useCallback(
     (id: string) => {
@@ -102,16 +165,18 @@ export default function ChatListScreen() {
       if (whatsapp) {
         queryClient.setQueryData<WhatsAppStatus>(queryKeys.whatsapp, whatsapp);
       }
+      refetchAccounts();
       setReloadToken((value) => value + 1);
     } catch (cause) {
       setRefreshError(describeError(cause));
     } finally {
       setRefreshing(false);
     }
-  }, []);
+  }, [refetchAccounts]);
 
   const whatsapp = realtime.whatsapp;
   const bridgeDown = whatsapp !== null && whatsapp.state !== "connected";
+  const accountError = accounts.find((account) => account.status === "error");
 
   const header = (
     <View style={styles.header}>
@@ -131,6 +196,19 @@ export default function ChatListScreen() {
 
       <StatusStrip />
 
+      <SourceRail
+        sources={availableSources}
+        activeSource={sourceFilter}
+        onSelectSource={(source) => {
+          setSourceFilter(source);
+          setAccountFilter("all");
+        }}
+        accounts={accounts}
+        activeAccountId={accountFilter}
+        onSelectAccount={setAccountFilter}
+        onManage={() => router.push("/(app)/accounts")}
+      />
+
       {bridgeDown ? (
         <View style={styles.bridgeNotice}>
           <Notice
@@ -146,6 +224,24 @@ export default function ChatListScreen() {
               : whatsapp?.state === "error"
                 ? (whatsapp.last_error ?? "The WhatsApp bridge reported an error.")
                 : "WhatsApp is disconnected. Messages sync when it reconnects."}
+          </Notice>
+        </View>
+      ) : null}
+
+      {accountError ? (
+        <View style={styles.bridgeNotice}>
+          <Notice
+            tone="danger"
+            action={
+              <TextButton
+                onPress={() => router.push("/(app)/accounts")}
+                color={colors.ink}
+              >
+                Fix
+              </TextButton>
+            }
+          >
+            {`${accountError.display_name}: ${accountError.last_error ?? "the bridge reported an error."}`}
           </Notice>
         </View>
       ) : null}
@@ -178,7 +274,7 @@ export default function ChatListScreen() {
       </View>
 
       <View style={styles.filters} accessibilityRole="tablist">
-        {(["all", "unread"] as const).map((value) => {
+        {(["all", "unread", "archived", "starred"] as const).map((value) => {
           const active = filter === value;
           return (
             <Pressable
@@ -197,7 +293,13 @@ export default function ChatListScreen() {
                 color={active ? colors.ink : colors.moss}
                 style={styles.filterLabel}
               >
-                {value === "all" ? "All" : "Unread"}
+                {value === "all"
+                  ? "All"
+                  : value === "unread"
+                    ? "Unread"
+                    : value === "archived"
+                      ? "Archived"
+                      : "Starred"}
               </AppText>
               {value === "unread" && unreadTotal > 0 ? (
                 <AppText variant="micro" color={colors.signal}>
@@ -244,10 +346,10 @@ export default function ChatListScreen() {
       return (
         <EmptyState
           title="No conversations yet."
-          body="WhatsApp chats appear here after you connect a number. Messages already on the server load as soon as one exists."
+          body="Chats appear here after you connect a source. WhatsApp is one source among many."
           action={
-            <Button variant="signal" onPress={() => router.push("/(app)/connect")}>
-              Connect WhatsApp
+            <Button variant="signal" onPress={() => router.push("/(app)/accounts")}>
+              Connect a source
             </Button>
           }
         />
@@ -256,11 +358,23 @@ export default function ChatListScreen() {
 
     return (
       <EmptyState
-        title={filter === "unread" ? "Nothing unread." : "No conversations match."}
+        title={
+          filter === "unread"
+            ? "Nothing unread."
+            : filter === "archived"
+              ? "No archived conversations."
+              : filter === "starred"
+                ? "No starred conversations."
+                : "No conversations match."
+        }
         body={
           filter === "unread"
-            ? "Every conversation here has been read."
-            : `Nothing here matches “${query.trim()}”.`
+            ? "Every conversation in this view has been read."
+            : filter === "archived"
+              ? "Archived chats stay on the server; this view has none."
+              : filter === "starred"
+                ? "Star a conversation from its details sheet. Stars are device-local."
+                : `Nothing here matches “${query.trim()}”.`
         }
         action={
           <Button
@@ -268,9 +382,11 @@ export default function ChatListScreen() {
             onPress={() => {
               setQuery("");
               setFilter("all");
+              setSourceFilter("all");
+              setAccountFilter("all");
             }}
           >
-            Clear search and filter
+            Clear search and filters
           </Button>
         }
       />
@@ -288,7 +404,22 @@ export default function ChatListScreen() {
       <FlashList
         data={visible}
         keyExtractor={(item) => item.chat.id}
-        renderItem={({ item }) => <ChatRowItem row={item} onOpen={openChat} />}
+        renderItem={({ item }) => {
+          const local = prefs[item.chat.id] ?? {};
+          return (
+            <ChatRowItem
+              row={item}
+              onOpen={openChat}
+              accountName={
+                item.chat.account_id ? (accountNames.get(item.chat.account_id) ?? null) : null
+              }
+              starred={Boolean(local.starred)}
+              pinned={Boolean(local.pinned)}
+              draft={drafts[item.chat.id] ?? ""}
+              labels={local.labels ?? []}
+            />
+          );
+        }}
         ItemSeparatorComponent={Separator}
         ListEmptyComponent={empty}
         contentContainerStyle={{ paddingBottom: insets.bottom + 20 }}
@@ -344,7 +475,13 @@ const styles = StyleSheet.create({
     fontSize: 15,
   },
   clear: { width: 36, height: 36 },
-  filters: { flexDirection: "row", gap: 22, paddingHorizontal: 20, marginTop: 2 },
+  filters: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 16,
+    paddingHorizontal: 20,
+    marginTop: 2,
+  },
   filter: {
     minHeight: 44,
     flexDirection: "row",

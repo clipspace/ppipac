@@ -2,21 +2,47 @@ import { memo, useCallback } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
 import type { ChatRow } from "@/lib/types";
+import { sourceLabel } from "@/lib/beta";
 import { chatPreview, formatRelativeTime, initials, truncate } from "@/lib/format";
 import { colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
+import { Icon } from "./ui/icons";
 
 interface ChatRowItemProps {
   row: ChatRow;
   onOpen: (id: string) => void;
+  accountName?: string | null;
+  starred?: boolean;
+  pinned?: boolean;
+  draft?: string;
+  labels?: string[];
 }
 
-export const ChatRowItem = memo(function ChatRowItem({ row, onOpen }: ChatRowItemProps) {
+export const ChatRowItem = memo(function ChatRowItem({
+  row,
+  onOpen,
+  accountName,
+  starred = false,
+  pinned = false,
+  draft = "",
+  labels = [],
+}: ChatRowItemProps) {
   const { chat, last_message } = row;
   const unread = chat.unread_count > 0;
-  const preview = truncate(chatPreview(chat.last_message_preview, last_message), 90);
+  const preview = draft
+    ? truncate(`Draft: ${draft}`, 90)
+    : truncate(chatPreview(chat.last_message_preview, last_message), 90);
   const time = formatRelativeTime(chat.last_message_at ?? last_message?.timestamp ?? "");
-  const source = chat.source === "whatsapp" ? "WhatsApp" : "Local";
+  const source = sourceLabel(chat.source);
+  const context = [
+    source,
+    accountName ?? (chat.account_id ? "Account" : null),
+    chat.kind === "channel" ? "Channel" : null,
+    chat.archived ? "Archived" : null,
+    chat.muted ? "Muted" : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   const open = useCallback(() => onOpen(chat.id), [chat.id, onOpen]);
 
@@ -24,9 +50,9 @@ export const ChatRowItem = memo(function ChatRowItem({ row, onOpen }: ChatRowIte
     <Pressable
       onPress={open}
       accessibilityRole="button"
-      accessibilityLabel={`${chat.title}. ${source}. ${preview}.${time ? ` ${time}.` : ""}${
+      accessibilityLabel={`${chat.title}. ${context}. ${preview}.${time ? ` ${time}.` : ""}${
         unread ? ` ${chat.unread_count} unread.` : ""
-      }`}
+      }${starred ? " Starred." : ""}`}
       accessibilityHint="Opens this conversation"
       style={({ pressed }) => [styles.row, pressed ? styles.pressed : null]}
     >
@@ -43,6 +69,8 @@ export const ChatRowItem = memo(function ChatRowItem({ row, onOpen }: ChatRowIte
           >
             {chat.title}
           </AppText>
+          {pinned ? <Icon name="pin" size={12} color={colors.moss} /> : null}
+          {starred ? <Icon name="star" size={12} color={colors.signal} /> : null}
           {time ? (
             <AppText variant="micro" style={styles.time} numberOfLines={1}>
               {time}
@@ -52,13 +80,50 @@ export const ChatRowItem = memo(function ChatRowItem({ row, onOpen }: ChatRowIte
 
         <View style={styles.bottom}>
           <View style={styles.previewWrap}>
-            <AppText variant="meta" numberOfLines={1} style={styles.preview}>
+            <AppText
+              variant="meta"
+              numberOfLines={1}
+              style={[styles.preview, draft ? styles.draft : null]}
+            >
               {preview}
             </AppText>
-            <AppText variant="micro" style={styles.source} numberOfLines={1}>
-              {source}
-              {chat.muted ? " · Muted" : ""}
-            </AppText>
+            <View style={styles.badges}>
+              <View style={styles.sourceBadge}>
+                <AppText variant="micro" color={colors.ink} style={styles.sourceText}>
+                  {source}
+                </AppText>
+              </View>
+              {accountName ? (
+                <AppText variant="micro" style={styles.badgeText} numberOfLines={1}>
+                  {accountName}
+                </AppText>
+              ) : null}
+              {chat.kind === "channel" ? (
+                <AppText variant="micro" style={styles.badgeText}>
+                  Channel
+                </AppText>
+              ) : null}
+              {chat.archived ? (
+                <AppText variant="micro" style={styles.badgeText}>
+                  Archived
+                </AppText>
+              ) : null}
+              {chat.muted ? (
+                <AppText variant="micro" style={styles.badgeText}>
+                  Muted
+                </AppText>
+              ) : null}
+              {labels.slice(0, 3).map((label) => (
+                <AppText
+                  key={label}
+                  variant="micro"
+                  color={colors.signal}
+                  style={styles.badgeText}
+                >
+                  {label}
+                </AppText>
+              ))}
+            </View>
           </View>
           {unread ? (
             <View
@@ -105,14 +170,23 @@ const styles = StyleSheet.create({
     color: colors.moss,
   },
   body: { flex: 1, gap: 3, minWidth: 0 },
-  top: { flexDirection: "row", alignItems: "baseline", gap: 8 },
+  top: { flexDirection: "row", alignItems: "center", gap: 6 },
   title: { flex: 1, fontFamily: fonts.ui, fontSize: 15, lineHeight: 20 },
   titleUnread: { fontFamily: fonts.uiSemibold },
   time: { flexShrink: 0 },
   bottom: { flexDirection: "row", alignItems: "center", gap: 10 },
-  previewWrap: { flex: 1, minWidth: 0, gap: 1 },
+  previewWrap: { flex: 1, minWidth: 0, gap: 2 },
   preview: { fontSize: 13, lineHeight: 18 },
-  source: { fontSize: 10.5, lineHeight: 14 },
+  draft: { color: colors.signal },
+  badges: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
+  sourceBadge: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.rule,
+    paddingHorizontal: 4,
+    paddingVertical: 0,
+  },
+  sourceText: { fontSize: 10, lineHeight: 14 },
+  badgeText: { fontSize: 10.5, lineHeight: 14 },
   unread: {
     minWidth: 20,
     height: 20,

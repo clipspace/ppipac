@@ -1,7 +1,8 @@
 import { useRef, useState } from "react";
 import { Alert, Pressable, StyleSheet, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
-import type { Message } from "@ppipac/contracts";
+import type { BetaMessage, Capabilities } from "@/lib/types";
+import { sourceLabel, supports } from "@/lib/beta";
 
 import { colors } from "@/lib/theme";
 import { tapLight } from "@/lib/haptics";
@@ -11,6 +12,8 @@ import { Icon, type IconName } from "./ui/icons";
 import { Notice } from "./ui/notice";
 import { Rule } from "./ui/rule";
 import { Sheet } from "./ui/sheet";
+
+const QUICK_REACTIONS = ["👍", "❤️", "😂", "🎉", "👀", "🙏"];
 
 function ActionRow({
   icon,
@@ -52,21 +55,27 @@ function ActionRow({
 export function MessageActionsSheet({
   message,
   chatTitle,
+  capabilities,
   onClose,
   onReply,
   onEdit,
   onDelete,
   onReveal,
+  onThread,
+  onReact,
 }: {
-  message: Message | null;
+  message: BetaMessage | null;
   chatTitle: string;
+  capabilities: Capabilities;
   onClose: () => void;
-  onReply: (message: Message) => void;
-  onEdit: (message: Message) => void;
-  onDelete: (message: Message, forEveryone: boolean) => Promise<void>;
-  onReveal: (message: Message) => Promise<void>;
+  onReply: (message: BetaMessage) => void;
+  onEdit: (message: BetaMessage) => void;
+  onDelete: (message: BetaMessage, forEveryone: boolean) => Promise<void>;
+  onReveal: (message: BetaMessage) => Promise<void>;
+  onThread?: (message: BetaMessage) => void;
+  onReact?: (message: BetaMessage, emoji: string) => Promise<void>;
 }) {
-  const lastMessage = useRef<Message | null>(null);
+  const lastMessage = useRef<BetaMessage | null>(null);
   if (message) lastMessage.current = message;
   const active = message ?? lastMessage.current;
   const [busy, setBusy] = useState(false);
@@ -74,13 +83,17 @@ export function MessageActionsSheet({
 
   if (!active) return null;
 
+  const canReply = supports(capabilities, "replies");
   const canEdit =
+    supports(capabilities, "edits") &&
     active.direction === "outgoing" &&
     active.kind === "text" &&
     Boolean(active.text) &&
     !active.deleted;
   const canReveal = active.deleted && !active.text && !active.media;
-  const canDelete = !active.deleted;
+  const canDelete = supports(capabilities, "deletes") && !active.deleted;
+  const canReact = supports(capabilities, "reactions") && Boolean(onReact) && !active.deleted;
+  const canThread = supports(capabilities, "threads") && Boolean(onThread) && Boolean(active.thread_id);
 
   async function copy() {
     if (active?.text) {
@@ -138,6 +151,23 @@ export function MessageActionsSheet({
     }
   }
 
+  async function react(emoji: string) {
+    if (!active || !onReact) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onReact(active, emoji);
+      tapLight();
+      onClose();
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "The reaction was not sent.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <Sheet visible={Boolean(message)} onClose={onClose}>
       <View style={styles.content}>
@@ -148,14 +178,48 @@ export function MessageActionsSheet({
         </View>
         <Rule />
 
-        <ActionRow
-          icon="reply"
-          label="Reply"
-          onPress={() => {
-            onReply(active);
-            onClose();
-          }}
-        />
+        {canReact ? (
+          <View style={styles.reactionRow} accessibilityLabel="Quick reactions">
+            {QUICK_REACTIONS.map((emoji) => (
+              <Pressable
+                key={emoji}
+                onPress={() => void react(emoji)}
+                disabled={busy}
+                accessibilityRole="button"
+                accessibilityLabel={`React with ${emoji}`}
+                style={({ pressed }) => [
+                  styles.reactionButton,
+                  pressed ? { backgroundColor: colors.wash } : null,
+                ]}
+              >
+                <AppText style={styles.reactionEmoji}>{emoji}</AppText>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+
+        {canReply ? (
+          <ActionRow
+            icon="reply"
+            label="Reply"
+            onPress={() => {
+              onReply(active);
+              onClose();
+            }}
+          />
+        ) : null}
+
+        {canThread ? (
+          <ActionRow
+            icon="thread"
+            label="Open thread"
+            hint="The thread id comes from the message itself; no new threads are created."
+            onPress={() => {
+              onThread?.(active);
+              onClose();
+            }}
+          />
+        ) : null}
         {active.text ? (
           <ActionRow icon="copy" label="Copy text" onPress={() => void copy()} />
         ) : null}
@@ -205,6 +269,7 @@ export function MessageActionsSheet({
         ) : null}
         <AppText variant="micro" color={colors.moss}>
           {chatTitle}
+          {active.source ? ` · ${sourceLabel(active.source)}` : ""}
         </AppText>
       </View>
     </Sheet>
@@ -214,6 +279,20 @@ export function MessageActionsSheet({
 const styles = StyleSheet.create({
   content: { gap: 0 },
   header: { paddingBottom: 10, paddingTop: 2 },
+  reactionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingVertical: 6,
+  },
+  reactionButton: {
+    width: 44,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 2,
+  },
+  reactionEmoji: { fontSize: 21, lineHeight: 28 },
   action: {
     flexDirection: "row",
     alignItems: "center",

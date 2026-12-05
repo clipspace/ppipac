@@ -19,10 +19,17 @@ import {
   RealtimeClient,
   type RealtimeStatus,
 } from "@ppipac/client-core";
-import type { Message, WhatsAppStatus } from "@ppipac/contracts";
+import type { WhatsAppStatus } from "@ppipac/contracts";
 
 import { api } from "./api";
 import { useAuth } from "./auth";
+import {
+  normalizeAccount,
+  normalizeChat,
+  normalizeMessage,
+  normalizePoll,
+} from "./beta";
+import { messageSnippet } from "./format";
 import {
   applyDeleted,
   applyMessageToChats,
@@ -34,10 +41,28 @@ import {
 } from "./message-cache";
 import { queryClient, queryKeys, scheduleQueryCacheSave } from "./query";
 import { bootstrapAll, syncDelta, updateChat } from "./sync";
-import type { ChatRow, PairingQr, SyncPhase } from "./types";
+import type {
+  AccountStatus,
+  BetaChat,
+  BetaMessage,
+  BridgeAccount,
+  ChatRow,
+  PairingQr,
+  Poll,
+  SyncPhase,
+} from "./types";
+import { patchAccountCache, upsertAccountCache } from "./use-beta";
 
 interface TypingState {
   user_id: string;
+  at: number;
+}
+
+/** An in-app notification while the app is in the foreground. */
+export interface MessageNotice {
+  chatId: string;
+  title: string;
+  body: string;
   at: number;
 }
 
@@ -51,6 +76,8 @@ interface RealtimeContextValue {
   clearQr: () => void;
   typing: Record<string, TypingState>;
   presence: Record<string, boolean>;
+  notice: MessageNotice | null;
+  dismissNotice: () => void;
   lastError: string | null;
   reconnect: () => void;
   syncNow: () => Promise<void>;
@@ -86,6 +113,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   const [qr, setQr] = useState<PairingQr | null>(null);
   const [typing, setTyping] = useState<Record<string, TypingState>>({});
   const [presence, setPresence] = useState<Record<string, boolean>>({});
+  const [notice, setNotice] = useState<MessageNotice | null>(null);
   const [lastError, setLastError] = useState<string | null>(null);
   const [reconnectNonce, setReconnectNonce] = useState(0);
 
@@ -104,6 +132,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const clearQr = useCallback(() => setQr(null), []);
+  const dismissNotice = useCallback(() => setNotice(null), []);
   const setActiveChat = useCallback((chatId: string | null) => {
     activeChatRef.current = chatId;
   }, []);
@@ -161,7 +190,8 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           return;
         }
         case "message.new": {
-          const message = (data as { message?: Message } | null)?.message;
+          const raw = (data as { message?: unknown } | null)?.message;
+          const message = normalizeMessage(raw);
           if (!message?.id) return;
           if (remember(`new:${message.id}`)) return;
 
@@ -179,11 +209,28 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
             queryKeys.chats,
             applyMessageToChats(rows, message, activeChatRef.current),
           );
+
+          const chat = rows.find((row) => row.chat.id === message.chat_id)?.chat;
+          if (
+            message.direction === "incoming" &&
+            message.chat_id !== activeChatRef.current &&
+            AppState.currentState === "active" &&
+            !chat?.muted
+          ) {
+            setNotice({
+              chatId: message.chat_id,
+              title: chat?.title ?? "New message",
+              body: messageSnippet(message),
+              at: Date.now(),
+            });
+          }
           scheduleQueryCacheSave();
           return;
         }
         case "message.updated": {
-          const message = (data as { message?: Message } | null)?.message;
+          const message = normalizeMessage(
+            (data as { message?: unknown } | null)?.message,
+          );
           if (!message?.id) return;
           const cache = readMessagePages(
             queryClient.getQueryData(queryKeys.messages(message.chat_id)),
@@ -240,7 +287,9 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           return;
         }
         case "chat.updated": {
-          const chat = (data as { chat?: ChatRow["chat"] } | null)?.chat;
+          const chat = normalizeChat(
+            (data as { chat?: unknown } | null)?.chat,
+          );
           if (chat?.id) {
             updateChat(chat);
             scheduleQueryCacheSave();
@@ -318,6 +367,126 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           if (next.state === "connected" || next.state === "disconnected") {
             setQr(null);
           }
+          return;
+        }
+        case "account.updated": {
+          const raw =
+            (data as { account?: unknown } | null)?.account ??
+            (data as { data?: unknown } | null)?.data ??
+            data;
+          const account = normalizeAccount(raw);
+          if (account) {
+            upsertAccountCache(account);
+            scheduleQueryCacheSave();
+          }
+          return;
+        }
+        case "connection": {
+          const event = data as {
+            account_id?: string;
+            id?: string;
+            status?: string;
+            last_error?: string | null;
+          } | null;
+          const id = event?.account_id ?? event?.id;
+          if (!id) return;
+          const status = event?.status as AccountStatus | undefined;
+          patchAccountCache(id, {
+            ...(status ? { status } : {}),
+            last_error: event?.last_error ?? null,
+          });
+          scheduleQueryCacheSave();
+          return;
+        }
+        case "poll.updated": {
+          const event = data as {
+            message?: unknown;
+            message_id?: string;
+            chat_id?: string;
+            poll?: unknown;
+          } | null;
+
+          const incoming = event?.message
+            ? normalizeMessage(event.message)
+            : null;
+          if (incoming?.id) {
+            const cache = readMessagePages(
+              queryClient.getQueryData(queryKeys.messages(incoming.chat_id)),
+            );
+            if (cache) {
+              const exists = cache.pages.some((page) =>
+                page.messages.some((item) => item.id === incoming.id),
+              );
+              queryClient.setQueryData(
+                queryKeys.messages(incoming.chat_id),
+                exists
+                  ? patchMessage(cache, incoming.id, incoming)
+                  : insertMessage(cache, incoming),
+              );
+            }
+            const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
+            queryClient.setQueryData(
+              queryKeys.chats,
+              rows.map((row) =>
+                row.last_message?.id === incoming.id
+                  ? {
+                      ...row,
+                      chat: { ...row.chat, last_message_preview: messageSnippet(incoming) },
+                      last_message: incoming,
+                    }
+                  : row,
+              ),
+            );
+            scheduleQueryCacheSave();
+            return;
+          }
+
+          const poll = normalizePoll(event?.poll);
+          const messageId = event?.message_id;
+          const chatId = event?.chat_id;
+          if (!poll || !messageId || !chatId) return;
+          const cache = readMessagePages(
+            queryClient.getQueryData(queryKeys.messages(chatId)),
+          );
+          if (cache) {
+            queryClient.setQueryData(
+              queryKeys.messages(chatId),
+              patchMessage(cache, messageId, { poll }),
+            );
+          }
+          const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
+          queryClient.setQueryData(
+            queryKeys.chats,
+            rows.map((row) =>
+              row.last_message?.id === messageId
+                ? {
+                    ...row,
+                    chat: {
+                      ...row.chat,
+                      last_message_preview: `Poll: ${poll.question}`,
+                    },
+                    last_message: { ...row.last_message, poll },
+                  }
+                : row,
+            ),
+          );
+          scheduleQueryCacheSave();
+          return;
+        }
+        case "qr": {
+          const event = data as {
+            qr?: string;
+            expires_at?: string;
+            source?: string;
+            account_id?: string;
+          } | null;
+          if (event?.source && event.source !== "whatsapp") return;
+          if (!event?.qr) return;
+          if (remember(`qr:${event.qr}:${event.expires_at ?? ""}`)) return;
+          setQr({
+            qr: event.qr,
+            expires_at: event.expires_at ?? new Date(Date.now() + 60_000).toISOString(),
+          });
           return;
         }
         case "vault.locked": {
@@ -463,6 +632,8 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
       clearQr,
       typing,
       presence,
+      notice,
+      dismissNotice,
       lastError,
       reconnect,
       syncNow: runDelta,
@@ -471,10 +642,12 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     }),
     [
       clearQr,
+      dismissNotice,
       runDelta,
       connection,
       lastError,
       markSynced,
+      notice,
       phase,
       presence,
       qr,
@@ -497,7 +670,7 @@ export async function readWhatsAppStatusOnce(): Promise<WhatsAppStatus> {
   return status;
 }
 
-export function replaceCachedMessage(message: Message): void {
+export function replaceCachedMessage(message: BetaMessage): void {
   const cache = readMessagePages(
     queryClient.getQueryData(queryKeys.messages(message.chat_id)),
   );

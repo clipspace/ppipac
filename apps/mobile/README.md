@@ -8,27 +8,74 @@ The design carries the web system onto a phone: cool paper (#E8ECE4), ink
 (#17211A), moss metadata, one signal amber for attention, fine rules instead of
 cards, Familjen Grotesk for the interface and Literata for message text.
 
+This branch also carries the experimental multi-source beta: WhatsApp,
+Telegram, Discord, Slack, Matrix, Instagram and Facebook share one inbox, and
+the UI only offers actions each source advertises. The `main` branch remains
+the WhatsApp-first MVP.
+
 ## What works
 
 - Setup: server URL, connection test (`/api/v1/health`), saved locally.
 - Auth: register (encrypted vault or plain), login, unlock, lock, logout,
   session restore. The vault is made on the device with Argon2id +
   XChaCha20-Poly1305; the PIN never leaves it. Only the wrapped vault is stored.
-- Chat list: FlashList, search, unread filter, relative times, WhatsApp/Local
-  source, one compact status strip (vault / WhatsApp / sync) that opens a sheet.
+- Chat list: FlashList, search, unread/archived/starred filters, relative
+  times, a source rail and account switcher, source/account badges, one compact
+  status strip (vault / accounts / sync) that opens a sheet. WhatsApp remains
+  one source among many.
+- Accounts: `/api/v1/sources`-driven connect forms per source, credential
+  fields with status/error, start, stop, logout, rename and delete. A 404 from
+  an older server is remembered and explained instead of retried forever.
 - Conversation: inverted FlashList, grouped messages, day separators, replies,
   reactions, edits, deleted messages with reveal, view-once media, image
   thumbnails and full view, other media download/share, 50-message paging,
   typing indicator, read receipts, optimistic send/retry.
+- Polls: create a poll (question, 2–10 options, multiple, anonymous, expiry),
+  render native or local poll state, vote on local polls, close, show totals
+  and voter names where the API allows. Native polls collect votes on the
+  network and the app does not pretend a bot can vote as the user.
+- Threads: reply within a thread on Discord, Slack and Matrix; existing
+  replies are collected from the loaded log, with an optional thread-history
+  endpoint when the server has one.
+- Chat actions beyond WhatsApp: reaction picker and chips, thread replies,
+  edit/delete gated by capability, in-conversation search over loaded messages,
+  and a text export of the loaded conversation through the share sheet.
+- Message context: optional transcripts for voice notes, disappearing-message
+  countdowns when the bridge supplies expiry metadata, channel badges, and the
+  existing view-once open/consume/archive flow.
+- Device-local extras: drafts are saved per chat, and chats can be starred,
+  pinned or labelled on this phone. These stay on the device; the beta API has
+  no write endpoints for them.
+- Foreground notifications: an in-app banner for new messages in other chats
+  while the app is active. No native notification permission is requested.
 - WhatsApp: pairing screen with QR from the WebSocket, expiry countdown,
   connected state, unlink; bridge status and errors are honest.
-- Settings: account, storage mode, vault lock, server address, WhatsApp, sync,
-  danger zone.
+- Settings: account, storage mode, vault lock, server address, WhatsApp,
+  accounts, sync, danger zone.
 - One bootstrap at launch, then the WebSocket. A delta sync runs after
   reconnect and on foreground; nothing polls.
 - Query cache is persisted and hydrated before the workspace renders, so a
   cold launch paints the last conversation list immediately and revalidates in
   the background. Locking and signing out purge message bodies from the cache.
+
+### Beta source limits
+
+These are the same limits the app shows in the connect flow and details sheet.
+
+- **WhatsApp** — the original bridge. One number per account, threads are not
+  available, and chats keep `account_id: null` until migrated.
+- **Telegram** — a bot cannot vote in native polls or read other bots' messages;
+  it only sees chats it has been added to.
+- **Discord** — the bot only sees invited channels and cannot vote in native
+  polls. Read receipts and voice are partial.
+- **Slack** — needs a bot token and an app token (Socket Mode). No native poll
+  API and no typing indicator, so ppipac uses local polls and hides typing.
+- **Matrix** — needs a homeserver URL and access token. Native polls use
+  MSC3381 and may not render on older homeservers.
+- **Instagram** — DMs require a Meta app, a professional account, permissions
+  and app review. Threads, edits and native polls are not exposed.
+- **Facebook** — Messenger requires a Meta app, a Page, permissions and app
+  review. Threads, edits and native polls are not exposed.
 
 ## Requirements
 
@@ -81,14 +128,21 @@ public network. `EXPO_PUBLIC_SERVER_URL` can pre-fill the setup field
 ```sh
 cd apps/mobile
 npx tsc --noEmit                      # passes
+npx vitest run                        # 21 beta helper tests pass
 npx expo export --platform web        # passes, static bundle in dist/
 npx expo-doctor                       # 20/20 checks pass
 ```
 
+The beta tests cover capability gating, source/account normalisation, poll
+validation/totals/expiry/voting, thread collection, reaction toggling and chat
+filters. They run against the pure `lib/beta.ts` helpers with no React or
+network.
+
 A Playwright smoke run against a local mock server covered setup, login,
 unlock (real Argon2id vault), chat list, conversation, details sheet, message
 actions, send, view-once lightbox and the status sheet at 390px and 320px. The
-mock server is not part of the repository.
+mock server is not part of the repository. The beta paths were checked with
+TypeScript and the static web export, not against a live beta server.
 
 ## Architecture
 
@@ -98,17 +152,35 @@ app/
   index.tsx              session/setup/lock redirect + server-unreachable screen
   setup.tsx              server URL and connection test
   (auth)/login|register|unlock
-  (app)/index           chat list
-  (app)/chat/[id]       conversation
+  (app)/index           unified inbox: source rail, account filter, filters
+  (app)/chat/[id]       conversation, polls, threads, search, export
+  (app)/accounts        sources/accounts, credential forms, lifecycle actions
   (app)/settings        account and controls
   (app)/connect         WhatsApp pairing (modal)
-components/              chat rows, messages, composer, media, sheets, UI
+components/
+  chat-row              source/account badges, unread, draft, pin/star/labels
+  source-rail           source filter and account switcher
+  composer              capability-aware attach/poll/view-once actions
+  poll-card             native/local polls, vote, close, totals
+  poll-composer         question/options/multiple/anonymous/expiry
+  thread-sheet          loaded thread replies and thread reply composer
+  voice-note            waveform, duration, transcript, external open
+  in-app-notice         foreground new-message banner
+  message-row           messages, media, polls, reactions, thread links
+  message-actions-sheet capability-gated reply/edit/delete/react/thread
+  media-view            images, files, view-once, voice notes
+  details-sheet         source/account status, export, device-local prefs
+  ui/                   text, buttons, fields, sheet, icons, notice, rules
 lib/
   settings.ts           server URL (kv-store) + session token (SecureStore)
   auth.tsx              session, vault, DEK in memory, 401/423 handling
-  api.ts                typed facade over client-core ApiClient
+  api.ts                typed facade, beta endpoints, old-server fallbacks
+  beta.ts               pure sources/capabilities/polls/threads/reactions
+  beta.test.ts          vitest coverage for the pure helpers
+  use-beta.ts           sources/accounts queries and cache helpers
+  local-prefs.ts        device-local drafts, stars, pins and labels
   query.ts              TanStack Query + SQLite persistence + cache helpers
-  realtime.tsx          one WebSocket, cache patches, typing/presence, QR
+  realtime.tsx          one WebSocket, cache patches, accounts/polls, notice
   sync.ts               /bootstrap, /sync?since=, fallback to /chats
   message-cache.ts      pure optimistic/pagination cache transforms
   conversation.ts       inverted-list grouping and day separators
@@ -196,13 +268,38 @@ beyond a trusted LAN, use HTTPS and leave cleartext disabled.
 
 ## Known gaps
 
-- No inline video/audio player; those download to the cache and open through the
-  system share/open sheet.
-- Reactions are displayed but cannot be sent: the public contract has no
-  reaction write endpoint yet.
-- Read/typing calls tolerate 404/405 from older servers.
-- Plain accounts cannot be converted to encrypted in-app; account deletion is
-  not offered because the API does not expose it.
+- Inline voice playback, seeking, speed control and in-app recording are not in
+  this build: it has no audio dependency. The voice card shows the real
+  duration, a derived waveform, an optional transcript and opens the file in
+  the system audio app. Adding `expo-audio` (a native dependency) is the next
+  step.
+- Native OS notifications are not requested. New messages in other chats show
+  a foreground in-app banner only; background delivery still needs an Expo
+  notification dependency and server push.
+- Reaction and thread-history writes use `/messages/:id/reactions` and
+  `/messages/:id/thread`, which are not in the published beta API list. Older
+  servers answer 404 and the UI says so; thread replies still send through the
+  documented `thread_id` field. If the server picks different paths, only
+  `lib/api.ts` needs changing.
+- Poll votes on native polls are not cast from the app. Telegram, Discord and
+  Matrix bots cannot vote as a human; the card shows network totals and points
+  to the source. Local polls (including Instagram/Facebook, which have no poll
+  API) are voted and closed in ppipac.
+- Pin, star, labels and drafts are device-local; the beta server has no write
+  endpoints. Archive and mute come from the server and are read-only here.
+- WhatsApp statuses, channels and calls have no public endpoint in this beta.
+  Channel chats get a badge; disappearing-message countdowns appear when the
+  bridge supplies `expires_at`/`ephemeral`. There is no call log to show.
+- Instagram/Facebook require Meta apps, permissions and app review; Discord,
+  Slack and Telegram need bot/app tokens; Matrix needs a homeserver token. The
+  connect screen says this rather than showing a fake connected state.
+- No inline video/audio player beyond the voice card; video and documents
+  download to the cache and open through the system share/open sheet.
+- Read/typing calls tolerate 404/405 from older servers. Polls, accounts and
+  thread history also fall back gracefully, but an old server has no such data.
+- Plain user accounts cannot be converted to encrypted in-app, and the user
+  account itself cannot be deleted because the API does not expose it. Bridge
+  accounts can be deleted (credentials are removed on the server).
 - The persisted chat list (titles, previews) remains on disk between launches.
   Message bodies are purged on lock; device disk encryption is still part of the
   threat model.

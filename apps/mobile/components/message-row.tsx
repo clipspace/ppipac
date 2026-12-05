@@ -17,8 +17,8 @@ import Animated, {
   withTiming,
   type SharedValue,
 } from "react-native-reanimated";
-import type { Message } from "@ppipac/contracts";
-
+import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
+import { ephemeralLabel, groupReactions, supports } from "@/lib/beta";
 import { deliveryLabel, formatTime, linkify, messageSnippet } from "@/lib/format";
 import { tapLight } from "@/lib/haptics";
 import { colors, fonts } from "@/lib/theme";
@@ -26,17 +26,27 @@ import { AppText } from "./ui/app-text";
 import { Icon } from "./ui/icons";
 import { TextButton } from "./ui/button";
 import { MediaView } from "./media-view";
+import { PollCard } from "./poll-card";
 
 interface MessageRowProps {
-  message: Message;
+  message: BetaMessage;
   chatTitle: string;
   showMeta: boolean;
-  replyMessage: Message | null;
-  onReply: (message: Message) => void;
-  onActions: (message: Message) => void;
-  onRetry: (message: Message) => void;
-  onViewed: (message: Message) => void;
-  onReveal: (message: Message) => void;
+  replyMessage: BetaMessage | null;
+  capabilities: Capabilities;
+  source: ChatSource;
+  userId: string;
+  threadCount?: number;
+  pollBusy?: boolean;
+  onReply: (message: BetaMessage) => void;
+  onActions: (message: BetaMessage) => void;
+  onRetry: (message: BetaMessage) => void;
+  onViewed: (message: BetaMessage) => void;
+  onReveal: (message: BetaMessage) => void;
+  onOpenThread?: (message: BetaMessage) => void;
+  onVotePoll?: (message: BetaMessage, optionIds: string[]) => void;
+  onClosePoll?: (message: BetaMessage) => void;
+  onToggleReaction?: (message: BetaMessage, emoji: string) => void;
 }
 
 function ReplyAction({ progress }: { progress: SharedValue<number> }) {
@@ -63,16 +73,27 @@ export const MessageRow = memo(function MessageRow({
   chatTitle,
   showMeta,
   replyMessage,
+  capabilities,
+  source,
+  userId,
+  threadCount = 0,
+  pollBusy = false,
   onReply,
   onActions,
   onRetry,
   onViewed,
   onReveal,
+  onOpenThread,
+  onVotePoll,
+  onClosePoll,
+  onToggleReaction,
 }: MessageRowProps) {
   const reduced = useReducedMotion();
   const swipeRef = useRef<SwipeableMethods>(null);
   const outgoing = message.direction === "outgoing";
   const hidden = message.deleted && !message.text && !message.media;
+  const canReply = supports(capabilities, "replies") && Boolean(onReply);
+  const showPoll = Boolean(message.poll) && !message.deleted;
   const fresh = Date.now() - new Date(message.timestamp).getTime() < 4_000;
   const appear = useSharedValue(fresh && !reduced ? 0 : 1);
 
@@ -107,7 +128,8 @@ export const MessageRow = memo(function MessageRow({
   const composedLabel = [
     outgoing ? "You" : chatTitle,
     formatTime(message.timestamp),
-    message.text ?? (message.media ? messageSnippet(message) : "Message deleted"),
+    message.text ??
+      (message.media || message.poll ? messageSnippet(message) : "Message deleted"),
     message.edited_at ? "edited" : "",
     message.status === "failed" ? "Not sent" : "",
   ]
@@ -120,13 +142,17 @@ export const MessageRow = memo(function MessageRow({
       delayLongPress={350}
       accessibilityRole="text"
       accessibilityLabel={composedLabel}
-      accessibilityHint="Swipe right to reply. Long press for message actions."
+      accessibilityHint={
+        canReply
+          ? "Swipe right to reply. Long press for message actions."
+          : "Long press for message actions."
+      }
       accessibilityActions={[
-        { name: "activate", label: "Reply" },
+        ...(canReply ? [{ name: "activate", label: "Reply" }] : []),
         { name: "actions", label: "Message actions" },
       ]}
       onAccessibilityAction={(event) => {
-        if (event.nativeEvent.actionName === "activate") onReply(message);
+        if (event.nativeEvent.actionName === "activate" && canReply) onReply(message);
         if (event.nativeEvent.actionName === "actions") onActions(message);
       }}
       style={({ pressed }) => [
@@ -222,7 +248,7 @@ export const MessageRow = memo(function MessageRow({
           <AppText variant="reading" color={colors.moss} style={styles.text}>
             Sending attachment…
           </AppText>
-        ) : message.text ? (
+        ) : message.text && !showPoll ? (
           <AppText variant="reading" style={styles.text} selectable>
             {linkify(message.text).map((part, index) =>
               part.type === "link" ? (
@@ -247,22 +273,78 @@ export const MessageRow = memo(function MessageRow({
           </AppText>
         ) : null}
 
+        {showPoll && message.poll ? (
+          <PollCard
+            poll={message.poll}
+            userId={userId}
+            capabilities={capabilities}
+            source={source}
+            isMine={outgoing}
+            busy={pollBusy}
+            onVote={(optionIds) => onVotePoll?.(message, optionIds)}
+            onClose={() => onClosePoll?.(message)}
+          />
+        ) : null}
+
         {message.reactions.length > 0 ? (
           <View style={styles.reactions}>
-            {Object.entries(
-              message.reactions.reduce<Record<string, number>>((groups, reaction) => {
-                groups[reaction.emoji] = (groups[reaction.emoji] ?? 0) + 1;
-                return groups;
-              }, {}),
-            ).map(([emoji, count]) => (
-              <View key={emoji} style={styles.reaction} accessibilityLabel={`${emoji} ${count}`}>
-                <AppText style={styles.reactionEmoji}>{emoji}</AppText>
-                <AppText variant="micro" color={colors.ink}>
-                  {count}
-                </AppText>
-              </View>
-            ))}
+            {groupReactions(message.reactions, userId).map((group) => {
+              const interactive = supports(capabilities, "reactions") && Boolean(onToggleReaction);
+              return (
+                <Pressable
+                  key={group.emoji}
+                  disabled={!interactive}
+                  onPress={() => onToggleReaction?.(message, group.emoji)}
+                  accessibilityRole={interactive ? "button" : "text"}
+                  accessibilityLabel={`${group.emoji} ${group.count}${
+                    group.names.length > 0 ? ` from ${group.names.join(", ")}` : ""
+                  }`}
+                  accessibilityHint={
+                    interactive ? "Adds or removes your reaction" : undefined
+                  }
+                  style={({ pressed }) => [
+                    styles.reaction,
+                    group.mine ? styles.reactionMine : null,
+                    pressed && interactive ? { opacity: 0.7 } : null,
+                  ]}
+                >
+                  <AppText style={styles.reactionEmoji}>{group.emoji}</AppText>
+                  <AppText variant="micro" color={colors.ink}>
+                    {group.count}
+                  </AppText>
+                </Pressable>
+              );
+            })}
           </View>
+        ) : null}
+
+        {!supports(capabilities, "reactions") ? (
+          <AppText variant="micro" color={colors.moss}>
+            Reactions are not available on this server.
+          </AppText>
+        ) : null}
+
+        {supports(capabilities, "threads") && Boolean(message.thread_id) ? (
+          <TextButton
+            onPress={() => onOpenThread?.(message)}
+            color={colors.moss}
+            style={styles.threadLink}
+            accessibilityLabel={
+              threadCount > 0
+                ? `Open thread, ${threadCount} replies`
+                : "Open thread"
+            }
+          >
+            {threadCount > 0
+              ? `${threadCount} ${threadCount === 1 ? "reply" : "replies"}`
+              : "Open thread"}
+          </TextButton>
+        ) : null}
+
+        {ephemeralLabel(message) && !message.media ? (
+          <AppText variant="micro" color={colors.signal}>
+            {ephemeralLabel(message)}
+          </AppText>
         ) : null}
 
         {message.status === "failed" ? (
@@ -292,8 +374,12 @@ export const MessageRow = memo(function MessageRow({
           friction={2}
           leftThreshold={44}
           overshootLeft={false}
-          renderLeftActions={(progress) => <ReplyAction progress={progress} />}
+          enabled={canReply}
+          renderLeftActions={(progress) =>
+            canReply ? <ReplyAction progress={progress} /> : null
+          }
           onSwipeableWillOpen={() => {
+            if (!canReply) return;
             tapLight();
             onReply(message);
             setTimeout(() => swipeRef.current?.close(), 120);
@@ -366,6 +452,8 @@ const styles = StyleSheet.create({
     borderRadius: 2,
   },
   reactionEmoji: { fontSize: 13, lineHeight: 18 },
+  reactionMine: { borderColor: colors.edge, backgroundColor: colors.wash },
+  threadLink: { minHeight: 34, alignSelf: "flex-start" },
   failed: { flexDirection: "row", alignItems: "center", gap: 8 },
   systemRow: {
     flexDirection: "row",

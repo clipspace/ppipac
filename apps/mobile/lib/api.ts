@@ -22,8 +22,6 @@ import type {
   MediaRef,
   MediaResponse,
   Message,
-  MessageCreate,
-  MessagePage,
   MessagePatch,
   OkResponse,
   RegisterRequest,
@@ -33,8 +31,28 @@ import type {
 } from "@ppipac/contracts";
 
 import { getCachedServerUrl } from "./settings";
+import {
+  normalizeAccounts,
+  normalizeChat,
+  normalizeMessage,
+  normalizePoll,
+  normalizeSources,
+  pollFromResponse,
+} from "./beta";
 import type {
+  AccountCreate,
+  AccountPatch,
+  AccountsResponse,
   BootstrapPayload,
+  BetaChat,
+  BetaMessage,
+  BetaMessageCreate,
+  BetaMessagePage,
+  BridgeAccount,
+  ChatSource,
+  Poll,
+  PollCreate,
+  SourcesResponse,
   SyncPayload,
   UploadAsset,
 } from "./types";
@@ -103,13 +121,42 @@ function clientFor(url: string): ApiClient {
   });
 }
 
-export function isNotFound(error: unknown): boolean {
+/** Some beta endpoints may wrap the message; accept both shapes. */
+function messageEnvelope(raw: unknown): unknown {
+  if (raw && typeof raw === "object" && "message" in raw) {
+    const inner = (raw as { message?: unknown }).message;
+    if (inner && typeof inner === "object") return inner;
+  }
+  return raw;
+}
+
+/** Start/stop/logout return the updated account when the server supplies it. */
+async function accountAction(
+  id: string,
+  action: "start" | "stop" | "logout",
+): Promise<BridgeAccount | null> {
+  const raw = await guarded(() =>
+    requireClient().post<BridgeAccount | { account?: BridgeAccount } | null>(
+      `${API}/accounts/${encodeURIComponent(id)}/${action}`,
+    ),
+  );
+  if (!raw) return null;
+  return normalizeAccounts([(raw as { account?: BridgeAccount }).account ?? raw])[0] ?? null;
+}
+
+/**
+ * Older servers answer 404/405/501 for beta endpoints that have not shipped
+ * yet (for example `/sources` and `/accounts` on a phase-1 server).
+ */
+export function isMissingEndpoint(error: unknown): boolean {
   return isApiError(error) && [404, 405, 501].includes(error.status);
 }
 
-export function isUnsupported(error: unknown): boolean {
-  return isApiError(error) && [404, 405, 501].includes(error.status);
-}
+/** Alias kept for the sync layer's historical name. */
+export const isNotFound = isMissingEndpoint;
+
+/** Alias used by the beta queries and screens for the same predicate. */
+export const isUnsupported = isMissingEndpoint;
 
 export function describeError(error: unknown): string {
   if (error instanceof ApiError) {
@@ -118,17 +165,35 @@ export function describeError(error: unknown): string {
         ? "The server did not answer in time."
         : "The server cannot be reached.";
     }
+    switch (error.code) {
+      case "unsupported_capability":
+        return "This source does not support that action.";
+      case "account_not_found":
+        return "That account is no longer on this server.";
+      case "bridge_unavailable":
+        return "The bridge for this source is not reachable.";
+      case "poll_closed":
+        return "That poll is closed.";
+      case "already_voted":
+        return "You have already voted in this poll.";
+      case "plain_mode_unsupported":
+        return "Bridge accounts need encrypted storage. This account is in plain mode.";
+      default:
+        break;
+    }
     switch (error.status) {
       case 401:
         return "Your session has ended. Sign in again.";
       case 403:
         return "This action is not allowed on this account.";
+      case 409:
+        return "That action conflicts with the current state.";
       case 410:
         return "This view-once media has already been opened.";
       case 423:
         return "The vault is locked. Unlock to continue.";
       case 502:
-        return "The WhatsApp bridge is not reachable.";
+        return "The bridge for this source is not reachable.";
       case 413:
         return "That file is larger than this server accepts.";
       default:
@@ -169,37 +234,65 @@ export const api = {
 
   /* ----------------------------------------------------------------- chats */
 
-  chats: (): Promise<ChatsResponse> =>
-    guarded(() => requireClient().get<ChatsResponse>(`${API}/chats`)),
-
-  chat: (id: string): Promise<Chat> =>
-    guarded(() =>
-      requireClient().get<Chat>(`${API}/chats/${encodeURIComponent(id)}`),
-    ),
-
-  messages: (
-    chatId: string,
-    options: { before?: string | null; limit?: number } = {},
-  ): Promise<MessagePage> => {
-    const query: Record<string, string | number> = {
-      limit: options.limit ?? 50,
-    };
-    if (options.before) query.before = options.before;
+  chats: (
+    options: { source?: ChatSource; account_id?: string | null } = {},
+  ): Promise<ChatsResponse> => {
+    const query: Record<string, string> = {};
+    if (options.source) query.source = options.source;
+    if (options.account_id) query.account_id = options.account_id;
     return guarded(() =>
-      requireClient().get<MessagePage>(
-        `${API}/chats/${encodeURIComponent(chatId)}/messages`,
-        { query },
+      requireClient().get<ChatsResponse>(
+        `${API}/chats`,
+        Object.keys(query).length > 0 ? { query } : {},
       ),
     );
   },
 
-  sendMessage: (chatId: string, body: MessageCreate): Promise<Message> =>
-    guarded(() =>
+  chat: async (id: string): Promise<BetaChat> => {
+    const raw = await guarded(() =>
+      requireClient().get<Chat>(`${API}/chats/${encodeURIComponent(id)}`),
+    );
+    const chat = normalizeChat(raw);
+    if (!chat) throw new ApiError(500, "invalid_response", "Chat response was invalid");
+    return chat;
+  },
+
+  messages: (
+    chatId: string,
+    options: { before?: string | null; limit?: number; thread_id?: string | null } = {},
+  ): Promise<BetaMessagePage> => {
+    const query: Record<string, string | number> = {
+      limit: options.limit ?? 50,
+    };
+    if (options.before) query.before = options.before;
+    if (options.thread_id) query.thread_id = options.thread_id;
+    return guarded(async () => {
+      const page = await requireClient().get<BetaMessagePage>(
+        `${API}/chats/${encodeURIComponent(chatId)}/messages`,
+        { query },
+      );
+      return {
+        ...page,
+        messages: page.messages.flatMap((message) => {
+          const normalized = normalizeMessage(message);
+          return normalized ? [normalized] : [];
+        }),
+      };
+    });
+  },
+
+  sendMessage: async (
+    chatId: string,
+    body: BetaMessageCreate,
+  ): Promise<BetaMessage> => {
+    const raw = await guarded(() =>
       requireClient().post<Message>(
         `${API}/chats/${encodeURIComponent(chatId)}/messages`,
         body,
       ),
-    ),
+    );
+    return normalizeMessage(messageEnvelope(raw)) ?? (raw as BetaMessage);
+  },
 
   editMessage: (messageId: string, body: MessagePatch): Promise<Message> =>
     guarded(() =>
@@ -354,6 +447,136 @@ export const api = {
 
       xhr.send(form);
     });
+  },
+
+  /* ------------------------------------------------------ sources/accounts */
+
+  sources: async (): Promise<SourcesResponse> => {
+    const raw = await guarded(() =>
+      requireClient().get<SourcesResponse | { sources?: unknown }>(`${API}/sources`),
+    );
+    return { sources: normalizeSources(raw) };
+  },
+
+  accounts: async (): Promise<AccountsResponse> => {
+    const raw = await guarded(() =>
+      requireClient().get<AccountsResponse | { accounts?: unknown }>(`${API}/accounts`),
+    );
+    return { accounts: normalizeAccounts(raw) };
+  },
+
+  createAccount: async (body: AccountCreate): Promise<BridgeAccount> => {
+    const raw = await guarded(() =>
+      requireClient().post<BridgeAccount | { account?: BridgeAccount }>(
+        `${API}/accounts`,
+        body,
+      ),
+    );
+    const account = normalizeAccounts([(raw as { account?: BridgeAccount }).account ?? raw])[0];
+    if (!account) throw new ApiError(500, "invalid_response", "Account response was invalid");
+    return account;
+  },
+
+  patchAccount: async (id: string, body: AccountPatch): Promise<BridgeAccount> => {
+    const raw = await guarded(() =>
+      requireClient().patch<BridgeAccount | { account?: BridgeAccount }>(
+        `${API}/accounts/${encodeURIComponent(id)}`,
+        body,
+      ),
+    );
+    const account = normalizeAccounts([(raw as { account?: BridgeAccount }).account ?? raw])[0];
+    if (!account) throw new ApiError(500, "invalid_response", "Account response was invalid");
+    return account;
+  },
+
+  deleteAccount: (id: string): Promise<OkResponse> =>
+    guarded(() =>
+      requireClient().delete<OkResponse>(`${API}/accounts/${encodeURIComponent(id)}`),
+    ),
+
+  startAccount: (id: string): Promise<BridgeAccount | null> =>
+    accountAction(id, "start"),
+
+  stopAccount: (id: string): Promise<BridgeAccount | null> =>
+    accountAction(id, "stop"),
+
+  logoutAccount: (id: string): Promise<BridgeAccount | null> =>
+    accountAction(id, "logout"),
+
+  /* ------------------------------------------------------- polls/threads */
+
+  createPoll: async (chatId: string, body: PollCreate): Promise<BetaMessage> => {
+    const raw = await guarded(() =>
+      requireClient().post<Message>(
+        `${API}/chats/${encodeURIComponent(chatId)}/polls`,
+        body,
+      ),
+    );
+    return normalizeMessage(messageEnvelope(raw)) ?? (raw as BetaMessage);
+  },
+
+  /** The server returns the updated Poll, not a Message. */
+  votePoll: async (messageId: string, optionIds: string[]): Promise<Poll> => {
+    const raw = await guarded(() =>
+      requireClient().post<unknown>(
+        `${API}/messages/${encodeURIComponent(messageId)}/vote`,
+        { option_ids: optionIds },
+      ),
+    );
+    const poll = pollFromResponse(raw);
+    if (!poll) throw new ApiError(500, "invalid_response", "Vote response was invalid");
+    return poll;
+  },
+
+  /** The server returns the updated Poll, not a Message. */
+  closePoll: async (messageId: string): Promise<Poll> => {
+    const raw = await guarded(() =>
+      requireClient().post<unknown>(
+        `${API}/messages/${encodeURIComponent(messageId)}/poll/close`,
+      ),
+    );
+    const poll = pollFromResponse(raw);
+    if (!poll) throw new ApiError(500, "invalid_response", "Poll response was invalid");
+    return poll;
+  },
+
+  poll: async (messageId: string): Promise<Poll | null> => {
+    const raw = await guarded(() =>
+      requireClient().get<Poll | { poll?: unknown }>(
+        `${API}/messages/${encodeURIComponent(messageId)}/poll`,
+      ),
+    );
+    const candidate =
+      raw && typeof raw === "object" && "poll" in raw
+        ? (raw as { poll?: unknown }).poll
+        : raw;
+    return normalizePoll(candidate);
+  },
+
+  /**
+   * Reactions use the public beta contract: POST /messages/:id/react with
+   * `{emoji}` to toggle and `{emoji, remove: true}` to remove. Older servers
+   * answer 404/405 and the UI reports that honestly instead of pretending the
+   * reaction was sent.
+   */
+  react: async (messageId: string, emoji: string): Promise<BetaMessage> => {
+    const raw = await guarded(() =>
+      requireClient().post<Message>(
+        `${API}/messages/${encodeURIComponent(messageId)}/react`,
+        { emoji },
+      ),
+    );
+    return normalizeMessage(messageEnvelope(raw)) ?? (raw as BetaMessage);
+  },
+
+  unreact: async (messageId: string, emoji: string): Promise<BetaMessage> => {
+    const raw = await guarded(() =>
+      requireClient().post<Message>(
+        `${API}/messages/${encodeURIComponent(messageId)}/react`,
+        { emoji, remove: true },
+      ),
+    );
+    return normalizeMessage(messageEnvelope(raw)) ?? (raw as BetaMessage);
   },
 
   /* --------------------------------------------------------------- WhatsApp */

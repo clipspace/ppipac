@@ -1,6 +1,8 @@
 import { Redirect, Stack } from "expo-router";
+import { View } from "react-native";
 
 import { BootScreen } from "@/components/boot-screen";
+import { InAppNotice } from "@/components/in-app-notice";
 import { useAuth } from "@/lib/auth";
 import { colors } from "@/lib/theme";
 
@@ -14,21 +16,25 @@ export default function WorkspaceLayout() {
   if (status === "locked") return <Redirect href="/(auth)/unlock" />;
 
   return (
-    <Stack
-      screenOptions={{
-        headerShown: false,
-        contentStyle: { backgroundColor: colors.paper },
-        animation: "slide_from_right",
-        animationDuration: 220,
-      }}
-    >
-      <Stack.Screen name="index" options={{ animation: "fade" }} />
-      <Stack.Screen name="chat/[id]" />
-      <Stack.Screen name="settings" />
-      <Stack.Screen
-        name="connect"
-        options={{ presentation: "modal", animation: "slide_from_bottom" }}
-      />
-    </Stack>
+    <View style={{ flex: 1 }}>
+      <Stack
+        screenOptions={{
+          headerShown: false,
+          contentStyle: { backgroundColor: colors.paper },
+          animation: "slide_from_right",
+          animationDuration: 220,
+        }}
+      >
+        <Stack.Screen name="index" options={{ animation: "fade" }} />
+        <Stack.Screen name="chat/[id]" />
+        <Stack.Screen name="settings" />
+        <Stack.Screen name="accounts" />
+        <Stack.Screen
+          name="connect"
+          options={{ presentation: "modal", animation: "slide_from_bottom" }}
+        />
+      </Stack>
+      <InAppNotice />
+    </View>
   );
 }

@@ -12,8 +12,9 @@ import {
 } from "react-native";
 import { Image } from "expo-image";
 import * as Sharing from "expo-sharing";
-import type { Message } from "@ppipac/contracts";
 
+import type { BetaMessage } from "@/lib/types";
+import { ephemeralLabel } from "@/lib/beta";
 import {
   downloadMedia,
   fetchMediaObjectUrl,
@@ -31,8 +32,9 @@ import { Button, IconButton, TextButton } from "./ui/button";
 import { Icon, type IconName } from "./ui/icons";
 import { Notice } from "./ui/notice";
 import { Rule } from "./ui/rule";
+import { VoiceNote } from "./voice-note";
 
-function kindIcon(kind: Message["kind"]): IconName {
+function kindIcon(kind: BetaMessage["kind"]): IconName {
   switch (kind) {
     case "video":
       return "video";
@@ -50,9 +52,9 @@ export function MediaView({
   senderLabel,
   onViewed,
 }: {
-  message: Message;
+  message: BetaMessage;
   senderLabel: string;
-  onViewed: (message: Message) => void;
+  onViewed: (message: BetaMessage) => void;
 }) {
   const media = message.media;
   const { width: screenWidth } = useWindowDimensions();
@@ -262,6 +264,12 @@ export function MediaView({
             </View>
           ) : null}
         </Pressable>
+      ) : media.kind === "audio" ? (
+        <VoiceNote
+          message={message}
+          downloading={downloading}
+          onOpen={() => void openFile()}
+        />
       ) : (
         <Pressable
           onPress={() => void openFile()}
@@ -293,6 +301,12 @@ export function MediaView({
           {opened || alreadyViewed
             ? "Opened once. The archived copy stays on your server."
             : "View-once."}
+        </AppText>
+      ) : null}
+
+      {ephemeralLabel(message) ? (
+        <AppText variant="micro" color={colors.signal}>
+          {ephemeralLabel(message)}
         </AppText>
       ) : null}
 

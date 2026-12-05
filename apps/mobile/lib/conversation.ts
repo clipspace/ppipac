@@ -1,12 +1,13 @@
 import type { Message } from "@ppipac/contracts";
 
 import { dayKey, formatDayLabel } from "./format";
+import type { BetaMessage } from "./types";
 
 export type ConversationItem =
   | {
       kind: "message";
       key: string;
-      message: Message;
+      message: BetaMessage;
       showMeta: boolean;
     }
   | {
@@ -17,7 +18,7 @@ export type ConversationItem =
 
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
 
-function timeValue(message: Message): number {
+function timeValue(message: BetaMessage): number {
   const value = new Date(message.timestamp).getTime();
   return Number.isNaN(value) ? 0 : value;
 }
@@ -28,7 +29,7 @@ function timeValue(message: Message): number {
  * block once the list is inverted. Meta appears on the oldest message of a
  * group, matching how the group reads on screen.
  */
-export function buildConversationItems(messagesNewestFirst: Message[]): ConversationItem[] {
+export function buildConversationItems(messagesNewestFirst: BetaMessage[]): ConversationItem[] {
   const items: ConversationItem[] = [];
   let currentDay: string | null = null;
   let dayAnchor: string | null = null;
@@ -75,7 +76,7 @@ export function buildConversationItems(messagesNewestFirst: Message[]): Conversa
 }
 
 export function replyLabel(
-  reply: Message | null | undefined,
+  reply: BetaMessage | null | undefined,
   chatTitle: string,
 ): string {
   if (!reply) return "Earlier message";
@@ -83,8 +84,8 @@ export function replyLabel(
   return chatTitle;
 }
 
-export function messageMap(messages: Message[]): Map<string, Message> {
-  const map = new Map<string, Message>();
+export function messageMap(messages: BetaMessage[]): Map<string, BetaMessage> {
+  const map = new Map<string, BetaMessage>();
   for (const message of messages) map.set(message.id, message);
   return map;
 }

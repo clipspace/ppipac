@@ -23,7 +23,15 @@ const CACHE_VERSION = 1;
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /** Top-level query keys whose successful data is worth keeping between launches. */
-const PERSISTED_KEYS = new Set(["chats", "chat", "messages", "bootstrap", "whatsapp"]);
+const PERSISTED_KEYS = new Set([
+  "chats",
+  "chat",
+  "messages",
+  "bootstrap",
+  "whatsapp",
+  "accounts",
+  "sources",
+]);
 
 export const queryKeys = {
   chats: ["chats"] as const,
@@ -32,6 +40,8 @@ export const queryKeys = {
   bootstrap: ["bootstrap"] as const,
   whatsapp: ["whatsapp"] as const,
   contacts: ["contacts"] as const,
+  accounts: ["accounts"] as const,
+  sources: ["sources"] as const,
 };
 
 export const queryClient = new QueryClient({

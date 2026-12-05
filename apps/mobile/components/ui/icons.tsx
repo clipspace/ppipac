@@ -37,7 +37,11 @@ export type IconName =
   | "copy"
   | "arrowUp"
   | "chat"
-  | "status";
+  | "status"
+  | "poll"
+  | "thread"
+  | "pin"
+  | "star";
 
 export function Icon({
   name,
@@ -243,6 +247,27 @@ export function Icon({
           <Circle cx={16} cy={6} r={2} {...stroke} />
           <Circle cx={10} cy={12} r={2} {...stroke} />
           <Circle cx={16} cy={18} r={2} {...stroke} />
+        </>
+      ) : null}
+      {name === "poll" ? (
+        <>
+          <Path d="M5 20V10M12 20V4M19 20v-7" {...stroke} />
+          <Path d="M3 20h18" {...stroke} />
+        </>
+      ) : null}
+      {name === "thread" ? (
+        <>
+          <Path d="M4 5h11v8H8l-4 3V5Z" {...stroke} />
+          <Path d="M9 17h11v-5" {...stroke} />
+        </>
+      ) : null}
+      {name === "star" ? (
+        <Path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3Z" {...stroke} />
+      ) : null}
+      {name === "pin" ? (
+        <>
+          <Path d="M9 4h6l-1 6 4 3H6l4-3-1-6Z" {...stroke} />
+          <Path d="M12 13v7" {...stroke} />
         </>
       ) : null}
     </Svg>

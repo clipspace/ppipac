@@ -6,17 +6,20 @@
 
 import type { InfiniteData } from "@tanstack/react-query";
 import type {
-  Chat,
   DeliveryStatus,
-  Message,
   MessageDeletedEvent,
   MessagePage,
 } from "@ppipac/contracts";
 
+import { normalizeChat, normalizeMessage } from "./beta";
 import { messageSnippet } from "./format";
-import type { ChatRow } from "./types";
+import type { BetaChat, BetaMessage, ChatRow } from "./types";
 
-export type MessagePages = InfiniteData<MessagePage, string | null>;
+export type BetaMessagePageData = Omit<MessagePage, "messages"> & {
+  messages: BetaMessage[];
+};
+
+export type MessagePages = InfiniteData<BetaMessagePageData, string | null>;
 
 export const OPTIMISTIC_PREFIX = "local:";
 
@@ -29,7 +32,7 @@ function timeValue(value: string): number {
   return Number.isNaN(time) ? 0 : time;
 }
 
-export function sortNewestFirst(messages: Message[]): Message[] {
+export function sortNewestFirst(messages: BetaMessage[]): BetaMessage[] {
   return [...messages].sort((a, b) => {
     const delta = timeValue(b.timestamp) - timeValue(a.timestamp);
     if (delta !== 0) return delta;
@@ -56,17 +59,11 @@ export function normalizeChatRows(input: unknown): ChatRow[] {
   for (const item of input) {
     if (!item || typeof item !== "object") continue;
     const candidate = item as { chat?: unknown; last_message?: unknown };
-    const chat = (candidate.chat ?? item) as Chat;
-    if (!chat || typeof chat.id !== "string" || typeof chat.title !== "string") {
-      continue;
-    }
-    const last = candidate.last_message;
+    const chat = normalizeChat(candidate.chat ?? item);
+    if (!chat) continue;
     rows.push({
       chat,
-      last_message:
-        last && typeof last === "object" && typeof (last as Message).id === "string"
-          ? (last as Message)
-          : null,
+      last_message: normalizeMessage(candidate.last_message),
     });
   }
   return sortChats(rows);
@@ -74,8 +71,8 @@ export function normalizeChatRows(input: unknown): ChatRow[] {
 
 export function upsertChatRow(
   rows: ChatRow[],
-  chat: Chat,
-  lastMessage?: Message | null,
+  chat: BetaChat,
+  lastMessage?: BetaMessage | null,
 ): ChatRow[] {
   const index = rows.findIndex((row) => row.chat.id === chat.id);
   if (index === -1) {
@@ -94,7 +91,7 @@ export function upsertChatRow(
 /** Apply an incoming message to the chat list without waiting for chat.updated. */
 export function applyMessageToChats(
   rows: ChatRow[],
-  message: Message,
+  message: BetaMessage,
   activeChatId: string | null,
 ): ChatRow[] {
   const index = rows.findIndex((row) => row.chat.id === message.chat_id);
@@ -110,7 +107,7 @@ export function applyMessageToChats(
       ? current.chat.unread_count + 1
       : current.chat.unread_count;
 
-  const chat: Chat = {
+  const chat: BetaChat = {
     ...current.chat,
     unread_count: incremented,
     last_message_at: isNewest
@@ -138,7 +135,7 @@ export function readMessagePages(data: unknown): MessagePages | undefined {
 
 function mapPages(
   data: MessagePages,
-  transform: (messages: Message[]) => Message[],
+  transform: (messages: BetaMessage[]) => BetaMessage[],
 ): MessagePages {
   return {
     ...data,
@@ -149,7 +146,7 @@ function mapPages(
   };
 }
 
-export function insertMessage(data: MessagePages, message: Message): MessagePages {
+export function insertMessage(data: MessagePages, message: BetaMessage): MessagePages {
   let found = false;
   const pages = data.pages.map((page) => {
     const index = page.messages.findIndex((item) => item.id === message.id);
@@ -176,7 +173,7 @@ export function insertMessage(data: MessagePages, message: Message): MessagePage
 export function replaceOptimistic(
   data: MessagePages,
   temporaryId: string,
-  saved: Message,
+  saved: BetaMessage,
 ): MessagePages {
   const withoutTemp = data.pages.map((page) => ({
     ...page,
@@ -192,7 +189,7 @@ export function replaceOptimistic(
 export function patchMessage(
   data: MessagePages,
   id: string,
-  patch: Partial<Message>,
+  patch: Partial<BetaMessage>,
 ): MessagePages {
   return mapPages(data, (messages) =>
     messages.map((message) => (message.id === id ? { ...message, ...patch } : message)),
@@ -249,17 +246,17 @@ export function applyDeleted(
 }
 
 /** Merge delta-sync messages into an already-loaded chat, newest first. */
-export function mergeMessages(data: MessagePages, incoming: Message[]): MessagePages {
+export function mergeMessages(data: MessagePages, incoming: BetaMessage[]): MessagePages {
   if (incoming.length === 0) return data;
   let next = data;
   for (const message of incoming) next = insertMessage(next, message);
   return next;
 }
 
-export function flattenNewestFirst(data: MessagePages): Message[] {
+export function flattenNewestFirst(data: MessagePages): BetaMessage[] {
   return data.pages.flatMap((page) => page.messages);
 }
 
-export function newestMessage(data: MessagePages): Message | null {
+export function newestMessage(data: MessagePages): BetaMessage | null {
   return data.pages[0]?.messages[0] ?? null;
 }

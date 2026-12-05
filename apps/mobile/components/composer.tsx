@@ -6,25 +6,34 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import type { MediaRef, Message, MessageCreate } from "@ppipac/contracts";
+import type { MediaRef } from "@ppipac/contracts";
 
-import { pickDocument, pickImage, uploadAsset } from "@/lib/media";
+import { canCreatePoll, supports } from "@/lib/beta";
+import type { Capabilities } from "@/lib/types";
+import { pickAudio, pickDocument, pickImage, uploadAsset } from "@/lib/media";
 import { formatBytes, messageSnippet } from "@/lib/format";
 import { colors, fonts, layout } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { Icon, type IconName } from "./ui/icons";
 import { IconButton, TextButton } from "./ui/button";
 import { Notice } from "./ui/notice";
+import type { BetaMessage, BetaMessageCreate } from "@/lib/types";
 
 interface ComposerProps {
-  replyTo: Message | null;
-  editing: Message | null;
+  replyTo: BetaMessage | null;
+  editing: BetaMessage | null;
   chatTitle: string;
+  capabilities: Capabilities;
+  viewOnceAllowed: boolean;
   onCancelReply: () => void;
   onCancelEdit: () => void;
-  onSend: (body: MessageCreate) => void;
+  onSend: (body: BetaMessageCreate) => void;
   onEditSubmit: (text: string) => void;
   onTyping: () => void;
+  onCreatePoll: () => void;
+  /** Device-local draft restored when the chat opens. */
+  initialText?: string;
+  onTextChange?: (text: string) => void;
 }
 
 interface Staged {
@@ -36,11 +45,16 @@ export function Composer({
   replyTo,
   editing,
   chatTitle,
+  capabilities,
+  viewOnceAllowed,
   onCancelReply,
   onCancelEdit,
   onSend,
   onEditSubmit,
   onTyping,
+  onCreatePoll,
+  initialText = "",
+  onTextChange,
 }: ComposerProps) {
   const insets = useSafeAreaInsets();
   const [text, setText] = useState("");
@@ -60,18 +74,34 @@ export function Composer({
     }
   }, [editing]);
 
+  useEffect(() => {
+    if (editing) return;
+    setText(initialText);
+  }, [editing, initialText]);
+
   const canSend =
     !uploading && (text.trim().length > 0 || staged !== null) && !editing?.deleted;
+  const canPhoto = supports(capabilities, "media");
+  const canFile = supports(capabilities, "attachments");
+  const canVoice = supports(capabilities, "voice");
+  const canAttach = canPhoto || canFile || canVoice;
+  const canPoll = canCreatePoll(capabilities) && !editing;
 
-  async function attach(source: "photo" | "file") {
+  async function attach(source: "photo" | "file" | "voice") {
     setAttachMenu(false);
     setError(null);
     setUploading(true);
     setProgress(0);
     try {
-      const asset = source === "photo" ? await pickImage() : await pickDocument();
+      const asset =
+        source === "photo"
+          ? await pickImage()
+          : source === "voice"
+            ? await pickAudio()
+            : await pickDocument();
       if (!asset) return;
       const media = await uploadAsset(asset, {
+        ...(source === "voice" ? { kind: "audio" as const } : {}),
         viewOnce,
         onProgress: setProgress,
       });
@@ -98,11 +128,12 @@ export function Composer({
       ...(trimmed ? { text: trimmed } : {}),
       ...(staged ? { media_ids: [staged.media.id] } : {}),
       ...(replyTo ? { reply_to: replyTo.id } : {}),
-      ...(viewOnce ? { view_once: true } : {}),
-    } as MessageCreate;
+      ...(viewOnce && viewOnceAllowed ? { view_once: true } : {}),
+    } as BetaMessageCreate;
 
     onSend(body);
     setText("");
+    onTextChange?.("");
     setStaged(null);
     setViewOnce(false);
     setError(null);
@@ -202,8 +233,15 @@ export function Composer({
 
       {attachMenu ? (
         <View style={styles.attachMenu}>
-          <TextButton onPress={() => void attach("photo")}>Photo</TextButton>
-          <TextButton onPress={() => void attach("file")}>File</TextButton>
+          {canPhoto ? (
+            <TextButton onPress={() => void attach("photo")}>Photo</TextButton>
+          ) : null}
+          {canFile ? (
+            <TextButton onPress={() => void attach("file")}>File</TextButton>
+          ) : null}
+          {canVoice ? (
+            <TextButton onPress={() => void attach("voice")}>Voice note</TextButton>
+          ) : null}
           <TextButton onPress={() => setAttachMenu(false)} color={colors.moss}>
             Cancel
           </TextButton>
@@ -211,17 +249,33 @@ export function Composer({
       ) : null}
 
       <View style={styles.inputRow}>
-        <IconButton
-          icon="attach"
-          label="Attach a photo or file"
-          color={colors.moss}
-          disabled={uploading || Boolean(editing)}
-          onPress={() => setAttachMenu((value) => !value)}
-        />
+        {canAttach ? (
+          <IconButton
+            icon="attach"
+            label={
+              canVoice && !canPhoto && !canFile
+                ? "Attach a voice note"
+                : "Attach a photo, file or voice note"
+            }
+            color={colors.moss}
+            disabled={uploading || Boolean(editing)}
+            onPress={() => setAttachMenu((value) => !value)}
+          />
+        ) : null}
+        {canPoll ? (
+          <IconButton
+            icon="poll"
+            label="Create a poll"
+            color={colors.moss}
+            disabled={uploading}
+            onPress={onCreatePoll}
+          />
+        ) : null}
         <TextInput
           value={text}
           onChangeText={(next) => {
             setText(next);
+            if (!editing) onTextChange?.(next);
             if (next.length > 0) onTyping();
           }}
           placeholder={editing ? "Edit the message" : "Write a message"}
@@ -255,7 +309,7 @@ export function Composer({
         </Pressable>
       </View>
 
-      {staged && !editing ? (
+      {staged && !editing && viewOnceAllowed ? (
         <Pressable
           onPress={() => setViewOnce((value) => !value)}
           accessibilityRole="checkbox"
