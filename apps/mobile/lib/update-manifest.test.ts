@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   compareVersions,
   parseUpdateManifest,
+  resolveApkUrl,
   selectUpdate,
 } from "./update-manifest";
 
@@ -33,6 +34,18 @@ describe("parseUpdateManifest", () => {
     expect(
       parseUpdateManifest({ version: "1.0.0", apk_url: "file:///tmp/app.apk" }),
     ).toBeNull();
+    expect(
+      parseUpdateManifest({ version: "1.0.0", apk_url: "//evil.example/app.apk" }),
+    ).toBeNull();
+  });
+
+  it("accepts a same-origin path for the APK", () => {
+    const parsed = parseUpdateManifest({
+      version: "0.3.0",
+      versionCode: 6,
+      apk_url: "/downloads/app.apk",
+    });
+    expect(parsed?.apk_url).toBe("/downloads/app.apk");
   });
 
   it("treats a missing versionCode as 0 instead of NaN", () => {
@@ -42,6 +55,26 @@ describe("parseUpdateManifest", () => {
       versionCode: "not a number",
     });
     expect(parsed?.versionCode).toBe(0);
+  });
+});
+
+describe("resolveApkUrl", () => {
+  it("resolves relative paths against the server that served the manifest", () => {
+    expect(
+      resolveApkUrl("/downloads/app.apk", "http://192.168.1.10:8080/"),
+    ).toBe("http://192.168.1.10:8080/downloads/app.apk");
+    expect(
+      resolveApkUrl("/downloads/app.apk", "https://ppipac.example"),
+    ).toBe("https://ppipac.example/downloads/app.apk");
+  });
+
+  it("keeps absolute URLs from older manifests", () => {
+    expect(
+      resolveApkUrl(
+        "https://ppipac.example/downloads/app.apk",
+        "http://10.0.0.2:8080",
+      ),
+    ).toBe("https://ppipac.example/downloads/app.apk");
   });
 });
 

@@ -6,6 +6,7 @@ import { Platform } from "react-native";
 
 import {
   parseUpdateManifest,
+  resolveApkUrl,
   selectUpdate,
   type MobileUpdate,
 } from "./update-manifest";
@@ -57,10 +58,14 @@ export async function checkForMobileUpdate(
   if (!response.ok) return null;
 
   const manifest = parseUpdateManifest(await response.json());
-  return selectUpdate(manifest, {
+  const update = selectUpdate(manifest, {
     currentCode: currentBuildNumber(),
     currentVersion: currentAppVersion(),
   });
+  if (!update) return null;
+  // The manifest is served by this same server, so a relative path keeps
+  // working on LAN, Tailscale, a tunnel or the public domain.
+  return { ...update, apk_url: resolveApkUrl(update.apk_url, base) };
 }
 
 /** A running download that the UI can cancel without losing the app state. */

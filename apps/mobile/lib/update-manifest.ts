@@ -26,6 +26,17 @@ export interface UpdateContext {
   currentVersion: string;
 }
 
+/**
+ * Turn a manifest `apk_url` into a download URL. Relative paths (preferred)
+ * resolve against the server that served the manifest; absolute URLs are kept
+ * for older manifests that pointed at a public domain.
+ */
+export function resolveApkUrl(apkUrl: string, serverUrl: string): string {
+  if (/^https?:\/\//i.test(apkUrl)) return apkUrl;
+  const base = serverUrl.replace(/\/+$/, "");
+  return `${base}${apkUrl.startsWith("/") ? "" : "/"}${apkUrl}`;
+}
+
 export function compareVersions(a: string, b: string): number {
   const left = a.split(".").map((part) => Number.parseInt(part, 10) || 0);
   const right = b.split(".").map((part) => Number.parseInt(part, 10) || 0);
@@ -48,7 +59,7 @@ export function parseUpdateManifest(data: unknown): MobileUpdate | null {
   }
   if (
     typeof record.apk_url !== "string" ||
-    !/^https?:\/\//i.test(record.apk_url)
+    !/^(https?:\/\/|\/(?!\/))/i.test(record.apk_url)
   ) {
     return null;
   }

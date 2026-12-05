@@ -66,11 +66,34 @@ License: AGPL-3.0. Public repo: <https://github.com/OckoTajny/ppipac>.
     truth; the Meta bridge rejects a missing `user_id`; saved lists page
     exactly (`has_more` is not a guess); a custom account name survives
     reconnect; `/search` works for every role.
-  - Server tests: 106 passed (reactions, thread filters, poll, auth, token
+  - **Global search v2**: per-user in-memory SQLite FTS5 trigram index built on
+    unlock and dropped on lock/shutdown, incremental updates on send/ingest/
+    edit/delete/star, ranking (exact → count → recency), snippets, filters
+    (`source`, `account_id`, `chat_id`, `kind`, `has_media`, `starred`,
+    `is_group`, `since`, `until`, `offset`, `include_deleted`), and a
+    `GET /messages/{id}/context` endpoint. Web gets a Cmd/Ctrl+K command
+    palette, mobile a search screen; both jump to and highlight the message.
+    `SEARCH_INDEX_MAX_MESSAGES` (default 200k); decrypt scan fallback.
+  - **Snooze, send later, reminders**: encrypted `scheduled_messages` and
+    `reminders`, idempotency keys, background scheduler with stale recovery,
+    locked-vault parking/retry, composer presets + custom picker, snoozed inbox
+    filter and "Later" panel on web, scheduled/reminders screens and message
+    snooze/remind on mobile. `reminder.due` and `scheduled.updated` WS events.
+  - **Rules engine**: ordered rules with linear (no-regex) conditions, actions
+    `add_label`/`remove_label`/`archive`/`mute`/`pin`/`star`/`mark_read`/
+    `forward`/signed `webhook`/`supersede`, at-most-once `(rule_id,
+    message_id)` runs, HMAC-SHA256 webhooks, dry-run preview, retry queue, and
+    loop prevention via `raw_metadata.rule_origin`. Web and mobile rule
+    editors.
+  - **Self-update downloads served by the API**: `/downloads/latest.json` and
+    streamed `/downloads/{file}.apk` from `DOWNLOAD_DIR`, so the Android
+    updater works on LAN, Tailscale, tunnel or the public domain.
+  - Server tests: 143 passed (reactions, thread filters, poll, auth, token
     groups, connection ids, owner derivation, account media, account delete,
     media cleanup, locked-vault delete, capability persistence, name
     preservation, cross-user spoofing, legacy WhatsApp events, saved messages,
-    saved max-page boundary, search paging).
+    saved max-page boundary, search paging, search index/snippets/context,
+    scheduling, snooze, reminders, rules CRUD/preview/runs, downloads).
 - `services/bridge-chat`: Telegram/Discord/Slack/Matrix, 82 tests.
 - `services/bridge-meta`: Instagram/Facebook, 47 tests.
 - WhatsApp bridge beta work: polls, voice notes, view-once, reactions,
@@ -80,25 +103,27 @@ License: AGPL-3.0. Public repo: <https://github.com/OckoTajny/ppipac>.
 - Desktop beta: multi-source iced client with a Saved view and server-backed
   star toggling; `cargo check`/`cargo test` green.
 - Mobile beta: multi-source inbox, accounts, polls, threads, voice notes,
-  source rail and Saved screen; typecheck and 26 tests green.
+  source rail, Saved screen, global search and scheduled/reminder screens;
+  typecheck and 37 tests green.
 - Brand system: logo, app icons, source tags, UI marks, tokens,
   `docs/DESIGN-LANGUAGE.md`, `brand/INTEGRATION.md`.
 - Deployment wiring: compose includes all three bridges; `deploy/run.sh`,
   `scripts/dev.sh`, env examples updated.
 - OpenAPI + `docs/API.md` beta multi-source routes and WS events.
 
-### Verification log (2026-12-05)
+### Verification log (2026-12-05, 0.3.0)
 
 | Area | Command | Result |
 | --- | --- | --- |
-| Server | `cargo test -p ppipac-server` | 106 passed |
-| Desktop | `cargo test --workspace` | green (app 8 + core 57 + api_mock 14) |
+| Server | `cargo test -p ppipac-server` | 143 passed |
+| Desktop | `cargo test --workspace` | green (app 10 + core 57 + api_mock 15) |
 | Chat bridge | `npm test` | 82 passed |
 | Meta bridge | `npm test` | 47 passed |
 | Compose | `docker compose --env-file deploy/.env config` | valid |
-| Web | `npm run typecheck`, `npm test`, `npm run build` | 77 tests + build green |
-| Mobile | `npm run typecheck`, `npm test` | 26 tests green |
+| Web | `npm run typecheck`, `npm test`, `npm run build` | 83 tests + build green |
+| Mobile | `npm run typecheck`, `npm test` | 37 tests green |
 | WhatsApp bridge | `npm run build`, `npm test` | 57 passed |
+| Contracts | `npm run build` + Redocly lint | valid, 8 warnings (pre-existing) |
 
 ### Deployed (2026-12-05)
 
