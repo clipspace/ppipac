@@ -11,7 +11,9 @@ import {
 import type { MediaKind, Message } from "@ppipac/contracts";
 
 import { Button } from "@/components/ui/button";
+import { ScheduleMenu } from "@/components/schedule-menu";
 import {
+  ClockIcon,
   CloseIcon,
   FileIcon,
   LockIcon,
@@ -54,6 +56,8 @@ interface ComposerProps {
   onCancelReply: () => void;
   onCancelEdit: () => void;
   onSend: (input: ComposerSendInput) => Promise<boolean>;
+  /** Queue the same input for later; absent when scheduling is unavailable. */
+  onSchedule?: (input: ComposerSendInput, at: Date) => Promise<boolean>;
   onSaveEdit: (text: string) => Promise<boolean>;
   onCreatePoll?: (request: PollCreateRequest) => Promise<void>;
   onTyping: () => void;
@@ -96,6 +100,7 @@ export function Composer({
   onCancelReply,
   onCancelEdit,
   onSend,
+  onSchedule,
   onSaveEdit,
   onCreatePoll,
   onTyping,
@@ -108,6 +113,7 @@ export function Composer({
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pollOpen, setPollOpen] = useState(false);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
   const [limitsOpen, setLimitsOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -216,6 +222,45 @@ export function Composer({
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The message was not sent.");
+    } finally {
+      setPending(false);
+      setProgress(null);
+    }
+  }
+
+  async function submitScheduled(at: Date) {
+    if (!onSchedule || !canSend) return;
+    setPending(true);
+    setProgress(file ? 0 : null);
+    setError(null);
+    try {
+      const accepted = await onSchedule(
+        {
+          text: text.trim(),
+          file,
+          viewOnce: file ? viewOnce : false,
+          replyTo: replyTo?.id ?? null,
+          kind: kindOverride,
+          threadId,
+          onProgress: (percent) => setProgress(percent),
+        },
+        at,
+      );
+      if (accepted) {
+        setText("");
+        setFile(null);
+        setKindOverride(null);
+        setViewOnce(false);
+        dirtyDraftRef.current = false;
+        writeDraft(draftKey, "");
+        onCancelReply();
+      } else {
+        setError("The message was not scheduled. Try again.");
+      }
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "The message was not scheduled.",
+      );
     } finally {
       setPending(false);
       setProgress(null);
@@ -405,6 +450,28 @@ export function Composer({
             disabled={pending}
             className="block max-h-52 min-h-11 w-full resize-none border-0 bg-transparent px-1 py-2.5 text-md leading-6 text-ink placeholder:text-moss/80 focus-visible:outline-none disabled:opacity-60"
           />
+          {onSchedule && !editing ? (
+            <div className="relative mb-0.5 shrink-0">
+              <button
+                type="button"
+                disabled={!canSend}
+                onClick={() => setScheduleOpen((value) => !value)}
+                aria-label="Send later"
+                aria-expanded={scheduleOpen}
+                aria-haspopup="dialog"
+                className="grid h-10 w-10 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink disabled:opacity-40 max-md:h-11 max-md:w-11"
+              >
+                <ClockIcon className="h-4 w-4" />
+              </button>
+              <ScheduleMenu
+                open={scheduleOpen}
+                onClose={() => setScheduleOpen(false)}
+                onPick={(at) => submitScheduled(at)}
+                label="Schedule send"
+                disabled={!canSend}
+              />
+            </div>
+          ) : null}
           <Button
             type="submit"
             variant="primary"
