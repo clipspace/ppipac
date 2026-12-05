@@ -9,6 +9,7 @@ mod bridge;
 mod config;
 mod crypto;
 mod db;
+mod downloads;
 mod error;
 mod models;
 mod state;
@@ -34,7 +35,7 @@ async fn main() -> anyhow::Result<()> {
     let data_dir = config.data_dir.clone();
 
     let state = Arc::new(AppState::new(config).await?);
-    let app = api::router(state.clone());
+    let app = api::router(state.clone()).merge(downloads::router());
 
     let listener = TcpListener::bind((bind_addr.as_str(), port)).await?;
     tracing::info!(

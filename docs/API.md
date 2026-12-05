@@ -65,7 +65,24 @@ bridge protocol (not part of the public API).
 | POST | `/api/v1/whatsapp/logout` | yes | Unlink and delete credentials |
 | GET | `/api/v1/whatsapp/contacts` | yes | Synced contacts |
 
-### WebSocket
+### Self-update downloads
+
+The API serves the beta client's update feed itself, so it works on whatever
+address the client already uses (LAN, Tailscale, tunnel or the public domain):
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| GET | `/downloads/latest.json` | no | Manifest: `version`, `versionCode`, `apk_url`, `sha256`, `notes` |
+| GET | `/downloads/{file}.apk` | no | Release APK, streamed |
+
+Files come from `DOWNLOAD_DIR` (default `./downloads`). Only `latest.json` and
+conservative `*.apk` names are served; directory traversal and other files are
+`404`. Responses set `Content-Length` and `Accept-Ranges`, `latest.json` is
+`no-cache`, release APKs are cached briefly. The Android client checks the
+manifest at launch and on foreground, then downloads and installs a newer
+`versionCode` by itself.
+
+## WebSocket
 
 `GET /api/v1/ws?token=<session-token>` → `101 Switching Protocols`.
 
