@@ -142,11 +142,17 @@ License: AGPL-3.0. Public repo: <https://github.com/OckoTajny/ppipac>.
   (route present) over IPv6.
 - Bridge-event migration now recovers from a partial run instead of refusing
   to start.
-- Mobile **0.2.2** (versionCode 5) APK built and published at
-  `/downloads/ppipac-mobile-0.2.2-beta.apk`
-  (`sha256 a2b0fd50…c313`); `latest.json` points at it and at
-  `/downloads/ppipac-mobile-latest.apk`, and serves over IPv6. This build
-  installs future versions by itself.
+- Mobile **0.3.0** (versionCode 6) built and published at
+  `/downloads/ppipac-mobile-0.3.0-beta.apk`
+  (`sha256 1f698ca1…5803`) and on GitHub release `mobile-v0.3.0-beta`.
+  `latest.json` now uses the relative `apk_url`
+  `/downloads/ppipac-mobile-0.3.0-beta.apk`, and the client resolves it
+  against the server it fetched the manifest from, so updates work on LAN,
+  Tailscale, a tunnel or the domain.
+- 0.3.0 deploy verified over IPv6: `/api/v1/health` 200, manifest and
+  114 MB APK 200 from the API/Caddy, `/search`, `/rules`, `/scheduled` and
+  `/reminders` 401 without a session (routes present). Test matrix: server
+  143, web 83, mobile 40, chat 82, Meta 47, WhatsApp 57, desktop 10/57/15.
 - Rollout order: deploy the server before the bridges. The new server accepts
   bridges without `user_id` for account events (it resolves the owner from the
   account), while a new bridge talking to an old server fails account starts.
@@ -187,8 +193,9 @@ License: AGPL-3.0. Public repo: <https://github.com/OckoTajny/ppipac>.
 - Temporary quick tunnel: `https://district-postings-peripheral-mailing.trycloudflare.com`.
 - Server `127.0.0.1:18090`, WhatsApp bridge `18091`, web `18092`,
   chat bridge `18101`, Meta bridge `18102`.
-- Downloads: `/home/jachym/web/site/downloads`; `/dl` serves APK 0.1.1
-  (`versionCode` 2, debug-signed).
+- Downloads: `/home/jachym/web/site/downloads`; the API serves the same
+  folder at `/downloads/*` (`DOWNLOAD_DIR`), so self-update does not depend on
+  Caddy. `/dl` still serves APK 0.1.1 until the root Caddyfile is updated.
 - `deploy/.env` is mode `0600`; never commit it.
 
 ## Useful docs
