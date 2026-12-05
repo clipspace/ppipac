@@ -14,6 +14,7 @@ import type {
   AuthResponse,
   Chat,
   ChatsResponse,
+  EnableRuleRequest,
   Health,
   LockResponse,
   LoginRequest,
@@ -25,6 +26,15 @@ import type {
   MessagePatch,
   OkResponse,
   RegisterRequest,
+  ReorderRulesRequest,
+  Rule,
+  RuleInput,
+  RulePatch,
+  RulePreviewRequest,
+  RulePreviewResponse,
+  RuleRun,
+  RuleRunsResponse,
+  RulesResponse,
   SessionResponse,
   UnlockResponse,
   WhatsAppStatus,
@@ -619,6 +629,63 @@ export const api = {
           ? raw.next_offset
           : null,
     };
+  },
+
+  /* ------------------------------------------------------------------ rules */
+
+  rules: async (): Promise<Rule[]> => {
+    const raw = await guarded(() =>
+      requireClient().get<RulesResponse>(`${API}/rules`),
+    );
+    return Array.isArray(raw.rules) ? raw.rules : [];
+  },
+
+  createRule: (body: RuleInput): Promise<Rule> =>
+    guarded(() => requireClient().post<Rule>(`${API}/rules`, body)),
+
+  updateRule: (id: string, body: RulePatch): Promise<Rule> =>
+    guarded(() =>
+      requireClient().patch<Rule>(
+        `${API}/rules/${encodeURIComponent(id)}`,
+        body,
+      ),
+    ),
+
+  setRuleEnabled: (id: string, enabled: boolean): Promise<Rule> => {
+    const body: EnableRuleRequest = { enabled };
+    return guarded(() =>
+      requireClient().post<Rule>(
+        `${API}/rules/${encodeURIComponent(id)}/enable`,
+        body,
+      ),
+    );
+  },
+
+  deleteRule: (id: string): Promise<void> =>
+    guarded(() =>
+      requireClient().delete<void>(`${API}/rules/${encodeURIComponent(id)}`),
+    ),
+
+  reorderRules: (ids: string[]): Promise<OkResponse> => {
+    const body: ReorderRulesRequest = { ids };
+    return guarded(() =>
+      requireClient().post<OkResponse>(`${API}/rules/reorder`, body),
+    );
+  },
+
+  previewRule: (body: RulePreviewRequest): Promise<RulePreviewResponse> =>
+    guarded(() =>
+      requireClient().post<RulePreviewResponse>(`${API}/rules/preview`, body),
+    ),
+
+  ruleRuns: async (id: string, limit = 25): Promise<RuleRun[]> => {
+    const raw = await guarded(() =>
+      requireClient().get<RuleRunsResponse>(
+        `${API}/rules/${encodeURIComponent(id)}/runs`,
+        { query: { limit: String(limit) } },
+      ),
+    );
+    return Array.isArray(raw.runs) ? raw.runs : [];
   },
 
   /* --------------------------------------------------------------- WhatsApp */
