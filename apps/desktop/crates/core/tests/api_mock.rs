@@ -572,3 +572,54 @@ async fn reaction_endpoint_returns_the_message() {
     let message = client.react("m1", "👍").await.expect("react");
     assert_eq!(message.reactions.len(), 1);
 }
+
+fn saved_message_json(starred: bool) -> serde_json::Value {
+    json!({
+        "id": "m1",
+        "chat_id": "c1",
+        "sender_id": "you",
+        "direction": "outgoing",
+        "kind": "text",
+        "text": "Keep this",
+        "timestamp": "2026-12-03T12:00:00Z",
+        "source": "discord",
+        "account_id": "a1",
+        "starred": starred
+    })
+}
+
+#[tokio::test]
+async fn saved_messages_page_and_star_roundtrip() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/messages/starred"))
+        .and(query_param("limit", "2"))
+        .and(query_param("offset", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "messages": [saved_message_json(true)],
+            "has_more": true,
+            "next_offset": 3
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v1/messages/m1/star"))
+        .and(body_partial_json(json!({"starred": true})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(saved_message_json(true)))
+        .mount(&server)
+        .await;
+
+    let client = ApiClient::new(&server.uri()).expect("client");
+
+    let page = client.saved_messages(2, 1).await.expect("saved");
+    assert_eq!(page.messages.len(), 1);
+    assert!(page.messages[0].starred);
+    assert!(page.has_more);
+    assert_eq!(page.next_offset, Some(3));
+
+    let starred = client.set_starred("m1", true).await.expect("star");
+    assert_eq!(starred.id, "m1");
+    assert!(starred.starred);
+}

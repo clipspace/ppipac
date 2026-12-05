@@ -253,6 +253,9 @@ pub struct Message {
     pub account_id: Option<String>,
     #[serde(default = "default_status")]
     pub status: String,
+    /// Local saved flag managed by `/messages/{id}/star`. Older servers omit it.
+    #[serde(default)]
+    pub starred: bool,
     #[serde(default)]
     pub raw_metadata: Option<Value>,
 }
@@ -295,6 +298,25 @@ pub struct MessagePage {
     pub has_more: bool,
     #[serde(default)]
     pub next_cursor: Option<String>,
+}
+
+/// `GET /messages/starred` page. `has_more` is exact on the server and
+/// `next_offset` is the offset for the next page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedMessages {
+    #[serde(default)]
+    pub messages: Vec<Message>,
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default)]
+    pub next_offset: Option<u32>,
+}
+
+/// `POST /messages/{id}/star`. Always send an explicit flag so a toggle never
+/// races another client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct StarRequest {
+    pub starred: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]

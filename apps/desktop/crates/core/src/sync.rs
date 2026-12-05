@@ -196,6 +196,7 @@ pub fn optimistic_message(
         source: "local".to_owned(),
         account_id: None,
         status: "pending".to_owned(),
+        starred: false,
         raw_metadata: Some(serde_json::json!({ "optimistic": true })),
     }
 }
@@ -375,6 +376,7 @@ mod tests {
             source: "whatsapp".to_owned(),
             account_id: None,
             status: "sent".to_owned(),
+            starred: false,
             raw_metadata: None,
         }
     }

@@ -984,6 +984,7 @@ mod tests {
             source: "whatsapp".to_owned(),
             account_id: None,
             status: "sent".to_owned(),
+            starred: false,
             raw_metadata: None,
         }
     }

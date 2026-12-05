@@ -20,7 +20,8 @@ use crate::models::{
     BootstrapResponse, BridgeAccount, Chat, ChatWithLastMessage, ChatsResponse, ContactsResponse,
     Health, LoginRequest, LoginResponse, MediaResponse, Message, MessageCreate, MessagePage,
     MessagePatch, PollActionResult, PollCreateRequest, PollVoteRequest, ReactionCreate,
-    RegisterRequest, SessionResponse, SourcesResponse, SyncResponse, UnlockRequest, WhatsAppStatus,
+    RegisterRequest, SavedMessages, SessionResponse, SourcesResponse, StarRequest, SyncResponse,
+    UnlockRequest, WhatsAppStatus,
 };
 
 const API_PREFIX: &str = "api/v1";
@@ -422,6 +423,24 @@ impl ApiClient {
     pub async fn mark_read(&self, chat_id: &str) -> Result<()> {
         self.execute_empty(self.request(Method::POST, &format!("chats/{chat_id}/read"))?)
             .await
+    }
+
+    /// Saved (starred) messages across every chat, newest save first.
+    pub async fn saved_messages(&self, limit: u32, offset: u32) -> Result<SavedMessages> {
+        let request = self
+            .request(Method::GET, "messages/starred")?
+            .query(&[("limit", limit.to_string()), ("offset", offset.to_string())]);
+        self.execute(request).await
+    }
+
+    /// Star or unstar a message. The server returns the updated message, whose
+    /// `starred` flag is authoritative.
+    pub async fn set_starred(&self, message_id: &str, starred: bool) -> Result<Message> {
+        let body = StarRequest { starred };
+        let request = self
+            .request(Method::POST, &format!("messages/{message_id}/star"))?
+            .json(&body);
+        self.execute(request).await
     }
 
     pub async fn typing(&self, chat_id: &str, is_typing: bool) -> Result<()> {
