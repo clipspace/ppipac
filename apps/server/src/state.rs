@@ -33,6 +33,8 @@ pub struct AppState {
     pub rules: Arc<RuleEngine>,
     /// Runtime copy of the singleton instance row. Updated by setup and PATCH.
     pub instance: Arc<RwLock<InstanceSettings>>,
+    /// Wakes the scheduler immediately on unlock instead of waiting a tick.
+    pub scheduler_wake: Arc<tokio::sync::Notify>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -90,6 +92,7 @@ impl AppState {
             ),
         );
         let search = Arc::new(SearchIndexRegistry::new(config.search_index_max_messages));
+        let scheduler_enabled = config.scheduler_enabled;
 
         let state = Self {
             config,
@@ -104,9 +107,35 @@ impl AppState {
             ws,
             rules,
             instance,
+            scheduler_wake: Arc::new(tokio::sync::Notify::new()),
         };
         state.spawn_unlock_listener();
+        if scheduler_enabled {
+            crate::scheduler::spawn(&state);
+        }
         Ok(state)
+    }
+
+    /// A second handle over the same components. The scheduler owns one so it
+    /// shares the database, unlock registry, storage manager and WebSocket hub
+    /// with the HTTP handlers without needing a cyclic `Arc<AppState>`.
+    #[must_use]
+    pub(crate) fn detached(&self) -> Self {
+        Self {
+            config: self.config.clone(),
+            db: Arc::clone(&self.db),
+            unlocks: Arc::clone(&self.unlocks),
+            auth: Arc::clone(&self.auth),
+            storage: Arc::clone(&self.storage),
+            search: Arc::clone(&self.search),
+            bridge: self.bridge.clone(),
+            bridge_chat: self.bridge_chat.clone(),
+            bridge_meta: self.bridge_meta.clone(),
+            ws: self.ws.clone(),
+            rules: Arc::clone(&self.rules),
+            instance: Arc::clone(&self.instance),
+            scheduler_wake: Arc::clone(&self.scheduler_wake),
+        }
     }
 
     /// Route an account or source to its bridge sidecar.
@@ -132,6 +161,7 @@ impl AppState {
         let unlocks = Arc::clone(&self.unlocks);
         let bridge = self.bridge.clone();
         let ws = self.ws.clone();
+        let scheduler_wake = Arc::clone(&self.scheduler_wake);
 
         tokio::spawn(async move {
             loop {
@@ -149,6 +179,13 @@ impl AppState {
                         ws.broadcast(user_id, json!({"type": "vault.locked", "data": {}}));
                     }
                     Ok(UnlockEvent::Unlocked(user_id)) => {
+                        if let Err(error) = db.requeue_blocked_scheduled(user_id).await {
+                            tracing::debug!(
+                                error = %error,
+                                "could not requeue scheduled messages after unlock"
+                            );
+                        }
+                        scheduler_wake.notify_waiters();
                         ws.broadcast(user_id, json!({"type": "vault.unlocked", "data": {}}));
                         // Warm the index while the DEK is in memory. This is
                         // best effort: the first search falls back to a scan if

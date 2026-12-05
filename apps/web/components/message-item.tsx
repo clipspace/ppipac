@@ -6,11 +6,13 @@ import type { Message } from "@ppipac/contracts";
 import { MediaView } from "@/components/media-view";
 import { PollCard } from "@/components/poll-card";
 import { ReactionPicker } from "@/components/reaction-picker";
+import { ScheduleMenu } from "@/components/schedule-menu";
 import { useToast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/dialog";
 import {
   AlertIcon,
+  BellIcon,
   CheckIcon,
   DoubleCheckIcon,
   EyeIcon,
@@ -46,6 +48,7 @@ interface MessageItemProps {
   onUpdated: (message: Message) => void;
   onReact?: (message: Message, emoji: string) => Promise<void>;
   onStar?: (message: Message, starred: boolean) => Promise<void>;
+  onRemind?: (message: Message, at: Date) => Promise<void>;
   onVotePoll?: (message: Message, optionIds: string[]) => Promise<void>;
   onClosePoll?: (message: Message) => Promise<void>;
   onOpenThread?: (message: Message) => void;
@@ -79,6 +82,7 @@ export function MessageItem({
   onUpdated,
   onReact,
   onStar,
+  onRemind,
   onVotePoll,
   onClosePoll,
   onOpenThread,
@@ -86,6 +90,7 @@ export function MessageItem({
 }: MessageItemProps) {
   const { pushToast } = useToast();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [remindOpen, setRemindOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState<"me" | "everyone" | null>(null);
   const [revealing, setRevealing] = useState(false);
@@ -459,6 +464,38 @@ export function MessageItem({
                     />
                     {message.starred ? "Remove from saved" : "Save message"}
                   </button>
+                ) : null}
+                {onRemind && !message.deleted ? (
+                  <div className="relative">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
+                      onClick={() => setRemindOpen((value) => !value)}
+                      aria-expanded={remindOpen}
+                    >
+                      <BellIcon className="h-3.5 w-3.5" />
+                      Remind me
+                    </button>
+                    <ScheduleMenu
+                      open={remindOpen}
+                      onClose={() => setRemindOpen(false)}
+                      label="Remind me"
+                      align="right"
+                      onPick={(at) => {
+                        setMenuOpen(false);
+                        void onRemind(message, at).catch((cause: unknown) => {
+                          pushToast({
+                            message:
+                              cause instanceof Error
+                                ? cause.message
+                                : "The reminder was not created.",
+                            tone: "error",
+                          });
+                        });
+                      }}
+                    />
+                  </div>
                 ) : null}
                 {message.text ? (
                   <button

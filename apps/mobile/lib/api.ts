@@ -35,6 +35,10 @@ import type {
   RuleRun,
   RuleRunsResponse,
   RulesResponse,
+  Reminder,
+  RemindersResponse,
+  ScheduledMessage,
+  ScheduledMessagesResponse,
   SessionResponse,
   UnlockResponse,
   WhatsAppStatus,
@@ -250,11 +254,16 @@ export const api = {
   /* ----------------------------------------------------------------- chats */
 
   chats: (
-    options: { source?: ChatSource; account_id?: string | null } = {},
+    options: {
+      source?: ChatSource;
+      account_id?: string | null;
+      include_snoozed?: boolean;
+    } = {},
   ): Promise<ChatsResponse> => {
     const query: Record<string, string> = {};
     if (options.source) query.source = options.source;
     if (options.account_id) query.account_id = options.account_id;
+    if (options.include_snoozed) query.include_snoozed = "1";
     return guarded(() =>
       requireClient().get<ChatsResponse>(
         `${API}/chats`,
@@ -262,6 +271,96 @@ export const api = {
       ),
     );
   },
+
+  /* ------------------------------------------------------ scheduled/reminders */
+
+  snoozeChat: (chatId: string, until: string): Promise<Chat> =>
+    guarded(() =>
+      requireClient().post<Chat>(`${API}/chats/${encodeURIComponent(chatId)}/snooze`, {
+        until,
+      }),
+    ),
+
+  unsnoozeChat: (chatId: string): Promise<Chat> =>
+    guarded(() =>
+      requireClient().delete<Chat>(`${API}/chats/${encodeURIComponent(chatId)}/snooze`),
+    ),
+
+  scheduled: async (status?: string): Promise<ScheduledMessage[]> => {
+    const raw = await guarded(() =>
+      requireClient().get<ScheduledMessagesResponse>(
+        `${API}/scheduled`,
+        status ? { query: { status } } : {},
+      ),
+    );
+    return Array.isArray(raw.scheduled) ? raw.scheduled : [];
+  },
+
+  scheduleMessage: (body: {
+    chat_id: string;
+    text?: string;
+    media_ids?: string[];
+    reply_to?: string;
+    thread_id?: string;
+    send_at: string;
+    idempotency_key?: string;
+  }): Promise<ScheduledMessage> =>
+    guarded(() => requireClient().post<ScheduledMessage>(`${API}/scheduled`, body)),
+
+  rescheduleScheduled: (id: string, sendAt: string): Promise<ScheduledMessage> =>
+    guarded(() =>
+      requireClient().patch<ScheduledMessage>(
+        `${API}/scheduled/${encodeURIComponent(id)}`,
+        { send_at: sendAt },
+      ),
+    ),
+
+  cancelScheduled: (id: string): Promise<ScheduledMessage> =>
+    guarded(() =>
+      requireClient().delete<ScheduledMessage>(`${API}/scheduled/${encodeURIComponent(id)}`),
+    ),
+
+  retryScheduled: (id: string): Promise<ScheduledMessage> =>
+    guarded(() =>
+      requireClient().post<ScheduledMessage>(
+        `${API}/scheduled/${encodeURIComponent(id)}/retry`,
+      ),
+    ),
+
+  remindMessage: (
+    messageId: string,
+    at: string,
+    note?: string | null,
+  ): Promise<Reminder> =>
+    guarded(() =>
+      requireClient().post<Reminder>(
+        `${API}/messages/${encodeURIComponent(messageId)}/remind`,
+        { at, ...(note ? { note } : {}) },
+      ),
+    ),
+
+  reminders: async (includeDone = false): Promise<Reminder[]> => {
+    const raw = await guarded(() =>
+      requireClient().get<RemindersResponse>(
+        `${API}/reminders`,
+        includeDone ? { query: { include_done: "1" } } : {},
+      ),
+    );
+    return Array.isArray(raw.reminders) ? raw.reminders : [];
+  },
+
+  updateReminder: (
+    id: string,
+    patch: { at?: string; note?: string | null; done?: boolean },
+  ): Promise<Reminder> =>
+    guarded(() =>
+      requireClient().patch<Reminder>(`${API}/reminders/${encodeURIComponent(id)}`, patch),
+    ),
+
+  deleteReminder: (id: string): Promise<OkResponse> =>
+    guarded(() =>
+      requireClient().delete<OkResponse>(`${API}/reminders/${encodeURIComponent(id)}`),
+    ),
 
   chat: async (id: string): Promise<BetaChat> => {
     const raw = await guarded(() =>

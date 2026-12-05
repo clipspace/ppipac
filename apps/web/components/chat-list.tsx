@@ -17,9 +17,10 @@ import {
 import { SOURCE_LABELS } from "@/lib/capabilities";
 import { sourceOrder } from "@/lib/sources";
 import { formatRelativeTime, chatPreview, initials } from "@/lib/format";
+import { isSnoozed, formatDueTime } from "@/lib/scheduling";
 import { isApiError } from "@/lib/api";
 
-type Filter = "all" | "unread" | "archived";
+type Filter = "all" | "unread" | "archived" | "snoozed";
 type SourceFilter = SourceId | "all";
 type AccountFilter = string | "all";
 
@@ -29,9 +30,12 @@ interface ChatListProps {
   error: Error | null;
   activeId: string | null;
   previews: Record<string, string>;
+  nowMs: number;
   onRetry: () => void;
   /** Opens the global search palette. */
   onOpenSearch?: () => void;
+  onUnsnooze?: (chat: Chat) => Promise<void>;
+  onOpenScheduled?: () => void;
   className?: string;
 }
 
@@ -41,8 +45,11 @@ export function ChatList({
   error,
   activeId,
   previews,
+  nowMs,
   onRetry,
   onOpenSearch,
+  onUnsnooze,
+  onOpenScheduled,
   className = "",
 }: ChatListProps) {
   const { accounts } = useConnections();
@@ -51,8 +58,14 @@ export function ChatList({
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [accountFilter, setAccountFilter] = useState<AccountFilter>("all");
 
-  const unreadTotal = chats.reduce((sum, chat) => sum + chat.unread_count, 0);
-  const archivedTotal = chats.filter((chat) => chat.archived).length;
+  const unreadTotal = chats.reduce(
+    (sum, chat) => sum + (isSnoozed(chat, nowMs) ? 0 : chat.unread_count),
+    0,
+  );
+  const archivedTotal = chats.filter(
+    (chat) => chat.archived && !isSnoozed(chat, nowMs),
+  ).length;
+  const snoozedTotal = chats.filter((chat) => isSnoozed(chat, nowMs)).length;
   const serverUnreachable =
     error !== null && isApiError(error) && error.kind === "server_unreachable";
 
@@ -93,10 +106,17 @@ export function ChatList({
     const needle = query.trim().toLowerCase();
     return chats
       .filter((chat) => {
+        const snoozed = isSnoozed(chat, nowMs);
+        if (filter === "snoozed") {
+          if (!snoozed) return false;
+        } else if (snoozed) {
+          // Snoozed chats leave the inbox; the Snoozed tab keeps them reachable.
+          return false;
+        }
         if (filter === "unread" && chat.unread_count === 0) return false;
         if (filter === "archived") {
           if (!chat.archived) return false;
-        } else if (chat.archived) {
+        } else if (filter !== "snoozed" && chat.archived) {
           return false;
         }
         if (sourceFilter !== "all" && chatSourceId(chat) !== sourceFilter) {
@@ -124,7 +144,7 @@ export function ChatList({
         const bt = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
         return bt - at;
       });
-  }, [accounts, accountFilter, chats, filter, previews, query, sourceFilter]);
+  }, [accounts, accountFilter, chats, filter, nowMs, previews, query, sourceFilter]);
 
   return (
     <section
@@ -148,6 +168,15 @@ export function ChatList({
             >
               Sources
             </Link>
+            {onOpenScheduled ? (
+              <button
+                type="button"
+                onClick={onOpenScheduled}
+                className="text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
+              >
+                Later
+              </button>
+            ) : null}
           </div>
         </div>
 
@@ -178,7 +207,7 @@ export function ChatList({
         ) : null}
 
         <div className="mt-2 flex items-center gap-4 border-b border-rule/70">
-          {(["all", "unread", "archived"] as const).map((value) => (
+          {(["all", "unread", "snoozed", "archived"] as const).map((value) => (
             <button
               key={value}
               type="button"
@@ -193,6 +222,9 @@ export function ChatList({
               {value}
               {value === "unread" && unreadTotal > 0 ? (
                 <span className="ml-1.5 text-signal">{unreadTotal}</span>
+              ) : null}
+              {value === "snoozed" && snoozedTotal > 0 ? (
+                <span className="ml-1.5 text-moss">{snoozedTotal}</span>
               ) : null}
               {value === "archived" && archivedTotal > 0 ? (
                 <span className="ml-1.5 text-moss">{archivedTotal}</span>
@@ -311,14 +343,18 @@ export function ChatList({
                 ? "Nothing unread."
                 : filter === "archived"
                   ? "Nothing archived."
-                  : "No conversations match."}
+                  : filter === "snoozed"
+                    ? "Nothing snoozed."
+                    : "No conversations match."}
             </p>
             <p className="mt-1 text-xs leading-5 text-moss">
               {filter === "unread"
                 ? "Every conversation in this filter has been read."
                 : filter === "archived"
                   ? "Archived conversations stay here until you unarchive them."
-                  : `Nothing here matches “${query.trim()}”.`}
+                  : filter === "snoozed"
+                    ? "Snooze a conversation from its details to park it here."
+                    : `Nothing here matches “${query.trim()}”.`}
             </p>
             <Button
               variant="quiet"
@@ -395,6 +431,11 @@ export function ChatList({
                         {chat.muted ? (
                           <span className="text-2xs text-moss">· Muted</span>
                         ) : null}
+                        {chat.snoozed_until && isSnoozed(chat, nowMs) ? (
+                          <span className="min-w-0 truncate text-2xs text-moss">
+                            · Snoozed until {formatDueTime(chat.snoozed_until)}
+                          </span>
+                        ) : null}
                         {chat.unread_count > 0 ? (
                           <span
                             className="ml-auto inline-flex min-h-4 min-w-4 items-center justify-center bg-signal px-1 text-2xs leading-4 font-semibold text-paper"
@@ -414,6 +455,17 @@ export function ChatList({
                       </span>
                     </span>
                   </Link>
+                  {isSnoozed(chat, nowMs) && onUnsnooze ? (
+                    <div className="flex justify-end px-4 pb-2">
+                      <Button
+                        variant="quiet"
+                        size="sm"
+                        onClick={() => void onUnsnooze(chat)}
+                      >
+                        Unsnooze
+                      </Button>
+                    </div>
+                  ) : null}
                 </li>
               );
             })}

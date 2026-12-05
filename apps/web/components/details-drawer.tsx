@@ -3,17 +3,19 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import type { Chat } from "@ppipac/contracts";
+import type { Chat, Reminder } from "@ppipac/contracts";
 
 import { useAuth } from "@/components/providers";
 import { useRealtime } from "@/components/realtime-provider";
 import { SourceBadge } from "@/components/source-badge";
 import { ConnectionState } from "@/components/connection-state";
+import { ScheduleMenu } from "@/components/schedule-menu";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm";
 import {
   ArchiveIcon,
   BellOffIcon,
+  ClockIcon,
   CloseIcon,
   DownloadIcon,
   LockIcon,
@@ -26,6 +28,7 @@ import type {
   SourceId,
 } from "@/lib/beta";
 import { chatFlags, isMockAccount } from "@/lib/beta";
+import { api, isApiError } from "@/lib/api";
 import {
   CAPABILITY_KEYS,
   CAPABILITY_LABELS,
@@ -36,6 +39,7 @@ import {
   formatFullTimestamp,
   initials,
 } from "@/lib/format";
+import { formatDueTime, isSnoozed } from "@/lib/scheduling";
 
 interface DetailsDrawerProps {
   chat: Chat;
@@ -48,6 +52,8 @@ interface DetailsDrawerProps {
   capabilities: Capabilities;
   onUpdateChat?: (patch: ChatActionPatch) => Promise<void>;
   onExport?: () => void;
+  onSnooze?: (chat: Chat, until: Date) => Promise<void>;
+  onUnsnooze?: (chat: Chat) => Promise<void>;
 }
 
 const KIND_LABEL: Record<Chat["kind"], string> = {
@@ -68,6 +74,8 @@ export function DetailsDrawer({
   capabilities,
   onUpdateChat,
   onExport,
+  onSnooze,
+  onUnsnooze,
 }: DetailsDrawerProps) {
   const { user, locked, storageMode, logout } = useAuth();
   const { bridgeStatus } = useRealtime();
@@ -75,6 +83,11 @@ export function DetailsDrawer({
   const [logoutOpen, setLogoutOpen] = useState(false);
   const [chatPending, setChatPending] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [snoozeOpen, setSnoozeOpen] = useState(false);
+  const [reminders, setReminders] = useState<Reminder[]>([]);
+  const [remindersLoading, setRemindersLoading] = useState(false);
+  const [remindersError, setRemindersError] = useState<string | null>(null);
+  const [reminderBusy, setReminderBusy] = useState<string | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const restoreRef = useRef<HTMLElement | null>(null);
@@ -100,6 +113,69 @@ export function DetailsDrawer({
       restoreRef.current?.focus();
     };
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setRemindersLoading(true);
+    setRemindersError(null);
+    api
+      .listReminders(true)
+      .then((items) => {
+        if (active) setReminders(items.filter((item) => item.chat_id === chat.id));
+      })
+      .catch((cause: unknown) => {
+        if (!active) return;
+        setRemindersError(
+          isApiError(cause) && [404, 405, 501].includes(cause.status)
+            ? "This server does not support reminders."
+            : cause instanceof Error
+              ? cause.message
+              : "Reminders could not load.",
+        );
+      })
+      .finally(() => {
+        if (active) setRemindersLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, chat.id]);
+
+  async function updateReminder(
+    reminder: Reminder,
+    patch: { done?: boolean },
+  ) {
+    setReminderBusy(reminder.id);
+    setRemindersError(null);
+    try {
+      const next = await api.updateReminder(reminder.id, patch);
+      setReminders((current) =>
+        current.map((item) => (item.id === next.id ? next : item)),
+      );
+    } catch (cause) {
+      setRemindersError(
+        cause instanceof Error ? cause.message : "The reminder was not changed.",
+      );
+    } finally {
+      setReminderBusy(null);
+    }
+  }
+
+  async function deleteReminder(reminder: Reminder) {
+    setReminderBusy(reminder.id);
+    setRemindersError(null);
+    try {
+      await api.deleteReminder(reminder.id);
+      setReminders((current) => current.filter((item) => item.id !== reminder.id));
+    } catch (cause) {
+      setRemindersError(
+        cause instanceof Error ? cause.message : "The reminder was not deleted.",
+      );
+    } finally {
+      setReminderBusy(null);
+    }
+  }
 
   const legacyBridgeLabel = bridgeStatus?.connected
     ? bridgeStatus.phone_number
@@ -206,6 +282,14 @@ export function DetailsDrawer({
                 <dt className="text-moss">Unread</dt>
                 <dd className="text-right text-ink">{chat.unread_count}</dd>
               </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-moss">Snoozed</dt>
+                <dd className="text-right text-ink">
+                  {chat.snoozed_until && isSnoozed(chat, Date.now())
+                    ? `Until ${formatDueTime(chat.snoozed_until)}`
+                    : "No"}
+                </dd>
+              </div>
               {flags.labels.length > 0 ? (
                 <div className="flex justify-between gap-3">
                   <dt className="text-moss">Labels</dt>
@@ -285,6 +369,44 @@ export function DetailsDrawer({
                     ? "Unarchive"
                     : "Archive"}
               </Button>
+              {onSnooze || onUnsnooze ? (
+                <div className="relative">
+                  {chat.snoozed_until && isSnoozed(chat, Date.now()) ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={!onUnsnooze}
+                      onClick={() => {
+                        if (onUnsnooze) void onUnsnooze(chat);
+                      }}
+                    >
+                      <ClockIcon className="h-3.5 w-3.5" />
+                      Unsnooze
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={!onSnooze}
+                      onClick={() => setSnoozeOpen((value) => !value)}
+                      aria-expanded={snoozeOpen}
+                      aria-haspopup="dialog"
+                    >
+                      <ClockIcon className="h-3.5 w-3.5" />
+                      Snooze
+                    </Button>
+                  )}
+                  {onSnooze ? (
+                    <ScheduleMenu
+                      open={snoozeOpen}
+                      onClose={() => setSnoozeOpen(false)}
+                      label="Snooze conversation"
+                      align="left"
+                      onPick={(at) => onSnooze(chat, at)}
+                    />
+                  ) : null}
+                </div>
+              ) : null}
               {onExport ? (
                 <Button variant="quiet" size="sm" onClick={onExport}>
                   <DownloadIcon className="h-3.5 w-3.5" />
@@ -300,6 +422,75 @@ export function DetailsDrawer({
             {chatError ? (
               <p role="alert" className="mt-1 text-2xs leading-5 text-danger">
                 {chatError}
+              </p>
+            ) : null}
+          </section>
+
+          <section className="border-t border-rule pt-5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-ink">Reminders</h3>
+              {reminders.length > 0 ? (
+                <span className="text-2xs text-moss">
+                  {reminders.filter((item) => !item.done_at).length} open
+                </span>
+              ) : null}
+            </div>
+            <p className="mt-1 text-2xs leading-5 text-moss">
+              Reminders are local to your server and only fire an in-app notice.
+              Add one from any message menu.
+            </p>
+            {remindersLoading ? (
+              <p className="mt-2 text-2xs text-moss" aria-live="polite">
+                Loading reminders…
+              </p>
+            ) : reminders.length === 0 ? (
+              <p className="mt-2 text-2xs text-moss">No reminders in this chat.</p>
+            ) : (
+              <ul className="mt-2 space-y-2">
+                {reminders.map((reminder) => (
+                  <li
+                    key={reminder.id}
+                    className="flex items-start justify-between gap-2 border-b border-rule/70 pb-2 last:border-b-0 last:pb-0"
+                  >
+                    <span className="min-w-0">
+                      <span className="block truncate text-xs text-ink">
+                        {reminder.note ?? "Message reminder"}
+                      </span>
+                      <span className="block text-2xs text-moss">
+                        {reminder.done_at
+                          ? `Done ${formatDueTime(reminder.done_at)}`
+                          : formatDueTime(reminder.due_at)}
+                      </span>
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1">
+                      <Button
+                        variant="quiet"
+                        size="sm"
+                        disabled={reminderBusy !== null}
+                        onClick={() =>
+                          void updateReminder(reminder, {
+                            done: !reminder.done_at,
+                          })
+                        }
+                      >
+                        {reminder.done_at ? "Reopen" : "Done"}
+                      </Button>
+                      <Button
+                        variant="quiet"
+                        size="sm"
+                        disabled={reminderBusy !== null}
+                        onClick={() => void deleteReminder(reminder)}
+                      >
+                        Delete
+                      </Button>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {remindersError ? (
+              <p role="alert" className="mt-1 text-2xs leading-5 text-danger">
+                {remindersError}
               </p>
             ) : null}
           </section>

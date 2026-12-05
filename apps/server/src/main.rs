@@ -14,6 +14,7 @@ mod engine;
 mod error;
 mod models;
 mod rules;
+mod scheduler;
 mod search;
 mod state;
 mod storage;

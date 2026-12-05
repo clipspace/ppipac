@@ -40,6 +40,8 @@ export type IconName =
   | "status"
   | "poll"
   | "thread"
+  | "clock"
+  | "bell"
   | "pin"
   | "star";
 
@@ -263,6 +265,18 @@ export function Icon({
       ) : null}
       {name === "star" ? (
         <Path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3Z" {...stroke} />
+      ) : null}
+      {name === "clock" ? (
+        <>
+          <Circle cx={12} cy={12} r={8.5} {...stroke} />
+          <Path d="M12 7.5V12l3 1.8" {...stroke} />
+        </>
+      ) : null}
+      {name === "bell" ? (
+        <>
+          <Path d="M6.5 10a5.5 5.5 0 0 1 11 0v4.5l1.5 2h-14l1.5-2Z" {...stroke} />
+          <Path d="M10 20a2 2 0 0 0 4 0" {...stroke} />
+        </>
       ) : null}
       {name === "pin" ? (
         <>

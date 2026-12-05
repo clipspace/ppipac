@@ -11,6 +11,7 @@ import { useConnections } from "@/components/connections-provider";
 import { ControlRoom } from "@/components/control-room";
 import { Conversation } from "@/components/conversation";
 import { DetailsDrawer } from "@/components/details-drawer";
+import { ScheduledPanel } from "@/components/scheduled-panel";
 import { ThreadPanel } from "@/components/thread-panel";
 import { useAuth } from "@/components/providers";
 import { useRealtime } from "@/components/realtime-provider";
@@ -38,6 +39,7 @@ import {
   upsertMessage,
 } from "@/lib/message-store";
 import { formatRelativeTime, messageSnippet } from "@/lib/format";
+import { formatDueTime } from "@/lib/scheduling";
 import type { RealtimeEvent } from "@/lib/ws";
 
 interface WorkspaceProps {
@@ -87,6 +89,8 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   const [chatsLoading, setChatsLoading] = useState(true);
   const [chatsError, setChatsError] = useState<Error | null>(null);
   const [previews, setPreviews] = useState<Record<string, string>>({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [scheduledOpen, setScheduledOpen] = useState(false);
 
   const [messages, setMessages] = useState<Message[]>([]);
   const [messagesChatId, setMessagesChatId] = useState<string | null>(null);
@@ -169,7 +173,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       setChatsError(null);
     }
     try {
-      const response = await api.listChats();
+      const response = await api.listChats({ include_snoozed: true });
       setChats(
         response.chats.map((chat) =>
           chat.id === activeChatIdRef.current
@@ -188,6 +192,13 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   useEffect(() => {
     void loadChats();
   }, [loadChats]);
+
+  // Snoozes expire on the client clock; re-render the list so a due chat
+  // returns to the inbox without a round trip.
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   // Refresh stale state after a WebSocket reconnect. The first ready event is
   // the initial connection, not a reconnect.
@@ -497,6 +508,107 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       return true;
     },
     [activeAccount?.id, activeSource, chatId, deliver, locked, pushToast, user],
+  );
+
+  const scheduleMessage = useCallback(
+    async (input: ComposerSendInput, at: Date): Promise<boolean> => {
+      if (!chatId || !user || locked) return false;
+
+      let mediaRef: MediaRef | null = null;
+      if (input.file) {
+        try {
+          mediaRef = await api.uploadMedia(input.file, {
+            kind: input.kind ?? mediaKindForFile(input.file),
+            viewOnce: input.viewOnce,
+            onProgress: input.onProgress,
+          });
+        } catch (error) {
+          if (isApiError(error) && error.status === 401) return false;
+          pushToast({ message: describeError(error), tone: "error" });
+          return false;
+        }
+      }
+
+      const text = input.text.trim();
+      try {
+        const scheduled = await api.scheduleMessage({
+          chat_id: chatId,
+          ...(text ? { text } : {}),
+          ...(mediaRef ? { media_ids: [mediaRef.id] } : {}),
+          ...(input.replyTo ? { reply_to: input.replyTo } : {}),
+          ...(input.threadId ? { thread_id: input.threadId } : {}),
+          send_at: at.toISOString(),
+          // Scopes the queued row to this compose action.
+          idempotency_key: crypto.randomUUID(),
+        });
+        pushToast({
+          message: `Scheduled for ${formatDueTime(scheduled.send_at)}.`,
+          tone: "success",
+          action: {
+            label: "View scheduled",
+            onClick: () => setScheduledOpen(true),
+          },
+        });
+        return true;
+      } catch (error) {
+        if (isApiError(error) && error.status === 401) return false;
+        pushToast({ message: describeError(error), tone: "error" });
+        return false;
+      }
+    },
+    [chatId, locked, pushToast, user],
+  );
+
+  const snoozeChat = useCallback(
+    async (chat: Chat, until: Date) => {
+      try {
+        const updated = await api.snoozeChat(chat.id, until.toISOString());
+        setChats((current) =>
+          current.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)),
+        );
+        pushToast({
+          message: `${chat.title} snoozed until ${formatDueTime(until)}.`,
+          tone: "success",
+        });
+      } catch (error) {
+        pushToast({ message: describeError(error), tone: "error" });
+      }
+    },
+    [pushToast],
+  );
+
+  const unsnoozeChat = useCallback(
+    async (chat: Chat) => {
+      try {
+        const updated = await api.unsnoozeChat(chat.id);
+        setChats((current) =>
+          current.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)),
+        );
+        pushToast({ message: `${chat.title} returned to the inbox.`, tone: "success" });
+      } catch (error) {
+        pushToast({ message: describeError(error), tone: "error" });
+      }
+    },
+    [pushToast],
+  );
+
+  const remindMessage = useCallback(
+    async (message: Message, at: Date) => {
+      try {
+        const reminder = await api.remindMessage(message.id, at.toISOString());
+        pushToast({
+          message: `Reminder set for ${formatDueTime(reminder.due_at)}.`,
+          tone: "success",
+          action: {
+            label: "View reminders",
+            onClick: () => setScheduledOpen(true),
+          },
+        });
+      } catch (error) {
+        throw new Error(describeError(error));
+      }
+    },
+    [pushToast],
   );
 
   const retryMessage = useCallback(
@@ -1007,6 +1119,33 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           if (current) applyPoll(current, data.poll);
           break;
         }
+        case "scheduled.updated": {
+          if (event.data.status === "failed") {
+            pushToast({
+              message: "A scheduled message could not be sent.",
+              tone: "error",
+              action: {
+                label: "View scheduled",
+                onClick: () => setScheduledOpen(true),
+              },
+            });
+          }
+          break;
+        }
+        case "reminder.due": {
+          const chat = chatsRef.current.find(
+            (entry) => entry.id === event.data.chat_id,
+          );
+          pushToast({
+            message: chat ? `Reminder: ${chat.title}` : "A reminder is due.",
+            tone: "info",
+            action: {
+              label: "Open chat",
+              onClick: () => router.push(`/app/chat/${event.data.chat_id}`),
+            },
+          });
+          break;
+        }
         default:
           break;
       }
@@ -1058,8 +1197,11 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
             error={chatsError}
             activeId={chatId}
             previews={previews}
+            nowMs={nowMs}
             onRetry={() => void loadChats()}
             onOpenSearch={() => setPaletteOpen(true)}
+            onUnsnooze={unsnoozeChat}
+            onOpenScheduled={() => setScheduledOpen(true)}
             className="w-full"
           />
         </div>
@@ -1090,11 +1232,13 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
               setRefreshNonce((value) => value + 1);
             }}
             onSend={sendMessage}
+            onSchedule={scheduleMessage}
             onSaveEdit={saveEdit}
             onDelete={deleteMessage}
             onReveal={revealMessage}
             onRetryMessage={retryMessage}
             onUpdated={updateMessage}
+            onRemind={remindMessage}
             onTyping={sendTyping}
             onToggleDetails={() => {
               closeThread();
@@ -1133,6 +1277,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
                 currentUserId={user?.id ?? ""}
                 onClose={closeThread}
                 onSend={sendMessage}
+                onSchedule={scheduleMessage}
                 onSaveEdit={saveEdit}
                 onDelete={deleteMessage}
                 onReveal={revealMessage}
@@ -1156,11 +1301,18 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
                 capabilities={activeCapabilities}
                 onUpdateChat={updateChat}
                 onExport={exportChat}
+                onSnooze={snoozeChat}
+                onUnsnooze={unsnoozeChat}
               />
             ) : null}
           </>
         ) : null}
       </div>
+      <ScheduledPanel
+        open={scheduledOpen}
+        onClose={() => setScheduledOpen(false)}
+        onOpenChat={(id) => router.push(`/app/chat/${id}`)}
+      />
       <p className="sr-only" aria-live="polite">
         {chatForDetails
           ? `${chatForDetails.title}, ${chatForDetails.unread_count} unread, last activity ${chatForDetails.last_message_at ? formatRelativeTime(chatForDetails.last_message_at) : "never"}.`

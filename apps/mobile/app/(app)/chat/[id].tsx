@@ -26,10 +26,11 @@ import { DetailsSheet } from "@/components/details-sheet";
 import { MessageActionsSheet } from "@/components/message-actions-sheet";
 import { MessageRow } from "@/components/message-row";
 import { PollComposer } from "@/components/poll-composer";
+import { ScheduleSheet } from "@/components/schedule-sheet";
 import { ThreadSheet } from "@/components/thread-sheet";
 import { TypingDots } from "@/components/typing-indicator";
 import { AppText } from "@/components/ui/app-text";
-import { IconButton } from "@/components/ui/button";
+import { IconButton, TextButton } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
@@ -78,6 +79,7 @@ import type {
   PollCreate,
 } from "@/lib/types";
 import { formatFullTimestamp, messageSnippet } from "@/lib/format";
+import { formatDueTime } from "@/lib/scheduling";
 import { useDraft } from "@/lib/local-prefs";
 
 function optimisticMessage(
@@ -169,6 +171,8 @@ export default function ConversationScreen() {
   const [jumpMessages, setJumpMessages] = useState<BetaMessage[]>([]);
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const jumpAttempt = useRef<string | null>(null);
+  const [scheduledFor, setScheduledFor] = useState<string | null>(null);
+  const [remindTarget, setRemindTarget] = useState<BetaMessage | null>(null);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const typingSent = useRef(false);
   const readSent = useRef(false);
@@ -392,6 +396,7 @@ export default function ConversationScreen() {
   const send = useCallback(
     (body: BetaMessageCreate) => {
       setError(null);
+      setScheduledFor(null);
       const temp = optimisticMessage(chatId, body, auth.user?.id ?? "", chat);
       const cache = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
       if (cache) {
@@ -436,6 +441,55 @@ export default function ConversationScreen() {
         });
     },
     [auth.user?.id, chat, chatId, rememberChatMessage],
+  );
+
+  const schedule = useCallback(
+    (body: BetaMessageCreate, at: Date) => {
+      setError(null);
+      setScheduledFor(null);
+      void api
+        .scheduleMessage({
+          chat_id: chatId,
+          ...(body.text ? { text: body.text } : {}),
+          ...(body.media_ids ? { media_ids: body.media_ids } : {}),
+          ...(body.reply_to ? { reply_to: body.reply_to } : {}),
+          ...(body.thread_id ? { thread_id: body.thread_id } : {}),
+          send_at: at.toISOString(),
+          // Scopes the queued row to this compose action.
+          idempotency_key: `${chatId}:${Date.now()}:${Math.random()
+            .toString(36)
+            .slice(2)}`,
+        })
+        .then((scheduled) => {
+          tapLight();
+          setScheduledFor(scheduled.send_at);
+          setReplyTo(null);
+        })
+        .catch((cause: unknown) => {
+          setError(
+            isUnsupported(cause)
+              ? "This server does not support scheduled messages."
+              : describeError(cause),
+          );
+        });
+    },
+    [chatId],
+  );
+
+  const remindMessageFor = useCallback(
+    async (message: BetaMessage, at: Date) => {
+      try {
+        await api.remindMessage(message.id, at.toISOString());
+        tapLight();
+      } catch (cause) {
+        throw new Error(
+          isUnsupported(cause)
+            ? "This server does not support reminders."
+            : describeError(cause),
+        );
+      }
+    },
+    [],
   );
 
   const retry = useCallback(
@@ -991,6 +1045,21 @@ export default function ConversationScreen() {
         </View>
       ) : null}
 
+      {scheduledFor ? (
+        <View style={styles.errorWrap}>
+          <Notice
+            tone="signal"
+            action={
+              <TextButton onPress={() => router.push("/(app)/scheduled")} color={colors.ink}>
+                View
+              </TextButton>
+            }
+          >
+            {`Scheduled for ${formatDueTime(scheduledFor)}. It waits encrypted until the vault is unlocked.`}
+          </Notice>
+        </View>
+      ) : null}
+
       {error ? (
         <View style={styles.errorWrap}>
           <Notice tone="danger">{error}</Notice>
@@ -1029,6 +1098,7 @@ export default function ConversationScreen() {
           onCancelReply={() => setReplyTo(null)}
           onCancelEdit={() => setEditing(null)}
           onSend={send}
+          onSchedule={schedule}
           onEditSubmit={submitEdit}
           onTyping={onTyping}
           onCreatePoll={() => {
@@ -1058,6 +1128,24 @@ export default function ConversationScreen() {
         onThread={openThread}
         onReact={toggleReactionFor}
         onStar={starMessageFor}
+        onRemind={setRemindTarget}
+      />
+      <ScheduleSheet
+        visible={Boolean(remindTarget)}
+        onClose={() => setRemindTarget(null)}
+        title="Remind me"
+        subtitle={remindTarget ? messageSnippet(remindTarget) : undefined}
+        onPick={(at) => {
+          const target = remindTarget;
+          if (!target) return;
+          void remindMessageFor(target, at).catch((cause: unknown) => {
+            setError(
+              cause instanceof Error
+                ? cause.message
+                : "The reminder was not created.",
+            );
+          });
+        }}
       />
       <PollComposer
         visible={pollOpen}

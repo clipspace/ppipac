@@ -184,6 +184,29 @@ impl UnlockRegistry {
         key
     }
 
+    /// Return a copy of the DEK without refreshing the idle timer.
+    ///
+    /// Background work (the scheduler) must never extend the unlock window.
+    /// Expiry is still enforced and emits `Locked`, exactly like [`Self::key`].
+    pub fn peek_key(&self, user_id: Uuid) -> Option<UserKey> {
+        let (key, expired) = {
+            let mut entries = self.write();
+            let Some(entry) = entries.get(&user_id) else {
+                return None;
+            };
+            if entry.last_used.elapsed() > self.idle_timeout {
+                entries.remove(&user_id);
+                (None, true)
+            } else {
+                (Some(entry.dek.clone()), false)
+            }
+        };
+        if expired {
+            let _ = self.events.send(UnlockEvent::Locked(user_id));
+        }
+        key
+    }
+
     /// Drop keys that have been idle for longer than the configured timeout.
     pub fn sweep(&self) {
         let now = Instant::now();

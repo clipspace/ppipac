@@ -34,6 +34,10 @@ import {
   type SavedMessages,
   type SearchQuery,
   type SearchResponse,
+  type Reminder,
+  type RemindersResponse,
+  type ScheduledMessage,
+  type ScheduledMessagesResponse,
   type SessionResponse,
   type SetupRequest,
   type UnlockRequest,
@@ -381,12 +385,17 @@ export const api = {
   /* ----------------------------------------------------------------------- */
 
   listChats(
-    query: { source?: SourceId; account_id?: string } = {},
+    query: {
+      source?: SourceId;
+      account_id?: string;
+      include_snoozed?: boolean;
+    } = {},
     signal?: AbortSignal,
   ): Promise<ChatsResponse> {
     const params = new URLSearchParams();
     if (query.source) params.set("source", query.source);
     if (query.account_id) params.set("account_id", query.account_id);
+    if (query.include_snoozed) params.set("include_snoozed", "1");
     const suffix = params.toString() ? `?${params.toString()}` : "";
     return request<ChatsResponse>(`/chats${suffix}`, { signal });
   },
@@ -400,6 +409,20 @@ export const api = {
     return request<Chat>(`/chats/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: patch,
+    });
+  },
+
+  /** Hide a chat from the inbox until `until` (RFC 3339). */
+  snoozeChat(id: string, until: string): Promise<Chat> {
+    return request<Chat>(`/chats/${encodeURIComponent(id)}/snooze`, {
+      method: "POST",
+      body: { until },
+    });
+  },
+
+  unsnoozeChat(id: string): Promise<Chat> {
+    return request<Chat>(`/chats/${encodeURIComponent(id)}/snooze`, {
+      method: "DELETE",
     });
   },
 
@@ -723,6 +746,83 @@ export const api = {
       `/rules/${encodeURIComponent(id)}/runs?${params.toString()}`,
     );
     return response.runs;
+  },
+
+  /* ----------------------------------------------------------------------- */
+  /* Scheduled messages and reminders                                        */
+  /* ----------------------------------------------------------------------- */
+
+  async listScheduled(status?: string): Promise<ScheduledMessage[]> {
+    const suffix = status ? `?status=${encodeURIComponent(status)}` : "";
+    const response = await request<ScheduledMessagesResponse>(
+      `/scheduled${suffix}`,
+    );
+    return response.scheduled ?? [];
+  },
+
+  scheduleMessage(body: {
+    chat_id: string;
+    text?: string;
+    media_ids?: string[];
+    reply_to?: string;
+    thread_id?: string;
+    send_at: string;
+    idempotency_key?: string;
+  }): Promise<ScheduledMessage> {
+    return request<ScheduledMessage>("/scheduled", { method: "POST", body });
+  },
+
+  rescheduleScheduled(id: string, sendAt: string): Promise<ScheduledMessage> {
+    return request<ScheduledMessage>(`/scheduled/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: { send_at: sendAt },
+    });
+  },
+
+  cancelScheduled(id: string): Promise<ScheduledMessage> {
+    return request<ScheduledMessage>(`/scheduled/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
+
+  retryScheduled(id: string): Promise<ScheduledMessage> {
+    return request<ScheduledMessage>(
+      `/scheduled/${encodeURIComponent(id)}/retry`,
+      { method: "POST" },
+    );
+  },
+
+  async remindMessage(
+    messageId: string,
+    at: string,
+    note?: string | null,
+  ): Promise<Reminder> {
+    return request<Reminder>(`/messages/${encodeURIComponent(messageId)}/remind`, {
+      method: "POST",
+      body: { at, ...(note ? { note } : {}) },
+    });
+  },
+
+  async listReminders(includeDone = false): Promise<Reminder[]> {
+    const suffix = includeDone ? "?include_done=1" : "";
+    const response = await request<RemindersResponse>(`/reminders${suffix}`);
+    return response.reminders ?? [];
+  },
+
+  async updateReminder(
+    id: string,
+    patch: { at?: string; note?: string | null; done?: boolean },
+  ): Promise<Reminder> {
+    return request<Reminder>(`/reminders/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: patch,
+    });
+  },
+
+  async deleteReminder(id: string): Promise<void> {
+    await request<void>(`/reminders/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
   },
 
   /* ----------------------------------------------------------------------- */

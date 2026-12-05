@@ -235,6 +235,20 @@ export default function SettingsScreen() {
           </TextButton>
         </Section>
 
+        <Section title="Later">
+          <AppText variant="body">Scheduled messages and reminders</AppText>
+          <AppText variant="meta">
+            Queued messages stay encrypted on the server until they are sent.
+            Snoozed conversations return to the inbox when they are due.
+          </AppText>
+          <TextButton onPress={() => router.push("/(app)/scheduled")}>
+            Scheduled messages
+          </TextButton>
+          <TextButton onPress={() => router.push("/(app)/reminders")}>
+            Reminders
+          </TextButton>
+        </Section>
+
         <Rule />
 
         <Section title="Sync">

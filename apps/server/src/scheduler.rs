@@ -1,0 +1,391 @@
+//! In-process scheduler for send-later messages and reminders.
+//!
+//! The worker shares the application's database, storage manager, unlock
+//! registry and WebSocket hub. It never refreshes a vault's idle timer: queue
+//! rows are decrypted with [`crate::auth::UnlockRegistry::peek_key`] and a
+//! locked vault parks the row in `blocked_locked` instead of losing it.
+//!
+//! Delivery is at-least-once. The local message uses the scheduled id, so a
+//! crash between the local insert and the bridge call is recovered without a
+//! duplicate local row; bridges have no idempotency key, so a retry after a
+//! transport timeout can still duplicate remotely. The remote id is reused
+//! when it is already known.
+
+use std::time::Duration;
+
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::bridge::{AccountSendRequest, BridgeError, BridgeMedia, SendMessageRequest};
+use crate::db::ScheduledClaim;
+use crate::error::AppError;
+use crate::models::{
+    from_ms, now, now_ms, Chat, DeliveryStatus, Direction, MediaKind, Message, MessageKind,
+    NewMessage, ScheduledMessage, ScheduledStatus, StorageMode, User,
+};
+use crate::state::AppState;
+use crate::storage::UserStorage;
+
+/// Claims older than this are assumed to belong to a dead process.
+pub const STALE_CLAIM_MS: i64 = 5 * 60 * 1000;
+/// How long a row parked by a locked vault waits before being retried.
+const LOCKED_RETRY_MS: i64 = 30 * 1000;
+const CLAIM_BATCH: u32 = 32;
+const REMINDER_BATCH: u32 = 64;
+
+/// Start the background worker. Called once from `AppState::new`.
+pub fn spawn(state: &AppState) {
+    let worker = std::sync::Arc::new(state.detached());
+    tokio::spawn(async move {
+        if let Err(error) = recover_stale(&worker, now_ms()).await {
+            tracing::debug!(error = %error, "could not recover stale scheduled messages");
+        }
+        let mut ticker = tokio::time::interval(Duration::from_secs(1));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = ticker.tick() => {}
+                () = worker.scheduler_wake.notified() => {}
+            }
+            if let Err(error) = tick(&worker).await {
+                tracing::debug!(error = %error, "scheduler tick failed");
+            }
+        }
+    });
+}
+
+/// Move rows left in `sending` by a crashed process back to the queue.
+pub async fn recover_stale(state: &AppState, now: i64) -> Result<u64, AppError> {
+    state
+        .db
+        .recover_stale_sending(now.saturating_sub(STALE_CLAIM_MS))
+        .await
+}
+
+/// One scheduler pass. Deterministic tests call this directly.
+pub async fn tick(state: &AppState) -> Result<(), AppError> {
+    // A vault unlock must release parked rows even when the unlock listener
+    // has not updated them yet. peek_key never extends the idle window.
+    for user_id in state.db.blocked_scheduled_users().await? {
+        if state.unlocks.peek_key(user_id).is_some() {
+            state.db.requeue_blocked_scheduled(user_id).await?;
+        }
+    }
+
+    let now = now_ms();
+    let claims = state.db.claim_due_scheduled(now, CLAIM_BATCH).await?;
+    for claim in claims {
+        if let Err(error) = process(state, claim).await {
+            tracing::debug!(code = error.code(), "scheduled message attempt failed");
+        }
+    }
+
+    let reminders = state.db.claim_due_reminders(now, REMINDER_BATCH).await?;
+    for reminder in reminders {
+        state.ws.broadcast(
+            reminder.user_id,
+            json!({
+                "type": "reminder.due",
+                "data": {
+                    "id": reminder.id,
+                    "message_id": reminder.message_id,
+                    "chat_id": reminder.chat_id,
+                    "due_at": reminder.due_at,
+                }
+            }),
+        );
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines)]
+async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError> {
+    let Some(user) = state.db.find_user_by_id(claim.user_id).await? else {
+        return fail(state, &claim, "user_not_found").await;
+    };
+
+    // peek_key enforces expiry and emits the lock event, but does not extend
+    // the unlock window.
+    let key = match user.storage_mode {
+        StorageMode::Plain => None,
+        StorageMode::Encrypted => match state.unlocks.peek_key(user.id) {
+            Some(key) => Some(key),
+            None => return park_locked(state, &claim).await,
+        },
+    };
+    let storage = match &key {
+        Some(key) => state.storage.open(&user, Some(key.clone())).await?,
+        None => state.storage.open_plain(&user).await?,
+    };
+
+    let Some(chat) = storage.get_chat(claim.chat_id).await? else {
+        return fail(state, &claim, "chat_not_found").await;
+    };
+    let (source, account, capabilities) =
+        crate::api::chat_capabilities(state, user.id, &chat).await?;
+
+    if claim.thread_id.is_some() && !capabilities.threads {
+        return fail(state, &claim, "unsupported_capability").await;
+    }
+    if claim.media_ids.len() > 1 {
+        return fail(state, &claim, "too_many_attachments").await;
+    }
+
+    let text = crate::db::Database::decrypt_claim_text(&user, key.as_ref(), &claim)?
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+
+    let media = match claim.media_ids.first().copied() {
+        Some(media_id) => match storage.get_media(media_id).await? {
+            Some(media) => Some(media),
+            None => return fail(state, &claim, "media_not_found").await,
+        },
+        None => None,
+    };
+    if text.is_none() && media.is_none() {
+        return fail(state, &claim, "empty_message").await;
+    }
+
+    let kind = media
+        .as_ref()
+        .map_or(MessageKind::Text, |media| match media.kind {
+            MediaKind::Image => MessageKind::Image,
+            MediaKind::Video => MessageKind::Video,
+            MediaKind::Audio => MessageKind::Audio,
+            MediaKind::Document => MessageKind::Document,
+            MediaKind::Sticker => MessageKind::Sticker,
+        });
+
+    // The local row uses the scheduled id. A duplicate-id conflict means a
+    // previous attempt already inserted it, which is exactly the idempotency
+    // we want.
+    let inserted = storage
+        .insert_message(NewMessage {
+            id: Some(claim.id),
+            chat_id: chat.id,
+            remote_id: None,
+            sender_id: Some(user.id.to_string()),
+            sender_name: Some(user.username.clone()),
+            direction: Direction::Outgoing,
+            kind,
+            text: text.clone(),
+            media_id: media.as_ref().map(|media| media.id),
+            timestamp: now(),
+            view_once: media.as_ref().is_some_and(|media| media.view_once),
+            reply_to: claim.reply_to,
+            status: DeliveryStatus::Pending,
+            raw_metadata: None,
+            poll: None,
+            thread_id: claim.thread_id.clone(),
+            source,
+            account_id: chat.account_id,
+        })
+        .await;
+    let message = match inserted {
+        Ok(message) => message,
+        Err(error) if error.code() == "conflict" => match storage.get_message(claim.id).await? {
+            Some(message) => message,
+            None => return fail(state, &claim, "storage_conflict").await,
+        },
+        Err(error) => {
+            tracing::debug!(code = error.code(), "scheduled local insert failed");
+            return fail(state, &claim, "storage_error").await;
+        }
+    };
+
+    // The remote send already succeeded on an earlier attempt. Reusing the
+    // remote id is the only safe retry.
+    if message.status == DeliveryStatus::Sent {
+        finish_success(state, &user, &claim, &storage, &message, &chat).await?;
+        return Ok(());
+    }
+
+    let reply_to_remote_id = match claim.reply_to {
+        Some(reply_to) => storage.get_remote_id(reply_to).await?,
+        None => None,
+    };
+    let media_payload = media.as_ref().map(|media| BridgeMedia {
+        id: media.id,
+        kind: media.kind.as_str().to_owned(),
+        mime_type: media.mime_type.clone(),
+        file_name: media.file_name.clone(),
+        view_once: media.view_once,
+    });
+
+    let delivery =
+        if let (Some(account), Some(remote_id)) = (account.as_ref(), chat.remote_id.as_deref()) {
+            state
+                .bridge_for(account.source)
+                .send_account(
+                    account.id,
+                    &AccountSendRequest {
+                        remote_id: remote_id.to_owned(),
+                        kind: kind.as_str().to_owned(),
+                        text: text.clone(),
+                        media: media_payload,
+                        poll: None,
+                        reply_to: reply_to_remote_id,
+                        thread_id: claim.thread_id.clone(),
+                    },
+                )
+                .await
+        } else if let Some(remote_id) = chat.remote_id.as_deref() {
+            state
+                .bridge_for(source)
+                .send_message(
+                    user.id,
+                    &SendMessageRequest {
+                        remote_id: remote_id.to_owned(),
+                        text: text.clone(),
+                        reply_to_remote_id,
+                        view_once: message.view_once,
+                        media: media_payload,
+                    },
+                )
+                .await
+        } else {
+            Ok(crate::bridge::SendResult {
+                remote_message_id: String::new(),
+                timestamp: now().to_rfc3339(),
+            })
+        };
+
+    match delivery {
+        Ok(result) => {
+            if !result.remote_message_id.is_empty() {
+                storage
+                    .set_remote_id(message.id, &result.remote_message_id)
+                    .await?;
+            }
+            storage.set_status(message.id, DeliveryStatus::Sent).await?;
+            let message = storage
+                .get_message(message.id)
+                .await?
+                .ok_or_else(|| AppError::internal("scheduled message vanished"))?;
+            finish_success(state, &user, &claim, &storage, &message, &chat).await?;
+        }
+        Err(error) => {
+            let code = bridge_error_code(&error);
+            storage
+                .set_status(message.id, DeliveryStatus::Failed)
+                .await?;
+            state.db.mark_scheduled_failed(claim.id, code).await?;
+            broadcast_scheduled(
+                state,
+                user.id,
+                claim.id,
+                ScheduledStatus::Failed,
+                claim.send_at,
+                Some(code),
+            );
+            if let Some(message) = storage.get_message(message.id).await? {
+                crate::api::broadcast_message_event(state, user.id, "message.updated", &message);
+            }
+            tracing::debug!(code, "scheduled bridge send failed");
+        }
+    }
+    Ok(())
+}
+
+async fn finish_success(
+    state: &AppState,
+    user: &User,
+    claim: &ScheduledClaim,
+    storage: &UserStorage,
+    message: &Message,
+    chat: &Chat,
+) -> Result<(), AppError> {
+    state.db.mark_scheduled_sent(claim.id, message.id).await?;
+    crate::api::broadcast_message_event(state, user.id, "message.new", message);
+    if let Some(chat) = storage.get_chat(chat.id).await? {
+        crate::api::broadcast_chat_update(state, storage, user.id, chat).await?;
+    }
+    broadcast_scheduled(
+        state,
+        user.id,
+        claim.id,
+        ScheduledStatus::Sent,
+        claim.send_at,
+        None,
+    );
+    Ok(())
+}
+
+async fn park_locked(state: &AppState, claim: &ScheduledClaim) -> Result<(), AppError> {
+    state
+        .db
+        .mark_scheduled_blocked(claim.id, now_ms() + LOCKED_RETRY_MS)
+        .await?;
+    broadcast_scheduled(
+        state,
+        claim.user_id,
+        claim.id,
+        ScheduledStatus::BlockedLocked,
+        claim.send_at,
+        Some("vault_locked"),
+    );
+    Ok(())
+}
+
+async fn fail(state: &AppState, claim: &ScheduledClaim, code: &str) -> Result<(), AppError> {
+    state
+        .db
+        .fail_scheduled_any(claim.user_id, claim.id, code)
+        .await?;
+    broadcast_scheduled(
+        state,
+        claim.user_id,
+        claim.id,
+        ScheduledStatus::Failed,
+        claim.send_at,
+        Some(code),
+    );
+    Ok(())
+}
+
+fn bridge_error_code(error: &BridgeError) -> &'static str {
+    match error {
+        BridgeError::Config(_) => "bridge_config",
+        BridgeError::Transport(_) => "bridge_unavailable",
+        BridgeError::Status { status } => match status {
+            401 | 403 => "bridge_auth",
+            400..=499 => "bridge_rejected",
+            _ => "bridge_unavailable",
+        },
+    }
+}
+
+/// Queue events never carry text or notes.
+fn broadcast_scheduled(
+    state: &AppState,
+    user_id: Uuid,
+    id: Uuid,
+    status: ScheduledStatus,
+    send_at: i64,
+    last_error: Option<&str>,
+) {
+    state.ws.broadcast(
+        user_id,
+        json!({
+            "type": "scheduled.updated",
+            "data": {
+                "id": id,
+                "status": status.as_str(),
+                "send_at": from_ms(send_at),
+                "last_error": last_error,
+            }
+        }),
+    );
+}
+
+/// Public view helper used by the API for the `scheduled.updated` event.
+#[must_use]
+pub fn scheduled_event_data(scheduled: &ScheduledMessage) -> serde_json::Value {
+    json!({
+        "id": scheduled.id,
+        "status": scheduled.status.as_str(),
+        "send_at": scheduled.send_at,
+        "last_error": scheduled.last_error,
+        "message_id": scheduled.message_id,
+    })
+}

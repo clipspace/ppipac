@@ -795,6 +795,7 @@ mod tests {
             pinned: false,
             labels: vec![],
             draft: None,
+            snoozed_until: None,
             updated_at: Utc::now(),
         }
     }

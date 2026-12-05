@@ -20,7 +20,7 @@ import {
   RealtimeClient,
   type RealtimeStatus,
 } from "@ppipac/client-core";
-import type { WhatsAppStatus } from "@ppipac/contracts";
+import type { ScheduledMessage, WhatsAppStatus } from "@ppipac/contracts";
 
 import { api } from "./api";
 import { useAuth } from "./auth";
@@ -399,6 +399,58 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
             upsertAccountCache(account);
             scheduleQueryCacheSave();
           }
+          return;
+        }
+        case "scheduled.updated": {
+          const event = data as {
+            id?: string;
+            status?: ScheduledMessage["status"];
+            send_at?: string;
+            last_error?: string | null;
+            message_id?: string | null;
+          } | null;
+          if (!event?.id) return;
+          const current = queryClient.getQueryData<ScheduledMessage[]>(
+            queryKeys.scheduled,
+          );
+          if (current) {
+            queryClient.setQueryData(
+              queryKeys.scheduled,
+              current.map((item) =>
+                item.id === event.id
+                  ? {
+                      ...item,
+                      ...(event.status ? { status: event.status } : {}),
+                      ...(event.send_at ? { send_at: event.send_at } : {}),
+                      ...(event.last_error !== undefined
+                        ? { last_error: event.last_error }
+                        : {}),
+                      ...(event.message_id
+                        ? { message_id: event.message_id }
+                        : {}),
+                    }
+                  : item,
+              ),
+            );
+          }
+          return;
+        }
+        case "reminder.due": {
+          const event = data as {
+            id?: string;
+            message_id?: string;
+            chat_id?: string;
+            due_at?: string;
+          } | null;
+          if (!event?.chat_id) return;
+          const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
+          const chat = rows.find((row) => row.chat.id === event.chat_id)?.chat;
+          setNotice({
+            chatId: event.chat_id,
+            title: chat?.title ?? "Reminder",
+            body: "A reminder is due. Nothing was sent.",
+            at: Date.now(),
+          });
           return;
         }
         case "connection": {

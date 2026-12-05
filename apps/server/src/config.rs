@@ -49,6 +49,9 @@ pub struct Config {
     pub bridge_token_meta: String,
     pub session_ttl_days: u32,
     pub unlock_idle_minutes: u32,
+    /// Run the in-process scheduled-message/reminder worker. Tests disable it
+    /// where they drive [`crate::scheduler::tick`] directly.
+    pub scheduler_enabled: bool,
     pub max_upload_bytes: usize,
     /// Hard budget for inline rule evaluation, in milliseconds.
     pub rules_timeout_ms: u64,
@@ -157,6 +160,7 @@ impl Config {
             bridge_token_meta,
             session_ttl_days,
             unlock_idle_minutes,
+            scheduler_enabled: true,
             max_upload_bytes,
             rules_timeout_ms,
             search_index_max_messages,
@@ -228,6 +232,7 @@ impl Config {
             bridge_token_meta: "test-meta-token".to_owned(),
             session_ttl_days: 30,
             unlock_idle_minutes: 15,
+            scheduler_enabled: true,
             max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
             rules_timeout_ms: 1_500,
             search_index_max_messages: 200_000,
@@ -254,6 +259,7 @@ impl fmt::Debug for Config {
             .field("bridge_token_meta", &"<redacted>")
             .field("session_ttl_days", &self.session_ttl_days)
             .field("unlock_idle_minutes", &self.unlock_idle_minutes)
+            .field("scheduler_enabled", &self.scheduler_enabled)
             .field("max_upload_bytes", &self.max_upload_bytes)
             .field("rules_timeout_ms", &self.rules_timeout_ms)
             .field("search_index_max_messages", &self.search_index_max_messages)

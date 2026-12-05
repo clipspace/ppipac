@@ -64,6 +64,7 @@ export function MessageActionsSheet({
   onThread,
   onReact,
   onStar,
+  onRemind,
 }: {
   message: BetaMessage | null;
   chatTitle: string;
@@ -76,6 +77,8 @@ export function MessageActionsSheet({
   onThread?: (message: BetaMessage) => void;
   onReact?: (message: BetaMessage, emoji: string) => Promise<void>;
   onStar?: (message: BetaMessage, starred: boolean) => Promise<void>;
+  /** Opens the time picker; the caller owns reminder creation. */
+  onRemind?: (message: BetaMessage) => void;
 }) {
   const lastMessage = useRef<BetaMessage | null>(null);
   if (message) lastMessage.current = message;
@@ -249,6 +252,17 @@ export function MessageActionsSheet({
                 : "Keep it in Saved; the other network is not told."
             }
             onPress={() => void star()}
+          />
+        ) : null}
+        {onRemind && !active.deleted ? (
+          <ActionRow
+            icon="bell"
+            label="Remind me"
+            hint="An in-app reminder later; the source network is not told."
+            onPress={() => {
+              onRemind(active);
+              onClose();
+            }}
           />
         ) : null}
         {active.text ? (

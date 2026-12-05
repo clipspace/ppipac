@@ -22,6 +22,7 @@ interface ThreadPanelProps {
   currentUserId: string;
   onClose: () => void;
   onSend: (input: ComposerSendInput) => Promise<boolean>;
+  onSchedule?: (input: ComposerSendInput, at: Date) => Promise<boolean>;
   onSaveEdit: (text: string, message: Message) => Promise<boolean>;
   onDelete: (message: Message, forEveryone: boolean) => Promise<void>;
   onReveal: (message: Message) => Promise<void>;
@@ -42,6 +43,7 @@ export function ThreadPanel({
   currentUserId,
   onClose,
   onSend,
+  onSchedule,
   onSaveEdit,
   onDelete,
   onReveal,
@@ -184,6 +186,7 @@ export function ThreadPanel({
         onCancelReply={() => setReplyTo(null)}
         onCancelEdit={() => setEditing(null)}
         onSend={onSend}
+        onSchedule={onSchedule}
         onSaveEdit={async (text) => {
           if (!editing) return false;
           const saved = await onSaveEdit(text, editing);

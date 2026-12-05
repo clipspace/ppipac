@@ -53,7 +53,9 @@ interface ConversationProps {
   onLoadOlder: () => Promise<void>;
   onRetry: () => void;
   onSend: (input: ComposerSendInput) => Promise<boolean>;
+  onSchedule?: (input: ComposerSendInput, at: Date) => Promise<boolean>;
   onSaveEdit: (text: string, message: Message) => Promise<boolean>;
+  onRemind?: (message: Message, at: Date) => Promise<void>;
   onDelete: (message: Message, forEveryone: boolean) => Promise<void>;
   onReveal: (message: Message) => Promise<void>;
   onRetryMessage: (message: Message) => void;
@@ -102,7 +104,9 @@ export function Conversation({
   onLoadOlder,
   onRetry,
   onSend,
+  onSchedule,
   onSaveEdit,
+  onRemind,
   onDelete,
   onReveal,
   onRetryMessage,
@@ -488,6 +492,7 @@ export function Conversation({
                               onUpdated={onUpdated}
                               onReact={onReact}
                               onStar={onStar}
+                              onRemind={onRemind}
                               onVotePoll={onVotePoll}
                               onClosePoll={onClosePoll}
                               onOpenThread={onOpenThread}
@@ -517,6 +522,7 @@ export function Conversation({
         onCancelReply={() => setReplyTo(null)}
         onCancelEdit={() => setEditing(null)}
         onSend={onSend}
+        onSchedule={onSchedule}
         onSaveEdit={async (text) => {
           if (!editing) return false;
           const saved = await onSaveEdit(text, editing);

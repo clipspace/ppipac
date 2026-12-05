@@ -16,10 +16,12 @@ use sqlx::{Row, SqlitePool};
 use uuid::Uuid;
 
 use crate::config::{Config, DEFAULT_MAX_USERS};
+use crate::crypto::{self, UserKey};
 use crate::error::AppError;
 use crate::models::{
-    from_ms, now_ms, AccountStatus, BridgeAccount, Capabilities, InstanceSettings, Source,
-    StorageMode, User, UserRole, WhatsAppConnectionState, WhatsAppStatus,
+    from_ms, now_ms, to_ms, AccountStatus, BridgeAccount, Capabilities, InstanceSettings, Reminder,
+    ScheduledMessage, ScheduledStatus, Source, StorageMode, User, UserRole,
+    WhatsAppConnectionState, WhatsAppStatus,
 };
 
 /// Fallback public URL used by `connect_path` (tests and local tooling).
@@ -29,6 +31,55 @@ const DEFAULT_PUBLIC_URL: &str = "http://127.0.0.1:8080";
 #[derive(Clone)]
 pub struct Database {
     pool: SqlitePool,
+}
+
+/// Input for [`Database::create_scheduled`].
+#[derive(Debug, Clone)]
+pub struct NewScheduled {
+    pub id: Uuid,
+    pub chat_id: Uuid,
+    pub text: Option<String>,
+    pub media_ids: Vec<Uuid>,
+    pub reply_to: Option<Uuid>,
+    pub thread_id: Option<String>,
+    pub send_at: chrono::DateTime<chrono::Utc>,
+    pub idempotency_key: Option<String>,
+}
+
+/// A claimed queue row. Text stays encrypted until the scheduler has a key.
+#[derive(Debug, Clone)]
+pub struct ScheduledClaim {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub chat_id: Uuid,
+    pub text_enc: Option<String>,
+    pub text_is_enc: i64,
+    pub media_ids: Vec<Uuid>,
+    pub reply_to: Option<Uuid>,
+    pub thread_id: Option<String>,
+    pub send_at: i64,
+    pub attempts: i64,
+}
+
+/// Input for [`Database::create_reminder`].
+#[derive(Debug, Clone)]
+pub struct NewReminder {
+    pub id: Uuid,
+    pub message_id: Uuid,
+    pub chat_id: Uuid,
+    pub note: Option<String>,
+    pub due_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// A reminder that just became due. The `reminder.due` event carries only this
+/// metadata, never the encrypted note.
+#[derive(Debug, Clone)]
+pub struct DueReminder {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub message_id: Uuid,
+    pub chat_id: Uuid,
+    pub due_at: chrono::DateTime<chrono::Utc>,
 }
 
 impl Database {
@@ -771,6 +822,781 @@ impl Database {
         .await?;
         u32::try_from(count).map_err(|_| AppError::internal("account count overflows u32"))
     }
+
+    /* --------------------------------------------------------------------- */
+    /* Scheduled messages and reminders                                      */
+    /* --------------------------------------------------------------------- */
+
+    /// Insert a scheduled message, returning the existing row when the
+    /// idempotency key has already been used by this user.
+    pub async fn create_scheduled(
+        &self,
+        user: &User,
+        key: Option<&UserKey>,
+        new: NewScheduled,
+    ) -> Result<ScheduledMessage, AppError> {
+        if let Some(idempotency_key) = new.idempotency_key.as_deref() {
+            if let Some(existing) = self
+                .find_scheduled_by_idempotency(user, key, idempotency_key)
+                .await?
+            {
+                return Ok(existing);
+            }
+        }
+
+        let (text_enc, text_is_enc) =
+            encrypt_scheduled_field(user, key, "scheduled.text", new.id, new.text.as_deref())?;
+        let media_ids_json = serde_json::to_string(&new.media_ids)
+            .map_err(|error| AppError::internal(format_args!("invalid media ids: {error}")))?;
+        let now = now_ms();
+        let result = sqlx::query(
+            "INSERT INTO scheduled_messages \
+             (id, user_id, chat_id, text_enc, text_is_enc, media_ids_json, reply_to, thread_id, \
+              send_at, status, attempts, claimed_at, idempotency_key, message_id, last_error, \
+              created_at, sent_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, NULL, ?, NULL, NULL, ?, NULL)",
+        )
+        .bind(new.id.to_string())
+        .bind(user.id.to_string())
+        .bind(new.chat_id.to_string())
+        .bind(text_enc)
+        .bind(text_is_enc)
+        .bind(media_ids_json)
+        .bind(new.reply_to.map(|id| id.to_string()))
+        .bind(new.thread_id.as_deref())
+        .bind(to_ms(new.send_at))
+        .bind(new.idempotency_key.as_deref())
+        .bind(now)
+        .execute(&self.pool)
+        .await;
+
+        if let Err(error) = result {
+            if let Some(idempotency_key) = new.idempotency_key.as_deref() {
+                if let Some(existing) = self
+                    .find_scheduled_by_idempotency(user, key, idempotency_key)
+                    .await?
+                {
+                    return Ok(existing);
+                }
+            }
+            if is_unique_violation(&error) {
+                return Err(AppError::conflict("scheduled message already exists"));
+            }
+            return Err(error.into());
+        }
+
+        self.get_scheduled(user, key, user.id, new.id)
+            .await?
+            .ok_or_else(|| AppError::internal("scheduled message disappeared after insert"))
+    }
+
+    async fn find_scheduled_by_idempotency(
+        &self,
+        user: &User,
+        key: Option<&UserKey>,
+        idempotency_key: &str,
+    ) -> Result<Option<ScheduledMessage>, AppError> {
+        let row = sqlx::query(
+            "SELECT id, chat_id, text_enc, text_is_enc, media_ids_json, reply_to, thread_id, \
+                    send_at, status, attempts, idempotency_key, message_id, last_error, \
+                    created_at, sent_at \
+             FROM scheduled_messages WHERE user_id = ? AND idempotency_key = ?",
+        )
+        .bind(user.id.to_string())
+        .bind(idempotency_key)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref()
+            .map(|row| scheduled_from_row(row, user, key))
+            .transpose()
+    }
+
+    pub async fn list_scheduled(
+        &self,
+        user: &User,
+        key: Option<&UserKey>,
+        status: Option<ScheduledStatus>,
+    ) -> Result<Vec<ScheduledMessage>, AppError> {
+        let mut sql = "SELECT id, chat_id, text_enc, text_is_enc, media_ids_json, reply_to, \
+                       thread_id, send_at, status, attempts, idempotency_key, message_id, \
+                       last_error, created_at, sent_at \
+                       FROM scheduled_messages WHERE user_id = ?"
+            .to_owned();
+        if status.is_some() {
+            sql.push_str(" AND status = ?");
+        }
+        sql.push_str(" ORDER BY send_at ASC, created_at ASC");
+        let mut query = sqlx::query(&sql).bind(user.id.to_string());
+        if let Some(status) = status {
+            query = query.bind(status.as_str());
+        }
+        let rows = query.fetch_all(&self.pool).await?;
+        rows.iter()
+            .map(|row| scheduled_from_row(row, user, key))
+            .collect()
+    }
+
+    pub async fn get_scheduled(
+        &self,
+        user: &User,
+        key: Option<&UserKey>,
+        user_id: Uuid,
+        id: Uuid,
+    ) -> Result<Option<ScheduledMessage>, AppError> {
+        if user.id != user_id {
+            return Ok(None);
+        }
+        let row = sqlx::query(
+            "SELECT id, chat_id, text_enc, text_is_enc, media_ids_json, reply_to, thread_id, \
+                    send_at, status, attempts, idempotency_key, message_id, last_error, \
+                    created_at, sent_at \
+             FROM scheduled_messages WHERE user_id = ? AND id = ?",
+        )
+        .bind(user_id.to_string())
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref()
+            .map(|row| scheduled_from_row(row, user, key))
+            .transpose()
+    }
+
+    /// Atomically claim every due queue row. Only one worker can win a row:
+    /// the `status` guard is applied inside the same UPDATE that sets `sending`.
+    pub async fn claim_due_scheduled(
+        &self,
+        now: i64,
+        limit: u32,
+    ) -> Result<Vec<ScheduledClaim>, AppError> {
+        let rows = sqlx::query(
+            "UPDATE scheduled_messages \
+             SET status = 'sending', claimed_at = ?, attempts = attempts + 1 \
+             WHERE id IN ( \
+               SELECT id FROM scheduled_messages \
+               WHERE status IN ('pending', 'blocked_locked') \
+                 AND send_at <= ? AND COALESCE(claimed_at, 0) <= ? \
+               ORDER BY send_at ASC LIMIT ? \
+             ) \
+             RETURNING id, user_id, chat_id, text_enc, text_is_enc, media_ids_json, reply_to, \
+                       thread_id, send_at, attempts",
+        )
+        .bind(now)
+        .bind(now)
+        .bind(now)
+        .bind(i64::from(limit.clamp(1, 100)))
+        .fetch_all(&self.pool)
+        .await?;
+
+        rows.iter().map(scheduled_claim_from_row).collect()
+    }
+
+    /// Reset rows left in `sending` by a crash. A live worker keeps
+    /// `claimed_at` fresh, so only stale claims are recovered.
+    pub async fn recover_stale_sending(&self, cutoff: i64) -> Result<u64, AppError> {
+        let result = sqlx::query(
+            "UPDATE scheduled_messages \
+             SET status = 'pending', claimed_at = NULL, last_error = 'recovered_after_restart' \
+             WHERE status = 'sending' AND (claimed_at IS NULL OR claimed_at < ?)",
+        )
+        .bind(cutoff)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
+    pub async fn mark_scheduled_sending(&self, id: Uuid, at: i64) -> Result<(), AppError> {
+        sqlx::query(
+            "UPDATE scheduled_messages SET status = 'sending', claimed_at = ? \
+             WHERE id = ? AND status IN ('pending', 'blocked_locked')",
+        )
+        .bind(at)
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn mark_scheduled_blocked(&self, id: Uuid, retry_at: i64) -> Result<(), AppError> {
+        sqlx::query(
+            "UPDATE scheduled_messages \
+             SET status = 'blocked_locked', claimed_at = ?, last_error = 'vault_locked' \
+             WHERE id = ? AND status = 'sending'",
+        )
+        .bind(retry_at)
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn mark_scheduled_sent(&self, id: Uuid, message_id: Uuid) -> Result<(), AppError> {
+        sqlx::query(
+            "UPDATE scheduled_messages \
+             SET status = 'sent', message_id = ?, sent_at = ?, claimed_at = NULL, last_error = NULL \
+             WHERE id = ? AND status = 'sending'",
+        )
+        .bind(message_id.to_string())
+        .bind(now_ms())
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn mark_scheduled_failed(&self, id: Uuid, code: &str) -> Result<(), AppError> {
+        sqlx::query(
+            "UPDATE scheduled_messages \
+             SET status = 'failed', last_error = ?, claimed_at = NULL \
+             WHERE id = ? AND status = 'sending'",
+        )
+        .bind(code)
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Park a row that failed outside `sending` (for example a vanished chat).
+    pub async fn fail_scheduled_any(
+        &self,
+        user_id: Uuid,
+        id: Uuid,
+        code: &str,
+    ) -> Result<(), AppError> {
+        sqlx::query(
+            "UPDATE scheduled_messages \
+             SET status = 'failed', last_error = ?, claimed_at = NULL \
+             WHERE user_id = ? AND id = ? AND status IN ('pending', 'blocked_locked', 'sending')",
+        )
+        .bind(code)
+        .bind(user_id.to_string())
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn cancel_scheduled(
+        &self,
+        user: &User,
+        key: Option<&UserKey>,
+        id: Uuid,
+    ) -> Result<ScheduledMessage, AppError> {
+        let existing = self
+            .get_scheduled(user, key, user.id, id)
+            .await?
+            .ok_or_else(|| AppError::not_found("scheduled message not found"))?;
+        if !matches!(
+            existing.status,
+            ScheduledStatus::Pending | ScheduledStatus::BlockedLocked
+        ) {
+            return Err(AppError::conflict("only pending messages can be canceled"));
+        }
+        let result = sqlx::query(
+            "UPDATE scheduled_messages SET status = 'canceled', claimed_at = NULL \
+             WHERE user_id = ? AND id = ? AND status IN ('pending', 'blocked_locked')",
+        )
+        .bind(user.id.to_string())
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::conflict("the message is already being sent"));
+        }
+        self.get_scheduled(user, key, user.id, id)
+            .await?
+            .ok_or_else(|| AppError::internal("scheduled message disappeared after cancel"))
+    }
+
+    pub async fn reschedule_scheduled(
+        &self,
+        user: &User,
+        key: Option<&UserKey>,
+        id: Uuid,
+        send_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<ScheduledMessage, AppError> {
+        let existing = self
+            .get_scheduled(user, key, user.id, id)
+            .await?
+            .ok_or_else(|| AppError::not_found("scheduled message not found"))?;
+        if !matches!(
+            existing.status,
+            ScheduledStatus::Pending | ScheduledStatus::BlockedLocked
+        ) {
+            return Err(AppError::conflict(
+                "only pending messages can be rescheduled",
+            ));
+        }
+        let result = sqlx::query(
+            "UPDATE scheduled_messages \
+             SET send_at = ?, status = 'pending', claimed_at = NULL, last_error = NULL \
+             WHERE user_id = ? AND id = ? AND status IN ('pending', 'blocked_locked')",
+        )
+        .bind(to_ms(send_at))
+        .bind(user.id.to_string())
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::conflict("the message is already being sent"));
+        }
+        self.get_scheduled(user, key, user.id, id)
+            .await?
+            .ok_or_else(|| AppError::internal("scheduled message disappeared after reschedule"))
+    }
+
+    pub async fn retry_scheduled(
+        &self,
+        user: &User,
+        key: Option<&UserKey>,
+        id: Uuid,
+        now: i64,
+    ) -> Result<ScheduledMessage, AppError> {
+        let existing = self
+            .get_scheduled(user, key, user.id, id)
+            .await?
+            .ok_or_else(|| AppError::not_found("scheduled message not found"))?;
+        if existing.status != ScheduledStatus::Failed {
+            return Err(AppError::conflict("only failed messages can be retried"));
+        }
+        sqlx::query(
+            "UPDATE scheduled_messages \
+             SET status = 'pending', send_at = ?, claimed_at = NULL, last_error = NULL \
+             WHERE user_id = ? AND id = ? AND status = 'failed'",
+        )
+        .bind(now)
+        .bind(user.id.to_string())
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        self.get_scheduled(user, key, user.id, id)
+            .await?
+            .ok_or_else(|| AppError::internal("scheduled message disappeared after retry"))
+    }
+
+    /// Users that have rows parked by a locked vault. The scheduler checks each
+    /// one against the unlock registry before claiming, so an unlock is picked
+    /// up even if the unlock listener has not run yet.
+    pub async fn blocked_scheduled_users(&self) -> Result<Vec<Uuid>, AppError> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT user_id FROM scheduled_messages WHERE status = 'blocked_locked'",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|value| parse_uuid_column(value, "scheduled user id"))
+            .collect()
+    }
+
+    /// Wake rows parked while the vault was locked. Called on unlock so they do
+    /// not wait for the next scheduler tick (which may be a minute later).
+    pub async fn requeue_blocked_scheduled(&self, user_id: Uuid) -> Result<u64, AppError> {
+        let result = sqlx::query(
+            "UPDATE scheduled_messages \
+             SET status = 'pending', claimed_at = NULL, last_error = NULL \
+             WHERE user_id = ? AND status = 'blocked_locked'",
+        )
+        .bind(user_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
+    /// Decrypt a claimed row's text with the non-refreshing scheduler key.
+    pub fn decrypt_claim_text(
+        user: &User,
+        key: Option<&UserKey>,
+        claim: &ScheduledClaim,
+    ) -> Result<Option<String>, AppError> {
+        decrypt_scheduled_field(
+            user,
+            key,
+            "scheduled.text",
+            claim.id,
+            claim.text_enc.as_deref(),
+            claim.text_is_enc,
+        )
+    }
+
+    pub async fn create_reminder(
+        &self,
+        user: &User,
+        key: Option<&UserKey>,
+        new: NewReminder,
+    ) -> Result<Reminder, AppError> {
+        let (note_enc, note_is_enc) =
+            encrypt_scheduled_field(user, key, "reminder.note", new.id, new.note.as_deref())?;
+        sqlx::query(
+            "INSERT INTO reminders \
+             (id, user_id, message_id, chat_id, note_enc, note_is_enc, due_at, done_at, fired_at, \
+              created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)",
+        )
+        .bind(new.id.to_string())
+        .bind(user.id.to_string())
+        .bind(new.message_id.to_string())
+        .bind(new.chat_id.to_string())
+        .bind(note_enc)
+        .bind(note_is_enc)
+        .bind(to_ms(new.due_at))
+        .bind(now_ms())
+        .execute(&self.pool)
+        .await?;
+        self.get_reminder(user, key, user.id, new.id)
+            .await?
+            .ok_or_else(|| AppError::internal("reminder disappeared after insert"))
+    }
+
+    pub async fn get_reminder(
+        &self,
+        user: &User,
+        key: Option<&UserKey>,
+        user_id: Uuid,
+        id: Uuid,
+    ) -> Result<Option<Reminder>, AppError> {
+        if user.id != user_id {
+            return Ok(None);
+        }
+        let row = sqlx::query(
+            "SELECT id, message_id, chat_id, note_enc, note_is_enc, due_at, done_at, fired_at, \
+                    created_at \
+             FROM reminders WHERE user_id = ? AND id = ?",
+        )
+        .bind(user_id.to_string())
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref()
+            .map(|row| reminder_from_row(row, user, key))
+            .transpose()
+    }
+
+    pub async fn list_reminders(
+        &self,
+        user: &User,
+        key: Option<&UserKey>,
+        include_done: bool,
+    ) -> Result<Vec<Reminder>, AppError> {
+        let mut sql = "SELECT id, message_id, chat_id, note_enc, note_is_enc, due_at, done_at, \
+                       fired_at, created_at FROM reminders WHERE user_id = ?"
+            .to_owned();
+        if !include_done {
+            sql.push_str(" AND done_at IS NULL");
+        }
+        sql.push_str(" ORDER BY done_at IS NOT NULL, due_at ASC");
+        let rows = sqlx::query(&sql)
+            .bind(user.id.to_string())
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(|row| reminder_from_row(row, user, key))
+            .collect()
+    }
+
+    #[allow(clippy::option_option)]
+    pub async fn update_reminder(
+        &self,
+        user: &User,
+        key: Option<&UserKey>,
+        id: Uuid,
+        due_at: Option<chrono::DateTime<chrono::Utc>>,
+        note: Option<Option<String>>,
+        done: Option<bool>,
+    ) -> Result<Reminder, AppError> {
+        let existing = self
+            .get_reminder(user, key, user.id, id)
+            .await?
+            .ok_or_else(|| AppError::not_found("reminder not found"))?;
+        let due_ms = due_at.map_or_else(|| to_ms(existing.due_at), to_ms);
+        let done_ms = match done {
+            Some(true) => Some(now_ms()),
+            Some(false) => None,
+            None => existing.done_at.map(to_ms),
+        };
+        let (note_enc, note_is_enc) = match note {
+            Some(note) => encrypt_scheduled_field(user, key, "reminder.note", id, note.as_deref())?,
+            None => {
+                let row = sqlx::query(
+                    "SELECT note_enc, note_is_enc FROM reminders WHERE user_id = ? AND id = ?",
+                )
+                .bind(user.id.to_string())
+                .bind(id.to_string())
+                .fetch_one(&self.pool)
+                .await?;
+                (row.try_get("note_enc")?, row.try_get("note_is_enc")?)
+            }
+        };
+        sqlx::query(
+            "UPDATE reminders SET note_enc = ?, note_is_enc = ?, due_at = ?, done_at = ? \
+             WHERE user_id = ? AND id = ?",
+        )
+        .bind(note_enc)
+        .bind(note_is_enc)
+        .bind(due_ms)
+        .bind(done_ms)
+        .bind(user.id.to_string())
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        self.get_reminder(user, key, user.id, id)
+            .await?
+            .ok_or_else(|| AppError::internal("reminder disappeared after update"))
+    }
+
+    pub async fn delete_reminder(&self, user_id: Uuid, id: Uuid) -> Result<bool, AppError> {
+        let result = sqlx::query("DELETE FROM reminders WHERE user_id = ? AND id = ?")
+            .bind(user_id.to_string())
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    pub async fn claim_due_reminders(
+        &self,
+        now: i64,
+        limit: u32,
+    ) -> Result<Vec<DueReminder>, AppError> {
+        let rows = sqlx::query(
+            "UPDATE reminders SET fired_at = ? \
+             WHERE id IN ( \
+               SELECT id FROM reminders \
+               WHERE fired_at IS NULL AND done_at IS NULL AND due_at <= ? \
+               ORDER BY due_at ASC LIMIT ? \
+             ) \
+             RETURNING id, user_id, message_id, chat_id, due_at",
+        )
+        .bind(now)
+        .bind(now)
+        .bind(i64::from(limit.clamp(1, 100)))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(due_reminder_from_row).collect()
+    }
+
+    /// Test hook: make a row due immediately without touching its status.
+    pub async fn force_scheduled_due(&self, id: Uuid, at: i64) -> Result<(), AppError> {
+        sqlx::query("UPDATE scheduled_messages SET send_at = ? WHERE id = ?")
+            .bind(at)
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Raw ciphertext for the at-rest test. Never used by a route.
+    pub async fn scheduled_text_ciphertext(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<(Option<String>, i64)>, AppError> {
+        let row = sqlx::query("SELECT text_enc, text_is_enc FROM scheduled_messages WHERE id = ?")
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref()
+            .map(|row| Ok((row.try_get("text_enc")?, row.try_get("text_is_enc")?)))
+            .transpose()
+    }
+
+    /// Process-wide row counts, used by the queue tests.
+    pub async fn scheduled_status_count(
+        &self,
+        user_id: Uuid,
+        status: ScheduledStatus,
+    ) -> Result<u32, AppError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM scheduled_messages WHERE user_id = ? AND status = ?",
+        )
+        .bind(user_id.to_string())
+        .bind(status.as_str())
+        .fetch_one(&self.pool)
+        .await?;
+        u32::try_from(count).map_err(|_| AppError::internal("scheduled count overflows u32"))
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Scheduled queue rows                                                      */
+/* ------------------------------------------------------------------------- */
+
+fn scheduled_from_row(
+    row: &sqlx::sqlite::SqliteRow,
+    user: &User,
+    key: Option<&UserKey>,
+) -> Result<ScheduledMessage, AppError> {
+    let id: String = row.try_get("id")?;
+    let id = parse_uuid_column(&id, "scheduled id")?;
+    let chat_id: String = row.try_get("chat_id")?;
+    let chat_id = parse_uuid_column(&chat_id, "scheduled chat id")?;
+    let text_enc: Option<String> = row.try_get("text_enc")?;
+    let text_is_enc: i64 = row.try_get("text_is_enc")?;
+    let text = decrypt_scheduled_field(
+        user,
+        key,
+        "scheduled.text",
+        id,
+        text_enc.as_deref(),
+        text_is_enc,
+    )?;
+    let media_ids_json: String = row.try_get("media_ids_json")?;
+    let media_ids: Vec<Uuid> = serde_json::from_str(&media_ids_json).map_err(|error| {
+        AppError::internal(format_args!("invalid scheduled media ids: {error}"))
+    })?;
+    let reply_to: Option<String> = row.try_get("reply_to")?;
+    let reply_to = reply_to
+        .as_deref()
+        .map(|value| parse_uuid_column(value, "scheduled reply id"))
+        .transpose()?;
+    let send_at: i64 = row.try_get("send_at")?;
+    let status: String = row.try_get("status")?;
+    let status = ScheduledStatus::parse(&status)
+        .ok_or_else(|| AppError::internal("invalid scheduled status"))?;
+    let attempts: i64 = row.try_get("attempts")?;
+    let message_id: Option<String> = row.try_get("message_id")?;
+    let message_id = message_id
+        .as_deref()
+        .map(|value| parse_uuid_column(value, "scheduled message id"))
+        .transpose()?;
+    let created_at: i64 = row.try_get("created_at")?;
+    let sent_ms: Option<i64> = row.try_get("sent_at")?;
+    Ok(ScheduledMessage {
+        id,
+        chat_id,
+        text,
+        media_ids,
+        reply_to,
+        thread_id: row.try_get("thread_id")?,
+        send_at: from_ms(send_at),
+        status,
+        attempts: u32::try_from(attempts).unwrap_or(0),
+        idempotency_key: row.try_get("idempotency_key")?,
+        message_id,
+        last_error: row.try_get("last_error")?,
+        created_at: from_ms(created_at),
+        sent_at: sent_ms.map(from_ms),
+    })
+}
+
+fn scheduled_claim_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<ScheduledClaim, AppError> {
+    let id: String = row.try_get("id")?;
+    let user_id: String = row.try_get("user_id")?;
+    let chat_id: String = row.try_get("chat_id")?;
+    let media_ids_json: String = row.try_get("media_ids_json")?;
+    let media_ids: Vec<Uuid> = serde_json::from_str(&media_ids_json).map_err(|error| {
+        AppError::internal(format_args!("invalid scheduled media ids: {error}"))
+    })?;
+    let reply_to: Option<String> = row.try_get("reply_to")?;
+    Ok(ScheduledClaim {
+        id: parse_uuid_column(&id, "scheduled id")?,
+        user_id: parse_uuid_column(&user_id, "scheduled user id")?,
+        chat_id: parse_uuid_column(&chat_id, "scheduled chat id")?,
+        text_enc: row.try_get("text_enc")?,
+        text_is_enc: row.try_get("text_is_enc")?,
+        media_ids,
+        reply_to: reply_to
+            .as_deref()
+            .map(|value| parse_uuid_column(value, "scheduled reply id"))
+            .transpose()?,
+        thread_id: row.try_get("thread_id")?,
+        send_at: row.try_get("send_at")?,
+        attempts: row.try_get("attempts")?,
+    })
+}
+
+fn reminder_from_row(
+    row: &sqlx::sqlite::SqliteRow,
+    user: &User,
+    key: Option<&UserKey>,
+) -> Result<Reminder, AppError> {
+    let id: String = row.try_get("id")?;
+    let id = parse_uuid_column(&id, "reminder id")?;
+    let message_id: String = row.try_get("message_id")?;
+    let chat_id: String = row.try_get("chat_id")?;
+    let note_enc: Option<String> = row.try_get("note_enc")?;
+    let note_is_enc: i64 = row.try_get("note_is_enc")?;
+    let note = decrypt_scheduled_field(
+        user,
+        key,
+        "reminder.note",
+        id,
+        note_enc.as_deref(),
+        note_is_enc,
+    )?;
+    let due_at: i64 = row.try_get("due_at")?;
+    let done_at: Option<i64> = row.try_get("done_at")?;
+    let fired_at: Option<i64> = row.try_get("fired_at")?;
+    let created_at: i64 = row.try_get("created_at")?;
+    Ok(Reminder {
+        id,
+        message_id: parse_uuid_column(&message_id, "reminder message id")?,
+        chat_id: parse_uuid_column(&chat_id, "reminder chat id")?,
+        note,
+        due_at: from_ms(due_at),
+        done_at: done_at.map(from_ms),
+        fired_at: fired_at.map(from_ms),
+        created_at: from_ms(created_at),
+    })
+}
+
+fn due_reminder_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<DueReminder, AppError> {
+    let id: String = row.try_get("id")?;
+    let user_id: String = row.try_get("user_id")?;
+    let message_id: String = row.try_get("message_id")?;
+    let chat_id: String = row.try_get("chat_id")?;
+    let due_at: i64 = row.try_get("due_at")?;
+    Ok(DueReminder {
+        id: parse_uuid_column(&id, "reminder id")?,
+        user_id: parse_uuid_column(&user_id, "reminder user id")?,
+        message_id: parse_uuid_column(&message_id, "reminder message id")?,
+        chat_id: parse_uuid_column(&chat_id, "reminder chat id")?,
+        due_at: from_ms(due_at),
+    })
+}
+
+fn parse_uuid_column(value: &str, label: &str) -> Result<Uuid, AppError> {
+    Uuid::parse_str(value)
+        .map_err(|error| AppError::internal(format_args!("invalid {label}: {error}")))
+}
+
+fn encrypt_scheduled_field(
+    user: &User,
+    key: Option<&UserKey>,
+    field: &str,
+    id: Uuid,
+    value: Option<&str>,
+) -> Result<(Option<String>, i64), AppError> {
+    let Some(value) = value else {
+        return Ok((None, 0));
+    };
+    match user.storage_mode {
+        StorageMode::Plain => Ok((Some(value.to_owned()), 0)),
+        StorageMode::Encrypted => {
+            let key = key.ok_or_else(|| AppError::locked("vault is locked; unlock to continue"))?;
+            let aad = crypto::aad(&user.username, field, &id.to_string());
+            Ok((Some(crypto::encrypt_field(key, &aad, value)), 1))
+        }
+    }
+}
+
+fn decrypt_scheduled_field(
+    user: &User,
+    key: Option<&UserKey>,
+    field: &str,
+    id: Uuid,
+    value: Option<&str>,
+    encrypted: i64,
+) -> Result<Option<String>, AppError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if encrypted == 0 {
+        return Ok(Some(value.to_owned()));
+    }
+    let key = key.ok_or_else(|| AppError::locked("vault is locked; unlock to continue"))?;
+    let aad = crypto::aad(&user.username, field, &id.to_string());
+    crypto::decrypt_field(key, &aad, value)
+        .map(Some)
+        .map_err(|error| AppError::internal(format_args!("could not decrypt {field}: {error}")))
 }
 
 /// Partial account update. Nullable fields use `Option<Option<_>>`: the outer
@@ -925,6 +1751,48 @@ const SERVER_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_bridge_accounts_user ON bridge_accounts(user_id)",
     "CREATE INDEX IF NOT EXISTS idx_bridge_accounts_user_source \
         ON bridge_accounts(user_id, source)",
+    "CREATE TABLE IF NOT EXISTS scheduled_messages (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        chat_id TEXT NOT NULL,
+        text_enc TEXT,
+        text_is_enc INTEGER NOT NULL DEFAULT 0,
+        media_ids_json TEXT NOT NULL DEFAULT '[]',
+        reply_to TEXT,
+        thread_id TEXT,
+        send_at INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        claimed_at INTEGER,
+        idempotency_key TEXT,
+        message_id TEXT,
+        last_error TEXT,
+        created_at INTEGER NOT NULL,
+        sent_at INTEGER
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_scheduled_messages_due \
+        ON scheduled_messages(status, send_at)",
+    "CREATE INDEX IF NOT EXISTS idx_scheduled_messages_user \
+        ON scheduled_messages(user_id, status, send_at)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_scheduled_messages_idempotency \
+        ON scheduled_messages(user_id, idempotency_key) \
+        WHERE idempotency_key IS NOT NULL",
+    "CREATE TABLE IF NOT EXISTS reminders (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        message_id TEXT NOT NULL,
+        chat_id TEXT NOT NULL,
+        note_enc TEXT,
+        note_is_enc INTEGER NOT NULL DEFAULT 0,
+        due_at INTEGER NOT NULL,
+        done_at INTEGER,
+        fired_at INTEGER,
+        created_at INTEGER NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_reminders_due \
+        ON reminders(due_at) WHERE fired_at IS NULL AND done_at IS NULL",
+    "CREATE INDEX IF NOT EXISTS idx_reminders_user \
+        ON reminders(user_id, done_at, due_at)",
 ];
 
 #[cfg(test)]

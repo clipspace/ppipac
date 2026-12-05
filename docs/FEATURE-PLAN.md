@@ -106,6 +106,7 @@ and indexing transcripts/OCR/media bytes. The response `mode` field is the
 degraded/healthy signal instead of a separate `index_state`.
 
 ## 2. Snooze, send later, reminders (8–10 days)
+Status: implemented on `beta` (server, web, mobile).
 **Outcome.** Hide a chat until “tonight”, “tomorrow 9am”, or a custom time.
 Compose now and send later from a clock menu; remind me about any message.
 Snoozed chats vanish from the inbox and return when due; scheduled items show
@@ -191,6 +192,12 @@ at-least-once and reuse remote ids. DST and “tomorrow 9am” need server-time
 presets. Non-goals: recurring/natural-language reminders, push, recurring sends,
 scheduled polls, >1 attachment, remote delivery guarantees.
 
+**Implementation notes.** The idempotency key is unique per `(user_id,
+idempotency_key)` rather than globally, so two users cannot collide. Reminders
+store `fired_at` so `reminder.due` fires at most once. The scheduler also
+requeues `blocked_locked` rows on each pass when the user's key is present, so
+an unlock is observed even if the unlock listener races the first tick.
+
 ## 3. Rules engine (inbox actions v1) (8–10 days) — shipped
 **Status (December 2026).** Landed server-first with contracts, web, mobile, and
 tests. Deviations from the original sketch: no `regex` crate (the matcher is
@@ -204,7 +211,6 @@ only matched runs. Actions v1 shipped as `add_label`, `remove_label`, `archive`,
 imports, local sends); forwarded copies carry `raw_metadata.rule_origin = <rule
 id>` so the same rule does not loop. Webhook signing and the retry queue are
 documented in `docs/API.md` and `docs/BETA-CONTRACT.md`.
-
 **Outcome.** Order rules like “Telegram + text contains invoice → label Finance,
 pin” or “any archived source + unknown sender → mute”. Rules run when messages
 arrive or are sent, and have a read-only preview over recent history.
