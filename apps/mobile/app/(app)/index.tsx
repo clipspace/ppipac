@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Pressable,
   RefreshControl,
@@ -11,6 +11,7 @@ import { FlashList } from "@shopify/flash-list";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ChatRowItem } from "@/components/chat-row";
+import { ScheduleSheet } from "@/components/schedule-sheet";
 import { SourceRail } from "@/components/source-rail";
 import { StatusStrip } from "@/components/status-sheet";
 import { AppText } from "@/components/ui/app-text";
@@ -20,18 +21,21 @@ import { Icon } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
+import { Sheet } from "@/components/ui/sheet";
 import { api, describeError } from "@/lib/api";
-import { chatMatchesFilters, SOURCE_IDS } from "@/lib/beta";
+import { chatMatchesFilters, normalizeChat, SOURCE_IDS } from "@/lib/beta";
 import { useChatPrefs, useDrafts } from "@/lib/local-prefs";
 import { normalizeChatRows } from "@/lib/message-cache";
 import { queryClient, queryKeys, useCachedData } from "@/lib/query";
 import { useRealtime } from "@/lib/realtime";
+import { updateChat } from "@/lib/sync";
 import { useAccounts } from "@/lib/use-beta";
 import { colors, fonts } from "@/lib/theme";
 import type { ChatRow, ChatSource } from "@/lib/types";
 import type { WhatsAppStatus } from "@ppipac/contracts";
+import { isSnoozed } from "@/lib/scheduling";
 
-type Filter = "all" | "unread" | "archived" | "starred";
+type Filter = "all" | "unread" | "archived" | "starred" | "snoozed";
 
 function SkeletonRows() {
   return (
@@ -68,6 +72,17 @@ export default function ChatListScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [actionRow, setActionRow] = useState<ChatRow | null>(null);
+  const [snoozeRow, setSnoozeRow] = useState<ChatRow | null>(null);
+  const [snoozeBusy, setSnoozeBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  // Snoozes expire on the device clock; re-render so a due chat returns.
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
 
   const accountNames = useMemo(() => {
     const map = new Map<string, string>();
@@ -91,6 +106,7 @@ export default function ChatListScreen() {
     () =>
       (rows ?? []).reduce(
         (sum, row) =>
+          !isSnoozed(row.chat, nowMs) &&
           chatMatchesFilters(row.chat, {
             source: sourceFilter,
             accountId: accountFilter,
@@ -99,13 +115,25 @@ export default function ChatListScreen() {
             : sum,
         0,
       ),
-    [accountFilter, rows, sourceFilter],
+    [accountFilter, nowMs, rows, sourceFilter],
+  );
+
+  const snoozedTotal = useMemo(
+    () => (rows ?? []).filter((row) => isSnoozed(row.chat, nowMs)).length,
+    [nowMs, rows],
   );
 
   const visible = useMemo(() => {
     const source = rows ?? [];
     const needle = query.trim().toLowerCase();
     const matching = source.filter((row) => {
+      const snoozed = isSnoozed(row.chat, nowMs);
+      if (filter === "snoozed") {
+        if (!snoozed) return false;
+      } else if (snoozed) {
+        // Snoozed chats leave the inbox; the Snoozed tab keeps them reachable.
+        return false;
+      }
       if (
         !chatMatchesFilters(row.chat, {
           source: sourceFilter,
@@ -140,6 +168,7 @@ export default function ChatListScreen() {
     accountFilter,
     accountNames,
     filter,
+    nowMs,
     prefs,
     query,
     rows,
@@ -153,12 +182,39 @@ export default function ChatListScreen() {
     [router],
   );
 
+  const snooze = useCallback(async (row: ChatRow, at: Date) => {
+    setSnoozeBusy(true);
+    setActionError(null);
+    try {
+      const updated = normalizeChat(await api.snoozeChat(row.chat.id, at.toISOString()));
+      if (updated) updateChat(updated);
+    } catch (cause) {
+      setActionError(describeError(cause));
+    } finally {
+      setSnoozeBusy(false);
+      setSnoozeRow(null);
+    }
+  }, []);
+
+  const unsnooze = useCallback(async (row: ChatRow) => {
+    setSnoozeBusy(true);
+    setActionError(null);
+    try {
+      const updated = normalizeChat(await api.unsnoozeChat(row.chat.id));
+      if (updated) updateChat(updated);
+    } catch (cause) {
+      setActionError(describeError(cause));
+    } finally {
+      setSnoozeBusy(false);
+    }
+  }, []);
+
   const refresh = useCallback(async () => {
     setRefreshing(true);
     setRefreshError(null);
     try {
       const [chats, whatsapp] = await Promise.all([
-        api.chats(),
+        api.chats({ include_snoozed: true }),
         api.whatsappStatus().catch(() => null),
       ]);
       queryClient.setQueryData(queryKeys.chats, normalizeChatRows(chats.chats));
@@ -182,6 +238,11 @@ export default function ChatListScreen() {
     <View style={styles.header}>
       <View style={styles.titleRow}>
         <AppText variant="title">Conversations</AppText>
+        <IconButton
+          icon="clock"
+          label="Scheduled messages and reminders"
+          onPress={() => router.push("/(app)/scheduled")}
+        />
         <IconButton
           icon="star"
           label="Saved messages"
@@ -279,7 +340,7 @@ export default function ChatListScreen() {
       </View>
 
       <View style={styles.filters} accessibilityRole="tablist">
-        {(["all", "unread", "archived", "starred"] as const).map((value) => {
+        {(["all", "unread", "archived", "starred", "snoozed"] as const).map((value) => {
           const active = filter === value;
           return (
             <Pressable
@@ -304,11 +365,18 @@ export default function ChatListScreen() {
                     ? "Unread"
                     : value === "archived"
                       ? "Archived"
-                      : "Starred"}
+                      : value === "starred"
+                        ? "Starred"
+                        : "Snoozed"}
               </AppText>
               {value === "unread" && unreadTotal > 0 ? (
                 <AppText variant="micro" color={colors.signal}>
                   {unreadTotal}
+                </AppText>
+              ) : null}
+              {value === "snoozed" && snoozedTotal > 0 ? (
+                <AppText variant="micro" color={colors.moss}>
+                  {snoozedTotal}
                 </AppText>
               ) : null}
             </Pressable>
@@ -370,7 +438,9 @@ export default function ChatListScreen() {
               ? "No archived conversations."
               : filter === "starred"
                 ? "No starred conversations."
-                : "No conversations match."
+                : filter === "snoozed"
+                  ? "Nothing snoozed."
+                  : "No conversations match."
         }
         body={
           filter === "unread"
@@ -379,7 +449,9 @@ export default function ChatListScreen() {
               ? "Archived chats stay on the server; this view has none."
               : filter === "starred"
                 ? "Star a conversation from its details sheet. Stars are device-local."
-                : `Nothing here matches “${query.trim()}”.`
+                : filter === "snoozed"
+                  ? "Long-press a conversation to snooze it. It returns when due."
+                  : `Nothing here matches “${query.trim()}”.`
         }
         action={
           <Button
@@ -415,6 +487,7 @@ export default function ChatListScreen() {
             <ChatRowItem
               row={item}
               onOpen={openChat}
+              onLongPress={setActionRow}
               accountName={
                 item.chat.account_id ? (accountNames.get(item.chat.account_id) ?? null) : null
               }
@@ -441,6 +514,104 @@ export default function ChatListScreen() {
         keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
         accessibilityLabel="Conversations"
+      />
+
+      <Sheet
+        visible={Boolean(actionRow)}
+        onClose={() => {
+          setActionRow(null);
+          setActionError(null);
+        }}
+      >
+        <AppText variant="section" numberOfLines={1}>
+          {actionRow?.chat.title ?? "Conversation"}
+        </AppText>
+        <Rule />
+        {actionRow ? (
+          <>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                const row = actionRow;
+                setActionRow(null);
+                if (row) openChat(row.chat.id);
+              }}
+              style={styles.actionRow}
+            >
+              <Icon name="chat" size={18} color={colors.ink} />
+              <AppText variant="body">Open conversation</AppText>
+            </Pressable>
+            <Rule />
+            {isSnoozed(actionRow.chat, nowMs) ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={snoozeBusy}
+                onPress={() => {
+                  const row = actionRow;
+                  setActionRow(null);
+                  if (row) void unsnooze(row);
+                }}
+                style={styles.actionRow}
+              >
+                <Icon name="clock" size={18} color={colors.ink} />
+                <AppText variant="body">Unsnooze</AppText>
+              </Pressable>
+            ) : (
+              <Pressable
+                accessibilityRole="button"
+                disabled={snoozeBusy}
+                onPress={() => {
+                  setSnoozeRow(actionRow);
+                  setActionRow(null);
+                }}
+                style={styles.actionRow}
+              >
+                <Icon name="clock" size={18} color={colors.ink} />
+                <AppText variant="body">Snooze…</AppText>
+              </Pressable>
+            )}
+            <Rule />
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                setActionRow(null);
+                router.push("/(app)/scheduled");
+              }}
+              style={styles.actionRow}
+            >
+              <Icon name="clock" size={18} color={colors.ink} />
+              <AppText variant="body">Scheduled messages</AppText>
+            </Pressable>
+            <Rule />
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                setActionRow(null);
+                router.push("/(app)/reminders");
+              }}
+              style={styles.actionRow}
+            >
+              <Icon name="bell" size={18} color={colors.ink} />
+              <AppText variant="body">Reminders</AppText>
+            </Pressable>
+            <Rule />
+          </>
+        ) : null}
+        {actionError ? <Notice tone="danger">{actionError}</Notice> : null}
+      </Sheet>
+      <ScheduleSheet
+        visible={Boolean(snoozeRow)}
+        onClose={() => setSnoozeRow(null)}
+        title="Snooze conversation"
+        subtitle={
+          snoozeRow
+            ? `${snoozeRow.chat.title} leaves the inbox and returns when due.`
+            : undefined
+        }
+        onPick={(at) => {
+          const row = snoozeRow;
+          if (row) void snooze(row, at);
+        }}
       />
     </Screen>
   );
@@ -486,6 +657,13 @@ const styles = StyleSheet.create({
     gap: 16,
     paddingHorizontal: 20,
     marginTop: 2,
+  },
+  actionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    minHeight: 52,
+    paddingHorizontal: 4,
   },
   filter: {
     minHeight: 44,

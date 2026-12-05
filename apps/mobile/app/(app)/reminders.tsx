@@ -1,0 +1,222 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { RefreshControl, ScrollView, StyleSheet, View } from "react-native";
+import { useRouter } from "expo-router";
+import type { Reminder } from "@ppipac/contracts";
+
+import { AppText } from "@/components/ui/app-text";
+import { IconButton, TextButton } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Notice } from "@/components/ui/notice";
+import { Rule } from "@/components/ui/rule";
+import { Screen } from "@/components/ui/screen";
+import { api, describeError } from "@/lib/api";
+import { formatDueTime, relativeDueTime } from "@/lib/scheduling";
+import { queryClient, queryKeys, useCachedData } from "@/lib/query";
+import { colors } from "@/lib/theme";
+
+export default function RemindersScreen() {
+  const router = useRouter();
+  const cached = useCachedData<Reminder[]>(queryKeys.reminders);
+  const [loading, setLoading] = useState(cached === undefined);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const load = useCallback(async (refresh = false) => {
+    if (refresh) setRefreshing(true);
+    else setLoading(true);
+    setError(null);
+    try {
+      const items = await api.reminders(true);
+      queryClient.setQueryData(queryKeys.reminders, items);
+    } catch (cause) {
+      setError(describeError(cause));
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const items = cached ?? [];
+  const open = useMemo(() => items.filter((item) => !item.done_at), [items]);
+  const done = useMemo(() => items.filter((item) => item.done_at), [items]);
+
+  async function replace(id: string, action: () => Promise<Reminder | null>) {
+    setBusyId(id);
+    setError(null);
+    try {
+      const next = await action();
+      queryClient.setQueryData<Reminder[]>(queryKeys.reminders, (current) => {
+        const list = current ?? [];
+        return next
+          ? list.map((item) => (item.id === next.id ? next : item))
+          : list.filter((item) => item.id !== id);
+      });
+    } catch (cause) {
+      setError(describeError(cause));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  function renderItem(reminder: Reminder) {
+    return (
+      <View key={reminder.id} style={styles.item}>
+        <AppText variant="body" numberOfLines={2}>
+          {reminder.note ?? "Message reminder"}
+        </AppText>
+        <AppText variant="meta">
+          {reminder.done_at
+            ? `Done ${formatDueTime(reminder.done_at)}`
+            : `${formatDueTime(reminder.due_at)} · ${relativeDueTime(reminder.due_at)}`}
+        </AppText>
+        <View style={styles.itemActions}>
+          {!reminder.done_at ? (
+            <TextButton
+              onPress={() =>
+                void replace(reminder.id, () =>
+                  api.updateReminder(reminder.id, { done: true }),
+                )
+              }
+            >
+              Done
+            </TextButton>
+          ) : (
+            <TextButton
+              onPress={() =>
+                void replace(reminder.id, () =>
+                  api.updateReminder(reminder.id, { done: false }),
+                )
+              }
+            >
+              Reopen
+            </TextButton>
+          )}
+          <TextButton
+            onPress={() =>
+              router.push({
+                pathname: "/(app)/chat/[id]",
+                params: { id: reminder.chat_id },
+              })
+            }
+          >
+            Open chat
+          </TextButton>
+          <TextButton
+            color={colors.danger}
+            onPress={() =>
+              void replace(reminder.id, async () => {
+                await api.deleteReminder(reminder.id);
+                return null;
+              })
+            }
+          >
+            Delete
+          </TextButton>
+        </View>
+        {busyId === reminder.id ? (
+          <AppText variant="micro" color={colors.moss}>
+            Updating…
+          </AppText>
+        ) : null}
+      </View>
+    );
+  }
+
+  return (
+    <Screen edges={["top"]}>
+      <View style={styles.header}>
+        <IconButton
+          icon="back"
+          label="Back"
+          onPress={() => {
+            if (router.canGoBack()) router.back();
+            else router.replace("/(app)");
+          }}
+        />
+        <AppText variant="section" style={styles.headerTitle}>
+          Reminders
+        </AppText>
+        <TextButton onPress={() => void load(true)} disabled={refreshing}>
+          Refresh
+        </TextButton>
+      </View>
+      <Rule />
+
+      <ScrollView
+        contentContainerStyle={styles.content}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => void load(true)}
+            tintColor={colors.moss}
+            colors={[colors.moss]}
+            progressBackgroundColor={colors.paper}
+          />
+        }
+        showsVerticalScrollIndicator={false}
+      >
+        <AppText variant="meta">
+          Reminders stay on this server and fire as an in-app notice. They never
+          send a message to the source network.
+        </AppText>
+
+        {error ? <Notice tone="danger">{error}</Notice> : null}
+
+        {loading && items.length === 0 ? (
+          <AppText variant="meta">Loading reminders…</AppText>
+        ) : items.length === 0 ? (
+          <EmptyState
+            title="No reminders."
+            body="Long-press a message and pick Remind me to add one."
+          />
+        ) : (
+          <>
+            {open.length > 0 ? (
+              <View style={styles.group}>
+                <AppText variant="label">Upcoming</AppText>
+                {open.map(renderItem)}
+              </View>
+            ) : null}
+            {done.length > 0 ? (
+              <View style={styles.group}>
+                <AppText variant="label">Done</AppText>
+                {done.map(renderItem)}
+              </View>
+            ) : null}
+          </>
+        )}
+      </ScrollView>
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 4,
+    minHeight: 54,
+  },
+  headerTitle: { flex: 1 },
+  content: { paddingHorizontal: 20, paddingTop: 18, paddingBottom: 40, gap: 16 },
+  group: { gap: 4 },
+  item: {
+    gap: 4,
+    paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.rule,
+  },
+  itemActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 14,
+    paddingTop: 2,
+  },
+});

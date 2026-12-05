@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, View } from "react-native";
 import type { ChatRow } from "@/lib/types";
 import { sourceLabel } from "@/lib/beta";
 import { chatPreview, formatRelativeTime, initials, truncate } from "@/lib/format";
+import { formatDueTime, isSnoozed } from "@/lib/scheduling";
 import { colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { Icon } from "./ui/icons";
@@ -11,6 +12,7 @@ import { Icon } from "./ui/icons";
 interface ChatRowItemProps {
   row: ChatRow;
   onOpen: (id: string) => void;
+  onLongPress?: (row: ChatRow) => void;
   accountName?: string | null;
   starred?: boolean;
   pinned?: boolean;
@@ -21,6 +23,7 @@ interface ChatRowItemProps {
 export const ChatRowItem = memo(function ChatRowItem({
   row,
   onOpen,
+  onLongPress,
   accountName,
   starred = false,
   pinned = false,
@@ -29,6 +32,7 @@ export const ChatRowItem = memo(function ChatRowItem({
 }: ChatRowItemProps) {
   const { chat, last_message } = row;
   const unread = chat.unread_count > 0;
+  const snoozed = isSnoozed(chat, Date.now());
   const preview = draft
     ? truncate(`Draft: ${draft}`, 90)
     : truncate(chatPreview(chat.last_message_preview, last_message), 90);
@@ -40,6 +44,9 @@ export const ChatRowItem = memo(function ChatRowItem({
     chat.kind === "channel" ? "Channel" : null,
     chat.archived ? "Archived" : null,
     chat.muted ? "Muted" : null,
+    snoozed && chat.snoozed_until
+      ? `Snoozed until ${formatDueTime(chat.snoozed_until)}`
+      : null,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -49,11 +56,13 @@ export const ChatRowItem = memo(function ChatRowItem({
   return (
     <Pressable
       onPress={open}
+      onLongPress={onLongPress ? () => onLongPress(row) : undefined}
+      delayLongPress={350}
       accessibilityRole="button"
       accessibilityLabel={`${chat.title}. ${context}. ${preview}.${time ? ` ${time}.` : ""}${
         unread ? ` ${chat.unread_count} unread.` : ""
       }${starred ? " Starred." : ""}`}
-      accessibilityHint="Opens this conversation"
+      accessibilityHint={onLongPress ? "Opens this conversation. Long press for actions." : "Opens this conversation"}
       style={({ pressed }) => [styles.row, pressed ? styles.pressed : null]}
     >
       <View style={styles.avatar} accessibilityElementsHidden importantForAccessibility="no">
@@ -111,6 +120,11 @@ export const ChatRowItem = memo(function ChatRowItem({
               {chat.muted ? (
                 <AppText variant="micro" style={styles.badgeText}>
                   Muted
+                </AppText>
+              ) : null}
+              {snoozed && chat.snoozed_until ? (
+                <AppText variant="micro" color={colors.signal} style={styles.badgeText}>
+                  Snoozed
                 </AppText>
               ) : null}
               {labels.slice(0, 3).map((label) => (

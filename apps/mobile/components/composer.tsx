@@ -17,6 +17,7 @@ import { AppText } from "./ui/app-text";
 import { Icon, type IconName } from "./ui/icons";
 import { IconButton, TextButton } from "./ui/button";
 import { Notice } from "./ui/notice";
+import { ScheduleSheet } from "./schedule-sheet";
 import type { BetaMessage, BetaMessageCreate } from "@/lib/types";
 
 interface ComposerProps {
@@ -28,6 +29,8 @@ interface ComposerProps {
   onCancelReply: () => void;
   onCancelEdit: () => void;
   onSend: (body: BetaMessageCreate) => void;
+  /** Queue the same message for later; absent when scheduling is unavailable. */
+  onSchedule?: (body: BetaMessageCreate, at: Date) => void;
   onEditSubmit: (text: string) => void;
   onTyping: () => void;
   onCreatePoll: () => void;
@@ -50,6 +53,7 @@ export function Composer({
   onCancelReply,
   onCancelEdit,
   onSend,
+  onSchedule,
   onEditSubmit,
   onTyping,
   onCreatePoll,
@@ -63,6 +67,7 @@ export function Composer({
   const [progress, setProgress] = useState(0);
   const [viewOnce, setViewOnce] = useState(false);
   const [attachMenu, setAttachMenu] = useState(false);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -114,6 +119,24 @@ export function Composer({
     }
   }
 
+  function buildBody(): BetaMessageCreate {
+    const trimmed = text.trim();
+    return {
+      ...(trimmed ? { text: trimmed } : {}),
+      ...(staged ? { media_ids: [staged.media.id] } : {}),
+      ...(replyTo ? { reply_to: replyTo.id } : {}),
+      ...(viewOnce && viewOnceAllowed ? { view_once: true } : {}),
+    } as BetaMessageCreate;
+  }
+
+  function clearDraft() {
+    setText("");
+    onTextChange?.("");
+    setStaged(null);
+    setViewOnce(false);
+    setError(null);
+  }
+
   function submit() {
     if (!canSend) return;
     const trimmed = text.trim();
@@ -124,19 +147,14 @@ export function Composer({
       return;
     }
 
-    const body = {
-      ...(trimmed ? { text: trimmed } : {}),
-      ...(staged ? { media_ids: [staged.media.id] } : {}),
-      ...(replyTo ? { reply_to: replyTo.id } : {}),
-      ...(viewOnce && viewOnceAllowed ? { view_once: true } : {}),
-    } as BetaMessageCreate;
+    onSend(buildBody());
+    clearDraft();
+  }
 
-    onSend(body);
-    setText("");
-    onTextChange?.("");
-    setStaged(null);
-    setViewOnce(false);
-    setError(null);
+  function schedule(at: Date) {
+    if (!canSend || !onSchedule) return;
+    onSchedule(buildBody(), at);
+    clearDraft();
   }
 
   const stagedIcon: IconName = staged?.media.kind === "video" ? "video" : "image";
@@ -288,6 +306,15 @@ export function Composer({
           selectionColor={colors.signal}
           editable={!uploading}
         />
+        {onSchedule && !editing ? (
+          <IconButton
+            icon="clock"
+            label="Send later"
+            color={colors.moss}
+            disabled={!canSend}
+            onPress={() => setScheduleOpen(true)}
+          />
+        ) : null}
         <Pressable
           onPress={submit}
           disabled={!canSend}
@@ -331,6 +358,14 @@ export function Composer({
           <Notice tone="danger">{error}</Notice>
         </View>
       ) : null}
+
+      <ScheduleSheet
+        visible={scheduleOpen}
+        onClose={() => setScheduleOpen(false)}
+        title="Send later"
+        subtitle={`${chatTitle} · the message stays encrypted until it is due.`}
+        onPick={schedule}
+      />
     </View>
   );
 }

@@ -42,6 +42,8 @@ export const queryKeys = {
   contacts: ["contacts"] as const,
   accounts: ["accounts"] as const,
   sources: ["sources"] as const,
+  scheduled: ["scheduled"] as const,
+  reminders: ["reminders"] as const,
 };
 
 export const queryClient = new QueryClient({
