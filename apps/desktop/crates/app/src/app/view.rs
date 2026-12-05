@@ -576,6 +576,7 @@ impl App {
         let chat_list = self.chat_list_view();
         let main = match self.workspace_view {
             WorkspaceView::Conversation => self.conversation_view(),
+            WorkspaceView::Saved => self.saved_view(),
             WorkspaceView::WhatsApp => self.whatsapp_view(),
             WorkspaceView::Accounts => self.accounts_view(),
             WorkspaceView::Settings => self.settings_view(),
@@ -907,6 +908,21 @@ impl App {
                     theme::MOSS,
                 ),
             ],
+            row![
+                button(label(
+                    format!("Saved messages · {}", self.starred.len()),
+                    10,
+                    theme::SIGNAL
+                ))
+                .padding(Padding::from([3, 4]))
+                .style(theme::ghost)
+                .on_press(Message::OpenSaved),
+                space().width(Length::Fill),
+                label("Ctrl+Shift+S", 9, theme::MOSS),
+            ]
+            .align_y(Alignment::Center)
+            .padding(Padding::from([2, 0])),
+            space().height(Length::Fixed(4.0)),
             if let Some(source) = &self.source_filter {
                 Element::from(
                     row![
@@ -1420,7 +1436,7 @@ impl App {
         let revealed = self.revealed.contains(&message.id);
         let opened = self.view_once_open.contains(&message.id)
             || self.view_once_opened.contains(&message.id);
-        let starred = self.starred.contains(&message.id);
+        let starred = self.is_starred(message);
         let caps = self.capabilities_for_message(message);
         let arrival = self
             .arrivals
@@ -3338,6 +3354,212 @@ impl App {
         ]
         .spacing(0)
         .max_width(760.0);
+
+        container(
+            scrollable(container(body).padding(Padding::from([30, 36])))
+                .height(Length::Fill)
+                .style(theme::scrollable_style),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::paper)
+        .into()
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Saved messages                                                        */
+    /* --------------------------------------------------------------------- */
+
+    fn saved_view(&self) -> Element<'_, Message> {
+        let mut body = column![
+            button(label("← Conversation", 10, theme::MOSS))
+                .padding(Padding::from([2, 4]))
+                .style(theme::ghost)
+                .on_press(Message::OpenConversation),
+            space().height(10),
+            label("Saved", 24, theme::INK),
+            space().height(Length::Fixed(6.0)),
+            reading(
+                "Messages you keep for later, across every source. Saving is local to your ppipac server and never tells the other network.",
+                15,
+                theme::MOSS
+            )
+            .width(Length::Fill),
+            space().height(Length::Fixed(10.0)),
+            label(
+                if self.saved_loading {
+                    "Reading saved messages…".to_owned()
+                } else {
+                    format!(
+                        "{} saved {}",
+                        self.saved_messages.len(),
+                        if self.saved_messages.len() == 1 {
+                            "message"
+                        } else {
+                            "messages"
+                        }
+                    )
+                },
+                11,
+                theme::MOSS
+            ),
+            space().height(Length::Fixed(16.0)),
+            hr(),
+            space().height(Length::Fixed(12.0)),
+        ]
+        .spacing(0)
+        .max_width(820.0);
+
+        if let Some(error) = &self.saved_error {
+            body = body.push(
+                column![
+                    medium("Saved messages could not load.", 16, theme::INK),
+                    space().height(Length::Fixed(4.0)),
+                    label(error.clone(), 11, theme::MOSS),
+                    space().height(Length::Fixed(10.0)),
+                    button(label("Try again", 11, theme::INK))
+                        .padding(Padding::from([5, 9]))
+                        .style(theme::secondary)
+                        .on_press(Message::OpenSaved),
+                ]
+                .spacing(0),
+            );
+        } else if self.saved_loading && self.saved_messages.is_empty() {
+            body = body.push(label("Reading saved messages…", 12, theme::MOSS));
+        } else if self.saved_messages.is_empty() {
+            body = body.push(
+                column![
+                    reading("Nothing saved yet.", 18, theme::INK),
+                    space().height(Length::Fixed(6.0)),
+                    label(
+                        "Open a conversation, use the message menu, and choose Star. Saved items then appear here with a jump back to their conversation.",
+                        12,
+                        theme::MOSS
+                    )
+                    .width(Length::Fill),
+                    space().height(Length::Fixed(12.0)),
+                    button(label("Refresh", 11, theme::INK))
+                        .padding(Padding::from([5, 9]))
+                        .style(theme::secondary)
+                        .on_press(Message::OpenSaved),
+                ]
+                .spacing(0),
+            );
+        } else {
+            for message in &self.saved_messages {
+                let chat = self
+                    .chats
+                    .iter()
+                    .find(|entry| entry.chat.id == message.chat_id)
+                    .map(|entry| &entry.chat);
+                let title = chat
+                    .map(|chat| chat.title.clone())
+                    .unwrap_or_else(|| "Unknown conversation".to_owned());
+                let source = chat
+                    .map(|chat| chat.source.clone())
+                    .unwrap_or_else(|| message.source.clone());
+                let sender = if message.is_outgoing() {
+                    "You".to_owned()
+                } else {
+                    chat.map(|chat| chat.title.clone())
+                        .unwrap_or_else(|| message.sender_id.clone())
+                };
+                let time = format_time(&message.timestamp);
+                let snippet = if message.deleted {
+                    "Deleted message — content is retained privately on your server.".to_owned()
+                } else {
+                    message
+                        .text
+                        .clone()
+                        .filter(|text| !text.trim().is_empty())
+                        .map(|text| truncate(&text, 180))
+                        .unwrap_or_else(|| "Attachment".to_owned())
+                };
+                let removing = self.saved_removing.as_deref() == Some(message.id.as_str());
+
+                let mut header = row![
+                    chip(source_short(&source), theme::MOSS, theme::PAPER),
+                    button(label(truncate(&title, 48), 13, theme::INK))
+                        .padding(Padding::from([2, 3]))
+                        .style(theme::ghost)
+                        .on_press(Message::SelectChat(message.chat_id.clone())),
+                    label(format!("· {sender}"), 10, theme::MOSS),
+                    space().width(Length::Fill),
+                    label(time, 10, theme::MOSS),
+                ]
+                .align_y(Alignment::Center)
+                .spacing(6);
+
+                header = if removing {
+                    header.push(label("Removing…", 10, theme::MOSS))
+                } else {
+                    header.push(
+                        button(label("★ Saved", 10, theme::SIGNAL))
+                            .padding(Padding::from([2, 4]))
+                            .style(theme::ghost)
+                            .on_press(Message::RemoveSaved(message.id.clone())),
+                    )
+                };
+
+                let mut entry = column![
+                    header,
+                    space().height(Length::Fixed(4.0)),
+                    text(snippet)
+                        .size(13.0)
+                        .font(ui_font())
+                        .color(theme::INK)
+                        .width(Length::Fill)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                ]
+                .spacing(0)
+                .width(Length::Fill);
+
+                if let Some(poll) = &message.poll {
+                    entry = entry.push(label(format!("Poll · {}", poll.question), 10, theme::MOSS));
+                }
+                if let Some(media) = &message.media {
+                    if !message.deleted {
+                        entry = entry.push(label(
+                            format!("{} attachment", media.kind),
+                            10,
+                            theme::MOSS,
+                        ));
+                    }
+                }
+
+                body = body.push(
+                    column![
+                        entry,
+                        space().height(Length::Fixed(10.0)),
+                        hr(),
+                        space().height(Length::Fixed(10.0)),
+                    ]
+                    .spacing(0),
+                );
+            }
+
+            if self.saved_next.is_some() {
+                body = body.push(
+                    row![
+                        space().width(Length::Fill),
+                        button(label(
+                            if self.saved_loading_more {
+                                "Loading…"
+                            } else {
+                                "Load older saved messages"
+                            },
+                            11,
+                            theme::INK
+                        ))
+                        .padding(Padding::from([5, 9]))
+                        .style(theme::secondary)
+                        .on_press(Message::LoadOlderSaved),
+                        space().width(Length::Fill),
+                    ]
+                    .align_y(Alignment::Center),
+                );
+            }
+        }
 
         container(
             scrollable(container(body).padding(Padding::from([30, 36])))

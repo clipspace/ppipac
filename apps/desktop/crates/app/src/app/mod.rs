@@ -20,8 +20,8 @@ use ppipac_desktop_core::models::{
     AuthResponse, BootstrapResponse, BridgeAccount, Capabilities, Chat, ChatMeta,
     ChatWithLastMessage, Contact, Health, LoginResponse, MediaRef, MediaResponse,
     Message as WireMessage, MessageCreate, MessagePage, Poll, PollActionResult, PollCreateRequest,
-    SessionResponse, SourceInfo, SourcesResponse, StorageMode, SyncResponse, User, Vault,
-    WhatsAppStatus, WsEvent,
+    SavedMessages, SessionResponse, SourceInfo, SourcesResponse, StorageMode, SyncResponse, User,
+    Vault, WhatsAppStatus, WsEvent,
 };
 use ppipac_desktop_core::realtime::{RealtimeEvent, RealtimeHandle};
 use ppipac_desktop_core::sync;
@@ -32,6 +32,7 @@ use crate::qr::QrCanvas;
 const TYPING_DEBOUNCE: Duration = Duration::from_millis(1500);
 const TYPING_TTL: Duration = Duration::from_secs(4);
 const TOAST_TTL: Duration = Duration::from_secs(7);
+const SAVED_PAGE_SIZE: u32 = 50;
 
 /* ------------------------------------------------------------------------- */
 /* Types                                                                     */
@@ -50,6 +51,7 @@ pub enum Screen {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceView {
     Conversation,
+    Saved,
     WhatsApp,
     Accounts,
     Settings,
@@ -258,6 +260,19 @@ pub enum Message {
     LoadOlder,
     SearchChanged(String),
     SetFilter(Filter),
+    OpenSaved,
+    SavedLoaded {
+        append: bool,
+        result: Result<SavedMessages, String>,
+    },
+    LoadOlderSaved,
+    RemoveSaved(String),
+    StarDone {
+        message_id: String,
+        previous: bool,
+        from_saved: bool,
+        result: Result<WireMessage, String>,
+    },
     // Composer
     ComposerAction(text_editor::Action),
     Send,
@@ -496,6 +511,12 @@ pub struct App {
     pub labels_input: String,
     pub starred: HashSet<String>,
     pub starred_chats: HashSet<String>,
+    pub saved_messages: Vec<WireMessage>,
+    pub saved_next: Option<u32>,
+    pub saved_loading: bool,
+    pub saved_loading_more: bool,
+    pub saved_error: Option<String>,
+    pub saved_removing: Option<String>,
     pub search_results: Vec<WireMessage>,
     pub thread_root: Option<String>,
     pub reaction_picker: Option<String>,
@@ -631,6 +652,12 @@ impl App {
             labels_input: String::new(),
             starred: HashSet::new(),
             starred_chats: HashSet::new(),
+            saved_messages: Vec::new(),
+            saved_next: None,
+            saved_loading: false,
+            saved_loading_more: false,
+            saved_error: None,
+            saved_removing: None,
             search_results: Vec::new(),
             thread_root: None,
             reaction_picker: None,
@@ -707,6 +734,9 @@ impl App {
     pub fn title(&self) -> String {
         match self.screen {
             Screen::Workspace => {
+                if self.workspace_view == WorkspaceView::Saved {
+                    return "Saved · ppipac".to_owned();
+                }
                 let name = self
                     .selected_chat
                     .as_ref()
@@ -1951,18 +1981,119 @@ impl App {
                 else {
                     return Task::none();
                 };
-                let starred = !self.starred.contains(&message_id);
-                let _ = self
-                    .cache
-                    .set_starred(&message_id, &message.chat_id, starred);
-                if starred {
-                    self.starred.insert(message_id);
-                    self.starred_chats.insert(message.chat_id);
+                let desired = !self.is_starred(&message);
+                self.set_star(message, desired, false)
+            }
+            Message::OpenSaved => self.open_saved(),
+            Message::SavedLoaded { append, result } => {
+                if append {
+                    self.saved_loading_more = false;
                 } else {
-                    self.starred.remove(&message_id);
-                    self.starred_chats.remove(&message.chat_id);
+                    self.saved_loading = false;
                 }
-                Task::none()
+                match result {
+                    Ok(page) => {
+                        self.saved_error = None;
+                        for message in &page.messages {
+                            let _ = self.cache.upsert_message(message);
+                            if message.starred {
+                                self.note_star(message);
+                            }
+                        }
+                        if append {
+                            merge_saved(&mut self.saved_messages, page.messages);
+                        } else {
+                            self.saved_messages = page.messages;
+                        }
+                        self.saved_next = page.next_offset.filter(|_| page.has_more);
+                        Task::none()
+                    }
+                    Err(error) => {
+                        if append {
+                            self.report_error(format!(
+                                "Could not load older saved messages. {error}"
+                            ));
+                        } else {
+                            self.saved_error = Some(error);
+                        }
+                        Task::none()
+                    }
+                }
+            }
+            Message::LoadOlderSaved => {
+                if self.saved_loading_more {
+                    return Task::none();
+                }
+                let (Some(offset), Some(api)) = (self.saved_next, self.api.clone()) else {
+                    return Task::none();
+                };
+                self.saved_loading_more = true;
+                Task::perform(
+                    async move {
+                        api.saved_messages(SAVED_PAGE_SIZE, offset)
+                            .await
+                            .map_err(|error| error.user_message())
+                    },
+                    |result| Message::SavedLoaded {
+                        append: true,
+                        result,
+                    },
+                )
+            }
+            Message::RemoveSaved(message_id) => {
+                let Some(message) = self
+                    .saved_messages
+                    .iter()
+                    .find(|message| message.id == message_id)
+                    .cloned()
+                    .or_else(|| self.cache.get_message(&message_id).ok().flatten())
+                else {
+                    return Task::none();
+                };
+                self.set_star(message, false, true)
+            }
+            Message::StarDone {
+                message_id,
+                previous,
+                from_saved,
+                result,
+            } => {
+                self.saved_removing = None;
+                match result {
+                    Ok(message) => {
+                        let starred = message.starred;
+                        let _ = self.cache.upsert_message(&message);
+                        if starred {
+                            self.note_star(&message);
+                        } else {
+                            self.note_unstar(&message_id);
+                            remove_saved_row(
+                                &mut self.saved_messages,
+                                &mut self.saved_next,
+                                &message_id,
+                            );
+                        }
+                        if from_saved && !starred {
+                            self.toast("Removed from saved.", ToastTone::Success);
+                        }
+                        Task::none()
+                    }
+                    Err(error) => {
+                        if let Ok(Some(mut message)) = self.cache.get_message(&message_id) {
+                            message.starred = previous;
+                            let _ = self.cache.upsert_message(&message);
+                        }
+                        if previous {
+                            if let Ok(Some(message)) = self.cache.get_message(&message_id) {
+                                self.note_star(&message);
+                            }
+                        } else {
+                            self.note_unstar(&message_id);
+                        }
+                        self.report_error(error);
+                        Task::none()
+                    }
+                }
             }
             Message::ExportConversation => self.export_conversation(),
             Message::ExportDone(result) => {
@@ -2702,6 +2833,12 @@ impl App {
         self.chat_meta.clear();
         self.starred.clear();
         self.starred_chats.clear();
+        self.saved_messages.clear();
+        self.saved_next = None;
+        self.saved_loading = false;
+        self.saved_loading_more = false;
+        self.saved_error = None;
+        self.saved_removing = None;
         self.search_results.clear();
         self.thread_root = None;
         self.poll_form = None;
@@ -2779,12 +2916,7 @@ impl App {
             .unwrap_or_default()
             .into_iter()
             .collect();
-        self.starred_chats.clear();
-        for message_id in &self.starred {
-            if let Ok(Some(message)) = self.cache.get_message(message_id) {
-                self.starred_chats.insert(message.chat_id);
-            }
-        }
+        self.recompute_starred_chats();
         if let Some(chat_id) = self.selected_chat.clone() {
             self.labels_input = self
                 .chat_meta
@@ -2792,6 +2924,120 @@ impl App {
                 .map(|meta| meta.labels.join(", "))
                 .unwrap_or_default();
         }
+    }
+
+    fn recompute_starred_chats(&mut self) {
+        self.starred_chats.clear();
+        for message_id in &self.starred {
+            if let Ok(Some(message)) = self.cache.get_message(message_id) {
+                self.starred_chats.insert(message.chat_id);
+            }
+        }
+    }
+
+    /// The message menu treats either the server flag or the local cache set
+    /// as starred, so a star from another client shows up even before the
+    /// cache table is rebuilt.
+    #[must_use]
+    pub fn is_starred(&self, message: &WireMessage) -> bool {
+        message.starred || self.starred.contains(&message.id)
+    }
+
+    fn note_star(&mut self, message: &WireMessage) {
+        let _ = self.cache.set_starred(&message.id, &message.chat_id, true);
+        self.starred.insert(message.id.clone());
+        self.starred_chats.insert(message.chat_id.clone());
+        if let Some(row) = self.messages.iter_mut().find(|row| row.id == message.id) {
+            row.starred = true;
+        }
+        if let Some(row) = self
+            .saved_messages
+            .iter_mut()
+            .find(|row| row.id == message.id)
+        {
+            row.starred = true;
+        }
+    }
+
+    fn note_unstar(&mut self, message_id: &str) {
+        self.starred.remove(message_id);
+        let _ = self.cache.set_starred(message_id, "", false);
+        if let Ok(Some(mut message)) = self.cache.get_message(message_id) {
+            message.starred = false;
+            let _ = self.cache.upsert_message(&message);
+        }
+        if let Some(row) = self.messages.iter_mut().find(|row| row.id == message_id) {
+            row.starred = false;
+        }
+        if let Some(row) = self
+            .saved_messages
+            .iter_mut()
+            .find(|row| row.id == message_id)
+        {
+            row.starred = false;
+        }
+        self.recompute_starred_chats();
+    }
+
+    fn set_star(&mut self, message: WireMessage, starred: bool, from_saved: bool) -> Task<Message> {
+        let Some(api) = self.api.clone() else {
+            self.toast("Set a server URL first.", ToastTone::Error);
+            return Task::none();
+        };
+        let previous = !starred;
+        let mut optimistic = message.clone();
+        optimistic.starred = starred;
+        let _ = self.cache.upsert_message(&optimistic);
+        if starred {
+            self.note_star(&optimistic);
+        } else {
+            self.note_unstar(&optimistic.id);
+        }
+        if from_saved && !starred {
+            self.saved_removing = Some(optimistic.id.clone());
+        }
+        let message_id = optimistic.id;
+        let task_id = message_id.clone();
+        Task::perform(
+            async move {
+                api.set_starred(&message_id, starred)
+                    .await
+                    .map_err(|error| error.user_message())
+            },
+            move |result| Message::StarDone {
+                message_id: task_id,
+                previous,
+                from_saved,
+                result,
+            },
+        )
+    }
+
+    fn open_saved(&mut self) -> Task<Message> {
+        self.workspace_view = WorkspaceView::Saved;
+        self.search_focused = false;
+        self.close_drawer();
+        self.saved_loading = true;
+        self.saved_loading_more = false;
+        self.saved_error = None;
+        self.saved_removing = None;
+        self.saved_next = None;
+        let Some(api) = self.api.clone() else {
+            self.saved_loading = false;
+            self.saved_error = Some("Set a server URL first.".to_owned());
+            return Task::none();
+        };
+        Task::perform(
+            async move {
+                api.saved_messages(SAVED_PAGE_SIZE, 0)
+                    .await
+                    .map_err(|error| error.user_message())
+            },
+            |result| Message::SavedLoaded {
+                append: false,
+                result,
+            },
+        )
     }
 
     pub fn chat_meta_for(&self, chat_id: &str) -> ChatMeta {
@@ -3598,9 +3844,18 @@ impl App {
                 self.reload_chats();
                 Task::none()
             }
-            WsEvent::MessageUpdated(_)
-            | WsEvent::MessageDeleted { .. }
-            | WsEvent::Receipt { .. } => {
+            WsEvent::MessageUpdated(message) => {
+                if message.starred {
+                    self.note_star(&message);
+                } else {
+                    self.note_unstar(&message.id);
+                    remove_saved_row(&mut self.saved_messages, &mut self.saved_next, &message.id);
+                }
+                self.reload_selected_messages();
+                self.reload_chats();
+                self.ensure_media()
+            }
+            WsEvent::MessageDeleted { .. } | WsEvent::Receipt { .. } => {
                 self.reload_selected_messages();
                 self.reload_chats();
                 self.ensure_media()
@@ -3742,6 +3997,7 @@ impl App {
                 {
                     match text.to_lowercase().as_str() {
                         "l" => return self.update(Message::LockNow),
+                        "s" if modifiers.shift() => return self.update(Message::OpenSaved),
                         "k" => {
                             self.search_focused = true;
                             return Task::none();
@@ -3824,6 +4080,28 @@ impl App {
 /* ------------------------------------------------------------------------- */
 /* Free helpers                                                              */
 /* ------------------------------------------------------------------------- */
+
+/// Append a page of saved messages without repeating ids already on screen.
+fn merge_saved(existing: &mut Vec<WireMessage>, page: Vec<WireMessage>) {
+    let mut seen: HashSet<String> = existing.iter().map(|message| message.id.clone()).collect();
+    for message in page {
+        if seen.insert(message.id.clone()) {
+            existing.push(message);
+        }
+    }
+}
+
+/// Removing an already-loaded row shifts every later offset by one.
+fn remove_saved_row(
+    messages: &mut Vec<WireMessage>,
+    next_offset: &mut Option<u32>,
+    message_id: &str,
+) {
+    if let Some(index) = messages.iter().position(|message| message.id == message_id) {
+        messages.remove(index);
+        *next_offset = next_offset.map(|offset| offset.saturating_sub(1));
+    }
+}
 
 async fn load_media_bytes(
     api: &ApiClient,
@@ -3935,4 +4213,65 @@ fn activity_key(entry: &ChatWithLastMessage) -> &str {
         .map(|message| message.timestamp.as_str())
         .or(entry.chat.last_message_at.as_deref())
         .unwrap_or("")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn saved(id: &str) -> WireMessage {
+        WireMessage {
+            id: id.to_owned(),
+            chat_id: "c1".to_owned(),
+            sender_id: "alice".to_owned(),
+            direction: "incoming".to_owned(),
+            kind: "text".to_owned(),
+            text: Some(format!("Saved {id}")),
+            media: None,
+            timestamp: "2026-12-03T12:00:00Z".to_owned(),
+            edited_at: None,
+            deleted: false,
+            deleted_at: None,
+            deleted_reason: None,
+            view_once: false,
+            viewed_at: None,
+            expires_at: None,
+            reply_to: None,
+            reactions: Vec::new(),
+            poll: None,
+            thread_id: None,
+            source: "local".to_owned(),
+            account_id: None,
+            status: "sent".to_owned(),
+            starred: true,
+            raw_metadata: None,
+        }
+    }
+
+    #[test]
+    fn merging_saved_pages_deduplicates_by_id() {
+        let mut existing = vec![saved("m1"), saved("m2")];
+        merge_saved(&mut existing, vec![saved("m2"), saved("m3")]);
+        assert_eq!(
+            existing
+                .iter()
+                .map(|message| message.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["m1", "m2", "m3"]
+        );
+    }
+
+    #[test]
+    fn removing_a_saved_row_shifts_the_next_offset() {
+        let mut messages = vec![saved("m1"), saved("m2")];
+        let mut next_offset = Some(5);
+        remove_saved_row(&mut messages, &mut next_offset, "m1");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(next_offset, Some(4));
+
+        let mut none = None;
+        remove_saved_row(&mut messages, &mut none, "m2");
+        assert!(messages.is_empty());
+        assert_eq!(none, None);
+    }
 }
