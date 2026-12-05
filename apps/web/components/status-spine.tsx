@@ -8,7 +8,14 @@ import { useConnections } from "@/components/connections-provider";
 import { useAuth } from "@/components/providers";
 import { useRealtime } from "@/components/realtime-provider";
 import { Modal } from "@/components/ui/dialog";
-import { BridgeIcon, LockIcon, SettingsIcon, StarIcon, SyncIcon } from "@/components/ui/icons";
+import {
+  BridgeIcon,
+  LockIcon,
+  RulesIcon,
+  SettingsIcon,
+  StarIcon,
+  SyncIcon,
+} from "@/components/ui/icons";
 import type { BridgeAccount } from "@/lib/beta";
 import { initials } from "@/lib/format";
 import type { RealtimeConnection } from "@/lib/ws";
@@ -199,6 +206,15 @@ export function StatusSpine({ onLock }: { onLock: () => void }) {
         <span className="text-[10px] leading-none">Saved</span>
       </Link>
 
+      <Link
+        href="/app/rules"
+        className="flex w-full flex-col items-center gap-1 px-1 py-2 text-spine-soft hover:text-spine-ink focus-visible:outline-spine-signal"
+        aria-label="Automation rules"
+      >
+        <RulesIcon className="h-4 w-4" />
+        <span className="text-[10px] leading-none">Rules</span>
+      </Link>
+
       <div className="relative flex flex-1 flex-col items-center">
         <span className="spine-hairline" aria-hidden="true" />
         <div className="relative z-10 flex w-full flex-col">
@@ -307,6 +323,13 @@ export function MobileBar({ onOpenStatus }: { onOpenStatus: () => void }) {
           aria-label="Saved messages"
         >
           <StarIcon className="h-5 w-5" />
+        </Link>
+        <Link
+          href="/app/rules"
+          className="grid h-11 w-11 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink"
+          aria-label="Automation rules"
+        >
+          <RulesIcon className="h-5 w-5" />
         </Link>
         <Link
           href="/app/sources"

@@ -31,13 +31,15 @@ use crate::bridge::{
 };
 use crate::crypto;
 use crate::db::BridgeAccountUpdate;
+use crate::engine::ActionServices;
 use crate::error::AppError;
 use crate::models::{
     now, AccountStatus, BridgeAccount, Capabilities, Chat, ChatKind, ChatWithLastMessage, Contact,
     DeliveryStatus, Direction, InstanceSettings, Media, MediaKind, MediaRef, Message, MessageKind,
     NewChat, NewContact, NewMedia, NewMessage, NewPoll, Poll, PollOption, Source, StorageMode,
-    UserRole, WhatsAppConnectionState, WhatsAppStatus,
+    User, UserRole, WhatsAppConnectionState, WhatsAppStatus,
 };
+use crate::rules::{self, ActionSet, ConditionSet, Rule, RuleDraft, RulePatch, RuleRun};
 use crate::state::AppState;
 use crate::storage::{atomic_write_private, UserPaths, UserStorage};
 use crate::ws;
@@ -106,6 +108,15 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/chats/{id}/polls", post(create_chat_poll))
         .route("/chats/{id}/export", get(export_chat))
         .route("/search", get(search_messages))
+        .route("/rules", get(list_rules).post(create_rule))
+        .route("/rules/preview", post(preview_rules))
+        .route("/rules/reorder", post(reorder_rules))
+        .route(
+            "/rules/{id}",
+            get(get_rule).patch(patch_rule).delete(delete_rule),
+        )
+        .route("/rules/{id}/enable", post(enable_rule))
+        .route("/rules/{id}/runs", get(list_rule_runs))
         .route(
             "/messages/{id}",
             axum::routing::patch(edit_message).delete(delete_message),
@@ -1239,6 +1250,15 @@ async fn send_message(
     if let Some(poll) = &message.poll {
         broadcast_poll(&state, session.user.id, &message, poll);
     }
+    let services = ActionServices::from_state(&state);
+    if let Err(error) = state
+        .rules
+        .evaluate_message(&storage, &session.user, &message, &services)
+        .await
+    {
+        tracing::warn!(code = error.code(), "rule evaluation failed");
+    }
+    let chat = load_chat(&storage, chat.id).await?;
     broadcast_chat(&state, &storage, session.user.id, chat).await?;
     Ok((StatusCode::CREATED, Json(message)))
 }
@@ -2045,6 +2065,288 @@ async fn search_messages(
     Ok(Json(SearchResponse { messages }))
 }
 
+/* ------------------------------------------------------------------------- */
+/* Rules                                                                     */
+/* ------------------------------------------------------------------------- */
+
+#[derive(Debug, Serialize)]
+struct RulesResponse {
+    rules: Vec<Rule>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RuleInput {
+    name: String,
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default)]
+    position: Option<i64>,
+    conditions: Value,
+    actions: Value,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct RulePatchInput {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    position: Option<i64>,
+    #[serde(default)]
+    conditions: Option<Value>,
+    #[serde(default)]
+    actions: Option<Value>,
+}
+
+fn validate_rule_name(name: &str) -> Result<(), AppError> {
+    if name.trim().is_empty() || name.chars().count() > 120 {
+        return Err(AppError::bad_request("rule name must be 1-120 characters"));
+    }
+    Ok(())
+}
+
+async fn list_rules(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+) -> Result<Json<RulesResponse>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    Ok(Json(RulesResponse {
+        rules: storage.list_rules().await?,
+    }))
+}
+
+async fn create_rule(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Json(input): Json<RuleInput>,
+) -> Result<(StatusCode, Json<Rule>), AppError> {
+    let name = input.name.trim();
+    validate_rule_name(name)?;
+    rules::validate_rule_document(&input.conditions, &input.actions)?;
+    let storage = state.storage_for(&session.user).await?;
+    let rule = storage
+        .create_rule(RuleDraft {
+            name: name.to_owned(),
+            enabled: input.enabled,
+            position: input.position,
+            conditions: input.conditions,
+            actions: input.actions,
+        })
+        .await?;
+    state.rules.invalidate(session.user.id).await;
+    Ok((StatusCode::CREATED, Json(rule)))
+}
+
+async fn get_rule(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Rule>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    storage
+        .get_rule(id)
+        .await?
+        .map(Json)
+        .ok_or_else(|| AppError::not_found("rule not found"))
+}
+
+async fn patch_rule(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<RulePatchInput>,
+) -> Result<Json<Rule>, AppError> {
+    if let Some(name) = input.name.as_deref() {
+        validate_rule_name(name)?;
+    }
+    if let Some(conditions) = &input.conditions {
+        rules::parse_conditions(conditions)?;
+    }
+    if let Some(actions) = &input.actions {
+        rules::parse_actions(actions)?;
+    }
+    let storage = state.storage_for(&session.user).await?;
+    let patch = RulePatch {
+        name: input.name.map(|name| name.trim().to_owned()),
+        enabled: input.enabled,
+        position: input.position,
+        conditions: input.conditions,
+        actions: input.actions,
+    };
+    let rule = storage.update_rule(id, patch).await?;
+    state.rules.invalidate(session.user.id).await;
+    Ok(Json(rule))
+}
+
+async fn enable_rule(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<EnableRuleInput>,
+) -> Result<Json<Rule>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let rule = storage
+        .update_rule(
+            id,
+            RulePatch {
+                enabled: Some(input.enabled),
+                ..RulePatch::default()
+            },
+        )
+        .await?;
+    state.rules.invalidate(session.user.id).await;
+    Ok(Json(rule))
+}
+
+#[derive(Debug, Deserialize)]
+struct EnableRuleInput {
+    enabled: bool,
+}
+
+async fn delete_rule(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    if !storage.delete_rule(id).await? {
+        return Err(AppError::not_found("rule not found"));
+    }
+    state.rules.invalidate(session.user.id).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+struct ReorderRulesInput {
+    ids: Vec<Uuid>,
+}
+
+async fn reorder_rules(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Json(input): Json<ReorderRulesInput>,
+) -> Result<Json<Value>, AppError> {
+    if input.ids.len() > rules::MAX_RULES {
+        return Err(AppError::bad_request("too many rule ids"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    if input.ids.iter().any(|id| !seen.insert(*id)) {
+        return Err(AppError::bad_request("duplicate rule id"));
+    }
+    let storage = state.storage_for(&session.user).await?;
+    // Validate ownership before writing any position.
+    for id in &input.ids {
+        if storage.get_rule(*id).await?.is_none() {
+            return Err(AppError::not_found("rule not found"));
+        }
+    }
+    storage.reorder_rules(&input.ids).await?;
+    state.rules.invalidate(session.user.id).await;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn list_rule_runs(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Query(query): Query<RuleRunsQuery>,
+) -> Result<Json<RuleRunsResponse>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    if storage.get_rule(id).await?.is_none() {
+        return Err(AppError::not_found("rule not found"));
+    }
+    Ok(Json(RuleRunsResponse {
+        runs: storage
+            .list_rule_runs(id, query.limit.unwrap_or(50))
+            .await?,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+struct RuleRunsQuery {
+    limit: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+struct RuleRunsResponse {
+    runs: Vec<RuleRun>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RulePreviewInput {
+    conditions: Value,
+    #[serde(default)]
+    actions: Option<Value>,
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+struct RulePreviewResponse {
+    sampled: u32,
+    matched: u32,
+    samples: Vec<RulePreviewSample>,
+}
+
+#[derive(Debug, Serialize)]
+struct RulePreviewSample {
+    message_id: Uuid,
+    chat_id: Uuid,
+    chat_title: String,
+    sender: String,
+    preview: String,
+    timestamp: DateTime<Utc>,
+    actions: Vec<String>,
+}
+
+async fn preview_rules(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Json(input): Json<RulePreviewInput>,
+) -> Result<Json<RulePreviewResponse>, AppError> {
+    let conditions: ConditionSet = rules::parse_conditions(&input.conditions)?;
+    let actions: Option<ActionSet> = input
+        .actions
+        .as_ref()
+        .map(rules::parse_actions)
+        .transpose()?;
+    let limit = input.limit.unwrap_or(50).clamp(1, 200);
+    let storage = state.storage_for(&session.user).await?;
+    let recent = storage.recent_messages(limit).await?;
+    let mut samples = Vec::new();
+    for item in &recent {
+        let context = rules::MatchContext {
+            message: &item.message,
+            chat: &item.chat,
+        };
+        if !rules::matches(&conditions, &context) {
+            continue;
+        }
+        samples.push(RulePreviewSample {
+            message_id: item.message.id,
+            chat_id: item.chat.id,
+            chat_title: item.chat.title.clone(),
+            sender: item.message.sender_id.clone(),
+            preview: message_preview(&item.message).unwrap_or_default(),
+            timestamp: item.message.timestamp,
+            actions: actions
+                .as_ref()
+                .map(|actions| actions.actions.iter().map(rules::Action::audit).collect())
+                .unwrap_or_default(),
+        });
+    }
+    Ok(Json(RulePreviewResponse {
+        sampled: u32::try_from(recent.len()).unwrap_or(u32::MAX),
+        matched: u32::try_from(samples.len()).unwrap_or(u32::MAX),
+        samples,
+    }))
+}
+
 #[derive(Debug, Deserialize)]
 struct ExportQuery {
     format: Option<String>,
@@ -2367,6 +2669,15 @@ async fn forward_message(
         }
     };
     broadcast_message(&state, session.user.id, "message.new", &message);
+    let services = ActionServices::from_state(&state);
+    if let Err(error) = state
+        .rules
+        .evaluate_message(&storage, &session.user, &message, &services)
+        .await
+    {
+        tracing::warn!(code = error.code(), "rule evaluation failed");
+    }
+    let target = load_chat(&storage, target.id).await?;
     broadcast_chat(&state, &storage, session.user.id, target).await?;
     Ok((StatusCode::CREATED, Json(message)))
 }
@@ -3260,7 +3571,7 @@ async fn bridge_events(
         }
         "message" => {
             let data = parse_event_data::<MessageEvent>(envelope.data, "message")?;
-            handle_bridge_message(&state, &storage, user_id, data, context).await?;
+            handle_bridge_message(&state, &storage, &user, data, context).await?;
         }
         "message_update" => {
             let data = parse_event_data::<MessageUpdateEvent>(envelope.data, "message_update")?;
@@ -3372,10 +3683,11 @@ struct ConnectionEvent {
 async fn handle_bridge_message(
     state: &AppState,
     storage: &UserStorage,
-    user_id: Uuid,
+    user: &User,
     event: MessageEvent,
     context: EventContext,
 ) -> Result<(), AppError> {
+    let user_id = user.id;
     let chat = upsert_chat_event(storage, &event.chat, context).await?;
 
     if storage
@@ -3448,10 +3760,23 @@ async fn handle_bridge_message(
         .await?;
 
     let historical = event.message.historical;
+    if !historical && event.message.direction == Direction::Incoming {
+        storage.increment_unread(chat.id).await?;
+    }
+
+    // Rules run for every ingested message, including historical imports and
+    // outgoing bridge echoes. A failed evaluation is logged by code and never
+    // drops the message.
+    let services = ActionServices::from_state(state);
+    if let Err(error) = state
+        .rules
+        .evaluate_message(storage, user, &message, &services)
+        .await
+    {
+        tracing::warn!(code = error.code(), "rule evaluation failed");
+    }
+
     if !historical {
-        if event.message.direction == Direction::Incoming {
-            storage.increment_unread(chat.id).await?;
-        }
         broadcast_message(state, user_id, "message.new", &message);
         if let Some(poll) = &message.poll {
             broadcast_poll(state, user_id, &message, poll);
@@ -8039,5 +8364,595 @@ mod tests {
         let stored = load_message(&storage, message.id).await.expect("message");
         assert_eq!(stored.reactions.len(), 1, "{:?}", stored.reactions);
         assert_eq!(stored.reactions[0].sender_id, "other@example");
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Rules engine                                                          */
+    /* --------------------------------------------------------------------- */
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn rule_request(name: &str, conditions: Value, actions: Value) -> Value {
+        json!({
+            "name": name,
+            "enabled": true,
+            "conditions": conditions,
+            "actions": actions,
+        })
+    }
+
+    async fn create_rule_api(server: &TestServer, token: &str, body: Value) -> (StatusCode, Value) {
+        server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/rules",
+                &body,
+                Some(token),
+            ))
+            .await
+    }
+
+    fn message_event(user_id: Uuid, chat_remote: &str, message_remote: &str, text: &str) -> Value {
+        json!({
+            "type": "message",
+            "user_id": user_id,
+            "event_id": format!("evt-{message_remote}"),
+            "timestamp": "2026-12-02T18:00:00Z",
+            "data": {
+                "chat": {
+                    "remote_id": chat_remote,
+                    "title": "Billing",
+                    "kind": "direct",
+                },
+                "message": {
+                    "remote_id": message_remote,
+                    "sender_remote_id": "bob",
+                    "sender_name": "Bob",
+                    "timestamp": "2026-12-02T18:00:00Z",
+                    "direction": "incoming",
+                    "kind": "text",
+                    "text": text,
+                }
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn rules_crud_ownership_and_validation() {
+        let server = TestServer::new().await;
+        let (token, _user) = setup_plain(&server, "https://chat.example.com/", 2, "alice").await;
+        let (bob_token, _bob) = register_plain(&server, "bob").await;
+
+        let (status, created) = create_rule_api(
+            &server,
+            &token,
+            rule_request(
+                "Invoice",
+                json!({"version": 1, "all": [
+                    {"field": "source", "op": "eq", "value": "whatsapp"},
+                    {"field": "text", "op": "contains", "value": "invoice"}
+                ]}),
+                json!({"version": 1, "actions": [{"type": "add_label", "label": "Finance"}]}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let rule_id = created["id"].as_str().expect("rule id").to_owned();
+
+        let (status, list) = server.json(get_request("/api/v1/rules", &token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(list["rules"].as_array().expect("rules").len(), 1);
+
+        let (status, fetched) = server
+            .json(get_request(&format!("/api/v1/rules/{rule_id}"), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(fetched["name"], "Invoice");
+
+        let (status, patched) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/rules/{rule_id}"),
+                &json!({"name": "Invoices", "enabled": false}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{patched}");
+        assert_eq!(patched["name"], "Invoices");
+        assert_eq!(patched["enabled"], false);
+
+        let (status, enabled) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/rules/{rule_id}/enable"),
+                &json!({"enabled": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(enabled["enabled"], true);
+
+        // A different user's storage cannot see, edit, or delete the row.
+        let (status, _) = server
+            .json(get_request(&format!("/api/v1/rules/{rule_id}"), &bob_token))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/rules/{rule_id}"),
+                &json!({"name": "Stolen"}),
+                Some(&bob_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = server
+            .json(json_request(
+                Method::DELETE,
+                &format!("/api/v1/rules/{rule_id}"),
+                &json!({}),
+                Some(&bob_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, body) = create_rule_api(
+            &server,
+            &token,
+            rule_request(
+                "Bad",
+                json!({"all": [{"field": "text", "op": "regex", "value": "x"}]}),
+                json!({"actions": []}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+        let (status, _) = server
+            .json(json_request(
+                Method::DELETE,
+                &format!("/api/v1/rules/{rule_id}"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = server
+            .json(get_request(&format!("/api/v1/rules/{rule_id}"), &token))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn rule_preview_matches_recent_messages_without_mutating() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "alice").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Preview").await;
+        seed_message(&storage, chat.id, "preview-1", "please review the invoice").await;
+
+        let (status, preview) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/rules/preview",
+                &json!({
+                    "conditions": {"all": [
+                        {"field": "text", "op": "contains", "value": "invoice"}
+                    ]},
+                    "actions": {"actions": [{"type": "add_label", "label": "Finance"}]},
+                    "limit": 10
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        assert_eq!(preview["matched"], 1);
+        assert_eq!(preview["samples"][0]["actions"][0], "add_label:Finance");
+
+        let chat = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert!(chat.labels.is_empty(), "{:?}", chat.labels);
+        assert_eq!(storage.list_rules().await.expect("rules").len(), 0);
+    }
+
+    #[tokio::test]
+    async fn bridge_ingest_runs_a_rule_once_for_duplicate_events() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "alice").await;
+
+        let (status, rule) = create_rule_api(
+            &server,
+            &token,
+            rule_request(
+                "Invoice",
+                json!({"all": [
+                    {"field": "source", "op": "eq", "value": "whatsapp"},
+                    {"field": "text", "op": "contains", "value": "invoice"},
+                    {"field": "has_media", "op": "eq", "value": false}
+                ]}),
+                json!({"actions": [
+                    {"type": "add_label", "label": "Finance"},
+                    {"type": "pin"},
+                    {"type": "mark_read"}
+                ]}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{rule}");
+        let rule_id = rule["id"].as_str().expect("rule id").to_owned();
+
+        let first = message_event(user.id, "wa-chat-1", "wa-msg-1", "Invoice 42");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/internal/bridge/events",
+                &first,
+                Some(&server.state.config.bridge_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // Same payload with a fresh event id: the message row is de-duplicated
+        // before evaluation, so the rule still runs once.
+        let second = message_event(user.id, "wa-chat-1", "wa-msg-1", "Invoice 42");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/internal/bridge/events",
+                &second,
+                Some(&server.state.config.bridge_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .get_chat_by_remote_id_scoped("wa-chat-1", None)
+            .await
+            .expect("chat")
+            .expect("row");
+        assert_eq!(chat.labels, vec!["Finance".to_owned()]);
+        assert!(chat.pinned);
+        assert_eq!(chat.unread_count, 0);
+
+        let (status, runs) = server
+            .json(get_request(
+                &format!("/api/v1/rules/{rule_id}/runs"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{runs}");
+        let runs = runs["runs"].as_array().expect("runs");
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!(runs[0]["matched"], true);
+        assert_eq!(runs[0]["error"], Value::Null);
+        assert!(runs[0]["actions"]
+            .as_array()
+            .expect("actions")
+            .iter()
+            .any(|action| action == "add_label:Finance"));
+    }
+
+    #[tokio::test]
+    async fn historical_import_and_local_send_run_rules() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "alice").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let local = seed_chat(&storage, "Local").await;
+
+        let (status, rule) = create_rule_api(
+            &server,
+            &token,
+            rule_request(
+                "Routing",
+                json!({"any": [
+                    {"field": "text", "op": "contains", "value": "history"},
+                    {"field": "chat_id", "op": "eq", "value": local.id.to_string()}
+                ]}),
+                json!({"actions": [{"type": "add_label", "label": "Routed"}]}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{rule}");
+        let rule_id = rule["id"].as_str().expect("rule id").to_owned();
+
+        let mut event = message_event(user.id, "wa-history", "wa-history-1", "old history");
+        event["data"]["message"]["historical"] = json!(true);
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/internal/bridge/events",
+                &event,
+                Some(&server.state.config.bridge_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let historical = storage
+            .get_chat_by_remote_id_scoped("wa-history", None)
+            .await
+            .expect("chat")
+            .expect("row");
+        assert_eq!(historical.labels, vec!["Routed".to_owned()]);
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", local.id),
+                &json!({"text": "local ping"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let local = storage
+            .get_chat(local.id)
+            .await
+            .expect("chat")
+            .expect("row");
+        assert_eq!(local.labels, vec!["Routed".to_owned()]);
+
+        let (status, runs) = server
+            .json(get_request(
+                &format!("/api/v1/rules/{rule_id}/runs"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(runs["runs"].as_array().expect("runs").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn forward_marks_origin_and_does_not_retrigger_the_same_rule() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "alice").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let source = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("src-chat".to_owned()),
+                title: "Source".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("source");
+        let target = seed_chat(&storage, "Target").await;
+
+        let (status, rule) = create_rule_api(
+            &server,
+            &token,
+            rule_request(
+                "Forward",
+                json!({"all": [{"field": "chat_id", "op": "eq", "value": source.id.to_string()}]}),
+                json!({"actions": [
+                    {"type": "add_label", "label": "Routed"},
+                    {"type": "forward", "chat_id": target.id}
+                ]}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{rule}");
+        let rule_id = Uuid::parse_str(rule["id"].as_str().expect("rule id")).expect("uuid");
+
+        let event = message_event(user.id, "src-chat", "src-msg-1", "route me");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/internal/bridge/events",
+                &event,
+                Some(&server.state.config.bridge_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let messages = storage
+            .list_messages(target.id, None, 50, true, None)
+            .await
+            .expect("messages");
+        assert_eq!(messages.messages.len(), 1, "{:?}", messages.messages);
+        let copy = &messages.messages[0];
+        assert_eq!(copy.text.as_deref(), Some("route me"));
+        assert_eq!(copy.direction, Direction::Outgoing);
+        assert_eq!(
+            copy.raw_metadata
+                .as_ref()
+                .and_then(|value| value.get("rule_origin"))
+                .and_then(Value::as_str),
+            Some(rule_id.to_string().as_str())
+        );
+
+        // Even if the copy is evaluated directly, the origin marker prevents
+        // the same rule from forwarding it again.
+        let services = ActionServices::from_state(&server.state);
+        server
+            .state
+            .rules
+            .evaluate_message(&storage, &user, copy, &services)
+            .await
+            .expect("evaluate copy");
+        assert_eq!(
+            storage
+                .list_rule_runs(rule_id, 50)
+                .await
+                .expect("runs")
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_action_is_recorded_without_rolling_back_earlier_actions() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "alice").await;
+
+        let (status, rule) = create_rule_api(
+            &server,
+            &token,
+            rule_request(
+                "Missing target",
+                json!({"all": [{"field": "source", "op": "eq", "value": "whatsapp"}]}),
+                json!({"actions": [
+                    {"type": "add_label", "label": "Kept"},
+                    {"type": "forward", "chat_id": Uuid::new_v4()}
+                ]}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{rule}");
+        let rule_id = rule["id"].as_str().expect("rule id").to_owned();
+
+        let event = message_event(user.id, "wa-fail", "wa-fail-1", "hello");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/internal/bridge/events",
+                &event,
+                Some(&server.state.config.bridge_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .get_chat_by_remote_id_scoped("wa-fail", None)
+            .await
+            .expect("chat")
+            .expect("row");
+        assert_eq!(chat.labels, vec!["Kept".to_owned()]);
+
+        let (status, runs) = server
+            .json(get_request(
+                &format!("/api/v1/rules/{rule_id}/runs"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let run = &runs["runs"][0];
+        assert_eq!(run["error"], "unsupported");
+        assert!(run["actions"]
+            .as_array()
+            .expect("actions")
+            .iter()
+            .any(|action| action == "add_label:Kept"));
+    }
+
+    #[tokio::test]
+    async fn webhook_action_signs_the_body() {
+        use axum::http::HeaderMap;
+        use hmac::{Hmac, Mac};
+        use sha2::Sha256;
+        use std::sync::Mutex;
+
+        let captured: Arc<Mutex<Option<(HeaderMap, String)>>> = Arc::new(Mutex::new(None));
+        let sink = Arc::clone(&captured);
+        let app = Router::new().route(
+            "/hook",
+            post(move |headers: HeaderMap, body: String| {
+                let sink = Arc::clone(&sink);
+                async move {
+                    *sink.lock().expect("capture") = Some((headers, body));
+                    StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "alice").await;
+        let secret = "0123456789abcdef0123456789abcdef";
+        let (status, rule) = create_rule_api(
+            &server,
+            &token,
+            rule_request(
+                "Hook",
+                json!({"all": [{"field": "text", "op": "contains", "value": "hook"}]}),
+                json!({"actions": [{
+                    "type": "webhook",
+                    "url": format!("http://{addr}/hook"),
+                    "secret": secret
+                }]}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{rule}");
+        let rule_id = rule["id"].as_str().expect("rule id").to_owned();
+
+        let event = message_event(user.id, "wa-hook", "wa-hook-1", "hook please");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/internal/bridge/events",
+                &event,
+                Some(&server.state.config.bridge_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (headers, request_body) = captured
+            .lock()
+            .expect("capture")
+            .clone()
+            .expect("webhook body");
+        let timestamp = headers
+            .get("x-ppipac-timestamp")
+            .and_then(|value| value.to_str().ok())
+            .expect("timestamp");
+        let signature = headers
+            .get("x-ppipac-signature")
+            .and_then(|value| value.to_str().ok())
+            .expect("signature");
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("hmac");
+        mac.update(format!("{timestamp}.{request_body}").as_bytes());
+        let expected = format!(
+            "sha256={}",
+            crate::engine::hex_bytes(mac.finalize().into_bytes().as_slice())
+        );
+        assert_eq!(signature, expected);
+        assert!(request_body.contains(&rule_id));
+        assert!(!request_body.contains(secret));
+
+        let (status, runs) = server
+            .json(get_request(
+                &format!("/api/v1/rules/{rule_id}/runs"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(runs["runs"][0]["error"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn locked_vault_blocks_rule_routes_and_bridge_evaluation() {
+        let server = TestServer::new().await;
+        let (token, user, _key) = register_encrypted(&server, "eve").await;
+
+        let (status, body) = server.json(get_request("/api/v1/rules", &token)).await;
+        assert_eq!(status, StatusCode::LOCKED, "{body}");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/rules/preview",
+                &json!({"conditions": {"all": [{"field": "text", "op": "eq", "value": "x"}]}}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::LOCKED, "{body}");
+
+        let event = message_event(user.id, "wa-locked", "wa-locked-1", "secret");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/internal/bridge/events",
+                &event,
+                Some(&server.state.config.bridge_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::LOCKED, "{body}");
     }
 }

@@ -223,6 +223,20 @@ export default function SettingsScreen() {
 
         <Rule />
 
+        <Section title="Automation">
+          <AppText variant="body">Rules</AppText>
+          <AppText variant="meta">
+            Label, archive, mute, forward, or call a signed webhook when a
+            message matches. Rules run on your server, even while this phone is
+            offline.
+          </AppText>
+          <TextButton onPress={() => router.push("/(app)/rules")}>
+            Manage rules
+          </TextButton>
+        </Section>
+
+        <Rule />
+
         <Section title="Sync">
           <AppText variant="body">{syncWord(realtime.phase)}</AppText>
           <AppText variant="meta">

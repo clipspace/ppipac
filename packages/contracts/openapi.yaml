@@ -39,6 +39,8 @@ tags:
     description: Media upload and retrieval
   - name: whatsapp
     description: WhatsApp connection management
+  - name: rules
+    description: Server-side automation rules
   - name: websocket
     description: Real-time events
 
@@ -1221,6 +1223,249 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/rules:
+    get:
+      tags: [rules]
+      operationId: listRules
+      summary: List the current user's rules in evaluation order
+      responses:
+        "200":
+          description: Rules ordered by ascending position
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RulesResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      tags: [rules]
+      operationId: createRule
+      summary: Create a rule
+      description: |
+        Conditions and actions are validated before anything is stored. The
+        bodies are encrypted at rest in encrypted mode and never reach logs or
+        `rule_runs`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RuleInput"
+      responses:
+        "201":
+          description: Rule created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Rule"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/rules/preview:
+    post:
+      tags: [rules]
+      operationId: previewRule
+      summary: Dry-run conditions against the newest messages
+      description: |
+        Evaluates the supplied conditions against up to 200 recent messages and
+        returns matches. Nothing is written and no action is performed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RulePreviewRequest"
+      responses:
+        "200":
+          description: Preview result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RulePreviewResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/rules/reorder:
+    post:
+      tags: [rules]
+      operationId: reorderRules
+      summary: Replace rule positions
+      description: |
+        Positions become `0..n` in the order of `ids`. Every id must belong to
+        the current user; unknown ids return 404 without writing anything.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReorderRulesRequest"
+      responses:
+        "200":
+          description: Order applied
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/rules/{id}:
+    get:
+      tags: [rules]
+      operationId: getRule
+      summary: Get one rule
+      parameters:
+        - $ref: "#/components/parameters/RuleId"
+      responses:
+        "200":
+          description: Rule
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Rule"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      tags: [rules]
+      operationId: updateRule
+      summary: Update a rule
+      parameters:
+        - $ref: "#/components/parameters/RuleId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RulePatch"
+      responses:
+        "200":
+          description: Updated rule
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Rule"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      tags: [rules]
+      operationId: deleteRule
+      summary: Delete a rule and its run history
+      parameters:
+        - $ref: "#/components/parameters/RuleId"
+      responses:
+        "204":
+          description: Deleted
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/rules/{id}/enable:
+    post:
+      tags: [rules]
+      operationId: enableRule
+      summary: Enable or disable a rule
+      parameters:
+        - $ref: "#/components/parameters/RuleId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnableRuleRequest"
+      responses:
+        "200":
+          description: Updated rule
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Rule"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/rules/{id}/runs:
+    get:
+      tags: [rules]
+      operationId: listRuleRuns
+      summary: Recent action runs for a rule
+      description: |
+        Only matched runs are recorded. Entries carry audit descriptions
+        (for example `add_label:Finance`) and a stable error code, never message
+        text.
+      parameters:
+        - $ref: "#/components/parameters/RuleId"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        "200":
+          description: Runs, newest first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RuleRunsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/v1/ws:
     get:
       tags: [websocket]
@@ -1310,6 +1555,14 @@ components:
       in: path
       required: true
       description: Media id
+      schema:
+        type: string
+        format: uuid
+    RuleId:
+      name: id
+      in: path
+      required: true
+      description: Rule id
       schema:
         type: string
         format: uuid
@@ -2342,6 +2595,360 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Contact"
+
+    RuleField:
+      type: string
+      enum:
+        [
+          source,
+          account_id,
+          chat_id,
+          sender,
+          text,
+          kind,
+          has_media,
+          is_group,
+          time_window,
+        ]
+
+    RuleOperator:
+      type: string
+      enum: [eq, neq, contains, prefix, in, gt, lt]
+
+    RuleCondition:
+      type: object
+      required: [field, op, value]
+      properties:
+        field:
+          $ref: "#/components/schemas/RuleField"
+        op:
+          $ref: "#/components/schemas/RuleOperator"
+        value:
+          description: |
+            String, boolean, or array of strings/booleans. `in` requires an
+            array; `has_media`/`is_group` require booleans; `time_window`
+            accepts `HH:MM` or `HH:MM-HH:MM` in UTC.
+          oneOf:
+            - type: string
+              maxLength: 1024
+            - type: boolean
+            - type: array
+              maxItems: 64
+              items:
+                type: string
+                maxLength: 1024
+            - type: array
+              maxItems: 2
+              items:
+                type: boolean
+
+    RuleConditionGroup:
+      type: object
+      description: |
+        Exactly one of `all` / `any` is required. `not` optionally negates a
+        nested group. Nesting is limited to four levels.
+      properties:
+        version:
+          type: integer
+          const: 1
+        all:
+          type: array
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/RuleCondition"
+        any:
+          type: array
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/RuleCondition"
+        not:
+          $ref: "#/components/schemas/RuleConditionGroup"
+
+    RuleAction:
+      description: Ordered action executed after a match.
+      oneOf:
+        - type: object
+          required: [type, label]
+          properties:
+            type:
+              type: string
+              const: add_label
+            label:
+              type: string
+              minLength: 1
+              maxLength: 40
+        - type: object
+          required: [type, label]
+          properties:
+            type:
+              type: string
+              const: remove_label
+            label:
+              type: string
+              minLength: 1
+              maxLength: 40
+        - type: object
+          required: [type]
+          properties:
+            type:
+              type: string
+              const: archive
+        - type: object
+          required: [type]
+          properties:
+            type:
+              type: string
+              const: mute
+        - type: object
+          required: [type]
+          properties:
+            type:
+              type: string
+              const: pin
+        - type: object
+          required: [type]
+          properties:
+            type:
+              type: string
+              const: star
+        - type: object
+          required: [type]
+          properties:
+            type:
+              type: string
+              const: mark_read
+        - type: object
+          required: [type, chat_id]
+          properties:
+            type:
+              type: string
+              const: forward
+            chat_id:
+              type: string
+              format: uuid
+              description: Local destination chat. Requires the source send capability.
+        - type: object
+          required: [type, url, secret]
+          properties:
+            type:
+              type: string
+              const: webhook
+            url:
+              type: string
+              format: uri
+              description: HTTPS endpoint with an explicit opt-in.
+            secret:
+              type: string
+              minLength: 16
+              maxLength: 256
+              description: HMAC-SHA256 key used to sign `<timestamp>.<body>`.
+        - type: object
+          required: [type, label]
+          properties:
+            type:
+              type: string
+              const: supersede
+            label:
+              type: string
+              minLength: 1
+              maxLength: 40
+
+    RuleActionSet:
+      type: object
+      required: [actions]
+      properties:
+        version:
+          type: integer
+          const: 1
+        actions:
+          type: array
+          maxItems: 32
+          items:
+            $ref: "#/components/schemas/RuleAction"
+
+    Rule:
+      type: object
+      required:
+        [id, name, enabled, position, conditions, actions, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Plaintext label. A deliberate deviation from encrypted-mode payloads.
+        enabled:
+          type: boolean
+        position:
+          type: integer
+          minimum: 0
+        conditions:
+          $ref: "#/components/schemas/RuleConditionGroup"
+        actions:
+          $ref: "#/components/schemas/RuleActionSet"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    RulesResponse:
+      type: object
+      required: [rules]
+      properties:
+        rules:
+          type: array
+          items:
+            $ref: "#/components/schemas/Rule"
+
+    RuleInput:
+      type: object
+      required: [name, conditions, actions]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        enabled:
+          type: boolean
+          default: true
+        position:
+          type: integer
+          minimum: 0
+        conditions:
+          $ref: "#/components/schemas/RuleConditionGroup"
+        actions:
+          $ref: "#/components/schemas/RuleActionSet"
+
+    RulePatch:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        enabled:
+          type: boolean
+        position:
+          type: integer
+          minimum: 0
+        conditions:
+          $ref: "#/components/schemas/RuleConditionGroup"
+        actions:
+          $ref: "#/components/schemas/RuleActionSet"
+
+    EnableRuleRequest:
+      type: object
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+
+    ReorderRulesRequest:
+      type: object
+      required: [ids]
+      properties:
+        ids:
+          type: array
+          maxItems: 200
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+
+    RulePreviewRequest:
+      type: object
+      required: [conditions]
+      properties:
+        conditions:
+          $ref: "#/components/schemas/RuleConditionGroup"
+        actions:
+          $ref: "#/components/schemas/RuleActionSet"
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+
+    RulePreviewSample:
+      type: object
+      required: [message_id, chat_id, chat_title, sender, preview, timestamp, actions]
+      properties:
+        message_id:
+          type: string
+          format: uuid
+        chat_id:
+          type: string
+          format: uuid
+        chat_title:
+          type: string
+        sender:
+          type: string
+        preview:
+          type: string
+          description: Short text preview; media-only messages use a placeholder.
+        timestamp:
+          type: string
+          format: date-time
+        actions:
+          type: array
+          description: Audit descriptions of the supplied actions.
+          items:
+            type: string
+
+    RulePreviewResponse:
+      type: object
+      required: [sampled, matched, samples]
+      properties:
+        sampled:
+          type: integer
+          minimum: 0
+        matched:
+          type: integer
+          minimum: 0
+        samples:
+          type: array
+          items:
+            $ref: "#/components/schemas/RulePreviewSample"
+
+    RuleRun:
+      type: object
+      required: [id, rule_id, message_id, matched, actions, error, at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        rule_id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+          format: uuid
+        matched:
+          type: boolean
+        actions:
+          type: array
+          description: Content-free audit descriptions such as `add_label:Finance`.
+          items:
+            type: string
+        error:
+          type: [string, "null"]
+          description: Stable action failure code.
+        at:
+          type: string
+          format: date-time
+
+    RuleRunsResponse:
+      type: object
+      required: [runs]
+      properties:
+        runs:
+          type: array
+          items:
+            $ref: "#/components/schemas/RuleRun"
 
     ReadyEvent:
       type: object

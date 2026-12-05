@@ -501,6 +501,147 @@ export interface SavedMessages {
   next_offset: number | null;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Rules engine                                                              */
+/* ------------------------------------------------------------------------- */
+
+/** Version of the condition/action JSON stored by the server. */
+export const RULES_SCHEMA_VERSION = 1 as const;
+
+export type RuleField =
+  | "source"
+  | "account_id"
+  | "chat_id"
+  | "sender"
+  | "text"
+  | "kind"
+  | "has_media"
+  | "is_group"
+  | "time_window";
+
+export type RuleOperator =
+  | "eq"
+  | "neq"
+  | "contains"
+  | "prefix"
+  | "in"
+  | "gt"
+  | "lt";
+
+/** One condition row. `value` must match the field/operator pair. */
+export interface RuleCondition {
+  field: RuleField;
+  op: RuleOperator;
+  value: string | boolean | string[] | boolean[];
+}
+
+/**
+ * A condition group. Exactly one of `all` / `any` is present. `not` negates a
+ * nested group.
+ */
+export interface RuleConditionGroup {
+  version?: typeof RULES_SCHEMA_VERSION;
+  all?: RuleCondition[];
+  any?: RuleCondition[];
+  not?: RuleConditionGroup;
+}
+
+export type RuleAction =
+  | { type: "add_label"; label: string }
+  | { type: "remove_label"; label: string }
+  | { type: "archive" }
+  | { type: "mute" }
+  | { type: "pin" }
+  | { type: "star" }
+  | { type: "mark_read" }
+  | { type: "forward"; chat_id: string }
+  | { type: "webhook"; url: string; secret: string }
+  | { type: "supersede"; label: string };
+
+export interface RuleActionSet {
+  version?: typeof RULES_SCHEMA_VERSION;
+  actions: RuleAction[];
+}
+
+export interface Rule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  position: number;
+  conditions: RuleConditionGroup;
+  actions: RuleActionSet;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RulesResponse {
+  rules: Rule[];
+}
+
+export interface RuleInput {
+  name: string;
+  enabled?: boolean;
+  position?: number;
+  conditions: RuleConditionGroup;
+  actions: RuleActionSet;
+}
+
+export interface RulePatch {
+  name?: string;
+  enabled?: boolean;
+  position?: number;
+  conditions?: RuleConditionGroup;
+  actions?: RuleActionSet;
+}
+
+export interface EnableRuleRequest {
+  enabled: boolean;
+}
+
+export interface ReorderRulesRequest {
+  ids: string[];
+}
+
+export interface RulePreviewRequest {
+  conditions: RuleConditionGroup;
+  actions?: RuleActionSet;
+  /** Defaults to 50; the server caps it at 200. */
+  limit?: number;
+}
+
+export interface RulePreviewSample {
+  message_id: string;
+  chat_id: string;
+  chat_title: string;
+  sender: string;
+  preview: string;
+  timestamp: string;
+  /** Audit descriptions such as `add_label:Finance`. */
+  actions: string[];
+}
+
+export interface RulePreviewResponse {
+  sampled: number;
+  matched: number;
+  samples: RulePreviewSample[];
+}
+
+export interface RuleRun {
+  id: string;
+  rule_id: string;
+  message_id: string;
+  matched: boolean;
+  /** Audit descriptions only; never message text. */
+  actions: string[];
+  /** Stable action failure code, if any. */
+  error: string | null;
+  at: string;
+}
+
+export interface RuleRunsResponse {
+  runs: RuleRun[];
+}
+
 interface MessageCreateBase {
   reply_to?: string;
   view_once?: boolean;
