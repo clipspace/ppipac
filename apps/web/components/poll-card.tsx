@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import type { Message } from "@ppipac/contracts";
 
 import { ConfirmDialog } from "@/components/ui/confirm";
 import { Button } from "@/components/ui/button";
 import { CheckIcon } from "@/components/ui/icons";
-import type { BetaMessage, Poll, SourceId } from "@/lib/beta";
+import type { Poll, SourceId } from "@/lib/beta";
 import {
   hasVoted,
   isPollClosed,
@@ -22,7 +23,7 @@ import { SOURCE_LABELS } from "@/lib/capabilities";
 
 interface PollCardProps {
   poll: Poll;
-  message: BetaMessage;
+  message: Message;
   source: SourceId;
   currentUserId: string;
   canClose: boolean;
@@ -62,7 +63,9 @@ export function PollCard({
   const alreadyVoted = hasVoted(poll, currentUserId);
   const counts = useMemo(() => pollOptionCounts(poll), [poll]);
   const total = useMemo(() => pollTotalVotes(poll), [poll]);
-  const canVote = !closed && !alreadyVoted && !disabled;
+  // Native polls are voted on the network. No bridge can vote as the user, so
+  // only local polls expose vote controls; native polls show reported totals.
+  const canVote = !poll.native && !closed && !alreadyVoted && !disabled;
 
   function toggle(optionId: string) {
     if (!canVote) return;

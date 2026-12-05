@@ -27,6 +27,7 @@ import type {
   PollCreateRequest,
   SourceId,
 } from "@/lib/beta";
+import { messageThreadId } from "@/lib/beta";
 import { SOURCE_LABELS } from "@/lib/capabilities";
 
 interface ConversationProps {
@@ -460,7 +461,7 @@ export function Conversation({
                               capabilities={capabilities}
                               source={source}
                               currentUserId={currentUserId}
-                              threadReplies={threadCounts[message.id] ?? 0}
+                              threadReplies={threadCounts[messageThreadId(message) ?? ""] ?? 0}
                               onReply={setReplyTo}
                               onEdit={(target) => {
                                 setEditing(target);

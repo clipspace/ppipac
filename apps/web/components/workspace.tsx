@@ -145,8 +145,13 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
     }
     for (const message of messages) {
       const declared = (message as BetaMessage).thread_reply_count;
-      if (typeof declared === "number" && declared > (counts[message.id] ?? 0)) {
-        counts[message.id] = declared;
+      const threadId = messageThreadId(message);
+      if (
+        typeof declared === "number" &&
+        threadId &&
+        declared > (counts[threadId] ?? 0)
+      ) {
+        counts[threadId] = declared;
       }
     }
     return counts;
@@ -271,9 +276,11 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
   useEffect(() => {
     setDetailsOpen(window.matchMedia("(min-width: 1280px)").matches);
     setTyping(false);
+    threadRequestRef.current += 1;
     setThreadParent(null);
     setThreadMessages([]);
     setThreadError(null);
+    setThreadLoading(false);
   }, [chatId]);
 
   const loadOlder = useCallback(async () => {
@@ -302,7 +309,10 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
           if (activeChatIdRef.current !== chatIdValue) return current;
           return replaceOptimistic(current, temporaryId, saved);
         });
-        if (saved.thread_id && saved.thread_id === threadParentRef.current?.id) {
+        const openThreadId = threadParentRef.current
+          ? messageThreadId(threadParentRef.current)
+          : null;
+        if (saved.thread_id && openThreadId && saved.thread_id === openThreadId) {
           setThreadMessages((current) =>
             replaceOptimistic(current, temporaryId, saved),
           );
@@ -413,8 +423,11 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
           : current,
       );
       if (threadId) {
+        const openThreadId = threadParentRef.current
+          ? messageThreadId(threadParentRef.current)
+          : null;
         setThreadMessages((current) =>
-          threadParentRef.current?.id === threadId
+          openThreadId === threadId
             ? upsertMessage(current, stored(optimistic))
             : current,
         );
@@ -529,14 +542,39 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
 
   const reactToMessage = useCallback(
     async (message: Message, emoji: string) => {
+      if (isOptimisticId(message.id)) {
+        throw new Error("Wait for the message to send before reacting.");
+      }
+      const previous =
+        messagesRef.current.find((item) => item.id === message.id) ??
+        threadMessages.find((item) => item.id === message.id) ??
+        message;
+      const userId = user?.id ?? "";
+      const mine = previous.reactions.some(
+        (reaction) => reaction.emoji === emoji && reaction.sender_id === userId,
+      );
+      const optimistic: Message = {
+        ...previous,
+        reactions: mine
+          ? previous.reactions.filter(
+              (reaction) =>
+                !(reaction.emoji === emoji && reaction.sender_id === userId),
+            )
+          : [
+              ...previous.reactions,
+              { emoji, sender_id: userId, timestamp: new Date().toISOString() },
+            ],
+      };
+      updateMessage(optimistic);
       try {
         const updated = await api.reactToMessage(message.id, emoji);
-        if (updated) updateMessage(updated);
+        updateMessage(updated);
       } catch (error) {
+        updateMessage(previous);
         throw new Error(describeError(error));
       }
     },
-    [updateMessage],
+    [threadMessages, updateMessage, user?.id],
   );
 
   const applyPoll = useCallback(
@@ -596,14 +634,20 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
     [chatId, updateMessage],
   );
 
+  const threadRequestRef = useRef(0);
+
   const openThread = useCallback(
     async (message: Message) => {
+      const threadId = messageThreadId(message);
+      if (!threadId) return;
+      const requestId = threadRequestRef.current + 1;
+      threadRequestRef.current = requestId;
       setThreadParent(message);
       setDetailsOpen(false);
       setThreadError(null);
       setThreadMessages(
         messagesRef.current.filter(
-          (entry) => messageThreadId(entry) === message.id,
+          (entry) => messageThreadId(entry) === threadId,
         ),
       );
       if (!chatId) return;
@@ -611,29 +655,43 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
       try {
         const page = await api.listMessages(chatId, {
           limit: 100,
-          thread_id: message.id,
+          thread_id: threadId,
         });
+        if (threadRequestRef.current !== requestId) return;
         const replies = page.messages.filter(
-          (entry) => messageThreadId(entry) === message.id,
+          (entry) => messageThreadId(entry) === threadId,
         );
-        setThreadMessages((current) => mergeOlderMessages(current, replies));
+        setThreadMessages((current) => {
+          const seeded = current.filter(
+            (entry) => messageThreadId(entry) === threadId,
+          );
+          return mergeOlderMessages(seeded, replies);
+        });
+        // Keep the main store in sync for counts/reactions without changing the
+        // main timeline view (thread replies are filtered out of display).
+        setMessages((current) => mergeOlderMessages(current, replies));
       } catch (error) {
-        // A server without thread filtering still returns the conversation;
-        // the client filters it above. Only a real failure is shown.
+        if (threadRequestRef.current !== requestId) return;
+        // Older servers may not support thread_id filtering; keep the local
+        // filtered view. Real failures (including capability errors) surface.
         if (!isApiError(error) || ![404, 405, 501].includes(error.status)) {
           setThreadError(error instanceof Error ? error : new Error(String(error)));
         }
       } finally {
-        setThreadLoading(false);
+        if (threadRequestRef.current === requestId) {
+          setThreadLoading(false);
+        }
       }
     },
     [chatId],
   );
 
   const closeThread = useCallback(() => {
+    threadRequestRef.current += 1;
     setThreadParent(null);
     setThreadMessages([]);
     setThreadError(null);
+    setThreadLoading(false);
   }, []);
 
   const updateChat = useCallback(
@@ -742,10 +800,10 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
             setMessages((current) => upsertMessage(current, message));
             if (message.direction === "incoming") void markRead(message.chat_id);
           }
-          if (
-            messageThread &&
-            messageThread === threadParentRef.current?.id
-          ) {
+          const openThreadId = threadParentRef.current
+          ? messageThreadId(threadParentRef.current)
+          : null;
+          if (messageThread && openThreadId && messageThread === openThreadId) {
             setThreadMessages((current) => upsertMessage(current, message));
           }
 
@@ -770,7 +828,10 @@ function WorkspaceBody({ chatId }: WorkspaceProps) {
           if (message.chat_id === chatId) {
             setMessages((current) => upsertMessage(current, message));
           }
-          if (messageThreadId(message) === threadParentRef.current?.id) {
+          const openThreadId = threadParentRef.current
+          ? messageThreadId(threadParentRef.current)
+          : null;
+          if (openThreadId && messageThreadId(message) === openThreadId) {
             setThreadMessages((current) => upsertMessage(current, message));
           }
           const chat = chatsRef.current.find((item) => item.id === message.chat_id);

@@ -243,7 +243,9 @@ export function messageAccountId(message: Message): string | null {
 
 export function messageThreadId(message: Message): string | null {
   const raw = (message as BetaMessage).thread_id;
-  return typeof raw === "string" && raw.trim() ? raw : null;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed ? trimmed : null;
 }
 
 export function messagePoll(message: Message): Poll | null {

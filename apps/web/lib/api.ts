@@ -580,16 +580,15 @@ export const api = {
   },
 
   /**
-   * Reaction writes are not in the published beta server API.
-   * The server currently broadcasts/applies reaction events but exposes no
-   * public write endpoint; keep the UI honest instead of probing guesses.
+   * Toggle a reaction on a message. The server adds the emoji for the current
+   * user or removes it when already present; omit `remove` to use that toggle.
    */
-  async reactToMessage(_messageId: string, _emoji: string): Promise<BetaMessage | null> {
-    throw new ApiError(
-      501,
-      "not_implemented",
-      "Reaction writes are not available on this server yet.",
+  async reactToMessage(messageId: string, emoji: string): Promise<BetaMessage> {
+    const response = await request<unknown>(
+      `/messages/${encodeURIComponent(messageId)}/react`,
+      { method: "POST", body: { emoji } },
     );
+    return requireMessage(response, "The reaction response was empty.");
   },
 
   /* ----------------------------------------------------------------------- */

@@ -22,7 +22,7 @@ import {
   TrashIcon,
 } from "@/components/ui/icons";
 import type { Capabilities, SourceId } from "@/lib/beta";
-import { messagePoll } from "@/lib/beta";
+import { messagePoll, messageThreadId } from "@/lib/beta";
 import { SOURCE_LABELS } from "@/lib/capabilities";
 import { formatFullTimestamp, formatTime, linkify, messageSnippet } from "@/lib/format";
 import { isOptimisticId } from "@/lib/message-store";
@@ -121,6 +121,7 @@ export function MessageItem({
   const hidden = message.deleted && !message.text && !message.media;
   const failed = message.status === "failed";
   const poll = messagePoll(message);
+  const threadId = messageThreadId(message);
   const canEdit =
     capabilities.edits &&
     outgoing &&
@@ -129,7 +130,10 @@ export function MessageItem({
     message.kind === "text";
   const canDelete = capabilities.deletes && !message.deleted;
   const canReply = capabilities.replies && !message.deleted;
-  const canThread = capabilities.threads && !message.deleted;
+  // Thread actions require a real network thread id; do not offer thread
+  // creation on arbitrary messages (bridges do not support it).
+  const canThread =
+    capabilities.threads && !message.deleted && Boolean(threadId);
 
   async function copyText() {
     if (!message.text) return;
@@ -272,20 +276,47 @@ export function MessageItem({
               (reaction) =>
                 reaction.emoji === emoji && reaction.sender_id === currentUserId,
             );
-            return (
-              <span
-                key={emoji}
-                className={`inline-flex items-center gap-1 border px-1.5 py-0.5 text-xs ${
-                  mine ? "border-edge bg-paper-sunk" : "border-rule bg-paper"
-                }`}
-                title={`${count} ${count === 1 ? "reaction" : "reactions"}${mine ? " including you" : ""}`}
-              >
+            const canToggle =
+              Boolean(onReact) && capabilities.reactions && !message.deleted;
+            const className = `inline-flex items-center gap-1 border px-1.5 py-0.5 text-xs ${
+              mine ? "border-edge bg-paper-sunk" : "border-rule bg-paper"
+            }${canToggle ? " hover:border-edge hover:bg-paper-sunk" : ""}`;
+            const label = `${count} ${count === 1 ? "reaction" : "reactions"}${mine ? ", including you" : ""}`;
+            const content = (
+              <>
                 <span aria-hidden="true">{emoji}</span>
                 <span className="text-2xs text-moss">{count}</span>
                 <span className="sr-only">
-                  {count} {count === 1 ? "reaction" : "reactions"}
-                  {mine ? ", including you" : ""}
+                  {label}
+                  {mine ? ". Press to remove your reaction." : ""}
                 </span>
+              </>
+            );
+            return canToggle ? (
+              <button
+                key={emoji}
+                type="button"
+                onClick={() => {
+                  void onReact?.(message, emoji).catch((cause) => {
+                    pushToast({
+                      message:
+                        cause instanceof Error
+                          ? cause.message
+                          : "The reaction was not sent.",
+                      tone: "error",
+                    });
+                  });
+                }}
+                className={className}
+                title={`${label}. ${mine ? "Remove your reaction." : "React with this emoji."}`}
+                aria-pressed={mine}
+                aria-label={`${mine ? "Remove" : "Add"} ${emoji} reaction`}
+              >
+                {content}
+              </button>
+            ) : (
+              <span key={emoji} className={className} title={label}>
+                {content}
               </span>
             );
           })}
@@ -338,7 +369,7 @@ export function MessageItem({
           </button>
         ) : null}
 
-        {threadReplies > 0 && onOpenThread ? (
+        {threadReplies > 0 && onOpenThread && threadId ? (
           <button
             type="button"
             onClick={() => onOpenThread(message)}

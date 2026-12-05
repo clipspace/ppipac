@@ -8,7 +8,7 @@ import { MessageItem } from "@/components/message-item";
 import { SourceBadge } from "@/components/source-badge";
 import { Button } from "@/components/ui/button";
 import { CloseIcon, ThreadIcon } from "@/components/ui/icons";
-import type { Capabilities, SourceId } from "@/lib/beta";
+import { messageThreadId, type Capabilities, type SourceId } from "@/lib/beta";
 import { messageSnippet } from "@/lib/format";
 
 interface ThreadPanelProps {
@@ -55,6 +55,7 @@ export function ThreadPanel({
   const scrollRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const threadId = messageThreadId(parent);
 
   useEffect(() => {
     setReplyTo(null);
@@ -171,15 +172,15 @@ export function ThreadPanel({
       </div>
 
       <Composer
-        key={`${chat.id}:thread:${parent.id}`}
+        key={`${chat.id}:thread:${threadId ?? parent.id}`}
         locked={false}
         chatTitle={chat.title}
         capabilities={capabilities}
         source={source}
         replyTo={replyTo}
         editing={editing}
-        threadId={parent.id}
-        draftKey={`${chat.id}:thread:${parent.id}`}
+        threadId={threadId ?? undefined}
+        draftKey={`${chat.id}:thread:${threadId ?? parent.id}`}
         onCancelReply={() => setReplyTo(null)}
         onCancelEdit={() => setEditing(null)}
         onSend={onSend}
