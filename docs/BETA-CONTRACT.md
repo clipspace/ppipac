@@ -185,6 +185,33 @@ an empty `emoji` (WhatsApp sends this) clears every reaction from that sender.
 stable v5-style UUID from the id (WhatsApp, chat and Meta bridges all do) so
 poll updates keep matching the original poll.
 
+Account start requests include `user_id`, the owner of the account. The server
+does not trust the `user_id` in inbound account events: it resolves the owner
+from the authenticated `account_id` (and still checks the source and token
+group). A bridge that echoes the account id in `user_id` therefore cannot lose
+events or cross users.
+
+Account-scoped bridges must upload and fetch media through
+`/internal/accounts/:accountId/media`; the user-scoped media routes are
+WhatsApp-only. Attachments are attached to a message before the account-scoped
+fetch route will serve them.
+
+Deleting a bridge account deletes its chats, messages, and the media rows and
+files that only those chats referenced. Credentials and the account row are
+removed in the same request; if the vault is locked the request fails without
+changing anything. The server broadcasts `chat.deleted` (`data.chat_id`) for
+every removed conversation so open clients drop it immediately.
+
+A user can rename an account with `PATCH /accounts/{id}`. The stored name is
+only replaced by a bridge-reported `display_name` while it is still the source
+default, so a reconnect never reverts a custom name.
+
+`connection` events may include `display_name`, `remote_account_id` and a full
+`capabilities` object. The server persists the last reported values, so a
+bridge can advertise narrower capabilities than the static source matrix
+(for example Instagram has no mentions). Start and status responses may carry
+the same fields.
+
 ## Credentials
 
 Each account stores a JSON credential blob encrypted with the user's DEK under

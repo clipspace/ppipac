@@ -36,16 +36,42 @@ License: AGPL-3.0. Public repo: <https://github.com/OckoTajny/ppipac>.
     no longer resolve to the WhatsApp group. Account `connection` events keep
     `remote_account_id` instead of clearing it on status-only updates.
   - Chat/Meta poll ids are mapped to stable UUIDs so the server accepts them.
-  - Server tests: 93 passed (reactions, thread filters, poll, auth, token
-    groups, connection ids).
-- `services/bridge-chat`: Telegram/Discord/Slack/Matrix, 77 tests.
-- `services/bridge-meta`: Instagram/Facebook, 45 tests.
+  - Account start requests carry the owner `user_id`, and inbound account
+    events resolve the owner from the authenticated `account_id` instead of
+    trusting the envelope id. Older bridges that echoed the account id can no
+    longer lose every event with `404 unknown user`.
+  - Chat/Meta bridges now use `/internal/accounts/:id/media`, so inbound and
+    outbound attachments work with their scoped token groups instead of
+    failing with `403` on the WhatsApp-only user routes.
+  - Deleting an account deletes its chats and messages locally; a locked vault
+    aborts the request before anything is removed.
+  - Connection events and start/status responses persist bridge-reported
+    `capabilities`, `display_name` and `remote_account_id`, so narrower real
+    capabilities (for example Meta without mentions) replace the static matrix.
+  - Saved messages: `GET /messages/starred`, star toggle, and Saved views in
+    web (`/app/saved`) and mobile.
+  - `/search` is no longer owner-only: every authenticated user searches their
+    own storage (tested with two users), and the decrypt scan pages up to 5,000
+    rows instead of only the newest page.
+  - Second review (7.5/10) fixes: account deletion now also removes media
+    rows/files and broadcasts `chat.deleted`; destructive dialogs tell the
+    truth; the Meta bridge rejects a missing `user_id`; saved lists page
+    exactly (`has_more` is not a guess); a custom account name survives
+    reconnect; `/search` works for every role.
+  - Server tests: 106 passed (reactions, thread filters, poll, auth, token
+    groups, connection ids, owner derivation, account media, account delete,
+    media cleanup, locked-vault delete, capability persistence, name
+    preservation, cross-user spoofing, legacy WhatsApp events, saved messages,
+    saved max-page boundary, search paging).
+- `services/bridge-chat`: Telegram/Discord/Slack/Matrix, 82 tests.
+- `services/bridge-meta`: Instagram/Facebook, 47 tests.
 - WhatsApp bridge beta work: polls, voice notes, view-once, reactions,
   account-scoped routes, 57 tests.
-- Web beta UI: multi-source inbox, sources/accounts, polls, capability gating.
+- Web beta UI: multi-source inbox, sources/accounts, polls, capability gating,
+  reactions and a Saved view.
 - Desktop beta: multi-source iced client; `cargo check`/`cargo test` green.
 - Mobile beta: multi-source inbox, accounts, polls, threads, voice notes,
-  source rail; typecheck and 26 tests green.
+  source rail and Saved screen; typecheck and 26 tests green.
 - Brand system: logo, app icons, source tags, UI marks, tokens,
   `docs/DESIGN-LANGUAGE.md`, `brand/INTEGRATION.md`.
 - Deployment wiring: compose includes all three bridges; `deploy/run.sh`,
@@ -56,25 +82,40 @@ License: AGPL-3.0. Public repo: <https://github.com/OckoTajny/ppipac>.
 
 | Area | Command | Result |
 | --- | --- | --- |
-| Server | `cargo test -p ppipac-server` | 93 passed |
+| Server | `cargo test -p ppipac-server` | 106 passed |
 | Desktop | `cargo test --workspace` | green (app 8 + core 57 + api_mock 14) |
-| Chat bridge | `npm test` | 77 passed |
-| Meta bridge | `npm test` | 45 passed |
+| Chat bridge | `npm test` | 82 passed |
+| Meta bridge | `npm test` | 47 passed |
 | Compose | `docker compose --env-file deploy/.env config` | valid |
 | Web | `npm run typecheck`, `npm test`, `npm run build` | 77 tests + build green |
 | Mobile | `npm run typecheck`, `npm test` | 26 tests green |
 | WhatsApp bridge | `npm run build`, `npm test` | 57 passed |
 
-### In progress
+### Deployed (2026-12-05)
 
-- Independent beta review completed; all must-fix findings fixed:
+- Independent beta review (7.5/10) completed; all must-fix findings fixed:
   mobile reaction route, thread reply `reply_to`, thread counts, OpenAPI
   `409`/emoji limits, mock reaction events, empty-emoji reaction removal,
   scoped bridge tokens, `remote_account_id` preservation, Poll.id UUID
-  mapping, native-poll voting UI gating.
-- Commit the verified beta work in logical chunks.
-- Push `beta` to origin.
-- Build a beta APK and update `/downloads` + `latest.json`.
+  mapping, native-poll voting UI gating. Second review found and we fixed:
+  account-event owner resolution (C1), account-scoped media (C2), account
+  deletion stranding chats (H1), and ignored bridge capabilities (H2); then the
+  follow-up review items M1/M2/S1-S4.
+- Commit/push and the redeploy are pending for this batch; the tree currently
+  holds the reviewed-but-uncommitted changes.
+- Last deploy (previous batch) restarted with all three bridges; server,
+  WhatsApp bridge, chat bridge, Meta bridge and web all reported healthy.
+- Bridge-event migration now recovers from a partial run instead of refusing
+  to start.
+- Mobile **0.2.0** (versionCode 3) APK built and published at
+  `/downloads/ppipac-mobile-0.2.0-beta.apk`; `latest.json` points at
+  `https://ppipac.solta.tech/downloads/...` and serves over IPv6.
+- Rollout order: deploy the server before the bridges. The new server accepts
+  bridges without `user_id` for account events (it resolves the owner from the
+  account), while a new bridge talking to an old server fails account starts.
+- Known deploy nit: `/dl` still redirects to the 0.1.1 APK. The live Caddyfile
+  is root-owned; update that one redirect when sudo is available (or repoint
+  it to `/downloads/ppipac-mobile-latest.apk`).
 
 ### Known gaps
 
@@ -96,25 +137,12 @@ License: AGPL-3.0. Public repo: <https://github.com/OckoTajny/ppipac>.
 
 ## Next steps
 
-1. Commit the security + poll-id fixes.
-2. Run full verification:
-   - `cargo test -p ppipac-server`
-   - `cargo check --workspace && cargo test --workspace` in `apps/desktop`
-   - `npm run typecheck && npm test && npm run build` in `apps/web`
-   - `npm run typecheck && npm test` in `apps/mobile`
-   - `npm run build && npm test` in `services/whatsapp-bridge`
-   - `npm test` in `services/bridge-chat` and `services/bridge-meta`
-   - `docker compose --env-file deploy/.env config`
-3. Push `beta`.
-4. Build a 0.2.x beta APK with the debug key; copy it to
-   `/home/jachym/web/site/downloads`; update `latest.json` and the `/dl`
-   redirect; verify the self-update manifest URL.
-5. Restart the stack with `deploy/run.sh`; verify server, WhatsApp, chat, Meta,
-   web and the Cloudflare quick tunnel.
-6. Update this file and `docs/FEATURE-PARITY.md` after deployment.
-7. Continue the improvement sweep (see `docs/FEATURE-IDEAS.md`).
-10. Resolve public IPv4 for `ppipac.solta.tech` (ISP public IPv4/port forwarding
-    or a Cloudflare named tunnel). CGNAT currently blocks external IPv4.
+1. Repoint `/dl` at the latest APK (needs the root Caddyfile) and keep
+   `latest.json` current on every mobile release.
+2. Continue the improvement sweep (see `docs/FEATURE-IDEAS.md`).
+3. Resolve public IPv4 for `ppipac.solta.tech` (ISP public IPv4/port
+   forwarding or a Cloudflare named tunnel). CGNAT blocks external IPv4;
+   IPv6 works today.
 
 ## Deployment notes
 

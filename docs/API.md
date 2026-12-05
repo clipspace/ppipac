@@ -85,6 +85,7 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 | `message.updated` | `message` | Edit, status, or reaction change |
 | `message.deleted` | `message_id`, `chat_id`, `deleted_at`, `deleted_reason` | Soft delete |
 | `chat.updated` | `chat` | Title, unread count, last activity |
+| `chat.deleted` | `chat_id` | Chat removed (for example with its bridge account) |
 | `account.updated` | `account` | Bridge account connection state change |
 | `connection` | `account_id`, `source`, `status`, `connected`, `last_error`, `remote_account_id`, `qr`, `expires_at` | Per-account connection state change |
 | `poll.updated` | `message_id`, `chat_id`, `poll` | Poll state change |
@@ -105,7 +106,7 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 | GET | `/api/v1/accounts` | yes | List the user's bridge accounts |
 | POST | `/api/v1/accounts` | yes | Create a new bridge account; validate and encrypt credentials |
 | PATCH | `/api/v1/accounts/{id}` | yes | Update account display name |
-| DELETE | `/api/v1/accounts/{id}` | yes | Stop and delete a bridge account |
+| DELETE | `/api/v1/accounts/{id}` | yes | Stop and delete a bridge account; removes its chats, messages and media |
 | POST | `/api/v1/accounts/{id}/start` | yes | Start a bridge account |
 | POST | `/api/v1/accounts/{id}/stop` | yes | Stop a bridge account |
 | POST | `/api/v1/accounts/{id}/logout` | yes | Log out of a bridge account |
@@ -113,8 +114,24 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 | GET | `/api/v1/messages/{id}/poll` | yes | Get current poll state of a message |
 | POST | `/api/v1/messages/{id}/vote` | yes | Vote on a poll |
 | POST | `/api/v1/messages/{id}/poll/close` | yes | Close a poll on a message |
+| GET | `/api/v1/messages/starred` | yes | List saved (starred) messages |
+| POST | `/api/v1/messages/{id}/star` | yes | Save/unsave a message; omit `starred` to toggle |
+| GET | `/api/v1/search?q=…` | yes | Search the authenticated user's messages |
+| POST | `/api/v1/chats/{id}/snooze` | planned | Hide a chat until a time (see `docs/FEATURE-PLAN.md`) |
 
 Chat/list query filters: `source`, `account_id`, `thread_id`
+
+`GET /messages/starred` accepts `limit` (1–200, default 50) and `offset`.
+`has_more` is exact (the server fetches one extra row) and `next_offset` is the
+offset for the next page.
+
+`GET /search` accepts `q` (required), `source`, `account_id`, `limit`
+(1–200, default 50) and `include_deleted=1`. Results are scoped to the
+authenticated user's storage for every role; there is no owner-only backdoor.
+Because message text is encrypted at rest, the server pages through the newest
+rows (up to 5,000) decrypting and matching in memory, so matches older than the
+first page are still found. An empty `q` is `400`; a filtered query with no
+hits returns `{"messages": []}`.
 
 A fresh database starts with `setup_complete = false`, `user_count = 0`, and
 `registration_open = true`. The web app calls the public endpoint first:
@@ -550,14 +567,36 @@ Every request: `x-bridge-token: $BRIDGE_TOKEN`. JSON bodies. The server uses a
 | POST | `/sessions/:userId/messages/read` | `ReadRequest` | any 2xx |
 | POST | `/sessions/:userId/typing` | `TypingRequest` | any 2xx |
 | POST | `/sessions/:userId/logout` | `{}` | any 2xx |
+| POST | `/accounts/:accountId/start` | `AccountStartRequest` | `BridgeStatus` |
+| POST | `/accounts/:accountId/stop` | `{}` | any 2xx |
+| GET | `/accounts/:accountId/status` | — | `BridgeStatus` |
+| POST | `/accounts/:accountId/send` | `SendRequest` | `SendResult` |
+| POST | `/accounts/:accountId/messages/edit` | `EditRequest` | any 2xx |
+| POST | `/accounts/:accountId/messages/delete` | `DeleteRequest` | any 2xx |
+| POST | `/accounts/:accountId/messages/read` | `ReadRequest` | any 2xx |
+| POST | `/accounts/:accountId/typing` | `TypingRequest` | any 2xx |
+| POST | `/accounts/:accountId/vote` | `VoteRequest` | any 2xx |
+| POST | `/accounts/:accountId/polls/close` | `PollCloseRequest` | any 2xx |
+| POST | `/accounts/:accountId/logout` | `{}` | any 2xx |
 
-`userId` is the server's UUID, not the username.
+`userId` and `accountId` are the server's UUIDs, not usernames. User-scoped
+routes are the legacy WhatsApp bridge; chat and Meta bridges use account-scoped
+routes with their own token group (`BRIDGE_TOKEN_CHAT` / `BRIDGE_TOKEN_META`).
 
 ```json
 // StartSessionRequest
 {
   "event_url": "http://127.0.0.1:8080/internal/bridge/events",
   "internal_base_url": "http://127.0.0.1:8080"
+}
+
+// AccountStartRequest
+{
+  "user_id": "2f1c…",
+  "source": "telegram",
+  "event_url": "http://127.0.0.1:8080/internal/bridge/events",
+  "internal_base_url": "http://127.0.0.1:8080",
+  "credentials": { "bot_token": "…" }
 }
 
 // SendRequest
@@ -590,11 +629,14 @@ Every request: `x-bridge-token: $BRIDGE_TOKEN`. JSON bodies. The server uses a
 // TypingRequest
 { "remote_id": "…", "is_typing": true }
 
-// BridgeStatus
+// BridgeStatus (WhatsApp and account bridges)
 {
   "state": "connected",
   "connected": true,
   "phone_number": "+15551234567",
+  "remote_account_id": "bot-42",
+  "display_name": "Support bot",
+  "capabilities": { "text": true, "media": true, "native_polls": false },
   "last_error": null,
   "updated_at": "2026-12-02T18:00:00Z"
 }
@@ -607,10 +649,12 @@ state with `PUT` and discards credentials with `DELETE`. If the vault is locked
 the server answers `423` and must not start a session.
 
 Media is uploaded by the bridge before the `message` event:
-`POST /internal/users/:userId/media` returns a `MediaRef` whose `id` is then
-used in the event and in `SendRequest.media`. The bridge downloads existing
-media with `GET /internal/users/:userId/media/:mediaId`. Both routes require
-an unlocked vault.
+`POST /internal/users/:userId/media` (WhatsApp) or
+`POST /internal/accounts/:accountId/media` (chat/Meta) returns a `MediaRef`
+whose `id` is then used in the event and in `SendRequest.media`. The bridge
+downloads existing media with the matching `GET …/media/:mediaId`. All media
+routes require an unlocked vault and the token group of the bridge; an
+account-scoped fetch only serves media already attached to that account.
 
 ### Bridge → server
 
@@ -639,7 +683,7 @@ Event types and data:
 | Type | Data |
 | --- | --- |
 | `qr` | `qr`, `expires_at` |
-| `connection` | `state` (`disconnected\|pairing\|connected\|error`), `phone_number?`, `last_error?` |
+| `connection` | `state` (`disconnected\|pairing\|connected\|error`), `phone_number?`, `remote_account_id?`, `display_name?`, `capabilities?`, `last_error?` |
 | `chat` | `remote_id`, `title`, `kind` |
 | `message` | `chat` (`remote_id`, `title`, `kind`), `message` (`remote_id`, `sender_remote_id`, `sender_name`, `timestamp`, `direction`, `kind`, `text?`, `media?`, `view_once`, `reply_to_remote_id?`, `status?`, `historical?`), `raw_metadata?` |
 | `message_update` | `chat_remote_id`, `message_remote_id`, `text?`, `edited_at?`, `status?`, `reactions?` |
@@ -654,7 +698,11 @@ Event types and data:
 Requirements:
 
 - Verify the bearer token in constant time before reading the body.
-- Apply a body limit; reject unknown types; validate that `user_id` exists.
+- Apply a body limit; reject unknown types. WhatsApp events are user-scoped and
+  must carry a valid `user_id`. Account events carry `account_id` and `source`;
+  the server resolves the owner from the authenticated account and ignores the
+  envelope `user_id` (bridges should still echo the owner from the start
+  request).
 - Events are at-least-once. `event_id` is the idempotency key; the server must
   deduplicate.
 - Delivered event ids are recorded in `bridge_events`; replays are acknowledged
@@ -671,6 +719,8 @@ Internal endpoint summary:
 | DELETE | `/internal/users/:userId/whatsapp/creds` | — | `{ok:true}` |
 | GET | `/internal/users/:userId/media/:mediaId` | — | raw bytes |
 | POST | `/internal/users/:userId/media` | multipart `file`, `kind`, `mime_type`, `file_name`, `width`, `height`, `duration_ms`, `view_once` | `201 {media: MediaRef}` |
+| GET | `/internal/accounts/:accountId/media/:mediaId` | — | raw bytes |
+| POST | `/internal/accounts/:accountId/media` | same multipart as user media | `201 {media: MediaRef}` |
 
 `creds` is WhatsApp auth-state JSON, at most 2 MiB. In encrypted mode the server
 encrypts it with the user's DEK and AAD bound to the user + `whatsapp.creds`

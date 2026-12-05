@@ -22,6 +22,9 @@ Verified in the beta tree while writing this:
 - Chat product state: `pinned`, `archived`, `muted`, `labels`, `draft`.
 - Message product state: `starred`, `deleted`, `revealed_at`, `view_once`,
   `reply_to`, `thread_id`, `poll`.
+- Saved messages: `GET /messages/starred`, star toggle, and Saved views in web
+  (`/app/saved`) and mobile. Item #20 is now partially delivered; notes, tags
+  and send-to-self remain.
 - Server endpoints: `/sources`, `/accounts`, `/search`, `/chats/:id/export`,
   `/messages/:id/star`, `/messages/:id/forward`, `/messages/:id/transcript`,
   `/chats/:id/polls`.
