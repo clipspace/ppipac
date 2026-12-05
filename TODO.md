@@ -73,7 +73,8 @@ License: AGPL-3.0. Public repo: <https://github.com/OckoTajny/ppipac>.
   account-scoped routes, 57 tests.
 - Web beta UI: multi-source inbox, sources/accounts, polls, capability gating,
   reactions and a Saved view.
-- Desktop beta: multi-source iced client; `cargo check`/`cargo test` green.
+- Desktop beta: multi-source iced client with a Saved view and server-backed
+  star toggling; `cargo check`/`cargo test` green.
 - Mobile beta: multi-source inbox, accounts, polls, threads, voice notes,
   source rail and Saved screen; typecheck and 26 tests green.
 - Brand system: logo, app icons, source tags, UI marks, tokens,
