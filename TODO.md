@@ -49,7 +49,11 @@ License: AGPL-3.0. Public repo: <https://github.com/OckoTajny/ppipac>.
     `capabilities`, `display_name` and `remote_account_id`, so narrower real
     capabilities (for example Meta without mentions) replace the static matrix.
   - Saved messages: `GET /messages/starred` with exact paging, star toggle,
-    and Saved views in web (`/app/saved`) and mobile.
+    and Saved views in web (`/app/saved`), mobile and desktop.
+  - The Android client checks `<server>/downloads/latest.json` at launch and on
+    foreground, then downloads a newer APK and opens the installer by itself
+    (progress sheet, cancel, retry). The manifest parser/selector is pure and
+    unit-tested; Expo Go and web skip the check.
   - Follow-up review scored 8.5/10; its one must-fix (a saved page of exactly
     200 items reported `has_more: false`) is fixed and covered by
     `saved_messages_have_more_at_the_maximum_page_size`. The chat bridge now

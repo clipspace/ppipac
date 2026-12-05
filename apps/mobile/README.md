@@ -241,6 +241,30 @@ printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
 # app/build/outputs/apk/release/app-release.apk
 ```
 
+### Self-update
+
+A standalone Android build updates itself from the user's own server. At launch
+and whenever the app returns to the foreground it fetches
+`<server>/downloads/latest.json`:
+
+```json
+{
+  "version": "0.2.2",
+  "versionCode": 5,
+  "apk_url": "https://ppipac.example/downloads/ppipac-mobile-latest.apk",
+  "sha256": "…",
+  "notes": "What changed"
+}
+```
+
+If `versionCode` is greater than the running build, the APK downloads in the
+background (a sheet shows progress and can cancel) and Android's installer is
+opened automatically. Android always shows one confirmation for installing an
+unknown app, so grant ppipac the "install unknown apps" permission once. The
+download and manifest come only from the configured ppipac server; nothing is
+fetched from a third-party update service. Expo Go and the web preview cannot
+replace themselves and skip the check entirely.
+
 The project enables the New Architecture (`newArchEnabled`) because Reanimated 4
 requires it. For testing against a local `http://` server, the generated release
 manifest must allow cleartext traffic (the test build script patches
