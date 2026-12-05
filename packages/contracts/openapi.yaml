@@ -634,6 +634,14 @@ paths:
       tags: [chats]
       operationId: listChats
       summary: List chats visible to the current user
+      parameters:
+        - name: include_snoozed
+          in: query
+          required: false
+          description: Include chats whose snooze is still in the future.
+          schema:
+            type: string
+            enum: ["0", "1"]
       responses:
         "200":
           description: Chats ordered by most recent activity
@@ -808,6 +816,58 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/OkResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/chats/{id}/snooze:
+    post:
+      tags: [chats]
+      operationId: snoozeChat
+      summary: Hide a chat from the inbox until a time
+      parameters:
+        - $ref: "#/components/parameters/ChatId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SnoozeChatRequest"
+      responses:
+        "200":
+          description: Chat with `snoozed_until` set
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Chat"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      tags: [chats]
+      operationId: unsnoozeChat
+      summary: Return a snoozed chat to the inbox
+      parameters:
+        - $ref: "#/components/parameters/ChatId"
+      responses:
+        "200":
+          description: Chat with `snoozed_until` cleared
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Chat"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
@@ -1008,6 +1068,282 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/scheduled:
+    get:
+      tags: [chats]
+      operationId: listScheduledMessages
+      summary: List queued messages for later delivery
+      description: |
+        Rows are decrypted for the owner's authenticated response. A locked
+        encrypted vault returns 423 instead of plaintext or partial rows.
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/ScheduledStatus"
+      responses:
+        "200":
+          description: Scheduled messages ordered by due time
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScheduledMessagesResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      tags: [chats]
+      operationId: createScheduledMessage
+      summary: Queue a message for later delivery
+      description: |
+        `idempotency_key` is scoped to the user: replaying it returns the
+        existing row instead of creating a second one.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateScheduledMessageRequest"
+      responses:
+        "201":
+          description: Scheduled message
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScheduledMessage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/scheduled/{id}:
+    patch:
+      tags: [chats]
+      operationId: rescheduleScheduledMessage
+      summary: Move a pending scheduled message to another time
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RescheduleScheduledRequest"
+      responses:
+        "200":
+          description: Updated scheduled message
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScheduledMessage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      tags: [chats]
+      operationId: cancelScheduledMessage
+      summary: Cancel a pending scheduled message
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Canceled scheduled message
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScheduledMessage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/scheduled/{id}/retry:
+    post:
+      tags: [chats]
+      operationId: retryScheduledMessage
+      summary: Retry a failed scheduled message immediately
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Queued scheduled message
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScheduledMessage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/reminders:
+    get:
+      tags: [chats]
+      operationId: listReminders
+      summary: List the user's reminders
+      parameters:
+        - name: include_done
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: ["0", "1"]
+      responses:
+        "200":
+          description: Reminders ordered by due time
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemindersResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/reminders/{id}:
+    patch:
+      tags: [chats]
+      operationId: updateReminder
+      summary: Reschedule, annotate, or complete a reminder
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateReminderRequest"
+      responses:
+        "200":
+          description: Updated reminder
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Reminder"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      tags: [chats]
+      operationId: deleteReminder
+      summary: Delete a reminder
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Reminder deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/messages/{id}/remind:
+    post:
+      tags: [chats]
+      operationId: createMessageReminder
+      summary: Remind me about a message at a time
+      description: Fires `reminder.due`; it never sends a message.
+      parameters:
+        - $ref: "#/components/parameters/MessageId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateReminderRequest"
+      responses:
+        "201":
+          description: Reminder created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Reminder"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -1966,6 +2302,13 @@ components:
           type: boolean
         muted:
           type: boolean
+        snoozed_until:
+          type: [string, "null"]
+          format: date-time
+          description: |
+            When set and in the future, the chat is hidden from the default
+            inbox (`GET /chats`). `include_snoozed=1` and `/bootstrap` still
+            return it.
         source:
           type: string
           enum: [whatsapp, local]
@@ -1997,6 +2340,173 @@ components:
           oneOf:
             - $ref: "#/components/schemas/Message"
             - type: "null"
+
+    ScheduledStatus:
+      type: string
+      enum: [pending, sending, blocked_locked, sent, failed, canceled]
+
+    ScheduledMessage:
+      type: object
+      description: |
+        A message queued for later delivery. `text` is decrypted for the
+        owner's authenticated responses; WebSocket events never carry it.
+      required:
+        [id, chat_id, text, media_ids, reply_to, thread_id, send_at, status, attempts, idempotency_key, message_id, last_error, created_at, sent_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        chat_id:
+          type: string
+          format: uuid
+        text:
+          type: [string, "null"]
+        media_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        reply_to:
+          type: [string, "null"]
+          format: uuid
+        thread_id:
+          type: [string, "null"]
+        send_at:
+          type: string
+          format: date-time
+        status:
+          $ref: "#/components/schemas/ScheduledStatus"
+        attempts:
+          type: integer
+          minimum: 0
+        idempotency_key:
+          type: [string, "null"]
+        message_id:
+          type: [string, "null"]
+          format: uuid
+        last_error:
+          type: [string, "null"]
+        created_at:
+          type: string
+          format: date-time
+        sent_at:
+          type: [string, "null"]
+          format: date-time
+
+    ScheduledMessagesResponse:
+      type: object
+      required: [scheduled]
+      properties:
+        scheduled:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScheduledMessage"
+
+    Reminder:
+      type: object
+      description: A reminder about one message; it never sends anything.
+      required:
+        [id, message_id, chat_id, note, due_at, done_at, fired_at, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+          format: uuid
+        chat_id:
+          type: string
+          format: uuid
+        note:
+          type: [string, "null"]
+        due_at:
+          type: string
+          format: date-time
+        done_at:
+          type: [string, "null"]
+          format: date-time
+        fired_at:
+          type: [string, "null"]
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+
+    RemindersResponse:
+      type: object
+      required: [reminders]
+      properties:
+        reminders:
+          type: array
+          items:
+            $ref: "#/components/schemas/Reminder"
+
+    SnoozeChatRequest:
+      type: object
+      required: [until]
+      properties:
+        until:
+          type: string
+          format: date-time
+          description: Must be in the future and at most one year away.
+
+    CreateScheduledMessageRequest:
+      type: object
+      required: [chat_id, send_at]
+      properties:
+        chat_id:
+          type: string
+          format: uuid
+        text:
+          type: [string, "null"]
+        media_ids:
+          type: array
+          maxItems: 1
+          items:
+            type: string
+            format: uuid
+        reply_to:
+          type: [string, "null"]
+          format: uuid
+        thread_id:
+          type: [string, "null"]
+        send_at:
+          type: string
+          format: date-time
+        idempotency_key:
+          type: [string, "null"]
+          maxLength: 128
+
+    RescheduleScheduledRequest:
+      type: object
+      required: [send_at]
+      properties:
+        send_at:
+          type: string
+          format: date-time
+
+    CreateReminderRequest:
+      type: object
+      required: [at]
+      properties:
+        at:
+          type: string
+          format: date-time
+        note:
+          type: [string, "null"]
+          maxLength: 1000
+
+    UpdateReminderRequest:
+      type: object
+      properties:
+        at:
+          type: string
+          format: date-time
+        note:
+          type: [string, "null"]
+          description: Omit to keep the note, send null to clear it.
+        done:
+          type: boolean
 
     InternalUpdatedAt:
       type: string
@@ -2566,6 +3076,57 @@ components:
         data:
           type: object
 
+    ScheduledUpdatedEvent:
+      type: object
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          const: scheduled.updated
+        data:
+          type: object
+          required: [id, status, send_at, last_error]
+          properties:
+            id:
+              type: string
+              format: uuid
+            status:
+              $ref: "#/components/schemas/ScheduledStatus"
+            send_at:
+              type: string
+              format: date-time
+            last_error:
+              type: [string, "null"]
+            message_id:
+              type: [string, "null"]
+              format: uuid
+      description: Queue state changed. Never carries message text.
+
+    ReminderDueEvent:
+      type: object
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          const: reminder.due
+        data:
+          type: object
+          required: [id, message_id, chat_id, due_at]
+          properties:
+            id:
+              type: string
+              format: uuid
+            message_id:
+              type: string
+              format: uuid
+            chat_id:
+              type: string
+              format: uuid
+            due_at:
+              type: string
+              format: date-time
+      description: A reminder became due. Nothing is sent; show a notice.
+
     WsErrorEvent:
       type: object
       required: [type, data]
@@ -2599,6 +3160,8 @@ components:
         - $ref: "#/components/schemas/WhatsAppStatusEvent"
         - $ref: "#/components/schemas/VaultLockedEvent"
         - $ref: "#/components/schemas/VaultUnlockedEvent"
+        - $ref: "#/components/schemas/ScheduledUpdatedEvent"
+        - $ref: "#/components/schemas/ReminderDueEvent"
         - $ref: "#/components/schemas/WsErrorEvent"
       discriminator:
         propertyName: type

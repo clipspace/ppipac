@@ -292,6 +292,11 @@ export interface Chat {
   labels?: string[];
   draft?: string | null;
   /**
+   * When set and in the future, the chat is hidden from the default inbox
+   * (`GET /chats`); `include_snoozed=1` and `/bootstrap` still return it.
+   */
+  snoozed_until?: string | null;
+  /**
    * Short preview of the newest message. Deleted messages render as
    * `Message deleted`; media without a caption renders as `Photo`, `Video`,
    * `Audio`, `Document`, or `Sticker`.
@@ -307,6 +312,56 @@ export interface ChatsResponse {
 export interface ChatWithLastMessage {
   chat: Chat;
   last_message: Message | null;
+}
+
+/** Lifecycle of a scheduled message. */
+export type ScheduledStatus =
+  | "pending"
+  | "sending"
+  | "blocked_locked"
+  | "sent"
+  | "failed"
+  | "canceled";
+
+/**
+ * A message queued for later delivery. `text` is decrypted for the owner's
+ * authenticated responses; WebSocket events never carry it.
+ */
+export interface ScheduledMessage {
+  id: string;
+  chat_id: string;
+  text: string | null;
+  media_ids: string[];
+  reply_to: string | null;
+  thread_id: string | null;
+  send_at: string;
+  status: ScheduledStatus;
+  attempts: number;
+  idempotency_key: string | null;
+  message_id: string | null;
+  last_error: string | null;
+  created_at: string;
+  sent_at: string | null;
+}
+
+export interface ScheduledMessagesResponse {
+  scheduled: ScheduledMessage[];
+}
+
+/** A reminder about one message; never sends anything by itself. */
+export interface Reminder {
+  id: string;
+  message_id: string;
+  chat_id: string;
+  note: string | null;
+  due_at: string;
+  done_at: string | null;
+  fired_at: string | null;
+  created_at: string;
+}
+
+export interface RemindersResponse {
+  reminders: Reminder[];
 }
 
 /**
@@ -587,6 +642,8 @@ export const WS_EVENT_TYPES = [
   "whatsapp.status",
   "vault.locked",
   "vault.unlocked",
+  "scheduled.updated",
+  "reminder.due",
   "error",
 ] as const;
 
@@ -722,6 +779,29 @@ export interface VaultUnlockedEvent {
   data: Record<string, never>;
 }
 
+/** Queue state changed. No message text or notes are ever included. */
+export interface ScheduledUpdatedEvent {
+  type: "scheduled.updated";
+  data: {
+    id: string;
+    status: ScheduledStatus;
+    send_at: string;
+    last_error: string | null;
+    message_id?: string | null;
+  };
+}
+
+/** A reminder became due. The client shows a notice; nothing is sent. */
+export interface ReminderDueEvent {
+  type: "reminder.due";
+  data: {
+    id: string;
+    message_id: string;
+    chat_id: string;
+    due_at: string;
+  };
+}
+
 export interface WsErrorEvent {
   type: "error";
   data: {
@@ -748,6 +828,8 @@ export type WsEvent =
   | WhatsAppStatusEvent
   | VaultLockedEvent
   | VaultUnlockedEvent
+  | ScheduledUpdatedEvent
+  | ReminderDueEvent
   | WsErrorEvent;
 
 /** Client-to-server WebSocket frame in the phase 0 protocol. */
