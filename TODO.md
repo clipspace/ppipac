@@ -338,6 +338,28 @@ real public IPv4 webhook and carries the highest ban risk), and per-mode
 capability matrices (a Telegram user session has read receipts and presence
 that the static bot matrix hides).
 
+### 0.3.2 released and deployed (2026-12-06)
+
+Committed as `29a705a` on `beta` and deployed with `deploy/run.sh`. Verified
+over IPv6 on `clipspace.solta.tech`, `ppipac.solta.tech` and
+`pipac.solta.tech`: `/api/v1/health` returns `0.3.2`, `/` 200,
+`/downloads/latest.json` is `0.3.2`, `/downloads/ppipac-mobile-0.3.2-beta.apk`
+200 (115 068 887 bytes), `/dl` 302 → that APK, and
+`POST /accounts/{id}/login/start` answers `401` (the route exists, not a 404).
+
+- Mobile **0.3.2** (versionCode 8) built from this tree, published at
+  `/downloads/ppipac-mobile-0.3.2-beta.apk`
+  (`sha256 7d47687d6b8278ac5e5a9a7b5d8567b1de348c0188bc6e1dd0a13a530475f9bf`)
+  and on GitHub release `mobile-v0.3.2-beta`.
+- Full matrix: server **151**, bridge-chat **105**, bridge-meta **47**,
+  WhatsApp **57**, web **129**, mobile **71**, client-core **29**, desktop
+  **10 + 57 + 15**; OpenAPI valid.
+- `docs/legal/THIRD-PARTY.md` regenerated (2 050 lines) for the new
+  `telegram` bridge dependency.
+- Honest gaps: the new user-mode paths for Telegram/Slack/Discord are covered
+  by tests with fakes but no real sign-in has been run yet; Instagram/Facebook
+  user sessions still need a public IPv4 webhook; the APK remains debug-signed.
+
 Still open:
 
 - **`clipspace.solta.tech` is live** (2026-12-05 late). Root causes fixed:
