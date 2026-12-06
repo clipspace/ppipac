@@ -79,6 +79,8 @@ export const es: Record<TranslationKey, string> = {
   "auth.creatingVault": "Creando tu bóveda…",
   "auth.passwordMinError": "Usa una contraseña de al menos 8 caracteres.",
   "auth.passwordsDontMatch": "Las contraseñas no coinciden.",
+  "auth.usernameTaken":
+    "Ese nombre de usuario ya está ocupado en este servidor. Inicia sesión en su lugar.",
   "auth.usernameHint":
     "3–64 caracteres. Letras, números, puntos, guiones y guiones bajos.",
   "auth.encryptedModeNote":

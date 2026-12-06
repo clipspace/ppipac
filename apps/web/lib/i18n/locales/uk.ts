@@ -81,6 +81,8 @@ export const uk: Record<TranslationKey, string> = {
   "auth.passwordMinError":
     "Використайте пароль щонайменше з 8 символів.",
   "auth.passwordsDontMatch": "Паролі не збігаються.",
+  "auth.usernameTaken":
+    "Це ім'я користувача вже зайняте на цьому сервері. Увійдіть натомість.",
   "auth.usernameHint":
     "3–64 символи. Літери, цифри, крапки, дефіси та підкреслення.",
   "auth.encryptedModeNote":

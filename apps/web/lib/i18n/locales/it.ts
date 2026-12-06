@@ -80,6 +80,8 @@ export const it: Record<TranslationKey, string> = {
   "auth.creatingVault": "Creazione della cassaforte…",
   "auth.passwordMinError": "Usa una password di almeno 8 caratteri.",
   "auth.passwordsDontMatch": "Le password non coincidono.",
+  "auth.usernameTaken":
+    "Questo nome utente è già in uso su questo server. Accedi invece.",
   "auth.usernameHint":
     "3–64 caratteri. Lettere, numeri, punti, trattini e underscore.",
   "auth.encryptedModeNote":

@@ -82,6 +82,8 @@ export const en = {
   "auth.creatingVault": "Creating your vault…",
   "auth.passwordMinError": "Use a password of at least 8 characters.",
   "auth.passwordsDontMatch": "The passwords do not match.",
+  "auth.usernameTaken":
+    "That username is already taken on this server. Sign in instead.",
   "auth.usernameHint":
     "3–64 characters. Letters, numbers, dots, dashes, and underscores.",
   "auth.encryptedModeNote":

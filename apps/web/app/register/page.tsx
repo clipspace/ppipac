@@ -12,7 +12,7 @@ import { useInstance } from "@/components/instance-provider";
 import { authErrorMessage, useAuth } from "@/components/providers";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Field, inputClass } from "@/components/ui/field";
-import { isApiError } from "@/lib/api";
+import { api, isApiError } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { registrationGate, validateUsername } from "@/lib/instance";
 import { consumeReturnTo } from "@/lib/storage";
@@ -61,6 +61,20 @@ function RegisterForm() {
     setError(null);
     setPending(true);
     try {
+      // Ask before deriving the vault key. That derivation is deliberately
+      // slow (Argon2id over the password), so a name that cannot be
+      // registered should cost one round trip, not a minute of hashing.
+      const check = await api.checkUsername({ username: username.trim() });
+      if (!check.registration_open) {
+        setRaceClosed(true);
+        void refresh();
+        return;
+      }
+      if (!check.available) {
+        setError(t("auth.usernameTaken"));
+        setPending(false);
+        return;
+      }
       const result = await register({ username: username.trim(), password, mode });
       const returnTo = consumeReturnTo();
       router.replace(result.locked ? "/unlock" : (returnTo ?? "/app"));

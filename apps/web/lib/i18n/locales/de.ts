@@ -78,6 +78,8 @@ export const de: Record<TranslationKey, string> = {
   "auth.creatingVault": "Tresor wird erstellt…",
   "auth.passwordMinError": "Verwende ein Passwort mit mindestens 8 Zeichen.",
   "auth.passwordsDontMatch": "Die Passwörter stimmen nicht überein.",
+  "auth.usernameTaken":
+    "Dieser Benutzername ist auf diesem Server bereits vergeben. Melde dich stattdessen an.",
   "auth.usernameHint":
     "3–64 Zeichen. Buchstaben, Zahlen, Punkte, Bindestriche und Unterstriche.",
   "auth.encryptedModeNote":

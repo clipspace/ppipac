@@ -1021,6 +1021,22 @@ impl App {
                 self.auth_error = None;
                 Task::perform(
                     async move {
+                        // Ask about the name before creating the vault: the
+                        // KDF is deliberately slow, and a name that cannot be
+                        // registered should not cost that work.
+                        let check = api
+                            .check_username(&username)
+                            .await
+                            .map_err(|error| error.user_message())?;
+                        if !check.registration_open {
+                            return Err(
+                                "This server is not taking new accounts. Ask its owner to raise the user limit."
+                                    .to_owned(),
+                            );
+                        }
+                        if !check.available {
+                            return Err("That username is already taken on this server.".to_owned());
+                        }
                         let created = if mode == StorageMode::Encrypted {
                             let username = username.clone();
                             Some(

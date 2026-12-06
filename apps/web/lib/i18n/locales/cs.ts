@@ -78,6 +78,8 @@ export const cs: Record<TranslationKey, string> = {
   "auth.creatingVault": "Vytváření trezoru…",
   "auth.passwordMinError": "Použijte heslo o alespoň 8 znacích.",
   "auth.passwordsDontMatch": "Hesla se neshodují.",
+  "auth.usernameTaken":
+    "Tohle uživatelské jméno už na tomto serveru existuje. Přihlas se.",
   "auth.usernameHint":
     "3–64 znaků. Písmena, čísla, tečky, pomlčky a podtržítka.",
   "auth.encryptedModeNote":

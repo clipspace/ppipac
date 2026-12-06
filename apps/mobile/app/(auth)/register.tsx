@@ -10,6 +10,7 @@ import { Button, TextButton } from "@/components/ui/button";
 import { Field, Segmented } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
+import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { colors } from "@/lib/theme";
 
@@ -41,10 +42,26 @@ export default function RegisterScreen() {
     }
     setBusy(true);
     try {
+      // Ask first. Deriving the vault key costs a long, deliberate Argon2 run
+      // on the device, so a name that cannot be registered must be refused
+      // before that work starts.
+      const check = await api.checkUsername({ username: username.trim() });
+      if (!check.registration_open) {
+        setError(
+          "This server is not taking new accounts. Ask its owner to raise the user limit.",
+        );
+        return;
+      }
+      if (!check.available) {
+        setError("That username is already taken on this server.");
+        return;
+      }
       await auth.registerAccount({ username, password, mode });
     } catch (cause) {
       if (isApiError(cause) && cause.status === 409) {
         setError("That username is already taken on this server.");
+      } else if (isApiError(cause) && cause.status === 403 && cause.code === "registration_closed") {
+        setError("This server is not taking new accounts. Ask its owner to raise the user limit.");
       } else if (isApiError(cause) && cause.status === 0) {
         setError("The server cannot be reached. Check the address and try again.");
       } else {

@@ -81,6 +81,8 @@ export const fr: Record<TranslationKey, string> = {
   "auth.passwordMinError":
     "Utilisez un mot de passe d'au moins 8 caractères.",
   "auth.passwordsDontMatch": "Les mots de passe ne correspondent pas.",
+  "auth.usernameTaken":
+    "Ce nom d'utilisateur est déjà pris sur ce serveur. Connectez-vous plutôt.",
   "auth.usernameHint":
     "3–64 caractères. Lettres, chiffres, points, tirets et traits de soulignement.",
   "auth.encryptedModeNote":

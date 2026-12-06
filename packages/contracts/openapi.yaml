@@ -504,6 +504,41 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/auth/username:
+    post:
+      tags: [auth]
+      operationId: checkUsername
+      summary: Ask whether a username can be registered
+      description: |
+        The register form calls this before it derives a vault key, which is
+        expensive by design (Argon2id over the password). It answers with the
+        same validation, availability, and closure answers `register` would,
+        so a taken name or a full instance fails in a moment instead of after
+        a minute of hashing.
+
+        Rate limited per username, like `register`. The answer is advisory:
+        `register` still enforces uniqueness atomically and returns 409.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UsernameCheckRequest"
+      responses:
+        "200":
+          description: Validity, availability and instance capacity
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UsernameCheckResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/v1/auth/login:
     post:
       tags: [auth]
@@ -2151,6 +2186,12 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorEnvelope"
+    TooManyRequests:
+      description: Rate limit hit; the same request is accepted again in a minute
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
     BadGateway:
       description: The WhatsApp bridge is unavailable or returned an error
       content:
@@ -2662,6 +2703,26 @@ components:
       discriminator:
         propertyName: mode
 
+    UsernameCheckRequest:
+      type: object
+      required: [username]
+      properties:
+        username:
+          type: string
+          minLength: 3
+          maxLength: 32
+          pattern: "^[a-z0-9][a-z0-9_-]*$"
+          description: The name the client is about to register.
+    UsernameCheckResponse:
+      type: object
+      required: [available, registration_open]
+      properties:
+        available:
+          type: boolean
+          description: True when no account uses this name yet.
+        registration_open:
+          type: boolean
+          description: False once user_count has reached max_users.
     RegisterRequest:
       type: object
       required: [username, password, storage_mode]

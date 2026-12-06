@@ -80,6 +80,8 @@ export const ru: Record<TranslationKey, string> = {
   "auth.creatingVault": "Создание хранилища…",
   "auth.passwordMinError": "Используйте пароль не короче 8 символов.",
   "auth.passwordsDontMatch": "Пароли не совпадают.",
+  "auth.usernameTaken":
+    "Это имя пользователя уже занято на этом сервере. Войдите вместо этого.",
   "auth.usernameHint":
     "3–64 символа. Буквы, цифры, точки, дефисы и подчёркивания.",
   "auth.encryptedModeNote":

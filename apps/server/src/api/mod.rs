@@ -84,6 +84,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/instance", get(get_instance).patch(patch_instance))
         .route("/setup", post(setup_instance))
         .route("/auth/register", post(register))
+        .route("/auth/username", post(check_username))
         .route("/auth/login", post(login))
         .route("/auth/unlock", post(unlock))
         .route("/auth/lock", post(lock))
@@ -673,6 +674,13 @@ async fn register(
 ) -> Result<(StatusCode, Json<auth::AuthResponse>), AppError> {
     let response = state.auth.register(input).await?;
     Ok((StatusCode::CREATED, Json(response)))
+}
+
+async fn check_username(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<auth::UsernameCheckInput>,
+) -> Result<Json<auth::UsernameCheckResponse>, AppError> {
+    Ok(Json(state.auth.check_username(input).await?))
 }
 
 #[derive(Debug, Serialize)]
@@ -5844,6 +5852,100 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(body["error"]["code"], "already_setup");
+    }
+
+    #[tokio::test]
+    async fn username_check_answers_before_the_client_derives_a_vault() {
+        let server = TestServer::new().await;
+        let (owner_token, _owner) = register_plain(&server, "first").await;
+
+        // A free name on an instance that is already full: available, shut.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/username",
+                &json!({"username": "second"}),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["available"], true);
+        assert_eq!(body["registration_open"], false);
+
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/instance",
+                &json!({"max_users": 2}),
+                Some(&owner_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // With room, the same name is free and the door is open.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/username",
+                &json!({"username": "second"}),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["available"], true);
+        assert_eq!(body["registration_open"], true);
+
+        // A taken name, matching the 409 that register would return.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/username",
+                &json!({"username": "first"}),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["available"], false);
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/register",
+                &json!({
+                    "username": "first",
+                    "password": "correct horse battery",
+                    "storage_mode": "plain"
+                }),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "conflict");
+
+        // Filling the instance closes the door, and the check says so.
+        let (_token, _second) = register_plain(&server, "second").await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/username",
+                &json!({"username": "third"}),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["available"], true);
+        assert_eq!(body["registration_open"], false);
+
+        // Invalid names are refused the same way register refuses them.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/username",
+                &json!({"username": "Not A Name"}),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     }
 
     #[tokio::test]

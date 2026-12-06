@@ -43,6 +43,8 @@ import type {
   SessionResponse,
   UnlockResponse,
   UserPreferences,
+  UsernameCheckRequest,
+  UsernameCheckResponse,
   WhatsAppStatus,
 } from "@ppipac/contracts";
 
@@ -255,6 +257,14 @@ export const api = {
 
   register: (body: RegisterRequest): Promise<AuthResponse> =>
     clientFor(baseUrl ?? "").post<AuthResponse>(`${API}/auth/register`, body),
+
+  /**
+   * Ask whether a name can be registered, before deriving a vault key. The
+   * key derivation is deliberately slow, so a taken name should fail here
+   * rather than after a minute of hashing.
+   */
+  checkUsername: (body: UsernameCheckRequest): Promise<UsernameCheckResponse> =>
+    clientFor(baseUrl ?? "").post<UsernameCheckResponse>(`${API}/auth/username`, body),
 
   login: (body: LoginRequest): Promise<LoginResponse> =>
     clientFor(baseUrl ?? "").post<LoginResponse>(`${API}/auth/login`, body),

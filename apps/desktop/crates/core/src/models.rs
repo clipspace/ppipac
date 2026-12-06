@@ -177,6 +177,13 @@ pub struct LoginRequest {
     pub password: String,
 }
 
+/// Answer to the register form's "is this name free?" pre-check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsernameCheck {
+    pub available: bool,
+    pub registration_open: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct UnlockRequest {
     pub dek_b64: String,

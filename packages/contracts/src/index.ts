@@ -223,6 +223,17 @@ export interface RegisterRequestEncrypted {
 
 export type RegisterRequest = RegisterRequestPlain | RegisterRequestEncrypted;
 
+/** Answer to the register form's "is this name free?" pre-check. */
+export interface UsernameCheckRequest {
+  username: string;
+}
+
+export interface UsernameCheckResponse {
+  available: boolean;
+  /** False once `user_count >= max_users`; registering would be refused. */
+  registration_open: boolean;
+}
+
 interface SetupRequestBase {
   /** Public web origin, absolute http(s), no trailing slash. */
   public_url: string;

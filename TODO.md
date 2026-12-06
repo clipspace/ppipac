@@ -516,6 +516,27 @@ mock-up, plus an honest feature inventory to choose the next work from.
   web **144** (15 new), mobile **87** (16 new), desktop **57 + 15 + 10**.
   OpenAPI is at **56 paths**.
 
+### 0.4.1 fix: username availability before the vault KDF
+
+Registering a taken name on a phone used to take tens of seconds and then say
+"username is already taken" — the client ran the full Argon2id vault KDF
+(64 MiB, 3 passes, pure JS) **before** asking the server, and the debug server
+hashed the password before hitting the unique index.
+
+- New `POST /api/v1/auth/username` → `{available, registration_open}`. It runs
+  the same username validation and instance-capacity check as `register`,
+  is rate-limited per name (shares the login limiter), and is advisory only:
+  `register` still enforces uniqueness atomically with `409 conflict`.
+- `create_account` now rejects a taken name **before** Argon2, so the server
+  path is also fast on the common "please sign in instead" case.
+- Web, mobile and desktop register forms call the check first; the vault key
+  is derived only for a free name on an open instance. The web form gets a
+  translated `auth.usernameTaken` string in all 10 locales.
+- Error mapping keeps `403 registration_closed` distinct from `409 conflict`
+  (mobile previously showed "username taken" for any 409).
+- Tests: server **164** (new `username_check_answers_before_the_client_derives_a_vault`),
+  web **144**, mobile **87**, desktop **57 + 15 + 10**. OpenAPI is at **57 paths**.
+
 Still open in this batch:
 
 - No notification subsystem, so `notifications.*` cannot be enforced yet.

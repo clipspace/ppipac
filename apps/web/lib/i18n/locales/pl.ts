@@ -78,6 +78,8 @@ export const pl: Record<TranslationKey, string> = {
   "auth.creatingVault": "Tworzenie skarbca…",
   "auth.passwordMinError": "Użyj hasła o długości co najmniej 8 znaków.",
   "auth.passwordsDontMatch": "Hasła nie są zgodne.",
+  "auth.usernameTaken":
+    "Ta nazwa użytkownika jest już zajęta na tym serwerze. Zaloguj się.",
   "auth.usernameHint":
     "3–64 znaki. Litery, cyfry, kropki, myślniki i podkreślenia.",
   "auth.encryptedModeNote":

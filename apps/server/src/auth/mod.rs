@@ -306,6 +306,21 @@ pub struct LoginInput {
     pub password: String,
 }
 
+/// Ask whether a username can be registered, before the client spends a
+/// minute deriving a vault key. It answers the same questions `register`
+/// would: the name's validity, whether it is free, and whether the instance
+/// still takes accounts.
+#[derive(Debug, Deserialize)]
+pub struct UsernameCheckInput {
+    pub username: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UsernameCheckResponse {
+    pub available: bool,
+    pub registration_open: bool,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct SetupInput {
     pub public_url: String,
@@ -497,12 +512,52 @@ impl AuthService {
         Ok(updated)
     }
 
+    /// Answer the register form's "is this name free?" question. Shares the
+    /// register rate limiter so it cannot be used as a cheap account oracle,
+    /// and returns the same validation and closure answers as `register`.
+    pub async fn check_username(
+        &self,
+        input: UsernameCheckInput,
+    ) -> Result<UsernameCheckResponse, AppError> {
+        if !self.limiter.check(&format!("username:{}", input.username)) {
+            return Err(AppError::too_many_requests(
+                "too many checks; try again in a minute",
+            ));
+        }
+        validate_username(&input.username)?;
+
+        let instance = self.instance.read().await.clone();
+        let user_count = self.db.count_users().await?;
+        let taken = self
+            .db
+            .find_user_by_username(&input.username)
+            .await?
+            .is_some();
+
+        Ok(UsernameCheckResponse {
+            available: !taken,
+            registration_open: instance.registration_open(user_count),
+        })
+    }
+
     async fn create_account(
         &self,
         input: RegisterInput,
         role: UserRole,
     ) -> Result<AuthResponse, AppError> {
         let vault = validate_vault(input.storage_mode, input.vault)?;
+
+        // Refuse a taken name before paying for Argon2. The insert below is
+        // still the authority: this only avoids a pointless hash on the
+        // common "already registered, please sign in" path.
+        if self
+            .db
+            .find_user_by_username(&input.username)
+            .await?
+            .is_some()
+        {
+            return Err(AppError::conflict("username is already taken"));
+        }
 
         let password_hash = hash_password(&input.password)
             .map_err(|error| AppError::internal(format_args!("password hash failed: {error}")))?;

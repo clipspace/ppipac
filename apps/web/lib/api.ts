@@ -44,6 +44,8 @@ import {
   type SetupRequest,
   type UnlockRequest,
   type UnlockResponse,
+  type UsernameCheckRequest,
+  type UsernameCheckResponse,
   type ViewedResponse,
   type WhatsAppContactsResponse,
   type WhatsAppStatus,
@@ -411,6 +413,20 @@ export const api = {
 
   register(body: RegisterRequest): Promise<AuthResponse> {
     return request<AuthResponse>("/auth/register", {
+      method: "POST",
+      body,
+      auth: false,
+      quiet: true,
+    });
+  },
+
+  /**
+   * Ask whether a username can be registered, before deriving the vault key.
+   * That derivation is deliberately expensive, so a taken name should cost a
+   * round trip, not a minute of Argon2.
+   */
+  checkUsername(body: UsernameCheckRequest): Promise<UsernameCheckResponse> {
+    return request<UsernameCheckResponse>("/auth/username", {
       method: "POST",
       body,
       auth: false,

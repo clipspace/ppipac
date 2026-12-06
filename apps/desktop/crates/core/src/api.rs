@@ -21,7 +21,7 @@ use crate::models::{
     Health, LoginRequest, LoginResponse, MediaResponse, Message, MessageCreate, MessagePage,
     MessagePatch, PollActionResult, PollCreateRequest, PollVoteRequest, ReactionCreate,
     RegisterRequest, SavedMessages, SessionResponse, SourcesResponse, StarRequest, SyncResponse,
-    UnlockRequest, UserPreferences, WhatsAppStatus,
+    UnlockRequest, UserPreferences, UsernameCheck, WhatsAppStatus,
 };
 
 const API_PREFIX: &str = "api/v1";
@@ -151,6 +151,15 @@ impl ApiClient {
         let response: AuthResponse = self.execute(request).await?;
         self.set_token(Some(response.token.clone()));
         Ok(response)
+    }
+
+    /// Ask whether a name can be registered, before deriving a vault key.
+    /// The derivation is deliberately expensive, so a taken name should cost
+    /// a round trip rather than a minute of Argon2.
+    pub async fn check_username(&self, username: &str) -> Result<UsernameCheck> {
+        let body = serde_json::json!({ "username": username });
+        self.execute(self.request(Method::POST, "auth/username")?.json(&body))
+            .await
     }
 
     pub async fn login(&self, username: &str, password: &str) -> Result<LoginResponse> {
