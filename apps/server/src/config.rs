@@ -292,7 +292,10 @@ impl fmt::Debug for Config {
             .field("web_origins", &self.web_origins)
             .field("ntfy_url", &self.ntfy_url)
             .field("ntfy_topic", &self.ntfy_topic)
-            .field("ntfy_token", &self.ntfy_token.as_ref().map(|_| "<redacted>"))
+            .field(
+                "ntfy_token",
+                &self.ntfy_token.as_ref().map(|_| "<redacted>"),
+            )
             .finish()
     }
 }

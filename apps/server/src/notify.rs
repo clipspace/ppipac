@@ -90,8 +90,8 @@ pub fn spawn(config: Config, title: String, message: String) {
 
 /// Validate the two push settings once at startup.
 pub fn validate(base_url: &str, topic: &str) -> Result<(), String> {
-    let parsed = reqwest::Url::parse(base_url)
-        .map_err(|_| "NTFY_URL is not a valid URL".to_owned())?;
+    let parsed =
+        reqwest::Url::parse(base_url).map_err(|_| "NTFY_URL is not a valid URL".to_owned())?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         return Err("NTFY_URL must be an absolute http(s) URL".to_owned());
     }

@@ -572,9 +572,45 @@ phone can actually use it.
 - Version bumped to **0.4.2** (mobile versionCode 11) so the self-update
   manifest can offer it.
 
+### 0.4.3: private 1:1 ppipac rooms
+
+The shared lobby had a design sketch for direct rooms; this batch ships it.
+
+- **Open by username.** `POST /api/v1/chats/direct` takes
+  `{"username": "…"}`, resolves the peer, rejects self-addressing, and returns
+  the existing or new `direct` chat. There is no account directory, so an
+  unknown name is a `404`.
+- **Stable room id.** `ppipac:dm:<uuid-a>:<uuid-b>` with sorted account UUIDs;
+  both sides derive it without a lookup table. Room ids are never serialized.
+- **Fan-out to exactly two accounts.** `deliver_local_message()` replaces
+  `deliver_room_message()` and chooses recipients from the room: every account
+  for the lobby, the two participants for a DM. A room id naming anyone else is
+  ignored. Locked vaults still queue in memory; unlocked recipients get their
+  chat row created on the first copy, so opening a DM leaves no empty chat in
+  someone else's inbox.
+- **Per-side titles.** The caller's chat is titled with the peer's username and
+  the recipient's copy with the sender's username. The copy keeps the sender's
+  ID and name and the `ppipac:msg:<id>` dedupe key.
+- **Server-side text-only enforcement.** `chat_capabilities()` now returns
+  `Capabilities::TEXT_ONLY` for local rooms, so media, replies, polls,
+  reactions, edits, typing and receipts are rejected with
+  `unsupported_capability` instead of being stored for one side only. This
+  closes the documented "server does not enforce local capabilities" gap.
+- **Scheduled local messages now fan out.** The scheduler previously sent a
+  local scheduled message to the bridge with a `ppipac:` remote id; it now
+  short-circuits local chats and calls the same fan-out path.
+- **Clients.** Web adds a "New ppipac message" form under the chat search
+  field; mobile adds a chat button in the inbox header that opens a username
+  sheet. Both are translated into all ten locales. Desktop has the API but no
+  UI yet.
+- Tests: server covers the two-sided fan-out, reopen reuse, reply rejection,
+  unknown username and self-addressing (`direct_rooms_fan_out_text_between_the_two_accounts`),
+  plus room-id derivation/parsing unit tests. Web 144 and mobile 87 still pass.
+- Version bumped to **0.4.3** (mobile versionCode 12).
+
 ## Next steps
 
-1. Build and verify the 0.4.2 APK, publish `latest.json` + the APK, and confirm
+1. Build and verify the 0.4.3 APK, publish `latest.json` + the APK, and confirm
    the phone self-updates.
 2. Finish 0.5.0: desktop voice recorder (cpal + opus), Web Push (VAPID) next
    to ntfy, export/backup, and enforcement for the remaining pending
@@ -583,12 +619,11 @@ phone can actually use it.
 3. Close the security-audit run pinned to `38e003f` (findings + report under
    `~/ai_slop/security-audit/ppipac/run-1`) and fix what it confirms.
 4. Get the real “Clip Space” page URL/source from Jachym; then merge its
-   promises (local ppipac ↔ ppipac messaging first), and add release notes,
-   update feed and APK/build links to that page.
+   promises and add release notes, update feed and APK/build links to that page.
 5. Keep `latest.json` and `ppipac-mobile-latest.apk` current on every mobile
    release (`/dl` already redirects to the latter).
-6. Implement 1:1 ppipac DMs on top of the lobby plumbing (attachments and
-   cross-account edit/delete fan-out are the hard parts).
+6. Add the desktop "new ppipac message" UI and cross-account read state so a
+   DM does not feel read-only until the other side replies.
 7. Continue the improvement sweep (see `docs/FEATURE-IDEAS.md`).
 8. Resolve public IPv4 for `ppipac.solta.tech` (ISP public IPv4/port
    forwarding or a Cloudflare named tunnel). CGNAT blocks external IPv4;
