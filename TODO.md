@@ -430,7 +430,11 @@ Graph integration for professional accounts).
   `docs/USER-SESSIONS.md` documents the two honest alternatives.
 - Tests: bridge-meta **59** (12 new for credentials, 2FA, checkpoints, polling,
   unsupported capabilities), server **154** (3 new), web **129**, mobile **71**.
-- Version bumped to **0.4.0** (mobile versionCode 10).
+- Version bumped to **0.4.0** (mobile versionCode 10), deployed. All three
+  hosts report `0.4.0`. Mobile **0.4.0** published as
+  `/downloads/ppipac-mobile-0.4.0-beta.apk`
+  (`sha256 c40e071119a71c0a28cea0db6c69617b1f0339c5b7f110704798ba7fdae4b922`)
+  and GitHub release `mobile-v0.4.0-beta`.
 
 Still open:
 
