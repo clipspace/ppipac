@@ -131,6 +131,9 @@ same-origin `/api/*` by default.
   repository in a `0700` directory owned by the container's uid.
 - Keep the DNS records **proxied** (orange cloud). Grey-clouded records would
   publish only the AAAA and reintroduce the IPv4 problem.
+- Cloudflare will happily serve the origin over plain HTTP. The loopback site
+  block redirects any request carrying `X-Forwarded-Proto: http` to HTTPS, so a
+  password or token is never typed into a cleartext connection.
 - Run `curl -4 https://<hostname>/api/v1/health` after any change. It must
   return `{"status":"ok"}`; a `520`/`521` means Cloudflare cannot reach the
   connector, and a `526` means the SSL mode expects an HTTPS origin.
