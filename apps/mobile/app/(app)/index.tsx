@@ -262,11 +262,6 @@ export default function ChatListScreen() {
       <View style={styles.titleRow}>
         <AppText variant="title">{t("nav.conversations")}</AppText>
         <IconButton
-          icon="chat"
-          label={t("chat.newDirect")}
-          onPress={() => setDirectOpen(true)}
-        />
-        <IconButton
           icon="search"
           label={t("chat.searchAllMessages")}
           onPress={() => router.push("/(app)/search")}
@@ -359,6 +354,14 @@ export default function ChatListScreen() {
           clearButtonMode="while-editing"
           selectionColor={colors.signal}
           style={styles.searchInput}
+        />
+        <IconButton
+          icon="chat"
+          label={t("chat.newDirect")}
+          size={18}
+          color={colors.moss}
+          onPress={() => setDirectOpen(true)}
+          style={styles.clear}
         />
         {query.length > 0 ? (
           <IconButton

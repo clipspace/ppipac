@@ -140,7 +140,8 @@ fails with `unsupported_capability` instead of storing a sender-only copy:
 - The web client shows a glasses-style **ppipac** badge where source badges
   appear; mobile and desktop label the source **ppipac**.
 - The web chat list has a **New ppipac message** form under the search field;
-  mobile has a chat icon in the header that opens the same username sheet.
+  mobile has a chat icon at the end of the inbox search row that opens the same
+  username sheet; desktop has a username field under its conversation search.
 - The web and mobile conversation header states: "Messages here never leave this
   server. Every account on this instance can read them." (lobby only)
 - The composer shows a "Stays on this server" note and hides attachment,
