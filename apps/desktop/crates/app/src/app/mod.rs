@@ -15,13 +15,13 @@ use ppipac_desktop_core::api::ApiClient;
 use ppipac_desktop_core::cache::Cache;
 use ppipac_desktop_core::config::{ConfigStore, DesktopConfig};
 use ppipac_desktop_core::models::{
-    build_credentials, default_sources, poll_expiry, poll_options, poll_question, source_label,
-    validate_display_name, AccountCreateRequest, AccountUpdateRequest, AccountsResponse,
-    AuthResponse, BootstrapResponse, BridgeAccount, Capabilities, Chat, ChatMeta,
+    build_credentials, default_preferences, default_sources, poll_expiry, poll_options,
+    poll_question, source_label, validate_display_name, AccountCreateRequest, AccountUpdateRequest,
+    AccountsResponse, AuthResponse, BootstrapResponse, BridgeAccount, Capabilities, Chat, ChatMeta,
     ChatWithLastMessage, Contact, Health, LoginResponse, MediaRef, MediaResponse,
     Message as WireMessage, MessageCreate, MessagePage, Poll, PollActionResult, PollCreateRequest,
     SavedMessages, SessionResponse, SourceInfo, SourcesResponse, StorageMode, SyncResponse, User,
-    Vault, WhatsAppStatus, WsEvent,
+    UserPreferences, Vault, WhatsAppStatus, WsEvent,
 };
 use ppipac_desktop_core::realtime::{RealtimeEvent, RealtimeHandle};
 use ppipac_desktop_core::sync;
@@ -410,6 +410,16 @@ pub enum Message {
     },
     ToggleTranscript(String),
     SetReduceMotion(bool),
+    PreferencesLoaded(Result<UserPreferences, String>),
+    SetPreference {
+        key: String,
+        value: serde_json::Value,
+    },
+    PreferenceSaved {
+        key: String,
+        previous: Option<serde_json::Value>,
+        result: Result<UserPreferences, String>,
+    },
     SettingsServerUrl(String),
     SaveSettingsServer,
     // Session
@@ -488,6 +498,9 @@ pub struct App {
 
     // Workspace
     pub workspace_view: WorkspaceView,
+    pub preferences: UserPreferences,
+    pub preferences_loading: bool,
+    pub preferences_error: Option<String>,
     pub chats: Vec<ChatWithLastMessage>,
     pub contacts: Vec<Contact>,
     pub selected_chat: Option<String>,
@@ -629,6 +642,9 @@ impl App {
             auth_error: None,
             auth_busy: false,
             workspace_view: WorkspaceView::Conversation,
+            preferences: default_preferences(),
+            preferences_loading: false,
+            preferences_error: None,
             chats: Vec::new(),
             contacts: Vec::new(),
             selected_chat: None,
@@ -1645,7 +1661,7 @@ impl App {
                 self.workspace_view = WorkspaceView::Settings;
                 self.close_drawer();
                 self.attach_open = false;
-                Task::none()
+                self.refresh_preferences()
             }
             Message::OpenWhatsApp => {
                 self.workspace_view = WorkspaceView::WhatsApp;
@@ -2380,6 +2396,72 @@ impl App {
                 }
                 Task::none()
             }
+            Message::SetPreference { key, value } => {
+                if self.preferences.get(&key) == Some(&value) {
+                    return Task::none();
+                }
+                let previous = self.preferences.insert(key.clone(), value);
+                self.preferences_error = None;
+                let Some(api) = self.api.clone() else {
+                    if let Some(previous) = previous {
+                        self.preferences.insert(key, previous);
+                    }
+                    self.preferences_error = Some("Set a server URL first.".to_owned());
+                    return Task::none();
+                };
+                let mut patch = UserPreferences::new();
+                if let Some(value) = self.preferences.get(&key) {
+                    patch.insert(key.clone(), value.clone());
+                }
+                Task::perform(
+                    async move {
+                        api.update_preferences(&patch)
+                            .await
+                            .map_err(|error| error.user_message())
+                    },
+                    move |result| Message::PreferenceSaved {
+                        key,
+                        previous,
+                        result,
+                    },
+                )
+            }
+            Message::PreferencesLoaded(result) => {
+                self.preferences_loading = false;
+                match result {
+                    Ok(preferences) => {
+                        self.preferences = preferences;
+                        self.preferences_error = None;
+                    }
+                    Err(error) => self.preferences_error = Some(error),
+                }
+                Task::none()
+            }
+            Message::PreferenceSaved {
+                key,
+                previous,
+                result,
+            } => match result {
+                Ok(preferences) => {
+                    // The server returns the merged object, so newer keys and
+                    // any value it clamped come back authoritative.
+                    self.preferences = preferences;
+                    self.preferences_error = None;
+                    Task::none()
+                }
+                Err(error) => {
+                    match previous {
+                        Some(previous) => {
+                            self.preferences.insert(key, previous);
+                        }
+                        None => {
+                            self.preferences.remove(&key);
+                        }
+                    }
+                    self.preferences_error = Some(error);
+                    Task::none()
+                }
+            },
             Message::SettingsServerUrl(value) => {
                 self.server_input = value;
                 Task::none()
@@ -3010,6 +3092,22 @@ impl App {
                 from_saved,
                 result,
             },
+        )
+    }
+
+    fn refresh_preferences(&mut self) -> Task<Message> {
+        let Some(api) = self.api.clone() else {
+            self.preferences_error = Some("Set a server URL first.".to_owned());
+            return Task::none();
+        };
+        self.preferences_loading = true;
+        Task::perform(
+            async move {
+                api.preferences()
+                    .await
+                    .map_err(|error| error.user_message())
+            },
+            Message::PreferencesLoaded,
         )
     }
 

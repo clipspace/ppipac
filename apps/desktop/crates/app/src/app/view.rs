@@ -8,8 +8,8 @@ use iced::widget::{
 use iced::{Alignment, Color, ContentFit, Element, Font, Length, Padding};
 
 use ppipac_desktop_core::models::{
-    source_label, source_short, Capabilities, Capability, MediaRef, Message as WireMessage, Poll,
-    SourceInfo, StorageMode,
+    preference_is_pending, source_label, source_short, Capabilities, Capability, MediaRef,
+    Message as WireMessage, Poll, SourceInfo, StorageMode,
 };
 use ppipac_desktop_core::sync;
 
@@ -3336,13 +3336,14 @@ impl App {
             label("Settings", 24, theme::INK),
             space().height(Length::Fixed(6.0)),
             reading(
-                "Account, storage, motion, and the machine this client talks to.",
+                "Account, storage, preferences, motion, and the machine this client talks to.",
                 15,
                 theme::MOSS
             ),
             space().height(Length::Fixed(22.0)),
             section("Account", account.into()),
             section("Storage mode", storage.into()),
+            section("Preferences", self.preferences_section()),
             section("Motion", motion.into()),
             section("Server", server.into()),
             section("Danger zone", danger.into()),
@@ -3364,6 +3365,263 @@ impl App {
         .height(Length::Fill)
         .style(theme::paper)
         .into()
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Preferences                                                           */
+    /* --------------------------------------------------------------------- */
+
+    fn preferences_section(&self) -> Element<'static, Message> {
+        let boolean = |key: &str| {
+            self.preferences
+                .get(key)
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+        };
+        let choice = |key: &str, fallback: &str| {
+            self.preferences
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(fallback)
+                .to_owned()
+        };
+        let incognito = boolean("privacy.incognito");
+        let auto_lock = self
+            .preferences
+            .get("system.auto_lock_minutes")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(15);
+
+        let group = |title: &'static str,
+                     rows: Vec<Element<'static, Message>>|
+         -> Element<'static, Message> {
+            column![
+                label(title, 10, theme::MOSS),
+                space().height(Length::Fixed(7.0)),
+                column(rows).spacing(12),
+                space().height(Length::Fixed(16.0)),
+            ]
+            .spacing(0)
+            .into()
+        };
+
+        let privacy = group(
+            "Privacy",
+            vec![
+                pref_toggle(
+                    "Read receipts",
+                    if incognito {
+                        "Paused while incognito is on."
+                    } else {
+                        "Tell the other side when you open a conversation."
+                    }
+                    .to_owned(),
+                    "privacy.read_receipts",
+                    boolean("privacy.read_receipts"),
+                    !incognito,
+                ),
+                pref_toggle(
+                    "Typing indicators",
+                    if incognito {
+                        "Paused while incognito is on."
+                    } else {
+                        "Show a typing hint while you write."
+                    }
+                    .to_owned(),
+                    "privacy.typing_indicators",
+                    boolean("privacy.typing_indicators"),
+                    !incognito,
+                ),
+                pref_toggle(
+                    "Incognito",
+                    "Hide your presence and pause read receipts and typing until you turn this off."
+                        .to_owned(),
+                    "privacy.incognito",
+                    incognito,
+                    true,
+                ),
+            ],
+        );
+
+        let archive = group(
+            "Archive",
+            vec![
+                pref_toggle(
+                    "Keep deleted messages",
+                    "Leave deleted messages in the archive instead of removing them.".to_owned(),
+                    "archive.keep_deleted",
+                    boolean("archive.keep_deleted"),
+                    true,
+                ),
+                pref_toggle(
+                    "Keep view-once media",
+                    "Keep opened view-once media in the archive rather than dropping it."
+                        .to_owned(),
+                    "archive.keep_view_once",
+                    boolean("archive.keep_view_once"),
+                    true,
+                ),
+                pref_toggle(
+                    "Confirm reveals",
+                    "Ask before a view-once message is opened.".to_owned(),
+                    "archive.confirm_reveal",
+                    boolean("archive.confirm_reveal"),
+                    true,
+                ),
+            ],
+        );
+
+        let media = group(
+            "Media",
+            vec![
+                pref_choices(
+                    "Auto-download",
+                    "Full media is fetched only when the connection matches this choice."
+                        .to_owned(),
+                    "media.auto_download",
+                    &choice("media.auto_download", "wifi"),
+                    &[
+                        ("never", "Never"),
+                        ("wifi", "Wi-Fi only"),
+                        ("always", "Always"),
+                    ],
+                ),
+                pref_toggle(
+                    "Save to device",
+                    "Also write downloaded media to this machine.".to_owned(),
+                    "media.save_to_device",
+                    boolean("media.save_to_device"),
+                    true,
+                ),
+            ],
+        );
+
+        let messaging = group(
+            "Messaging",
+            vec![
+                pref_toggle(
+                    "Voice notes",
+                    "Allow sending voice notes from the composer.".to_owned(),
+                    "messaging.send_voice_notes",
+                    boolean("messaging.send_voice_notes"),
+                    true,
+                ),
+                pref_toggle(
+                    "Local polls",
+                    "Create polls that live on your ppipac server.".to_owned(),
+                    "messaging.local_polls",
+                    boolean("messaging.local_polls"),
+                    true,
+                ),
+                pref_toggle(
+                    "Scheduler",
+                    "Schedule messages to send later.".to_owned(),
+                    "messaging.scheduler",
+                    boolean("messaging.scheduler"),
+                    true,
+                ),
+                pref_toggle(
+                    "Rules",
+                    "Run message rules and automatic replies.".to_owned(),
+                    "messaging.rules",
+                    boolean("messaging.rules"),
+                    true,
+                ),
+            ],
+        );
+
+        let notifications = group(
+            "Notifications",
+            vec![
+                pref_choices(
+                    "Notify me",
+                    "How much activity is worth an interruption.".to_owned(),
+                    "notifications.mode",
+                    &choice("notifications.mode", "all"),
+                    &[
+                        ("all", "Everything"),
+                        ("mentions", "Mentions"),
+                        ("none", "Nothing"),
+                    ],
+                ),
+                pref_toggle(
+                    "Sound",
+                    "Play a quiet tone for new messages.".to_owned(),
+                    "notifications.sound",
+                    boolean("notifications.sound"),
+                    true,
+                ),
+                pref_toggle(
+                    "Vibration",
+                    "Use the device vibrator where the platform supports it.".to_owned(),
+                    "notifications.vibration",
+                    boolean("notifications.vibration"),
+                    true,
+                ),
+            ],
+        );
+
+        let system = group(
+            "System",
+            vec![
+                pref_minutes(
+                    "Auto-lock",
+                    format!(
+                        "Lock the vault after {auto_lock} minutes of inactivity; 0 keeps it unlocked."
+                    ),
+                    "system.auto_lock_minutes",
+                    auto_lock,
+                ),
+                pref_toggle(
+                    "Automatic updates",
+                    "Install desktop updates without asking.".to_owned(),
+                    "system.auto_update",
+                    boolean("system.auto_update"),
+                    true,
+                ),
+                pref_choices(
+                    "Update channel",
+                    "Beta builds land earlier and break more often.".to_owned(),
+                    "system.update_channel",
+                    &choice("system.update_channel", "beta"),
+                    &[("stable", "Stable"), ("beta", "Beta")],
+                ),
+            ],
+        );
+
+        let mut body = column![
+            reading(
+                "Preferences are stored on your account, so they follow you to another machine.",
+                13,
+                theme::MOSS
+            )
+            .width(Length::Fill),
+            space().height(Length::Fixed(6.0)),
+            label(
+                "Rows marked 0.5.0 are saved now; this build does not apply them yet.",
+                11,
+                theme::MOSS
+            ),
+            space().height(Length::Fixed(12.0)),
+        ]
+        .spacing(0);
+
+        if self.preferences_loading {
+            body = body.push(label("Reading preferences…", 11, theme::MOSS));
+            body = body.push(space().height(Length::Fixed(8.0)));
+        }
+        if let Some(error) = &self.preferences_error {
+            body = body.push(label(error.clone(), 11, theme::DANGER));
+            body = body.push(space().height(Length::Fixed(8.0)));
+        }
+
+        body.push(privacy)
+            .push(archive)
+            .push(media)
+            .push(messaging)
+            .push(notifications)
+            .push(system)
+            .into()
     }
 
     /* --------------------------------------------------------------------- */
@@ -4172,6 +4430,163 @@ fn error_line(error: Option<&str>) -> Element<'static, Message> {
     } else {
         space().height(Length::Fixed(0.0)).into()
     }
+}
+
+fn segmented_style(active: bool) -> fn(&iced::Theme, button::Status) -> button::Style {
+    if active {
+        theme::primary
+    } else {
+        theme::secondary
+    }
+}
+
+fn pref_toggle(
+    title: &'static str,
+    note: String,
+    key: &'static str,
+    value: bool,
+    enabled: bool,
+) -> Element<'static, Message> {
+    let pending = preference_is_pending(key);
+    let title = if pending {
+        format!("{title} · 0.5.0")
+    } else {
+        title.to_owned()
+    };
+    let note = if pending {
+        format!("{note} Later release; the value is already stored.")
+    } else {
+        note
+    };
+    let mut control = toggler(value).style(theme::toggler_style);
+    if enabled && !pending {
+        control = control.on_toggle(move |next| Message::SetPreference {
+            key: key.to_owned(),
+            value: serde_json::Value::Bool(next),
+        });
+    }
+    row![
+        column![
+            medium(title, 14, theme::INK),
+            space().height(Length::Fixed(3.0)),
+            label(note, 11, theme::MOSS),
+        ]
+        .spacing(0)
+        .width(Length::Fill),
+        control,
+    ]
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn pref_segmented(
+    title: &str,
+    note: String,
+    buttons: Vec<Element<'static, Message>>,
+) -> Element<'static, Message> {
+    column![
+        medium(title, 14, theme::INK),
+        space().height(Length::Fixed(3.0)),
+        label(note, 11, theme::MOSS),
+        space().height(Length::Fixed(8.0)),
+        row(buttons).spacing(6),
+    ]
+    .spacing(0)
+    .into()
+}
+
+fn pref_choices(
+    title: &'static str,
+    note: String,
+    key: &'static str,
+    current: &str,
+    choices: &'static [(&'static str, &'static str)],
+) -> Element<'static, Message> {
+    let pending = preference_is_pending(key);
+    let title = if pending {
+        format!("{title} · 0.5.0")
+    } else {
+        title.to_owned()
+    };
+    let note = if pending {
+        format!("{note} Later release; the value is already stored.")
+    } else {
+        note
+    };
+    let buttons = choices
+        .iter()
+        .map(|(value, text)| {
+            let active = !pending && current == *value;
+            let control = button(label(
+                *text,
+                11,
+                if active { theme::PAPER } else { theme::MOSS },
+            ))
+            .padding(Padding::from([4, 9]))
+            .style(segmented_style(active));
+            if pending {
+                control.into()
+            } else {
+                control
+                    .on_press(Message::SetPreference {
+                        key: key.to_owned(),
+                        value: serde_json::Value::String((*value).to_owned()),
+                    })
+                    .into()
+            }
+        })
+        .collect();
+    pref_segmented(title.as_str(), note, buttons)
+}
+
+fn pref_minutes(
+    title: &'static str,
+    note: String,
+    key: &'static str,
+    current: i64,
+) -> Element<'static, Message> {
+    let pending = preference_is_pending(key);
+    let title = if pending {
+        format!("{title} · 0.5.0")
+    } else {
+        title.to_owned()
+    };
+    let note = if pending {
+        format!("{note} Later release; the value is already stored.")
+    } else {
+        note
+    };
+    let presets: [(i64, &'static str); 5] = [
+        (0, "Off (0)"),
+        (5, "5 min"),
+        (15, "15 min"),
+        (60, "60 min"),
+        (240, "240 min"),
+    ];
+    let buttons = presets
+        .iter()
+        .map(|(value, text)| {
+            let active = !pending && current == *value;
+            let control = button(label(
+                *text,
+                11,
+                if active { theme::PAPER } else { theme::MOSS },
+            ))
+            .padding(Padding::from([4, 9]))
+            .style(segmented_style(active));
+            if pending {
+                control.into()
+            } else {
+                control
+                    .on_press(Message::SetPreference {
+                        key: key.to_owned(),
+                        value: serde_json::Value::from(*value),
+                    })
+                    .into()
+            }
+        })
+        .collect();
+    pref_segmented(title.as_str(), note, buttons)
 }
 
 fn storage_choice(

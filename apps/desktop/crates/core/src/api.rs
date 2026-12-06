@@ -21,7 +21,7 @@ use crate::models::{
     Health, LoginRequest, LoginResponse, MediaResponse, Message, MessageCreate, MessagePage,
     MessagePatch, PollActionResult, PollCreateRequest, PollVoteRequest, ReactionCreate,
     RegisterRequest, SavedMessages, SessionResponse, SourcesResponse, StarRequest, SyncResponse,
-    UnlockRequest, WhatsAppStatus,
+    UnlockRequest, UserPreferences, WhatsAppStatus,
 };
 
 const API_PREFIX: &str = "api/v1";
@@ -237,6 +237,23 @@ impl ApiClient {
         if let Some(since) = since {
             request = request.query(&[("since", since)]);
         }
+        self.execute(request).await
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Preferences                                                           */
+    /* --------------------------------------------------------------------- */
+
+    /// Every preference the server knows about, with its current value.
+    pub async fn preferences(&self) -> Result<UserPreferences> {
+        self.execute(self.request(Method::GET, "preferences")?)
+            .await
+    }
+
+    /// Patch a subset of preferences. The server validates keys and values,
+    /// merges the patch, and returns the complete authoritative object.
+    pub async fn update_preferences(&self, patch: &UserPreferences) -> Result<UserPreferences> {
+        let request = self.request(Method::PATCH, "preferences")?.json(patch);
         self.execute(request).await
     }
 

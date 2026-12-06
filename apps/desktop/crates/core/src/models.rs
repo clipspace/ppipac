@@ -42,6 +42,66 @@ pub struct User {
     pub created_at: String,
 }
 
+/// Per-user preferences from `/api/v1/preferences`.
+///
+/// The object is flat and every known key is present in a `GET` response. It is
+/// kept as a loose map so keys added by a newer server round-trip untouched
+/// through a `PATCH` this client does not understand.
+pub type UserPreferences = serde_json::Map<String, Value>;
+
+/// Server defaults, also used before the first `GET` completes so the settings
+/// view has honest values to render.
+#[must_use]
+pub fn default_preferences() -> UserPreferences {
+    serde_json::json!({
+        "privacy.read_receipts": true,
+        "privacy.typing_indicators": true,
+        "privacy.incognito": false,
+        "archive.keep_deleted": true,
+        "archive.keep_view_once": true,
+        "archive.confirm_reveal": true,
+        "media.auto_download": "wifi",
+        "media.save_to_device": false,
+        "messaging.send_voice_notes": true,
+        "messaging.local_polls": true,
+        "messaging.scheduler": true,
+        "messaging.rules": true,
+        "notifications.mode": "all",
+        "notifications.sound": true,
+        "notifications.vibration": true,
+        "system.auto_lock_minutes": 15,
+        "system.auto_update": true,
+        "system.update_channel": "beta",
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default()
+}
+
+/// Preferences the server accepts and stores, but that this release does not
+/// apply yet. Mirrors `PREFERENCE_PENDING` in `@ppipac/contracts`; the settings
+/// view renders these as muted rows with a `0.5.0` marker instead of a working
+/// control. See `docs/BEEPER-FEATURE-INVENTORY.md`.
+pub const PENDING_PREFERENCES: &[&str] = &[
+    "archive.keep_deleted",
+    "archive.keep_view_once",
+    "archive.confirm_reveal",
+    "media.auto_download",
+    "media.save_to_device",
+    "messaging.send_voice_notes",
+    "notifications.mode",
+    "notifications.sound",
+    "notifications.vibration",
+    "system.auto_lock_minutes",
+    "system.auto_update",
+    "system.update_channel",
+];
+
+#[must_use]
+pub fn preference_is_pending(key: &str) -> bool {
+    PENDING_PREFERENCES.contains(&key)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultKdf {
     pub algo: String,
