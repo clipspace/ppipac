@@ -319,7 +319,7 @@ Questions, access requests, erasure requests, and complaints:
 - **Postal address:** `<address>`
 - **Security contact:** `<security@example.invalid>`
 - **Project issue tracker (software bugs only, not personal-data requests):**
-  <https://github.com/OckoTajny/ppipac/issues>
+  <https://github.com/clipspace/ppipac/issues>
 
 Do not send personal data, passwords, vault PINs, or session tokens to the
 project issue tracker.

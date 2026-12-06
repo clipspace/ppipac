@@ -117,7 +117,7 @@ source as required by AGPL section 13. The operator should publish the source
 link here:
 
 - **Source for this instance:** `<https://your-source.example/ppipac>`
-- **Upstream project:** <https://github.com/OckoTajny/ppipac>
+- **Upstream project:** <https://github.com/clipspace/ppipac>
 
 Third-party components keep their own licences. See
 [THIRD-PARTY.md](THIRD-PARTY.md).

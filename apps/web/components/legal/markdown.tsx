@@ -26,7 +26,7 @@ function legalHref(href: string): string | null {
     if (slug) return `/legal/${slug}${file[2] ?? ""}`;
   }
   if (value === "../../LICENSE") {
-    return "https://github.com/OckoTajny/ppipac/blob/HEAD/LICENSE";
+    return "https://github.com/clipspace/ppipac/blob/HEAD/LICENSE";
   }
   return safeHref(value);
 }

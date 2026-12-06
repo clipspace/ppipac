@@ -91,7 +91,7 @@ Example wording:
 
 > This instance runs ppipac, licensed under AGPL-3.0-or-later. Source for the
 > version running here: `<https://your-source.example/ppipac/tree/<commit>>`.
-> Upstream: <https://github.com/OckoTajny/ppipac>.
+> Upstream: <https://github.com/clipspace/ppipac>.
 
 ## 5. Common misunderstandings
 

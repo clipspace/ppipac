@@ -10,7 +10,7 @@ export interface TranslationIssueInput {
   version?: string;
 }
 
-export const TRANSLATION_REPO_URL = "https://github.com/OckoTajny/ppipac";
+export const TRANSLATION_REPO_URL = "https://github.com/clipspace/ppipac";
 export const TRANSLATION_ISSUE_URL = `${TRANSLATION_REPO_URL}/issues/new`;
 
 /**

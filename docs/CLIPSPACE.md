@@ -26,8 +26,8 @@ today, so the showcase site and this repo cannot drift into marketing.
   - Android APK: <https://ppipac.solta.tech/downloads/ppipac-mobile-latest.apk>
   - Update manifest: <https://ppipac.solta.tech/downloads/latest.json>
   - Live web app: <https://ppipac.solta.tech>
-  - Releases: <https://github.com/OckoTajny/ppipac/releases>
-  - Source: <https://github.com/OckoTajny/ppipac>
+  - Releases: <https://github.com/clipspace/ppipac/releases>
+  - Source: <https://github.com/clipspace/ppipac>
 - Do not claim E2EE for the shipping build. Say “encrypted at rest,
   password-derived keys; E2EE is the goal.”
 - The beta is reachable over IPv6; external IPv4 is blocked by CGNAT at the

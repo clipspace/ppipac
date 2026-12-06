@@ -17,7 +17,7 @@ A free, self-hosted Beeper-like messaging hub.
 - `packages/contracts` — shared TypeScript types + OpenAPI.
 - `brand/` — canonical logo, icons, tokens and design handoff.
 
-License: AGPL-3.0. Public repo: <https://github.com/OckoTajny/ppipac>.
+License: AGPL-3.0. Public repo: <https://github.com/clipspace/ppipac>.
 
 ## Current state
 

@@ -19,7 +19,7 @@ export function LegalLinks({ className = "" }: { className?: string }) {
         </Link>
       ))}
       <a
-        href="https://github.com/OckoTajny/ppipac"
+        href="https://github.com/clipspace/ppipac"
         target="_blank"
         rel="noreferrer"
         className="underline decoration-edge underline-offset-4 hover:text-ink hover:decoration-signal"
