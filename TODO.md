@@ -634,12 +634,33 @@ selection still passes 87.
 
 - Version bumped to **0.4.4** (mobile versionCode 13).
 
+### 0.4.5: whole-account backup
+
+- **`GET /api/v1/export`** returns one JSON file with every chat, message and
+  preference for the authenticated user. Deleted rows are included by default
+  because the archive is part of the account; `include_media=1` adds attachment
+  bytes as base64. The response is plaintext with `Content-Disposition` and
+  `Cache-Control: no-store`.
+- **`GET /chats/:id/export` is no longer owner-only.** Per-user storage already
+  separated the data, so the old gate only blocked members from exporting their
+  own chats. The web in-conversation button still exports only the loaded tab;
+  the new route serves the full stored history.
+- **Web settings** gained a backup section (JSON download, optional attachment
+  bytes). **Mobile settings** writes the file to cache and opens the share
+  sheet. Desktop has no export button yet.
+- The UI and docs state plainly that the file is decrypted plaintext and that
+  **there is no import/restore endpoint**; a ciphertext vault backup is still
+  future work.
+- Tests: server 173 (new scoping test: a member exports their own rooms, a
+  third account's direct room never appears), web 146, mobile 87.
+- Version bumped to **0.4.5** (mobile versionCode 14).
+
 ## Next steps
 
-1. Build and verify the 0.4.4 APK, publish `latest.json` + the APK, and confirm
+1. Build and verify the 0.4.5 APK, publish `latest.json` + the APK, and confirm
    the phone self-updates.
 2. Finish 0.5.0: desktop voice recorder (cpal + opus), Web Push (VAPID) next
-   to ntfy, export/backup, and enforcement for the remaining pending
+   to ntfy, restore verification, and enforcement for the remaining pending
    preferences (`archive.keep_*`, `media.*`, `notifications.sound`,
    `notifications.vibration`, `system.auto_lock_minutes`, `system.auto_update`,
    `system.update_channel`).
