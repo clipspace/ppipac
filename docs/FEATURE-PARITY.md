@@ -1,28 +1,32 @@
 # Beeper feature parity and beta checklist
 
-Status: `beta` branch snapshot, 2026-12-03. This document is a planning and
-review artifact, not a claim that every row is implemented. The tree is moving;
-re-check the evidence paths before changing a status.
+Status: `beta` branch snapshot, refreshed 2026-12-06. This document is a
+planning and review artifact, not a claim that every row is implemented. The
+tree is moving; re-check the evidence paths before changing a status.
 
 Read this with [BETA-CONTRACT.md](BETA-CONTRACT.md), [SECURITY.md](SECURITY.md),
 [DESIGN.md](DESIGN.md), and [README.md](../README.md).
 
 ## One-screen summary
 
-- The beta contract names seven sources. **WhatsApp is the only source with an
-  end-to-end path today.** Telegram, Discord, and Slack have substantial adapter
-  code but no bridge service entrypoint and no public server routes. Matrix and
-  the Meta sources are scaffolds.
-- The foundation types for sources, accounts, capabilities, polls, and threads
-  exist in the Rust server, but `/api/v1/sources`, `/api/v1/accounts`, the poll
-  routes, and thread queries are not in the router yet.
-- The clearest real differentiators are already present for WhatsApp:
-  **deleted-message retention with owner reveal**, **view-once archive with
-  reveal**, **encryption at rest**, and **self-hosted operation with no
-  telemetry**.
-- The biggest parity gaps are **multi-source plumbing**, **polls**, **message
-  search and export**, **voice recording/waveform/transcription**,
-  **notifications**, and **multi-device key/session design**.
+- The beta contract names seven sources and every one has a runnable bridge
+  path: WhatsApp (Baileys or mock), Telegram, Discord, Slack and Matrix in
+  `services/bridge-chat`, Instagram and Facebook in `services/bridge-meta`.
+  Telegram, Discord, Slack, Matrix and Instagram also support a `user` mode
+  where the person signs in with their own account.
+- The Rust server exposes `/sources`, `/accounts` CRUD, start/stop/logout,
+  `login/start|verify`, polls, threads and message search. Web, mobile and
+  desktop clients all drive that API.
+- The differentiators hold across every source: **deleted-message retention
+  with owner reveal**, **view-once archive with reveal**, **encryption at
+  rest**, and **self-hosted operation with no telemetry**.
+- The biggest remaining gaps are **Facebook user sessions** (no vetted client),
+  **Instagram realtime** (DMs are polled), **native Meta webhooks** (need a
+  public IPv4), **push notifications**, **history export**, **voice
+  recording/waveform** and **E2E** (ppipac is encrypted at rest, not end to
+  end).
+- Most `user` modes are covered by tests with fakes but have not been exercised
+  against a real account. Treat them as implemented, not proven.
 - The biggest honesty risks are calling at-rest encryption "end-to-end",
   showing native poll/call/view-once affordances a network does not expose, and
   marking a planned bridge as connected.
@@ -88,17 +92,16 @@ feature-count race.
 | Source | Code today | Can a user connect today? | Status | Main blocker |
 | --- | --- | --- | --- | --- |
 | **WhatsApp** | `services/whatsapp-bridge` (Fastify + Baileys 7), mock adapter, QR, text/media, edit/delete/reaction/receipt/typing/presence, view-once ingest. | Yes with the mock bridge. Real QR pairing needs a phone and has not been exercised here. | **Supported** (with real-device QA caveat) | Real Baileys pairing/media quirks; unofficial client ban risk. |
-| **Telegram** | `services/bridge-chat/src/adapters/telegram.ts` plus shared bridge-chat types/events/media/polls. | No. There is no `src/index.ts`/HTTP server and no public account route. | **Partial** | Adapter is not runnable as a service; server API is missing. |
-| **Discord** | `services/bridge-chat/src/adapters/discord.ts`, gateway loop, native poll normalization, thread-channel mapping. | No. Same missing service entrypoint and server routes. | **Partial** | Adapter is not wired; server API and thread/poll UI are missing. |
-| **Slack** | `services/bridge-chat/src/adapters/slack.ts`, Socket Mode, Block Kit local polls, thread timestamps. | No. Same missing service entrypoint and server routes. | **Partial** | Adapter is not wired; no native poll API; no typing. |
-| **Matrix** | Shared bridge-chat source/capability types and config only. No `adapters/matrix.ts`. | No. | **Planned** | Client-server sync adapter, media, and E2E room handling are not built. |
+| **Telegram** | `services/bridge-chat/src/adapters/telegram.ts` (Bot API) and `telegram-user.ts` (MTProto, code + 2FA), wired into the `bridge-chat` service. | Yes: a bot token, or your own account with an `api_id`/`api_hash` and the in-app code step. | **Supported** (bot; user mode unit-tested only) | User mode needs your own API credentials and carries an unofficial-client ban risk. |
+| **Discord** | `services/bridge-chat/src/adapters/discord.ts`: gateway loop, native poll normalization, thread-channel mapping, bot and user-token auth. | Yes: a bot token, or your own user token as `mode: "user"`. | **Supported** (bot; user mode unit-tested only) | Self-botting violates Discord's terms and can end in a ban. |
+| **Slack** | `services/bridge-chat/src/adapters/slack.ts`: Socket Mode, Block Kit local polls, thread timestamps, bot and `xoxc-` + `d` cookie auth. | Yes: a bot/user token, or your own `xoxc-` token and `d` cookie. | **Supported** (bot; user mode unit-tested only) | No native poll API; no typing indicator; user tokens break when Slack rotates them. |
+| **Matrix** | `services/bridge-chat/src/adapters/matrix.ts`: `m.login.password` (or access token), sync loop, media, threads. | Yes: homeserver URL plus password or token. | **Supported** (password login; E2E rooms are not decrypted) | The bridge sees plaintext, so it cannot claim Matrix E2E. |
 | **Instagram** | `services/bridge-meta` with a Graph adapter and webhook ingress for professional accounts, plus `instagram-user/` (private mobile API, interactive 2FA, polled DMs) for personal accounts. | Yes for personal accounts (`mode: "user"`, username/password). Graph mode still needs a Meta app and app review. | **Supported** (user mode, with ban-risk caveat) | Private API is unofficial; no realtime, reactions, edits, typing or polls. Graph mode needs a public IPv4 webhook. |
 | **Facebook** | `services/bridge-meta` Page adapter and webhook ingress. No password/user-session client: the maintained forks relay the password to a third party. | Only with an official Page token. | **Partial** (bot only) | Meta app, Page token, app review, webhook verification, public IPv4; no vetted user-session client. |
 
-The foundation server models already define `Source`, `Capabilities`,
-`BridgeAccount`, and `Poll` in `apps/server/src/models/mod.rs`. The public router
-does not expose them yet. That is why the matrix below separates **contract
-capability** from **beta implementation**.
+Section 2.2 below is the 0.3.x matrix, kept for its per-source footnotes on what
+each network's API can and cannot do. Where it disagrees with section 2.1, the
+footnote about the network is still right and the status cell is stale.
 
 ### 2.2 Parity matrix
 
