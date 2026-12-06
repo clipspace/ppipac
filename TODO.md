@@ -1,6 +1,6 @@
 # ppipac project status
 
-Last updated: 2026-12-05
+Last updated: 2026-12-06
 Branch: `beta` (local changes below are not committed or deployed yet)
 
 ## What ppipac is
@@ -435,6 +435,13 @@ Graph integration for professional accounts).
   `/downloads/ppipac-mobile-0.4.0-beta.apk`
   (`sha256 c40e071119a71c0a28cea0db6c69617b1f0339c5b7f110704798ba7fdae4b922`)
   and GitHub release `mobile-v0.4.0-beta`.
+- Public IPv4 reachability: `solta.tech` moved to Cloudflare and the three
+  hostnames now go through a named tunnel (`cloudflared`, container
+  `ppipac-tunnel`) to the loopback Caddy on `:18099`. DNS stays proxied, so
+  clients without IPv6 can reach the API and download the APK. Verified with
+  `curl -4`: health `0.4.0` on all three hosts, `/dl` 302, and the 0.4.0 APK
+  over IPv4 matching
+  `c40e071119a71c0a28cea0db6c69617b1f0339c5b7f110704798ba7fdae4b922`.
 
 Still open:
 

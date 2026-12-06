@@ -107,11 +107,33 @@ same-origin `/api/*` by default.
 
 ## 7. Network notes
 
-- The public beta currently has a working IPv6 path and **no external IPv4**
-  because the ISP uses CGNAT. Clients without IPv6 cannot connect until a
-  public IPv4, port forwarding or a tunnel is added.
-- If you use a tunnel, terminate TLS at the tunnel and keep the origin bound
-  to loopback; set `PUBLIC_URL` to the tunnel hostname.
+- The beta host has a public IPv6 address and **no usable IPv4** because the
+  ISP uses CGNAT. Mobile networks that do not route IPv6 would otherwise be
+  unable to reach it, so the public hostnames are proxied through a Cloudflare
+  named tunnel.
+- The tunnel terminates TLS at Cloudflare and speaks plain HTTP to a loopback
+  Caddy listener. Keep that listener bound to `127.0.0.1` — it must never be
+  reachable from the LAN or the internet:
+  - `ppipac.solta.tech`, `pipac.solta.tech`, `clipspace.solta.tech` →
+    `http://127.0.0.1:18099` (Caddy → server/web)
+  - the Caddy site block is host-less and mirrors the public site without
+    certificates, since Cloudflare is the TLS endpoint.
+- Setting it up (one-off, needs an interactive login):
+  ```sh
+  cloudflared tunnel login          # browser: authorise, pick the zone
+  cloudflared tunnel create ppipac  # writes <uuid>.json credentials
+  cloudflared tunnel route dns --overwrite-dns ppipac ppipac.solta.tech
+  ```
+  Repeat `route dns` for every hostname, then run the connector with a config
+  listing the hostnames and `service: http://127.0.0.1:18099`. The connector is
+  a `cloudflare/cloudflared` container on `--network host` with
+  `--restart unless-stopped`; the credentials and `config.yml` live outside the
+  repository in a `0700` directory owned by the container's uid.
+- Keep the DNS records **proxied** (orange cloud). Grey-clouded records would
+  publish only the AAAA and reintroduce the IPv4 problem.
+- Run `curl -4 https://<hostname>/api/v1/health` after any change. It must
+  return `{"status":"ok"}`; a `520`/`521` means Cloudflare cannot reach the
+  connector, and a `526` means the SSL mode expects an HTTPS origin.
 - Webhooks from the rules engine are restricted to public addresses by
   default; `WEBHOOK_ALLOW_PRIVATE=1` is a deliberate, risky opt-in.
 
