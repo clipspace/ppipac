@@ -230,6 +230,10 @@ export const es: Record<TranslationKey, string> = {
   "settings.languageHint":
     "Las traducciones las mantiene la comunidad. El texto que falta se muestra en inglés.",
 
+  "settings.preferences.title": "Preferencias",
+  "settings.preferences.lede":
+    "Valores predeterminados de privacidad, archivo, medios, mensajería y notificaciones para esta cuenta. Los cambios se guardan en el servidor al instante.",
+
   "settings.encryptedNote1":
     "Los mensajes y los medios se cifran en reposo con una clave derivada de la contraseña de tu bóveda. El servidor mantiene la clave en memoria mientras la bóveda está desbloqueada para poder sincronizar con WhatsApp, y la descarta tras el tiempo de inactividad o cuando bloqueas.",
   "settings.encryptedNote2":
@@ -256,6 +260,62 @@ export const es: Record<TranslationKey, string> = {
   "settings.dangerBody":
     "Cerrar sesión revoca el token de sesión y bloquea la bóveda. Los mensajes siguen en el servidor. Borrar la cuenta no está disponible en esta compilación, y esta página no fingirá lo contrario.",
   "settings.logOut": "Cerrar sesión",
+
+  "prefs.group.privacy": "Privacidad",
+  "prefs.group.archive": "Archivo",
+  "prefs.group.media": "Medios",
+  "prefs.group.messaging": "Mensajería",
+  "prefs.group.notifications": "Notificaciones",
+  "prefs.group.system": "Sistema",
+
+  "prefs.privacy.read_receipts": "Confirmaciones de lectura",
+  "prefs.privacy.typing_indicators": "Indicadores de escritura",
+  "prefs.privacy.incognito": "Modo incógnito",
+  "prefs.archive.keep_deleted": "Conservar mensajes borrados",
+  "prefs.archive.keep_view_once": "Conservar los abiertos de vista única",
+  "prefs.archive.confirm_reveal": "Confirmar antes de revelar",
+  "prefs.media.auto_download": "Descarga automática de medios",
+  "prefs.media.save_to_device": "Guardar medios en el dispositivo",
+  "prefs.messaging.send_voice_notes": "Enviar notas de voz",
+  "prefs.messaging.local_polls": "Encuestas locales",
+  "prefs.messaging.scheduler": "Programador de mensajes",
+  "prefs.messaging.rules": "Reglas de mensajes",
+  "prefs.notifications.mode": "Avisarme de",
+  "prefs.notifications.sound": "Sonido de notificación",
+  "prefs.notifications.vibration": "Vibración",
+  "prefs.system.auto_lock_minutes": "Bloqueo automático tras",
+  "prefs.system.auto_update": "Actualizaciones automáticas",
+  "prefs.system.update_channel": "Canal de actualizaciones",
+
+  "prefs.privacy.incognito.hint":
+    "Las confirmaciones de lectura y los indicadores de escritura quedan ocultos para todos hasta que desactives el modo incógnito.",
+  "prefs.archive.keep_deleted.hint":
+    "Los mensajes borrados se quedan en el archivo en lugar de desaparecer.",
+  "prefs.archive.keep_view_once.hint":
+    "Guarda una copia de los medios de vista única después de abrirlos.",
+  "prefs.archive.confirm_reveal.hint":
+    "Pregunta antes de revelar un mensaje borrado o un medio de vista única.",
+  "prefs.media.auto_download.hint":
+    "Si los medios se descargan automáticamente por Wi-Fi, datos móviles o nunca.",
+  "prefs.system.auto_lock_minutes.hint":
+    "Minutos de inactividad antes de bloquear la bóveda. 0 desactiva el bloqueo.",
+
+  "prefs.option.never": "Nunca",
+  "prefs.option.wifi": "Solo Wi-Fi",
+  "prefs.option.always": "Siempre",
+  "prefs.option.all": "Todo",
+  "prefs.option.mentions": "Solo menciones",
+  "prefs.option.none": "Nada",
+  "prefs.option.stable": "Estable",
+  "prefs.option.beta": "Beta",
+
+  "prefs.incognitoNote":
+    "El modo incógnito está activo, así que las confirmaciones de lectura y los indicadores de escritura están en pausa.",
+  "prefs.loading": "Cargando preferencias…",
+  "prefs.loadFailed": "No se pudieron cargar las preferencias.",
+  "prefs.pendingNote":
+    "Los ajustes atenuados ya se guardan en tu cuenta, pero la aplicación empezará a aplicarlos en la versión 0.5.0.",
+  "prefs.saveFailed": "El cambio no se guardó. Inténtalo de nuevo.",
 
   "feedback.title": "Sugerir una mejor traducción",
   "feedback.description":

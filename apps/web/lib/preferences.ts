@@ -1,0 +1,136 @@
+//Co-created by ai DeepSeek V4.1 Flash 1017
+
+import {
+  PREFERENCE_DEFAULTS,
+  PREFERENCE_KEYS,
+  type PreferenceKey,
+  type PreferenceValue,
+  type UserPreferences,
+} from "@ppipac/contracts";
+
+/**
+ * Pure helpers for the per-user preference map. The server owns the values;
+ * this module only normalizes what may be a stale cache or a partial response.
+ */
+
+export type PreferenceGroupId =
+  | "privacy"
+  | "archive"
+  | "media"
+  | "messaging"
+  | "notifications"
+  | "system";
+
+export interface PreferenceGroup {
+  id: PreferenceGroupId;
+  keys: readonly PreferenceKey[];
+}
+
+/** Display order for the settings panel. Every key appears exactly once. */
+export const PREFERENCE_GROUPS: readonly PreferenceGroup[] = [
+  {
+    id: "privacy",
+    keys: [
+      "privacy.read_receipts",
+      "privacy.typing_indicators",
+      "privacy.incognito",
+    ],
+  },
+  {
+    id: "archive",
+    keys: [
+      "archive.keep_deleted",
+      "archive.keep_view_once",
+      "archive.confirm_reveal",
+    ],
+  },
+  {
+    id: "media",
+    keys: ["media.auto_download", "media.save_to_device"],
+  },
+  {
+    id: "messaging",
+    keys: [
+      "messaging.send_voice_notes",
+      "messaging.local_polls",
+      "messaging.scheduler",
+      "messaging.rules",
+    ],
+  },
+  {
+    id: "notifications",
+    keys: [
+      "notifications.mode",
+      "notifications.sound",
+      "notifications.vibration",
+    ],
+  },
+  {
+    id: "system",
+    keys: [
+      "system.auto_lock_minutes",
+      "system.auto_update",
+      "system.update_channel",
+    ],
+  },
+];
+
+/** Allowed values for the keys rendered as a select. Order is display order. */
+export const PREFERENCE_ENUM_OPTIONS: Partial<
+  Record<PreferenceKey, readonly string[]>
+> = {
+  "media.auto_download": ["never", "wifi", "always"],
+  "notifications.mode": ["all", "mentions", "none"],
+  "system.update_channel": ["stable", "beta"],
+};
+
+/** Bounds shared by the panel and the tests. */
+export const AUTO_LOCK_MIN_MINUTES = 0;
+export const AUTO_LOCK_MAX_MINUTES = 1440;
+export const AUTO_LOCK_STEP_MINUTES = 5;
+
+/** Toggles that have no meaning while privacy.incognito is on. */
+const INCOGNITO_GATED_KEYS: readonly PreferenceKey[] = [
+  "privacy.read_receipts",
+  "privacy.typing_indicators",
+];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isAcceptableValue(key: PreferenceKey, value: unknown): boolean {
+  const fallback = PREFERENCE_DEFAULTS[key];
+  if (typeof value !== typeof fallback) return false;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value === "string") return value.trim().length > 0;
+  return true;
+}
+
+/**
+ * Starts from the defaults and keeps only known keys whose value has the same
+ * primitive type as that key's default. Unknown keys, wrong types, `null` and
+ * non-object payloads are dropped rather than thrown, because localStorage and
+ * an older server cache are allowed to lag behind the current contract.
+ */
+export function mergePreferences(value: unknown): UserPreferences {
+  const merged: UserPreferences = { ...PREFERENCE_DEFAULTS };
+  if (!isRecord(value)) return merged;
+
+  for (const key of PREFERENCE_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+    const candidate = value[key];
+    if (!isAcceptableValue(key, candidate)) continue;
+    merged[key] = candidate as PreferenceValue;
+  }
+
+  return merged;
+}
+
+/** True when `key` is a toggle that incognito mode has silenced. */
+export function preferenceDisabledByIncognito(
+  values: UserPreferences,
+  key: PreferenceKey,
+): boolean {
+  return values["privacy.incognito"] === true && INCOGNITO_GATED_KEYS.includes(key);
+}

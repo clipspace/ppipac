@@ -229,6 +229,10 @@ export const ru: Record<TranslationKey, string> = {
   "settings.languageHint":
     "Переводы поддерживает сообщество. Отсутствующий текст показывается на английском.",
 
+  "settings.preferences.title": "Предпочтения",
+  "settings.preferences.lede":
+    "Параметры по умолчанию для конфиденциальности, архива, медиа, сообщений и уведомлений этой учётной записи. Изменения сразу сохраняются на сервере.",
+
   "settings.encryptedNote1":
     "Сообщения и медиа шифруются в состоянии покоя ключом, выведенным из пароля хранилища. Сервер держит ключ в памяти, пока хранилище разблокировано, чтобы синхронизироваться с WhatsApp, и отбрасывает его после тайм-аута бездействия или при блокировке.",
   "settings.encryptedNote2":
@@ -255,6 +259,62 @@ export const ru: Record<TranslationKey, string> = {
   "settings.dangerBody":
     "Выход отзывает токен сеанса и блокирует хранилище. Сообщения остаются на сервере. Удаление учётной записи в этой сборке недоступно, и страница не будет делать вид, что это не так.",
   "settings.logOut": "Выйти",
+
+  "prefs.group.privacy": "Конфиденциальность",
+  "prefs.group.archive": "Архив",
+  "prefs.group.media": "Медиа",
+  "prefs.group.messaging": "Сообщения",
+  "prefs.group.notifications": "Уведомления",
+  "prefs.group.system": "Система",
+
+  "prefs.privacy.read_receipts": "Уведомления о прочтении",
+  "prefs.privacy.typing_indicators": "Индикаторы набора",
+  "prefs.privacy.incognito": "Режим инкогнито",
+  "prefs.archive.keep_deleted": "Хранить удалённые сообщения",
+  "prefs.archive.keep_view_once": "Хранить открытые одноразовые",
+  "prefs.archive.confirm_reveal": "Спрашивать перед раскрытием",
+  "prefs.media.auto_download": "Автозагрузка медиа",
+  "prefs.media.save_to_device": "Сохранять медиа на устройство",
+  "prefs.messaging.send_voice_notes": "Отправлять голосовые",
+  "prefs.messaging.local_polls": "Локальные опросы",
+  "prefs.messaging.scheduler": "Планирование сообщений",
+  "prefs.messaging.rules": "Правила сообщений",
+  "prefs.notifications.mode": "Уведомлять о",
+  "prefs.notifications.sound": "Звук уведомлений",
+  "prefs.notifications.vibration": "Вибрация",
+  "prefs.system.auto_lock_minutes": "Автоблокировка через",
+  "prefs.system.auto_update": "Автообновления",
+  "prefs.system.update_channel": "Канал обновлений",
+
+  "prefs.privacy.incognito.hint":
+    "Уведомления о прочтении и индикаторы набора скрыты от всех, пока инкогнито включён.",
+  "prefs.archive.keep_deleted.hint":
+    "Удалённые сообщения остаются в архиве, а не исчезают.",
+  "prefs.archive.keep_view_once.hint":
+    "Сохраняет копию одноразовых медиа после открытия.",
+  "prefs.archive.confirm_reveal.hint":
+    "Спрашивает перед раскрытием удалённого сообщения или одноразового медиа.",
+  "prefs.media.auto_download.hint":
+    "Загружать медиа автоматически по Wi-Fi, мобильной сети или никогда.",
+  "prefs.system.auto_lock_minutes.hint":
+    "Минуты бездействия до блокировки хранилища. 0 отключает автоблокировку.",
+
+  "prefs.option.never": "Никогда",
+  "prefs.option.wifi": "Только Wi-Fi",
+  "prefs.option.always": "Всегда",
+  "prefs.option.all": "Всё",
+  "prefs.option.mentions": "Только упоминания",
+  "prefs.option.none": "Ничего",
+  "prefs.option.stable": "Стабильный",
+  "prefs.option.beta": "Бета",
+
+  "prefs.incognitoNote":
+    "Инкогнито включён, поэтому уведомления о прочтении и индикаторы набора приостановлены.",
+  "prefs.loading": "Загрузка предпочтений…",
+  "prefs.loadFailed": "Не удалось загрузить предпочтения.",
+  "prefs.pendingNote":
+    "Неактивные настройки уже сохраняются в аккаунте, но приложение начнёт применять их только в версии 0.5.0.",
+  "prefs.saveFailed": "Изменение не сохранено. Попробуйте ещё раз.",
 
   "feedback.title": "Предложить лучший перевод",
   "feedback.description":

@@ -10,6 +10,7 @@ import { ControlRoom } from "@/components/control-room";
 import { InstanceSettings } from "@/components/instance-settings";
 import { LegalLinks } from "@/components/legal/legal-links";
 import { LanguageSwitcher } from "@/components/language-switcher";
+import { PreferencesPanel } from "@/components/preferences-panel";
 import { useAuth } from "@/components/providers";
 import { TranslationFeedback } from "@/components/translation-feedback";
 import { Button } from "@/components/ui/button";
@@ -78,6 +79,19 @@ function SettingsBody() {
             <p className="mt-3 text-xs leading-5 text-moss">
               {t("settings.sessionNote")}
             </p>
+          </section>
+
+          <section className="py-6" aria-labelledby="preferences-settings-title">
+            <h2
+              id="preferences-settings-title"
+              className="text-md font-semibold text-ink"
+            >
+              {t("settings.preferences.title")}
+            </h2>
+            <p className="mt-2 text-sm leading-6 text-moss">
+              {t("settings.preferences.lede")}
+            </p>
+            <PreferencesPanel />
           </section>
 
           <InstanceSettings />

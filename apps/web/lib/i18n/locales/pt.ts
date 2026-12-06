@@ -234,6 +234,10 @@ export const pt: Record<TranslationKey, string> = {
   "settings.languageHint":
     "As traduções são mantidas pela comunidade. O texto em falta aparece em inglês.",
 
+  "settings.preferences.title": "Preferências",
+  "settings.preferences.lede":
+    "Definições predefinidas de privacidade, arquivo, multimédia, mensagens e notificações para esta conta. As alterações são guardadas no servidor à medida que as faz.",
+
   "settings.encryptedNote1":
     "As mensagens e os media são cifrados em repouso com uma chave derivada da palavra-passe do cofre. O servidor mantém a chave em memória enquanto o cofre está desbloqueado para poder sincronizar com o WhatsApp, e descarta-a após o tempo de inatividade ou quando bloqueia.",
   "settings.encryptedNote2":
@@ -260,6 +264,62 @@ export const pt: Record<TranslationKey, string> = {
   "settings.dangerBody":
     "Terminar sessão revoga o token de sessão e bloqueia o cofre. As mensagens ficam no servidor. Apagar a conta não está disponível nesta versão, e esta página não vai fingir o contrário.",
   "settings.logOut": "Terminar sessão",
+
+  "prefs.group.privacy": "Privacidade",
+  "prefs.group.archive": "Arquivo",
+  "prefs.group.media": "Multimédia",
+  "prefs.group.messaging": "Mensagens",
+  "prefs.group.notifications": "Notificações",
+  "prefs.group.system": "Sistema",
+
+  "prefs.privacy.read_receipts": "Recibos de leitura",
+  "prefs.privacy.typing_indicators": "Indicadores de escrita",
+  "prefs.privacy.incognito": "Modo incógnito",
+  "prefs.archive.keep_deleted": "Manter mensagens apagadas",
+  "prefs.archive.keep_view_once": "Manter visualizações únicas abertas",
+  "prefs.archive.confirm_reveal": "Confirmar antes de revelar",
+  "prefs.media.auto_download": "Transferência automática de multimédia",
+  "prefs.media.save_to_device": "Guardar multimédia no dispositivo",
+  "prefs.messaging.send_voice_notes": "Enviar notas de voz",
+  "prefs.messaging.local_polls": "Sondagens locais",
+  "prefs.messaging.scheduler": "Agendamento de mensagens",
+  "prefs.messaging.rules": "Regras de mensagens",
+  "prefs.notifications.mode": "Notificar-me sobre",
+  "prefs.notifications.sound": "Som das notificações",
+  "prefs.notifications.vibration": "Vibração",
+  "prefs.system.auto_lock_minutes": "Bloqueio automático após",
+  "prefs.system.auto_update": "Atualizações automáticas",
+  "prefs.system.update_channel": "Canal de atualizações",
+
+  "prefs.privacy.incognito.hint":
+    "Os recibos de leitura e os indicadores de escrita ficam ocultos para todos até desativar o incógnito.",
+  "prefs.archive.keep_deleted.hint":
+    "As mensagens apagadas ficam no arquivo em vez de desaparecer.",
+  "prefs.archive.keep_view_once.hint":
+    "Guarda uma cópia da multimédia de visualização única depois de aberta.",
+  "prefs.archive.confirm_reveal.hint":
+    "Pede confirmação antes de revelar uma mensagem apagada ou multimédia de visualização única.",
+  "prefs.media.auto_download.hint":
+    "Se a multimédia é transferida automaticamente por Wi-Fi, dados móveis ou nunca.",
+  "prefs.system.auto_lock_minutes.hint":
+    "Minutos de inatividade antes de o cofre bloquear. 0 desativa o bloqueio.",
+
+  "prefs.option.never": "Nunca",
+  "prefs.option.wifi": "Apenas Wi-Fi",
+  "prefs.option.always": "Sempre",
+  "prefs.option.all": "Tudo",
+  "prefs.option.mentions": "Apenas menções",
+  "prefs.option.none": "Nada",
+  "prefs.option.stable": "Estável",
+  "prefs.option.beta": "Beta",
+
+  "prefs.incognitoNote":
+    "O incógnito está ativo, por isso os recibos de leitura e os indicadores de escrita estão em pausa.",
+  "prefs.loading": "A carregar preferências…",
+  "prefs.loadFailed": "Não foi possível carregar as preferências.",
+  "prefs.pendingNote":
+    "As definições esbatidas já ficam guardadas na tua conta, mas a aplicação só as aplica a partir da 0.5.0.",
+  "prefs.saveFailed": "A alteração não foi guardada. Tente novamente.",
 
   "feedback.title": "Sugerir uma tradução melhor",
   "feedback.description":

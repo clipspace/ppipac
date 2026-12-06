@@ -224,6 +224,10 @@ export const cs: Record<TranslationKey, string> = {
   "settings.languageHint":
     "Překlady spravuje komunita. Chybějící text se zobrazí anglicky.",
 
+  "settings.preferences.title": "Předvolby",
+  "settings.preferences.lede":
+    "Výchozí nastavení soukromí, archivu, médií, zpráv a oznámení pro tento účet. Změny se ukládají na server ihned.",
+
   "settings.encryptedNote1":
     "Zprávy a média jsou šifrována v klidu klíčem odvozeným z hesla trezoru. Server drží klíč v paměti, dokud je trezor odemčený, aby mohl synchronizovat s WhatsAppem, a zahodí ho po limitu nečinnosti nebo když zamknete.",
   "settings.encryptedNote2":
@@ -250,6 +254,62 @@ export const cs: Record<TranslationKey, string> = {
   "settings.dangerBody":
     "Odhlášení zruší token relace a zamkne trezor. Zprávy zůstávají na serveru. Mazání účtu v tomto sestavení není dostupné a tato stránka to nebude předstírat.",
   "settings.logOut": "Odhlásit se",
+
+  "prefs.group.privacy": "Soukromí",
+  "prefs.group.archive": "Archiv",
+  "prefs.group.media": "Média",
+  "prefs.group.messaging": "Zprávy",
+  "prefs.group.notifications": "Oznámení",
+  "prefs.group.system": "Systém",
+
+  "prefs.privacy.read_receipts": "Potvrzení o přečtení",
+  "prefs.privacy.typing_indicators": "Indikátor psaní",
+  "prefs.privacy.incognito": "Režim inkognito",
+  "prefs.archive.keep_deleted": "Zachovat smazané zprávy",
+  "prefs.archive.keep_view_once": "Zachovat zhlédnutá jednorázová média",
+  "prefs.archive.confirm_reveal": "Ptát se před odhalením",
+  "prefs.media.auto_download": "Automatické stahování médií",
+  "prefs.media.save_to_device": "Ukládat média do zařízení",
+  "prefs.messaging.send_voice_notes": "Posílat hlasové zprávy",
+  "prefs.messaging.local_polls": "Místní ankety",
+  "prefs.messaging.scheduler": "Plánování zpráv",
+  "prefs.messaging.rules": "Pravidla zpráv",
+  "prefs.notifications.mode": "Upozorňovat na",
+  "prefs.notifications.sound": "Zvuk oznámení",
+  "prefs.notifications.vibration": "Vibrace",
+  "prefs.system.auto_lock_minutes": "Automatické zamčení po",
+  "prefs.system.auto_update": "Automatické aktualizace",
+  "prefs.system.update_channel": "Kanál aktualizací",
+
+  "prefs.privacy.incognito.hint":
+    "Potvrzení o přečtení a indikátory psaní zůstanou pro všechny vypnuté, dokud inkognito nevypnete.",
+  "prefs.archive.keep_deleted.hint":
+    "Smazané zprávy zůstanou v archivu, místo aby zmizely.",
+  "prefs.archive.keep_view_once.hint":
+    "Uchová kopii jednorázového média i po jeho zhlédnutí.",
+  "prefs.archive.confirm_reveal.hint":
+    "Zeptá se, než se odhalí smazaná zpráva nebo jednorázové médium.",
+  "prefs.media.auto_download.hint":
+    "Zda se média stahují automaticky přes Wi-Fi, mobilní data, nebo nikdy.",
+  "prefs.system.auto_lock_minutes.hint":
+    "Minuty nečinnosti před zamčením trezoru. 0 automatické zamčení vypne.",
+
+  "prefs.option.never": "Nikdy",
+  "prefs.option.wifi": "Jen Wi-Fi",
+  "prefs.option.always": "Vždy",
+  "prefs.option.all": "Vše",
+  "prefs.option.mentions": "Jen zmínky",
+  "prefs.option.none": "Nic",
+  "prefs.option.stable": "Stabilní",
+  "prefs.option.beta": "Beta",
+
+  "prefs.incognitoNote":
+    "Inkognito je zapnuté, takže potvrzení o přečtení a indikátory psaní jsou pozastavené.",
+  "prefs.loading": "Načítání předvoleb…",
+  "prefs.loadFailed": "Předvolby se nepodařilo načíst.",
+  "prefs.pendingNote":
+    "Zašedlá nastavení se už ukládají k účtu, aplikace je ale začne používat až ve verzi 0.5.0.",
+  "prefs.saveFailed": "Změna nebyla uložena. Zkuste to znovu.",
 
   "feedback.title": "Navrhnout lepší překlad",
   "feedback.description":

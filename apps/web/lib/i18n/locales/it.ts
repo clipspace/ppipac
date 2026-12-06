@@ -233,6 +233,10 @@ export const it: Record<TranslationKey, string> = {
   "settings.languageHint":
     "Le traduzioni sono mantenute dalla community. Il testo mancante appare in inglese.",
 
+  "settings.preferences.title": "Preferenze",
+  "settings.preferences.lede":
+    "Impostazioni predefinite di privacy, archivio, media, messaggi e notifiche per questo account. Le modifiche vengono salvate subito sul server.",
+
   "settings.encryptedNote1":
     "I messaggi e i media sono cifrati a riposo con una chiave derivata dalla password della cassaforte. Il server tiene la chiave in memoria finché la cassaforte è sbloccata per poter sincronizzare con WhatsApp, e la scarta dopo il timeout di inattività o quando blocchi.",
   "settings.encryptedNote2":
@@ -259,6 +263,62 @@ export const it: Record<TranslationKey, string> = {
   "settings.dangerBody":
     "Uscire revoca il token di sessione e blocca la cassaforte. I messaggi restano sul server. L'eliminazione dell'account non è disponibile in questa build, e questa pagina non fingerà il contrario.",
   "settings.logOut": "Esci",
+
+  "prefs.group.privacy": "Privacy",
+  "prefs.group.archive": "Archivio",
+  "prefs.group.media": "Media",
+  "prefs.group.messaging": "Messaggistica",
+  "prefs.group.notifications": "Notifiche",
+  "prefs.group.system": "Sistema",
+
+  "prefs.privacy.read_receipts": "Conferme di lettura",
+  "prefs.privacy.typing_indicators": "Indicatori di digitazione",
+  "prefs.privacy.incognito": "Modalità incognito",
+  "prefs.archive.keep_deleted": "Mantieni messaggi eliminati",
+  "prefs.archive.keep_view_once": "Mantieni i media a vista singola",
+  "prefs.archive.confirm_reveal": "Chiedi conferma prima di rivelare",
+  "prefs.media.auto_download": "Download automatico dei media",
+  "prefs.media.save_to_device": "Salva media sul dispositivo",
+  "prefs.messaging.send_voice_notes": "Invia messaggi vocali",
+  "prefs.messaging.local_polls": "Sondaggi locali",
+  "prefs.messaging.scheduler": "Pianificazione messaggi",
+  "prefs.messaging.rules": "Regole dei messaggi",
+  "prefs.notifications.mode": "Notificami per",
+  "prefs.notifications.sound": "Suono delle notifiche",
+  "prefs.notifications.vibration": "Vibrazione",
+  "prefs.system.auto_lock_minutes": "Blocco automatico dopo",
+  "prefs.system.auto_update": "Aggiornamenti automatici",
+  "prefs.system.update_channel": "Canale di aggiornamento",
+
+  "prefs.privacy.incognito.hint":
+    "Le conferme di lettura e gli indicatori di digitazione restano nascosti a tutti finché non disattivi incognito.",
+  "prefs.archive.keep_deleted.hint":
+    "I messaggi eliminati restano nell'archivio invece di sparire.",
+  "prefs.archive.keep_view_once.hint":
+    "Conserva una copia dei media a vista singola dopo l'apertura.",
+  "prefs.archive.confirm_reveal.hint":
+    "Chiede conferma prima di rivelare un messaggio eliminato o un media a vista singola.",
+  "prefs.media.auto_download.hint":
+    "Se i media si scaricano automaticamente via Wi-Fi, rete mobile o mai.",
+  "prefs.system.auto_lock_minutes.hint":
+    "Minuti di inattività prima del blocco della cassaforte. 0 disattiva il blocco.",
+
+  "prefs.option.never": "Mai",
+  "prefs.option.wifi": "Solo Wi-Fi",
+  "prefs.option.always": "Sempre",
+  "prefs.option.all": "Tutto",
+  "prefs.option.mentions": "Solo menzioni",
+  "prefs.option.none": "Niente",
+  "prefs.option.stable": "Stabile",
+  "prefs.option.beta": "Beta",
+
+  "prefs.incognitoNote":
+    "Incognito è attivo, quindi le conferme di lettura e gli indicatori di digitazione sono sospesi.",
+  "prefs.loading": "Caricamento delle preferenze…",
+  "prefs.loadFailed": "Non è stato possibile caricare le preferenze.",
+  "prefs.pendingNote":
+    "Le impostazioni in grigio vengono già salvate sul tuo account, ma l’app inizierà ad applicarle dalla 0.5.0.",
+  "prefs.saveFailed": "La modifica non è stata salvata. Riprova.",
 
   "feedback.title": "Suggerisci una traduzione migliore",
   "feedback.description":

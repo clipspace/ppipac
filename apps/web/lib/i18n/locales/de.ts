@@ -230,6 +230,10 @@ export const de: Record<TranslationKey, string> = {
   "settings.languageHint":
     "Übersetzungen werden von der Community gepflegt. Fehlender Text fällt auf Englisch zurück.",
 
+  "settings.preferences.title": "Präferenzen",
+  "settings.preferences.lede":
+    "Vorgaben für Datenschutz, Archiv, Medien, Nachrichten und Benachrichtigungen dieses Kontos. Änderungen werden sofort auf dem Server gespeichert.",
+
   "settings.encryptedNote1":
     "Nachrichten und Medien werden im Ruhezustand mit einem Schlüssel verschlüsselt, der aus deinem Tresorpasswort abgeleitet wird. Der Server hält den Schlüssel im Speicher, solange der Tresor entsperrt ist, damit er mit WhatsApp synchronisieren kann, und verwirft ihn nach der Leerlaufzeit oder beim Sperren.",
   "settings.encryptedNote2":
@@ -256,6 +260,63 @@ export const de: Record<TranslationKey, string> = {
   "settings.dangerBody":
     "Abmelden widerruft das Sitzungstoken und sperrt den Tresor. Nachrichten bleiben auf dem Server. Kontolöschung gibt es in diesem Build nicht, und diese Seite tut nicht so, als gäbe es sie.",
   "settings.logOut": "Abmelden",
+
+  "prefs.group.privacy": "Datenschutz",
+  "prefs.group.archive": "Archiv",
+  "prefs.group.media": "Medien",
+  "prefs.group.messaging": "Nachrichten",
+  "prefs.group.notifications": "Benachrichtigungen",
+  "prefs.group.system": "System",
+
+  "prefs.privacy.read_receipts": "Lesebestätigungen",
+  "prefs.privacy.typing_indicators": "Tippanzeigen",
+  "prefs.privacy.incognito": "Inkognito-Modus",
+  "prefs.archive.keep_deleted": "Gelöschte Nachrichten behalten",
+  "prefs.archive.keep_view_once": "Geöffnete Einmal-Medien behalten",
+  "prefs.archive.confirm_reveal": "Vor dem Aufdecken fragen",
+  "prefs.media.auto_download": "Medien automatisch laden",
+  "prefs.media.save_to_device": "Medien auf Gerät speichern",
+  "prefs.messaging.send_voice_notes": "Sprachnachrichten senden",
+  "prefs.messaging.local_polls": "Lokale Umfragen",
+  "prefs.messaging.scheduler": "Nachrichten planen",
+  "prefs.messaging.rules": "Nachrichtenregeln",
+  "prefs.notifications.mode": "Benachrichtigen bei",
+  "prefs.notifications.sound": "Benachrichtigungston",
+  "prefs.notifications.vibration": "Vibration",
+  "prefs.system.auto_lock_minutes": "Automatisch sperren nach",
+  "prefs.system.auto_update": "Automatische Updates",
+  "prefs.system.update_channel": "Update-Kanal",
+
+  "prefs.privacy.incognito.hint":
+    "Lesebestätigungen und Tippanzeigen bleiben für alle aus, bis Inkognito wieder deaktiviert wird.",
+  "prefs.archive.keep_deleted.hint":
+    "Gelöschte Nachrichten bleiben im Archiv, statt zu verschwinden.",
+  "prefs.archive.keep_view_once.hint":
+    "Bewahrt eine Kopie von Einmal-Medien auf, nachdem sie geöffnet wurden.",
+  "prefs.archive.confirm_reveal.hint":
+    "Fragt nach, bevor eine gelöschte Nachricht oder ein Einmal-Medium aufgedeckt wird.",
+  "prefs.media.auto_download.hint":
+    "Ob Medien automatisch über WLAN, mobile Daten oder nie geladen werden.",
+  "prefs.system.auto_lock_minutes.hint":
+    "Minuten ohne Aktivität, bevor der Tresor sperrt. 0 schaltet die Sperre ab.",
+
+  "prefs.option.never": "Nie",
+  "prefs.option.wifi": "Nur WLAN",
+  "prefs.option.always": "Immer",
+  "prefs.option.all": "Alles",
+  "prefs.option.mentions": "Nur Erwähnungen",
+  "prefs.option.none": "Nichts",
+  "prefs.option.stable": "Stabil",
+  "prefs.option.beta": "Beta",
+
+  "prefs.incognitoNote":
+    "Inkognito ist aktiv, daher sind Lesebestätigungen und Tippanzeigen pausiert.",
+  "prefs.loading": "Präferenzen werden geladen…",
+  "prefs.loadFailed": "Die Präferenzen konnten nicht geladen werden.",
+  "prefs.pendingNote":
+    "Ausgegraute Einstellungen werden bereits in deinem Konto gespeichert; angewendet werden sie ab Version 0.5.0.",
+  "prefs.saveFailed":
+    "Die Änderung wurde nicht gespeichert. Versuche es erneut.",
 
   "feedback.title": "Bessere Übersetzung vorschlagen",
   "feedback.description":

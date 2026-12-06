@@ -231,6 +231,10 @@ export const en = {
   "settings.languageHint":
     "Translations are community-maintained. Missing text falls back to English.",
 
+  "settings.preferences.title": "Preferences",
+  "settings.preferences.lede":
+    "Privacy, archive, media, messaging, and notification defaults for this account. Changes save to the server as you make them.",
+
   "settings.encryptedNote1":
     "Messages and media are encrypted at rest with a key derived from your vault password. The server holds the key in memory while the vault is unlocked so it can sync with WhatsApp, and drops it after the idle timeout or when you lock.",
   "settings.encryptedNote2":
@@ -258,6 +262,62 @@ export const en = {
   "settings.dangerBody":
     "Logging out revokes the session token and locks the vault. Messages stay on the server. Account deletion is not available in this build, and this page will not pretend otherwise.",
   "settings.logOut": "Log out",
+
+  "prefs.group.privacy": "Privacy",
+  "prefs.group.archive": "Archive",
+  "prefs.group.media": "Media",
+  "prefs.group.messaging": "Messaging",
+  "prefs.group.notifications": "Notifications",
+  "prefs.group.system": "System",
+
+  "prefs.privacy.read_receipts": "Read receipts",
+  "prefs.privacy.typing_indicators": "Typing indicators",
+  "prefs.privacy.incognito": "Incognito mode",
+  "prefs.archive.keep_deleted": "Keep deleted messages",
+  "prefs.archive.keep_view_once": "Keep opened view-once",
+  "prefs.archive.confirm_reveal": "Confirm before revealing",
+  "prefs.media.auto_download": "Auto-download media",
+  "prefs.media.save_to_device": "Save media to device",
+  "prefs.messaging.send_voice_notes": "Send voice notes",
+  "prefs.messaging.local_polls": "Local polls",
+  "prefs.messaging.scheduler": "Message scheduler",
+  "prefs.messaging.rules": "Message rules",
+  "prefs.notifications.mode": "Notify me about",
+  "prefs.notifications.sound": "Notification sound",
+  "prefs.notifications.vibration": "Vibration",
+  "prefs.system.auto_lock_minutes": "Auto-lock after",
+  "prefs.system.auto_update": "Automatic updates",
+  "prefs.system.update_channel": "Update channel",
+
+  "prefs.privacy.incognito.hint":
+    "Read receipts and typing indicators stay off for everyone until incognito is turned off.",
+  "prefs.archive.keep_deleted.hint":
+    "Deleted messages stay in the archive instead of disappearing.",
+  "prefs.archive.keep_view_once.hint":
+    "Keeps a copy of view-once media after it has been opened.",
+  "prefs.archive.confirm_reveal.hint":
+    "Asks before a deleted message or view-once media is revealed.",
+  "prefs.media.auto_download.hint":
+    "Whether media downloads automatically over Wi-Fi, mobile data, or never.",
+  "prefs.system.auto_lock_minutes.hint":
+    "Minutes without activity before the vault locks. 0 disables auto-lock.",
+
+  "prefs.option.never": "Never",
+  "prefs.option.wifi": "Wi-Fi only",
+  "prefs.option.always": "Always",
+  "prefs.option.all": "Everything",
+  "prefs.option.mentions": "Mentions only",
+  "prefs.option.none": "Nothing",
+  "prefs.option.stable": "Stable",
+  "prefs.option.beta": "Beta",
+
+  "prefs.incognitoNote":
+    "Incognito is on, so read receipts and typing indicators are paused.",
+  "prefs.loading": "Loading preferences…",
+  "prefs.loadFailed": "Preferences could not be loaded.",
+  "prefs.pendingNote":
+    "Greyed-out settings are already saved to your account; the app starts applying them in 0.5.0.",
+  "prefs.saveFailed": "That change was not saved. Try again.",
 
   "feedback.title": "Suggest a better translation",
   "feedback.description":

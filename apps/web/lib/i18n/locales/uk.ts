@@ -231,6 +231,10 @@ export const uk: Record<TranslationKey, string> = {
   "settings.languageHint":
     "Переклади підтримує спільнота. Відсутній текст показується англійською.",
 
+  "settings.preferences.title": "Уподобання",
+  "settings.preferences.lede":
+    "Типові налаштування приватності, архіву, медіа, повідомлень і сповіщень для цього облікового запису. Зміни одразу зберігаються на сервері.",
+
   "settings.encryptedNote1":
     "Повідомлення й медіа шифруються в стані спокою ключем, виведеним із пароля сховища. Сервер тримає ключ у пам'яті, поки сховище розблоковано, щоб синхронізуватися з WhatsApp, і відкидає його після тайм-ауту неактивності або при блокуванні.",
   "settings.encryptedNote2":
@@ -257,6 +261,62 @@ export const uk: Record<TranslationKey, string> = {
   "settings.dangerBody":
     "Вихід відкликає токен сеансу й блокує сховище. Повідомлення залишаються на сервері. Видалення запису в цій збірці недоступне, і сторінка не вдаватиме інше.",
   "settings.logOut": "Вийти",
+
+  "prefs.group.privacy": "Приватність",
+  "prefs.group.archive": "Архів",
+  "prefs.group.media": "Медіа",
+  "prefs.group.messaging": "Повідомлення",
+  "prefs.group.notifications": "Сповіщення",
+  "prefs.group.system": "Система",
+
+  "prefs.privacy.read_receipts": "Підтвердження прочитання",
+  "prefs.privacy.typing_indicators": "Індикатори набору",
+  "prefs.privacy.incognito": "Режим інкогніто",
+  "prefs.archive.keep_deleted": "Зберігати видалені повідомлення",
+  "prefs.archive.keep_view_once": "Зберігати відкриті одноразові",
+  "prefs.archive.confirm_reveal": "Питати перед розкриттям",
+  "prefs.media.auto_download": "Автозавантаження медіа",
+  "prefs.media.save_to_device": "Зберігати медіа на пристрої",
+  "prefs.messaging.send_voice_notes": "Надсилати голосові",
+  "prefs.messaging.local_polls": "Локальні опитування",
+  "prefs.messaging.scheduler": "Планування повідомлень",
+  "prefs.messaging.rules": "Правила повідомлень",
+  "prefs.notifications.mode": "Сповіщати про",
+  "prefs.notifications.sound": "Звук сповіщень",
+  "prefs.notifications.vibration": "Вібрація",
+  "prefs.system.auto_lock_minutes": "Автоблокування через",
+  "prefs.system.auto_update": "Автооновлення",
+  "prefs.system.update_channel": "Канал оновлень",
+
+  "prefs.privacy.incognito.hint":
+    "Підтвердження прочитання та індикатори набору приховані від усіх, доки інкогніто ввімкнено.",
+  "prefs.archive.keep_deleted.hint":
+    "Видалені повідомлення залишаються в архіві, а не зникають.",
+  "prefs.archive.keep_view_once.hint":
+    "Зберігає копію одноразових медіа після відкриття.",
+  "prefs.archive.confirm_reveal.hint":
+    "Питає перед розкриттям видаленого повідомлення або одноразового медіа.",
+  "prefs.media.auto_download.hint":
+    "Чи завантажувати медіа автоматично через Wi-Fi, мобільну мережу або ніколи.",
+  "prefs.system.auto_lock_minutes.hint":
+    "Хвилини бездіяльності до блокування сховища. 0 вимикає автоблокування.",
+
+  "prefs.option.never": "Ніколи",
+  "prefs.option.wifi": "Лише Wi-Fi",
+  "prefs.option.always": "Завжди",
+  "prefs.option.all": "Усе",
+  "prefs.option.mentions": "Лише згадки",
+  "prefs.option.none": "Нічого",
+  "prefs.option.stable": "Стабільний",
+  "prefs.option.beta": "Бета",
+
+  "prefs.incognitoNote":
+    "Інкогніто ввімкнено, тому підтвердження прочитання та індикатори набору призупинено.",
+  "prefs.loading": "Завантаження уподобань…",
+  "prefs.loadFailed": "Не вдалося завантажити уподобання.",
+  "prefs.pendingNote":
+    "Неактивні налаштування вже зберігаються в акаунті, але застосунок почне застосовувати їх лише у версії 0.5.0.",
+  "prefs.saveFailed": "Зміну не збережено. Спробуйте ще раз.",
 
   "feedback.title": "Запропонувати кращий переклад",
   "feedback.description":

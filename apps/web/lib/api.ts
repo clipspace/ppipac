@@ -20,6 +20,8 @@ import {
   type MessagePage,
   type MessagePatch,
   type OkResponse,
+  type PreferencePatch,
+  type UserPreferences,
   type EnableRuleRequest,
   type RegisterRequest,
   type ReorderRulesRequest,
@@ -446,6 +448,26 @@ export const api = {
 
   session(): Promise<SessionResponse> {
     return request<SessionResponse>("/auth/session");
+  },
+
+  /* ----------------------------------------------------------------------- */
+  /* Per-user preferences                                                    */
+  /* ----------------------------------------------------------------------- */
+
+  /**
+   * Every preference, already merged with the defaults by the server. A
+   * missing key still means the default, so callers normalize the response.
+   */
+  preferences(signal?: AbortSignal): Promise<UserPreferences> {
+    return request<UserPreferences>("/preferences", { signal });
+  },
+
+  /** Sends a partial object and returns the full merged preferences. */
+  updatePreferences(patch: PreferencePatch): Promise<UserPreferences> {
+    return request<UserPreferences>("/preferences", {
+      method: "PATCH",
+      body: patch,
+    });
   },
 
   /* ----------------------------------------------------------------------- */

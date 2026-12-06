@@ -230,6 +230,10 @@ export const pl: Record<TranslationKey, string> = {
   "settings.languageHint":
     "Tłumaczenia utrzymuje społeczność. Brakujący tekst jest wyświetlany po angielsku.",
 
+  "settings.preferences.title": "Preferencje",
+  "settings.preferences.lede":
+    "Domyślne ustawienia prywatności, archiwum, multimediów, wiadomości i powiadomień dla tego konta. Zmiany zapisują się od razu na serwerze.",
+
   "settings.encryptedNote1":
     "Wiadomości i multimedia są szyfrowane w spoczynku kluczem wyprowadzonym z hasła skarbca. Serwer trzyma klucz w pamięci, dopóki skarbiec jest odblokowany, aby móc synchronizować z WhatsAppem, i odrzuca go po limicie bezczynności lub przy blokadzie.",
   "settings.encryptedNote2":
@@ -256,6 +260,62 @@ export const pl: Record<TranslationKey, string> = {
   "settings.dangerBody":
     "Wylogowanie unieważnia token sesji i blokuje skarbiec. Wiadomości zostają na serwerze. Usuwanie konta nie jest dostępne w tej kompilacji, a ta strona nie będzie udawać inaczej.",
   "settings.logOut": "Wyloguj się",
+
+  "prefs.group.privacy": "Prywatność",
+  "prefs.group.archive": "Archiwum",
+  "prefs.group.media": "Multimedia",
+  "prefs.group.messaging": "Wiadomości",
+  "prefs.group.notifications": "Powiadomienia",
+  "prefs.group.system": "System",
+
+  "prefs.privacy.read_receipts": "Potwierdzenia przeczytania",
+  "prefs.privacy.typing_indicators": "Wskaźniki pisania",
+  "prefs.privacy.incognito": "Tryb incognito",
+  "prefs.archive.keep_deleted": "Zachowuj usunięte wiadomości",
+  "prefs.archive.keep_view_once": "Zachowuj otwarte jednorazowe",
+  "prefs.archive.confirm_reveal": "Pytaj przed ujawnieniem",
+  "prefs.media.auto_download": "Automatyczne pobieranie multimediów",
+  "prefs.media.save_to_device": "Zapisuj multimedia na urządzeniu",
+  "prefs.messaging.send_voice_notes": "Wysyłaj wiadomości głosowe",
+  "prefs.messaging.local_polls": "Lokalne ankiety",
+  "prefs.messaging.scheduler": "Harmonogram wiadomości",
+  "prefs.messaging.rules": "Reguły wiadomości",
+  "prefs.notifications.mode": "Powiadamiaj o",
+  "prefs.notifications.sound": "Dźwięk powiadomień",
+  "prefs.notifications.vibration": "Wibracja",
+  "prefs.system.auto_lock_minutes": "Automatyczna blokada po",
+  "prefs.system.auto_update": "Automatyczne aktualizacje",
+  "prefs.system.update_channel": "Kanał aktualizacji",
+
+  "prefs.privacy.incognito.hint":
+    "Potwierdzenia przeczytania i wskaźniki pisania pozostają ukryte dla wszystkich, dopóki nie wyłączysz incognito.",
+  "prefs.archive.keep_deleted.hint":
+    "Usunięte wiadomości zostają w archiwum, zamiast znikać.",
+  "prefs.archive.keep_view_once.hint":
+    "Zachowuje kopię multimediów jednorazowych po ich otwarciu.",
+  "prefs.archive.confirm_reveal.hint":
+    "Pyta przed ujawnieniem usuniętej wiadomości lub multimediów jednorazowych.",
+  "prefs.media.auto_download.hint":
+    "Czy multimedia pobierają się automatycznie przez Wi-Fi, dane mobilne, czy nigdy.",
+  "prefs.system.auto_lock_minutes.hint":
+    "Minuty bezczynności przed zablokowaniem skarbca. 0 wyłącza automatyczną blokadę.",
+
+  "prefs.option.never": "Nigdy",
+  "prefs.option.wifi": "Tylko Wi-Fi",
+  "prefs.option.always": "Zawsze",
+  "prefs.option.all": "Wszystko",
+  "prefs.option.mentions": "Tylko wzmianki",
+  "prefs.option.none": "Nic",
+  "prefs.option.stable": "Stabilna",
+  "prefs.option.beta": "Beta",
+
+  "prefs.incognitoNote":
+    "Incognito jest włączone, więc potwierdzenia przeczytania i wskaźniki pisania są wstrzymane.",
+  "prefs.loading": "Wczytywanie preferencji…",
+  "prefs.loadFailed": "Nie udało się wczytać preferencji.",
+  "prefs.pendingNote":
+    "Wyszarzone ustawienia są już zapisywane na koncie, ale aplikacja zacznie je stosować dopiero w wersji 0.5.0.",
+  "prefs.saveFailed": "Zmiana nie została zapisana. Spróbuj ponownie.",
 
   "feedback.title": "Zaproponuj lepsze tłumaczenie",
   "feedback.description":

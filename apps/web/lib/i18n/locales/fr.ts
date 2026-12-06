@@ -234,6 +234,10 @@ export const fr: Record<TranslationKey, string> = {
   "settings.languageHint":
     "Les traductions sont maintenues par la communauté. Le texte manquant s'affiche en anglais.",
 
+  "settings.preferences.title": "Préférences",
+  "settings.preferences.lede":
+    "Réglages par défaut de confidentialité, d'archivage, de médias, de messagerie et de notifications pour ce compte. Les changements sont enregistrés au fur et à mesure sur le serveur.",
+
   "settings.encryptedNote1":
     "Les messages et les médias sont chiffrés au repos avec une clé dérivée du mot de passe de votre coffre. Le serveur garde la clé en mémoire tant que le coffre est déverrouillé pour pouvoir synchroniser avec WhatsApp, puis la supprime après le délai d'inactivité ou lorsque vous verrouillez.",
   "settings.encryptedNote2":
@@ -260,6 +264,62 @@ export const fr: Record<TranslationKey, string> = {
   "settings.dangerBody":
     "La déconnexion révoque le jeton de session et verrouille le coffre. Les messages restent sur le serveur. La suppression du compte n'est pas disponible dans cette version, et cette page ne prétendra pas le contraire.",
   "settings.logOut": "Se déconnecter",
+
+  "prefs.group.privacy": "Confidentialité",
+  "prefs.group.archive": "Archives",
+  "prefs.group.media": "Médias",
+  "prefs.group.messaging": "Messagerie",
+  "prefs.group.notifications": "Notifications",
+  "prefs.group.system": "Système",
+
+  "prefs.privacy.read_receipts": "Accusés de lecture",
+  "prefs.privacy.typing_indicators": "Indicateurs de saisie",
+  "prefs.privacy.incognito": "Mode incognito",
+  "prefs.archive.keep_deleted": "Conserver les messages supprimés",
+  "prefs.archive.keep_view_once": "Conserver les vues uniques ouvertes",
+  "prefs.archive.confirm_reveal": "Confirmer avant de révéler",
+  "prefs.media.auto_download": "Téléchargement automatique",
+  "prefs.media.save_to_device": "Enregistrer les médias sur l'appareil",
+  "prefs.messaging.send_voice_notes": "Envoyer des notes vocales",
+  "prefs.messaging.local_polls": "Sondages locaux",
+  "prefs.messaging.scheduler": "Planification des messages",
+  "prefs.messaging.rules": "Règles de messages",
+  "prefs.notifications.mode": "Me notifier pour",
+  "prefs.notifications.sound": "Son des notifications",
+  "prefs.notifications.vibration": "Vibration",
+  "prefs.system.auto_lock_minutes": "Verrouillage auto après",
+  "prefs.system.auto_update": "Mises à jour automatiques",
+  "prefs.system.update_channel": "Canal de mise à jour",
+
+  "prefs.privacy.incognito.hint":
+    "Les accusés de lecture et les indicateurs de saisie restent masqués pour tout le monde jusqu'à ce que vous désactiviez incognito.",
+  "prefs.archive.keep_deleted.hint":
+    "Les messages supprimés restent dans les archives au lieu de disparaître.",
+  "prefs.archive.keep_view_once.hint":
+    "Garde une copie des médias à vue unique après leur ouverture.",
+  "prefs.archive.confirm_reveal.hint":
+    "Demande confirmation avant de révéler un message supprimé ou un média à vue unique.",
+  "prefs.media.auto_download.hint":
+    "Si les médias se téléchargent automatiquement en Wi-Fi, en données mobiles ou jamais.",
+  "prefs.system.auto_lock_minutes.hint":
+    "Minutes d'inactivité avant le verrouillage du coffre. 0 désactive le verrouillage.",
+
+  "prefs.option.never": "Jamais",
+  "prefs.option.wifi": "Wi-Fi uniquement",
+  "prefs.option.always": "Toujours",
+  "prefs.option.all": "Tout",
+  "prefs.option.mentions": "Mentions seulement",
+  "prefs.option.none": "Rien",
+  "prefs.option.stable": "Stable",
+  "prefs.option.beta": "Bêta",
+
+  "prefs.incognitoNote":
+    "Incognito est activé : les accusés de lecture et les indicateurs de saisie sont suspendus.",
+  "prefs.loading": "Chargement des préférences…",
+  "prefs.loadFailed": "Les préférences n'ont pas pu être chargées.",
+  "prefs.pendingNote":
+    "Les réglages grisés sont déjà enregistrés sur votre compte, mais l’application ne les appliquera qu’à partir de la 0.5.0.",
+  "prefs.saveFailed": "Le changement n'a pas été enregistré. Réessayez.",
 
   "feedback.title": "Proposer une meilleure traduction",
   "feedback.description":
