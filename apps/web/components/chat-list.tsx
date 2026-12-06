@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type { Chat } from "@ppipac/contracts";
 
 import { useConnections } from "@/components/connections-provider";
@@ -42,6 +42,8 @@ interface ChatListProps {
   onRetry: () => void;
   /** Opens the global search palette. */
   onOpenSearch?: () => void;
+  /** Opens or creates a 1:1 ppipac room by username. */
+  onNewDirect?: (username: string) => Promise<void>;
   onUnsnooze?: (chat: Chat) => Promise<void>;
   onOpenScheduled?: () => void;
   className?: string;
@@ -56,6 +58,7 @@ export function ChatList({
   nowMs,
   onRetry,
   onOpenSearch,
+  onNewDirect,
   onUnsnooze,
   onOpenScheduled,
   className = "",
@@ -66,6 +69,31 @@ export function ChatList({
   const [filter, setFilter] = useState<Filter>("all");
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [accountFilter, setAccountFilter] = useState<AccountFilter>("all");
+  const [directOpen, setDirectOpen] = useState(false);
+  const [directName, setDirectName] = useState("");
+  const [directBusy, setDirectBusy] = useState(false);
+  const [directError, setDirectError] = useState<string | null>(null);
+
+  async function submitDirect(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const username = directName.trim();
+    if (!username || !onNewDirect || directBusy) return;
+    setDirectBusy(true);
+    setDirectError(null);
+    try {
+      await onNewDirect(username);
+      setDirectName("");
+      setDirectOpen(false);
+    } catch (cause) {
+      setDirectError(
+        cause instanceof Error
+          ? cause.message
+          : t("chat.directFailed"),
+      );
+    } finally {
+      setDirectBusy(false);
+    }
+  }
 
   const unreadTotal = chats.reduce(
     (sum, chat) => sum + (isSnoozed(chat, nowMs) ? 0 : chat.unread_count),
@@ -213,6 +241,61 @@ export function ChatList({
             </span>
             <kbd className="rounded border border-rule px-1 py-0.5">⌘K</kbd>
           </button>
+        ) : null}
+
+        {onNewDirect ? (
+          directOpen ? (
+            <form onSubmit={submitDirect} className="mt-2 space-y-2 rounded-control border border-rule bg-paper p-2.5">
+              <p className="text-2xs text-moss">{t("chat.directHint")}</p>
+              <div className="flex items-center gap-2">
+                <input
+                  autoFocus
+                  value={directName}
+                  onChange={(event) => setDirectName(event.target.value)}
+                  placeholder={t("chat.directPlaceholder")}
+                  aria-label={t("chat.directPlaceholder")}
+                  maxLength={64}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  className="block min-w-0 flex-1 rounded-control border border-rule bg-sunk px-2 py-1.5 text-xs text-ink placeholder:text-moss/80 focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+                />
+                <Button
+                  type="submit"
+                  disabled={directBusy || directName.trim().length === 0}
+                  className="shrink-0 px-2.5 py-1.5 text-2xs"
+                >
+                  {directBusy ? t("chat.directStarting") : t("chat.directStart")}
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDirectOpen(false);
+                    setDirectError(null);
+                  }}
+                  className="shrink-0 text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
+                >
+                  {t("common.cancel")}
+                </button>
+              </div>
+              {directError ? (
+                <p className="text-2xs text-danger" role="alert">
+                  {directError}
+                </p>
+              ) : null}
+            </form>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setDirectOpen(true);
+                setDirectError(null);
+              }}
+              className="mt-2 flex min-h-8 w-full items-center gap-1.5 rounded-control border border-dashed border-rule px-2.5 text-2xs text-moss hover:border-edge hover:text-ink"
+            >
+              <span aria-hidden>✉</span>
+              {t("chat.newDirect")}
+            </button>
+          )
         ) : null}
 
         <div className="mt-2 flex items-center gap-4 border-b border-rule/70">

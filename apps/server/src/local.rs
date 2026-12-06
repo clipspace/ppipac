@@ -2,10 +2,15 @@
 //! Server-local conversations.
 //!
 //! A chat whose `remote_id` starts with `ppipac:` never leaves the instance.
-//! The shared lobby is one such room: every account gets the same chat and a
-//! message is copied into each participant's own (individually encrypted)
-//! storage. If a participant's vault is locked the copy is held in memory and
-//! delivered on their next unlock; it is never written as plaintext.
+//! There are two kinds: the shared lobby every account joins, and 1:1 direct
+//! rooms between two accounts. In both cases a message is copied into each
+//! participant's own (individually encrypted) storage. If a participant's
+//! vault is locked the copy is held in memory and delivered on their next
+//! unlock; it is never written as plaintext.
+//!
+//! Local rooms carry text only. `Capabilities::TEXT_ONLY` is enforced on the
+//! server, so media, replies, reactions, edits, deletes and receipts do not
+//! pretend to fan out.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -27,11 +32,15 @@ pub const LOBBY_TITLE: &str = "ppipac lobby";
 pub const LOCAL_PREFIX: &str = "ppipac:";
 /// Stable room id for the shared lobby.
 pub const LOBBY_ROOM: &str = "ppipac:lobby";
+/// Prefix for 1:1 rooms (`ppipac:dm:<uuid-a>:<uuid-b>`).
+const DM_PREFIX: &str = "ppipac:dm:";
 
 /// A copy waiting for a locked vault.
 #[derive(Debug, Clone)]
 pub struct PendingLocal {
     pub room: String,
+    /// Title of the recipient's copy (`ppipac lobby`, or the sender's name).
+    pub chat_title: String,
     pub source_message_id: Uuid,
     pub sender_id: Uuid,
     pub sender_name: String,
@@ -64,12 +73,7 @@ impl LocalQueue {
 
     #[must_use]
     pub async fn len(&self) -> usize {
-        self.pending
-            .lock()
-            .await
-            .values()
-            .map(Vec::len)
-            .sum()
+        self.pending.lock().await.values().map(Vec::len).sum()
     }
 }
 
@@ -98,46 +102,120 @@ pub fn is_local_chat(chat: &Chat) -> bool {
             .is_some_and(|remote| remote.starts_with(LOCAL_PREFIX))
 }
 
-/// Copy a just-sent lobby message into every other account.
-pub async fn deliver_room_message(
+/// Stable room id for a 1:1 conversation between two accounts.
+///
+/// The ids are sorted so both sides derive the same value without a lookup
+/// table, and the room id reveals nothing beyond the two participant UUIDs.
+#[must_use]
+pub fn dm_room(a: Uuid, b: Uuid) -> String {
+    let (first, second) = if a <= b { (a, b) } else { (b, a) };
+    format!("{DM_PREFIX}{first}:{second}")
+}
+
+/// Parse a 1:1 room id into its two participant ids.
+#[must_use]
+pub fn dm_participants(room: &str) -> Option<(Uuid, Uuid)> {
+    let rest = room.strip_prefix(DM_PREFIX)?;
+    let (a, b) = rest.split_once(':')?;
+    let a = Uuid::parse_str(a).ok()?;
+    let b = Uuid::parse_str(b).ok()?;
+    if a == b {
+        return None;
+    }
+    Some(if a <= b { (a, b) } else { (b, a) })
+}
+
+/// Open (or reuse) the caller's side of a 1:1 room with `peer`.
+///
+/// The peer's copy is created lazily when the first message is delivered, so
+/// merely opening a conversation does not put an empty row in their inbox.
+pub async fn ensure_dm(state: &AppState, me: &User, peer: &User) -> Result<Chat, AppError> {
+    let storage = state.storage_for(me).await?;
+    storage
+        .upsert_chat(NewChat {
+            id: None,
+            remote_id: Some(dm_room(me.id, peer.id)),
+            title: peer.username.clone(),
+            kind: ChatKind::Direct,
+            avatar_url: None,
+            source: Source::Whatsapp,
+            account_id: None,
+        })
+        .await
+}
+
+/// Copy a just-sent local message to the other participants.
+pub async fn deliver_local_message(
     state: &AppState,
     sender: &User,
     chat: &Chat,
     message: &Message,
 ) -> Result<(), AppError> {
-    if chat.remote_id.as_deref() != Some(LOBBY_ROOM) {
+    let Some(room) = chat.remote_id.as_deref() else {
+        return Ok(());
+    };
+    if room != LOBBY_ROOM && dm_participants(room).is_none() {
         return Ok(());
     }
-    let pending = PendingLocal {
-        room: LOBBY_ROOM.to_owned(),
+
+    let text = message
+        .text
+        .clone()
+        .or_else(|| message.media.as_ref().map(|_| "[attachment]".to_owned()));
+    let base = PendingLocal {
+        room: room.to_owned(),
+        chat_title: String::new(),
         source_message_id: message.id,
         sender_id: sender.id,
         sender_name: sender.username.clone(),
-        text: message
-            .text
-            .clone()
-            .or_else(|| message.media.as_ref().map(|_| "[attachment]".to_owned())),
+        text,
         kind: MessageKind::Text,
         timestamp: message.timestamp,
     };
 
-    for user in state.db.list_users().await? {
+    let recipients = if room == LOBBY_ROOM {
+        state.db.list_users().await?
+    } else {
+        let (a, b) = dm_participants(room).expect("checked above");
+        if sender.id != a && sender.id != b {
+            // A hand-written room id must not fan out to bystanders.
+            return Ok(());
+        }
+        let mut recipients = Vec::new();
+        for id in [a, b] {
+            if id == sender.id {
+                continue;
+            }
+            if let Some(user) = state.db.find_user_by_id(id).await? {
+                recipients.push(user);
+            }
+        }
+        recipients
+    };
+
+    for user in recipients {
         if user.id == sender.id {
             continue;
         }
+        let mut pending = base.clone();
+        pending.chat_title = if room == LOBBY_ROOM {
+            LOBBY_TITLE.to_owned()
+        } else {
+            sender.username.clone()
+        };
         match state.storage_for(&user).await {
             Ok(storage) => {
                 if let Err(error) = deliver_to_storage(state, &user, &storage, &pending).await {
                     tracing::debug!(
                         code = error.code(),
                         user = %user.username,
-                        "could not deliver a lobby message"
+                        "could not deliver a local message"
                     );
                 }
             }
             Err(_) => {
                 // Locked or not yet opened: hold the copy until unlock.
-                state.local.push(user.id, pending.clone()).await;
+                state.local.push(user.id, pending).await;
             }
         }
     }
@@ -150,17 +228,23 @@ async fn deliver_to_storage(
     storage: &Arc<UserStorage>,
     pending: &PendingLocal,
 ) -> Result<(), AppError> {
+    let kind = if dm_participants(&pending.room).is_some() {
+        ChatKind::Direct
+    } else {
+        ChatKind::Group
+    };
     let chat = storage
         .upsert_chat(NewChat {
             id: None,
             remote_id: Some(pending.room.clone()),
-            title: LOBBY_TITLE.to_owned(),
-            kind: ChatKind::Group,
+            title: pending.chat_title.clone(),
+            kind,
             avatar_url: None,
             source: Source::Whatsapp,
             account_id: None,
         })
         .await?;
+    let is_direct = kind == ChatKind::Direct;
     let copy = storage
         .insert_message(NewMessage {
             id: None,
@@ -186,12 +270,19 @@ async fn deliver_to_storage(
     crate::api::index_message(state, user.id, storage, &copy).await;
     crate::api::broadcast_message_event(state, user.id, "message.new", &copy);
     if let Err(error) = crate::api::broadcast_chat_update(state, storage, user.id, chat).await {
-        tracing::debug!(code = error.code(), "could not broadcast the lobby chat");
+        tracing::debug!(code = error.code(), "could not broadcast a local chat");
     }
+    // A direct room is already named after the sender, so the notification
+    // title does not repeat the name.
+    let chat_title = if is_direct {
+        ""
+    } else {
+        pending.chat_title.as_str()
+    };
     crate::api::notify_incoming(
         state,
         user,
-        LOBBY_TITLE,
+        chat_title,
         Some(&pending.sender_name),
         pending.text.as_deref(),
         false,
@@ -214,9 +305,34 @@ pub async fn flush_pending(state: &AppState, user: User) {
     };
     for item in pending {
         if let Err(error) = deliver_to_storage(state, &user, &storage, &item).await {
-            tracing::debug!(code = error.code(), "could not replay a lobby message");
+            tracing::debug!(code = error.code(), "could not replay a local message");
             state.local.push(user.id, item).await;
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dm_rooms_are_sorted_and_stable() {
+        let a = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
+        let b = Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap();
+        assert_eq!(dm_room(a, b), dm_room(b, a));
+        assert_eq!(
+            dm_room(a, b),
+            "ppipac:dm:11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222"
+        );
+        assert_eq!(dm_participants(&dm_room(a, b)), Some((a, b)));
+    }
+
+    #[test]
+    fn malformed_room_ids_are_rejected() {
+        assert_eq!(dm_participants("ppipac:lobby"), None);
+        assert_eq!(dm_participants("ppipac:dm:not-a-uuid:also-not"), None);
+        let a = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
+        assert_eq!(dm_participants(&dm_room(a, a)), None);
     }
 }

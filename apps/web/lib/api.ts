@@ -510,6 +510,17 @@ export const api = {
     return request<Chat>(`/chats/${encodeURIComponent(id)}`, { signal });
   },
 
+  /**
+   * Open or reuse a 1:1 ppipac room with another account by username.
+   * Older servers return 404, which callers should surface as unsupported.
+   */
+  openDirectChat(username: string): Promise<Chat> {
+    return request<Chat>("/chats/direct", {
+      method: "POST",
+      body: { username },
+    });
+  },
+
   /** Additive beta conversation settings. A 404/501 means the server is older. */
   async updateChat(id: string, patch: ChatActionPatch): Promise<Chat> {
     return request<Chat>(`/chats/${encodeURIComponent(id)}`, {

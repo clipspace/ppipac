@@ -9,7 +9,7 @@ today, so the showcase site and this repo cannot drift into marketing.
 
 | ClipSpace promise | ppipac today | Where |
 | --- | --- | --- |
-| **Your space, your people** — small circles, not an algorithmic feed | Chats and accounts from seven sources; a server-local **ppipac lobby** where every account on an instance can talk without WhatsApp. 1:1 ppipac DMs are designed, not shipped. | `apps/server/src/local.rs`, `docs/LOCAL-MESSAGING.md` |
+| **Your space, your people** — small circles, not an algorithmic feed | Chats and accounts from seven sources; a server-local **ppipac lobby** where every account on an instance can talk without WhatsApp, plus private **1:1 ppipac rooms** opened by username. Both are text-only and stay on the instance. | `apps/server/src/local.rs`, `docs/LOCAL-MESSAGING.md` |
 | **End-to-end encrypted** | Honest status: **encrypted at rest**, with a vault key derived from the account password (legacy vaults can still use a PIN). The server can read messages while the vault is unlocked, exactly like a self-hosted hub must to sync with bridges. E2EE between people is not shipped. | `apps/server/src/crypto`, `docs/SECURITY.md` |
 | **100% open source** | Server, web, desktop, mobile and all three bridges are in this repo under AGPL-3.0. | `LICENSE` |
 | **Free forever** | No paid tier, no ads, no telemetry in the clients or the server. | repo-wide |
@@ -21,7 +21,7 @@ today, so the showcase site and this repo cannot drift into marketing.
 ## What the showcase site should say
 
 - ClipSpace is the vision; ppipac is what you can install **now** (beta,
-  version 0.3.x).
+  version 0.4.x).
 - Link to the real builds:
   - Android APK: <https://ppipac.solta.tech/downloads/ppipac-mobile-latest.apk>
   - Update manifest: <https://ppipac.solta.tech/downloads/latest.json>
@@ -36,8 +36,8 @@ today, so the showcase site and this repo cannot drift into marketing.
 ## Not yet true
 
 - End-to-end encryption between two ppipac accounts.
-- Attachments inside the ppipac lobby (text is copied; media is not).
-- 1:1 ppipac rooms, read receipts across accounts, and edit/delete fan-out.
+- Attachments inside local ppipac rooms (text is copied; media is not).
+- Read receipts across accounts, edit/delete fan-out, and typing in 1:1 rooms.
 - iOS client.
 
 When one of these ships, update this table and the showcase copy in the same

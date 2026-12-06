@@ -327,6 +327,9 @@ export const api = {
     );
   },
 
+  openDirectChat: (username: string): Promise<Chat> =>
+    guarded(() => requireClient().post<Chat>(`${API}/chats/direct`, { username })),
+
   /* ------------------------------------------------------ scheduled/reminders */
 
   snoozeChat: (chatId: string, until: string): Promise<Chat> =>

@@ -423,6 +423,26 @@ async fn chats_filter_by_source_and_account() {
     assert_eq!(chats.chats[0].account_id.as_deref(), Some("a1"));
 }
 
+#[tokio::test]
+async fn opens_a_direct_ppipac_room() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/chats/direct"))
+        .and(body_partial_json(json!({"username": "bob"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "c9", "title": "bob", "kind": "direct",
+            "source": "local", "account_id": null
+        })))
+        .mount(&server)
+        .await;
+
+    let client = ApiClient::new(&server.uri()).expect("client");
+    let chat = client.open_direct_chat("bob").await.expect("chat");
+    assert_eq!(chat.id, "c9");
+    assert_eq!(chat.kind, "direct");
+    assert_eq!(chat.source, "local");
+}
+
 fn poll_message_json(closed: bool, native: bool) -> serde_json::Value {
     json!({
         "id": "m1",

@@ -55,6 +55,7 @@ A row is **Supported** only if bridge + server + client all exist. Adapter code 
 | Reminders | Remind me about a message | Server routes, web and mobile sheets; desktop has none | Supported | `apps/server/src/api/mod.rs` (create_message_reminder), `apps/web/components/message-item.tsx` | no |
 | Delivery info | Sent/read detail per message | `status` (pending/sent/failed) only; no per-recipient read list | Partial | `apps/server/src/models/mod.rs` (DeliveryStatus) | no |
 | Group management | Create group, add/remove members | No create-group route; Instagram group details are read-only | Planned | `services/bridge-meta/src/instagram-user/session.ts` says group edits are not implemented | no |
+| Direct ppipac rooms | 1:1 chat with another account on the same hub | `POST /chats/direct` by username, stable room id, two-sided fan-out; web form, mobile sheet and a desktop toolbar field. Text-only: the server rejects media, replies, reactions, polls, edits and receipts (`409 unsupported_capability`) | Partial | `apps/server/src/local.rs`, `apps/server/src/api/mod.rs` (`open_direct_chat`), `apps/web/components/chat-list.tsx`, `apps/mobile/components/direct-sheet.tsx`, `apps/desktop/crates/app/src/app/view.rs` | no (core surface) |
 
 ### Media & voice
 
@@ -130,7 +131,7 @@ A row is **Supported** only if bridge + server + client all exist. Adapter code 
 | Mention-only mode | Alert only on mentions | Impossible today: no mention parsing | Planned | no mention code | yes (`notifications.mode`) |
 | Quiet hours | Schedule silence | Not implemented | Planned | none | no (no key in 0.4.1) |
 | Sound / vibration | Per-device prefs | No alert sound anywhere; `expo-haptics` fires only for UI actions, never for an incoming message | Planned | `apps/mobile/lib/haptics.ts` | yes (`notifications.sound`, `notifications.vibration`) |
-| No content in payload | Privacy-safe push | Nothing to leak because there is no push; the web toast shows text in-app | Planned | `apps/web/components/workspace.tsx` | no |
+| No content in payload | Privacy-safe push | The ntfy payload carries a 200-character preview, so content **is** in the push payload today; the web toast shows text in-app | Partial | `apps/server/src/notify.rs` (`preview`), `apps/web/components/workspace.tsx` | no |
 
 ### Multi-device & sessions
 

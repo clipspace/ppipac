@@ -624,6 +624,11 @@ export interface ChatsResponse {
   chats: Chat[];
 }
 
+/** Open (or reuse) a 1:1 ppipac room with another account on this instance. */
+export interface OpenDirectChatRequest {
+  username: string;
+}
+
 /** Bootstrap chat entry; `chat` is the public chat shape. */
 export interface ChatWithLastMessage {
   chat: Chat;

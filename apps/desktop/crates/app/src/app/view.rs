@@ -888,6 +888,36 @@ impl App {
                 .width(Length::Fill),
             space().height(Length::Fixed(10.0)),
             row![
+                text_input("New ppipac message · username", &self.direct_username)
+                    .on_input(Message::DirectUsernameChanged)
+                    .on_submit(Message::OpenDirect)
+                    .padding(8.0)
+                    .size(12.0)
+                    .font(ui_font())
+                    .style(theme::search)
+                    .width(Length::Fill),
+                gap(6),
+                button(label(
+                    if self.direct_busy { "Opening…" } else { "Open" },
+                    11,
+                    theme::SIGNAL,
+                ))
+                .padding(Padding::from([6, 10]))
+                .style(theme::ghost)
+                .on_press(Message::OpenDirect),
+            ]
+            .align_y(Alignment::Center),
+            if let Some(error) = &self.direct_error {
+                Element::from(label(error.clone(), 10, theme::DANGER))
+            } else {
+                Element::from(label(
+                    "Stays on this instance; text only.",
+                    9,
+                    theme::MOSS,
+                ))
+            },
+            space().height(Length::Fixed(10.0)),
+            row![
                 filter_button("All", Filter::All, self.filter),
                 gap(4),
                 filter_button("Unread", Filter::Unread, self.filter),

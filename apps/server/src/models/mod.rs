@@ -518,6 +518,31 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
+    /// What a server-local room (`ppipac:lobby`, `ppipac:dm:…`) can carry.
+    ///
+    /// Text only: fan-out copies text, but attachments, reactions, replies,
+    /// edits, deletes and receipts stay inside the acting account's own vault.
+    /// Clients already render local rooms as text-only; this makes the server
+    /// enforce the same matrix so a hand-crafted request cannot claim more.
+    pub const TEXT_ONLY: Self = Self {
+        text: true,
+        media: false,
+        attachments: false,
+        reactions: false,
+        replies: false,
+        threads: false,
+        edits: false,
+        deletes: false,
+        native_polls: false,
+        local_polls: false,
+        read_receipts: false,
+        typing: false,
+        presence: false,
+        voice: false,
+        stickers: false,
+        mentions: false,
+    };
+
     pub const FULL: Self = Self {
         text: true,
         media: true,

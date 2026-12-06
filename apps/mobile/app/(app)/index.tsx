@@ -11,6 +11,7 @@ import { FlashList } from "@shopify/flash-list";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ChatRowItem } from "@/components/chat-row";
+import { DirectSheet } from "@/components/direct-sheet";
 import { ScheduleSheet } from "@/components/schedule-sheet";
 import { SourceRail } from "@/components/source-rail";
 import { StatusStrip } from "@/components/status-sheet";
@@ -88,6 +89,7 @@ export default function ChatListScreen() {
   const [snoozeRow, setSnoozeRow] = useState<ChatRow | null>(null);
   const [snoozeBusy, setSnoozeBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [directOpen, setDirectOpen] = useState(false);
 
   // Snoozes expire on the device clock; re-render so a due chat returns.
   useEffect(() => {
@@ -193,6 +195,16 @@ export default function ChatListScreen() {
     [router],
   );
 
+  const openDirect = useCallback(
+    async (username: string) => {
+      const chat = normalizeChat(await api.openDirectChat(username));
+      if (!chat) throw new Error("The server returned an unreadable chat.");
+      await queryClient.invalidateQueries({ queryKey: queryKeys.chats });
+      openChat(chat.id);
+    },
+    [openChat],
+  );
+
   const snooze = useCallback(async (row: ChatRow, at: Date) => {
     setSnoozeBusy(true);
     setActionError(null);
@@ -249,6 +261,11 @@ export default function ChatListScreen() {
     <View style={styles.header}>
       <View style={styles.titleRow}>
         <AppText variant="title">{t("nav.conversations")}</AppText>
+        <IconButton
+          icon="chat"
+          label={t("chat.newDirect")}
+          onPress={() => setDirectOpen(true)}
+        />
         <IconButton
           icon="search"
           label={t("chat.searchAllMessages")}
@@ -619,6 +636,11 @@ export default function ChatListScreen() {
           const row = snoozeRow;
           if (row) void snooze(row, at);
         }}
+      />
+      <DirectSheet
+        visible={directOpen}
+        onClose={() => setDirectOpen(false)}
+        onOpen={openDirect}
       />
     </Screen>
   );

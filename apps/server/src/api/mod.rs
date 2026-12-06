@@ -108,6 +108,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/accounts/{id}/login/verify", post(account_login_verify))
         .route("/accounts/{id}/logout", post(logout_account))
         .route("/chats", get(list_chats))
+        .route("/chats/direct", post(open_direct_chat))
         .route("/chats/{id}", get(get_chat).patch(patch_chat))
         .route(
             "/chats/{id}/messages",
@@ -379,6 +380,12 @@ pub(crate) async fn chat_capabilities(
     user_id: Uuid,
     chat: &Chat,
 ) -> Result<(Source, Option<BridgeAccount>, Capabilities), AppError> {
+    if crate::local::is_local_chat(chat) {
+        // Local rooms store text copies only. Enforce the same matrix clients
+        // render so an API call cannot attach media or start a poll that would
+        // never reach the other accounts.
+        return Ok((chat.source, None, Capabilities::TEXT_ONLY));
+    }
     if let Some(account_id) = chat.account_id {
         let account = state
             .db
@@ -807,7 +814,9 @@ pub(crate) async fn notify_incoming(
     }
 
     let title = match sender_name.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) if chat_title.is_empty() => name.to_owned(),
         Some(name) => format!("{name} · {chat_title}"),
+        None if chat_title.is_empty() => "ppipac".to_owned(),
         None => chat_title.to_owned(),
     };
     let body = if let Some(value) = text.filter(|value| !value.trim().is_empty()) {
@@ -1111,6 +1120,45 @@ async fn get_chat(
 }
 
 #[derive(Debug, Deserialize)]
+struct OpenDirectInput {
+    username: String,
+}
+
+/// Open or reuse a 1:1 ppipac room with another account on this instance.
+///
+/// The peer is addressed by username only; there is no directory listing, so a
+/// caller cannot enumerate accounts. The peer's copy of the chat appears when
+/// the first message is delivered, and only text fans out.
+async fn open_direct_chat(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Json(input): Json<OpenDirectInput>,
+) -> Result<Json<ChatDto>, AppError> {
+    let username = input.username.trim();
+    if username.is_empty() || username.chars().count() > 64 {
+        return Err(AppError::bad_request("username must be 1-64 characters"));
+    }
+    let peer = state
+        .db
+        .find_user_by_username(username)
+        .await?
+        .ok_or_else(|| AppError::not_found("no account with that username on this instance"))?;
+    if peer.id == session.user.id {
+        return Err(AppError::bad_request(
+            "you cannot start a conversation with yourself",
+        ));
+    }
+    let chat = crate::local::ensure_dm(&state, &session.user, &peer).await?;
+    let storage = state.storage_for(&session.user).await?;
+    if let Err(error) =
+        crate::api::broadcast_chat_update(&state, &storage, session.user.id, chat.clone()).await
+    {
+        tracing::debug!(code = error.code(), "could not broadcast a new direct chat");
+    }
+    Ok(Json(chat_dto(&storage, chat).await?))
+}
+
+#[derive(Debug, Deserialize)]
 struct ChatPatch {
     title: Option<String>,
     archived: Option<bool>,
@@ -1238,6 +1286,21 @@ async fn send_message(
     if input.media_ids.len() > 1 {
         return Err(AppError::bad_request(
             "only one media attachment is supported",
+        ));
+    }
+    if !input.media_ids.is_empty() && !capabilities.media && !capabilities.attachments {
+        return Err(AppError::unsupported_capability(
+            "this source does not support attachments",
+        ));
+    }
+    if input.reply_to.is_some() && !capabilities.replies {
+        return Err(AppError::unsupported_capability(
+            "this source does not support replies",
+        ));
+    }
+    if input.view_once && !capabilities.media {
+        return Err(AppError::unsupported_capability(
+            "this source does not support view-once media",
         ));
     }
     if input.thread_id.is_some() && !capabilities.threads {
@@ -1434,9 +1497,9 @@ async fn send_message(
     }
     let chat = load_chat(&storage, chat.id).await?;
     if let Err(error) =
-        crate::local::deliver_room_message(&state, &session.user, &chat, &message).await
+        crate::local::deliver_local_message(&state, &session.user, &chat, &message).await
     {
-        tracing::debug!(code = error.code(), "could not fan out a lobby message");
+        tracing::debug!(code = error.code(), "could not fan out a local message");
     }
     broadcast_chat(&state, &storage, session.user.id, chat).await?;
     Ok((StatusCode::CREATED, Json(message)))
@@ -2316,6 +2379,16 @@ async fn create_scheduled_message(
     if input.media_ids.len() > 1 {
         return Err(AppError::bad_request(
             "only one media attachment is supported",
+        ));
+    }
+    if !input.media_ids.is_empty() && !capabilities.media && !capabilities.attachments {
+        return Err(AppError::unsupported_capability(
+            "this source does not support attachments",
+        ));
+    }
+    if input.reply_to.is_some() && !capabilities.replies {
+        return Err(AppError::unsupported_capability(
+            "this source does not support replies",
         ));
     }
     if input.thread_id.is_some() && !capabilities.threads {
@@ -10674,6 +10747,138 @@ mod tests {
             .expect("actions")
             .iter()
             .any(|action| action == "add_label:Finance"));
+    }
+
+    #[tokio::test]
+    async fn direct_rooms_fan_out_text_between_the_two_accounts() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (alice_token, alice) = register_plain(&server, "alice").await;
+        let (bob_token, bob) = register_plain(&server, "bob").await;
+        assert_ne!(alice.id, bob.id);
+
+        let (status, chat) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct",
+                &json!({"username": "bob"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{chat}");
+        assert_eq!(chat["title"], "bob");
+        assert_eq!(chat["kind"], "direct");
+        assert_eq!(chat["source"], "local");
+        let chat_id = chat["id"].as_str().expect("chat id").to_owned();
+
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "hello bob"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+
+        // Opening the same room twice reuses the chat instead of duplicating it.
+        let (status, again) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct",
+                &json!({"username": "bob"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(again["id"], chat_id);
+
+        // Bob sees a direct room named after Alice with the copied message.
+        let (status, bob_chats) = server.json(get_request("/api/v1/chats", &bob_token)).await;
+        assert_eq!(status, StatusCode::OK, "{bob_chats}");
+        let bob_chat = bob_chats["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|chat| chat["kind"] == "direct")
+            .expect("direct chat")
+            .clone();
+        assert_eq!(bob_chat["title"], "alice");
+        let bob_chat_id = bob_chat["id"].as_str().expect("chat id");
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{bob_chat_id}/messages"),
+                &bob_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let messages = page["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["text"], "hello bob");
+        assert_eq!(messages[0]["direction"], "incoming");
+
+        // Bob replies and Alice receives exactly one copy.
+        let (status, reply) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{bob_chat_id}/messages"),
+                &json!({"text": "hi alice"}),
+                Some(&bob_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{reply}");
+
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &alice_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let texts: Vec<&str> = page["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .rev()
+            .map(|message| message["text"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(texts, vec!["hello bob", "hi alice"]);
+
+        // Local rooms are text-only: a reply, attachment or poll must be
+        // rejected on the server, not silently stored for one side.
+        let first_id = page["messages"].as_array().expect("messages")[0]["id"]
+            .as_str()
+            .expect("message id")
+            .to_owned();
+        let (status, error) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "quoted", "reply_to": first_id}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{error}");
+        assert_eq!(error["error"]["code"], "unsupported_capability");
+
+        let (status, error) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct",
+                &json!({"username": "nobody"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{error}");
+
+        let (status, error) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct",
+                &json!({"username": "alice"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
     }
 
     #[tokio::test]

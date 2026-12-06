@@ -246,43 +246,47 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
         view_once: media.view_once,
     });
 
-    let delivery =
-        if let (Some(account), Some(remote_id)) = (account.as_ref(), chat.remote_id.as_deref()) {
-            state
-                .bridge_for(account.source)
-                .send_account(
-                    account.id,
-                    &AccountSendRequest {
-                        remote_id: remote_id.to_owned(),
-                        kind: kind.as_str().to_owned(),
-                        text: text.clone(),
-                        media: media_payload,
-                        poll: None,
-                        reply_to: reply_to_remote_id,
-                        thread_id: claim.thread_id.clone(),
-                    },
-                )
-                .await
-        } else if let Some(remote_id) = chat.remote_id.as_deref() {
-            state
-                .bridge_for(source)
-                .send_message(
-                    user.id,
-                    &SendMessageRequest {
-                        remote_id: remote_id.to_owned(),
-                        text: text.clone(),
-                        reply_to_remote_id,
-                        view_once: message.view_once,
-                        media: media_payload,
-                    },
-                )
-                .await
-        } else {
-            Ok(crate::bridge::SendResult {
-                remote_message_id: String::new(),
-                timestamp: now().to_rfc3339(),
-            })
-        };
+    let delivery = if crate::local::is_local_chat(&chat) {
+        Ok(crate::bridge::SendResult {
+            remote_message_id: String::new(),
+            timestamp: now().to_rfc3339(),
+        })
+    } else if let (Some(account), Some(remote_id)) = (account.as_ref(), chat.remote_id.as_deref()) {
+        state
+            .bridge_for(account.source)
+            .send_account(
+                account.id,
+                &AccountSendRequest {
+                    remote_id: remote_id.to_owned(),
+                    kind: kind.as_str().to_owned(),
+                    text: text.clone(),
+                    media: media_payload,
+                    poll: None,
+                    reply_to: reply_to_remote_id,
+                    thread_id: claim.thread_id.clone(),
+                },
+            )
+            .await
+    } else if let Some(remote_id) = chat.remote_id.as_deref() {
+        state
+            .bridge_for(source)
+            .send_message(
+                user.id,
+                &SendMessageRequest {
+                    remote_id: remote_id.to_owned(),
+                    text: text.clone(),
+                    reply_to_remote_id,
+                    view_once: message.view_once,
+                    media: media_payload,
+                },
+            )
+            .await
+    } else {
+        Ok(crate::bridge::SendResult {
+            remote_message_id: String::new(),
+            timestamp: now().to_rfc3339(),
+        })
+    };
 
     match delivery {
         Ok(result) => {
@@ -296,6 +300,14 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
                 .get_message(message.id)
                 .await?
                 .ok_or_else(|| AppError::internal("scheduled message vanished"))?;
+            if let Err(error) =
+                crate::local::deliver_local_message(state, &user, &chat, &message).await
+            {
+                tracing::debug!(
+                    code = error.code(),
+                    "could not fan out a scheduled local message"
+                );
+            }
             finish_success(state, &user, &claim, &storage, &message, &chat).await?;
         }
         Err(error) => {

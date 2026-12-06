@@ -4,7 +4,8 @@
 
 A server-local room is a conversation that exists only inside one ppipac
 instance. It has no bridge account, no remote network, and no traffic to the
-public internet. The shared **ppipac lobby** is the first such room.
+public internet. Two shapes exist today: the shared **ppipac lobby**, and
+**1:1 direct rooms** between two accounts.
 
 This page describes what is implemented today, what the wire shape looks like,
 and where the edges are. It is intentionally narrower than the bridge
@@ -15,8 +16,12 @@ documentation: local messaging is text-only for now.
 - The lobby is one `group` chat titled `ppipac lobby` that is created lazily for
   every account on the instance.
 - Every account can read every message in the lobby. There are no membership
-  controls, private rooms, or per-account visibility rules yet.
-- A message is **copied** into each account's own storage. Each copy is
+  controls or per-account visibility rules.
+- A 1:1 room is created with `POST /api/v1/chats/direct` and a `username`. Both
+  sides derive the same internal room id from the sorted account UUIDs, so no
+  lookup table is needed. The peer's copy of the chat appears when the first
+  message is delivered, not when the room is opened.
+- A message is **copied** into each recipient's own storage. Each copy is
   encrypted with that account's own vault key, exactly like a bridged message.
 - The sender keeps the original `outgoing` message; other accounts receive an
   `incoming` copy with the sender's username attached.
@@ -30,15 +35,18 @@ happens in `ChatDto` in
 
 ### Chat
 
-| Field        | Value                                                        |
-| ------------ | ------------------------------------------------------------ |
-| `title`      | `ppipac lobby`                                               |
-| `kind`       | `group`                                                      |
-| `source`     | `local` (reported by `ChatDto`, see note below)              |
-| `account_id` | `null`                                                       |
+| Field        | Lobby                          | 1:1 room                       |
+| ------------ | ------------------------------ | ------------------------------ |
+| `title`      | `ppipac lobby`                 | the other account's username   |
+| `kind`       | `group`                        | `direct`                       |
+| `source`     | `local` (reported by `ChatDto`) | `local`                        |
+| `account_id` | `null`                         | `null`                         |
 
 `remote_id` is **not** exposed on the wire. The server stores the lobby with
-`remote_id = ppipac:lobby` internally and uses it to match chat rows.
+`remote_id = ppipac:lobby` and a 1:1 room with
+`ppipac:dm:<uuid-a>:<uuid-b>` (UUIDs sorted) internally, and uses those to match
+chat rows. Each participant's row can carry a different title, because the
+title is the other person's name.
 
 The chat row is stored with `source = whatsapp` and `account_id = null` for
 compatibility with pre-beta rows. `ChatDto` reports `source: "local"` when the
@@ -106,64 +114,54 @@ enum. Use the parent chat's `source` for capability decisions. Do not branch on
 ## What is not supported
 
 These are deliberately off in the client capability matrix
-(`local` advertises `text: true` and nothing else). Do not present them as
-working:
+(`local` advertises `text: true` and nothing else), and the server now enforces
+the same matrix through `Capabilities::TEXT_ONLY`, so a hand-crafted request
+fails with `unsupported_capability` instead of storing a sender-only copy:
 
-- **Attachments and media.** Other accounts receive the literal text
-  `[attachment]`; the file itself stays with the sender. Local capabilities
-  report `media: false` and `attachments: false`.
-- **Reactions, replies and threads.** Not fanned out. `replies` and `threads`
-  are `false`; replies are dropped, not copied as quoted text.
-- **Local polls.** A local poll is currently stored for the sender only. The
-  fan-out copy has `kind: text` and no poll summary, so other accounts do not
-  receive a usable poll. `local_polls` is `false`.
+- **Attachments and media.** A local send with `media_ids` is rejected with
+  `409 unsupported_capability`. Local capabilities report `media: false` and
+  `attachments: false`.
+- **Reactions, replies and threads.** Rejected server-side. `replies` and
+  `threads` are `false`; replies are not copied as quoted text.
+- **Local polls.** Rejected server-side: the fan-out copy would have no usable
+  poll, so `local_polls` is `false`.
 - **Edits and deletes.** Editing or deleting a message affects only the acting
   account's copy. There is no edit/delete fan-out, so `edits` and `deletes` are
   `false`.
 - **Read receipts and typing/presence.** There is no cross-account receipt or
   presence channel. `read_receipts`, `typing` and `presence` are `false`.
-- **Direct 1:1 rooms.** Only the shared lobby is implemented.
-- **Server-side capability enforcement.** `chat_capabilities()` still reports
-  the stored `whatsapp` capability set for a local chat, so a hand-crafted API
-  request could attach media or create a poll. Clients must gate the UI from
-  the reported chat source, not rely on the server rejecting the request. Fixing
-  this is a follow-up.
+- **Group management.** A 1:1 room is always exactly two accounts; the server
+  derives the room from their UUIDs and does not support adding a third.
+- **Directory listing.** There is no account list. A room is opened by exact
+  username, and an unknown name returns `404`.
 
 ## Client behavior
 
 - The web client shows a glasses-style **ppipac** badge where source badges
   appear; mobile and desktop label the source **ppipac**.
+- The web chat list has a **New ppipac message** form under the search field;
+  mobile has a chat icon in the header that opens the same username sheet.
 - The web and mobile conversation header states: "Messages here never leave this
-  server. Every account on this instance can read them."
+  server. Every account on this instance can read them." (lobby only)
 - The composer shows a "Stays on this server" note and hides attachment,
   reaction, reply, poll, edit and delete affordances because the capability
   matrix is text-only.
 - The lobby empty state explains that the first message is readable by every
   account on the instance.
 
-## Design sketch: direct messages
+## Direct rooms: implementation notes
 
-A future 1:1 local DM can reuse the same delivery path with a stable room id:
-
-```
-ppipac:dm:<uuid-a>:<uuid-b>
-```
-
-- Sort the two account UUIDs and join them, so both participants derive the
-  same `remote_id` without a lookup table.
-- Create the chat lazily for both accounts, with `kind: direct`,
-  `account_id: null`.
-- Fan out to exactly the two participant ids instead of every account. The
-  existing `deliver_room_message` loop needs a recipient set rather than
-  `list_users()`.
-- Keep per-account encrypted copies and the same
-  `ppipac:msg:<id>` dedupe key.
-- Extend capabilities only when fan-out actually carries the feature. Media
-  needs a server-side blob reference that both accounts can fetch; replies,
-  reactions, edits and receipts need explicit fan-out and tombstones.
-- Decide whether DMs should skip the shared lobby index entirely. Today
-  `index_message` is per-account, so this is a policy choice, not a schema
-  blocker.
+- The room id is `ppipac:dm:<uuid-a>:<uuid-b>` with the two account UUIDs
+  sorted, so both participants derive the same value without a lookup table.
+- `POST /api/v1/chats/direct` accepts `{ "username": "…" }`, resolves the peer,
+  rejects self-addressing, and upserts only the caller's row. The peer's row is
+  created lazily when the first message is delivered, so opening a conversation
+  does not leave an empty chat in someone else's inbox.
+- Fan-out goes to exactly the two participants; a room id naming anyone else is
+  ignored. Per-account encrypted copies keep the same
+  `ppipac:msg:<id>` dedupe key as the lobby.
+- `index_message` stays per-account, so a DM is searchable only for the account
+  that holds a copy.
 
 The important invariant: the room id must not reveal more than the two
 participant UUIDs, and neither participant may be able to enumerate other

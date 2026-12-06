@@ -592,6 +592,19 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     [pushToast],
   );
 
+  const startDirect = useCallback(
+    async (username: string) => {
+      const chat = await api.openDirectChat(username);
+      setChats((current) =>
+        current.some((item) => item.id === chat.id)
+          ? current.map((item) => (item.id === chat.id ? { ...item, ...chat } : item))
+          : [chat, ...current],
+      );
+      router.push(`/app/chat/${chat.id}`);
+    },
+    [router],
+  );
+
   const remindMessage = useCallback(
     async (message: Message, at: Date) => {
       try {
@@ -1200,6 +1213,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
             nowMs={nowMs}
             onRetry={() => void loadChats()}
             onOpenSearch={() => setPaletteOpen(true)}
+            onNewDirect={startDirect}
             onUnsnooze={unsnoozeChat}
             onOpenScheduled={() => setScheduledOpen(true)}
             className="w-full"

@@ -738,6 +738,41 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/chats/direct:
+    post:
+      tags: [chats]
+      operationId: openDirectChat
+      summary: Open or reuse a 1:1 ppipac room by username
+      description: |
+        Server-local rooms are text-only and never leave the instance. The
+        peer's copy of the chat appears when the first message is delivered.
+        There is no account directory; an unknown username returns 404.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username]
+              properties:
+                username:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+      responses:
+        "200":
+          description: The existing or newly created direct chat
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Chat"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /api/v1/chats/{id}:
     get:
       tags: [chats]

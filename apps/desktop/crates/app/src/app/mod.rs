@@ -259,6 +259,9 @@ pub enum Message {
     },
     LoadOlder,
     SearchChanged(String),
+    DirectUsernameChanged(String),
+    OpenDirect,
+    DirectOpened(Result<Chat, String>),
     SetFilter(Filter),
     OpenSaved,
     SavedLoaded {
@@ -510,6 +513,9 @@ pub struct App {
     pub search: String,
     pub filter: Filter,
     pub search_focused: bool,
+    pub direct_username: String,
+    pub direct_busy: bool,
+    pub direct_error: Option<String>,
     pub presence: HashMap<String, bool>,
     pub sources: Vec<SourceInfo>,
     pub sources_error: Option<String>,
@@ -654,6 +660,9 @@ impl App {
             search: String::new(),
             filter: Filter::All,
             search_focused: false,
+            direct_username: String::new(),
+            direct_busy: false,
+            direct_error: None,
             presence: HashMap::new(),
             sources: default_sources(),
             sources_error: None,
@@ -1343,6 +1352,53 @@ impl App {
                         .unwrap_or_default()
                 };
                 Task::none()
+            }
+            Message::DirectUsernameChanged(value) => {
+                self.direct_username = value;
+                self.direct_error = None;
+                Task::none()
+            }
+            Message::OpenDirect => {
+                let username = self.direct_username.trim().to_owned();
+                let Some(api) = self.api.clone() else {
+                    return Task::none();
+                };
+                if username.is_empty() || self.direct_busy {
+                    return Task::none();
+                }
+                self.direct_busy = true;
+                self.direct_error = None;
+                Task::perform(
+                    async move {
+                        api.open_direct_chat(&username)
+                            .await
+                            .map_err(|error| error.user_message())
+                    },
+                    Message::DirectOpened,
+                )
+            }
+            Message::DirectOpened(result) => {
+                self.direct_busy = false;
+                match result {
+                    Ok(chat) => {
+                        self.direct_username.clear();
+                        self.direct_error = None;
+                        if !self.chats.iter().any(|entry| entry.chat.id == chat.id) {
+                            self.chats.insert(
+                                0,
+                                ChatWithLastMessage {
+                                    chat: chat.clone(),
+                                    last_message: None,
+                                },
+                            );
+                        }
+                        self.select_chat(chat.id)
+                    }
+                    Err(error) => {
+                        self.direct_error = Some(error);
+                        Task::none()
+                    }
+                }
             }
             Message::SetFilter(filter) => {
                 self.filter = filter;

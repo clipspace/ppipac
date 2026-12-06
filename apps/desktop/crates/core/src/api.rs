@@ -349,6 +349,20 @@ impl ApiClient {
             .await
     }
 
+    /// Open or reuse a 1:1 ppipac room by username. Text-only and local to
+    /// this instance; older servers answer 404.
+    pub async fn open_direct_chat(&self, username: &str) -> Result<Chat> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            username: &'a str,
+        }
+        self.execute(
+            self.request(Method::POST, "chats/direct")?
+                .json(&Body { username }),
+        )
+        .await
+    }
+
     pub async fn messages(
         &self,
         chat_id: &str,
