@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-06
-Branch: `beta` (local changes below are not committed or deployed yet)
+Branch: `beta` (0.4.1 preferences are committed but not released or deployed)
 
 ## What ppipac is
 
@@ -482,6 +482,50 @@ Still open:
   debug-signed.
 - Plain-storage users cannot create bridge accounts (`plain_mode_unsupported`);
   this is intentional until credential storage is designed for plain mode.
+
+### 0.4.1: per-user preferences and the Beeper inventory (unreleased)
+
+The first slice of the 0.4.1 → 0.5.0 plan: a real preference store, not a
+mock-up, plus an honest feature inventory to choose the next work from.
+
+- New `user_preferences` table (per user, `ON DELETE CASCADE`) and
+  `GET/PATCH /api/v1/preferences`. The registry in
+  `apps/server/src/prefs.rs` is the single source of truth: 18 keys with a
+  type, range and default. Unknown keys, wrong types and out-of-range values
+  are rejected with `400`; a failed patch writes nothing; reads merge stored
+  values over defaults, so adding a key needs no migration.
+- **Enforced today** (server-side, with tests): `privacy.read_receipts`
+  (local read state still advances, the network receipt is skipped),
+  `privacy.typing_indicators`, `privacy.incognito` (master switch over both),
+  `messaging.local_polls`, `messaging.scheduler`, `messaging.rules`.
+- **Stored now, applied in 0.5.0**: the other 12 keys. `PREFERENCE_PENDING` in
+  `packages/contracts` (mirrored in the desktop core) makes every client
+  render them as disabled rows tagged `0.5.0`, with a note that the value is
+  saved but not applied yet. No client ships a switch that silently does
+  nothing.
+- Web, mobile and desktop settings gained a Preferences section grouped
+  Privacy / Archive / Media / Messaging / Notifications / System, optimistic
+  per-key saves with rollback, incognito gating, and translations in all 10
+  locales (desktop is English-only by design).
+- `docs/BEEPER-FEATURE-INVENTORY.md`: code-verified inventory of 13 feature
+  areas with status, evidence paths, the toggle mapping and the honest
+  blockers. `privacy.presence` and `archive.reveal_scope` were dropped from
+  the plan because nothing in the tree can enforce them;
+  `archive.confirm_reveal` replaced the latter.
+- Tests: server **163** (5 registry + 4 API, including per-user isolation),
+  web **144** (15 new), mobile **87** (16 new), desktop **57 + 15 + 10**.
+  OpenAPI is at **56 paths**.
+
+Still open in this batch:
+
+- No notification subsystem, so `notifications.*` cannot be enforced yet.
+- No recorder, so `messaging.send_voice_notes` only gates a future button.
+- Media policy (`auto_download`, `save_to_device`) needs client work.
+- Auto-lock is driven by `UNLOCK_IDLE_MINUTES`, not the per-user value yet.
+- The update manifest has a single channel, so `update_channel` is inert.
+- `archive.confirm_reveal` needs a prompt in the three reveal buttons.
+- `archive.keep_deleted` / `keep_view_once` need a purge path that today does
+  not exist (deletes always retain).
 
 ## Next steps
 
