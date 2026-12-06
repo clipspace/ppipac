@@ -76,7 +76,7 @@ echo $! > .run/bridge-meta.pid
 echo "starting web on 127.0.0.1:$WEB_PORT"
 (
   cd apps/web
-  nohup ../../node_modules/.bin/next start -p "$WEB_PORT" > ../../.run/web.log 2>&1 &
+  nohup ../../node_modules/.bin/next start -H 127.0.0.1 -p "$WEB_PORT" > ../../.run/web.log 2>&1 &
   echo $! > ../../.run/web.pid
 )
 

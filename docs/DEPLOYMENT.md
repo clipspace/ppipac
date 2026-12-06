@@ -50,9 +50,28 @@ Copy `deploy/.env.example` to `deploy/.env` (mode `0600`) and set at least:
 | `BRIDGE_TOKEN_META` | Instagram/Facebook token; must differ |
 | `BIND_ADDR` | `127.0.0.1` behind a proxy |
 | `DOWNLOAD_DIR` | where `latest.json` and the APK are served from |
+| `NTFY_URL` / `NTFY_TOPIC` | optional push relay; leave both unset to disable |
 
 Do not reuse one token for every bridge: the server refuses to start if a
 scoped token equals `BRIDGE_TOKEN`.
+
+### Push without Google or Apple
+
+ppipac publishes notifications itself instead of handing messages to FCM or
+APNs. Run [ntfy](https://ntfy.sh) (or any UnifiedPush relay) and set:
+
+```sh
+NTFY_URL=https://ntfy.example.com
+NTFY_TOPIC=ppipac-<random-suffix>
+# NTFY_TOKEN=...          # only for a protected topic
+```
+
+Subscribe to that topic in the ntfy app on Android, desktop or the web. The
+server sends one JSON notification per inbound bridge or lobby message, with a
+200-character preview; `notifications.mode` turns it off (`none`) or limits it
+to `@username` mentions. Both variables are required together — a half-set
+pair refuses to start rather than silently doing nothing. iOS still needs
+Apple's push service for background wake, so do not claim "no Apple" there.
 
 Set `MOCK_WHATSAPP=0` and `MOCK_BRIDGES=0` in production. `NEXT_PUBLIC_*`
 values are baked into the web build, so rebuild the web after changing them.

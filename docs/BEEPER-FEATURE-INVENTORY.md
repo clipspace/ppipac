@@ -65,7 +65,7 @@ A row is **Supported** only if bridge + server + client all exist. Adapter code 
 | Thumbnails | Preview before download | Server-side JPEG thumbnails, encrypted at rest | Supported | `apps/server/src/api/mod.rs` (media_thumbnail), `apps/server/src/storage/mod.rs` | no |
 | Upload progress | Progress bar | Web and mobile show upload percent; downloads show a spinner only | Partial | `apps/web/components/composer.tsx`, `apps/mobile/components/composer.tsx` | no |
 | Inline video playback | Play in the app | Web plays inline; mobile and desktop hand the file to the OS | Partial | `apps/web/components/media-view.tsx`, `apps/mobile/components/media-view.tsx` | no |
-| Voice recording | Hold-to-record, cancel, send | No recorder on web, mobile or desktop; only an audio file upload | Planned | no `MediaRecorder` in `apps/web/components/composer.tsx`; mobile uses `pickAudio` | yes (`messaging.send_voice_notes`) |
+| Voice recording | Hold-to-record, cancel, send | Web records with `MediaRecorder` (Opus/WebM, mp4 on Safari); mobile records with `expo-audio` (m4a/aac); desktop still has no recorder | Partial | `apps/web/components/composer.tsx` (`startVoiceRecording`), `apps/mobile/components/composer.tsx` (`startRecording`) | yes (`messaging.send_voice_notes`) |
 | Voice playback | Seek, speed, duration | Web has seek + 1x/1.5x/2x; mobile and desktop open the system player (desktop cannot decode audio) | Partial | `apps/web/components/media-view.tsx`, `apps/mobile/components/voice-note.tsx`, `apps/desktop/crates/app/src/app/view.rs` | no |
 | Waveform | Real peaks, scrubbable | Server stores peaks only when a bridge sends them; web draws a fixed bar pattern, mobile hashes the media id, desktop needs `raw_metadata.waveform` | Partial | `apps/server/src/models/mod.rs` (waveform), `apps/web/components/media-view.tsx`, `apps/mobile/lib/beta.ts` (`waveformBars`), `apps/desktop/crates/app/src/app/view.rs` | no |
 | Transcription | On-device or opt-in | `GET /messages/:id/transcript` returns stored text only; no transcription engine and no bridge supplies text | Planned | `apps/server/src/api/mod.rs` (message_transcript), `services/whatsapp-bridge/README.md` | no (needs a model) |
@@ -123,7 +123,7 @@ A row is **Supported** only if bridge + server + client all exist. Adapter code 
 
 | Feature | What Beeper does | ppipac today | Status | Evidence | Toggle |
 | --- | --- | --- | --- | --- | --- |
-| OS / push notifications | Web push, APNs, FCM | None; no service worker, no Expo notifications, no push backend | Planned | no notification code in `apps/web`, `apps/mobile`, `apps/desktop` | yes (`notifications.mode`) |
+| OS / push notifications | Web push, APNs, FCM | ntfy/UnifiedPush publishing on the server (`NTFY_URL`/`NTFY_TOPIC`); no Web Push or Expo notifications | Partial | `apps/server/src/notify.rs`, `notify_incoming` in `apps/server/src/api/mod.rs` | yes (`notifications.mode` gates it server-side) |
 | In-app notification | Toast/banner while open | Web toast only when the tab is visible; mobile and desktop have none | Partial | `apps/web/components/workspace.tsx` | yes (`notifications.mode`) |
 | Unread badges | App badge, total unread | In-app counts only; no OS badge | Partial | `apps/web/components/chat-list.tsx`, `apps/mobile/components/chat-row.tsx` | no |
 | Per-chat mute effect | Suppresses alerts | Web suppresses its own toast for muted chats; nothing else exists to suppress | Partial | `apps/web/components/workspace.tsx`, `apps/web/components/details-drawer.tsx` | no (per-chat state) |
@@ -213,11 +213,11 @@ Only six keys change behaviour today: read receipts, typing, incognito (partly),
 | `archive.confirm_reveal` | bool | `true` | Ask before revealing retained content | UI only (no client checks it; reveal is one click) |
 | `media.auto_download` | enum `never\|wifi\|always` | `wifi` | When clients fetch attachments automatically | UI only (clients fetch on open; no network-type check) |
 | `media.save_to_device` | bool | `false` | Save received media to the device gallery/files | UI only (web download link / mobile share only) |
-| `messaging.send_voice_notes` | bool | `true` | Offer the voice-note send path | UI only (no recorder exists; audio uploads always allowed) |
+| `messaging.send_voice_notes` | bool | `true` | Offer the voice-note send path | UI only (web/mobile recorders are always shown; the gate is not enforced client-side yet) |
 | `messaging.local_polls` | bool | `true` | Offer ppipac-owned polls on sources without a poll API | **server** (poll create answers `403` when off) |
 | `messaging.scheduler` | bool | `true` | Offer scheduled send; reminders are not gated by it | **server** (scheduled-send create answers `403` when off) |
 | `messaging.rules` | bool | `true` | Offer the rules engine | **server** (rule evaluation is skipped when off) |
-| `notifications.mode` | enum `all\|mentions\|none` | `all` | Which messages may alert | UI only (no notification subsystem) |
+| `notifications.mode` | enum `all\|mentions\|none` | `all` | Which messages may alert | **server** for ntfy push (`notify_incoming`); clients still do not filter toasts |
 | `notifications.sound` | bool | `true` | Play a sound for alerts | UI only |
 | `notifications.vibration` | bool | `true` | Vibrate on mobile alerts | UI only |
 | `system.auto_lock_minutes` | int `0..1440` | `15` | Idle minutes before the vault locks | UI only (server uses the `UNLOCK_IDLE_MINUTES` env) |

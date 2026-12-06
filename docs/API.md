@@ -24,6 +24,7 @@ bridge protocol (not part of the public API).
 | POST | `/api/v1/setup` | no | First-run setup; creates the owner and stores instance settings |
 | PATCH | `/api/v1/instance` | owner | Change `public_url` and/or `max_users` |
 | POST | `/api/v1/auth/register` | no | Create account; client-generated vault for encrypted mode |
+| POST | `/api/v1/auth/username` | no | Is this name free, and is the instance still open? Call before the vault KDF |
 | POST | `/api/v1/auth/login` | no | Password login; returns user, token, and vault |
 | POST | `/api/v1/auth/unlock` | yes | Send DEK over TLS; verifies and caches it in memory |
 | POST | `/api/v1/auth/lock` | yes | Zeroize the in-memory DEK immediately |

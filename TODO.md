@@ -537,10 +537,8 @@ hashed the password before hitting the unique index.
 - Tests: server **164** (new `username_check_answers_before_the_client_derives_a_vault`),
   web **144**, mobile **87**, desktop **57 + 15 + 10**. OpenAPI is at **57 paths**.
 
-Still open in this batch:
+Still open from 0.4.1:
 
-- No notification subsystem, so `notifications.*` cannot be enforced yet.
-- No recorder, so `messaging.send_voice_notes` only gates a future button.
 - Media policy (`auto_download`, `save_to_device`) needs client work.
 - Auto-lock is driven by `UNLOCK_IDLE_MINUTES`, not the per-user value yet.
 - The update manifest has a single channel, so `update_channel` is inert.
@@ -548,19 +546,51 @@ Still open in this batch:
 - `archive.keep_deleted` / `keep_view_once` need a purge path that today does
   not exist (deletes always retain).
 
+### 0.4.2: recorded voice notes and ntfy push (unreleased)
+
+The first half of the 0.5.0 scope, shipped as an interim 0.4.2 build so the
+phone can actually use it.
+
+- **Voice recording.** The web composer records with `MediaRecorder`
+  (Opus/WebM everywhere Chromium and Firefox exist, mp4 on Safari), shows a
+  live timer and Stop/Discard, then sends the result as an audio attachment.
+  The mobile composer records with `expo-audio` (`RecordingPresets.HIGH_QUALITY`,
+  m4a/aac), requests the microphone permission, and uploads through the same
+  media path. Audio upload from the file picker remains available in both.
+- **Server accepts phone recordings.** `audio/mp4`, `audio/x-m4a` and
+  `audio/aac` joined the upload allowlist (`resolve_kind`), with a unit test
+  that pins the accepted list and the kind/MIME mismatch rejection.
+- **ntfy / UnifiedPush push.** `NTFY_URL` + `NTFY_TOPIC` (optional
+  `NTFY_TOKEN`) make the server publish one JSON notification per inbound
+  message from a bridge or the local lobby. Delivery is fire-and-forget and
+  never blocks ingestion; the payload carries a 200-character preview.
+  `notifications.mode` gates it server-side (`none`, or `mentions` when the
+  text contains `@username`). A half-configured pair is a startup error.
+  No FCM/APNs, no Web Push yet.
+- Desktop is the one client without a recorder: it has no audio capture crate
+  yet (cpal + opus), tracked for 0.5.0.
+- Version bumped to **0.4.2** (mobile versionCode 11) so the self-update
+  manifest can offer it.
+
 ## Next steps
 
-1. Review the four subagent deliveries (i18n, legal, logo, local-messaging UI),
-   run the full matrix again, then commit and push `beta`.
-2. Get the real “Clip Space” page URL/source from Jachym; then merge its
+1. Build and verify the 0.4.2 APK, publish `latest.json` + the APK, and confirm
+   the phone self-updates.
+2. Finish 0.5.0: desktop voice recorder (cpal + opus), Web Push (VAPID) next
+   to ntfy, export/backup, and enforcement for the remaining pending
+   preferences (`media.*`, `archive.confirm_reveal`, `system.auto_lock_minutes`,
+   `system.update_channel`, `messaging.send_voice_notes`).
+3. Close the security-audit run pinned to `38e003f` (findings + report under
+   `~/ai_slop/security-audit/ppipac/run-1`) and fix what it confirms.
+4. Get the real “Clip Space” page URL/source from Jachym; then merge its
    promises (local ppipac ↔ ppipac messaging first), and add release notes,
    update feed and APK/build links to that page.
-3. Keep `latest.json` and `ppipac-mobile-latest.apk` current on every mobile
+5. Keep `latest.json` and `ppipac-mobile-latest.apk` current on every mobile
    release (`/dl` already redirects to the latter).
-4. Implement 1:1 ppipac DMs on top of the lobby plumbing (attachments and
+6. Implement 1:1 ppipac DMs on top of the lobby plumbing (attachments and
    cross-account edit/delete fan-out are the hard parts).
-5. Continue the improvement sweep (see `docs/FEATURE-IDEAS.md`).
-6. Resolve public IPv4 for `ppipac.solta.tech` (ISP public IPv4/port
+7. Continue the improvement sweep (see `docs/FEATURE-IDEAS.md`).
+8. Resolve public IPv4 for `ppipac.solta.tech` (ISP public IPv4/port
    forwarding or a Cloudflare named tunnel). CGNAT blocks external IPv4;
    IPv6 works today.
 
