@@ -194,7 +194,7 @@ export function capabilityNotice(
   source: ChatSource,
 ): string | null {
   if (source === "local") {
-    return "Server-local rooms copy text only. Attachments, reactions, replies, polls, edits, deletes and read receipts are not copied to other accounts.";
+    return "Server-local rooms copy text only. Attachments, reactions, replies, polls, edits and deletes are not copied to other accounts. Read receipts reach the other side only in a 1:1 room.";
   }
   if (capabilities.threads) return null;
   if (source === "discord" || source === "slack" || source === "matrix") {

@@ -115,8 +115,9 @@ enum. Use the parent chat's `source` for capability decisions. Do not branch on
 
 These are deliberately off in the client capability matrix
 (`local` advertises `text: true` and nothing else), and the server now enforces
-the same matrix through `Capabilities::TEXT_ONLY`, so a hand-crafted request
-fails with `unsupported_capability` instead of storing a sender-only copy:
+the same matrix through `Capabilities::TEXT_ONLY` (a 1:1 room additionally
+enables read receipts), so a hand-crafted request fails with
+`unsupported_capability` instead of storing a sender-only copy:
 
 - **Attachments and media.** A local send with `media_ids` is rejected with
   `409 unsupported_capability`. Local capabilities report `media: false` and
@@ -128,8 +129,12 @@ fails with `unsupported_capability` instead of storing a sender-only copy:
 - **Edits and deletes.** Editing or deleting a message affects only the acting
   account's copy. There is no edit/delete fan-out, so `edits` and `deletes` are
   `false`.
-- **Read receipts and typing/presence.** There is no cross-account receipt or
-  presence channel. `read_receipts`, `typing` and `presence` are `false`.
+- **Read receipts.** In a 1:1 room, opening the conversation writes a read
+  receipt into the sender's own copy and broadcasts it there, gated by the
+  reader's `privacy.read_receipts` switch. The lobby has no single peer, so it
+  stays receipt-free.
+- **Typing and presence.** There is no cross-account typing or presence
+  channel. `typing` and `presence` are `false` in every local room.
 - **Group management.** A 1:1 room is always exactly two accounts; the server
   derives the room from their UUIDs and does not support adding a third.
 - **Directory listing.** There is no account list. A room is opened by exact

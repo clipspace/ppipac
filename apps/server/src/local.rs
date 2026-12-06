@@ -9,8 +9,9 @@
 //! unlock; it is never written as plaintext.
 //!
 //! Local rooms carry text only. `Capabilities::TEXT_ONLY` is enforced on the
-//! server, so media, replies, reactions, edits, deletes and receipts do not
-//! pretend to fan out.
+//! server, so media, replies, reactions, edits and deletes do not pretend to
+//! fan out. A 1:1 room additionally delivers read receipts: the reader's
+//! action updates the sender's own copy, which is not a network claim.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -20,7 +21,8 @@ use uuid::Uuid;
 
 use crate::error::AppError;
 use crate::models::{
-    Chat, ChatKind, Direction, Message, MessageKind, NewChat, NewMessage, Source, User,
+    Chat, ChatKind, DeliveryStatus, Direction, Message, MessageKind, NewChat, NewMessage, Source,
+    User,
 };
 use crate::state::AppState;
 use crate::storage::UserStorage;
@@ -283,6 +285,89 @@ async fn deliver_to_storage(
         false,
     )
     .await;
+    Ok(())
+}
+
+/// Copy a read receipt from the reader's side of a 1:1 room into the sender's
+/// own copy.
+///
+/// Copies are tagged `ppipac:msg:<source id>`, so the reader's incoming rows
+/// map straight back to the sender's message id. The update happens in the
+/// sender's vault and the event is broadcast to the sender only; a locked
+/// sender vault simply means no receipt yet, and the next read can deliver it.
+/// Lobby chats have no single peer and are ignored.
+pub async fn deliver_read_receipt(
+    state: &AppState,
+    reader: &User,
+    chat: &Chat,
+) -> Result<(), AppError> {
+    let Some(room) = chat.remote_id.as_deref() else {
+        return Ok(());
+    };
+    let Some((a, b)) = dm_participants(room) else {
+        return Ok(());
+    };
+    if reader.id != a && reader.id != b {
+        return Ok(());
+    }
+    let peer_id = if reader.id == a { b } else { a };
+    let Some(peer) = state.db.find_user_by_id(peer_id).await? else {
+        return Ok(());
+    };
+
+    let reader_storage = state.storage_for(reader).await?;
+    let remote_ids = reader_storage
+        .remote_ids_for_direction(chat.id, Direction::Incoming, 200)
+        .await?;
+    if remote_ids.is_empty() {
+        return Ok(());
+    }
+    let Ok(peer_storage) = state.storage_for(&peer).await else {
+        return Ok(());
+    };
+    let Some(peer_chat) = peer_storage.get_chat_by_remote_id(room).await? else {
+        return Ok(());
+    };
+
+    let mut updated_ids = Vec::new();
+    for remote in remote_ids {
+        let Some(source) = remote.strip_prefix("ppipac:msg:") else {
+            continue;
+        };
+        let Ok(source_id) = Uuid::parse_str(source) else {
+            continue;
+        };
+        let Some(message) = peer_storage.get_message(source_id).await? else {
+            continue;
+        };
+        if message.chat_id != peer_chat.id
+            || message.status == DeliveryStatus::Read
+            || message.sender_id != peer.id.to_string()
+        {
+            continue;
+        }
+        peer_storage
+            .set_status(message.id, DeliveryStatus::Read)
+            .await?;
+        updated_ids.push(message.id);
+        if let Some(message) = peer_storage.get_message(message.id).await? {
+            crate::api::broadcast_message_event(state, peer.id, "message.updated", &message);
+        }
+    }
+    if !updated_ids.is_empty() {
+        state.ws.broadcast(
+            peer.id,
+            serde_json::json!({
+                "type": "receipt",
+                "data": {
+                    "chat_id": peer_chat.id,
+                    "message_ids": updated_ids,
+                    "status": "read",
+                    "timestamp": chrono::Utc::now(),
+                }
+            }),
+        );
+    }
     Ok(())
 }
 

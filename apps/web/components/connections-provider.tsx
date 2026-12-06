@@ -253,11 +253,17 @@ export function ConnectionsProvider({ children }: { children: React.ReactNode })
     (chat: Chat | null) => {
       const source = chat ? chatSourceId(chat) : "whatsapp";
       const definition = source === "local" ? null : sourceById(source);
-      return resolveChatCapabilities(
+      const capabilities = resolveChatCapabilities(
         source,
         accountForChat(chat),
         definition,
       );
+      // A 1:1 ppipac room copies read receipts into the sender's own vault;
+      // the lobby has no single peer, so it stays text-only.
+      if (source === "local" && chat?.kind === "direct") {
+        return { ...capabilities, read_receipts: true };
+      }
+      return capabilities;
     },
     [accountForChat, sourceById],
   );

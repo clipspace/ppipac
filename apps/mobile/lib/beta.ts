@@ -80,8 +80,8 @@ export const CAPABILITY_KEYS: CapabilityKey[] = [
 /**
  * Instance-local ppipac rooms copy text only. The server turns an attachment
  * into an `[attachment]` placeholder and does not fan reactions, replies,
- * edits, deletes, polls or read receipts out to other accounts, so this
- * matrix must stay text-only until that support exists.
+ * edits, deletes or polls out to other accounts. `capabilitiesForChat` adds
+ * read receipts for a 1:1 room; the shared lobby has no single peer.
  */
 export const LOCAL_CAPABILITIES: Capabilities = {
   ...CAPABILITY_DEFAULTS,
@@ -947,6 +947,11 @@ export function capabilitiesForChat(
   if (!chat) return LOCAL_CAPABILITIES;
   const account = accountForChat(chat, accounts);
   if (account) return account.capabilities;
+  // A 1:1 ppipac room copies read receipts into the sender's own vault; the
+  // lobby has no single peer, so it stays text-only.
+  if (chat.source === "local" && chat.kind === "direct") {
+    return { ...LOCAL_CAPABILITIES, read_receipts: true };
+  }
   const info =
     sources.find((entry) => entry.id === chat.source) ??
     (chat.source === "local" ? null : SOURCE_META[chat.source]);
