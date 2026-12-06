@@ -262,6 +262,61 @@ export const fr: Record<TranslationKey, string> = {
     "La déconnexion révoque le jeton de session et verrouille le coffre. Les messages restent sur le serveur. La suppression du compte n'est pas disponible dans cette version, et cette page ne prétendra pas le contraire.",
   "settings.logOut": "Se déconnecter",
 
+  "settings.preferences.title": "Préférences",
+  "settings.preferences.lede":
+    "Synchronisées avec votre compte sur ce serveur. Les changements sont enregistrés au fur et à mesure.",
+  "settings.preferences.saveFailed":
+    "Ce changement n’a pas été enregistré. Réessayez.",
+
+  "prefs.group.privacy": "Confidentialité",
+  "prefs.group.archive": "Archives",
+  "prefs.group.media": "Médias",
+  "prefs.group.messaging": "Messagerie",
+  "prefs.group.notifications": "Notifications",
+  "prefs.group.system": "Système",
+  "prefs.incognitoGating": "Suspendu tant que l’incognito est actif.",
+  "prefs.pendingNote":
+    "Les réglages grisés sont déjà enregistrés sur votre compte ; l’application ne les appliquera qu’à partir de la 0.5.0.",
+  "prefs.option.never": "Jamais",
+  "prefs.option.wifi": "Wi-Fi seulement",
+  "prefs.option.always": "Toujours",
+  "prefs.option.all": "Tous les messages",
+  "prefs.option.mentions": "Mentions seulement",
+  "prefs.option.none": "Aucune",
+  "prefs.option.stable": "Stable",
+  "prefs.option.beta": "Bêta",
+  "prefs.privacy.read_receipts": "Accusés de lecture",
+  "prefs.privacy.typing_indicators": "Indicateurs de saisie",
+  "prefs.privacy.incognito": "Incognito",
+  "prefs.privacy.incognito.hint":
+    "Suspend les accusés de lecture et les indicateurs de saisie partout tant que cette option est active.",
+  "prefs.archive.keep_deleted": "Conserver les messages supprimés",
+  "prefs.archive.keep_deleted.hint":
+    "Les messages supprimés restent dans les archives jusqu’à ce que vous les retiriez.",
+  "prefs.archive.keep_view_once":
+    "Conserver les médias à vue unique ouverts",
+  "prefs.archive.keep_view_once.hint":
+    "Les médias à vue unique ouverts restent enregistrés sur ce serveur.",
+  "prefs.archive.confirm_reveal": "Confirmer avant de révéler",
+  "prefs.archive.confirm_reveal.hint":
+    "Demande confirmation avant de révéler un message supprimé ou un média à vue unique.",
+  "prefs.media.auto_download": "Téléchargement automatique",
+  "prefs.media.auto_download.hint":
+    "Wi-Fi seulement ne télécharge que sur les réseaux non facturés. Toujours utilise aussi les données mobiles.",
+  "prefs.media.save_to_device": "Enregistrer sur l’appareil",
+  "prefs.messaging.send_voice_notes": "Envoyer des notes vocales",
+  "prefs.messaging.local_polls": "Créer des sondages locaux",
+  "prefs.messaging.scheduler": "Messages programmés",
+  "prefs.messaging.rules": "Règles d’automatisation",
+  "prefs.notifications.mode": "Niveau de notification",
+  "prefs.notifications.sound": "Son",
+  "prefs.notifications.vibration": "Vibration",
+  "prefs.system.auto_lock_minutes": "Verrouillage automatique après",
+  "prefs.system.auto_lock_minutes.hint":
+    "Minutes d’inactivité avant le verrouillage du coffre. 0 désactive le verrouillage automatique.",
+  "prefs.system.auto_update": "Mises à jour automatiques",
+  "prefs.system.update_channel": "Canal de mise à jour",
+
   "feedback.title": "Proposer une meilleure traduction",
   "feedback.description":
     "Le texte actuel et votre proposition sont inclus dans un ticket GitHub. Rien n'est envoyé avant que vous ne l'envoyiez là-bas.",

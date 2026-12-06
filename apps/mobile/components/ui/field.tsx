@@ -74,6 +74,7 @@ interface SegmentedProps<T extends string> {
   value: T;
   onChange: (value: T) => void;
   label: string;
+  disabled?: boolean;
 }
 
 export function Segmented<T extends string>({
@@ -81,6 +82,7 @@ export function Segmented<T extends string>({
   value,
   onChange,
   label,
+  disabled = false,
 }: SegmentedProps<T>) {
   return (
     <View style={styles.segmented} accessibilityRole="radiogroup" accessibilityLabel={label}>
@@ -90,13 +92,15 @@ export function Segmented<T extends string>({
           <Pressable
             key={option.value}
             accessibilityRole="radio"
-            accessibilityState={{ checked: active }}
+            accessibilityState={{ checked: active, disabled }}
             accessibilityLabel={option.label}
+            disabled={disabled}
             onPress={() => onChange(option.value)}
             style={({ pressed }) => [
               styles.segment,
               active ? styles.segmentActive : null,
               pressed ? { opacity: 0.7 } : null,
+              disabled ? { opacity: 0.45 } : null,
             ]}
           >
             <AppText

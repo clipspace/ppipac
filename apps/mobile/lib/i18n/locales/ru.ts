@@ -257,6 +257,61 @@ export const ru: Record<TranslationKey, string> = {
     "Выход отзывает токен сеанса и блокирует хранилище. Сообщения остаются на сервере. Удаление учётной записи в этой сборке недоступно, и страница не будет делать вид, что это не так.",
   "settings.logOut": "Выйти",
 
+  "settings.preferences.title": "Предпочтения",
+  "settings.preferences.lede":
+    "Синхронизируется с вашей учётной записью на этом сервере. Изменения сохраняются сразу.",
+  "settings.preferences.saveFailed":
+    "Изменение не сохранено. Попробуйте снова.",
+
+  "prefs.group.privacy": "Приватность",
+  "prefs.group.archive": "Архив",
+  "prefs.group.media": "Медиа",
+  "prefs.group.messaging": "Сообщения",
+  "prefs.group.notifications": "Уведомления",
+  "prefs.group.system": "Система",
+  "prefs.incognitoGating": "Приостановлено, пока включено инкогнито.",
+  "prefs.pendingNote":
+    "Неактивные настройки уже сохраняются в аккаунте; приложение начнёт применять их в версии 0.5.0.",
+  "prefs.option.never": "Никогда",
+  "prefs.option.wifi": "Только Wi-Fi",
+  "prefs.option.always": "Всегда",
+  "prefs.option.all": "Все сообщения",
+  "prefs.option.mentions": "Только упоминания",
+  "prefs.option.none": "Нет",
+  "prefs.option.stable": "Стабильный",
+  "prefs.option.beta": "Бета",
+  "prefs.privacy.read_receipts": "Отчёты о прочтении",
+  "prefs.privacy.typing_indicators": "Индикаторы набора",
+  "prefs.privacy.incognito": "Инкогнито",
+  "prefs.privacy.incognito.hint":
+    "Приостанавливает отчёты о прочтении и индикаторы набора везде, пока включено.",
+  "prefs.archive.keep_deleted": "Хранить удалённые сообщения",
+  "prefs.archive.keep_deleted.hint":
+    "Удалённые сообщения остаются в архиве, пока вы их не уберёте.",
+  "prefs.archive.keep_view_once":
+    "Хранить открытые медиа с одним просмотром",
+  "prefs.archive.keep_view_once.hint":
+    "Открытые медиа с одним просмотром остаются на этом сервере.",
+  "prefs.archive.confirm_reveal": "Спрашивать перед раскрытием",
+  "prefs.archive.confirm_reveal.hint":
+    "Запрашивает подтверждение перед раскрытием удалённого сообщения или медиа с одним просмотром.",
+  "prefs.media.auto_download": "Автозагрузка",
+  "prefs.media.auto_download.hint":
+    "Только Wi-Fi загружает лишь в сетях без тарификации. Всегда использует и мобильные данные.",
+  "prefs.media.save_to_device": "Сохранять на устройство",
+  "prefs.messaging.send_voice_notes": "Отправлять голосовые сообщения",
+  "prefs.messaging.local_polls": "Создавать локальные опросы",
+  "prefs.messaging.scheduler": "Отложенные сообщения",
+  "prefs.messaging.rules": "Правила автоматизации",
+  "prefs.notifications.mode": "Уровень уведомлений",
+  "prefs.notifications.sound": "Звук",
+  "prefs.notifications.vibration": "Вибрация",
+  "prefs.system.auto_lock_minutes": "Автоблокировка через",
+  "prefs.system.auto_lock_minutes.hint":
+    "Минуты бездействия до блокировки хранилища. 0 отключает автоблокировку.",
+  "prefs.system.auto_update": "Автоматические обновления",
+  "prefs.system.update_channel": "Канал обновлений",
+
   "feedback.title": "Предложить лучший перевод",
   "feedback.description":
     "Текущий текст и ваше предложение попадут в issue на GitHub. Ничего не отправляется, пока вы не отправите его там.",

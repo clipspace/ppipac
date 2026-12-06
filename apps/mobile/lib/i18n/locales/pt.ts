@@ -262,6 +262,61 @@ export const pt: Record<TranslationKey, string> = {
     "Terminar sessão revoga o token de sessão e bloqueia o cofre. As mensagens ficam no servidor. Apagar a conta não está disponível nesta versão, e esta página não vai fingir o contrário.",
   "settings.logOut": "Terminar sessão",
 
+  "settings.preferences.title": "Preferências",
+  "settings.preferences.lede":
+    "Sincronizadas com a sua conta neste servidor. As alterações são guardadas à medida que as faz.",
+  "settings.preferences.saveFailed":
+    "Essa alteração não foi guardada. Tente novamente.",
+
+  "prefs.group.privacy": "Privacidade",
+  "prefs.group.archive": "Arquivo",
+  "prefs.group.media": "Multimédia",
+  "prefs.group.messaging": "Mensagens",
+  "prefs.group.notifications": "Notificações",
+  "prefs.group.system": "Sistema",
+  "prefs.incognitoGating": "Suspenso enquanto o incógnito está ativo.",
+  "prefs.pendingNote":
+    "As definições esbatidas já ficam guardadas na tua conta; a aplicação só as aplica a partir da 0.5.0.",
+  "prefs.option.never": "Nunca",
+  "prefs.option.wifi": "Apenas Wi-Fi",
+  "prefs.option.always": "Sempre",
+  "prefs.option.all": "Todas as mensagens",
+  "prefs.option.mentions": "Apenas menções",
+  "prefs.option.none": "Nenhuma",
+  "prefs.option.stable": "Estável",
+  "prefs.option.beta": "Beta",
+  "prefs.privacy.read_receipts": "Confirmações de leitura",
+  "prefs.privacy.typing_indicators": "Indicadores de escrita",
+  "prefs.privacy.incognito": "Incógnito",
+  "prefs.privacy.incognito.hint":
+    "Suspende as confirmações de leitura e os indicadores de escrita em todo o lado enquanto estiver ativo.",
+  "prefs.archive.keep_deleted": "Manter mensagens apagadas",
+  "prefs.archive.keep_deleted.hint":
+    "As mensagens apagadas ficam no arquivo até as remover.",
+  "prefs.archive.keep_view_once":
+    "Manter multimédia de visualização única aberta",
+  "prefs.archive.keep_view_once.hint":
+    "A multimédia de visualização única aberta fica guardada neste servidor.",
+  "prefs.archive.confirm_reveal": "Confirmar antes de revelar",
+  "prefs.archive.confirm_reveal.hint":
+    "Pede confirmação antes de revelar uma mensagem apagada ou multimédia de visualização única.",
+  "prefs.media.auto_download": "Transferência automática",
+  "prefs.media.auto_download.hint":
+    "Apenas Wi-Fi transfere apenas em redes sem custos. Sempre usa também dados móveis.",
+  "prefs.media.save_to_device": "Guardar no dispositivo",
+  "prefs.messaging.send_voice_notes": "Enviar notas de voz",
+  "prefs.messaging.local_polls": "Criar sondagens locais",
+  "prefs.messaging.scheduler": "Mensagens agendadas",
+  "prefs.messaging.rules": "Regras de automatização",
+  "prefs.notifications.mode": "Nível de notificação",
+  "prefs.notifications.sound": "Som",
+  "prefs.notifications.vibration": "Vibração",
+  "prefs.system.auto_lock_minutes": "Bloqueio automático após",
+  "prefs.system.auto_lock_minutes.hint":
+    "Minutos de inatividade antes de bloquear o cofre. 0 desativa o bloqueio por inatividade.",
+  "prefs.system.auto_update": "Atualizações automáticas",
+  "prefs.system.update_channel": "Canal de atualização",
+
   "feedback.title": "Sugerir uma tradução melhor",
   "feedback.description":
     "O texto atual e a sua sugestão vão para uma issue no GitHub. Nada é enviado até a submeter lá.",

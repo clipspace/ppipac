@@ -1,20 +1,46 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Alert, ScrollView, StyleSheet, View } from "react-native";
+import {
+  Alert,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  TextInput,
+  View,
+} from "react-native";
 import { useRouter } from "expo-router";
 import Constants from "expo-constants";
-import type { WhatsAppStatus } from "@ppipac/contracts";
+import {
+  isPreferencePending,
+  type PreferenceKey,
+  type PreferencePatch,
+  type PreferenceValue,
+  type UserPreferences,
+  type WhatsAppStatus,
+} from "@ppipac/contracts";
 
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
+import { Segmented } from "@/components/ui/field";
 import { LanguagePicker } from "@/components/language-picker";
 import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { TranslationFeedback } from "@/components/translation-feedback";
+import { api, isMissingEndpoint } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { accountStatusLabel } from "@/lib/beta";
 import { formatFullTimestamp, formatPhone } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
+import {
+  clampAutoLockMinutes,
+  hasPreferenceHint,
+  PREFERENCE_GROUPS,
+  PREFERENCE_OPTIONS,
+  preferenceControl,
+  preferenceDisabledByIncognito,
+  type PreferenceOptionValue,
+} from "@/lib/preferences";
 import { useRealtime } from "@/lib/realtime";
 import { readLastSyncedAt } from "@/lib/settings";
 import { useAccounts } from "@/lib/use-beta";
@@ -25,6 +51,79 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
     <View style={styles.section}>
       <AppText variant="label">{title}</AppText>
       <View style={styles.sectionBody}>{children}</View>
+    </View>
+  );
+}
+
+/** −/+ around a numeric field; committing clamps to the server's range. */
+function AutoLockStepper({
+  value,
+  label,
+  disabled,
+  onChange,
+}: {
+  value: number;
+  label: string;
+  disabled: boolean;
+  onChange: (next: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(value));
+
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  function commit(raw: string) {
+    const parsed = Number.parseInt(raw, 10);
+    if (!Number.isFinite(parsed)) {
+      setDraft(String(value));
+      return;
+    }
+    const next = clampAutoLockMinutes(parsed);
+    setDraft(String(next));
+    if (next !== value) onChange(next);
+  }
+
+  return (
+    <View style={styles.stepper}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${label} −`}
+        disabled={disabled}
+        onPress={() => commit(String(value - 15))}
+        style={({ pressed }) => [
+          styles.stepperButton,
+          pressed ? styles.pressed : null,
+          disabled ? styles.dimmed : null,
+        ]}
+      >
+        <AppText variant="body">−</AppText>
+      </Pressable>
+      <TextInput
+        accessibilityLabel={label}
+        value={draft}
+        onChangeText={setDraft}
+        onBlur={() => commit(draft)}
+        onSubmitEditing={() => commit(draft)}
+        keyboardType="number-pad"
+        returnKeyType="done"
+        editable={!disabled}
+        selectionColor={colors.signal}
+        style={styles.stepperInput}
+      />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${label} +`}
+        disabled={disabled}
+        onPress={() => commit(String(value + 15))}
+        style={({ pressed }) => [
+          styles.stepperButton,
+          pressed ? styles.pressed : null,
+          disabled ? styles.dimmed : null,
+        ]}
+      >
+        <AppText variant="body">+</AppText>
+      </Pressable>
     </View>
   );
 }
@@ -64,6 +163,30 @@ export default function SettingsScreen() {
   const { accounts } = useAccounts();
   const [lastSynced, setLastSynced] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [preferences, setPreferences] = useState<UserPreferences | null>(null);
+  const [savingKeys, setSavingKeys] = useState<PreferenceKey[]>([]);
+  const [preferencesError, setPreferencesError] = useState(false);
+  const [preferencesUnavailable, setPreferencesUnavailable] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void api
+      .getPreferences()
+      .then((next) => {
+        if (active) setPreferences(next);
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        if (isMissingEndpoint(error)) {
+          setPreferencesUnavailable(true);
+          return;
+        }
+        setPreferencesError(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -106,6 +229,127 @@ export default function SettingsScreen() {
     }
   }
 
+  /**
+   * One key per PATCH. The switch moves immediately, the request confirms it,
+   * and a failure puts the previous value back and reports inline.
+   */
+  async function savePreference(key: PreferenceKey, value: PreferenceValue) {
+    if (!preferences || preferences[key] === value) return;
+    const previous = preferences[key];
+    const patch: PreferencePatch = {};
+    patch[key] = value;
+
+    setPreferences((live) => {
+      if (!live) return live;
+      const next = { ...live };
+      next[key] = value;
+      return next;
+    });
+    setSavingKeys((keys) => (keys.includes(key) ? keys : [...keys, key]));
+    setPreferencesError(false);
+    try {
+      const next = await api.updatePreferences(patch);
+      setPreferences((live) => (live ? { ...live, ...next } : next));
+    } catch {
+      setPreferences((live) => {
+        if (!live) return live;
+        const rolledBack = { ...live };
+        rolledBack[key] = previous;
+        return rolledBack;
+      });
+      setPreferencesError(true);
+    } finally {
+      setSavingKeys((keys) => keys.filter((entry) => entry !== key));
+    }
+  }
+
+  function renderPreference(key: PreferenceKey) {
+    if (!preferences) return null;
+    const value = preferences[key];
+    const label = t(`prefs.${key}`);
+    const hint = hasPreferenceHint(key) ? t(`prefs.${key}.hint`) : null;
+    const gated = preferenceDisabledByIncognito(preferences, key);
+    const pending = isPreferencePending(key);
+    const disabled = gated || pending || savingKeys.includes(key);
+    const control = preferenceControl(key);
+
+    const copy = (
+      <View style={styles.preferenceCopy}>
+        <View style={styles.preferenceLabelRow}>
+          <AppText variant="body" color={gated ? colors.moss : undefined}>
+            {label}
+          </AppText>
+          {pending ? (
+            <AppText variant="micro" color={colors.moss}>
+              0.5.0
+            </AppText>
+          ) : null}
+        </View>
+        {hint ? (
+          <AppText variant="micro" color={colors.moss}>
+            {hint}
+          </AppText>
+        ) : null}
+        {gated ? (
+          <AppText variant="micro" color={colors.signal}>
+            {t("prefs.incognitoGating")}
+          </AppText>
+        ) : null}
+      </View>
+    );
+
+    if (control === "switch") {
+      return (
+        <View key={key} style={styles.preferenceRow}>
+          {copy}
+          <Switch
+            accessibilityLabel={label}
+            value={value === true}
+            onValueChange={(next) => void savePreference(key, next)}
+            disabled={disabled}
+            trackColor={{ false: colors.wash, true: colors.signal }}
+            thumbColor={colors.ink}
+            ios_backgroundColor={colors.wash}
+          />
+        </View>
+      );
+    }
+
+    if (control === "choice") {
+      const options = PREFERENCE_OPTIONS[key] ?? [];
+      const selected = (
+        typeof value === "string" ? value : ""
+      ) as PreferenceOptionValue;
+      return (
+        <View key={key} style={styles.preference}>
+          {copy}
+          <Segmented
+            label={label}
+            value={selected}
+            disabled={disabled}
+            options={options.map((option) => ({
+              value: option,
+              label: t(`prefs.option.${option}`),
+            }))}
+            onChange={(next) => void savePreference(key, next)}
+          />
+        </View>
+      );
+    }
+
+    return (
+      <View key={key} style={styles.preference}>
+        {copy}
+        <AutoLockStepper
+          label={label}
+          value={typeof value === "number" ? value : 15}
+          disabled={disabled}
+          onChange={(next) => void savePreference(key, next)}
+        />
+      </View>
+    );
+  }
+
   return (
     <Screen edges={["top"]}>
       <View style={styles.header}>
@@ -125,6 +369,42 @@ export default function SettingsScreen() {
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
       >
+        {preferencesUnavailable ? null : (
+          <>
+            <Section title={t("settings.preferences.title")}>
+              <AppText variant="meta" color={colors.moss}>
+                {t("settings.preferences.lede")}
+              </AppText>
+              <AppText variant="micro" color={colors.moss}>
+                {t("prefs.pendingNote")}
+              </AppText>
+
+              {preferences ? (
+                PREFERENCE_GROUPS.map((group) => (
+                  <View key={group.id} style={styles.preferenceGroup}>
+                    <AppText variant="label">{t(`prefs.group.${group.id}`)}</AppText>
+                    {group.keys.map(renderPreference)}
+                  </View>
+                ))
+              ) : (
+                <AppText variant="meta">…</AppText>
+              )}
+
+              {preferencesError ? (
+                <AppText
+                  variant="micro"
+                  color={colors.danger}
+                  accessibilityLiveRegion="polite"
+                >
+                  {t("settings.preferences.saveFailed")}
+                </AppText>
+              ) : null}
+            </Section>
+
+            <Rule />
+          </>
+        )}
+
         <Section title={t("settings.account")}>
           <AppText variant="body" style={styles.username}>
             {auth.user?.username ?? "—"}
@@ -324,6 +604,42 @@ const styles = StyleSheet.create({
   },
   section: { gap: 7 },
   sectionBody: { gap: 7 },
+  preferenceGroup: { gap: 10, paddingTop: 4 },
+  preference: { gap: 6 },
+  preferenceRow: { flexDirection: "row", alignItems: "center", gap: 12 },
+  preferenceCopy: { flex: 1, gap: 2 },
+  preferenceLabelRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    flexWrap: "wrap",
+  },
+  stepper: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    alignSelf: "flex-start",
+  },
+  stepperButton: {
+    minWidth: 40,
+    minHeight: 40,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1,
+    borderColor: colors.edge,
+  },
+  stepperInput: {
+    minWidth: 64,
+    minHeight: 40,
+    textAlign: "center",
+    borderWidth: 1,
+    borderColor: colors.edge,
+    color: colors.ink,
+    fontFamily: fonts.ui,
+    fontSize: 15,
+  },
+  pressed: { opacity: 0.7 },
+  dimmed: { opacity: 0.4 },
   username: { fontFamily: fonts.uiSemibold, fontSize: 18, lineHeight: 24 },
   server: { fontFamily: fonts.uiMedium },
   footer: { gap: 4, paddingTop: 6 },

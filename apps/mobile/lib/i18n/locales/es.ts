@@ -258,6 +258,60 @@ export const es: Record<TranslationKey, string> = {
     "Cerrar sesión revoca el token de sesión y bloquea la bóveda. Los mensajes siguen en el servidor. Borrar la cuenta no está disponible en esta compilación, y esta página no fingirá lo contrario.",
   "settings.logOut": "Cerrar sesión",
 
+  "settings.preferences.title": "Preferencias",
+  "settings.preferences.lede":
+    "Se sincroniza con tu cuenta en este servidor. Los cambios se guardan al instante.",
+  "settings.preferences.saveFailed": "Ese cambio no se guardó. Inténtalo de nuevo.",
+
+  "prefs.group.privacy": "Privacidad",
+  "prefs.group.archive": "Archivo",
+  "prefs.group.media": "Medios",
+  "prefs.group.messaging": "Mensajería",
+  "prefs.group.notifications": "Notificaciones",
+  "prefs.group.system": "Sistema",
+  "prefs.incognitoGating": "En pausa mientras el incógnito está activo.",
+  "prefs.pendingNote":
+    "Los ajustes atenuados ya se guardan en tu cuenta; la aplicación empezará a aplicarlos en la versión 0.5.0.",
+  "prefs.option.never": "Nunca",
+  "prefs.option.wifi": "Solo Wi-Fi",
+  "prefs.option.always": "Siempre",
+  "prefs.option.all": "Todos los mensajes",
+  "prefs.option.mentions": "Solo menciones",
+  "prefs.option.none": "Ninguna",
+  "prefs.option.stable": "Estable",
+  "prefs.option.beta": "Beta",
+  "prefs.privacy.read_receipts": "Confirmaciones de lectura",
+  "prefs.privacy.typing_indicators": "Indicadores de escritura",
+  "prefs.privacy.incognito": "Incógnito",
+  "prefs.privacy.incognito.hint":
+    "Pausa las confirmaciones de lectura y los indicadores de escritura en todas partes mientras esté activo.",
+  "prefs.archive.keep_deleted": "Conservar mensajes eliminados",
+  "prefs.archive.keep_deleted.hint":
+    "Los mensajes eliminados permanecen en el archivo hasta que los quites.",
+  "prefs.archive.keep_view_once":
+    "Conservar medios de una sola visualización abiertos",
+  "prefs.archive.keep_view_once.hint":
+    "Los medios de una sola visualización abiertos se guardan en este servidor.",
+  "prefs.archive.confirm_reveal": "Confirmar antes de revelar",
+  "prefs.archive.confirm_reveal.hint":
+    "Pide confirmación antes de revelar un mensaje eliminado o un medio de una sola visualización.",
+  "prefs.media.auto_download": "Descarga automática",
+  "prefs.media.auto_download.hint":
+    "Solo Wi-Fi descarga en redes sin tarifa. Siempre usa también datos móviles.",
+  "prefs.media.save_to_device": "Guardar en el dispositivo",
+  "prefs.messaging.send_voice_notes": "Enviar notas de voz",
+  "prefs.messaging.local_polls": "Crear encuestas locales",
+  "prefs.messaging.scheduler": "Mensajes programados",
+  "prefs.messaging.rules": "Reglas de automatización",
+  "prefs.notifications.mode": "Nivel de notificaciones",
+  "prefs.notifications.sound": "Sonido",
+  "prefs.notifications.vibration": "Vibración",
+  "prefs.system.auto_lock_minutes": "Bloqueo automático tras",
+  "prefs.system.auto_lock_minutes.hint":
+    "Minutos de inactividad antes de bloquear la bóveda. 0 desactiva el bloqueo por inactividad.",
+  "prefs.system.auto_update": "Actualizaciones automáticas",
+  "prefs.system.update_channel": "Canal de actualizaciones",
+
   "feedback.title": "Sugerir una mejor traducción",
   "feedback.description":
     "El texto actual y tu sugerencia se incluyen en una incidencia de GitHub. No se envía nada hasta que la envíes allí.",

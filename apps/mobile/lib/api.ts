@@ -25,6 +25,7 @@ import type {
   Message,
   MessagePatch,
   OkResponse,
+  PreferencePatch,
   RegisterRequest,
   ReorderRulesRequest,
   Rule,
@@ -41,6 +42,7 @@ import type {
   ScheduledMessagesResponse,
   SessionResponse,
   UnlockResponse,
+  UserPreferences,
   WhatsAppStatus,
 } from "@ppipac/contracts";
 
@@ -54,6 +56,7 @@ import {
   normalizeSources,
   pollFromResponse,
 } from "./beta";
+import { mergePreferences } from "./preferences";
 import type {
   AccountCreate,
   AccountLoginResult,
@@ -269,6 +272,29 @@ export const api = {
 
   logout: (): Promise<OkResponse> =>
     requireClient().post<OkResponse>(`${API}/auth/logout`),
+
+  /* ----------------------------------------------------------- preferences */
+
+  /**
+   * The server always answers with the full flat map, but a partial or older
+   * reply is merged over the contract defaults so the UI never sees holes.
+   */
+  getPreferences: async (): Promise<UserPreferences> => {
+    const raw = await guarded(() =>
+      requireClient().get<UserPreferences>(`${API}/preferences`),
+    );
+    return mergePreferences(raw);
+  },
+
+  /** PATCH a subset of keys; the response is the full merged object. */
+  updatePreferences: async (
+    patch: PreferencePatch,
+  ): Promise<UserPreferences> => {
+    const raw = await guarded(() =>
+      requireClient().patch<UserPreferences>(`${API}/preferences`, patch),
+    );
+    return mergePreferences(raw);
+  },
 
   /* ----------------------------------------------------------------- chats */
 

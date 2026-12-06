@@ -259,6 +259,60 @@ export const uk: Record<TranslationKey, string> = {
     "Вихід відкликає токен сеансу й блокує сховище. Повідомлення залишаються на сервері. Видалення запису в цій збірці недоступне, і сторінка не вдаватиме інше.",
   "settings.logOut": "Вийти",
 
+  "settings.preferences.title": "Уподобання",
+  "settings.preferences.lede":
+    "Синхронізується з вашим обліковим записом на цьому сервері. Зміни зберігаються одразу.",
+  "settings.preferences.saveFailed": "Зміну не збережено. Спробуйте ще раз.",
+
+  "prefs.group.privacy": "Приватність",
+  "prefs.group.archive": "Архів",
+  "prefs.group.media": "Медіа",
+  "prefs.group.messaging": "Повідомлення",
+  "prefs.group.notifications": "Сповіщення",
+  "prefs.group.system": "Система",
+  "prefs.incognitoGating": "Призупинено, поки інкогніто ввімкнено.",
+  "prefs.pendingNote":
+    "Неактивні налаштування вже зберігаються в акаунті; застосунок почне застосовувати їх у версії 0.5.0.",
+  "prefs.option.never": "Ніколи",
+  "prefs.option.wifi": "Лише Wi-Fi",
+  "prefs.option.always": "Завжди",
+  "prefs.option.all": "Усі повідомлення",
+  "prefs.option.mentions": "Лише згадки",
+  "prefs.option.none": "Немає",
+  "prefs.option.stable": "Стабільний",
+  "prefs.option.beta": "Бета",
+  "prefs.privacy.read_receipts": "Звіти про прочитання",
+  "prefs.privacy.typing_indicators": "Індикатори набору",
+  "prefs.privacy.incognito": "Інкогніто",
+  "prefs.privacy.incognito.hint":
+    "Призупиняє звіти про прочитання та індикатори набору всюди, поки це ввімкнено.",
+  "prefs.archive.keep_deleted": "Зберігати видалені повідомлення",
+  "prefs.archive.keep_deleted.hint":
+    "Видалені повідомлення залишаються в архіві, доки ви їх не приберете.",
+  "prefs.archive.keep_view_once":
+    "Зберігати відкриті медіа з одним переглядом",
+  "prefs.archive.keep_view_once.hint":
+    "Відкриті медіа з одним переглядом залишаються на цьому сервері.",
+  "prefs.archive.confirm_reveal": "Питати перед розкриттям",
+  "prefs.archive.confirm_reveal.hint":
+    "Запитує підтвердження перед розкриттям видаленого повідомлення або медіа з одним переглядом.",
+  "prefs.media.auto_download": "Автозавантаження",
+  "prefs.media.auto_download.hint":
+    "Лише Wi-Fi завантажує тільки в мережах без тарифікації. Завжди використовує й мобільні дані.",
+  "prefs.media.save_to_device": "Зберігати на пристрій",
+  "prefs.messaging.send_voice_notes": "Надсилати голосові повідомлення",
+  "prefs.messaging.local_polls": "Створювати локальні опитування",
+  "prefs.messaging.scheduler": "Заплановані повідомлення",
+  "prefs.messaging.rules": "Правила автоматизації",
+  "prefs.notifications.mode": "Рівень сповіщень",
+  "prefs.notifications.sound": "Звук",
+  "prefs.notifications.vibration": "Вібрація",
+  "prefs.system.auto_lock_minutes": "Автоблокування через",
+  "prefs.system.auto_lock_minutes.hint":
+    "Хвилини бездіяльності до блокування сховища. 0 вимикає автоблокування.",
+  "prefs.system.auto_update": "Автоматичні оновлення",
+  "prefs.system.update_channel": "Канал оновлень",
+
   "feedback.title": "Запропонувати кращий переклад",
   "feedback.description":
     "Поточний текст і ваша пропозиція потраплять до issue на GitHub. Нічого не надсилається, доки ви не надішлете її там.",

@@ -252,6 +252,59 @@ export const cs: Record<TranslationKey, string> = {
     "Odhlášení zruší token relace a zamkne trezor. Zprávy zůstávají na serveru. Mazání účtu v tomto sestavení není dostupné a tato stránka to nebude předstírat.",
   "settings.logOut": "Odhlásit se",
 
+  "settings.preferences.title": "Předvolby",
+  "settings.preferences.lede":
+    "Synchronizuje se s vaším účtem na tomto serveru. Změny se ukládají hned.",
+  "settings.preferences.saveFailed": "Změna nebyla uložena. Zkuste to znovu.",
+
+  "prefs.group.privacy": "Soukromí",
+  "prefs.group.archive": "Archiv",
+  "prefs.group.media": "Média",
+  "prefs.group.messaging": "Zprávy",
+  "prefs.group.notifications": "Oznámení",
+  "prefs.group.system": "Systém",
+  "prefs.incognitoGating": "Pozastaveno, dokud je inkognito zapnuté.",
+  "prefs.pendingNote":
+    "Zašedlá nastavení se už ukládají k účtu, aplikace je ale začne používat až ve verzi 0.5.0.",
+  "prefs.option.never": "Nikdy",
+  "prefs.option.wifi": "Jen Wi-Fi",
+  "prefs.option.always": "Vždy",
+  "prefs.option.all": "Všechny zprávy",
+  "prefs.option.mentions": "Jen zmínky",
+  "prefs.option.none": "Žádná",
+  "prefs.option.stable": "Stabilní",
+  "prefs.option.beta": "Beta",
+  "prefs.privacy.read_receipts": "Potvrzení o přečtení",
+  "prefs.privacy.typing_indicators": "Indikátor psaní",
+  "prefs.privacy.incognito": "Inkognito",
+  "prefs.privacy.incognito.hint":
+    "Zapnutím pozastavíte potvrzení o přečtení a indikátor psaní všude.",
+  "prefs.archive.keep_deleted": "Uchovávat smazané zprávy",
+  "prefs.archive.keep_deleted.hint":
+    "Smazané zprávy zůstanou v archivu, dokud je neodstraníte.",
+  "prefs.archive.keep_view_once": "Uchovávat otevřená média na jedno zhlédnutí",
+  "prefs.archive.keep_view_once.hint":
+    "Otevřená média na jedno zhlédnutí zůstanou uložená na tomto serveru.",
+  "prefs.archive.confirm_reveal": "Ptát se před odhalením",
+  "prefs.archive.confirm_reveal.hint":
+    "Zeptá se před odhalením smazané zprávy nebo média na jedno zhlédnutí.",
+  "prefs.media.auto_download": "Automatické stahování",
+  "prefs.media.auto_download.hint":
+    "Jen Wi-Fi stahuje v sítích bez účtování. Vždy používá i mobilní data.",
+  "prefs.media.save_to_device": "Ukládat do zařízení",
+  "prefs.messaging.send_voice_notes": "Posílat hlasové zprávy",
+  "prefs.messaging.local_polls": "Vytvářet místní ankety",
+  "prefs.messaging.scheduler": "Naplánované zprávy",
+  "prefs.messaging.rules": "Automatizační pravidla",
+  "prefs.notifications.mode": "Úroveň oznámení",
+  "prefs.notifications.sound": "Zvuk",
+  "prefs.notifications.vibration": "Vibrace",
+  "prefs.system.auto_lock_minutes": "Automatické zamčení po",
+  "prefs.system.auto_lock_minutes.hint":
+    "Minuty nečinnosti před zamčením trezoru. 0 vypne zamykání při nečinnosti.",
+  "prefs.system.auto_update": "Automatické aktualizace",
+  "prefs.system.update_channel": "Kanál aktualizací",
+
   "feedback.title": "Navrhnout lepší překlad",
   "feedback.description":
     "Současný text a váš návrh se vloží do issue na GitHubu. Nic se neodešle, dokud je tam nepotvrdíte.",

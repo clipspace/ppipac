@@ -261,6 +261,61 @@ export const it: Record<TranslationKey, string> = {
     "Uscire revoca il token di sessione e blocca la cassaforte. I messaggi restano sul server. L'eliminazione dell'account non è disponibile in questa build, e questa pagina non fingerà il contrario.",
   "settings.logOut": "Esci",
 
+  "settings.preferences.title": "Preferenze",
+  "settings.preferences.lede":
+    "Sincronizzate con il tuo account su questo server. Le modifiche vengono salvate subito.",
+  "settings.preferences.saveFailed":
+    "La modifica non è stata salvata. Riprova.",
+
+  "prefs.group.privacy": "Privacy",
+  "prefs.group.archive": "Archivio",
+  "prefs.group.media": "Media",
+  "prefs.group.messaging": "Messaggistica",
+  "prefs.group.notifications": "Notifiche",
+  "prefs.group.system": "Sistema",
+  "prefs.incognitoGating": "In pausa mentre l’incognito è attivo.",
+  "prefs.pendingNote":
+    "Le impostazioni in grigio vengono già salvate sul tuo account; l’app inizierà ad applicarle dalla 0.5.0.",
+  "prefs.option.never": "Mai",
+  "prefs.option.wifi": "Solo Wi-Fi",
+  "prefs.option.always": "Sempre",
+  "prefs.option.all": "Tutti i messaggi",
+  "prefs.option.mentions": "Solo menzioni",
+  "prefs.option.none": "Nessuna",
+  "prefs.option.stable": "Stabile",
+  "prefs.option.beta": "Beta",
+  "prefs.privacy.read_receipts": "Conferme di lettura",
+  "prefs.privacy.typing_indicators": "Indicatori di digitazione",
+  "prefs.privacy.incognito": "Incognito",
+  "prefs.privacy.incognito.hint":
+    "Mette in pausa conferme di lettura e indicatori di digitazione ovunque finché è attivo.",
+  "prefs.archive.keep_deleted": "Conserva i messaggi eliminati",
+  "prefs.archive.keep_deleted.hint":
+    "I messaggi eliminati restano nell’archivio finché non li rimuovi.",
+  "prefs.archive.keep_view_once":
+    "Conserva i media a visualizzazione singola aperti",
+  "prefs.archive.keep_view_once.hint":
+    "I media a visualizzazione singola aperti restano salvati su questo server.",
+  "prefs.archive.confirm_reveal": "Chiedi conferma prima di rivelare",
+  "prefs.archive.confirm_reveal.hint":
+    "Chiede conferma prima di rivelare un messaggio eliminato o un media a visualizzazione singola.",
+  "prefs.media.auto_download": "Download automatico",
+  "prefs.media.auto_download.hint":
+    "Solo Wi-Fi scarica solo su reti senza costi. Sempre usa anche i dati mobili.",
+  "prefs.media.save_to_device": "Salva sul dispositivo",
+  "prefs.messaging.send_voice_notes": "Invia messaggi vocali",
+  "prefs.messaging.local_polls": "Crea sondaggi locali",
+  "prefs.messaging.scheduler": "Messaggi programmati",
+  "prefs.messaging.rules": "Regole di automazione",
+  "prefs.notifications.mode": "Livello di notifica",
+  "prefs.notifications.sound": "Suono",
+  "prefs.notifications.vibration": "Vibrazione",
+  "prefs.system.auto_lock_minutes": "Blocco automatico dopo",
+  "prefs.system.auto_lock_minutes.hint":
+    "Minuti di inattività prima del blocco della cassaforte. 0 disattiva il blocco per inattività.",
+  "prefs.system.auto_update": "Aggiornamenti automatici",
+  "prefs.system.update_channel": "Canale di aggiornamento",
+
   "feedback.title": "Suggerisci una traduzione migliore",
   "feedback.description":
     "Il testo attuale e il tuo suggerimento finiscono in una issue GitHub. Nulla viene inviato finché non la invii lì.",

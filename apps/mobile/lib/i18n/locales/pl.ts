@@ -258,6 +258,61 @@ export const pl: Record<TranslationKey, string> = {
     "Wylogowanie unieważnia token sesji i blokuje skarbiec. Wiadomości zostają na serwerze. Usuwanie konta nie jest dostępne w tej kompilacji, a ta strona nie będzie udawać inaczej.",
   "settings.logOut": "Wyloguj się",
 
+  "settings.preferences.title": "Preferencje",
+  "settings.preferences.lede":
+    "Synchronizowane z Twoim kontem na tym serwerze. Zmiany zapisują się od razu.",
+  "settings.preferences.saveFailed":
+    "Ta zmiana nie została zapisana. Spróbuj ponownie.",
+
+  "prefs.group.privacy": "Prywatność",
+  "prefs.group.archive": "Archiwum",
+  "prefs.group.media": "Multimedia",
+  "prefs.group.messaging": "Wiadomości",
+  "prefs.group.notifications": "Powiadomienia",
+  "prefs.group.system": "System",
+  "prefs.incognitoGating": "Wstrzymane, dopóki incognito jest włączone.",
+  "prefs.pendingNote":
+    "Wyszarzone ustawienia są już zapisywane na koncie; aplikacja zacznie je stosować w wersji 0.5.0.",
+  "prefs.option.never": "Nigdy",
+  "prefs.option.wifi": "Tylko Wi-Fi",
+  "prefs.option.always": "Zawsze",
+  "prefs.option.all": "Wszystkie wiadomości",
+  "prefs.option.mentions": "Tylko wzmianki",
+  "prefs.option.none": "Brak",
+  "prefs.option.stable": "Stabilny",
+  "prefs.option.beta": "Beta",
+  "prefs.privacy.read_receipts": "Potwierdzenia odczytu",
+  "prefs.privacy.typing_indicators": "Wskaźniki pisania",
+  "prefs.privacy.incognito": "Incognito",
+  "prefs.privacy.incognito.hint":
+    "Wstrzymuje potwierdzenia odczytu i wskaźniki pisania wszędzie, dopóki jest włączone.",
+  "prefs.archive.keep_deleted": "Zachowuj usunięte wiadomości",
+  "prefs.archive.keep_deleted.hint":
+    "Usunięte wiadomości zostają w archiwum, dopóki ich nie usuniesz.",
+  "prefs.archive.keep_view_once":
+    "Zachowuj otwarte multimedia jednorazowe",
+  "prefs.archive.keep_view_once.hint":
+    "Otwarte multimedia jednorazowe pozostają zapisane na tym serwerze.",
+  "prefs.archive.confirm_reveal": "Pytaj przed ujawnieniem",
+  "prefs.archive.confirm_reveal.hint":
+    "Pyta o potwierdzenie przed ujawnieniem usuniętej wiadomości lub multimediów jednorazowych.",
+  "prefs.media.auto_download": "Automatyczne pobieranie",
+  "prefs.media.auto_download.hint":
+    "Tylko Wi-Fi pobiera w sieciach bez opłat. Zawsze korzysta też z danych mobilnych.",
+  "prefs.media.save_to_device": "Zapisuj na urządzeniu",
+  "prefs.messaging.send_voice_notes": "Wysyłaj wiadomości głosowe",
+  "prefs.messaging.local_polls": "Twórz lokalne ankiety",
+  "prefs.messaging.scheduler": "Zaplanowane wiadomości",
+  "prefs.messaging.rules": "Reguły automatyzacji",
+  "prefs.notifications.mode": "Poziom powiadomień",
+  "prefs.notifications.sound": "Dźwięk",
+  "prefs.notifications.vibration": "Wibracja",
+  "prefs.system.auto_lock_minutes": "Automatyczna blokada po",
+  "prefs.system.auto_lock_minutes.hint":
+    "Minuty bezczynności przed zablokowaniem sejfu. 0 wyłącza blokadę bezczynności.",
+  "prefs.system.auto_update": "Automatyczne aktualizacje",
+  "prefs.system.update_channel": "Kanał aktualizacji",
+
   "feedback.title": "Zaproponuj lepsze tłumaczenie",
   "feedback.description":
     "Obecny tekst i Twoja propozycja trafią do zgłoszenia na GitHubie. Nic nie zostanie wysłane, dopóki nie wyślesz go tam.",

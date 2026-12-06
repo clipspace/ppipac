@@ -258,6 +258,60 @@ export const de: Record<TranslationKey, string> = {
     "Abmelden widerruft das Sitzungstoken und sperrt den Tresor. Nachrichten bleiben auf dem Server. Kontolöschung gibt es in diesem Build nicht, und diese Seite tut nicht so, als gäbe es sie.",
   "settings.logOut": "Abmelden",
 
+  "settings.preferences.title": "Präferenzen",
+  "settings.preferences.lede":
+    "Wird mit deinem Konto auf diesem Server synchronisiert. Änderungen werden sofort gespeichert.",
+  "settings.preferences.saveFailed":
+    "Die Änderung wurde nicht gespeichert. Versuche es erneut.",
+
+  "prefs.group.privacy": "Datenschutz",
+  "prefs.group.archive": "Archiv",
+  "prefs.group.media": "Medien",
+  "prefs.group.messaging": "Nachrichten",
+  "prefs.group.notifications": "Benachrichtigungen",
+  "prefs.group.system": "System",
+  "prefs.incognitoGating": "Pausiert, solange Inkognito an ist.",
+  "prefs.pendingNote":
+    "Ausgegraute Einstellungen werden bereits gespeichert; angewendet werden sie ab Version 0.5.0.",
+  "prefs.option.never": "Nie",
+  "prefs.option.wifi": "Nur WLAN",
+  "prefs.option.always": "Immer",
+  "prefs.option.all": "Alle Nachrichten",
+  "prefs.option.mentions": "Nur Erwähnungen",
+  "prefs.option.none": "Keine",
+  "prefs.option.stable": "Stabil",
+  "prefs.option.beta": "Beta",
+  "prefs.privacy.read_receipts": "Lesebestätigungen",
+  "prefs.privacy.typing_indicators": "Tippanzeigen",
+  "prefs.privacy.incognito": "Inkognito",
+  "prefs.privacy.incognito.hint":
+    "Sperrt Lesebestätigungen und Tippanzeigen überall, solange dies an ist.",
+  "prefs.archive.keep_deleted": "Gelöschte Nachrichten behalten",
+  "prefs.archive.keep_deleted.hint":
+    "Gelöschte Nachrichten bleiben im Archiv, bis du sie entfernst.",
+  "prefs.archive.keep_view_once": "Geöffnete Einmal-Medien behalten",
+  "prefs.archive.keep_view_once.hint":
+    "Geöffnete Einmal-Medien bleiben auf diesem Server gespeichert.",
+  "prefs.archive.confirm_reveal": "Vor dem Freigeben nachfragen",
+  "prefs.archive.confirm_reveal.hint":
+    "Fragt nach, bevor eine gelöschte Nachricht oder ein Einmal-Medium freigegeben wird.",
+  "prefs.media.auto_download": "Automatisch herunterladen",
+  "prefs.media.auto_download.hint":
+    "Nur WLAN lädt in Netzen ohne Datenlimit. Immer nutzt auch mobile Daten.",
+  "prefs.media.save_to_device": "Auf Gerät speichern",
+  "prefs.messaging.send_voice_notes": "Sprachnachrichten senden",
+  "prefs.messaging.local_polls": "Lokale Umfragen erstellen",
+  "prefs.messaging.scheduler": "Geplante Nachrichten",
+  "prefs.messaging.rules": "Automatisierungsregeln",
+  "prefs.notifications.mode": "Benachrichtigungsstufe",
+  "prefs.notifications.sound": "Ton",
+  "prefs.notifications.vibration": "Vibration",
+  "prefs.system.auto_lock_minutes": "Automatisch sperren nach",
+  "prefs.system.auto_lock_minutes.hint":
+    "Minuten der Inaktivität, bevor der Tresor sperrt. 0 deaktiviert die Leerlaufsperre.",
+  "prefs.system.auto_update": "Automatische Updates",
+  "prefs.system.update_channel": "Update-Kanal",
+
   "feedback.title": "Bessere Übersetzung vorschlagen",
   "feedback.description":
     "Der aktuelle Text und dein Vorschlag werden in ein GitHub-Issue eingetragen. Nichts wird gesendet, bis du es dort abschickst.",

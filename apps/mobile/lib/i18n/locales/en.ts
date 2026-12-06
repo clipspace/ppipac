@@ -260,6 +260,59 @@ export const en = {
     "Logging out revokes the session token and locks the vault. Messages stay on the server. Account deletion is not available in this build, and this page will not pretend otherwise.",
   "settings.logOut": "Log out",
 
+  "settings.preferences.title": "Preferences",
+  "settings.preferences.lede":
+    "Synced to your account on this server. Changes save as you make them.",
+  "settings.preferences.saveFailed": "That change was not saved. Try again.",
+
+  "prefs.group.privacy": "Privacy",
+  "prefs.group.archive": "Archive",
+  "prefs.group.media": "Media",
+  "prefs.group.messaging": "Messaging",
+  "prefs.group.notifications": "Notifications",
+  "prefs.group.system": "System",
+  "prefs.incognitoGating": "Paused while incognito is on.",
+  "prefs.pendingNote":
+    "Greyed-out settings are already saved to your account; the app starts applying them in 0.5.0.",
+  "prefs.option.never": "Never",
+  "prefs.option.wifi": "Wi-Fi only",
+  "prefs.option.always": "Always",
+  "prefs.option.all": "All messages",
+  "prefs.option.mentions": "Mentions only",
+  "prefs.option.none": "None",
+  "prefs.option.stable": "Stable",
+  "prefs.option.beta": "Beta",
+  "prefs.privacy.read_receipts": "Read receipts",
+  "prefs.privacy.typing_indicators": "Typing indicators",
+  "prefs.privacy.incognito": "Incognito",
+  "prefs.privacy.incognito.hint":
+    "Pauses read receipts and typing indicators everywhere while this is on.",
+  "prefs.archive.keep_deleted": "Keep deleted messages",
+  "prefs.archive.keep_deleted.hint":
+    "Deleted messages stay in the archive until you remove them.",
+  "prefs.archive.keep_view_once": "Keep opened view-once media",
+  "prefs.archive.keep_view_once.hint":
+    "Opened view-once media stays saved on this server.",
+  "prefs.archive.confirm_reveal": "Confirm before revealing",
+  "prefs.archive.confirm_reveal.hint":
+    "Asks before revealing a deleted message or view-once media.",
+  "prefs.media.auto_download": "Auto-download",
+  "prefs.media.auto_download.hint":
+    "Wi-Fi only downloads on unmetered networks. Always uses mobile data too.",
+  "prefs.media.save_to_device": "Save to device",
+  "prefs.messaging.send_voice_notes": "Send voice notes",
+  "prefs.messaging.local_polls": "Create local polls",
+  "prefs.messaging.scheduler": "Scheduled messages",
+  "prefs.messaging.rules": "Automation rules",
+  "prefs.notifications.mode": "Notification level",
+  "prefs.notifications.sound": "Sound",
+  "prefs.notifications.vibration": "Vibration",
+  "prefs.system.auto_lock_minutes": "Auto-lock after",
+  "prefs.system.auto_lock_minutes.hint":
+    "Minutes of inactivity before the vault locks. 0 disables the idle lock.",
+  "prefs.system.auto_update": "Automatic updates",
+  "prefs.system.update_channel": "Update channel",
+
   "feedback.title": "Suggest a better translation",
   "feedback.description":
     "The current text and your suggestion go into a GitHub issue. Nothing is sent until you submit it there.",
