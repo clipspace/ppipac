@@ -66,6 +66,90 @@ export interface InstancePatch {
   max_users?: number;
 }
 
+/**
+ * Per-user feature preferences, mirrored from `apps/server/src/prefs.rs`.
+ *
+ * The flat map is the wire format (`GET/PATCH /api/v1/preferences`); a missing
+ * key always means the default, so clients must merge rather than assume.
+ */
+export const PREFERENCE_KEYS = [
+  "privacy.read_receipts",
+  "privacy.typing_indicators",
+  "privacy.incognito",
+  "archive.keep_deleted",
+  "archive.keep_view_once",
+  "archive.confirm_reveal",
+  "media.auto_download",
+  "media.save_to_device",
+  "messaging.send_voice_notes",
+  "messaging.local_polls",
+  "messaging.scheduler",
+  "messaging.rules",
+  "notifications.mode",
+  "notifications.sound",
+  "notifications.vibration",
+  "system.auto_lock_minutes",
+  "system.auto_update",
+  "system.update_channel",
+] as const;
+
+export type PreferenceKey = (typeof PREFERENCE_KEYS)[number];
+export type PreferenceValue = boolean | number | string;
+export type UserPreferences = Record<PreferenceKey, PreferenceValue>;
+export type PreferencePatch = Partial<UserPreferences>;
+
+export const PREFERENCE_DEFAULTS: UserPreferences = {
+  "privacy.read_receipts": true,
+  "privacy.typing_indicators": true,
+  "privacy.incognito": false,
+  "archive.keep_deleted": true,
+  "archive.keep_view_once": true,
+  "archive.confirm_reveal": true,
+  "media.auto_download": "wifi",
+  "media.save_to_device": false,
+  "messaging.send_voice_notes": true,
+  "messaging.local_polls": true,
+  "messaging.scheduler": true,
+  "messaging.rules": true,
+  "notifications.mode": "all",
+  "notifications.sound": true,
+  "notifications.vibration": true,
+  "system.auto_lock_minutes": 15,
+  "system.auto_update": true,
+  "system.update_channel": "beta",
+};
+
+/**
+ * Keys the server accepts, validates and stores, but that no layer enforces
+ * yet. Clients must render these as disabled controls with a visible
+ * "later release" note instead of a working switch: a toggle that silently
+ * does nothing is worse than no toggle. See `docs/BEEPER-FEATURE-INVENTORY.md`
+ * for the enforcement plan of each entry.
+ */
+export const PREFERENCE_PENDING = [
+  "archive.keep_deleted",
+  "archive.keep_view_once",
+  "archive.confirm_reveal",
+  "media.auto_download",
+  "media.save_to_device",
+  "messaging.send_voice_notes",
+  "notifications.mode",
+  "notifications.sound",
+  "notifications.vibration",
+  "system.auto_lock_minutes",
+  "system.auto_update",
+  "system.update_channel",
+] as const satisfies readonly PreferenceKey[];
+
+/** Enforced today: receipts/typing/incognito, polls, scheduler and rules. */
+export const PREFERENCE_ENFORCED: readonly PreferenceKey[] = PREFERENCE_KEYS.filter(
+  (key) => !(PREFERENCE_PENDING as readonly PreferenceKey[]).includes(key),
+);
+
+export function isPreferencePending(key: PreferenceKey): boolean {
+  return (PREFERENCE_PENDING as readonly PreferenceKey[]).includes(key);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Auth and vault                                                            */
 /* ------------------------------------------------------------------------- */

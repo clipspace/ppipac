@@ -391,6 +391,53 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/preferences:
+    get:
+      tags: [preferences]
+      operationId: getPreferences
+      summary: Per-user feature preferences
+      description: |
+        Returns the full merged set: every key from the registry, with stored
+        values overriding their defaults. Preferences are per user and never
+        shared between accounts on the same instance.
+      responses:
+        "200":
+          description: Effective preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserPreferences"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      tags: [preferences]
+      operationId: updatePreferences
+      summary: Update one or more preferences
+      description: |
+        Flat partial update (`{"privacy.read_receipts": false}`). Validation is
+        atomic: one bad key rejects the whole batch and nothing is stored.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PreferencePatch"
+      responses:
+        "200":
+          description: Updated effective preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserPreferences"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/v1/setup:
     post:
       tags: [instance]
@@ -2470,6 +2517,61 @@ components:
           type: integer
           minimum: 1
           maximum: 1000
+
+    UserPreferences:
+      type: object
+      description: |
+        Effective per-user feature preferences. Every key is always present;
+        a stored value overrides the documented default. `privacy.incognito`
+        wins over `privacy.read_receipts` and `privacy.typing_indicators`.
+      additionalProperties:
+        oneOf:
+          - type: boolean
+          - type: integer
+          - type: string
+      properties:
+        "privacy.read_receipts": { type: boolean, default: true }
+        "privacy.typing_indicators": { type: boolean, default: true }
+        "privacy.incognito": { type: boolean, default: false }
+        "archive.keep_deleted": { type: boolean, default: true }
+        "archive.keep_view_once": { type: boolean, default: true }
+        "archive.confirm_reveal": { type: boolean, default: true }
+        "media.auto_download":
+          type: string
+          enum: [never, wifi, always]
+          default: wifi
+        "media.save_to_device": { type: boolean, default: false }
+        "messaging.send_voice_notes": { type: boolean, default: true }
+        "messaging.local_polls": { type: boolean, default: true }
+        "messaging.scheduler": { type: boolean, default: true }
+        "messaging.rules": { type: boolean, default: true }
+        "notifications.mode":
+          type: string
+          enum: [all, mentions, none]
+          default: all
+        "notifications.sound": { type: boolean, default: true }
+        "notifications.vibration": { type: boolean, default: true }
+        "system.auto_lock_minutes":
+          type: integer
+          minimum: 0
+          maximum: 1440
+          default: 15
+        "system.auto_update": { type: boolean, default: true }
+        "system.update_channel":
+          type: string
+          enum: [stable, beta]
+          default: beta
+
+    PreferencePatch:
+      type: object
+      description: |
+        Flat partial update. Unknown keys and out-of-range values are rejected
+        with 400 `bad_request`; the response is always the full effective set.
+      additionalProperties:
+        oneOf:
+          - type: boolean
+          - type: integer
+          - type: string
 
     StorageMode:
       type: string
