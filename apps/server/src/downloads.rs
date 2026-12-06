@@ -70,11 +70,24 @@ async fn serve(dir: &Path, name: &str) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     }
     let path = dir.join(name);
-    let metadata = match tokio::fs::metadata(&path).await {
+    // Resolve symlinks once and refuse anything that escapes DOWNLOAD_DIR. The
+    // download directory can be group-writable, so a stray symlink named
+    // `*.apk` must not become a read of an arbitrary host file.
+    let (Ok(root), Ok(resolved)) = (
+        tokio::fs::canonicalize(dir).await,
+        tokio::fs::canonicalize(&path).await,
+    ) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !resolved.starts_with(&root) {
+        tracing::warn!(file = %path.display(), "download file resolves outside DOWNLOAD_DIR");
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let metadata = match tokio::fs::metadata(&resolved).await {
         Ok(metadata) if metadata.is_file() => metadata,
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
-    let file = match tokio::fs::File::open(&path).await {
+    let file = match tokio::fs::File::open(&resolved).await {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return StatusCode::NOT_FOUND.into_response();
@@ -189,5 +202,18 @@ mod tests {
             serve(dir.path(), "..").await.status(),
             StatusCode::NOT_FOUND
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlinks_out_of_the_download_directory_are_not_served() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let outside = tempfile::tempdir().expect("outside dir");
+        let secret = outside.path().join("secret.apk");
+        std::fs::write(&secret, b"not yours").expect("secret");
+        std::os::unix::fs::symlink(&secret, dir.path().join("evil.apk")).expect("symlink");
+
+        let response = serve(dir.path(), "evil.apk").await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 }
