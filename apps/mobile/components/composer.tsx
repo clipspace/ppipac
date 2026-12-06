@@ -6,12 +6,19 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import {
+  RecordingPresets,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  useAudioRecorder,
+  useAudioRecorderState,
+} from "expo-audio";
 import type { MediaRef } from "@ppipac/contracts";
 
 import { canCreatePoll, supports } from "@/lib/beta";
 import type { Capabilities } from "@/lib/types";
 import { pickAudio, pickDocument, pickImage, uploadAsset } from "@/lib/media";
-import { formatBytes, messageSnippet } from "@/lib/format";
+import { formatBytes, formatDuration, messageSnippet } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { colors, fonts, layout } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
@@ -74,6 +81,12 @@ export function Composer({
   const [attachMenu, setAttachMenu] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [recording, setRecording] = useState(false);
+
+  // expo-audio records to the platform default container (m4a on Android and
+  // iOS). The server accepts audio/mp4 for exactly this path.
+  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const recorderState = useAudioRecorderState(recorder, 200);
 
   useEffect(() => {
     if (editing) {
@@ -90,7 +103,10 @@ export function Composer({
   }, [editing, initialText]);
 
   const canSend =
-    !uploading && (text.trim().length > 0 || staged !== null) && !editing?.deleted;
+    !uploading &&
+    !recording &&
+    (text.trim().length > 0 || staged !== null) &&
+    !editing?.deleted;
   const canPhoto = supports(capabilities, "media");
   const canFile = supports(capabilities, "attachments");
   const canVoice = supports(capabilities, "voice");
@@ -118,6 +134,56 @@ export function Composer({
       setStaged({ media, name: asset.name });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("composer.attachFailed"));
+    } finally {
+      setUploading(false);
+      setProgress(0);
+    }
+  }
+
+  async function startRecording() {
+    setAttachMenu(false);
+    setError(null);
+    try {
+      const permission = await requestRecordingPermissionsAsync();
+      if (!permission.granted) {
+        setError(t("composer.micDenied"));
+        return;
+      }
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      await recorder.prepareToRecordAsync();
+      recorder.record();
+      setRecording(true);
+    } catch {
+      setError(t("composer.recordingFailed"));
+      setRecording(false);
+    }
+  }
+
+  async function stopRecording(discard: boolean) {
+    if (!recording) return;
+    setRecording(false);
+    try {
+      await recorder.stop();
+      const uri = recorder.uri;
+      await setAudioModeAsync({ allowsRecording: false });
+      if (discard || !uri) return;
+      const asset = {
+        uri,
+        name: `voice-note-${Date.now()}.m4a`,
+        type: "audio/mp4",
+      };
+      setUploading(true);
+      setProgress(0);
+      const media = await uploadAsset(asset, {
+        kind: "audio",
+        viewOnce,
+        onProgress: setProgress,
+      });
+      setStaged({ media, name: asset.name });
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : t("composer.recordingFailed"),
+      );
     } finally {
       setUploading(false);
       setProgress(0);
@@ -265,6 +331,22 @@ export function Composer({
         </View>
       ) : null}
 
+      {recording ? (
+        <View style={styles.recordingBar}>
+          <View style={styles.recordingDot} />
+          <AppText variant="micro" color={colors.ink} style={styles.recordingClock}>
+            {t("composer.recording")} {formatDuration(recorderState.durationMillis)}
+          </AppText>
+          <View style={styles.recordingSpacer} />
+          <TextButton onPress={() => void stopRecording(true)} color={colors.moss}>
+            {t("composer.cancelRecording")}
+          </TextButton>
+          <TextButton onPress={() => void stopRecording(false)}>
+            {t("composer.stopRecording")}
+          </TextButton>
+        </View>
+      ) : null}
+
       {attachMenu ? (
         <View style={styles.attachMenu}>
           {canPhoto ? (
@@ -274,7 +356,9 @@ export function Composer({
             <TextButton onPress={() => void attach("file")}>File</TextButton>
           ) : null}
           {canVoice ? (
-            <TextButton onPress={() => void attach("voice")}>Voice note</TextButton>
+            <TextButton onPress={() => void attach("voice")}>
+              {t("composer.audioFile")}
+            </TextButton>
           ) : null}
           <TextButton onPress={() => setAttachMenu(false)} color={colors.moss}>
             Cancel
@@ -305,6 +389,17 @@ export function Composer({
             onPress={onCreatePoll}
           />
         ) : null}
+        {canVoice && !editing ? (
+          <IconButton
+            icon="audio"
+            label={t("composer.voiceNote")}
+            color={recording ? colors.signal : colors.moss}
+            disabled={uploading}
+            onPress={() =>
+              recording ? void stopRecording(false) : void startRecording()
+            }
+          />
+        ) : null}
         <TextInput
           value={text}
           onChangeText={(next) => {
@@ -320,7 +415,7 @@ export function Composer({
           style={styles.input}
           textAlignVertical="top"
           selectionColor={colors.signal}
-          editable={!uploading}
+          editable={!uploading && !recording}
         />
         {onSchedule && !editing ? (
           <IconButton
@@ -422,6 +517,21 @@ const styles = StyleSheet.create({
   upload: { paddingHorizontal: 20, gap: 4, paddingTop: 4 },
   uploadTrack: { height: 2, backgroundColor: colors.rule },
   uploadFill: { height: 2, backgroundColor: colors.signal },
+  recordingBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 20,
+    paddingTop: 8,
+  },
+  recordingDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: colors.danger ?? "#e8897d",
+  },
+  recordingClock: { fontFamily: fonts.uiMedium, fontVariant: ["tabular-nums"] },
+  recordingSpacer: { flex: 1 },
   attachMenu: {
     flexDirection: "row",
     gap: 18,

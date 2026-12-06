@@ -64,6 +64,42 @@ interface ComposerProps {
   onTyping: () => void;
 }
 
+/** The browser APIs a voice recorder needs; absent in some webviews. */
+function recordingSupported(): boolean {
+  return (
+    typeof MediaRecorder !== "undefined" &&
+    typeof navigator !== "undefined" &&
+    Boolean(navigator.mediaDevices?.getUserMedia)
+  );
+}
+
+/** Opus in WebM is what every Chromium and Firefox build produces. */
+function preferredAudioType(): string | null {
+  if (!recordingSupported()) return null;
+  const candidates = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/ogg;codecs=opus",
+    "audio/mp4",
+  ];
+  return (
+    candidates.find((type) => MediaRecorder.isTypeSupported(type)) ?? null
+  );
+}
+
+interface VoiceRecording {
+  recorder: MediaRecorder;
+  stream: MediaStream;
+  chunks: Blob[];
+  startedAt: number;
+  cancelled: boolean;
+}
+
+function formatDuration(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
 function draftStorageKey(key: string | undefined): string | null {
   return key ? `ppipac:draft:${key}` : null;
 }
@@ -117,12 +153,14 @@ export function Composer({
   const [pollOpen, setPollOpen] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [limitsOpen, setLimitsOpen] = useState(false);
+  const [voice, setVoice] = useState<VoiceRecording | null>(null);
+  const [voiceSeconds, setVoiceSeconds] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const voiceInputRef = useRef<HTMLInputElement>(null);
   const stickerInputRef = useRef<HTMLInputElement>(null);
   const loadedDraftRef = useRef<string | null>(null);
   const dirtyDraftRef = useRef(false);
+  const voiceRef = useRef<VoiceRecording | null>(null);
 
   useEffect(() => {
     if (!draftKey || loadedDraftRef.current === draftKey) return;
@@ -169,6 +207,7 @@ export function Composer({
   const canSend =
     !pending &&
     !locked &&
+    !voice &&
     capabilities.text &&
     (editing ? text.trim().length > 0 : text.trim().length > 0 || file !== null);
 
@@ -291,6 +330,105 @@ export function Composer({
     event.target.value = "";
   }
 
+  /* ----------------------------------------------------------- voice notes */
+
+  useEffect(() => {
+    if (!voice) return;
+    setVoiceSeconds(0);
+    const timer = window.setInterval(() => {
+      setVoiceSeconds(Math.floor((Date.now() - voice.startedAt) / 1000));
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [voice]);
+
+  // Leaving the chat (or the page) must not leave the microphone open.
+  useEffect(() => {
+    return () => {
+      const current = voiceRef.current;
+      if (!current) return;
+      current.cancelled = true;
+      if (current.recorder.state !== "inactive") current.recorder.stop();
+      current.stream.getTracks().forEach((track) => track.stop());
+      voiceRef.current = null;
+    };
+  }, []);
+
+  async function startVoiceRecording() {
+    setError(null);
+    if (!recordingSupported()) {
+      setError(t("composer.recordingUnsupported"));
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = preferredAudioType();
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+      const current: VoiceRecording = {
+        recorder,
+        stream,
+        chunks: [],
+        startedAt: Date.now(),
+        cancelled: false,
+      };
+
+      recorder.addEventListener("dataavailable", (event) => {
+        if (event.data.size > 0) current.chunks.push(event.data);
+      });
+      recorder.addEventListener("stop", () => {
+        stream.getTracks().forEach((track) => track.stop());
+        if (current.cancelled) return;
+        const type = recorder.mimeType || mimeType || "audio/webm";
+        const extension = type.includes("ogg")
+          ? "ogg"
+          : type.includes("mp4")
+            ? "m4a"
+            : "webm";
+        const blob = new Blob(current.chunks, { type });
+        if (blob.size === 0) {
+          setVoice(null);
+          setError(t("composer.recordingEmpty"));
+          return;
+        }
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+        setFile(
+          new File([blob], `voice-note-${stamp}.${extension}`, { type }),
+        );
+        setKindOverride("audio");
+        setViewOnce(false);
+        voiceRef.current = null;
+        setVoice(null);
+      });
+
+      voiceRef.current = current;
+      setVoice(current);
+      recorder.start(250);
+    } catch (cause) {
+      const denied =
+        cause instanceof DOMException &&
+        (cause.name === "NotAllowedError" || cause.name === "SecurityError");
+      setError(
+        denied ? t("composer.micDenied") : t("composer.recordingFailed"),
+      );
+    }
+  }
+
+  function stopVoiceRecording() {
+    if (!voice) return;
+    if (voice.recorder.state !== "inactive") voice.recorder.stop();
+  }
+
+  function cancelVoiceRecording() {
+    if (!voice) return;
+    voice.cancelled = true;
+    if (voice.recorder.state !== "inactive") voice.recorder.stop();
+    voice.stream.getTracks().forEach((track) => track.stop());
+    voiceRef.current = null;
+    setVoice(null);
+    setVoiceSeconds(0);
+  }
+
   const attachKind = file ? kindOverride ?? mediaKindForFile(file) : null;
   const canViewOnce =
     source === "whatsapp" &&
@@ -356,6 +494,34 @@ export function Composer({
               }}
               className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-moss hover:bg-paper hover:text-ink max-md:h-11 max-md:w-11"
               aria-label={t("composer.cancelEdit")}
+            >
+              <CloseIcon className="h-4 w-4" />
+            </button>
+          </div>
+        ) : null}
+
+        {voice ? (
+          <div className="mb-2 flex items-center gap-2 border border-danger/40 bg-paper-raised px-3 py-2">
+            <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-danger" />
+            <span className="text-xs font-medium tabular-nums text-ink">
+              {t("composer.recording")} {formatDuration(voiceSeconds)}
+            </span>
+            <span className="min-w-0 flex-1 text-2xs text-moss">
+              {t("composer.recordingHint")}
+            </span>
+            <button
+              type="button"
+              onClick={stopVoiceRecording}
+              className="inline-flex min-h-8 items-center gap-1.5 rounded-control bg-ink px-2.5 text-xs text-paper hover:opacity-90 max-md:min-h-11"
+            >
+              <span className="h-2 w-2 rounded-[2px] bg-paper" />
+              {t("composer.stopRecording")}
+            </button>
+            <button
+              type="button"
+              onClick={cancelVoiceRecording}
+              className="grid h-8 w-8 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink max-md:h-11 max-md:w-11"
+              aria-label={t("composer.cancelRecording")}
             >
               <CloseIcon className="h-4 w-4" />
             </button>
@@ -537,25 +703,16 @@ export function Composer({
               ) : null}
 
               {capabilities.voice ? (
-                <>
-                  <input
-                    ref={voiceInputRef}
-                    type="file"
-                    className="sr-only"
-                    accept="audio/*"
-                    onChange={(event) => handleFile(event, "audio")}
-                    tabIndex={-1}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => voiceInputRef.current?.click()}
-                    className="inline-flex min-h-8 items-center gap-1.5 rounded-control px-2 text-xs text-moss hover:bg-paper-sunk hover:text-ink max-md:min-h-11"
-                    title="Upload an audio file as a voice note."
-                  >
-                    <MicIcon className="h-4 w-4" />
-                    {t("composer.voiceNote")}
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={startVoiceRecording}
+                  disabled={voice !== null || pending}
+                  className="inline-flex min-h-8 items-center gap-1.5 rounded-control px-2 text-xs text-moss hover:bg-paper-sunk hover:text-ink disabled:opacity-40 max-md:min-h-11"
+                  title={t("composer.recordVoiceNote")}
+                >
+                  <MicIcon className="h-4 w-4" />
+                  {t("composer.voiceNote")}
+                </button>
               ) : null}
 
               {capabilities.stickers ? (

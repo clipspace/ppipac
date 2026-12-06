@@ -772,6 +772,54 @@ async fn preference_flag(state: &AppState, user_id: Uuid, key: &str, fallback: b
     }
 }
 
+/// Decide whether a user wants a push for this inbound message, then hand it
+/// to the relay without blocking message ingestion.
+pub(crate) async fn notify_incoming(
+    state: &AppState,
+    user: &User,
+    chat_title: &str,
+    sender_name: Option<&str>,
+    text: Option<&str>,
+    has_media: bool,
+) {
+    if state.config.ntfy_topic.is_none() {
+        return;
+    }
+    let mode = match state.db.user_preferences(user.id).await {
+        Ok(stored) => crate::prefs::resolve(&stored)
+            .get("notifications.mode")
+            .and_then(Value::as_str)
+            .unwrap_or("all")
+            .to_owned(),
+        Err(_) => "all".to_owned(),
+    };
+    if mode == "none" {
+        return;
+    }
+    if mode == "mentions" {
+        let needle = format!("@{}", user.username.to_lowercase());
+        let mentioned = text
+            .map(|value| value.to_lowercase().contains(&needle))
+            .unwrap_or(false);
+        if !mentioned {
+            return;
+        }
+    }
+
+    let title = match sender_name.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) => format!("{name} · {chat_title}"),
+        None => chat_title.to_owned(),
+    };
+    let body = if let Some(value) = text.filter(|value| !value.trim().is_empty()) {
+        crate::notify::preview(Some(value))
+    } else if has_media {
+        "Sent an attachment".to_owned()
+    } else {
+        "New message".to_owned()
+    };
+    crate::notify::spawn(state.config.clone(), title, body);
+}
+
 async fn get_preferences(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
@@ -3882,13 +3930,12 @@ fn resolve_kind(parts: &mut UploadParts) -> Result<MediaKind, AppError> {
             (MediaKind::Image, sniffed.to_owned())
         }
         "video/mp4" | "video/webm" | "video/quicktime" => (MediaKind::Video, mime),
-        "audio/mpeg" | "audio/ogg" | "audio/opus" | "audio/wav" | "audio/webm" => {
-            (MediaKind::Audio, mime)
-        }
+        "audio/mpeg" | "audio/ogg" | "audio/opus" | "audio/wav" | "audio/webm"
+        | "audio/mp4" | "audio/x-m4a" | "audio/aac" => (MediaKind::Audio, mime),
         "application/pdf" | "text/plain" => (MediaKind::Document, mime),
         _ => {
             return Err(AppError::bad_request(
-                "unsupported media type; allowed: jpeg/png/gif/webp, mp4/webm/mov, mp3/ogg/opus/wav, pdf, text",
+                "unsupported media type; allowed: jpeg/png/gif/webp, mp4/webm/mov, mp3/ogg/opus/wav/m4a/aac, pdf, text",
             ))
         }
     };
@@ -4755,7 +4802,24 @@ async fn handle_bridge_message(
             broadcast_poll(state, user_id, &message, poll);
         }
         let chat = load_chat(storage, chat.id).await?;
-        broadcast_chat(state, storage, user_id, chat).await?;
+        broadcast_chat(state, storage, user_id, chat.clone()).await?;
+
+        if message.direction == Direction::Incoming {
+            let sender_name = message
+                .raw_metadata
+                .as_ref()
+                .and_then(|value| value.get("sender_name"))
+                .and_then(Value::as_str);
+            notify_incoming(
+                state,
+                user,
+                &chat.title,
+                sender_name,
+                message.text.as_deref(),
+                message.media.is_some(),
+            )
+            .await;
+        }
     }
     Ok(())
 }
@@ -5852,6 +5916,51 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(body["error"]["code"], "already_setup");
+    }
+
+    #[test]
+    fn recorded_audio_mime_types_are_accepted_as_voice_notes() {
+        // Android and iOS record to m4a/aac, browsers to webm or ogg.
+        for mime in ["audio/mp4", "audio/x-m4a", "audio/aac", "audio/webm"] {
+            let mut parts = UploadParts {
+                bytes: vec![0u8; 4],
+                file_name: None,
+                mime_type: mime.to_owned(),
+                kind: Some("audio".to_owned()),
+                width: None,
+                height: None,
+                duration_ms: None,
+                view_once: false,
+                ephemeral: false,
+                expires_at: None,
+                waveform: None,
+                transcription: None,
+                transcription_status: None,
+            };
+            assert_eq!(
+                resolve_kind(&mut parts).expect("audio is accepted"),
+                MediaKind::Audio,
+                "{mime}"
+            );
+        }
+
+        // A phone that claims audio but declares a video kind is refused.
+        let mut parts = UploadParts {
+            bytes: vec![0u8; 4],
+            file_name: None,
+            mime_type: "audio/mp4".to_owned(),
+            kind: Some("video".to_owned()),
+            width: None,
+            height: None,
+            duration_ms: None,
+            view_once: false,
+            ephemeral: false,
+            expires_at: None,
+            waveform: None,
+            transcription: None,
+            transcription_status: None,
+        };
+        assert!(resolve_kind(&mut parts).is_err());
     }
 
     #[tokio::test]

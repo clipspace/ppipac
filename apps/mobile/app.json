@@ -54,7 +54,8 @@
           "photosPermission": "ppipac needs access to your photos so you can send them in a conversation."
         }
       ],
-      "expo-sharing"
+      "expo-sharing",
+      "expo-audio"
     ],
     "newArchEnabled": true
   }
