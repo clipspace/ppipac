@@ -359,8 +359,9 @@ export function Composer({
       setError(t("composer.recordingUnsupported"));
       return;
     }
+    let stream: MediaStream | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const mimeType = preferredAudioType();
       const recorder = mimeType
         ? new MediaRecorder(stream, { mimeType })
@@ -377,7 +378,7 @@ export function Composer({
         if (event.data.size > 0) current.chunks.push(event.data);
       });
       recorder.addEventListener("stop", () => {
-        stream.getTracks().forEach((track) => track.stop());
+        stream?.getTracks().forEach((track) => track.stop());
         if (current.cancelled) return;
         const type = recorder.mimeType || mimeType || "audio/webm";
         const extension = type.includes("ogg")
@@ -401,10 +402,11 @@ export function Composer({
         setVoice(null);
       });
 
+      recorder.start(250);
       voiceRef.current = current;
       setVoice(current);
-      recorder.start(250);
     } catch (cause) {
+      stream?.getTracks().forEach((track) => track.stop());
       const denied =
         cause instanceof DOMException &&
         (cause.name === "NotAllowedError" || cause.name === "SecurityError");
