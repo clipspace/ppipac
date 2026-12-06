@@ -600,30 +600,57 @@ The shared lobby had a design sketch for direct rooms; this batch ships it.
   local scheduled message to the bridge with a `ppipac:` remote id; it now
   short-circuits local chats and calls the same fan-out path.
 - **Clients.** Web adds a "New ppipac message" form under the chat search
-  field; mobile adds a chat button in the inbox header that opens a username
-  sheet. Both are translated into all ten locales. Desktop has the API but no
-  UI yet.
+  field; mobile adds a chat button at the end of the inbox search row that
+  opens a username sheet; desktop adds a username field under its conversation
+  search. All translated into ten locales where applicable.
 - Tests: server covers the two-sided fan-out, reopen reuse, reply rejection,
   unknown username and self-addressing (`direct_rooms_fan_out_text_between_the_two_accounts`),
   plus room-id derivation/parsing unit tests. Web 144 and mobile 87 still pass.
 - Version bumped to **0.4.3** (mobile versionCode 12).
 
+### 0.4.4: three more preference toggles actually work
+
+The 0.4.1 panel promised that a toggle would be disabled until a layer read
+it. This batch enforces three of the stored-only keys and removes them from
+`PREFERENCE_PENDING`, so their controls become live in every client:
+
+- **`messaging.send_voice_notes`.** The web and mobile composers hide the
+  record button when the value is off; attaching an existing audio file stays
+  available. Desktop has no recorder yet, so it has nothing to gate.
+- **`archive.confirm_reveal`.** Revealing deleted or view-once content now asks
+  first in web (dialog), mobile (`Alert`) and desktop (the existing confirm
+  screen); setting it to `false` restores the one-click path.
+- **`notifications.mode`.** The server already gated ntfy push on `all`,
+  `mentions` and `none`. The web in-app toast now honors the same value, with
+  `mentions` matching a whole `@username` (`@ann` does not match `@anna` or an
+  email address). Mobile and desktop have no alert surface yet.
+
+Client preference access: the web gets a read-only `usePreferences()` hook that
+starts from the contract defaults and reloads when the settings panel saves
+(`ppipac:preferences-changed`); mobile uses a React Query key that the settings
+screen invalidates after a save. Unit tests cover the mention matcher and the
+mode gate (web 146, desktop 11 including the new fallback test), and the mobile
+selection still passes 87.
+
+- Version bumped to **0.4.4** (mobile versionCode 13).
+
 ## Next steps
 
-1. Build and verify the 0.4.3 APK, publish `latest.json` + the APK, and confirm
+1. Build and verify the 0.4.4 APK, publish `latest.json` + the APK, and confirm
    the phone self-updates.
 2. Finish 0.5.0: desktop voice recorder (cpal + opus), Web Push (VAPID) next
    to ntfy, export/backup, and enforcement for the remaining pending
-   preferences (`media.*`, `archive.confirm_reveal`, `system.auto_lock_minutes`,
-   `system.update_channel`, `messaging.send_voice_notes`).
+   preferences (`archive.keep_*`, `media.*`, `notifications.sound`,
+   `notifications.vibration`, `system.auto_lock_minutes`, `system.auto_update`,
+   `system.update_channel`).
 3. Close the security-audit run pinned to `38e003f` (findings + report under
    `~/ai_slop/security-audit/ppipac/run-1`) and fix what it confirms.
 4. Get the real “Clip Space” page URL/source from Jachym; then merge its
    promises and add release notes, update feed and APK/build links to that page.
 5. Keep `latest.json` and `ppipac-mobile-latest.apk` current on every mobile
    release (`/dl` already redirects to the latter).
-6. Add the desktop "new ppipac message" UI and cross-account read state so a
-   DM does not feel read-only until the other side replies.
+6. Add cross-account read state and edit/delete fan-out so a DM does not feel
+   one-sided until the other account replies.
 7. Continue the improvement sweep (see `docs/FEATURE-IDEAS.md`).
 8. Resolve public IPv4 for `ppipac.solta.tech` (ISP public IPv4/port
    forwarding or a Cloudflare named tunnel). CGNAT blocks external IPv4;

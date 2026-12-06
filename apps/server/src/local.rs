@@ -70,11 +70,6 @@ impl LocalQueue {
         let mut pending = self.pending.lock().await;
         pending.remove(&user_id).unwrap_or_default()
     }
-
-    #[must_use]
-    pub async fn len(&self) -> usize {
-        self.pending.lock().await.values().map(Vec::len).sum()
-    }
 }
 
 /// Create the shared lobby chat if this account does not have it yet.
