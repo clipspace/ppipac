@@ -28,6 +28,10 @@ pub enum BridgeError {
     Transport(#[from] reqwest::Error),
     #[error("bridge returned HTTP {status}")]
     Status { status: u16 },
+    /// The bridge returned a structured rejection (for example
+    /// `login_not_supported`); `code` is copied from its error envelope.
+    #[error("bridge rejected the request with HTTP {status}")]
+    Rejected { status: u16, code: Option<String> },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -74,6 +78,35 @@ pub struct AccountStartRequest {
     pub event_url: String,
     pub internal_base_url: String,
     pub credentials: Value,
+}
+
+/// The bridge resolves the interactive login from these credentials; the
+/// server never sends a code or password anywhere but the bridge it owns.
+#[derive(Debug, Clone, Serialize)]
+pub struct AccountLoginStartRequest {
+    pub source: String,
+    pub credentials: Value,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AccountLoginVerifyRequest {
+    pub source: String,
+    pub credentials: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+}
+
+/// Bridge response for `POST /accounts/{id}/login/{start,verify}`. The
+/// `credentials` blob is present only after `state == "connected"`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AccountLoginResult {
+    pub state: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub credentials: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -512,6 +545,26 @@ impl BridgeClient {
         .await
     }
 
+    /// Begin an interactive sign-in (Telegram user sessions). Non-interactive
+    /// sources reject this with `login_not_supported`.
+    pub async fn login_start_account(
+        &self,
+        account_id: Uuid,
+        request: &AccountLoginStartRequest,
+    ) -> Result<AccountLoginResult, BridgeError> {
+        self.post_structured(&self.account_path(account_id, "login/start"), request)
+            .await
+    }
+
+    pub async fn login_verify_account(
+        &self,
+        account_id: Uuid,
+        request: &AccountLoginVerifyRequest,
+    ) -> Result<AccountLoginResult, BridgeError> {
+        self.post_structured(&self.account_path(account_id, "login/verify"), request)
+            .await
+    }
+
     fn session_path(&self, user_id: Uuid, action: &str) -> String {
         format!("{}/sessions/{user_id}/{action}", self.base_url)
     }
@@ -549,6 +602,31 @@ impl BridgeClient {
         response.json::<R>().await.map_err(BridgeError::Transport)
     }
 
+    /// Like `post`, but surfaces the bridge's stable error code so callers can
+    /// distinguish `login_not_supported` from a transport failure. The body is
+    /// read only on failure; success paths stay unchanged.
+    async fn post_structured<B, R>(&self, url: &str, body: &B) -> Result<R, BridgeError>
+    where
+        B: Serialize + ?Sized,
+        R: DeserializeOwned,
+    {
+        let response = self.http.post(url).json(body).send().await?;
+        let status = response.status();
+        if !status.is_success() {
+            let code = response.json::<Value>().await.ok().and_then(|body| {
+                body.get("error")
+                    .and_then(|error| error.get("code"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
+            return Err(BridgeError::Rejected {
+                status: status.as_u16(),
+                code,
+            });
+        }
+        response.json::<R>().await.map_err(BridgeError::Transport)
+    }
+
     async fn post_empty<B>(&self, url: &str, body: &B) -> Result<(), BridgeError>
     where
         B: Serialize + ?Sized,
@@ -567,11 +645,19 @@ impl BridgeClient {
 impl From<BridgeError> for AppError {
     fn from(error: BridgeError) -> Self {
         match error {
-            BridgeError::Status { status: 423 } => {
+            BridgeError::Status { status: 423 } | BridgeError::Rejected { status: 423, .. } => {
                 AppError::locked("the WhatsApp session is locked")
             }
-            BridgeError::Status { status: 401 } => {
+            BridgeError::Status { status: 401 } | BridgeError::Rejected { status: 401, .. } => {
                 AppError::unauthorized("the bridge rejected the request")
+            }
+            BridgeError::Rejected { code, .. }
+                if code.as_deref() == Some("login_not_supported") =>
+            {
+                AppError::conflict_code(
+                    "login_not_supported",
+                    "this source has no interactive login",
+                )
             }
             other => {
                 // The sidecar can echo request fragments in its body; never log
@@ -588,5 +674,6 @@ const fn bridge_error_kind(error: &BridgeError) -> &'static str {
         BridgeError::Config(_) => "config",
         BridgeError::Transport(_) => "transport",
         BridgeError::Status { .. } => "status",
+        BridgeError::Rejected { .. } => "rejected",
     }
 }

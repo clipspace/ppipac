@@ -2,6 +2,7 @@
   "name": "@ppipac/contracts",
   "version": "0.1.0",
   "private": true,
+  "license": "AGPL-3.0-or-later",
   "description": "Shared OpenAPI contract and TypeScript types for ppipac clients",
   "type": "module",
   "main": "./dist/index.js",

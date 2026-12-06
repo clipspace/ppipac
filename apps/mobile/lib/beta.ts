@@ -10,6 +10,7 @@
 import type { Chat, Message, Reaction } from "@ppipac/contracts";
 
 import type {
+  AccountLoginVerifyRequest,
   AccountStatus,
   BetaChat,
   BetaMessage,
@@ -25,6 +26,7 @@ import type {
   Source,
   SourceInfo,
   SourceMeta,
+  SignInMode,
 } from "./types";
 
 export const SOURCE_IDS: Source[] = [
@@ -75,19 +77,15 @@ export const CAPABILITY_KEYS: CapabilityKey[] = [
   "mentions",
 ];
 
-/** The pre-beta server-local chat. Text is always available. */
+/**
+ * Instance-local ppipac rooms copy text only. The server turns an attachment
+ * into an `[attachment]` placeholder and does not fan reactions, replies,
+ * edits, deletes, polls or read receipts out to other accounts, so this
+ * matrix must stay text-only until that support exists.
+ */
 export const LOCAL_CAPABILITIES: Capabilities = {
   ...CAPABILITY_DEFAULTS,
   text: true,
-  media: true,
-  attachments: true,
-  reactions: true,
-  replies: true,
-  edits: true,
-  deletes: true,
-  local_polls: true,
-  read_receipts: true,
-  mentions: true,
 };
 
 function caps(overrides: Partial<Capabilities>): Capabilities {
@@ -108,8 +106,14 @@ function field(
     placeholder: options.placeholder ?? null,
     help: options.help ?? null,
     options: options.options ?? null,
+    when: options.when ?? null,
   };
 }
+
+const MODE_FIELD: CredentialField = field("mode", "Sign-in mode", "text", {
+  required: false,
+  help: "`user` signs in as your own account (like Beeper). `bot` uses a bot or external API token. Defaults to `bot`.",
+});
 
 /**
  * Static fallback metadata copied from docs/BETA-CONTRACT.md. The server's
@@ -160,14 +164,29 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
       mentions: true,
     }),
     credential_fields: [
+      MODE_FIELD,
       field("bot_token", "Bot token", "password", {
+        when: "bot",
         placeholder: "123456:ABC…",
-        help: "Create a bot with @BotFather. Add it to each chat you want in the inbox.",
+        help: "Token from @BotFather. Use a bot that is a member of the chats.",
+      }),
+      field("phone", "Phone number", "text", {
+        when: "user",
+        placeholder: "+420123456789",
+        help: "International format. Telegram sends a login code to this account.",
+      }),
+      field("api_id", "API id", "text", {
+        when: "user",
+        help: "MTProto api_id from my.telegram.org. Register your own app so the rate limits and account are yours.",
+      }),
+      field("api_hash", "API hash", "password", {
+        when: "user",
+        help: "MTProto api_hash from my.telegram.org. Stored encrypted with the session key.",
       }),
     ],
     docs_url: null,
     limit:
-      "A bot cannot vote in native polls and cannot read messages from other bots. It only sees chats it has been added to.",
+      "A bot cannot vote in native polls and cannot read messages from other bots. User mode sees everything your account sees.",
     partial: ["reactions"],
   },
   discord: {
@@ -191,14 +210,20 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
       mentions: true,
     }),
     credential_fields: [
+      MODE_FIELD,
       field("bot_token", "Bot token", "password", {
+        when: "bot",
         placeholder: "Bot …",
-        help: "From the Discord developer portal. Invite the bot to the servers you want to read.",
+        help: "Bot token from the Discord developer portal. Invite the bot to the servers you want to read.",
+      }),
+      field("user_token", "Account token", "password", {
+        when: "user",
+        help: "Your own Discord token, used as a self-bot. This is not an official API and can get the account banned.",
       }),
     ],
     docs_url: null,
     limit:
-      "A bot only sees channels it has been invited to. It cannot vote in native polls.",
+      "A bot only sees channels it has been invited to. User mode is an unofficial self-bot and can get the account banned.",
     partial: ["read_receipts", "voice"],
   },
   slack: {
@@ -219,18 +244,36 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
       mentions: true,
     }),
     credential_fields: [
+      MODE_FIELD,
       field("bot_token", "Bot token", "password", {
+        when: "bot",
         placeholder: "xoxb-…",
-        help: "Bot User OAuth token with chat:write, reactions:write and history scopes.",
+        help: "xoxb- token with chat:write and channels:history.",
       }),
-      field("app_token", "App token", "password", {
+      field("app_token", "App-level token", "password", {
+        when: "bot",
+        required: false,
         placeholder: "xapp-…",
-        help: "App-level token for Socket Mode.",
+        help: "xapp- token for Socket Mode, if used.",
+      }),
+      field("signing_secret", "Signing secret", "password", {
+        when: "bot",
+        required: false,
+        help: "Only needed for HTTP event subscriptions.",
+      }),
+      field("user_token", "Session token (xoxc-)", "password", {
+        when: "user",
+        placeholder: "xoxc-…",
+        help: "The xoxc- token from your own Slack web session. Acts as you, like Beeper.",
+      }),
+      field("cookie", "Session cookie (d=)", "password", {
+        when: "user",
+        help: "The `d` cookie value from the same Slack web session.",
       }),
     ],
     docs_url: null,
     limit:
-      "Slack has no public poll API and no typing indicator, so ppipac uses local polls and hides the typing state.",
+      "Slack has no public poll API and no typing indicator. User mode uses the unofficial web session, which can break without notice.",
     partial: ["read_receipts", "voice"],
   },
   matrix: {
@@ -254,23 +297,35 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
       mentions: true,
     }),
     credential_fields: [
+      MODE_FIELD,
       field("homeserver_url", "Homeserver URL", "url", {
         placeholder: "https://matrix.example.org",
-        help: "Include the scheme. The token is stored encrypted on your server.",
+        help: "For example https://matrix.org. Stored encrypted on your server.",
       }),
       field("access_token", "Access token", "password", {
+        when: "bot",
         placeholder: "syt_…",
-        help: "A user or application-service access token.",
+        help: "An access token for the bridge account. It can be revoked from the homeserver.",
       }),
       field("user_id", "User ID", "text", {
+        when: "bot",
         required: false,
         placeholder: "@ppipac:example.org",
         help: "Optional when the token already identifies the account.",
       }),
+      field("username", "Username", "text", {
+        when: "user",
+        placeholder: "@you:example.org",
+        help: "Matrix localpart or @user:server, signed in with your password.",
+      }),
+      field("password", "Password", "password", {
+        when: "user",
+        help: "Only used once to obtain an access token; never stored in plaintext.",
+      }),
     ],
     docs_url: null,
     limit:
-      "Native polls use MSC3381 and may not render on older homeservers. Voice messages depend on the room.",
+      "Native polls use MSC3381 and may not render on older homeservers. Password login obtains a normal access token.",
     partial: [],
   },
   instagram: {
@@ -304,7 +359,7 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
     ],
     docs_url: null,
     limit:
-      "Instagram DMs require a Meta app, a professional account and app review. Threads, edits and native polls are not exposed by the API.",
+      "Instagram DMs require a Meta app, a professional account and app review. Threads, edits and native polls are not exposed by the API. Signing in as your own account is not available yet.",
     partial: ["reactions", "replies", "deletes", "attachments", "voice", "mentions"],
   },
   facebook: {
@@ -338,7 +393,7 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
     ],
     docs_url: null,
     limit:
-      "Messenger requires a Meta app, a Page, permissions and app review. Threads, edits and native polls are not exposed by the API.",
+      "Messenger requires a Meta app, a Page, permissions and app review. Threads, edits and native polls are not exposed by the API. Signing in as your own account is not available yet.",
     partial: ["replies", "deletes", "attachments", "voice", "mentions"],
   },
 };
@@ -353,6 +408,157 @@ export const DEFAULT_SOURCES: SourceInfo[] = SOURCE_IDS.map((id) => {
     docs_url: meta.docs_url,
   };
 });
+
+/* -------------------------------------------------------------------------- */
+/* Sign-in modes and interactive login                                        */
+/* -------------------------------------------------------------------------- */
+
+export const DEFAULT_SIGN_IN_MODE: SignInMode = "bot";
+
+/** Sources whose `user` mode is an unofficial self-bot/session. */
+const UNOFFICIAL_USER_SOURCES: ReadonlySet<Source> = new Set<Source>([
+  "slack",
+  "discord",
+]);
+
+/** True when the source advertises at least one user-mode credential field. */
+export function supportsUserMode(fields: CredentialField[]): boolean {
+  return fields.some((field) => field.when === "user");
+}
+
+/**
+ * Credential fields for one sign-in mode. Fields without `when` apply to both
+ * modes. The synthetic `mode` field is owned by the selector and never shown.
+ */
+export function fieldsForMode(
+  fields: CredentialField[],
+  mode: SignInMode,
+): CredentialField[] {
+  return fields.filter(
+    (field) =>
+      field.name !== "mode" &&
+      (!field.when || field.when === mode),
+  );
+}
+
+/** Trimmed, non-empty credential values plus the explicit `mode` tag. */
+export function buildAccountCredentials(
+  fields: CredentialField[],
+  values: Record<string, string>,
+  mode: SignInMode,
+): Record<string, string> {
+  const credentials: Record<string, string> = {};
+  for (const field of fieldsForMode(fields, mode)) {
+    const value = (values[field.name] ?? "").trim();
+    if (value) credentials[field.name] = value;
+  }
+  credentials.mode = mode;
+  return credentials;
+}
+
+export function requiresRiskAcknowledgement(
+  source: Source,
+  mode: SignInMode,
+): boolean {
+  return mode === "user" && UNOFFICIAL_USER_SOURCES.has(source);
+}
+
+export const ACCOUNT_LOGIN_STATES = [
+  "code_sent",
+  "password_required",
+  "connected",
+  "code_invalid",
+  "error",
+] as const;
+
+export type AccountLoginState = (typeof ACCOUNT_LOGIN_STATES)[number];
+
+export type AccountLoginPhase =
+  | "start"
+  | "code"
+  | "password"
+  | "connected"
+  | "error";
+
+export interface AccountLoginFlow {
+  phase: AccountLoginPhase;
+  detail: string | null;
+  error: string | null;
+}
+
+export const EMPTY_LOGIN_FLOW: AccountLoginFlow = {
+  phase: "start",
+  detail: null,
+  error: null,
+};
+
+export function loginPhaseFor(state: string): AccountLoginPhase {
+  switch (state) {
+    case "code_sent":
+      return "code";
+    case "password_required":
+      return "password";
+    case "connected":
+      return "connected";
+    case "code_invalid":
+      return "code";
+    case "error":
+      return "error";
+    default:
+      return "error";
+  }
+}
+
+export function applyLoginResult(
+  flow: AccountLoginFlow,
+  result: { state: string; detail?: string | null },
+): AccountLoginFlow {
+  const detail = result.detail?.trim() || null;
+  if (result.state === "code_invalid") {
+    return { phase: "code", detail, error: detail ?? flow.error };
+  }
+  if (result.state === "error") {
+    return { phase: "error", detail, error: detail };
+  }
+  return { phase: loginPhaseFor(result.state), detail, error: null };
+}
+
+export function loginAcceptsInput(flow: AccountLoginFlow): boolean {
+  return flow.phase === "code" || flow.phase === "password";
+}
+
+/** Build the `login/verify` body, or null when the step has no usable input. */
+export function loginRequestFor(
+  flow: AccountLoginFlow,
+  code: string,
+  password: string,
+): AccountLoginVerifyRequest | null {
+  if (flow.phase === "code") {
+    const value = code.trim();
+    return value ? { code: value } : null;
+  }
+  if (flow.phase === "password") {
+    return password ? { password } : null;
+  }
+  return null;
+}
+
+/** Readable text for a login endpoint failure, or null to use the generic one. */
+export function loginErrorText(
+  code: string,
+  status: number,
+  message: string,
+): string | null {
+  if (code === "login_not_supported") {
+    return "This source signs in directly and has no login code. Connect it again with the right credentials.";
+  }
+  if (status === 409) {
+    return message && message !== code
+      ? message
+      : "This source does not support an interactive login.";
+  }
+  return null;
+}
 
 /* -------------------------------------------------------------------------- */
 /* Normalisation                                                              */
@@ -370,11 +576,12 @@ export function sourceMeta(source: ChatSource): SourceMeta {
   if (source === "local") {
     return {
       id: "local",
-      label: "Local",
+      label: "ppipac",
       capabilities: LOCAL_CAPABILITIES,
       credential_fields: [],
       docs_url: null,
-      limit: "A server-local conversation. It never leaves your ppipac instance.",
+      limit:
+        "A server-local room. Messages never leave this instance and every account on it can read them. Text only: attachments are not copied.",
       partial: [],
     };
   }
@@ -438,6 +645,7 @@ export function normalizeCredentialFields(input: unknown): CredentialField[] {
       placeholder: stringOrNull(item.placeholder),
       help: stringOrNull(item.help) ?? stringOrNull(item.description),
       options,
+      when: item.when === "bot" || item.when === "user" ? item.when : null,
     });
   }
   return fields;
@@ -452,13 +660,22 @@ export function normalizeSourceInfo(input: unknown): SourceInfo | null {
   const meta = SOURCE_META[id];
   const label = stringOrNull(record.label) ?? meta.label;
   const docs = stringOrNull(record.docs_url) ?? stringOrNull(record.docsUrl);
+  // Servers from before sign-in modes do not send `when`. Backfill it from the
+  // matching fallback field so the mode selector still works.
+  const credentialFields = normalizeCredentialFields(
+    record.credential_fields ?? record.credentialFields,
+  ).map((field) => {
+    if (field.when) return field;
+    const fallbackWhen = meta.credential_fields.find(
+      (candidate) => candidate.name === field.name,
+    )?.when;
+    return fallbackWhen ? { ...field, when: fallbackWhen } : field;
+  });
   return {
     id,
     label,
     capabilities: normalizeCapabilities(record.capabilities, meta.capabilities),
-    credential_fields: normalizeCredentialFields(
-      record.credential_fields ?? record.credentialFields,
-    ),
+    credential_fields: credentialFields,
     docs_url: docs,
   };
 }
@@ -523,6 +740,7 @@ export function normalizeAccount(input: unknown): BridgeAccount | null {
     ),
     created_at: stringOrNull(record.created_at) ?? now,
     updated_at: stringOrNull(record.updated_at) ?? now,
+    mode: record.mode === "bot" || record.mode === "user" ? record.mode : null,
   };
 }
 

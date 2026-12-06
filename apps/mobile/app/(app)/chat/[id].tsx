@@ -943,7 +943,12 @@ export default function ConversationScreen() {
         />
       );
     }
-    return (
+    return chat?.source === "local" ? (
+      <EmptyState
+        title="The ppipac lobby is quiet."
+        body="Write the first message. Every account on this instance can read it, and it never leaves this server."
+      />
+    ) : (
       <EmptyState
         title="No messages yet."
         body="Write the first message. It stays on your server."
@@ -1013,6 +1018,18 @@ export default function ConversationScreen() {
         <IconButton icon="more" label="Conversation details" onPress={openChatDetails} />
       </View>
       <Rule />
+
+      {chat?.source === "local" ? (
+        <View style={styles.localBanner}>
+          <AppText variant="micro">
+            <AppText variant="micro" color={colors.ink} style={styles.localBannerTitle}>
+              Server-local room.
+            </AppText>{" "}
+            Messages here never leave this server. Every account on this
+            instance can read them.
+          </AppText>
+        </View>
+      ) : null}
 
       {searchOpen ? (
         <View style={styles.searchRow}>
@@ -1095,6 +1112,7 @@ export default function ConversationScreen() {
           chatTitle={chatTitle}
           capabilities={capabilities}
           viewOnceAllowed={chat?.source === "whatsapp"}
+          serverLocal={chat?.source === "local"}
           onCancelReply={() => setReplyTo(null)}
           onCancelEdit={() => setEditing(null)}
           onSend={send}
@@ -1181,6 +1199,14 @@ const styles = StyleSheet.create({
   headerBody: { flex: 1, gap: 1, paddingVertical: 6 },
   headerTitle: { fontFamily: fonts.uiSemibold, fontSize: 16, lineHeight: 21 },
   headerMeta: { flexDirection: "row", alignItems: "center", gap: 4 },
+  localBanner: {
+    paddingHorizontal: 20,
+    paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.rule,
+    backgroundColor: colors.paperSunk,
+  },
+  localBannerTitle: { fontFamily: fonts.uiMedium },
   searchRow: {
     flexDirection: "row",
     alignItems: "center",

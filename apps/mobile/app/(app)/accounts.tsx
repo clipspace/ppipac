@@ -11,18 +11,28 @@ import { useRouter } from "expo-router";
 
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
-import { Field } from "@/components/ui/field";
+import { Field, Segmented } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError } from "@/lib/api";
 import {
   accountStatusLabel,
+  applyLoginResult,
+  buildAccountCredentials,
+  EMPTY_LOGIN_FLOW,
+  fieldsForMode,
+  loginAcceptsInput,
+  loginRequestFor,
+  requiresRiskAcknowledgement,
   sourceLabel,
   sourceMeta,
   SOURCE_IDS,
+  supportsUserMode,
+  type AccountLoginFlow,
 } from "@/lib/beta";
 import { formatPhone } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 import { useRealtime } from "@/lib/realtime";
 import { colors, fonts } from "@/lib/theme";
 import {
@@ -34,6 +44,7 @@ import {
 import type {
   BridgeAccount,
   CredentialField,
+  SignInMode,
   Source,
   SourceInfo,
 } from "@/lib/types";
@@ -71,45 +82,85 @@ export default function AccountsScreen() {
   const [selected, setSelected] = useState<Source | null>(null);
   const [displayName, setDisplayName] = useState("");
   const [credentials, setCredentials] = useState<Record<string, string>>({});
+  const [mode, setMode] = useState<SignInMode>("bot");
+  const [riskAccepted, setRiskAccepted] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [formBusy, setFormBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
+  const [loginAccount, setLoginAccount] = useState<BridgeAccount | null>(null);
+  const [login, setLogin] = useState<AccountLoginFlow>(EMPTY_LOGIN_FLOW);
+  const [loginCode, setLoginCode] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [loginPhone, setLoginPhone] = useState("");
+  const { t } = useI18n();
 
   const selectedInfo = useMemo(
     () => sources.find((source) => source.id === selected) ?? null,
     [selected, sources],
   );
 
+  const selectedFields = selectedInfo?.credential_fields ?? [];
+  const canUseOwnAccount = supportsUserMode(selectedFields);
+  const visibleFields = fieldsForMode(selectedFields, mode);
+  const needsRiskAcknowledgement =
+    selected !== null && requiresRiskAcknowledgement(selected, mode);
+
+  function resetLogin() {
+    setLoginAccount(null);
+    setLogin(EMPTY_LOGIN_FLOW);
+    setLoginCode("");
+    setLoginPassword("");
+    setLoginBusy(false);
+    setLoginError(null);
+    setLoginPhone("");
+  }
+
   function chooseSource(source: Source) {
     if (selected === source) {
       setSelected(null);
+      resetLogin();
       return;
     }
     setSelected(source);
     setDisplayName(sourceMeta(source).label);
     setCredentials(
       Object.fromEntries(
-        (sources.find((entry) => entry.id === source)?.credential_fields ?? []).map(
-          (field) => [field.name, ""],
-        ),
+        sourceMeta(source).credential_fields.map((field) => [field.name, ""]),
       ),
     );
+    setMode("bot");
+    setRiskAccepted(false);
     setError(null);
     setNotice(null);
+    resetLogin();
+  }
+
+  function chooseMode(next: SignInMode) {
+    if (next === "user" && !canUseOwnAccount) return;
+    setMode(next);
+    setRiskAccepted(false);
+    setError(null);
   }
 
   async function connect() {
     if (!selected || !selectedInfo) return;
-    const missing = selectedInfo.credential_fields.find(
+    if (needsRiskAcknowledgement && !riskAccepted) {
+      setError(t("connections.acknowledgeRequired"));
+      return;
+    }
+    const missing = visibleFields.find(
       (field) => field.required && !(credentials[field.name] ?? "").trim(),
     );
     if (missing) {
       setError(`${missing.label} is required.`);
       return;
     }
+    const phone = (credentials.phone ?? "").trim();
     setFormBusy(true);
     setError(null);
     setNotice(null);
@@ -117,26 +168,113 @@ export default function AccountsScreen() {
       const account = await api.createAccount({
         source: selected,
         display_name: displayName.trim() || selectedInfo.label,
-        credentials: Object.fromEntries(
-          Object.entries(credentials)
-            .map(([key, value]) => [key, value.trim()])
-            .filter(([, value]) => Boolean(value)),
+        credentials: buildAccountCredentials(
+          selectedInfo.credential_fields,
+          credentials,
+          mode,
         ),
       });
       upsertAccountCache(account);
-      setNotice(
-        `${account.display_name} was added. The bridge is ${accountStatusLabel(account.status).toLowerCase()}.`,
-      );
       setCredentials(
         Object.fromEntries(
           selectedInfo.credential_fields.map((field) => [field.name, ""]),
         ),
+      );
+      setRiskAccepted(false);
+      if (
+        selected === "telegram" &&
+        mode === "user" &&
+        account.status === "connecting"
+      ) {
+        // The account exists; Telegram still needs the code/2FA step.
+        setLoginAccount(account);
+        setLogin(EMPTY_LOGIN_FLOW);
+        setLoginPhone(phone);
+        refetch();
+        return;
+      }
+      setNotice(
+        `${account.display_name} was added. The bridge is ${accountStatusLabel(account.status).toLowerCase()}.`,
       );
       refetch();
     } catch (cause) {
       setError(describeError(cause));
     } finally {
       setFormBusy(false);
+    }
+  }
+
+  function finishLogin() {
+    resetLogin();
+    setSelected(null);
+    setNotice(t("connections.login.connected"));
+    refetch();
+  }
+
+  function cancelLogin() {
+    resetLogin();
+    setSelected(null);
+    setNotice(t("connections.login.abandoned"));
+    refetch();
+  }
+
+  async function startLogin() {
+    if (!loginAccount || loginBusy) return;
+    setLoginBusy(true);
+    setLoginError(null);
+    try {
+      const result = await api.startAccountLogin(loginAccount.id);
+      const next = applyLoginResult(login, result);
+      setLogin(next);
+      setLoginPassword("");
+      if (next.phase === "connected") {
+        finishLogin();
+        return;
+      }
+      if (next.phase === "error") {
+        setLoginError(result.detail ?? t("connections.login.failed"));
+      }
+    } catch (cause) {
+      setLoginError(describeError(cause));
+    } finally {
+      setLoginBusy(false);
+    }
+  }
+
+  async function verifyLogin() {
+    if (!loginAccount || loginBusy) return;
+    const body = loginRequestFor(login, loginCode, loginPassword);
+    if (!body) {
+      setLoginError(
+        login.phase === "password"
+          ? t("connections.login.password")
+          : t("connections.login.code"),
+      );
+      return;
+    }
+    setLoginBusy(true);
+    setLoginError(null);
+    try {
+      const result = await api.verifyAccountLogin(loginAccount.id, body);
+      const next = applyLoginResult(login, result);
+      setLogin(next);
+      if (next.phase === "connected") {
+        finishLogin();
+        return;
+      }
+      if (result.state === "code_invalid") {
+        setLoginError(result.detail ?? t("connections.login.codeInvalid"));
+        setLoginCode("");
+      } else if (next.phase === "error") {
+        setLoginError(result.detail ?? t("connections.login.failed"));
+      } else if (next.phase === "password") {
+        setLoginCode("");
+        setLoginPassword("");
+      }
+    } catch (cause) {
+      setLoginError(describeError(cause));
+    } finally {
+      setLoginBusy(false);
     }
   }
 
@@ -384,53 +522,190 @@ export default function AccountsScreen() {
           </View>
 
           {selected && selectedInfo ? (
-            <View style={styles.form}>
-              <AppText variant="section">{selectedInfo.label}</AppText>
-              <AppText variant="meta">{sourceMeta(selected).limit}</AppText>
+            loginAccount ? (
+              <View style={styles.form}>
+                <AppText variant="section">
+                  {t("connections.login.title")}
+                </AppText>
+                <AppText variant="meta">
+                  {loginAccount.last_error ?? t("connections.login.pending")}
+                </AppText>
 
-              <Field
-                label="Display name"
-                value={displayName}
-                onChangeText={setDisplayName}
-                placeholder={selectedInfo.label}
-                editable={!formBusy}
-              />
+                {login.detail ? (
+                  <AppText variant="meta">{login.detail}</AppText>
+                ) : null}
+                {loginError ?? login.error ? (
+                  <Notice tone="danger">{loginError ?? login.error}</Notice>
+                ) : null}
 
-              {selectedInfo.credential_fields.map((field) => (
-                <CredentialInput
-                  key={field.name}
-                  field={field}
-                  value={credentials[field.name] ?? ""}
-                  onChange={(value) =>
-                    setCredentials((current) => ({
-                      ...current,
-                      [field.name]: value,
-                    }))
-                  }
+                {login.phase === "start" || login.phase === "error" ? (
+                  <Button
+                    variant="signal"
+                    onPress={() => void startLogin()}
+                    loading={loginBusy}
+                  >
+                    {login.phase === "error"
+                      ? t("connections.login.retry")
+                      : t("connections.login.sendCode")}
+                  </Button>
+                ) : null}
+
+                {loginAcceptsInput(login) ? (
+                  <View style={styles.loginForm}>
+                    {login.phase === "code" ? (
+                      <Field
+                        label={t("connections.login.code")}
+                        value={loginCode}
+                        onChangeText={setLoginCode}
+                        hint={t("connections.login.codeHint", {
+                          phone: loginPhone || "…",
+                        })}
+                        keyboardType="number-pad"
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        editable={!loginBusy}
+                      />
+                    ) : (
+                      <Field
+                        label={t("connections.login.password")}
+                        value={loginPassword}
+                        onChangeText={setLoginPassword}
+                        hint={t("connections.login.passwordHint")}
+                        secureTextEntry
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        editable={!loginBusy}
+                      />
+                    )}
+                    <Button
+                      variant="signal"
+                      onPress={() => void verifyLogin()}
+                      loading={loginBusy}
+                    >
+                      {loginBusy
+                        ? t("connections.login.verifying")
+                        : t("connections.login.verify")}
+                    </Button>
+                  </View>
+                ) : null}
+
+                <TextButton
+                  onPress={cancelLogin}
+                  disabled={loginBusy}
+                  color={colors.moss}
+                >
+                  {t("connections.login.cancel")}
+                </TextButton>
+              </View>
+            ) : (
+              <View style={styles.form}>
+                <AppText variant="section">{selectedInfo.label}</AppText>
+                <AppText variant="meta">{sourceMeta(selected).limit}</AppText>
+
+                <View style={styles.modeBlock}>
+                  <AppText variant="label">{t("connections.mode")}</AppText>
+                  <Segmented
+                    label={t("connections.mode")}
+                    value={mode}
+                    onChange={chooseMode}
+                    options={[
+                      { value: "bot", label: t("connections.modeBot") },
+                      ...(canUseOwnAccount
+                        ? [{ value: "user" as SignInMode, label: t("connections.modeUser") }]
+                        : []),
+                    ]}
+                  />
+                  <AppText variant="micro">
+                    {mode === "user"
+                      ? t("connections.modeUserHint")
+                      : t("connections.modeBotHint")}
+                  </AppText>
+                  {!canUseOwnAccount ? (
+                    <AppText variant="micro">
+                      {t("connections.modeUnavailable")}
+                    </AppText>
+                  ) : null}
+                </View>
+
+                <Field
+                  label="Display name"
+                  value={displayName}
+                  onChangeText={setDisplayName}
+                  placeholder={selectedInfo.label}
                   editable={!formBusy}
                 />
-              ))}
 
-              {selectedInfo.docs_url ? (
-                <AppText variant="micro" selectable>
-                  Docs: {selectedInfo.docs_url}
+                {visibleFields.map((field) => (
+                  <CredentialInput
+                    key={field.name}
+                    field={field}
+                    value={credentials[field.name] ?? ""}
+                    onChange={(value) =>
+                      setCredentials((current) => ({
+                        ...current,
+                        [field.name]: value,
+                      }))
+                    }
+                    editable={!formBusy}
+                  />
+                ))}
+
+                {needsRiskAcknowledgement ? (
+                  <Notice tone="warn">
+                    {t("connections.unofficialWarning")}
+                  </Notice>
+                ) : null}
+                {needsRiskAcknowledgement ? (
+                  <Pressable
+                    onPress={() => {
+                      setRiskAccepted((current) => !current);
+                      setError(null);
+                    }}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: riskAccepted }}
+                    accessibilityLabel={t("connections.unofficialAcknowledge")}
+                    style={({ pressed }) => [
+                      styles.ack,
+                      pressed ? { opacity: 0.7 } : null,
+                    ]}
+                  >
+                    <View
+                      style={[styles.checkbox, riskAccepted ? styles.checkboxOn : null]}
+                    />
+                    <AppText variant="micro" style={styles.ackText}>
+                      {t("connections.unofficialAcknowledge")}
+                    </AppText>
+                  </Pressable>
+                ) : null}
+                {needsRiskAcknowledgement && !riskAccepted ? (
+                  <AppText variant="micro" color={colors.moss}>
+                    {t("connections.acknowledgeRequired")}
+                  </AppText>
+                ) : null}
+
+                {selectedInfo.docs_url ? (
+                  <AppText variant="micro" selectable>
+                    Docs: {selectedInfo.docs_url}
+                  </AppText>
+                ) : null}
+
+                <AppText variant="micro">
+                  Credentials are sent once to your own server and stored encrypted
+                  there. They never appear in the app again.
                 </AppText>
-              ) : null}
 
-              <AppText variant="micro">
-                Credentials are sent once to your own server and stored encrypted
-                there. They never appear in the app again.
-              </AppText>
-
-              <Button
-                variant="signal"
-                onPress={() => void connect()}
-                loading={formBusy}
-                disabled={!supported}
-              >
-                Connect {selectedInfo.label}
-              </Button>
-            </View>
+                <Button
+                  variant="signal"
+                  onPress={() => void connect()}
+                  loading={formBusy}
+                  disabled={
+                    !supported || (needsRiskAcknowledgement && !riskAccepted)
+                  }
+                >
+                  Connect {selectedInfo.label}
+                </Button>
+              </View>
+            )
           ) : (
             <AppText variant="meta">
               Pick a source to see the credential fields it needs. Nothing is sent
@@ -486,7 +761,7 @@ function SourceButton({
         {info?.label ?? sourceLabel(source)}
       </AppText>
       <AppText variant="micro" color={active ? colors.paper : colors.moss}>
-        {info?.credential_fields.length ?? 0} fields
+        {fieldsForMode(info?.credential_fields ?? [], "bot").length} fields
       </AppText>
     </Pressable>
   );
@@ -609,6 +884,18 @@ const styles = StyleSheet.create({
   sourceButtonActive: { backgroundColor: colors.ink, borderColor: colors.ink },
   sourceLabel: { fontFamily: fonts.uiMedium },
   form: { gap: 14, paddingTop: 6 },
+  loginForm: { gap: 12 },
+  modeBlock: { gap: 7 },
+  ack: { flexDirection: "row", alignItems: "flex-start", gap: 9 },
+  ackText: { flex: 1 },
+  checkbox: {
+    width: 16,
+    height: 16,
+    borderWidth: 1,
+    borderColor: colors.edge,
+    marginTop: 1,
+  },
+  checkboxOn: { backgroundColor: colors.ink, borderColor: colors.ink },
   footer: { gap: 4, paddingTop: 4 },
   select: { gap: 6 },
   selectRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },

@@ -1,25 +1,34 @@
 @import "tailwindcss";
 
+/* Racing green, cream and brass — the same desk as the ClipSpace showcase
+   (clipspace-web/src/app/globals.css). No gradients, no glass, no glow.
+   Dark is the only theme: a green baize ground, cream text, one brass lamp.
+   Token names are unchanged so every component keeps working. */
 @theme {
-  /* Six core colours, plus tints. Light is the primary theme. */
-  --color-paper: #e8ece4;
-  --color-paper-sunk: #e1e7dd;
-  --color-paper-raised: #f2f4ee;
-  --color-ink: #17211a;
-  --color-moss: #55645a;
-  --color-rule: #c2ccbd;
-  --color-edge: #6f7f70;
-  --color-signal: #a8500f;
-  --color-wash: #dfe7dc;
-  --color-danger: #9b2c1f;
-  --color-spine: #16241b;
-  --color-spine-ink: #e6ebdd;
-  --color-spine-soft: #a9b8a9;
-  --color-spine-signal: #f0a35f;
+  /* Ground: paper is the racing-green baize; raised is ClipSpace's surface;
+     wash is surface-2. Sunk sits below the ground for lists and archives. */
+  --color-paper: #131f1a;
+  --color-paper-sunk: #0f1813;
+  --color-paper-raised: #1b2a23;
+  --color-ink: #f2ede0;
+  --color-moss: #9daa9f;
+  --color-rule: #f2ede01a;
+  --color-edge: #7d8f82;
+  --color-signal: #d9a441;
+  --color-wash: #22332b;
+  --color-danger: #e8897d;
+  --color-spine: #0b1511;
+  --color-spine-ink: #f2ede0;
+  --color-spine-soft: #9daa9f;
+  --color-spine-signal: #e5b455;
 
-  --font-sans: var(--font-ui), ui-sans-serif, system-ui, sans-serif;
-  --font-serif: var(--font-reading), Georgia, "Times New Roman", serif;
-  --radius-control: 2px;
+  /* Instrument Sans is the body; Bricolage Grotesque is the display face.
+     --font-ui / --font-reading are aliases kept for older call sites. */
+  --font-sans: var(--font-body), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-body), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-bricolage), var(--font-body), ui-sans-serif, system-ui, sans-serif;
+  --radius-control: 6px;
+  --radius-card: 12px;
 
   --text-2xs: 0.6875rem;
   --text-2xs--line-height: 1rem;
@@ -44,28 +53,15 @@
 }
 
 :root {
-  color-scheme: light;
+  color-scheme: dark;
   --focus-ring: var(--color-signal);
-}
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --color-paper: #111711;
-    --color-paper-sunk: #0d130e;
-    --color-paper-raised: #172017;
-    --color-ink: #e3e9df;
-    --color-moss: #a3b0a5;
-    --color-rule: #2e3b31;
-    --color-edge: #7c8b7c;
-    --color-signal: #e39a5c;
-    --color-wash: #1b261c;
-    --color-danger: #e88978;
-    --color-spine: #0b100c;
-    --color-spine-ink: #dce5d8;
-    --color-spine-soft: #93a394;
-    --color-spine-signal: #f0a35f;
-  }
+  /* Font aliases. The layout sets --font-body and --font-bricolage through
+     next/font; these keep `font-sans` / `font-serif` / `.message-body` working
+     without touching components. */
+  --font-ui: var(--font-body);
+  --font-reading: var(--font-body);
+  --font-reading-italic: var(--font-body);
 }
 
 @layer base {
@@ -98,9 +94,12 @@
     outline-offset: 2px;
   }
 
+  /* Display face for headings and the wordmark; body copy keeps Instrument
+     Sans. Long-form messages stay on the body face (see .message-body). */
   h1,
   h2,
   h3 {
+    font-family: var(--font-display);
     text-wrap: balance;
   }
 
@@ -254,24 +253,24 @@
     background: var(--color-paper-raised);
     color: var(--color-ink);
     border: 1px solid var(--color-edge);
-    border-radius: var(--radius-control);
+    border-radius: var(--radius-card);
     padding: 0;
   }
 
   dialog::backdrop {
-    background: color-mix(in srgb, #0a120c 55%, transparent);
+    background: color-mix(in srgb, #06100b 62%, transparent);
   }
 
   .qr-frame {
-    background: #ffffff;
+    background: var(--color-ink);
     padding: 0.75rem;
     border: 1px solid var(--color-edge);
     line-height: 0;
   }
 
   .skeleton {
-    background: color-mix(in srgb, var(--color-rule) 55%, transparent);
-    border-radius: 1px;
+    background: color-mix(in srgb, var(--color-ink) 8%, transparent);
+    border-radius: 3px;
   }
 }
 

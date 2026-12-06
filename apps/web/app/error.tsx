@@ -21,7 +21,7 @@ export default function ErrorPage({ reset }: { error: Error; reset: () => void }
           <button
             type="button"
             onClick={reset}
-            className="inline-flex min-h-11 items-center rounded-control border border-ink bg-ink px-3.5 text-sm font-medium text-paper hover:bg-spine"
+            className="inline-flex min-h-11 items-center rounded-control border border-ink bg-ink px-3.5 text-sm font-medium text-paper hover:border-signal hover:bg-signal"
           >
             Try again
           </button>

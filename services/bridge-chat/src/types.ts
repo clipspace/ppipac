@@ -496,4 +496,5 @@ export type BridgeErrorCode =
   | "not_found"
   | "unsupported_capability"
   | "bridge_unavailable"
-  | "internal_error";
+  | "internal_error"
+  | "login_not_supported";

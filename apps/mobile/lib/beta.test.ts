@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   accountForChat,
+  applyLoginResult,
   applyPollVote,
+  buildAccountCredentials,
   canCastPollVote,
   canClosePoll,
   canCreateNativePoll,
@@ -11,8 +13,13 @@ import {
   capabilitiesForChat,
   chatMatchesFilters,
   DEFAULT_SOURCES,
+  EMPTY_LOGIN_FLOW,
   expiryIso,
+  fieldsForMode,
   groupReactions,
+  loginAcceptsInput,
+  loginErrorText,
+  loginRequestFor,
   normalizeAccount,
   normalizeChat,
   normalizeCredentialFields,
@@ -25,9 +32,11 @@ import {
   pollPercent,
   pollTotals,
   pollVoteCount,
+  requiresRiskAcknowledgement,
   selectedPollOptions,
   SOURCE_META,
   sourceLabel,
+  supportsUserMode,
   threadReplies,
   toggleReaction,
   validatePollDraft,
@@ -101,7 +110,17 @@ describe("source metadata and gating", () => {
   it("ships all seven beta sources with fallback metadata", () => {
     expect(DEFAULT_SOURCES).toHaveLength(7);
     expect(sourceLabel("instagram")).toBe("Instagram");
-    expect(sourceLabel("local")).toBe("Local");
+    expect(sourceLabel("local")).toBe("ppipac");
+  });
+
+  it("keeps server-local rooms text-only", () => {
+    const caps = capabilitiesForChat(chat({ source: "local", account_id: null }), []);
+    expect(caps.text).toBe(true);
+    expect(caps.media).toBe(false);
+    expect(caps.attachments).toBe(false);
+    expect(caps.local_polls).toBe(false);
+    expect(caps.reactions).toBe(false);
+    expect(canCreatePoll(caps)).toBe(false);
   });
 
   it("prefers the account capability set over the source default", () => {
@@ -408,5 +427,138 @@ describe("threads and reactions", () => {
     expect(waveformBars("media-1", 8)).toEqual(waveformBars("media-1", 8));
     expect(waveformBars("media-1", 8)).toHaveLength(8);
     expect(Math.min(...waveformBars("media-2", 8))).toBeGreaterThanOrEqual(0.18);
+  });
+});
+
+describe("sign-in modes", () => {
+  it("filters the Telegram fallback to the selected mode", () => {
+    const telegram = DEFAULT_SOURCES.find((source) => source.id === "telegram")!;
+    const fields = telegram.credential_fields;
+    expect(fieldsForMode(fields, "bot").map((field) => field.name)).toEqual([
+      "bot_token",
+    ]);
+    expect(fieldsForMode(fields, "user").map((field) => field.name)).toEqual([
+      "phone",
+      "api_id",
+      "api_hash",
+    ]);
+  });
+
+  it("keeps shared Matrix fields and drops the synthetic mode field", () => {
+    const matrix = DEFAULT_SOURCES.find((source) => source.id === "matrix")!;
+    const fields = matrix.credential_fields;
+    expect(fieldsForMode(fields, "bot").map((field) => field.name)).toEqual([
+      "homeserver_url",
+      "access_token",
+      "user_id",
+    ]);
+    expect(fieldsForMode(fields, "user").map((field) => field.name)).toEqual([
+      "homeserver_url",
+      "username",
+      "password",
+    ]);
+  });
+
+  it("sends mode plus only the selected mode's values", () => {
+    const telegram = DEFAULT_SOURCES.find((source) => source.id === "telegram")!;
+    expect(
+      buildAccountCredentials(
+        telegram.credential_fields,
+        { bot_token: " 123:abc ", phone: "ignored" },
+        "bot",
+      ),
+    ).toEqual({ bot_token: "123:abc", mode: "bot" });
+    expect(
+      buildAccountCredentials(
+        telegram.credential_fields,
+        { phone: " +420123456789 ", api_id: " 123 ", api_hash: " hash " },
+        "user",
+      ),
+    ).toEqual({
+      phone: "+420123456789",
+      api_id: "123",
+      api_hash: "hash",
+      mode: "user",
+    });
+  });
+
+  it("marks sources without user mode and self-bot risks", () => {
+    const telegram = DEFAULT_SOURCES.find((source) => source.id === "telegram")!;
+    const discord = DEFAULT_SOURCES.find((source) => source.id === "discord")!;
+    const facebook = DEFAULT_SOURCES.find((source) => source.id === "facebook")!;
+    expect(supportsUserMode(telegram.credential_fields)).toBe(true);
+    expect(supportsUserMode(facebook.credential_fields)).toBe(false);
+    expect(requiresRiskAcknowledgement("discord", "user")).toBe(true);
+    expect(requiresRiskAcknowledgement("discord", "bot")).toBe(false);
+    expect(requiresRiskAcknowledgement("telegram", "user")).toBe(false);
+    expect(discord.credential_fields.some((field) => field.when === "user")).toBe(
+      true,
+    );
+  });
+
+  it("keeps the server's when tag when normalizing fields", () => {
+    const [userField, botField, sharedField] = normalizeCredentialFields([
+      { name: "phone", label: "Phone", when: "user" },
+      { name: "bot_token", label: "Token", when: "bot" },
+      { name: "homeserver_url", label: "URL" },
+    ]);
+    expect(userField?.when).toBe("user");
+    expect(botField?.when).toBe("bot");
+    expect(sharedField?.when).toBeNull();
+  });
+});
+
+describe("interactive login", () => {
+  it("walks code_sent -> password_required -> connected", () => {
+    const sent = applyLoginResult(EMPTY_LOGIN_FLOW, {
+      state: "code_sent",
+      detail: "Code sent",
+    });
+    expect(sent.phase).toBe("code");
+    expect(sent.error).toBeNull();
+    const password = applyLoginResult(sent, {
+      state: "password_required",
+      detail: "Two-step is on",
+    });
+    expect(password.phase).toBe("password");
+    const done = applyLoginResult(password, { state: "connected", detail: null });
+    expect(done.phase).toBe("connected");
+  });
+
+  it("keeps the code step after a rejected code", () => {
+    const next = applyLoginResult(
+      { phase: "code", detail: null, error: null },
+      { state: "code_invalid", detail: "That code was not accepted." },
+    );
+    expect(next.phase).toBe("code");
+    expect(next.error).toMatch(/not accepted/i);
+  });
+
+  it("builds a body only for the step that accepts input", () => {
+    expect(loginAcceptsInput({ phase: "code", detail: null, error: null })).toBe(
+      true,
+    );
+    expect(
+      loginRequestFor({ phase: "code", detail: null, error: null }, " 123 ", ""),
+    ).toEqual({ code: "123" });
+    expect(
+      loginRequestFor({ phase: "code", detail: null, error: null }, "  ", ""),
+    ).toBeNull();
+    expect(
+      loginRequestFor(
+        { phase: "password", detail: null, error: null },
+        "123",
+        "hunter2",
+      ),
+    ).toEqual({ password: "hunter2" });
+    expect(loginRequestFor(EMPTY_LOGIN_FLOW, "123", "hunter2")).toBeNull();
+  });
+
+  it("turns 409 login_not_supported into a readable sentence", () => {
+    const message = loginErrorText("login_not_supported", 409, "login_not_supported");
+    expect(message).toContain("no login code");
+    expect(message).not.toContain("login_not_supported");
+    expect(loginErrorText("other", 409, "conflict")).toBe("conflict");
+    expect(loginErrorText("other", 500, "boom")).toBeNull();
   });
 });

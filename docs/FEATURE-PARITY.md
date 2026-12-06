@@ -295,6 +295,17 @@ prevents contributors from assuming "seven sources" means "all networks".
 If a source is not in this table and not in the beta contract, it is not
 supported. Do not add a logo to the source rail to test demand.
 
+### 2.5 Server-local ppipac rooms
+
+Server-local rooms are not bridges and are not in the source matrix above. The
+shared **ppipac lobby** is implemented: it has no bridge account, messages are
+copied into each account's own encrypted storage, and copies for locked vaults
+wait in a bounded in-memory queue. Attachments, polls, reactions, replies,
+edits, deletes, read receipts and typing do **not** fan out between accounts, so
+the `local` capability matrix is text-only. See
+[LOCAL-MESSAGING.md](LOCAL-MESSAGING.md) for the wire shape, the 500-entry hold
+limit, restart behavior, and the 1:1 DM sketch.
+
 ---
 
 ## 3. Prioritized beta checklist for "better than Beeper"

@@ -8,10 +8,14 @@ import { RequireAuth } from "@/components/auth/require-auth";
 import { ConnectionsPanel } from "@/components/connections-panel";
 import { ControlRoom } from "@/components/control-room";
 import { InstanceSettings } from "@/components/instance-settings";
+import { LegalLinks } from "@/components/legal/legal-links";
+import { LanguageSwitcher } from "@/components/language-switcher";
 import { useAuth } from "@/components/providers";
+import { TranslationFeedback } from "@/components/translation-feedback";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm";
 import { LockIcon } from "@/components/ui/icons";
+import { useI18n } from "@/lib/i18n";
 import { formatFullTimestamp } from "@/lib/format";
 
 export default function SettingsPage() {
@@ -26,6 +30,7 @@ export default function SettingsPage() {
 
 function SettingsBody() {
   const { user, storageMode, locked, lock, logout } = useAuth();
+  const { t } = useI18n();
   const router = useRouter();
   const [logoutOpen, setLogoutOpen] = useState(false);
 
@@ -33,93 +38,100 @@ function SettingsBody() {
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto w-full max-w-3xl px-5 py-8 sm:px-8 sm:py-10">
         <header className="border-b border-rule pb-5">
-          <h1 className="text-2xl font-semibold tracking-tight text-ink">Settings</h1>
-          <p className="mt-1 text-sm leading-6 text-moss">
-            Account, storage, and the control room state. These settings apply to
-            this server, not to a cloud service.
-          </p>
+          <h1 className="text-2xl font-semibold tracking-tight text-ink">
+            {t("settings.title")}
+          </h1>
+          <p className="mt-1 text-sm leading-6 text-moss">{t("settings.lede")}</p>
         </header>
 
         <div className="divide-y divide-rule">
           <section className="py-6">
-            <h2 className="text-md font-semibold text-ink">Account</h2>
+            <h2 className="text-md font-semibold text-ink">
+              {t("settings.account")}
+            </h2>
             <dl className="mt-3 space-y-2 text-sm">
               <div className="flex flex-wrap justify-between gap-2">
-                <dt className="text-moss">Username</dt>
+                <dt className="text-moss">{t("auth.username")}</dt>
                 <dd className="font-medium text-ink">{user?.username ?? "—"}</dd>
               </div>
               <div className="flex flex-wrap justify-between gap-2">
-                <dt className="text-moss">Storage mode</dt>
+                <dt className="text-moss">{t("settings.storageMode")}</dt>
                 <dd className="text-ink">
-                  {storageMode === "plain" ? "Plain, unencrypted" : "Encrypted at rest"}
+                  {storageMode === "plain"
+                    ? t("auth.plain")
+                    : t("auth.encrypted")}
                 </dd>
               </div>
               <div className="flex flex-wrap justify-between gap-2">
-                <dt className="text-moss">Account created</dt>
+                <dt className="text-moss">{t("settings.accountCreated")}</dt>
                 <dd className="text-ink">
                   {user ? formatFullTimestamp(user.created_at) : "—"}
                 </dd>
               </div>
               <div className="flex flex-wrap justify-between gap-3">
-                <dt className="text-moss">Account id</dt>
+                <dt className="text-moss">{t("settings.accountId")}</dt>
                 <dd className="max-w-full break-all text-right text-2xs text-moss">
                   {user?.id ?? "—"}
                 </dd>
               </div>
             </dl>
             <p className="mt-3 text-xs leading-5 text-moss">
-              The session token lives in this tab&apos;s sessionStorage. Closing
-              the tab forgets it. The vault key is never persisted by the web
-              client.
+              {t("settings.sessionNote")}
             </p>
           </section>
 
           <InstanceSettings />
 
           <section className="py-6">
-            <h2 className="text-md font-semibold text-ink">Storage and encryption</h2>
+            <h2 className="text-md font-semibold text-ink">
+              {t("settings.storageAndEncryption")}
+            </h2>
             {storageMode === "encrypted" ? (
               <div className="mt-3 space-y-3 text-sm leading-6 text-moss">
-                <p>
-                  Messages and media are encrypted at rest with a key derived
-                  from your vault PIN. The server holds the key in memory while
-                  the vault is unlocked so it can sync with WhatsApp, and drops
-                  it after the idle timeout or when you lock.
-                </p>
-                <p>
-                  This is encryption at rest. While unlocked, the server can
-                  read message content to sync it. A system that kept the
-                  server locked out would need a different key design.
-                </p>
-                <p>
-                  Anyone who steals the vault can guess a weak PIN offline. A
-                  longer PIN or a few unrelated words is safer.
-                </p>
+                <p>{t("settings.encryptedNote1")}</p>
+                <p>{t("settings.encryptedNote2")}</p>
+                <p>{t("settings.encryptedNote3")}</p>
                 <p className="border-l-2 border-signal pl-3 text-ink">
-                  There is no PIN recovery. Losing the PIN loses the encrypted
-                  content.
+                  {t("settings.noPasswordRecovery")}
                 </p>
               </div>
             ) : (
               <div className="mt-3 border-l-2 border-signal pl-3 text-sm leading-6 text-ink">
-                <p className="font-medium">This account stores messages without encryption.</p>
-                <p className="mt-1 text-moss">
-                  Anyone who can read the server files or backups can read your
-                  messages and media. This was an explicit choice at
-                  registration; it is not a fallback.
-                </p>
+                <p className="font-medium">{t("settings.plainTitle")}</p>
+                <p className="mt-1 text-moss">{t("settings.plainBody")}</p>
               </div>
             )}
           </section>
 
+          <section className="py-6" aria-labelledby="language-settings-title">
+            <h2
+              id="language-settings-title"
+              className="text-md font-semibold text-ink"
+            >
+              {t("settings.language")}
+            </h2>
+            <p className="mt-2 text-sm leading-6 text-moss">
+              {t("settings.languageLede")}
+            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2">
+              <LanguageSwitcher labelKey="settings.interfaceLanguage" />
+              <TranslationFeedback />
+            </div>
+            <p className="mt-3 text-xs leading-5 text-moss">
+              {t("settings.languageHint")}
+            </p>
+          </section>
+
           <section className="py-6">
-            <h2 className="text-md font-semibold text-ink">Vault and lock behavior</h2>
+            <h2 className="text-md font-semibold text-ink">
+              {t("settings.vaultAndLock")}
+            </h2>
             <p className="mt-2 text-sm leading-6 text-moss">
               {storageMode === "encrypted"
                 ? locked
-                  ? "The vault is locked. Read and send remain unavailable until you unlock with the PIN."
-                  : "The vault is unlocked. Locking drops the server's key immediately; pending content becomes unreadable until the next unlock."
-                : "Plain-mode accounts are always unlocked. There is no vault key to drop."}
+                  ? t("settings.vaultLockedBody")
+                  : t("settings.vaultUnlockedBody")
+                : t("settings.vaultPlainBody")}
             </p>
             {storageMode === "encrypted" && !locked ? (
               <Button
@@ -131,44 +143,52 @@ function SettingsBody() {
                 }}
               >
                 <LockIcon className="h-4 w-4" />
-                Lock now
+                {t("nav.lockNow")}
               </Button>
             ) : null}
             <p className="mt-3 text-xs leading-5 text-moss">
-              The server auto-locks after its configured idle timeout. The web
-              client has no separate idle timer; it follows the server&apos;s
-              lock state over the event stream and on the next request.
+              {t("settings.autoLockNote")}
             </p>
           </section>
 
           <section className="py-6" aria-labelledby="sources-settings-title">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h2 id="sources-settings-title" className="text-md font-semibold text-ink">
-                Sources and accounts
+                {t("settings.sourcesAndAccounts")}
               </h2>
               <Link
                 href="/app/sources"
                 className="text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
               >
-                Open the sources page
+                {t("settings.openSourcesPage")}
               </Link>
             </div>
             <ConnectionsPanel compact />
           </section>
 
           <section className="py-6">
-            <h2 className="text-md font-semibold text-danger">Danger zone</h2>
+            <h2 className="text-md font-semibold text-ink">
+              {t("settings.legalAndSource")}
+            </h2>
+            <p className="mt-2 max-w-[65ch] text-sm leading-6 text-moss">
+              {t("settings.legalBody")}
+            </p>
+            <LegalLinks className="mt-3" />
+          </section>
+
+          <section className="py-6">
+            <h2 className="text-md font-semibold text-danger">
+              {t("settings.dangerTitle")}
+            </h2>
             <p className="mt-2 text-sm leading-6 text-moss">
-              Logging out revokes the session token and locks the vault. Messages
-              stay on the server. Account deletion is not available in this
-              build, and this page will not pretend otherwise.
+              {t("settings.dangerBody")}
             </p>
             <Button
               variant="danger"
               className="mt-3"
               onClick={() => setLogoutOpen(true)}
             >
-              Log out
+              {t("settings.logOut")}
             </Button>
           </section>
         </div>
@@ -177,9 +197,9 @@ function SettingsBody() {
       <ConfirmDialog
         open={logoutOpen}
         onClose={() => setLogoutOpen(false)}
-        title="Log out?"
-        description="This revokes the session token on the server and clears it from this tab."
-        confirmLabel="Log out"
+        title={t("settings.logoutTitle")}
+        description={t("settings.logoutDescription")}
+        confirmLabel={t("settings.logOut")}
         tone="danger"
         onConfirm={async () => {
           await logout();
@@ -187,9 +207,7 @@ function SettingsBody() {
         }}
       >
         <p className="text-sm leading-6 text-moss">
-          Messages stay on the server and the vault locks. To return, sign in
-          with your account password, then unlock with your PIN. Deleting the
-          account itself is not offered here.
+          {t("settings.logoutDetail")}
         </p>
       </ConfirmDialog>
     </div>

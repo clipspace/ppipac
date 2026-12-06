@@ -1,38 +1,25 @@
 import type { Metadata, Viewport } from "next";
-import localFont from "next/font/local";
+import { Bricolage_Grotesque, Instrument_Sans } from "next/font/google";
 
 import { Providers } from "@/components/providers";
+import { I18nProvider } from "@/lib/i18n/provider";
 
 import "./globals.css";
 
-const ui = localFont({
-  src: "../public/fonts/familjen-grotesk-latin.woff2",
-  variable: "--font-ui",
-  weight: "400 700",
-  style: "normal",
+/* The same pair as the ClipSpace showcase: Bricolage Grotesque for display,
+   Instrument Sans for the interface and the reading column. globals.css maps
+   these onto --font-ui / --font-reading so existing components are untouched. */
+const bricolage = Bricolage_Grotesque({
+  variable: "--font-bricolage",
+  subsets: ["latin"],
   display: "swap",
-  preload: true,
-  fallback: ["system-ui", "sans-serif"],
 });
 
-const reading = localFont({
-  src: "../public/fonts/literata-latin.woff2",
-  variable: "--font-reading",
-  weight: "200 900",
-  style: "normal",
+const instrument = Instrument_Sans({
+  variable: "--font-body",
+  subsets: ["latin"],
+  style: ["normal", "italic"],
   display: "swap",
-  preload: true,
-  fallback: ["Georgia", "serif"],
-});
-
-const readingItalic = localFont({
-  src: "../public/fonts/literata-italic-latin.woff2",
-  variable: "--font-reading-italic",
-  weight: "200 900",
-  style: "italic",
-  display: "swap",
-  preload: false,
-  fallback: ["Georgia", "serif"],
 });
 
 function metadataBase(): URL {
@@ -100,10 +87,7 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#e8ece4" },
-    { media: "(prefers-color-scheme: dark)", color: "#111711" },
-  ],
+  themeColor: "#131f1a",
 };
 
 export default function RootLayout({
@@ -112,13 +96,15 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${ui.variable} ${reading.variable} ${readingItalic.variable}`}
+      className={`${instrument.variable} ${bricolage.variable}`}
     >
       <body className="min-h-dvh bg-paper font-sans text-ink antialiased">
         <a className="skip-link" href="#main">
           Skip to content
         </a>
-        <Providers>{children}</Providers>
+        <I18nProvider>
+          <Providers>{children}</Providers>
+        </I18nProvider>
       </body>
     </html>
   );

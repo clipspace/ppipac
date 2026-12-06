@@ -6,12 +6,15 @@ import type { WhatsAppStatus } from "@ppipac/contracts";
 
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
+import { LanguagePicker } from "@/components/language-picker";
 import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
+import { TranslationFeedback } from "@/components/translation-feedback";
 import { useAuth } from "@/lib/auth";
 import { accountStatusLabel } from "@/lib/beta";
 import { formatFullTimestamp, formatPhone } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 import { useRealtime } from "@/lib/realtime";
 import { readLastSyncedAt } from "@/lib/settings";
 import { useAccounts } from "@/lib/use-beta";
@@ -56,6 +59,7 @@ function syncWord(phase: string): string {
 export default function SettingsScreen() {
   const auth = useAuth();
   const realtime = useRealtime();
+  const { t } = useI18n();
   const router = useRouter();
   const { accounts } = useAccounts();
   const [lastSynced, setLastSynced] = useState<string | null>(null);
@@ -76,12 +80,12 @@ export default function SettingsScreen() {
 
   function confirmSignOut() {
     Alert.alert(
-      "Sign out of this device?",
-      "The vault locks and the session token is revoked. Messages stay on your server. You will need your username and password to sign in again.",
+      t("settings.logoutTitle"),
+      t("settings.logoutDetail"),
       [
-        { text: "Cancel", style: "cancel" },
+        { text: t("common.cancel"), style: "cancel" },
         {
-          text: "Sign out",
+          text: t("settings.logOut"),
           style: "destructive",
           onPress: () => {
             setBusy(true);
@@ -113,7 +117,7 @@ export default function SettingsScreen() {
             else router.replace("/(app)");
           }}
         />
-        <AppText variant="section">Settings</AppText>
+        <AppText variant="section">{t("settings.title")}</AppText>
       </View>
       <Rule />
 
@@ -121,7 +125,7 @@ export default function SettingsScreen() {
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
       >
-        <Section title="Account">
+        <Section title={t("settings.account")}>
           <AppText variant="body" style={styles.username}>
             {auth.user?.username ?? "—"}
           </AppText>
@@ -135,7 +139,7 @@ export default function SettingsScreen() {
 
         <Rule />
 
-        <Section title="Storage">
+        <Section title={t("auth.storageHeading")}>
           <AppText variant="body">
             {plain ? "Plain storage" : "Encrypted at rest"}
           </AppText>
@@ -166,7 +170,20 @@ export default function SettingsScreen() {
 
         <Rule />
 
-        <Section title="Server">
+        <Section title={t("settings.language")}>
+          <AppText variant="meta" color={colors.moss}>
+            {t("settings.languageLede")}
+          </AppText>
+          <LanguagePicker />
+          <AppText variant="micro" color={colors.moss}>
+            {t("settings.languageHint")}
+          </AppText>
+          <TranslationFeedback translationKey="settings.title" />
+        </Section>
+
+        <Rule />
+
+        <Section title={t("auth.serverSection")}>
           <AppText variant="body" style={styles.server} selectable>
             {auth.serverUrl ?? "No server configured"}
           </AppText>
@@ -200,7 +217,7 @@ export default function SettingsScreen() {
 
         <Rule />
 
-        <Section title="Accounts">
+        <Section title={t("chat.allAccounts")}>
           <AppText variant="body">
             {accounts.length === 0
               ? "No bridge accounts"
@@ -235,7 +252,7 @@ export default function SettingsScreen() {
           </TextButton>
         </Section>
 
-        <Section title="Later">
+        <Section title={t("nav.later")}>
           <AppText variant="body">Scheduled messages and reminders</AppText>
           <AppText variant="meta">
             Queued messages stay encrypted on the server until they are sent.
@@ -267,13 +284,12 @@ export default function SettingsScreen() {
 
         <Rule />
 
-        <Section title="Danger zone">
+        <Section title={t("settings.dangerTitle")}>
           <AppText variant="meta">
-            Signing out locks the vault, revokes the token and clears cached messages from
-            this device. The conversations stay on your server.
+            {t("settings.dangerBody")}
           </AppText>
           <Button variant="danger" onPress={confirmSignOut} loading={busy}>
-            Sign out
+            {t("settings.logOut")}
           </Button>
         </Section>
 

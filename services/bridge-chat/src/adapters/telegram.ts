@@ -28,6 +28,10 @@ import {
 } from "../util.js";
 import { applyVote, normalizePollInput } from "../polls.js";
 import { BaseChatSession, chatRef, type AdapterContext, type ChatAdapter } from "./base.js";
+import {
+  TelegramUserSession,
+  type TelegramUserClientFactory,
+} from "./telegram-user.js";
 
 
 const TELEGRAM_API_BASE = "https://api.telegram.org";
@@ -327,10 +331,25 @@ const ALLOWED_UPDATES = [
   "chat_member",
 ];
 
+export interface TelegramAdapterOptions {
+  /** Tests inject a fake MTProto client; production uses gramjs. */
+  userClientFactory?: TelegramUserClientFactory;
+}
+
 export class TelegramAdapter implements ChatAdapter {
   readonly source: Source = "telegram";
 
+  constructor(private readonly options: TelegramAdapterOptions = {}) {}
+
   createSession(context: AdapterContext): BaseChatSession {
+    const mode = asString(context.credentials["mode"])?.trim().toLowerCase();
+    if (mode === "user") {
+      return new TelegramUserSession(context, {
+        ...(this.options.userClientFactory !== undefined
+          ? { clientFactory: this.options.userClientFactory }
+          : {}),
+      });
+    }
     return new TelegramSession(context);
   }
 }

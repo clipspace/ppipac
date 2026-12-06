@@ -8,6 +8,7 @@ import { LockedOnly } from "@/components/auth/require-auth";
 import { authErrorMessage, useAuth } from "@/components/providers";
 import { Button } from "@/components/ui/button";
 import { Field, inputClass } from "@/components/ui/field";
+import { useI18n } from "@/lib/i18n";
 import { consumeReturnTo } from "@/lib/storage";
 
 export default function UnlockPage() {
@@ -19,7 +20,8 @@ export default function UnlockPage() {
 }
 
 function UnlockForm() {
-  const { user, vault, unlock, logout } = useAuth();
+  const { user, vault, unlock, logout, kekSource } = useAuth();
+  const { t } = useI18n();
   const router = useRouter();
   const [pin, setPin] = useState("");
   const [pending, setPending] = useState(false);
@@ -35,7 +37,7 @@ function UnlockForm() {
       const returnTo = consumeReturnTo();
       router.replace(returnTo ?? "/app");
     } catch (cause) {
-      setError(authErrorMessage(cause));
+      setError(authErrorMessage(cause, t));
       setPending(false);
     }
   }
@@ -47,24 +49,32 @@ function UnlockForm() {
 
   return (
     <AuthShell
-      title="Unlock"
-      lede={`The vault for ${user?.username ?? "this account"} is locked. Unlock to read and send messages.`}
+      title={t("auth.unlock")}
+      lede={t("auth.unlockLede", { username: user?.username ?? "" })}
       aside={
         <button
           type="button"
           onClick={handleSignOut}
           className="text-sm font-medium text-ink underline decoration-edge underline-offset-4 hover:decoration-signal"
         >
-          Not you? Sign out
+          {t("auth.notYou")}
         </button>
       }
     >
       {vault?.mode === "encrypted" ? (
         <form onSubmit={handleSubmit} className="space-y-5" noValidate>
           <Field
-            label="Vault PIN"
+            label={
+              kekSource === "password"
+                ? t("auth.accountPassword")
+                : t("auth.vaultPin")
+            }
             htmlFor="unlock-pin"
-            hint="Your PIN never leaves this device. It derives the key that protects your messages."
+            hint={
+              kekSource === "password"
+                ? t("auth.passwordHint")
+                : t("auth.pinHint")
+            }
           >
             <input
               id="unlock-pin"
@@ -92,23 +102,16 @@ function UnlockForm() {
             className="w-full"
             disabled={pending || !pin}
           >
-            {pending ? "Unlocking…" : "Unlock"}
+            {pending ? t("auth.unlocking") : t("auth.unlock")}
           </Button>
 
-          <p className="text-xs leading-5 text-moss">
-            Locking is a resting state, not a punishment. The server keeps the
-            key in memory only while the vault is unlocked and drops it after
-            the idle timeout.
-          </p>
+          <p className="text-xs leading-5 text-moss">{t("auth.lockNote")}</p>
         </form>
       ) : (
         <div className="space-y-4">
-          <p className="text-sm leading-6 text-moss">
-            This tab has no encrypted vault to unlock. Sign in again to fetch it
-            from the server.
-          </p>
+          <p className="text-sm leading-6 text-moss">{t("auth.noVault")}</p>
           <Button variant="primary" onClick={handleSignOut} className="w-full">
-            Sign out and start again
+            {t("auth.signOutAndStartAgain")}
           </Button>
         </div>
       )}

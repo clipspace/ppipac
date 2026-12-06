@@ -27,11 +27,12 @@ import {
 import { PollComposer } from "@/components/poll-composer";
 import type {
   Capabilities,
+  ChatSource,
   PollCreateRequest,
-  SourceId,
 } from "@/lib/beta";
 import { capabilityLimitations } from "@/lib/capabilities";
 import { formatBytes } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 import { mediaKindForFile } from "@/lib/media";
 
 export interface ComposerSendInput {
@@ -48,7 +49,7 @@ interface ComposerProps {
   locked: boolean;
   chatTitle: string;
   capabilities: Capabilities;
-  source: SourceId;
+  source: ChatSource;
   replyTo: Message | null;
   editing: Message | null;
   threadId?: string | null;
@@ -105,6 +106,7 @@ export function Composer({
   onCreatePoll,
   onTyping,
 }: ComposerProps) {
+  const { t } = useI18n();
   const [text, setText] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [kindOverride, setKindOverride] = useState<MediaKind | null>(null);
@@ -185,7 +187,7 @@ export function Composer({
           writeDraft(draftKey, "");
         }
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : "The edit was not saved.");
+        setError(cause instanceof Error ? cause.message : t("composer.editNotSaved"));
       } finally {
         setPending(false);
       }
@@ -215,13 +217,11 @@ export function Composer({
         onCancelReply();
       } else {
         setError(
-          file
-            ? "The attachment did not upload. It is still attached; try again."
-            : "The message was not sent. Try again.",
+          file ? t("composer.attachFailed") : t("composer.messageNotSent"),
         );
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "The message was not sent.");
+      setError(cause instanceof Error ? cause.message : t("composer.messageNotSent"));
     } finally {
       setPending(false);
       setProgress(null);
@@ -255,11 +255,11 @@ export function Composer({
         writeDraft(draftKey, "");
         onCancelReply();
       } else {
-        setError("The message was not scheduled. Try again.");
+        setError(t("composer.messageNotScheduled"));
       }
     } catch (cause) {
       setError(
-        cause instanceof Error ? cause.message : "The message was not scheduled.",
+        cause instanceof Error ? cause.message : t("composer.messageNotScheduled"),
       );
     } finally {
       setPending(false);
@@ -355,7 +355,7 @@ export function Composer({
                 setError(null);
               }}
               className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-moss hover:bg-paper hover:text-ink max-md:h-11 max-md:w-11"
-              aria-label="Cancel editing"
+              aria-label={t("composer.cancelEdit")}
             >
               <CloseIcon className="h-4 w-4" />
             </button>
@@ -376,7 +376,7 @@ export function Composer({
               type="button"
               onClick={onCancelReply}
               className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-moss hover:bg-paper hover:text-ink max-md:h-11 max-md:w-11"
-              aria-label="Cancel reply"
+              aria-label={t("composer.cancelReply")}
             >
               <CloseIcon className="h-4 w-4" />
             </button>
@@ -406,7 +406,7 @@ export function Composer({
                   setViewOnce(false);
                 }}
                 className="grid h-8 w-8 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink max-md:h-11 max-md:w-11"
-                aria-label="Remove attachment"
+                aria-label={t("composer.removeAttachment")}
               >
                 <CloseIcon className="h-4 w-4" />
               </button>
@@ -425,6 +425,13 @@ export function Composer({
           </div>
         ) : null}
 
+        {source === "local" ? (
+          <p className="mb-1 text-2xs leading-5 text-moss">
+            <span className="font-medium text-ink">Stays on this server.</span>{" "}
+            Text only: attachments are not copied to other accounts.
+          </p>
+        ) : null}
+
         <div className="flex items-end gap-2 rounded-control focus-within:ring-2 focus-within:ring-signal focus-within:ring-offset-2 focus-within:ring-offset-paper">
           <textarea
             ref={textareaRef}
@@ -438,13 +445,11 @@ export function Composer({
             rows={1}
             placeholder={
               editing
-                ? "Edit message…"
-                : threadId
-                  ? "Reply in thread…"
-                  : "Write a message…"
+                ? t("composer.editMessage")
+                : t("composer.writeMessage")
             }
             aria-label={
-              editing ? "Edit message" : threadId ? "Reply in thread" : "Write a message"
+              editing ? t("composer.editMessageText") : t("composer.messageText")
             }
             maxLength={65536}
             disabled={pending}
@@ -456,7 +461,7 @@ export function Composer({
                 type="button"
                 disabled={!canSend}
                 onClick={() => setScheduleOpen((value) => !value)}
-                aria-label="Send later"
+                aria-label={t("composer.sendLater")}
                 aria-expanded={scheduleOpen}
                 aria-haspopup="dialog"
                 className="grid h-10 w-10 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink disabled:opacity-40 max-md:h-11 max-md:w-11"
@@ -477,10 +482,14 @@ export function Composer({
             variant="primary"
             className="mb-0.5 shrink-0"
             disabled={!canSend}
-            aria-label={editing ? "Save edit" : "Send message"}
+            aria-label={
+              editing ? t("composer.saveEdit") : t("composer.sendMessage")
+            }
           >
             <SendIcon className="h-4 w-4" />
-            <span className="hidden sm:inline">{editing ? "Save" : "Send"}</span>
+            <span className="hidden sm:inline">
+              {editing ? t("composer.saveEdit") : t("composer.sendMessage")}
+            </span>
           </Button>
         </div>
 
@@ -522,7 +531,7 @@ export function Composer({
                     className="inline-flex min-h-8 items-center gap-1.5 rounded-control px-2 text-xs text-moss hover:bg-paper-sunk hover:text-ink max-md:min-h-11"
                   >
                     <PaperclipIcon className="h-4 w-4" />
-                    Attach
+                    {t("composer.attach")}
                   </button>
                 </>
               ) : null}
@@ -544,7 +553,7 @@ export function Composer({
                     title="Upload an audio file as a voice note."
                   >
                     <MicIcon className="h-4 w-4" />
-                    Voice note
+                    {t("composer.voiceNote")}
                   </button>
                 </>
               ) : null}
@@ -566,7 +575,7 @@ export function Composer({
                     title="Upload an image as a sticker."
                   >
                     <StickerIcon className="h-4 w-4" />
-                    Sticker
+                    {t("composer.sticker")}
                   </button>
                 </>
               ) : null}
@@ -578,7 +587,7 @@ export function Composer({
                   className="inline-flex min-h-8 items-center gap-1.5 rounded-control px-2 text-xs text-moss hover:bg-paper-sunk hover:text-ink max-md:min-h-11"
                 >
                   <PollIcon className="h-4 w-4" />
-                  Poll
+                  {t("composer.poll")}
                 </button>
               ) : null}
 

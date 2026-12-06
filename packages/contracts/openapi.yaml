@@ -2143,8 +2143,20 @@ components:
 
     Source:
       type: string
-      description: Messaging source network.
+      description: |
+        Messaging source network a bridge account can connect to.
+        Server-local ppipac rooms are not bridge sources; see `ChatSource`.
       enum: [whatsapp, telegram, discord, slack, matrix, instagram, facebook]
+
+    ChatSource:
+      type: string
+      description: |
+        Where a chat or message originated. `local` is an instance-local
+        ppipac room: it never touches a bridge, has `account_id: null`, and
+        only accounts on this server receive copies. See
+        `docs/LOCAL-MESSAGING.md`.
+      enum:
+        [whatsapp, telegram, discord, slack, matrix, instagram, facebook, local]
 
     AccountStatus:
       type: string
@@ -2207,13 +2219,27 @@ components:
         secret:
           type: boolean
           description: Secret fields must be masked by clients and are never returned by the API.
+        help:
+          type: [string, "null"]
+          description: Optional operator-facing help text.
+        when:
+          type: [string, "null"]
+          enum: [bot, user]
+          description: |
+            Sign-in mode this field belongs to. `null`/absent applies to every
+            mode. Clients filter the credential form by the selected `mode`.
+            `user` means the bridge signs in as the person's own account
+            (Beeper-style); `bot` uses a bot or OAuth token.
 
     SourceMetadata:
       type: object
-      description: Secret-free metadata returned by GET /sources.
+      description: |
+        Secret-free metadata for a source or a server-local room. `GET /sources`
+        returns bridge sources only; the `local` entry is a built-in client
+        fallback so local rooms gate their UI consistently.
       properties:
         id:
-          $ref: "#/components/schemas/Source"
+          $ref: "#/components/schemas/ChatSource"
         label:
           type: string
         capabilities:
@@ -2719,9 +2745,7 @@ components:
             inbox (`GET /chats`). `include_snoozed=1` and `/bootstrap` still
             return it.
         source:
-          type: string
-          enum: [whatsapp, local]
-          description: Where the chat originated.
+          $ref: "#/components/schemas/ChatSource"
         last_message_preview:
           type: [string, "null"]
           description: |
@@ -3120,10 +3144,7 @@ components:
           type: [string, "null"]
           description: Network thread id when the source reports one.
         source:
-          type: string
-          description: Source network, or `local` for server-generated messages.
-          enum:
-            [whatsapp, telegram, discord, slack, matrix, instagram, facebook, local]
+          $ref: "#/components/schemas/ChatSource"
         account_id:
           type: [string, "null"]
           format: uuid
@@ -3200,7 +3221,7 @@ components:
           type: string
           enum: [direct, group, channel, unknown]
         source:
-          $ref: "#/components/schemas/Source"
+          $ref: "#/components/schemas/ChatSource"
         account_id:
           type: [string, "null"]
           format: uuid

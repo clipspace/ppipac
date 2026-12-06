@@ -17,11 +17,13 @@ export default function UnlockScreen() {
   const [busy, setBusy] = useState(false);
   const [hintVisible, setHintVisible] = useState(false);
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const usesPassword = auth.kekSource === "password";
+  const secretLabel = usesPassword ? "Account password" : "Vault PIN";
 
   async function submit() {
     if (busy) return;
     if (!pin) {
-      setError("Enter your vault PIN.");
+      setError(usesPassword ? "Enter your account password." : "Enter your vault PIN.");
       return;
     }
     setBusy(true);
@@ -33,7 +35,11 @@ export default function UnlockScreen() {
     } catch (cause) {
       if (cause instanceof VaultUnlockError) {
         if (cause.code === "wrong_pin" || cause.code === "verifier_mismatch") {
-          setError("That PIN did not unlock the vault. Try again.");
+          setError(
+            usesPassword
+              ? "That password did not unlock the vault. Try again."
+              : "That PIN did not unlock the vault. Try again.",
+          );
         } else {
           setError("This vault cannot be read on this device. Sign in again to restore it.");
         }
@@ -85,13 +91,14 @@ export default function UnlockScreen() {
       }
     >
       <AppText variant="micro" color={colors.moss}>
-        Your PIN never leaves this device. It derives the key that protects your
-        messages. Unlocking takes a moment because the key is derived here.
+        {usesPassword
+          ? "Your account password never leaves this device. It derives the key that protects your messages, so unlocking takes a moment."
+          : "Your PIN never leaves this device. It derives the key that protects your messages. Unlocking takes a moment because the key is derived here."}
       </AppText>
 
       <Field
         ref={inputRef}
-        label="Vault PIN"
+        label={secretLabel}
         value={pin}
         onChangeText={setPin}
         secureTextEntry
@@ -111,8 +118,9 @@ export default function UnlockScreen() {
         </AppText>
       ) : hintVisible ? (
         <Notice tone="plain">
-          Locking is the normal resting state. If the PIN keeps failing, sign out and
-          sign in again to fetch the vault.
+          Locking is the normal resting state. If{" "}
+          {usesPassword ? "the password" : "the PIN"} keeps failing, sign out and sign in
+          again to fetch the vault.
         </Notice>
       ) : null}
 

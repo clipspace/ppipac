@@ -10,6 +10,7 @@ import { BadRequestError, BridgeError } from "./errors.js";
 import type { LoggerLike } from "./events.js";
 import type { MediaClient } from "./media.js";
 import type { ChatAdapter } from "./adapters/base.js";
+import type { TelegramUserClientFactory } from "./adapters/telegram-user.js";
 import {
   SERVICE_NAME,
   SERVICE_VERSION,
@@ -18,6 +19,8 @@ import {
 import {
   parseDeleteRequest,
   parseEditRequest,
+  parseLoginStartRequest,
+  parseLoginVerifyRequest,
   parsePollCloseRequest,
   parseReactRequest,
   parseReadRequest,
@@ -37,6 +40,7 @@ interface AccountParams {
 export interface BuildServerOptions {
   adapters?: Partial<Record<Source, ChatAdapter>>;
   media?: MediaClient;
+  telegramUserClientFactory?: TelegramUserClientFactory;
 }
 
 export function buildServer(
@@ -54,6 +58,9 @@ export function buildServer(
     logger: app.log as unknown as LoggerLike,
     ...(options.adapters !== undefined ? { adapters: options.adapters } : {}),
     ...(options.media !== undefined ? { media: options.media } : {}),
+    ...(options.telegramUserClientFactory !== undefined
+      ? { telegramUserClientFactory: options.telegramUserClientFactory }
+      : {}),
   });
 
   app.setErrorHandler((error, request, reply) => {
@@ -146,6 +153,34 @@ export function buildServer(
     const accountId = requireUuid(request.params.accountId, "accountId");
     return manager.stop(accountId);
   });
+
+  // Beeper-style interactive sign-in. Split into two calls so no route ever
+  // accepts a code and a password together with an authenticated session.
+  app.post<{ Params: AccountParams }>(
+    "/accounts/:accountId/login/start",
+    async (request) => {
+      const accountId = requireUuid(request.params.accountId, "accountId");
+      const parsed = parseLoginStartRequest(request.body);
+      return manager.loginStart(accountId, parsed.credentials, parsed.source);
+    },
+  );
+
+  app.post<{ Params: AccountParams }>(
+    "/accounts/:accountId/login/verify",
+    async (request) => {
+      const accountId = requireUuid(request.params.accountId, "accountId");
+      const parsed = parseLoginVerifyRequest(request.body);
+      return manager.loginVerify(
+        accountId,
+        parsed.credentials,
+        {
+          ...(parsed.code !== undefined ? { code: parsed.code } : {}),
+          ...(parsed.password !== undefined ? { password: parsed.password } : {}),
+        },
+        parsed.source,
+      );
+    },
+  );
 
   app.get<{ Params: AccountParams }>("/accounts/:accountId/status", async (request) => {
     const accountId = requireUuid(request.params.accountId, "accountId");

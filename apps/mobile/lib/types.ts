@@ -50,6 +50,9 @@ export type CapabilityKey = keyof Capabilities;
 
 export type AccountStatus = "disconnected" | "connecting" | "connected" | "error";
 
+/** How a bridge signs in: as a bot/integration, or as the person's account. */
+export type SignInMode = "bot" | "user";
+
 /** Never contains credentials: the public API never returns them. */
 export interface BridgeAccount {
   id: string;
@@ -61,6 +64,8 @@ export interface BridgeAccount {
   capabilities: Capabilities;
   created_at: string;
   updated_at: string;
+  /** Optional: the server now tags accounts with their sign-in mode. */
+  mode?: SignInMode | null;
 }
 
 export type CredentialFieldType =
@@ -80,6 +85,8 @@ export interface CredentialField {
   help?: string | null;
   /** Only for `select` fields. */
   options?: Array<{ value: string; label: string }> | null;
+  /** `null`/absent means the field applies to both sign-in modes. */
+  when?: SignInMode | null;
 }
 
 /** Static metadata returned by `GET /sources`. */
@@ -268,6 +275,17 @@ export interface AccountCreate {
 
 export interface AccountPatch {
   display_name?: string;
+}
+
+/** Interactive login step response from `/accounts/{id}/login/*`. */
+export interface AccountLoginResult {
+  state: string;
+  detail: string | null;
+}
+
+export interface AccountLoginVerifyRequest {
+  code?: string;
+  password?: string;
 }
 
 export interface PairingQr {

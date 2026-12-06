@@ -84,8 +84,16 @@ export interface User {
   created_at: string;
 }
 
+export type KekSource = "pin" | "password";
+
 export interface VaultKdf {
   algo: "argon2id";
+  /**
+   * Secret the wrapping key is derived from. Older vaults omit this and are
+   * treated as `pin`. `password` vaults are unlocked with the account password
+   * so people do not have to remember a second secret.
+   */
+  kek_source?: KekSource;
   /** Base64-encoded Argon2id salt. */
   salt_b64: string;
   /** Memory cost in KiB. */
@@ -190,7 +198,12 @@ export interface SessionResponse {
 
 export type ChatKind = "direct" | "group" | "channel" | "unknown";
 
-/** Networks a bridge account can belong to. `local` is a legacy-only chat. */
+/**
+ * Networks a bridge account can belong to.
+ *
+ * A bridge source is a remote network that ppipac connects to. It is *not* the
+ * same thing as a chat source: a chat may also be server-local.
+ */
 export type Source =
   | "whatsapp"
   | "telegram"
@@ -200,33 +213,83 @@ export type Source =
   | "instagram"
   | "facebook";
 
+/**
+ * Where a chat or message originated.
+ *
+ * `local` is an instance-local ppipac room. It never touches a bridge or the
+ * public internet; the server fans copies out to accounts on this instance
+ * only. The server identifies these chats by a null `account_id` and an
+ * internal `remote_id` starting with `ppipac:`. See `docs/LOCAL-MESSAGING.md`.
+ */
+export type ChatSource = Source | "local";
+
+/** All bridge sources. `local` is deliberately absent: it cannot be connected. */
+export const BRIDGE_SOURCES = [
+  "whatsapp",
+  "telegram",
+  "discord",
+  "slack",
+  "matrix",
+  "instagram",
+  "facebook",
+] as const satisfies readonly Source[];
+
+/** Stable id of the instance-local room source. */
+export const LOCAL_SOURCE_ID = "local" as const satisfies ChatSource;
+
 export type AccountStatus =
   | "disconnected"
   | "connecting"
   | "connected"
   | "error";
 
-/** Feature flags advertised by a source or bridge account. */
+/**
+ * Feature flags advertised by a source, bridge account, or local room.
+ *
+ * Clients must render an action only when its flag is `true`. `false` means
+ * "not available end to end", not "the button will fail". Server-local rooms
+ * currently advertise text only: copies are plain text (attachments become an
+ * `[attachment]` placeholder), so media, reactions, replies, edits and receipts
+ * must stay off until fan-out is implemented.
+ */
 export interface Capabilities {
+  /** Send and receive readable text. */
   text: boolean;
+  /** Send images/video/audio and have the recipient receive the file. */
   media: boolean;
+  /** Send arbitrary documents and have the recipient receive the file. */
   attachments: boolean;
+  /** Add and remove reactions that other participants can see. */
   reactions: boolean;
+  /** Quote a message in a reply. */
   replies: boolean;
+  /** Reply inside a network thread. */
   threads: boolean;
+  /** Edit a message after it was delivered. */
   edits: boolean;
+  /** Delete/revoke a message after it was delivered. */
   deletes: boolean;
+  /** Create a poll that the remote network owns. */
   native_polls: boolean;
+  /** Create a ppipac-owned poll card. */
   local_polls: boolean;
+  /** Receive read receipts from other participants. */
   read_receipts: boolean;
+  /** Send and receive live typing state. */
   typing: boolean;
+  /** Receive online/offline presence. */
   presence: boolean;
+  /** Record and deliver voice notes. */
   voice: boolean;
+  /** Send stickers. */
   stickers: boolean;
+  /** Mention other participants. */
   mentions: boolean;
 }
 
 /** One field in a source's credential form; values are never returned. */
+export type SignInMode = "bot" | "user";
+
 export interface CredentialField {
   name: string;
   label: string;
@@ -235,16 +298,171 @@ export interface CredentialField {
   required: boolean;
   secret: boolean;
   help: string | null;
+  /**
+   * Sign-in mode this field belongs to. `null`/absent means the field applies
+   * to every mode. Clients filter the credential form by the selected `mode`.
+   */
+  when?: SignInMode | null;
 }
 
-/** Secret-free metadata returned by `GET /sources`. */
+/**
+ * Secret-free metadata for a source or a server-local room.
+ *
+ * `GET /sources` returns bridge sources only; the `local` entry is a built-in
+ * client fallback so local rooms behave consistently across web, mobile and
+ * desktop.
+ */
 export interface SourceMetadata {
-  id: Source;
+  id: ChatSource;
   label: string;
   capabilities: Capabilities;
   credential_fields: CredentialField[];
   docs_url: string;
 }
+
+const NO_CAPABILITIES: Capabilities = {
+  text: false,
+  media: false,
+  attachments: false,
+  reactions: false,
+  replies: false,
+  threads: false,
+  edits: false,
+  deletes: false,
+  native_polls: false,
+  local_polls: false,
+  read_receipts: false,
+  typing: false,
+  presence: false,
+  voice: false,
+  stickers: false,
+  mentions: false,
+};
+
+const FULL_CAPABILITIES: Capabilities = {
+  ...NO_CAPABILITIES,
+  text: true,
+  media: true,
+  attachments: true,
+  reactions: true,
+  replies: true,
+  threads: true,
+  edits: true,
+  deletes: true,
+  native_polls: true,
+  local_polls: true,
+  read_receipts: true,
+  typing: true,
+  presence: true,
+  voice: true,
+  stickers: true,
+  mentions: true,
+};
+
+function sourceCapabilities(
+  overrides: Partial<Capabilities> = {},
+): Capabilities {
+  return { ...FULL_CAPABILITIES, ...overrides };
+}
+
+/**
+ * The instance-local ppipac room.
+ *
+ * Copies are per-account, individually encrypted text. Attachments are reduced
+ * to `[attachment]` placeholders, and reactions, replies, edits, deletes, polls
+ * and read receipts do not fan out to other accounts. Keep this matrix honest:
+ * enabling a flag here promises the feature end to end.
+ */
+export const LOCAL_SOURCE_METADATA: SourceMetadata = {
+  id: "local",
+  label: "ppipac",
+  capabilities: {
+    ...NO_CAPABILITIES,
+    text: true,
+  },
+  credential_fields: [],
+  docs_url: "https://ppipac.dev/docs/local-messaging",
+};
+
+/**
+ * Capability-level fallback metadata, including the server-local `local` room.
+ *
+ * This is *not* the connect catalog: `GET /sources` is authoritative and never
+ * includes `local`. Credential fields are intentionally empty here; clients
+ * that need them must use the live response.
+ */
+export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
+  local: LOCAL_SOURCE_METADATA,
+  whatsapp: {
+    id: "whatsapp",
+    label: "WhatsApp",
+    capabilities: sourceCapabilities({ threads: false }),
+    credential_fields: [],
+    docs_url: "https://ppipac.dev/docs/bridges#whatsapp",
+  },
+  telegram: {
+    id: "telegram",
+    label: "Telegram",
+    capabilities: sourceCapabilities({
+      threads: false,
+      read_receipts: false,
+      presence: false,
+    }),
+    credential_fields: [],
+    docs_url: "https://ppipac.dev/docs/bridges#telegram",
+  },
+  discord: {
+    id: "discord",
+    label: "Discord",
+    capabilities: sourceCapabilities(),
+    credential_fields: [],
+    docs_url: "https://ppipac.dev/docs/bridges#discord",
+  },
+  slack: {
+    id: "slack",
+    label: "Slack",
+    capabilities: sourceCapabilities({
+      native_polls: false,
+      typing: false,
+      stickers: false,
+    }),
+    credential_fields: [],
+    docs_url: "https://ppipac.dev/docs/bridges#slack",
+  },
+  matrix: {
+    id: "matrix",
+    label: "Matrix",
+    capabilities: sourceCapabilities(),
+    credential_fields: [],
+    docs_url: "https://ppipac.dev/docs/bridges#matrix",
+  },
+  instagram: {
+    id: "instagram",
+    label: "Instagram",
+    capabilities: sourceCapabilities({
+      threads: false,
+      edits: false,
+      native_polls: false,
+      presence: false,
+      stickers: false,
+    }),
+    credential_fields: [],
+    docs_url: "https://ppipac.dev/docs/bridges#instagram",
+  },
+  facebook: {
+    id: "facebook",
+    label: "Facebook",
+    capabilities: sourceCapabilities({
+      threads: false,
+      edits: false,
+      native_polls: false,
+      presence: false,
+      stickers: false,
+    }),
+    credential_fields: [],
+    docs_url: "https://ppipac.dev/docs/bridges#facebook",
+  },
+};
 
 /** A bridge account. Credentials are never part of this payload. */
 export interface BridgeAccount {
@@ -286,9 +504,9 @@ export interface Chat {
   unread_count: number;
   archived: boolean;
   muted: boolean;
-  /** Where the chat originated. */
-  source: Source | "local";
-  /** Bridge account that owns the chat; null for legacy WhatsApp chats. */
+  /** Where the chat originated; `local` is a server-local room. */
+  source: ChatSource;
+  /** Bridge account that owns the chat; null for legacy and local chats. */
   account_id?: string | null;
   /** Product state independent of the network. */
   pinned?: boolean;
@@ -490,7 +708,7 @@ export interface Message {
   /** Network thread id (Discord/Slack/Matrix). */
   thread_id?: string | null;
   /** Denormalized source for capability-aware UI. */
-  source?: Source | "local";
+  source?: ChatSource;
   /** Bridge account that owns the message; null for legacy rows. */
   account_id?: string | null;
 }
@@ -731,7 +949,7 @@ export interface SearchChatRef {
   id: string;
   title: string;
   kind: ChatKind;
-  source: Source | (string & {});
+  source: ChatSource | (string & {});
   account_id: string | null;
 }
 

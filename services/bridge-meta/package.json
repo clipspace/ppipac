@@ -2,6 +2,7 @@
   "name": "@ppipac/bridge-meta",
   "version": "0.1.0",
   "private": true,
+  "license": "AGPL-3.0-or-later",
   "description": "Internal Meta bridge for ppipac (Facebook Messenger Pages + Instagram professional accounts)",
   "type": "module",
   "main": "dist/index.js",

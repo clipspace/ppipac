@@ -12,17 +12,25 @@ import {
   chatSourceId,
   chatAccountId,
   isMockAccount,
-  type SourceId,
+  type ChatSource,
 } from "@/lib/beta";
 import { SOURCE_LABELS } from "@/lib/capabilities";
 import { sourceOrder } from "@/lib/sources";
 import { formatRelativeTime, chatPreview, initials } from "@/lib/format";
 import { isSnoozed, formatDueTime } from "@/lib/scheduling";
 import { isApiError } from "@/lib/api";
+import { useI18n, type TranslationKey } from "@/lib/i18n";
 
 type Filter = "all" | "unread" | "archived" | "snoozed";
-type SourceFilter = SourceId | "all";
+type SourceFilter = ChatSource | "all";
 type AccountFilter = string | "all";
+
+const FILTER_LABELS: Record<Filter, TranslationKey> = {
+  all: "chat.filterAll",
+  unread: "chat.filterUnread",
+  snoozed: "chat.filterSnoozed",
+  archived: "chat.filterArchived",
+};
 
 interface ChatListProps {
   chats: Chat[];
@@ -53,6 +61,7 @@ export function ChatList({
   className = "",
 }: ChatListProps) {
   const { accounts } = useConnections();
+  const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
@@ -70,7 +79,7 @@ export function ChatList({
     error !== null && isApiError(error) && error.kind === "server_unreachable";
 
   const sourceOptions = useMemo(() => {
-    const present = new Set<SourceId>();
+    const present = new Set<ChatSource>();
     for (const chat of chats) present.add(chatSourceId(chat));
     for (const account of accounts) present.add(account.source);
     return [...present].sort((a, b) => sourceOrder(a) - sourceOrder(b));
@@ -149,24 +158,24 @@ export function ChatList({
   return (
     <section
       className={`flex h-full min-h-0 flex-col border-rule bg-paper-sunk md:border-r ${className}`}
-      aria-label="Conversations"
+      aria-label={t("nav.conversations")}
     >
       <div className="shrink-0 border-b border-rule px-4 pt-4 pb-2">
         <div className="flex items-baseline justify-between gap-3">
           <h2 className="text-xl font-semibold tracking-tight text-ink">
-            Conversations
+            {t("nav.conversations")}
           </h2>
           <div className="flex items-center gap-3">
             {unreadTotal > 0 ? (
               <span className="text-2xs text-moss" aria-live="polite">
-                {unreadTotal} unread
+                {t("chat.unread", { count: unreadTotal })}
               </span>
             ) : null}
             <Link
               href="/app/sources"
               className="text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
             >
-              Sources
+              {t("nav.sources")}
             </Link>
             {onOpenScheduled ? (
               <button
@@ -174,7 +183,7 @@ export function ChatList({
                 onClick={onOpenScheduled}
                 className="text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
               >
-                Later
+                {t("nav.later")}
               </button>
             ) : null}
           </div>
@@ -186,8 +195,8 @@ export function ChatList({
             type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search conversations"
-            aria-label="Search conversations"
+            placeholder={t("chat.searchPlaceholder")}
+            aria-label={t("chat.searchPlaceholder")}
             className="block w-full rounded-control border border-rule bg-paper py-2 pr-2.5 pl-8 text-xs text-ink placeholder:text-moss/80 focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
           />
         </div>
@@ -200,7 +209,7 @@ export function ChatList({
           >
             <span className="inline-flex items-center gap-1.5">
               <SearchIcon className="h-3.5 w-3.5" />
-              Search all messages
+              {t("chat.searchAllMessages")}
             </span>
             <kbd className="rounded border border-rule px-1 py-0.5">⌘K</kbd>
           </button>
@@ -213,13 +222,13 @@ export function ChatList({
               type="button"
               onClick={() => setFilter(value)}
               aria-pressed={filter === value}
-              className={`relative -mb-px min-h-9 border-b-2 px-0.5 text-xs font-medium capitalize transition-colors max-md:min-h-11 ${
+              className={`relative -mb-px min-h-9 border-b-2 px-0.5 text-xs font-medium transition-colors max-md:min-h-11 ${
                 filter === value
                   ? "border-ink text-ink"
                   : "border-transparent text-moss hover:text-ink"
               }`}
             >
-              {value}
+              {t(FILTER_LABELS[value])}
               {value === "unread" && unreadTotal > 0 ? (
                 <span className="ml-1.5 text-signal">{unreadTotal}</span>
               ) : null}
@@ -233,14 +242,14 @@ export function ChatList({
           ))}
           {accountOptions.length > 0 ? (
             <label className="ml-auto flex min-w-0 items-center gap-1.5 text-2xs text-moss">
-              <span className="sr-only">Filter by account</span>
+              <span className="sr-only">{t("chat.filterByAccount")}</span>
               <select
                 value={accountFilter}
                 onChange={(event) => setAccountFilter(event.target.value)}
                 className="max-w-[9.5rem] rounded-control border border-rule bg-paper py-1 pl-1.5 pr-6 text-2xs text-ink focus-visible:border-signal focus-visible:outline-none"
-                aria-label="Filter by account"
+                aria-label={t("chat.filterByAccount")}
               >
-                <option value="all">All accounts</option>
+                <option value="all">{t("chat.allAccounts")}</option>
                 {accountOptions.map((account) => (
                   <option key={account.id} value={account.id}>
                     {account.display_name}
@@ -255,7 +264,7 @@ export function ChatList({
         {sourceOptions.length > 0 ? (
           <div
             role="group"
-            aria-label="Filter by source"
+            aria-label={t("chat.filterBySource")}
             className="mt-2 flex gap-1 overflow-x-auto pb-1"
           >
             <button
@@ -268,7 +277,7 @@ export function ChatList({
                   : "border-rule text-moss hover:border-edge hover:text-ink"
               } max-md:min-h-11`}
             >
-              All
+              {t("chat.filterAll")}
             </button>
             {sourceOptions.map((source) => {
               const count = chats.filter((chat) => chatSourceId(chat) === source).length;
@@ -295,7 +304,7 @@ export function ChatList({
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         {loading ? (
-          <ul aria-label="Loading conversations" aria-busy="true">
+          <ul aria-label={t("chat.loading")} aria-busy="true">
             {[0, 1, 2, 3, 4, 5].map((row) => (
               <li key={row} className="flex gap-3 border-b border-rule/70 px-4 py-3.5">
                 <span className="skeleton h-9 w-9 shrink-0 rounded-full" />
@@ -310,51 +319,52 @@ export function ChatList({
           <div className="px-4 py-6">
             <p className="text-sm font-medium text-ink">
               {serverUnreachable
-                ? "The server cannot be reached."
-                : "Conversations could not load."}
+                ? t("chat.serverUnreachableTitle")
+                : t("chat.loadFailedTitle")}
             </p>
             <p className="mt-1 text-xs leading-5 text-moss">
               {serverUnreachable
-                ? "Check that the ppipac server is running, then try again."
+                ? t("chat.serverUnreachableBody")
                 : error.message}
             </p>
             <Button variant="secondary" size="sm" className="mt-3" onClick={onRetry}>
-              Try again
+              {t("common.tryAgain")}
             </Button>
           </div>
         ) : chats.length === 0 ? (
           <div className="px-4 py-6">
-            <p className="text-sm font-medium text-ink">No conversations yet.</p>
+            <p className="text-sm font-medium text-ink">
+              {t("chat.noChatsTitle")}
+            </p>
             <p className="mt-1 text-xs leading-5 text-moss">
-              Connect WhatsApp, Telegram, Discord, Slack, Matrix, Instagram, or
-              Facebook. Each source appears here with its own badge.
+              {t("chat.noChatsBody")}
             </p>
             <Link
               href="/app/sources"
               className="mt-3 inline-flex min-h-9 items-center rounded-control border border-edge px-2.5 text-xs font-medium text-ink hover:bg-paper-sunk"
             >
-              Connect a source
+              {t("chat.connectSource")}
             </Link>
           </div>
         ) : visible.length === 0 ? (
           <div className="px-4 py-6">
             <p className="text-sm font-medium text-ink">
               {filter === "unread"
-                ? "Nothing unread."
+                ? t("chat.nothingUnread")
                 : filter === "archived"
-                  ? "Nothing archived."
+                  ? t("chat.nothingArchived")
                   : filter === "snoozed"
-                    ? "Nothing snoozed."
-                    : "No conversations match."}
+                    ? t("chat.nothingSnoozed")
+                    : t("chat.noMatches")}
             </p>
             <p className="mt-1 text-xs leading-5 text-moss">
               {filter === "unread"
-                ? "Every conversation in this filter has been read."
+                ? t("chat.nothingUnreadBody")
                 : filter === "archived"
-                  ? "Archived conversations stay here until you unarchive them."
+                  ? t("chat.nothingArchivedBody")
                   : filter === "snoozed"
-                    ? "Snooze a conversation from its details to park it here."
-                    : `Nothing here matches “${query.trim()}”.`}
+                    ? t("chat.nothingSnoozedBody")
+                    : t("chat.noMatchesBody", { query: query.trim() })}
             </p>
             <Button
               variant="quiet"
@@ -367,7 +377,7 @@ export function ChatList({
                 setAccountFilter("all");
               }}
             >
-              Clear search and filters
+              {t("chat.clearFilters")}
             </Button>
           </div>
         ) : (
@@ -426,20 +436,29 @@ export function ChatList({
                           </span>
                         ) : null}
                         {chat.archived ? (
-                          <span className="text-2xs text-moss">· Archived</span>
+                          <span className="text-2xs text-moss">
+                            · {t("chat.archived")}
+                          </span>
                         ) : null}
                         {chat.muted ? (
-                          <span className="text-2xs text-moss">· Muted</span>
+                          <span className="text-2xs text-moss">
+                            · {t("chat.muted")}
+                          </span>
                         ) : null}
                         {chat.snoozed_until && isSnoozed(chat, nowMs) ? (
                           <span className="min-w-0 truncate text-2xs text-moss">
-                            · Snoozed until {formatDueTime(chat.snoozed_until)}
+                            ·{" "}
+                            {t("chat.snoozedUntil", {
+                              time: formatDueTime(chat.snoozed_until),
+                            })}
                           </span>
                         ) : null}
                         {chat.unread_count > 0 ? (
                           <span
                             className="ml-auto inline-flex min-h-4 min-w-4 items-center justify-center bg-signal px-1 text-2xs leading-4 font-semibold text-paper"
-                            aria-label={`${chat.unread_count} unread`}
+                            aria-label={t("chat.unread", {
+                              count: chat.unread_count,
+                            })}
                           >
                             {chat.unread_count > 99 ? "99+" : chat.unread_count}
                           </span>
@@ -462,7 +481,7 @@ export function ChatList({
                         size="sm"
                         onClick={() => void onUnsnooze(chat)}
                       >
-                        Unsnooze
+                        {t("chat.unsnooze")}
                       </Button>
                     </div>
                   ) : null}

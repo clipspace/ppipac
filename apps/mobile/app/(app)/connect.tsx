@@ -224,8 +224,8 @@ export default function ConnectScreen() {
               <QRCode
                 value={qr.qr}
                 size={qrSize}
-                color={colors.ink}
-                backgroundColor={colors.paper}
+                color={colors.paper}
+                backgroundColor={colors.ink}
                 ecl="M"
               />
             </Animated.View>
@@ -301,8 +301,8 @@ const styles = StyleSheet.create({
   qrFrame: {
     padding: 18,
     borderWidth: 1,
-    borderColor: colors.rule,
-    backgroundColor: colors.paper,
+    borderColor: colors.edge,
+    backgroundColor: colors.ink,
   },
   countdown: {
     flexDirection: "row",

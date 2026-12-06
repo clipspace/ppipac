@@ -775,6 +775,11 @@ fn validate_vault(mode: StorageMode, vault: Option<Vault>) -> Result<Vault, AppE
             if kdf.algo != "argon2id" {
                 return Err(AppError::bad_request("vault KDF must be argon2id"));
             }
+            if let Some(source) = kdf.kek_source.as_deref() {
+                if source != "pin" && source != "password" {
+                    return Err(AppError::bad_request("vault KDF source is not supported"));
+                }
+            }
             let salt = crypto::b64_decode(&kdf.salt_b64)
                 .map_err(|_| AppError::bad_request("vault salt is not valid base64"))?;
             if salt.len() != SALT_LEN {
@@ -830,6 +835,7 @@ mod tests {
             version: 1,
             kdf: VaultKdf {
                 algo: "argon2id".to_owned(),
+                kek_source: None,
                 salt_b64: crypto::b64_encode(&[7_u8; 16]),
                 m_cost: 65_536,
                 t_cost: 3,

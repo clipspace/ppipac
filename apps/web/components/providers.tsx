@@ -29,20 +29,18 @@ import {
   bytesToBase64,
   createVault,
   unlockVault,
+  vaultKekSource,
   VaultUnlockError,
   zeroize,
   type CreatedVault,
 } from "@/lib/crypto";
-import {
-  normalizePublicUrl,
-  parseMaxUsers,
-  REGISTRATION_CLOSED_MESSAGE,
-} from "@/lib/instance";
+import { normalizePublicUrl, parseMaxUsers } from "@/lib/instance";
 import {
   clearStoredSession,
   readStoredSession,
   writeStoredSession,
 } from "@/lib/storage";
+import { translate, useI18n, type TranslationKey } from "@/lib/i18n";
 import { ToastProvider, useToast } from "@/components/ui/toast";
 import { InstanceProvider } from "@/components/instance-provider";
 import { RealtimeProvider } from "@/components/realtime-provider";
@@ -80,6 +78,8 @@ interface LoginResult {
 
 interface AuthContextValue extends AuthState {
   storageMode: StorageMode | null;
+  /** `password` when the vault is wrapped with the account password. */
+  kekSource: "pin" | "password" | null;
   register: (input: RegisterInput) => Promise<LoginResult>;
   setup: (input: SetupInput) => Promise<LoginResult>;
   login: (username: string, password: string) => Promise<LoginResult>;
@@ -126,18 +126,23 @@ export function Providers({ children }: { children: React.ReactNode }) {
 async function prepareVault(
   username: string,
   mode: StorageMode,
+  password: string,
   pin?: string,
 ): Promise<{ vault: Vault; created: CreatedVault | null }> {
   if (mode !== "encrypted") {
     return { vault: { version: 1, mode: "plain" }, created: null };
   }
-  if (!pin) throw new Error("Choose a vault PIN.");
-  const created = await createVault(username, pin);
+  // The account password is the default vault secret; a separate PIN stays
+  // available for callers that still pass one.
+  const created = pin
+    ? await createVault(username, pin, undefined, "pin")
+    : await createVault(username, password, undefined, "password");
   return { vault: created.vault, created };
 }
 
 function AuthProvider({ children }: { children: React.ReactNode }) {
   const { pushToast } = useToast();
+  const { t } = useI18n();
   const [state, setState] = useState<AuthState>({
     status: "loading",
     user: null,
@@ -186,11 +191,11 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     commit(SIGNED_OUT);
     if (shouldNotify) {
       pushToast({
-        message: "Your session ended. Sign in again.",
+        message: t("auth.sessionEnded"),
         tone: "error",
       });
     }
-  }, [clearLocal, commit, pushToast]);
+  }, [clearLocal, commit, pushToast, t]);
 
   const serverLocked = useCallback(() => {
     const current = stateRef.current;
@@ -205,11 +210,11 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     if (now - lastLockNoticeRef.current > 2000) {
       lastLockNoticeRef.current = now;
       pushToast({
-        message: "The vault is locked. Unlock to read and send messages.",
+        message: t("auth.vaultLockedNotice"),
         tone: "info",
       });
     }
-  }, [commit, persist, pushToast]);
+  }, [commit, persist, pushToast, t]);
 
   const serverUnlocked = useCallback(() => {
     const current = stateRef.current;
@@ -318,8 +323,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
         commit(next);
         persist(next);
         pushToast({
-          message:
-            "The server cannot be reached. Showing your last session; actions will retry when it is back.",
+          message: t("auth.serverUnreachable"),
           tone: "error",
         });
       });
@@ -327,7 +331,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [clearLocal, commit, invalidateSession, persist, pushToast]);
+  }, [clearLocal, commit, invalidateSession, persist, pushToast, t]);
 
   const establishSession = useCallback(
     async (
@@ -361,14 +365,13 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
       } catch {
         zeroize(created.dek);
         pushToast({
-          message:
-            "Account created, but the vault was not unlocked automatically. Unlock with your PIN.",
+          message: t("auth.autoUnlockFailed"),
           tone: "error",
         });
         return { locked: true };
       }
     },
-    [commit, persist, pushToast],
+    [commit, persist, pushToast, t],
   );
 
   const register = useCallback(
@@ -377,6 +380,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
       const { vault, created } = await prepareVault(
         username,
         input.mode,
+        input.password,
         input.pin,
       );
 
@@ -419,6 +423,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
       const { vault, created } = await prepareVault(
         username,
         input.mode,
+        input.password,
         input.pin,
       );
 
@@ -457,19 +462,50 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
   const login = useCallback(
     async (username: string, password: string): Promise<LoginResult> => {
       const result = await api.login({ username: username.trim(), password });
-      const locked =
-        result.user.storage_mode === "encrypted" ||
+      const encrypted =
+        result.user.storage_mode === "encrypted" &&
         result.vault?.mode === "encrypted";
       const next: AuthState = {
-        status: locked ? "locked" : "unlocked",
+        status: encrypted ? "locked" : "unlocked",
         user: result.user,
         token: result.token,
         vault: result.vault ?? null,
-        locked,
+        locked: encrypted,
       };
       commit(next);
       persist(next);
-      return { locked };
+      if (!encrypted || !result.vault || result.vault.mode !== "encrypted") {
+        return { locked: false };
+      }
+
+      if (vaultKekSource(result.vault) === "password") {
+        // Password-wrapped vaults unlock from the password that was just
+        // typed; the unlock page is only needed after a tab reload.
+        try {
+          const dek = await unlockVault(
+            result.vault,
+            password,
+            result.user.username,
+          );
+          try {
+            await api.unlock(bytesToBase64(dek));
+          } catch (error) {
+            zeroize(dek);
+            throw error;
+          }
+          zeroize(dekRef.current);
+          dekRef.current = dek;
+          const unlocked: AuthState = { ...next, status: "unlocked", locked: false };
+          commit(unlocked);
+          persist(unlocked);
+          return { locked: false };
+        } catch (error) {
+          if (isApiError(error) && error.status === 401) invalidateSession();
+          return { locked: true };
+        }
+      }
+
+      return { locked: true };
     },
     [commit, persist],
   );
@@ -477,7 +513,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
   const unlock = useCallback(
     async (pin: string): Promise<void> => {
       const current = stateRef.current;
-      if (!current.user) throw new Error("Sign in again to fetch your vault.");
+      if (!current.user) throw new Error(t("auth.signInAgainVault"));
       if (current.user.storage_mode === "plain") {
         const next: AuthState = { ...current, status: "unlocked", locked: false };
         commit(next);
@@ -485,7 +521,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       if (!current.vault || current.vault.mode !== "encrypted") {
-        throw new Error("This tab has no vault to unlock. Sign in again.");
+        throw new Error(t("auth.noVaultInTab"));
       }
 
       let dek: Uint8Array;
@@ -495,8 +531,8 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
         if (error instanceof VaultUnlockError) {
           throw new Error(
             error.code === "wrong_pin" || error.code === "verifier_mismatch"
-              ? "That PIN did not unlock the vault."
-              : "The stored vault could not be read.",
+              ? t("auth.wrongPin")
+              : t("auth.unreadableVault"),
           );
         }
         throw error;
@@ -512,12 +548,10 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
           } catch (sessionError) {
             if (isApiError(sessionError) && sessionError.status === 401) {
               invalidateSession();
-              throw new Error("Your session ended. Sign in again.");
+              throw new Error(t("auth.sessionEnded"));
             }
           }
-          throw new Error(
-            "The server rejected the unlocked key. Check the PIN and try again.",
-          );
+          throw new Error(t("auth.serverRejectedKey"));
         }
         throw error;
       }
@@ -528,7 +562,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
       commit(next);
       persist(next);
     },
-    [commit, persist],
+    [commit, persist, t],
   );
 
   const lock = useCallback(async () => {
@@ -541,8 +575,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       pushToast({
-        message:
-          "Locked on this device, but the server did not confirm the lock. Check the connection.",
+        message: t("auth.lockNotConfirmed"),
         tone: "error",
       });
     }
@@ -552,7 +585,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     const next: AuthState = { ...current, status: "locked", locked: true };
     commit(next);
     persist(next);
-  }, [commit, invalidateSession, persist, pushToast]);
+  }, [commit, invalidateSession, persist, pushToast, t]);
 
   const logout = useCallback(async () => {
     try {
@@ -565,10 +598,16 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     commit(SIGNED_OUT);
   }, [clearLocal, commit]);
 
+  const kekSource = useMemo<"pin" | "password" | null>(() => {
+    if (!state.vault || state.vault.mode !== "encrypted") return null;
+    return vaultKekSource(state.vault);
+  }, [state.vault]);
+
   const value = useMemo<AuthContextValue>(
     () => ({
       ...state,
       storageMode: state.user?.storage_mode ?? null,
+      kekSource,
       register,
       setup,
       login,
@@ -582,6 +621,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       state,
+      kekSource,
       register,
       setup,
       login,
@@ -599,16 +639,20 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
 }
 
 /** A short, specific error line for auth forms. */
-export function authErrorMessage(error: unknown): string {
+export function authErrorMessage(
+  error: unknown,
+  localize?: (key: TranslationKey) => string,
+): string {
+  const tr = localize ?? ((key: TranslationKey) => translate("en", key));
   if (error instanceof ApiError) {
     if (error.status === 401) {
-      return "The username or password did not match.";
+      return tr("auth.badCredentials");
     }
     if (error.status === 403 && error.code === "registration_closed") {
-      return REGISTRATION_CLOSED_MESSAGE;
+      return tr("auth.registrationClosedHint");
     }
     return error.displayMessage;
   }
   if (error instanceof Error) return error.message;
-  return "That did not work. Try again.";
+  return tr("auth.genericError");
 }

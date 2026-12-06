@@ -14,6 +14,7 @@ import type { Chat, MessageKind, SearchResponse } from "@ppipac/contracts";
 import { SearchIcon, StarIcon } from "@/components/ui/icons";
 import { api, isApiError } from "@/lib/api";
 import { chatSourceId, type SourceId } from "@/lib/beta";
+import { SOURCE_LABELS } from "@/lib/capabilities";
 import { messageSnippet } from "@/lib/format";
 
 interface CommandPaletteProps {
@@ -334,7 +335,7 @@ export function CommandPalette({ open, onOpenChange, chats }: CommandPaletteProp
         role="dialog"
         aria-modal="true"
         aria-label="Search messages and conversations"
-        className="flex w-full max-w-[42rem] flex-col overflow-hidden rounded-control border border-edge bg-paper shadow-[0_24px_80px_-24px_rgba(10,18,12,0.55)]"
+        className="flex w-full max-w-[42rem] flex-col overflow-hidden rounded-card border border-edge bg-paper"
       >
         <div className="flex items-center gap-2 border-b border-rule px-3 py-2">
           <SearchIcon className="h-4 w-4 shrink-0 text-moss" />
@@ -458,7 +459,7 @@ export function CommandPalette({ open, onOpenChange, chats }: CommandPaletteProp
                 <>
                   <span className="truncate text-sm text-ink">{item.chat.title}</span>
                   <span className="shrink-0 text-2xs text-moss">
-                    {chatSourceId(item.chat)}
+                    {SOURCE_LABELS[chatSourceId(item.chat)]}
                   </span>
                 </>
               );

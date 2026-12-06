@@ -1,12 +1,19 @@
 # ppipac beta brand
 
 The beta identity for ppipac: a self-hosted switchboard for correspondence.
-Paper, ink, signal. One desk, many lines.
+Racing green, cream, brass. One desk, many lines.
+
+The mark is two lowercase p's read as a pair of spectacles and bent from one
+continuous paperclip wire: two round bowls become lenses, the p descenders
+become free arms, and a loop between them is the paperclip's inner coil. The
+same wire also reads as the bridge of the glasses. Spectacles are how ppipac
+reads correspondence: close, steady, and made for looking at one thing at a
+time. A paperclip is how it holds the line.
 
 This folder is the source of truth for the mark, the source port tags, the
-interaction marks, and the token values. The web app is **not** edited by this
-work; the UI agent can consume the files from `apps/web/public/brand/` and the
-values in `tokens.css`.
+interaction marks, and the token values. The web app consumes a generated
+mirror from `apps/web/public/brand/`; the mobile and desktop apps consume the
+same PNGs. Do not edit the copies.
 
 Read `docs/DESIGN-LANGUAGE.md` for the full system: palette, type, layout,
 status, voice messages, view-once, deleted archives, polls, statuses, channels,
@@ -19,15 +26,19 @@ A **port** is the unit of the identity.
 - A filled square is a live line. A hollow square is an absent line. A
   half-filled square is in between. A cross is an error. A dashed square is
   local, provisional, or archived.
-- The wordmark's i-dot is a square port. It is the only amber mark in the
+- The wordmark's i-dot is a square port. It is the only brass mark in the
   wordmark.
-- The compact mark is a P whose bowl terminates in a square port: a patch cord
-  plugged into the desk.
+- The compact mark is two p's bent from one paperclip wire and read as
+  spectacles. The bowl of each p is a round lens; the descenders are the free
+  arms; the loop between them is both the bridge and the paperclip's inner
+  coil.
+- The bridge loop is the mark's one lamp. In one-colour work it takes the ink.
 - Source badges are port tags, not network logos.
 - Status is a labelled circuit, not a row of coloured dots.
 
-The amber square is the **one lamp**. It appears on the live port, the unread
-count, the active source, and the focus ring. It is not decoration.
+The brass loop is the **one lamp**. It appears on the live port, the unread
+count, the active source, the focus ring, and as the bridge loop of the
+spectacles. It is not decoration.
 
 ## Files
 
@@ -37,22 +48,23 @@ brand/
                                  source tags, voice, polls, threads, states
   README.md                      this file
   brand-sheet.svg / .png         one-page visual reference
+  render.mjs                     regenerates every PNG and the app copies
   logo/
-    ppipac-wordmark.svg          primary, ink + signal i-dot
-    ppipac-wordmark-light.svg    for spine/dark grounds
+    ppipac-wordmark.svg          primary, racing green + brass i-dot
+    ppipac-wordmark-light.svg    for racing-green/dark grounds
     ppipac-wordmark-mono.svg     currentColor, one-colour work
-    ppipac-mark.svg              P + port, ink + signal
-    ppipac-mark-light.svg        for dark grounds
+    ppipac-mark.svg              two p's as paperclip spectacles, green wire + brass loop
+    ppipac-mark-light.svg        for dark grounds, brass wire + cream loop
     ppipac-mark-mono.svg         currentColor
-    ppipac-mark-construction.svg grid and proportions
+    ppipac-mark-construction.svg grid, lens radii, stroke and the single-wire route
     ppipac-lockup.svg            app tile + wordmark, horizontal
     ppipac-lockup-light.svg      same, light wordmark
     ppipac-lockup-stacked.svg    tile above wordmark, for splash/store
-    ppipac-app-icon.svg          rounded app tile
+    ppipac-app-icon.svg          rounded racing-green app tile
     ppipac-app-icon-square.svg   full-bleed, no rounded corners
-    ppipac-app-icon-light.svg    paper tile, ink P
+    ppipac-app-icon-light.svg    cream tile, racing-green spectacles
     ppipac-app-icon-mono.svg     transparent single-colour
-    favicon.svg                  paper tile, dark-mode media query
+    favicon.svg                  cream tile, dark-mode media query
     android-adaptive-foreground.svg
     android-adaptive-background.svg
   app/
@@ -101,28 +113,41 @@ and app-icon files. It does not include the brand sheet or construction file.
 ### Primary wordmark
 
 Use the wordmark when the product name needs to be read. It is lowercase
-`ppipac`, set in Familjen Grotesk Bold with tight spacing. The i-dot is a square
-port and is signal amber in the primary version.
+`ppipac`, set in the product's geometric display cut (outlined from Familjen
+Grotesk) with tight spacing. The i-dot is a square port and is brass in the
+primary version.
+
+The web app loads Bricolage Grotesque for display and Instrument Sans for
+interface text through `next/font/google`. The wordmark itself is never live
+text: use the outlined SVG so the spacing and square dot stay intact.
 
 - Clear space: the height of the square i-dot on every side.
 - Minimum width: 120 px digital, 30 mm print. Below that, use the compact mark.
-- On paper, use `ppipac-wordmark.svg`. On spine, use
+- On cream grounds, use `ppipac-wordmark.svg`. On racing green, use
   `ppipac-wordmark-light.svg`. For one-colour work, use
   `ppipac-wordmark-mono.svg` and set `color`.
-- The wordmark is already outlined. Do not retype it in Familjen or any other
-  face; the spacing and square dot are part of the mark.
+- The wordmark is already outlined. Do not retype it in Bricolage, Familjen, or
+  any other face; the spacing and square dot are part of the mark.
 
 ### Compact mark
 
-Use the P when the name is already known: favicon, app icon, avatar slot,
-loading state, small chrome.
+Use the spectacles when the name is already known: favicon, app icon, avatar
+slot, loading state, small chrome.
 
-- Clear space: half the port square (5/64 of the mark height) on every side.
+- The mark is one continuous wire: free arm, 1½-turn lens loop, bridge loop,
+  second lens loop, free arm. The construction sheet traces the route.
+- Clear space: one bridge-loop height (8/64 of the artboard) on every side.
 - Minimum size: 16 px digital, 5 mm print.
-- `ppipac-mark.svg` is ink + signal. `ppipac-mark-light.svg` is for dark
-  grounds. `ppipac-mark-mono.svg` is currentColor.
-- The port square is not a notification badge. Do not move it, shrink it below
-  the construction, or replace it with a circle.
+- `ppipac-mark.svg` is racing-green wire with a brass bridge loop.
+  `ppipac-mark-light.svg` is brass wire with a cream bridge loop, for dark
+  grounds. `ppipac-mark-mono.svg` is currentColor, bridge included.
+- The two p's must stay paired. The bridge loop is the paperclip's inner coil
+  and the port that makes them spectacles; do not remove it, square it off, or
+  replace it with a circle.
+- Keep both lens counters open. Do not fill them, add pupils or reflections,
+  or turn the bowls into speech bubbles.
+- The free arms are part of the glyph. Do not shorten or remove them. They are
+  the paperclip's free ends as well as the p descenders.
 
 ### Lockup
 
@@ -135,37 +160,44 @@ splash, docs cover, press.
   square-ish (splash, store listing, merchandise).
 - `ppipac-lockup-light.svg`: for dark grounds.
 - Clear space: the tile corner radius (about 21.5% of the tile) on every side.
-- Do not add a tagline inside the lockup. Set the tagline separately in Literata.
+- Do not add a tagline inside the lockup. Set the tagline separately in the
+  interface face.
 
 ### App icon
 
 - iOS: `app/ios-1024.png`. Full-bleed square, RGB, no alpha. iOS applies the
   mask. Do not pre-round it for iOS.
 - Android adaptive: `android-adaptive-foreground-432.png` (transparent) over
-  `android-adaptive-background-432.png` (spine). Keep the P inside the central
-  66% safe zone. `android-monochrome-432.png` is the themed layer.
+  `android-adaptive-background-432.png` (racing green). Keep the spectacles
+  inside the central 66% safe zone. `android-monochrome-432.png` is the themed
+  layer.
 - Web/PWA: `icon-192.png`, `icon-512.png`, `maskable-512.png`.
-- The app icon uses the same P, paper on spine, one signal port. Do not add
-  text, badges, or a second colour.
+- The app icon is a racing-green tile with brass wire and a cream bridge loop.
+  Do not add text, badges, or a second colour.
 - Minimum app icon size: 48 px. At 16-32 px use the favicon, not the full icon.
 
 ### Favicon
 
-`brand/logo/favicon.svg` and the 16/32 px PNGs are a paper tile with the ink P
-and signal port. The SVG switches to a spine tile in dark mode. If the browser
+`brand/logo/favicon.svg` and the 16/32 px PNGs are a cream tile with the
+racing-green spectacles and brass bridge loop. The SVG switches to a
+racing-green tile with brass wire and a cream loop in dark mode. If the browser
 does not support SVG favicons, serve the 32 px PNG; it is the light version and
-remains visible on dark tabs because the tile is paper.
+remains visible on dark tabs because the tile is cream.
 
 ### Don't
 
 - Don't stretch, rotate, outline, add a shadow, bevel, glow, or gradient.
 - Don't recolour the wordmark or mark outside the palette. The mono versions
   may be set in `currentColor`.
-- Don't place the wordmark on a busy photo or a tinted gradient. Use paper,
-  spine, or a flat brand colour.
+- Don't place the wordmark on a busy photo or a tinted gradient. Use cream,
+  racing green, or a flat brand colour.
 - Don't recreate the logo with live text. Use the SVGs.
-- Don't use the P as a generic bullet or a UI icon; it is the brand mark.
-- Don't put the amber square everywhere. One lamp.
+- Don't use the spectacles as a generic bullet or a UI icon; it is the brand
+  mark.
+- Don't add eyes, highlights, a nose, or a second pair of lenses.
+- Don't add a second wire, a square bridge, or a paperclip handle outside the
+  two lenses. The joke is that the glasses are the clip.
+- Don't put the brass loop everywhere. One lamp.
 - Don't use the source tags as official network logos. See trademarks below.
 
 ## Source port tags
@@ -231,14 +263,19 @@ token here and document it in `docs/DESIGN-LANGUAGE.md`.
 
 Key values:
 
-| Token | Light | Dark | Role |
-| --- | --- | --- | --- |
-| `--pp-paper` | `#E8ECE4` | `#111711` | ground |
-| `--pp-ink` | `#17211A` | `#E3E9DF` | text and rules |
-| `--pp-moss` | `#55645A` | `#A3B0A5` | metadata |
-| `--pp-signal` | `#A8500F` | `#E39A5C` | one lamp |
-| `--pp-ok` | `#2F5D45` | `#8FC9A8` | connected |
-| `--pp-spine` | `#16241B` | `#0B100C` | status column |
+| Token | Value | Role |
+| --- | --- | --- |
+| `--pp-paper` | `#131F1A` | racing-green ground |
+| `--pp-paper-raised` | `#1B2A23` | dialogs, panels, writing surface |
+| `--pp-ink` | `#F2EDE0` | cream text and rules |
+| `--pp-moss` | `#9DAA9F` | metadata, timestamps |
+| `--pp-signal` | `#D9A441` | brass: unread, focus, the one lamp |
+| `--pp-ok` | `#8FC9A8` | connected |
+| `--pp-spine` | `#0B1511` | status column |
+
+The logo uses the same three anchors: racing green `#131F1A`, cream
+`#F2EDE0`, brass `#D9A441`. On cream the wire is racing green and the bridge
+loop is brass; on racing green the wire is brass and the loop is cream.
 
 ## Web integration
 
@@ -305,9 +342,9 @@ text and cannot be translated.
 - No raster logos at sizes above 128 px. Use the SVG.
 - Keep files small: the wordmark and mark are outlined paths, not embedded
   fonts or images.
-- Fonts: Familjen Grotesk and Literata are already self-hosted in
-  `apps/web/public/fonts/` under the OFL. The brand assets do not load fonts at
-  runtime.
+- Fonts: the web client loads Bricolage Grotesque and Instrument Sans through
+  `next/font/google` (self-hosted by Next at build), with OFL texts in
+  `apps/web/public/fonts/`. The brand assets do not load fonts at runtime.
 
 ## License
 

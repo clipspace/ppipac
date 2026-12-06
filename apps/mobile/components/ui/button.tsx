@@ -25,7 +25,7 @@ const fills: Record<ButtonVariant, { backgroundColor: string; borderColor: strin
 
 const labels: Record<ButtonVariant, string> = {
   solid: colors.paper,
-  signal: "#F7F1E8",
+  signal: colors.paper,
   outline: colors.ink,
   quiet: colors.ink,
   danger: colors.danger,

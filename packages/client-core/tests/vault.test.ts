@@ -89,6 +89,33 @@ describe("vault", () => {
     expect(PIN_MIN_LENGTH).toBe(6);
   });
 
+  it("labels the secret the vault was created with", async () => {
+    const pinVault = await createVault("alice", PIN, COST);
+    expect(pinVault.vault.kdf.kek_source).toBe("pin");
+
+    const passwordVault = await createVault("alice", PIN, COST, "password");
+    expect(passwordVault.vault.kdf.kek_source).toBe("password");
+    expect(await unlockVault(passwordVault.vault, PIN, "alice")).toEqual(
+      passwordVault.dek,
+    );
+    await expect(
+      unlockVault(passwordVault.vault, "not the password", "alice"),
+    ).rejects.toMatchObject({ code: "wrong_pin" });
+  });
+
+  it("requires eight characters when the password is the source", async () => {
+    await expect(createVault("alice", "short", COST, "password")).rejects.toThrow(
+      /at least 8 characters/,
+    );
+  });
+
+  it("treats a vault without kek_source as PIN-protected", async () => {
+    const { vault, dek } = await createVault("alice", PIN, COST);
+    const legacy = JSON.parse(JSON.stringify(vault)) as typeof vault;
+    delete legacy.kdf.kek_source;
+    expect(await unlockVault(legacy, PIN, "alice")).toEqual(dek);
+  });
+
   it("refuses to create a vault with a short PIN", async () => {
     await expect(createVault("alice", "123", COST)).rejects.toThrow(
       /PIN must be at least/,

@@ -2,6 +2,7 @@
   "name": "@ppipac/whatsapp-bridge",
   "version": "0.1.0",
   "private": true,
+  "license": "AGPL-3.0-or-later",
   "description": "Internal WhatsApp bridge for ppipac (Baileys sidecar)",
   "type": "module",
   "main": "dist/index.js",

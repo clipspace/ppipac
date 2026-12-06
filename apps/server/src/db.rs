@@ -331,6 +331,16 @@ impl Database {
         })
     }
 
+    /// Every account, for instance-local rooms that fan out to all of them.
+    pub async fn list_users(&self) -> Result<Vec<User>, AppError> {
+        let rows = sqlx::query(
+            "SELECT id, username, storage_mode, role, created_at FROM users ORDER BY created_at",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(user_from_row).collect()
+    }
+
     pub async fn count_users(&self) -> Result<u32, AppError> {
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
             .fetch_one(&self.pool)

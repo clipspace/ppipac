@@ -24,7 +24,11 @@ import {
   type SourceDefinition,
   type SourceId,
 } from "@/lib/beta";
-import { resolveCapabilities, SOURCE_LABELS } from "@/lib/capabilities";
+import {
+  resolveCapabilities,
+  resolveChatCapabilities,
+  SOURCE_LABELS,
+} from "@/lib/capabilities";
 import { FALLBACK_SOURCES, mergeSourceDefinitions } from "@/lib/sources";
 import type { RealtimeEvent } from "@/lib/ws";
 
@@ -246,14 +250,15 @@ export function ConnectionsProvider({ children }: { children: React.ReactNode })
   );
 
   const capabilitiesForChat = useCallback(
-    (chat: Chat | null) =>
-      chat
-        ? resolveCapabilities(
-            chatSourceId(chat),
-            accountForChat(chat),
-            sourceById(chatSourceId(chat)),
-          )
-        : resolveCapabilities("whatsapp", null, sourceById("whatsapp")),
+    (chat: Chat | null) => {
+      const source = chat ? chatSourceId(chat) : "whatsapp";
+      const definition = source === "local" ? null : sourceById(source);
+      return resolveChatCapabilities(
+        source,
+        accountForChat(chat),
+        definition,
+      );
+    },
     [accountForChat, sourceById],
   );
 

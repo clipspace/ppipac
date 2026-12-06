@@ -1,0 +1,299 @@
+//Co-created by ai DeepSeek V4.1 Flash 1017
+import type { TranslationKey } from "./en";
+
+export const fr: Record<TranslationKey, string> = {
+  "common.appTagline":
+    "Une salle de contrôle pour les conversations sur votre machine.",
+  "common.noCloudAccount": "Aucun compte cloud.",
+  "common.noTelemetry": "Aucune télémétrie.",
+  "common.yourServer": "Votre serveur.",
+  "common.cancel": "Annuler",
+  "common.close": "Fermer",
+  "common.tryAgain": "Réessayer",
+  "common.language": "Langue",
+  "common.suggestBetterTranslation": "Proposer une meilleure traduction",
+  "common.currentText": "Texte actuel",
+  "common.suggestedTranslation": "Traduction proposée",
+  "common.openGitHubIssue": "Ouvrir un ticket GitHub",
+  "common.githubIssueNote":
+    "Ouvre un ticket GitHub prérempli. Rien n'est envoyé avant que vous ne l'envoyiez là-bas.",
+
+  "auth.signIn": "Se connecter",
+  "auth.signInLede":
+    "Utilisez le mot de passe du compte de ce serveur ppipac.",
+  "auth.username": "Nom d'utilisateur",
+  "auth.password": "Mot de passe",
+  "auth.confirmPassword": "Confirmer le mot de passe",
+  "auth.signingIn": "Connexion…",
+  "auth.createAccount": "Créer un compte",
+  "auth.createAccountLede":
+    "Ce compte vit sur votre serveur ppipac, pas dans le cloud.",
+  "auth.newHere": "Nouveau ici ?",
+  "auth.alreadyHaveAccount": "Vous avez déjà un compte ?",
+  "auth.registrationClosed": "Inscriptions fermées",
+  "auth.registrationClosedLede":
+    "Ce serveur ppipac n'accepte pas de nouveaux comptes pour le moment.",
+  "auth.registrationClosedHint":
+    "Les comptes existants peuvent toujours se connecter. Le propriétaire peut augmenter la limite dans les Réglages.",
+  "auth.goToSignIn": "Aller à la connexion",
+  "auth.unlock": "Déverrouiller",
+  "auth.unlocking": "Déverrouillage…",
+  "auth.unlockLede":
+    "Le coffre de {username} est verrouillé. Déverrouillez-le pour lire et envoyer des messages.",
+  "auth.vaultPin": "PIN du coffre",
+  "auth.accountPassword": "Mot de passe du compte",
+  "auth.pinHint":
+    "Votre PIN ne quitte jamais cet appareil. Il en dérive la clé qui protège vos messages.",
+  "auth.passwordHint":
+    "Votre mot de passe ne quitte jamais cet appareil. Il en dérive la clé qui protège vos messages.",
+  "auth.notYou": "Pas vous ? Se déconnecter",
+  "auth.signOut": "Se déconnecter",
+  "auth.signOutAndStartAgain": "Se déconnecter et recommencer",
+  "auth.noVault":
+    "Cet onglet n'a pas de coffre chiffré à déverrouiller. Reconnectez-vous pour le récupérer du serveur.",
+  "auth.lockNote":
+    "Le serveur ne garde la clé du coffre en mémoire que lorsqu'il est déverrouillé et l'oublie après le délai d'inactivité.",
+  "auth.setupTitle": "Configurer ppipac",
+  "auth.setupLede":
+    "Ce serveur n'a encore aucun compte. Créez le compte propriétaire pour terminer la configuration.",
+  "auth.publicDomain": "Domaine public",
+  "auth.maxUsers": "Utilisateurs max.",
+  "auth.ownerAccount": "Compte propriétaire",
+  "auth.setupCheckFailed":
+    "Impossible de vérifier si le serveur est déjà configuré. Vous pouvez quand même essayer.",
+  "auth.serverSection": "Ce serveur",
+  "auth.serverSectionHint":
+    "Où il est joignable et combien de comptes il accepte.",
+  "auth.publicDomainHint":
+    "L'adresse par laquelle on atteint ce serveur. En général, celle de votre navigateur.",
+  "auth.maxUsersHint":
+    "Le premier compte est le propriétaire et peut augmenter cette limite plus tard.",
+  "auth.ownerAccountHint":
+    "Utilisez un mot de passe pour vous connecter. Le coffre chiffré est protégé par le même mot de passe ; il n'y a pas de PIN séparé.",
+  "auth.passwordMin": "Au moins 8 caractères.",
+  "auth.finishSetupHint":
+    "Si cette page indique que le serveur est déjà configuré, quelqu'un a terminé avant vous. Connectez-vous avec ce compte.",
+  "auth.creatingOwnerAccount": "Création du compte propriétaire…",
+  "auth.finishSetup": "Terminer la configuration",
+  "auth.creatingOwner": "Création du propriétaire et du coffre…",
+  "auth.creatingAccount": "Création de votre compte…",
+  "auth.creatingVault": "Création de votre coffre…",
+  "auth.passwordMinError":
+    "Utilisez un mot de passe d'au moins 8 caractères.",
+  "auth.passwordsDontMatch": "Les mots de passe ne correspondent pas.",
+  "auth.usernameHint":
+    "3–64 caractères. Lettres, chiffres, points, tirets et traits de soulignement.",
+  "auth.encryptedModeNote":
+    "Les messages sont chiffrés au repos. Le mot de passe du compte déverrouille le coffre ; il n'y a pas de PIN séparé.",
+  "auth.plainModeNote":
+    "Ce compte stocke les messages sans chiffrement. Toute personne ayant accès aux fichiers du serveur peut les lire.",
+  "auth.signInAgainVault":
+    "Reconnectez-vous pour récupérer votre coffre.",
+  "auth.noVaultInTab":
+    "Cet onglet n'a pas de coffre à déverrouiller. Reconnectez-vous.",
+  "auth.wrongPin": "Ce PIN n'a pas déverrouillé le coffre.",
+  "auth.unreadableVault": "Le coffre enregistré n'a pas pu être lu.",
+  "auth.serverRejectedKey":
+    "Le serveur a refusé la clé déverrouillée. Vérifiez le PIN et réessayez.",
+  "auth.autoUnlockFailed":
+    "Compte créé, mais le coffre n'a pas été déverrouillé automatiquement. Déverrouillez-le avec le PIN.",
+  "auth.lockNotConfirmed":
+    "Verrouillé sur cet appareil, mais le serveur n'a pas confirmé le verrouillage. Vérifiez la connexion.",
+  "auth.missingCredentials": "Saisissez votre nom d'utilisateur et votre mot de passe.",
+  "auth.accountUnavailable": "Ce compte ne peut pas être ouvert pour le moment.",
+  "auth.serverNoAnswer":
+    "Le serveur n'a pas répondu. Vérifiez l'adresse et réessayez.",
+  "auth.changeServer": "Changer l'adresse du serveur",
+  "common.show": "Afficher",
+  "common.hide": "Masquer",
+  "auth.badCredentials":
+    "Le nom d'utilisateur ou le mot de passe ne correspond pas.",
+  "auth.genericError": "Cela n'a pas fonctionné. Réessayez.",
+  "auth.sessionEnded": "Votre session a pris fin. Reconnectez-vous.",
+  "auth.vaultLockedNotice":
+    "Le coffre est verrouillé. Déverrouillez-le pour lire et envoyer des messages.",
+  "auth.serverUnreachable":
+    "Le serveur est injoignable. Votre dernière session est affichée ; les actions seront réessayées à son retour.",
+  "auth.checkingServer": "Vérification du serveur…",
+  "auth.alreadySetUp":
+    "Ce serveur est déjà configuré. Redirection vers la connexion…",
+  "auth.storageQuestion": "Choisissez comment ce serveur stocke les messages.",
+  "auth.storageExplain":
+    "Le mode chiffré protège le contenu stocké. Le mode non chiffré le stocke sans protection.",
+  "auth.storageEncryptedAtRest": "Chiffré au repos",
+  "auth.storageEncryptedHint":
+    "Le mot de passe du compte dérive la clé sur cet appareil. Il n'y a pas de PIN séparé ni de récupération en cas d'oubli.",
+  "auth.storagePlainOption": "Non chiffré",
+  "auth.storagePlainHint":
+    "Toute personne pouvant lire les fichiers du serveur peut lire vos messages. Rien n'est verrouillé.",
+  "auth.storageHeading": "Stockage",
+  "auth.encrypted": "Chiffré",
+  "auth.plain": "Non chiffré",
+
+  "nav.conversations": "Conversations",
+  "nav.sources": "Sources",
+  "nav.later": "Plus tard",
+  "nav.settings": "Réglages",
+  "nav.search": "Rechercher",
+  "nav.lockNow": "Verrouiller",
+  "nav.logOut": "Se déconnecter",
+  "nav.saved": "Messages enregistrés",
+  "nav.scheduled": "Messages programmés et rappels",
+
+  "chat.unread": "{count} non lus",
+  "chat.searchPlaceholder": "Rechercher des conversations",
+  "chat.searchAllMessages": "Rechercher dans tous les messages",
+  "chat.filterAll": "Toutes",
+  "chat.filterUnread": "Non lues",
+  "chat.filterSnoozed": "Reportées",
+  "chat.filterArchived": "Archivées",
+  "chat.allAccounts": "Tous les comptes",
+  "chat.filterByAccount": "Filtrer par compte",
+  "chat.filterBySource": "Filtrer par source",
+  "chat.loading": "Chargement des conversations",
+  "chat.serverUnreachableTitle": "Le serveur est injoignable.",
+  "chat.loadFailedTitle": "Impossible de charger les conversations.",
+  "chat.serverUnreachableBody":
+    "Vérifiez que le serveur ppipac est démarré, puis réessayez.",
+  "chat.noChatsTitle": "Aucune conversation pour l'instant.",
+  "chat.noChatsBody":
+    "Connectez WhatsApp, Telegram, Discord, Slack, Matrix, Instagram ou Facebook. Chaque source apparaît ici avec son badge.",
+  "chat.connectSource": "Connecter une source",
+  "chat.nothingUnread": "Rien de non lu.",
+  "chat.nothingArchived": "Rien d'archivé.",
+  "chat.nothingSnoozed": "Rien de reporté.",
+  "chat.noMatches": "Aucune conversation ne correspond.",
+  "chat.nothingUnreadBody":
+    "Toutes les conversations de ce filtre ont été lues.",
+  "chat.nothingArchivedBody":
+    "Les conversations archivées restent ici jusqu'à leur désarchivage.",
+  "chat.nothingSnoozedBody":
+    "Reportez une conversation depuis ses détails pour la placer ici.",
+  "chat.noMatchesBody": "Rien ici ne correspond à « {query} ».",
+  "chat.clearFilters": "Effacer la recherche et les filtres",
+  "chat.archived": "Archivée",
+  "chat.muted": "En sourdine",
+  "chat.snoozedUntil": "Reportée jusqu'à {time}",
+  "chat.unsnooze": "Annuler le report",
+  "chat.filterStarred": "Suivies",
+  "chat.nothingStarred": "Aucune conversation suivie.",
+  "chat.nothingStarredBody":
+    "Suivez une conversation depuis ses détails. Les favoris sont propres à cet appareil.",
+  "chat.clearSearch": "Effacer la recherche",
+  "chat.snoozeTitle": "Reporter la conversation",
+  "chat.snoozeHint":
+    "{title} quitte la boîte de réception et revient à l'échéance.",
+
+  "composer.writeMessage": "Écrire un message",
+  "composer.editMessage": "Modifier le message",
+  "composer.messageText": "Texte du message",
+  "composer.editMessageText": "Modifier le texte du message",
+  "composer.sendMessage": "Envoyer le message",
+  "composer.saveEdit": "Enregistrer la modification",
+  "composer.cancelReply": "Annuler la réponse",
+  "composer.cancelEdit": "Annuler la modification",
+  "composer.removeAttachment": "Retirer la pièce jointe",
+  "composer.attachFile": "Joindre une photo, un fichier ou un vocal",
+  "composer.attach": "Joindre",
+  "composer.voiceNote": "Message vocal",
+  "composer.sticker": "Autocollant",
+  "composer.poll": "Sondage",
+  "composer.messageNotScheduled": "Le message n'a pas été programmé. Réessayez.",
+  "composer.attachVoice": "Joindre un message vocal",
+  "composer.sendLater": "Envoyer plus tard",
+  "composer.editNotSaved": "La modification n'a pas été enregistrée.",
+  "composer.attachFailed":
+    "La pièce jointe n'a pas été envoyée. Elle reste jointe ; réessayez.",
+  "composer.messageNotSent": "Le message n'a pas été envoyé. Réessayez.",
+
+  "settings.title": "Réglages",
+  "settings.lede":
+    "Compte, stockage et état de la salle de contrôle de ce serveur.",
+  "settings.account": "Compte",
+  "settings.storageMode": "Mode de stockage",
+  "settings.accountCreated": "Compte créé",
+  "settings.accountId": "ID du compte",
+  "settings.sessionNote":
+    "Le jeton de session vit dans le sessionStorage de cet onglet et est oublié à sa fermeture.",
+  "settings.storageAndEncryption": "Stockage et chiffrement",
+  "settings.vaultAndLock": "Coffre et verrouillage",
+  "settings.sourcesAndAccounts": "Sources et comptes",
+  "settings.openSourcesPage": "Ouvrir la page des sources",
+  "settings.dangerZone": "Zone sensible",
+  "settings.logoutBody":
+    "Se déconnecter révoque le jeton et verrouille le coffre. Les messages restent sur le serveur.",
+  "settings.logoutTitle": "Se déconnecter ?",
+  "settings.logoutDescription":
+    "Révoque le jeton de session sur le serveur et l'efface de cet onglet.",
+  "settings.logoutDetail":
+    "Les messages restent sur le serveur et le coffre se verrouille. Reconnectez-vous avec votre mot de passe puis déverrouillez à nouveau.",
+  "settings.language": "Langue",
+  "settings.languageLede":
+    "Choisissez la langue de ce navigateur. Le choix est stocké sur cet appareil.",
+  "settings.interfaceLanguage": "Langue de l'interface",
+  "settings.languageHint":
+    "Les traductions sont maintenues par la communauté. Le texte manquant s'affiche en anglais.",
+
+  "settings.encryptedNote1":
+    "Les messages et les médias sont chiffrés au repos avec une clé dérivée du mot de passe de votre coffre. Le serveur garde la clé en mémoire tant que le coffre est déverrouillé pour pouvoir synchroniser avec WhatsApp, puis la supprime après le délai d'inactivité ou lorsque vous verrouillez.",
+  "settings.encryptedNote2":
+    "Il s'agit d'un chiffrement au repos. Tant qu'il est déverrouillé, le serveur peut lire le contenu pour le synchroniser. Un système qui laisserait le serveur sans accès aurait besoin d'une autre conception de clés.",
+  "settings.encryptedNote3":
+    "Quiconque vole le coffre peut tester un mot de passe faible hors ligne. Un mot de passe plus long ou quelques mots sans rapport est plus sûr.",
+  "settings.noPasswordRecovery":
+    "Il n'y a pas de récupération de mot de passe. Le perdre, c'est perdre le contenu chiffré.",
+  "settings.plainTitle": "Ce compte stocke les messages sans chiffrement.",
+  "settings.plainBody":
+    "Toute personne pouvant lire les fichiers ou les sauvegardes du serveur peut lire vos messages et médias. C'était un choix explicite à l'inscription, pas un pis-aller.",
+  "settings.vaultLockedBody":
+    "Le coffre est verrouillé. La lecture et l'envoi restent indisponibles jusqu'à ce que vous le déverrouilliez avec votre mot de passe.",
+  "settings.vaultUnlockedBody":
+    "Le coffre est déverrouillé. Le verrouillage supprime immédiatement la clé du serveur ; le contenu en attente devient illisible jusqu'au prochain déverrouillage.",
+  "settings.vaultPlainBody":
+    "Les comptes en mode non chiffré sont toujours déverrouillés. Il n'y a pas de clé de coffre à supprimer.",
+  "settings.autoLockNote":
+    "Le serveur se verrouille automatiquement après le délai d'inactivité configuré. Le client web n'a pas de minuteur propre ; il suit l'état de verrouillage du serveur via le flux d'événements et à la requête suivante.",
+  "settings.legalAndSource": "Mentions légales et source",
+  "settings.legalBody":
+    "Ces documents sont des modèles pour la personne qui exploite cette instance. Ils ne constituent pas un conseil juridique. L'opérateur doit renseigner les coordonnées et le lien vers la source de la version exacte déployée ici.",
+  "settings.dangerTitle": "Zone dangereuse",
+  "settings.dangerBody":
+    "La déconnexion révoque le jeton de session et verrouille le coffre. Les messages restent sur le serveur. La suppression du compte n'est pas disponible dans cette version, et cette page ne prétendra pas le contraire.",
+  "settings.logOut": "Se déconnecter",
+
+  "feedback.title": "Proposer une meilleure traduction",
+  "feedback.description":
+    "Le texte actuel et votre proposition sont inclus dans un ticket GitHub. Rien n'est envoyé avant que vous ne l'envoyiez là-bas.",
+  "feedback.key": "Clé de traduction",
+  "feedback.suggestedPlaceholder":
+    "Écrivez une meilleure formulation (facultatif)",
+  "feedback.open": "Ouvrir le ticket GitHub",
+  "feedback.note": "Aucune télémétrie. Le lien ouvre seulement GitHub.",
+
+  "connections.mode": "Mode de connexion",
+  "connections.modeBot": "Bot / intégration",
+  "connections.modeUser": "Votre propre compte",
+  "connections.modeBotHint": "Agit comme un bot. Ne voit que les discussions auxquelles il est ajouté.",
+  "connections.modeUserHint": "Agit comme vous et voit ce que voit votre compte, comme Beeper.",
+  "connections.modeUnavailable": "Votre propre compte n'est pas encore disponible pour cette source. Utilisez un bot ou un jeton d'API.",
+  "connections.unofficialWarning": "Cela utilise une API non officielle. Elle peut cesser de fonctionner sans préavis, et Discord peut bannir le compte.",
+  "connections.unofficialAcknowledge": "Je comprends que cela peut casser ou faire bannir le compte.",
+  "connections.acknowledgeRequired": "Confirmez que vous comprenez le risque avant de vous connecter.",
+  "connections.login.title": "Terminer la connexion",
+  "connections.login.pending": "Le compte est enregistré. Terminez la connexion maintenant, ou annulez et reconnectez plus tard.",
+  "connections.login.sendCode": "Envoyer le code",
+  "connections.login.sendingCode": "Envoi du code…",
+  "connections.login.code": "Code de connexion",
+  "connections.login.codeHint": "Saisissez le code que Telegram a envoyé à {phone}.",
+  "connections.login.verify": "Vérifier",
+  "connections.login.verifying": "Vérification…",
+  "connections.login.password": "Mot de passe de la validation en deux étapes",
+  "connections.login.passwordHint": "La validation en deux étapes est activée. Saisissez le mot de passe de ce compte.",
+  "connections.login.connected": "Connecté. Le pont démarre.",
+  "connections.login.failed": "La connexion a échoué. Vérifiez le code et réessayez.",
+  "connections.login.codeInvalid": "Le code n'a pas été accepté. Réessayez.",
+  "connections.login.notSupported": "Cette source n'utilise pas de code interactif. Reconnectez-la avec les bons identifiants.",
+  "connections.login.retry": "Envoyer un nouveau code",
+  "connections.login.cancel": "Annuler la connexion",
+  "connections.login.abandoned": "Compte enregistré. La connexion n'a pas été terminée ; reconnectez-vous quand vous voulez.",
+};

@@ -49,8 +49,8 @@ The app already has a brand mirror at `apps/web/public/brand/`. Keep it in sync 
 
 | Source (`brand/`) | Destination (`apps/web/`) | Notes |
 |---|---|---|
-| `logo/ppipac-wordmark*.svg`, `logo/ppipac-mark*.svg`, `logo/ppipac-lockup*.svg`, `logo/ppipac-app-icon*.svg`, `logo/favicon.svg`, `logo/android-adaptive-*.svg` | `public/brand/logo/` | Web currently missing lockup-light/stacked, app-icon variants, adaptive SVGs, construction; copy if needed by docs/press pages. |
-| `app/favicon-16.png`, `app/favicon-32.png`, `app/apple-touch-icon-180.png`, `app/icon-192.png`, `app/icon-512.png`, `app/maskable-512.png`, `app/ios-1024.png` | `public/brand/app/` | Keep names stable. |
+| `logo/ppipac-wordmark*.svg`, `logo/ppipac-mark*.svg`, `logo/ppipac-lockup*.svg`, `logo/ppipac-app-icon*.svg`, `logo/favicon.svg`, `logo/android-adaptive-*.svg` | `public/brand/logo/` | `render.mjs` copies the wordmarks, marks, lockups, app-icon variants, favicon and adaptive SVGs; the construction sheet stays in `brand/` for docs. |
+| `app/favicon-16.png`, `app/favicon-32.png`, `app/apple-touch-icon-180.png`, `app/icon-192.png`, `app/icon-512.png`, `app/maskable-512.png`, `app/ios-1024.png`, `app/android-*-432.png` | `public/brand/app/` | Keep names stable. |
 | `source/*.svg` | `public/brand/source/` | Use non-label SVGs in dynamic UI; label SVGs only for static/docs. |
 | `ui/*.svg` | `public/brand/ui/` | currentColor icons. |
 | `social/og-1200x630.{svg,png}` | `public/brand/social/` | PNG referenced by metadata. |
@@ -64,14 +64,14 @@ Web code touchpoints (for web agent): `apps/web/app/layout.tsx` (metadata icons/
 |---|---|---|
 | `app/ios-1024.png` | `assets/icon.png` (replace) | Expo app icon; 1024x1024 RGB, no alpha. |
 | `app/android-adaptive-foreground-432.png` | `assets/android-icon-foreground.png` (replace) | Adaptive foreground. |
-| `app/android-adaptive-background-432.png` | `assets/android-icon-background.png` (add) OR set background color `#16241B` in app config | Prefer PNG for exact parity; color `#16241B` also matches. |
+| `app/android-adaptive-background-432.png` | `assets/android-icon-background.png` (replace) OR set background color `#131F1A` in app config | Prefer PNG for exact parity; racing green `#131F1A` also matches. |
 | `app/android-monochrome-432.png` | `assets/android-icon-monochrome.png` (replace) | Themed Android icon. |
 | `app/favicon-32.png` (or regenerate 48px) | `assets/favicon.png` (replace) | Current favicon is 48x48; regenerate from `logo/favicon.svg` if you want exact 48x48. |
 | `logo/ppipac-app-icon.svg` / `app/icon-512.png` | `assets/splash-icon.png` (replace, optional) | Keep splash simple: mark on spine/paper, no extra text. |
 | `source/source-*.svg` (non-label) | `assets/brand/source/` (add) or inline SVG components | Use with text labels in UI; do not use `-label` SVGs for localized UI. |
 | `logo/ppipac-mark.svg`, `ppipac-wordmark.svg` | `assets/brand/logo/` (add) as needed | For in-app headers/onboarding. |
 
-Mobile config touchpoints: `apps/mobile/app.json` / `app.config.*` icon/adaptiveIcon/splash/favicon paths and background color (`#16241B`).
+Mobile config touchpoints: `apps/mobile/app.json` / `app.config.*` icon/adaptiveIcon/splash/favicon paths and background color (`#131F1A`; icons sit on `#0B1511`).
 
 ### Desktop (Rust / iced) — `apps/desktop`
 
@@ -143,51 +143,31 @@ Font mapping: `font-sans`/UI = `var(--pp-font-ui)`; reading/message = `var(--pp-
 Create a single theme module (e.g. `apps/mobile/lib/theme.ts`) with the same values:
 
 ```ts
+// Dark is the only theme: a racing-green baize, cream text, one brass lamp.
 export const pp = {
-  paper: "#E8ECE4",
-  paperSunk: "#E1E7DD",
-  paperRaised: "#F2F4EE",
-  ink: "#17211A",
-  moss: "#55645A",
-  rule: "#C2CCBD",
-  edge: "#6F7F70",
-  signal: "#A8500F",
-  signalInk: "#8F3F08",
-  signalWash: "#E2DCCF",
-  ok: "#2F5D45",
-  sync: "#7A5A18",
-  warn: "#8A4B12",
-  danger: "#9B2C1F",
-  spine: "#16241B",
-  spineInk: "#E6EBDD",
-  spineSoft: "#A9B8A9",
-  spineSignal: "#F0A35F",
+  paper: "#131F1A",
+  paperSunk: "#0F1813",
+  paperRaised: "#1B2A23",
+  ink: "#F2EDE0",
+  moss: "#9DAA9F",
+  rule: "#F2EDE01A",
+  edge: "#7D8F82",
+  signal: "#D9A441",
+  signalInk: "#E5B455",
+  signalWash: "#22332B",
+  ok: "#8FC9A8",
+  sync: "#D8C07A",
+  warn: "#E0A06A",
+  danger: "#E8897D",
+  spine: "#0B1511",
+  spineInk: "#F2EDE0",
+  spineSoft: "#9DAA9F",
+  spineSignal: "#E5B455",
   radiusControl: 2,
   borderHairline: 1,
   borderStrong: 2,
   focusRing: 2,
   focusOffset: 2,
-} as const;
-
-export const ppDark = {
-  paper: "#111711",
-  paperSunk: "#0D130E",
-  paperRaised: "#172017",
-  ink: "#E3E9DF",
-  moss: "#A3B0A5",
-  rule: "#2E3B31",
-  edge: "#7C8B7C",
-  signal: "#E39A5C",
-  signalInk: "#F2B27F",
-  signalWash: "#332C1D",
-  ok: "#8FC9A8",
-  sync: "#D8B26A",
-  warn: "#E0A06A",
-  danger: "#E88978",
-  spine: "#0B100C",
-  spineInk: "#DCE5D8",
-  spineSoft: "#93A394",
-  spineSignal: "#F0A35F",
 } as const;
 ```
 
@@ -199,37 +179,37 @@ Map to `crates/app/src/theme.rs` constants (existing names already close). Recom
 
 | `--pp-*` token | Rust constant (`theme.rs`) |
 |---|---|
-| `--pp-paper` | `PAPER = 0xE8ECE4` |
-| `--pp-paper-sunk` | `PAPER_SUNK = 0xE1E7DD` |
-| `--pp-paper-raised` | `PAPER_RAISED = 0xF2F4EE` |
-| `--pp-ink` | `INK = 0x17211A` |
-| `--pp-moss` | `MOSS = 0x55645A` |
-| `--pp-rule` | `RULE = 0xC2CCBD` |
-| `--pp-edge` | `EDGE = 0x6F7F70` |
-| `--pp-signal` | `SIGNAL = 0xA8500F` |
-| `--pp-signal-wash` | `WASH` (current `0xDFE7DC`; canonical mix is `#E2DCCF` - align when touching code) |
-| `--pp-danger` | `DANGER = 0x9B2C1F` |
-| `--pp-spine` | `SPINE = 0x16241B` |
-| `--pp-spine-ink` | `SPINE_INK = 0xE6EBDD` |
-| `--pp-spine-soft` | `SPINE_SOFT = 0xA9B8A9` |
-| `--pp-spine-signal` | `SPINE_SIGNAL = 0xF0A35F` |
+| `--pp-paper` | `PAPER = 0x131F1A` |
+| `--pp-paper-sunk` | `PAPER_SUNK = 0x0F1813` |
+| `--pp-paper-raised` | `PAPER_RAISED = 0x1B2A23` |
+| `--pp-ink` | `INK = 0xF2EDE0` |
+| `--pp-moss` | `MOSS = 0x9DAA9F` |
+| `--pp-rule` | `RULE = 0xF2EDE0 @ 10%` |
+| `--pp-edge` | `EDGE = 0x7D8F82` |
+| `--pp-signal` | `SIGNAL = 0xD9A441` |
+| `--pp-signal-wash` | `WASH = 0x22332B` |
+| `--pp-danger` | `DANGER = 0xE8897D` |
+| `--pp-spine` | `SPINE = 0x0B1511` |
+| `--pp-spine-ink` | `SPINE_INK = 0xF2EDE0` |
+| `--pp-spine-soft` | `SPINE_SOFT = 0x9DAA9F` |
+| `--pp-spine-signal` | `SPINE_SIGNAL = 0xE5B455` |
 
-Add when implementing dark mode / full parity: `OK=#2F5D45/#8FC9A8`, `SYNC=#7A5A18/#D8B26A`, `WARN=#8A4B12/#E0A06A`, `SIGNAL_INK=#8F3F08/#F2B27F`, dark surface/text variants.
+The desktop theme already carries the dark palette; keep new state colours matched to `tokens.css`.
 
 Fonts (already bundled): `FamiljenGrotesk-Variable.ttf` for UI, `Literata-Variable.ttf` for reading/messages.
 
 ## Copy/paste checklist for app agents
 
 1. **Web:** import `brand/tokens.css`; replace hardcoded hex/old token values with `--pp-*` aliases; wire favicon/apple-touch/OG metadata to `/brand/...` paths; use non-label source SVGs + live text labels.
-2. **Mobile:** replace Expo icon/adaptive/monochrome/favicon assets with files from `brand/app/`; set adaptive background `#16241B`; add a `pp` theme module with token values above; render source tags as SVG + localized text.
+2. **Mobile:** replace Expo icon/adaptive/monochrome/favicon assets with files from `brand/app/`; set the adaptive background `#131F1A`; add a `pp` theme module with token values above; render source tags as SVG + localized text.
 3. **Desktop:** keep `theme.rs` values aligned to tokens; add missing state colors (`ok/sync/warn/signal-ink`) when needed; use 2px focus ring/signal, 1px rules, no shadows.
-4. **All:** keep name `ppipac` lowercase; signal amber is the one lamp (focus/active/unread/live port), not decoration; no network brand colors/logos.
+4. **All:** keep name `ppipac` lowercase; brass is the one lamp (focus/active/unread/live port), not decoration; racing green, cream and brass only; no network brand colors/logos.
 
 ## Audit notes (no code changes made outside scope)
 
 - The SVGs/PNGs in `brand/` are structurally valid and dimensions match their intended use.
 - `brand/` exports are production-ready for the requested set: mark, wordmark/lockup, app icon, favicon, social/OG, and small SVG/PNG UI/source assets.
-- Web mirror (`apps/web/public/brand/`) is missing some non-critical logo variants present in `brand/` (lockup-light/stacked, app-icon light/square/mono, android adaptive SVGs, construction). Canonical files exist in `brand/`.
-- Desktop theme currently hardcodes a light palette only and uses `WASH=0xDFE7DC` (very close to canonical light signal-wash `#E2DCCF`); align when desktop code is touched.
+- `render.mjs` now mirrors the wordmarks, marks, lockups, app-icon variants, favicon and adaptive SVGs into `apps/web/public/brand/`. The construction sheet stays in `brand/` because it uses live annotation text.
+- Desktop `theme.rs` already carries the racing-green/cream/brass palette and matches `tokens.css`.
 - `social/og-1200x630.png` was originally 3333x1750 (wrong for its filename); corrected to exact 1200x630 RGB.
 - `favicon-16.png` / `favicon-32.png` have transparent corners (expected for rounded tile); on dark browser tabs the SVG favicon is preferred (it has dark-mode styling). Keep PNG fallback.

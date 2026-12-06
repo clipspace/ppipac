@@ -2,7 +2,9 @@ import type {
   AccountStatus,
   BridgeAccount,
   CredentialField,
+  SignInMode,
   SourceDefinition,
+  SourceId,
 } from "@/lib/beta";
 import { isMockAccount } from "@/lib/beta";
 
@@ -15,11 +17,54 @@ export interface AccountFormResult {
   errors: AccountFormErrors;
 }
 
+/** The shared `mode` field is rendered as a selector, not a text input. */
+export const MODE_FIELD_NAME = "mode";
+
+/**
+ * Sources whose `user` mode is an unofficial self-bot/session. The UI asks for
+ * an explicit acknowledgement before sending these credentials.
+ */
+const UNOFFICIAL_USER_SOURCES: ReadonlySet<SourceId> = new Set<SourceId>([
+  "slack",
+  "discord",
+]);
+
+/** True when the source advertises at least one user-mode credential field. */
+export function supportsUserMode(definition: SourceDefinition): boolean {
+  return definition.credentials.some((field) => field.when === "user");
+}
+
+/**
+ * Credential fields for one sign-in mode. Fields without `when` apply to both
+ * modes. The synthetic `mode` field is never rendered: the selector owns it and
+ * the value is added to the credentials payload.
+ */
+export function fieldsForMode(
+  definition: SourceDefinition,
+  mode: SignInMode,
+): CredentialField[] {
+  return definition.credentials.filter(
+    (field) =>
+      field.name !== MODE_FIELD_NAME &&
+      (field.when === null || field.when === undefined || field.when === mode),
+  );
+}
+
+export function requiresRiskAcknowledgement(
+  definition: SourceDefinition,
+  mode: SignInMode,
+): boolean {
+  return mode === "user" && UNOFFICIAL_USER_SOURCES.has(definition.id);
+}
+
 export function initialCredentialValues(
   definition: SourceDefinition,
 ): Record<string, string> {
   const values: Record<string, string> = {};
-  for (const field of definition.credentials) values[field.name] = "";
+  for (const field of definition.credentials) {
+    if (field.name === MODE_FIELD_NAME) continue;
+    values[field.name] = "";
+  }
   return values;
 }
 
@@ -59,11 +104,12 @@ export function validateAccountForm(
   definition: SourceDefinition,
   displayName: string,
   values: Record<string, string>,
+  mode: SignInMode = "bot",
 ): AccountFormResult {
   const errors: AccountFormErrors = {};
   const credentials: Record<string, string> = {};
 
-  for (const field of definition.credentials) {
+  for (const field of fieldsForMode(definition, mode)) {
     const raw = values[field.name] ?? "";
     const problem = fieldError(field, raw);
     if (problem) {
@@ -72,6 +118,9 @@ export function validateAccountForm(
     }
     credentials[field.name] = raw.trim();
   }
+
+  // Credentials are mode-tagged so the server knows which field set this is.
+  credentials.mode = mode;
 
   const name = displayName.trim() || definition.label;
   if (name.length > 80) {

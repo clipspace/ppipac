@@ -1,38 +1,44 @@
 /**
- * The ppipac visual system, carried over from the web client.
+ * The ppipac visual system, shared with the ClipSpace showcase
+ * (clipspace-web). Racing-green ground, cream ink, one brass signal.
  *
- * Paper ground, ink text, one signal colour, fine rules instead of cards.
- * Numbers are deliberately small: mobile text scales with the OS setting.
+ * Dark is the only theme, matching the web and desktop clients. Numbers are
+ * deliberately small: mobile text scales with the OS setting.
  */
 
 import { StyleSheet } from "react-native";
 
 export const colors = {
-  paper: "#E8ECE4",
-  paperRaised: "#F2F4EE",
-  paperSunk: "#E1E7DD",
-  ink: "#17211A",
-  moss: "#55645A",
-  rule: "#C2CCBD",
-  edge: "#6F7F70",
-  signal: "#A8500F",
-  wash: "#DFE7DC",
-  danger: "#9B2C1F",
-  spine: "#16241B",
-  spineInk: "#E6EBDD",
-  spineSoft: "#A9B8A9",
-  spineSignal: "#F0A35F",
+  paper: "#131F1A",
+  paperRaised: "#1B2A23",
+  paperSunk: "#0F1813",
+  ink: "#F2EDE0",
+  moss: "#9DAA9F",
+  rule: "#F2EDE01A",
+  ruleStrong: "#F2EDE033",
+  edge: "#7D8F82",
+  signal: "#D9A441",
+  wash: "#22332B",
+  danger: "#E8897D",
+  spine: "#0B1511",
+  spineInk: "#F2EDE0",
+  spineSoft: "#9DAA9F",
+  spineSignal: "#E5B455",
   transparent: "transparent",
 } as const;
 
+/** Bricolage Grotesque for display, Instrument Sans for UI and reading. */
 export const fonts = {
-  ui: "FamiljenGrotesk_400Regular",
-  uiMedium: "FamiljenGrotesk_500Medium",
-  uiSemibold: "FamiljenGrotesk_600SemiBold",
-  uiBold: "FamiljenGrotesk_700Bold",
-  reading: "Literata_400Regular",
-  readingItalic: "Literata_400Regular_Italic",
-  readingMedium: "Literata_500Medium",
+  display: "BricolageGrotesque_600SemiBold",
+  displayBold: "BricolageGrotesque_700Bold",
+  displayRegular: "BricolageGrotesque_400Regular",
+  ui: "InstrumentSans_400Regular",
+  uiMedium: "InstrumentSans_500Medium",
+  uiSemibold: "InstrumentSans_600SemiBold",
+  uiBold: "InstrumentSans_700Bold",
+  reading: "InstrumentSans_400Regular",
+  readingItalic: "InstrumentSans_400Regular_Italic",
+  readingMedium: "InstrumentSans_500Medium",
 } as const;
 
 export const type = {
@@ -56,7 +62,8 @@ export const space = {
 } as const;
 
 export const radius = {
-  control: 2,
+  control: 6,
+  card: 12,
   sheet: 16,
 } as const;
 

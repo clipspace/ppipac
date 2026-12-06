@@ -46,6 +46,7 @@ import type {
 
 import { getCachedServerUrl } from "./settings";
 import {
+  loginErrorText,
   normalizeAccounts,
   normalizeChat,
   normalizeMessage,
@@ -55,6 +56,8 @@ import {
 } from "./beta";
 import type {
   AccountCreate,
+  AccountLoginResult,
+  AccountLoginVerifyRequest,
   AccountPatch,
   AccountsResponse,
   BootstrapPayload,
@@ -161,6 +164,20 @@ async function accountAction(
   return normalizeAccounts([(raw as { account?: BridgeAccount }).account ?? raw])[0] ?? null;
 }
 
+function normalizeLoginResult(raw: unknown): AccountLoginResult {
+  const record =
+    raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+  const state = typeof record?.state === "string" ? record.state : "";
+  if (!state) {
+    throw new ApiError(500, "invalid_response", "Login response was invalid");
+  }
+  const detail =
+    typeof record?.detail === "string" && record.detail.trim()
+      ? record.detail
+      : null;
+  return { state, detail };
+}
+
 /**
  * Older servers answer 404/405/501 for beta endpoints that have not shipped
  * yet (for example `/sources` and `/accounts` on a phase-1 server).
@@ -182,6 +199,8 @@ export function describeError(error: unknown): string {
         ? "The server did not answer in time."
         : "The server cannot be reached.";
     }
+    const loginMessage = loginErrorText(error.code, error.status, error.message);
+    if (loginMessage) return loginMessage;
     switch (error.code) {
       case "unsupported_capability":
         return "This source does not support that action.";
@@ -675,6 +694,30 @@ export const api = {
 
   logoutAccount: (id: string): Promise<BridgeAccount | null> =>
     accountAction(id, "logout"),
+
+  /** Start an interactive login; 409 `login_not_supported` when N/A. */
+  startAccountLogin: async (id: string): Promise<AccountLoginResult> => {
+    const raw = await guarded(() =>
+      requireClient().post<unknown>(
+        `${API}/accounts/${encodeURIComponent(id)}/login/start`,
+        {},
+      ),
+    );
+    return normalizeLoginResult(raw);
+  },
+
+  verifyAccountLogin: async (
+    id: string,
+    body: AccountLoginVerifyRequest,
+  ): Promise<AccountLoginResult> => {
+    const raw = await guarded(() =>
+      requireClient().post<unknown>(
+        `${API}/accounts/${encodeURIComponent(id)}/login/verify`,
+        body,
+      ),
+    );
+    return normalizeLoginResult(raw);
+  },
 
   /* ------------------------------------------------------- polls/threads */
 

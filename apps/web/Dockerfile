@@ -11,6 +11,8 @@ RUN npm ci
 
 COPY apps/web ./apps/web
 COPY packages/contracts ./packages/contracts
+# The legal pages render docs/legal/*.md at build time.
+COPY docs/legal ./docs/legal
 
 ARG NEXT_PUBLIC_API_URL=http://localhost:8080
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL

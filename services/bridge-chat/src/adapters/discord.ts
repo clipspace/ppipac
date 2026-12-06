@@ -31,6 +31,13 @@ import { BaseChatSession, chatRef, type AdapterContext, type ChatAdapter } from 
 
 const DISCORD_API_BASE = "https://discord.com/api/v10";
 const DISCORD_GATEWAY_URL = "wss://gateway.discord.gg";
+/**
+ * User sessions must not identify as a bot application. A normal browser
+ * User-Agent is expected by the unofficial self-bot endpoint.
+ */
+const DISCORD_USER_AGENT =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+const DISCORD_BOT_USER_AGENT = "ppipac-bridge-chat/0.1";
 
 export interface DiscordMediaDescriptor {
   url: string;
@@ -242,13 +249,21 @@ interface DiscordChannelInfo {
   recipients: string[];
 }
 
-class DiscordApi {
-  private readonly token: string;
-  private readonly base: string;
+interface DiscordApiOptions {
+  /** Bot mode sends `Authorization: Bot <token>`; user mode sends the raw token. */
+  bot?: boolean;
+  userAgent?: string;
+}
 
-  constructor(token: string, base: string) {
-    this.token = token;
+class DiscordApi {
+  private readonly base: string;
+  private readonly authHeader: string;
+  private readonly userAgent: string;
+
+  constructor(token: string, base: string, options: DiscordApiOptions = {}) {
     this.base = base.replace(/\/+$/, "");
+    this.authHeader = options.bot === false ? token : `Bot ${token}`;
+    this.userAgent = options.userAgent ?? DISCORD_BOT_USER_AGENT;
   }
 
   async call<T>(
@@ -263,8 +278,8 @@ class DiscordApi {
       response = await fetch(`${this.base}${path}`, {
         method,
         headers: {
-          authorization: `Bot ${this.token}`,
-          "user-agent": "ppipac-bridge-chat/0.1",
+          authorization: this.authHeader,
+          "user-agent": this.userAgent,
           ...(body === undefined || isForm ? {} : { "content-type": "application/json" }),
         },
         ...(body === undefined ? {} : { body: isForm ? body : JSON.stringify(body) }),
@@ -301,6 +316,7 @@ export class DiscordSession extends BaseChatSession {
   private readonly api: DiscordApi;
   private readonly gatewayBase: string;
   private readonly intents: number;
+  private readonly mode: "bot" | "user";
   private readonly channels = new Map<string, DiscordChannelInfo>();
   private ws: WebSocket | null = null;
   private abort: AbortController | null = null;
@@ -314,11 +330,31 @@ export class DiscordSession extends BaseChatSession {
 
   constructor(context: AdapterContext) {
     super(context);
-    const token = asString(context.credentials["bot_token"])?.trim() ?? "";
-    if (token === "") throw new Error("discord credentials require bot_token");
+    // `mode: "user"` signs in with the person's own account token instead of a
+    // bot application token.
+    //
+    // WARNING: Discord does not support user accounts on this API. Self-bots
+    // are an unofficial, reverse-engineered integration and using one can get
+    // the account permanently banned. The UI is expected to say so before the
+    // credentials are stored; this adapter does not hide the risk.
+    this.mode = asString(context.credentials["mode"])?.trim() === "user" ? "user" : "bot";
+    const token =
+      this.mode === "user"
+        ? asString(context.credentials["user_token"])?.trim() ?? ""
+        : asString(context.credentials["bot_token"])?.trim() ?? "";
+    if (token === "") {
+      throw new Error(
+        this.mode === "user"
+          ? "discord user credentials require user_token"
+          : "discord credentials require bot_token",
+      );
+    }
     const apiBase =
       asString(context.credentials["api_base"])?.trim() || DISCORD_API_BASE;
-    this.api = new DiscordApi(token, apiBase);
+    this.api = new DiscordApi(token, apiBase, {
+      bot: this.mode !== "user",
+      userAgent: this.mode === "user" ? DISCORD_USER_AGENT : DISCORD_BOT_USER_AGENT,
+    });
     this.gatewayBase =
       asString(context.credentials["gateway_url"])?.trim() || DISCORD_GATEWAY_URL;
     let intents = context.config.discordIntents;
@@ -336,8 +372,8 @@ export class DiscordSession extends BaseChatSession {
       this.botId = firstNonNull(str(me, "id"), num(me, "id"));
       this.setConnected(this.botId, str(me, "username"));
       this.context.logger.info(
-        { accountId: this.context.accountId, source: "discord" },
-        "discord bot connected",
+        { accountId: this.context.accountId, source: "discord", mode: this.mode },
+        this.mode === "user" ? "discord user session connected" : "discord bot connected",
       );
     } catch (error) {
       this.setError("discord authentication failed");
@@ -364,7 +400,14 @@ export class DiscordSession extends BaseChatSession {
     let backoff = 1_000;
     while (!this.stopped && !signal.aborted) {
       try {
-        const gateway = await this.api.call<unknown>("GET", "/gateway/bot", undefined, signal);
+        // `/gateway/bot` is app-only; user sessions use the plain `/gateway`
+        // endpoint. Both return a `url` we can connect to.
+        const gateway = await this.api.call<unknown>(
+          "GET",
+          this.mode === "user" ? "/gateway" : "/gateway/bot",
+          undefined,
+          signal,
+        );
         const url = this.resumeUrl ?? str(gateway, "url") ?? this.gatewayBase;
         await this.gatewayOnce(url, signal);
         backoff = 1_000;
@@ -491,6 +534,9 @@ export class DiscordSession extends BaseChatSession {
   }
 
   private tokenForGateway(): string {
+    if (this.mode === "user") {
+      return asString(this.context.credentials["user_token"])?.trim() ?? "";
+    }
     return asString(this.context.credentials["bot_token"])?.trim() ?? "";
   }
 

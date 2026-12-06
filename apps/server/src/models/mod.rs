@@ -175,6 +175,9 @@ impl InstanceSettings {
 pub struct VaultKdf {
     /// Must be `argon2id`; validated by auth before the vault is stored.
     pub algo: String,
+    /// Secret the KEK is derived from; older vaults omitted this (`pin`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kek_source: Option<String>,
     pub salt_b64: String,
     pub m_cost: u32,
     pub t_cost: u32,
@@ -668,6 +671,8 @@ pub struct CredentialField {
     pub required: bool,
     pub secret: bool,
     pub help: Option<&'static str>,
+    /// Sign-in mode this field belongs to (`bot`, `user`), or `None` for both.
+    pub when: Option<&'static str>,
 }
 
 /// Static, secret-free metadata advertised by `GET /sources`.
@@ -680,25 +685,92 @@ pub struct SourceMetadata {
     pub docs_url: &'static str,
 }
 
-const TELEGRAM_CREDENTIALS: [CredentialField; 1] = [CredentialField {
-    name: "bot_token",
-    label: "Bot token",
-    kind: "secret",
-    required: true,
-    secret: true,
-    help: Some("Token from @BotFather. Use a bot that is a member of the chats."),
-}];
+/// Shared field that selects how an account signs in. `user` is the Beeper
+/// model: the bridge acts as the person's own account. `bot` keeps the
+/// original bot/OAuth integration. Missing means `bot` for compatibility.
+const MODE_FIELD: CredentialField = CredentialField {
+    name: "mode",
+    label: "Sign-in mode",
+    kind: "string",
+    required: false,
+    secret: false,
+    help: Some(
+        "`user` signs in as your own account (like Beeper). `bot` uses a bot or \
+         external API token. Defaults to `bot`.",
+    ),
+    when: None,
+};
 
-const DISCORD_CREDENTIALS: [CredentialField; 1] = [CredentialField {
-    name: "bot_token",
-    label: "Bot token",
-    kind: "secret",
-    required: true,
-    secret: true,
-    help: Some("Bot token from the Discord developer portal."),
-}];
+const TELEGRAM_CREDENTIALS: [CredentialField; 5] = [
+    MODE_FIELD,
+    CredentialField {
+        name: "bot_token",
+        label: "Bot token",
+        kind: "secret",
+        required: true,
+        secret: true,
+        help: Some("Token from @BotFather. Use a bot that is a member of the chats."),
+        when: Some("bot"),
+    },
+    CredentialField {
+        name: "phone",
+        label: "Phone number",
+        kind: "string",
+        required: true,
+        secret: false,
+        help: Some(
+            "International format, for example +420123456789. Telegram sends a \
+             login code to this account.",
+        ),
+        when: Some("user"),
+    },
+    CredentialField {
+        name: "api_id",
+        label: "API id",
+        kind: "string",
+        required: true,
+        secret: false,
+        help: Some("Optional MTProto api_id from my.telegram.org."),
+        when: Some("user"),
+    },
+    CredentialField {
+        name: "api_hash",
+        label: "API hash",
+        kind: "secret",
+        required: true,
+        secret: true,
+        help: Some("Optional MTProto api_hash from my.telegram.org."),
+        when: Some("user"),
+    },
+];
 
-const SLACK_CREDENTIALS: [CredentialField; 3] = [
+const DISCORD_CREDENTIALS: [CredentialField; 3] = [
+    MODE_FIELD,
+    CredentialField {
+        name: "bot_token",
+        label: "Bot token",
+        kind: "secret",
+        required: true,
+        secret: true,
+        help: Some("Bot token from the Discord developer portal."),
+        when: Some("bot"),
+    },
+    CredentialField {
+        name: "user_token",
+        label: "Account token",
+        kind: "secret",
+        required: true,
+        secret: true,
+        help: Some(
+            "Your own Discord token, used as a self-bot. This is not an official \
+             API and can get the account banned.",
+        ),
+        when: Some("user"),
+    },
+];
+
+const SLACK_CREDENTIALS: [CredentialField; 6] = [
+    MODE_FIELD,
     CredentialField {
         name: "bot_token",
         label: "Bot token",
@@ -706,6 +778,7 @@ const SLACK_CREDENTIALS: [CredentialField; 3] = [
         required: true,
         secret: true,
         help: Some("xoxb- token with chat:write and channels:history."),
+        when: Some("bot"),
     },
     CredentialField {
         name: "app_token",
@@ -714,6 +787,7 @@ const SLACK_CREDENTIALS: [CredentialField; 3] = [
         required: false,
         secret: true,
         help: Some("xapp- token for Socket Mode, if used."),
+        when: Some("bot"),
     },
     CredentialField {
         name: "signing_secret",
@@ -722,10 +796,33 @@ const SLACK_CREDENTIALS: [CredentialField; 3] = [
         required: false,
         secret: true,
         help: Some("Only needed for HTTP event subscriptions."),
+        when: Some("bot"),
+    },
+    CredentialField {
+        name: "user_token",
+        label: "Session token (xoxc-)",
+        kind: "secret",
+        required: true,
+        secret: true,
+        help: Some(
+            "The xoxc- token from your own Slack web session. Acts as you, like \
+             Beeper.",
+        ),
+        when: Some("user"),
+    },
+    CredentialField {
+        name: "cookie",
+        label: "Session cookie (d=)",
+        kind: "secret",
+        required: true,
+        secret: true,
+        help: Some("The `d` cookie value from the same Slack web session."),
+        when: Some("user"),
     },
 ];
 
-const MATRIX_CREDENTIALS: [CredentialField; 3] = [
+const MATRIX_CREDENTIALS: [CredentialField; 6] = [
+    MODE_FIELD,
     CredentialField {
         name: "homeserver_url",
         label: "Homeserver URL",
@@ -733,6 +830,7 @@ const MATRIX_CREDENTIALS: [CredentialField; 3] = [
         required: true,
         secret: false,
         help: Some("For example https://matrix.org"),
+        when: None,
     },
     CredentialField {
         name: "access_token",
@@ -741,6 +839,7 @@ const MATRIX_CREDENTIALS: [CredentialField; 3] = [
         required: true,
         secret: true,
         help: None,
+        when: Some("bot"),
     },
     CredentialField {
         name: "user_id",
@@ -749,6 +848,25 @@ const MATRIX_CREDENTIALS: [CredentialField; 3] = [
         required: false,
         secret: false,
         help: Some("Optional @user:server id for a dedicated bot account."),
+        when: Some("bot"),
+    },
+    CredentialField {
+        name: "username",
+        label: "Username",
+        kind: "string",
+        required: true,
+        secret: false,
+        help: Some("Matrix localpart or @user:server, signed in with your password."),
+        when: Some("user"),
+    },
+    CredentialField {
+        name: "password",
+        label: "Password",
+        kind: "secret",
+        required: true,
+        secret: true,
+        help: Some("Only used once to obtain an access token; never stored in plaintext."),
+        when: Some("user"),
     },
 ];
 
@@ -760,6 +878,7 @@ const INSTAGRAM_CREDENTIALS: [CredentialField; 3] = [
         required: true,
         secret: true,
         help: Some("Meta Graph API token with instagram_manage_messages."),
+        when: None,
     },
     CredentialField {
         name: "ig_user_id",
@@ -768,6 +887,7 @@ const INSTAGRAM_CREDENTIALS: [CredentialField; 3] = [
         required: true,
         secret: false,
         help: None,
+        when: None,
     },
     CredentialField {
         name: "app_secret",
@@ -776,6 +896,7 @@ const INSTAGRAM_CREDENTIALS: [CredentialField; 3] = [
         required: false,
         secret: true,
         help: Some("Used to verify webhook payloads."),
+        when: None,
     },
 ];
 
@@ -787,6 +908,7 @@ const FACEBOOK_CREDENTIALS: [CredentialField; 3] = [
         required: true,
         secret: true,
         help: Some("Meta Graph API token with pages_messaging."),
+        when: None,
     },
     CredentialField {
         name: "page_id",
@@ -795,6 +917,7 @@ const FACEBOOK_CREDENTIALS: [CredentialField; 3] = [
         required: true,
         secret: false,
         help: None,
+        when: None,
     },
     CredentialField {
         name: "app_secret",
@@ -803,6 +926,7 @@ const FACEBOOK_CREDENTIALS: [CredentialField; 3] = [
         required: false,
         secret: true,
         help: Some("Used to verify webhook payloads."),
+        when: None,
     },
 ];
 
@@ -1045,6 +1169,7 @@ mod tests {
             version: 1,
             kdf: VaultKdf {
                 algo: "argon2id".to_owned(),
+                kek_source: None,
                 salt_b64: "c2FsdA==".to_owned(),
                 m_cost: 65536,
                 t_cost: 3,

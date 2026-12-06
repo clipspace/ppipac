@@ -235,6 +235,7 @@ fn create_vault_with_material(
         version: 1,
         kdf: VaultKdf {
             algo: "argon2id".to_owned(),
+            kek_source: None,
             salt_b64: STANDARD.encode(salt),
             m_cost: cost.m_cost,
             t_cost: cost.t_cost,

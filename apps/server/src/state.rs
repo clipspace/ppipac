@@ -35,6 +35,8 @@ pub struct AppState {
     pub instance: Arc<RwLock<InstanceSettings>>,
     /// Wakes the scheduler immediately on unlock instead of waiting a tick.
     pub scheduler_wake: Arc<tokio::sync::Notify>,
+    /// Lobby copies held for accounts whose vault is locked.
+    pub local: Arc<crate::local::LocalQueue>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -109,6 +111,7 @@ impl AppState {
             rules,
             instance,
             scheduler_wake: Arc::new(tokio::sync::Notify::new()),
+            local: Arc::new(crate::local::LocalQueue::default()),
         };
         state.spawn_unlock_listener();
         if scheduler_enabled {
@@ -136,6 +139,7 @@ impl AppState {
             rules: Arc::clone(&self.rules),
             instance: Arc::clone(&self.instance),
             scheduler_wake: Arc::clone(&self.scheduler_wake),
+            local: Arc::clone(&self.local),
         }
     }
 
@@ -163,6 +167,9 @@ impl AppState {
         let bridge = self.bridge.clone();
         let ws = self.ws.clone();
         let scheduler_wake = Arc::clone(&self.scheduler_wake);
+        // A detached handle shares every component; the unlock listener needs it
+        // to replay lobby copies into a vault that just opened.
+        let app = self.detached();
 
         tokio::spawn(async move {
             loop {
@@ -187,6 +194,15 @@ impl AppState {
                             );
                         }
                         scheduler_wake.notify_waiters();
+                        if let Ok(Some(user)) = app.db.find_user_by_id(user_id).await {
+                            crate::local::flush_pending(&app, user.clone()).await;
+                            // Beeper-style user sessions live only while the
+                            // vault is open; reconnect them after a restart.
+                            let resume_state = Arc::new(app.detached());
+                            tokio::spawn(async move {
+                                crate::api::resume_accounts(&resume_state, &user).await;
+                            });
+                        }
                         ws.broadcast(user_id, json!({"type": "vault.unlocked", "data": {}}));
                         // Warm the index while the DEK is in memory. This is
                         // best effort: the first search falls back to a scan if
@@ -251,5 +267,6 @@ fn bridge_error_kind(error: &crate::bridge::BridgeError) -> &'static str {
         crate::bridge::BridgeError::Config(_) => "config",
         crate::bridge::BridgeError::Transport(_) => "transport",
         crate::bridge::BridgeError::Status { .. } => "status",
+        crate::bridge::BridgeError::Rejected { .. } => "rejected",
     }
 }

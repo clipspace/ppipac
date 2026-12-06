@@ -439,3 +439,54 @@ export function parsePollCloseRequest(body: unknown): PollCloseRequest {
     message_remote_id: requireString(record, "message_remote_id", 512),
   };
 }
+
+/* ------------------------------------------------------------------------- */
+/* Interactive login                                                         */
+/* ------------------------------------------------------------------------- */
+
+export interface ParsedLoginRequest {
+  /** The server always sends this; omitting it falls back to heuristics. */
+  source: Source | null;
+  credentials: Record<string, unknown>;
+  code?: string;
+  password?: string;
+}
+
+function parseLoginSource(record: Record<string, unknown>): Source | null {
+  const raw = record["source"];
+  if (raw === undefined || raw === null) return null;
+  if (!isSource(raw)) {
+    throw new BadRequestError("source must be telegram, discord, slack, or matrix");
+  }
+  return raw;
+}
+
+function parseLoginCredentials(record: Record<string, unknown>): Record<string, unknown> {
+  const credentials = record["credentials"];
+  if (!isRecord(credentials)) {
+    throw new BadRequestError("credentials must be a JSON object");
+  }
+  validateCredentialBlob(credentials);
+  return credentials;
+}
+
+export function parseLoginStartRequest(body: unknown): ParsedLoginRequest {
+  const record = requireRecord(body);
+  return {
+    source: parseLoginSource(record),
+    credentials: parseLoginCredentials(record),
+  };
+}
+
+export function parseLoginVerifyRequest(body: unknown): ParsedLoginRequest {
+  const record = requireRecord(body);
+  const request: ParsedLoginRequest = {
+    source: parseLoginSource(record),
+    credentials: parseLoginCredentials(record),
+  };
+  const code = optionalString(record, "code", 64);
+  if (code !== null) request.code = code;
+  const password = optionalString(record, "password", 1_024);
+  if (password !== null) request.password = password;
+  return request;
+}

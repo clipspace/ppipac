@@ -27,7 +27,8 @@ use uuid::Uuid;
 
 use crate::auth::{self, ValidSession};
 use crate::bridge::{
-    AccountSendRequest, AccountStartRequest, BridgeMedia, BridgeStatus, SendMessageRequest,
+    AccountLoginStartRequest, AccountLoginVerifyRequest, AccountSendRequest, AccountStartRequest,
+    BridgeMedia, BridgeStatus, SendMessageRequest,
 };
 use crate::crypto;
 use crate::db::{BridgeAccountUpdate, NewReminder, NewScheduled};
@@ -98,6 +99,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/accounts/{id}/start", post(start_account))
         .route("/accounts/{id}/stop", post(stop_account))
+        .route("/accounts/{id}/login/start", post(account_login_start))
+        .route("/accounts/{id}/login/verify", post(account_login_verify))
         .route("/accounts/{id}/logout", post(logout_account))
         .route("/chats", get(list_chats))
         .route("/chats/{id}", get(get_chat).patch(patch_chat))
@@ -243,7 +246,10 @@ impl ChatDto {
         // Preserve the pre-beta `local` label for chats created before the
         // multi-bridge model (no remote id, no account).
         let source = if chat.account_id.is_none()
-            && chat.remote_id.is_none()
+            && chat
+                .remote_id
+                .as_deref()
+                .is_none_or(|remote| remote.starts_with(crate::local::LOCAL_PREFIX))
             && chat.source == Source::Whatsapp
         {
             "local"
@@ -843,6 +849,11 @@ async fn bootstrap(
 ) -> Result<Json<BootstrapResponse>, AppError> {
     let user_id = session.user.id;
     let storage = state.storage_for(&session.user).await?;
+    if state.db.count_users().await.unwrap_or(0) > 1 {
+        if let Err(error) = crate::local::ensure_lobby(&storage).await {
+            tracing::debug!(code = error.code(), "could not create the lobby chat");
+        }
+    }
 
     let chats = storage
         .list_chats_with_last_message()
@@ -969,6 +980,11 @@ async fn list_chats(
         })
         .transpose()?;
     let storage = state.storage_for(&session.user).await?;
+    if state.db.count_users().await.unwrap_or(0) > 1 {
+        if let Err(error) = crate::local::ensure_lobby(&storage).await {
+            tracing::debug!(code = error.code(), "could not create the lobby chat");
+        }
+    }
     let summaries = storage
         .list_chats_with_last_message_filtered(
             source,
@@ -1244,7 +1260,12 @@ async fn send_message(
 
     let poll_payload = poll.as_ref().filter(|poll| poll.native).cloned();
     let delivery =
-        if let (Some(account), Some(remote_id)) = (account.as_ref(), chat.remote_id.as_deref()) {
+        if crate::local::is_local_chat(&chat) {
+            Ok(crate::bridge::SendResult {
+                remote_message_id: String::new(),
+                timestamp: now().to_rfc3339(),
+            })
+        } else if let (Some(account), Some(remote_id)) = (account.as_ref(), chat.remote_id.as_deref()) {
             let request = AccountSendRequest {
                 remote_id: remote_id.to_owned(),
                 kind: kind.as_str().to_owned(),
@@ -1310,6 +1331,11 @@ async fn send_message(
         tracing::warn!(code = error.code(), "rule evaluation failed");
     }
     let chat = load_chat(&storage, chat.id).await?;
+    if let Err(error) =
+        crate::local::deliver_room_message(&state, &session.user, &chat, &message).await
+    {
+        tracing::debug!(code = error.code(), "could not fan out a lobby message");
+    }
     broadcast_chat(&state, &storage, session.user.id, chat).await?;
     Ok((StatusCode::CREATED, Json(message)))
 }
@@ -1570,11 +1596,29 @@ async fn get_account(
     Ok(Json(account))
 }
 
+/// The sign-in mode requested by an account's credentials. Missing means `bot`
+/// so credentials written before user sessions existed keep working.
+fn credential_mode(credentials: &Value) -> Result<&'static str, AppError> {
+    match credentials.get("mode").and_then(Value::as_str) {
+        None | Some("") | Some("bot") => Ok("bot"),
+        Some("user") => Ok("user"),
+        Some(_) => Err(AppError::bad_request(
+            "mode must be `bot` or `user`",
+        )),
+    }
+}
+
 fn validate_credentials(source: Source, credentials: &Value) -> Result<(), AppError> {
     let object = credentials
         .as_object()
         .ok_or_else(|| AppError::bad_request("credentials must be a JSON object"))?;
+    let mode = credential_mode(credentials)?;
     for field in source.credential_fields() {
+        // Fields are tagged with the mode they belong to; only the selected
+        // mode's requirements apply. `mode` itself is never required.
+        if field.name == "mode" || field.when.is_some_and(|when| when != mode) {
+            continue;
+        }
         if field.required
             && object
                 .get(field.name)
@@ -1628,6 +1672,7 @@ async fn start_account_bridge(
                 crate::bridge::BridgeError::Config(_) => "config",
                 crate::bridge::BridgeError::Transport(_) => "transport",
                 crate::bridge::BridgeError::Status { .. } => "status",
+                crate::bridge::BridgeError::Rejected { .. } => "rejected",
             };
             tracing::warn!(kind, "bridge start failed");
             let updated = state
@@ -1644,6 +1689,28 @@ async fn start_account_bridge(
                 .await?;
             broadcast_account(state, user.id, &updated);
             Ok(updated)
+        }
+    }
+}
+
+/// Reconnect a user's bridge accounts when their vault opens. Beeper-style user
+/// sessions live only while unlocked, so this restores them after a server
+/// restart without waiting for the user to press reconnect. Accounts the user
+/// stopped are left disconnected; failures are retried on the next unlock.
+pub(crate) async fn resume_accounts(state: &AppState, user: &crate::models::User) {
+    let accounts = match state.db.list_bridge_accounts(user.id).await {
+        Ok(accounts) => accounts,
+        Err(error) => {
+            tracing::debug!(error = %error, "could not list accounts to resume");
+            return;
+        }
+    };
+    for account in accounts {
+        if account.status == AccountStatus::Disconnected {
+            continue;
+        }
+        if let Err(error) = start_account_bridge(state, user, &account).await {
+            tracing::debug!(error = %error, "could not resume bridge account");
         }
     }
 }
@@ -1729,6 +1796,149 @@ async fn start_account(
         .ok_or_else(|| AppError::account_not_found("account not found"))?;
     let account = start_account_bridge(&state, &session.user, &account).await?;
     Ok(Json(account))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct AccountLoginVerifyInput {
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    password: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct AccountLoginResponse {
+    state: String,
+    detail: String,
+}
+
+async fn account_login_start(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<AccountLoginResponse>, AppError> {
+    run_account_login(&state, &session.user, id, None).await
+}
+
+async fn account_login_verify(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<AccountLoginVerifyInput>,
+) -> Result<Json<AccountLoginResponse>, AppError> {
+    run_account_login(&state, &session.user, id, Some(&input)).await
+}
+
+/// Shared implementation for the two-step Telegram login. Only the bridge ever
+/// sees a login code or 2FA password; the server just relays them and stores
+/// the resulting session blob after `connected`.
+async fn run_account_login(
+    state: &AppState,
+    user: &crate::models::User,
+    id: Uuid,
+    verify: Option<&AccountLoginVerifyInput>,
+) -> Result<Json<AccountLoginResponse>, AppError> {
+    let account = state
+        .db
+        .get_bridge_account(user.id, id)
+        .await?
+        .ok_or_else(|| AppError::account_not_found("account not found"))?;
+    if account.source != Source::Telegram {
+        return Err(AppError::conflict_code(
+            "login_not_supported",
+            "this source has no interactive login",
+        ));
+    }
+
+    // Opening storage enforces the unlocked-vault requirement before any
+    // credential is read or written.
+    let storage = state.storage_for(user).await?;
+    let credentials = storage.read_account_credentials(account.id, account.source)?;
+    if credential_mode(&credentials)? != "user" {
+        // Works for bots and token/password sources; only `user` mode has a
+        // code/password conversation.
+        return Err(AppError::conflict_code(
+            "login_not_supported",
+            "interactive login requires user mode",
+        ));
+    }
+    let source = account.source.as_str().to_owned();
+    let client = state.bridge_for(account.source);
+
+    let result = match verify {
+        None => {
+            client
+                .login_start_account(
+                    account.id,
+                    &AccountLoginStartRequest {
+                        source,
+                        credentials,
+                    },
+                )
+                .await
+        }
+        Some(input) => {
+            client
+                .login_verify_account(
+                    account.id,
+                    &AccountLoginVerifyRequest {
+                        source,
+                        credentials,
+                        code: input.code.clone(),
+                        password: input.password.clone(),
+                    },
+                )
+                .await
+        }
+    }
+    .map_err(login_bridge_error)?;
+
+    if result.state == "connected" {
+        persist_login_credentials(&storage, &account, result.credentials.as_ref())?;
+        let updated = start_account_bridge(state, user, &account).await?;
+        broadcast_account(state, user.id, &updated);
+    }
+
+    Ok(Json(AccountLoginResponse {
+        state: result.state,
+        detail: result.detail,
+    }))
+}
+
+fn login_bridge_error(error: crate::bridge::BridgeError) -> AppError {
+    match error {
+        crate::bridge::BridgeError::Rejected { status: _, code }
+            if code.as_deref() == Some("login_not_supported") =>
+        {
+            AppError::conflict_code(
+                "login_not_supported",
+                "this source has no interactive login",
+            )
+        }
+        crate::bridge::BridgeError::Rejected { status: 423, .. }
+        | crate::bridge::BridgeError::Status { status: 423 } => {
+            AppError::locked("the bridge session is locked")
+        }
+        other => other.into(),
+    }
+}
+
+fn persist_login_credentials(
+    storage: &UserStorage,
+    account: &BridgeAccount,
+    credentials: Option<&Value>,
+) -> Result<(), AppError> {
+    let blob = credentials
+        .ok_or_else(|| AppError::bad_gateway("bridge did not return a session credential blob"))?;
+    if !blob.is_object() {
+        return Err(AppError::bad_gateway(
+            "bridge returned an invalid credential blob",
+        ));
+    }
+    if blob.to_string().len() >= CREDS_MAX_BYTES {
+        return Err(AppError::payload_too_large("credentials are too large"));
+    }
+    storage.write_account_credentials(account.id, account.source, blob)
 }
 
 async fn stop_account(
@@ -2327,7 +2537,12 @@ async fn create_chat_poll(
         UserStorage::poll_summary(&poll)
     };
     let delivery =
-        if let (Some(account), Some(remote_id)) = (account.as_ref(), chat.remote_id.as_deref()) {
+        if crate::local::is_local_chat(&chat) {
+            Ok(crate::bridge::SendResult {
+                remote_message_id: String::new(),
+                timestamp: now().to_rfc3339(),
+            })
+        } else if let (Some(account), Some(remote_id)) = (account.as_ref(), chat.remote_id.as_deref()) {
             let request = AccountSendRequest {
                 remote_id: remote_id.to_owned(),
                 kind: MessageKind::Poll.as_str().to_owned(),
@@ -4924,6 +5139,43 @@ mod tests {
     use axum::http::HeaderMap;
     use tower::ServiceExt;
 
+    #[test]
+    fn credential_validation_is_sign_in_mode_aware() {
+        // Bot mode keeps requiring the bot token and ignores user fields.
+        let bot = serde_json::json!({"mode": "bot", "bot_token": "123:abc"});
+        validate_credentials(Source::Telegram, &bot).expect("bot credentials");
+        let missing_token = serde_json::json!({"mode": "bot"});
+        assert!(validate_credentials(Source::Telegram, &missing_token).is_err());
+
+        // User mode requires the person's own login fields instead.
+        let user = serde_json::json!({
+            "mode": "user",
+            "phone": "+420123456789",
+            "api_id": "12345",
+            "api_hash": "abcdef",
+        });
+        validate_credentials(Source::Telegram, &user).expect("user credentials");
+        let user_without_phone =
+            serde_json::json!({"mode": "user", "api_id": "12345", "api_hash": "abcdef"});
+        assert!(validate_credentials(Source::Telegram, &user_without_phone).is_err());
+
+        // A missing mode means `bot`, so pre-existing stored credentials work.
+        let legacy = serde_json::json!({"bot_token": "123:abc"});
+        validate_credentials(Source::Telegram, &legacy).expect("legacy bot credentials");
+
+        // Unknown modes are rejected rather than silently treated as bot.
+        let bogus = serde_json::json!({"mode": "selfbot", "bot_token": "123:abc"});
+        assert!(validate_credentials(Source::Telegram, &bogus).is_err());
+
+        // Slack user mode needs both the xoxc token and the d cookie.
+        let slack_user = serde_json::json!({"mode": "user", "user_token": "xoxc-1"});
+        assert!(validate_credentials(Source::Slack, &slack_user).is_err());
+        let slack_user = serde_json::json!({
+            "mode": "user", "user_token": "xoxc-1", "cookie": "d-value"
+        });
+        validate_credentials(Source::Slack, &slack_user).expect("slack user credentials");
+    }
+
     struct TestServer {
         _dir: tempfile::TempDir,
         state: Arc<AppState>,
@@ -5173,6 +5425,7 @@ mod tests {
             version: 1,
             kdf: VaultKdf {
                 algo: "argon2id".to_owned(),
+                kek_source: None,
                 salt_b64: crypto::b64_encode(&[7_u8; 16]),
                 m_cost: 65_536,
                 t_cost: 3,
@@ -5302,6 +5555,107 @@ mod tests {
                 }
             }),
         );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), captured)
+    }
+
+    #[derive(Debug, Default)]
+    struct LoginCapture {
+        start: Option<Value>,
+        verify: Vec<Value>,
+    }
+
+    /// Fake bridge-chat for the Telegram interactive login contract. `start`
+    /// reports connected only when the stored credentials already contain a
+    /// session, matching the real bridge's `connecting`/login-required state.
+    async fn mock_account_bridge() -> (String, Arc<std::sync::Mutex<LoginCapture>>) {
+        let captured = Arc::new(std::sync::Mutex::new(LoginCapture::default()));
+
+        let start_sink = Arc::clone(&captured);
+        let start_route = post(move |Json(body): Json<Value>| {
+            let sink = Arc::clone(&start_sink);
+            async move {
+                sink.lock().expect("capture start").start = Some(body.clone());
+                let has_session = body
+                    .get("credentials")
+                    .and_then(|credentials| credentials.get("session"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|session| !session.is_empty());
+                if has_session {
+                    Json(json!({
+                        "state": "connected",
+                        "connected": true,
+                        "remote_account_id": "tg-user",
+                        "display_name": "Test User",
+                        "last_error": null,
+                        "updated_at": "2026-12-02T18:00:00Z",
+                    }))
+                } else {
+                    Json(json!({
+                        "state": "connecting",
+                        "connected": false,
+                        "last_error": "login required",
+                        "updated_at": "2026-12-02T18:00:00Z",
+                    }))
+                }
+            }
+        });
+
+        let verify_sink = Arc::clone(&captured);
+        let verify_route = post(move |Json(body): Json<Value>| {
+            let sink = Arc::clone(&verify_sink);
+            async move {
+                sink.lock()
+                    .expect("capture verify")
+                    .verify
+                    .push(body.clone());
+                if body.get("password").and_then(Value::as_str) == Some("correct horse") {
+                    Json(json!({
+                        "state": "connected",
+                        "detail": "Signed in to Telegram",
+                        "credentials": {
+                            "mode": "user",
+                            "phone": "+420123456789",
+                            "api_id": "12345",
+                            "api_hash": "abcdef",
+                            "session": "session-key",
+                        },
+                    }))
+                } else if body.get("code").and_then(Value::as_str) == Some("00000") {
+                    Json(json!({
+                        "state": "code_invalid",
+                        "detail": "Telegram rejected the login code",
+                    }))
+                } else {
+                    Json(json!({
+                        "state": "password_required",
+                        "detail": "Two-step verification is on.",
+                    }))
+                }
+            }
+        });
+
+        let app = Router::new()
+            .route("/accounts/{id}/start", start_route)
+            .route("/accounts/{id}/stop", post(|| async { StatusCode::OK }))
+            .route("/accounts/{id}/logout", post(|| async { StatusCode::OK }))
+            .route(
+                "/accounts/{id}/login/start",
+                post(|| async {
+                    Json(json!({
+                        "state": "code_sent",
+                        "detail": "Telegram sent a code to +42…89",
+                    }))
+                }),
+            )
+            .route("/accounts/{id}/login/verify", verify_route);
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -6102,6 +6456,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lobby_messages_reach_every_account() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (alice_token, _alice) = register_plain(&server, "alice").await;
+        let (_bob_token, bob) = register_plain(&server, "bob").await;
+
+        let (status, body) = server
+            .json(get_request("/api/v1/bootstrap", &alice_token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let lobby = body["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|entry| entry["chat"]["title"] == "ppipac lobby")
+            .expect("lobby chat");
+        assert_eq!(lobby["chat"]["source"], "local");
+        let chat_id: Uuid = serde_json::from_value(lobby["chat"]["id"].clone()).expect("chat id");
+
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "hello lobby"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+
+        let bob_storage = server.state.storage_for(&bob).await.expect("bob storage");
+        let chats = bob_storage
+            .list_chats_with_last_message()
+            .await
+            .expect("bob chats");
+        let lobby = chats
+            .iter()
+            .find(|entry| entry.chat.title == "ppipac lobby")
+            .expect("bob lobby");
+        let page = bob_storage
+            .list_messages(lobby.chat.id, None, 10, false, None)
+            .await
+            .expect("bob messages");
+        let messages = page.messages;
+        assert_eq!(messages.len(), 1, "bob gets exactly one copy: {messages:?}");
+        assert_eq!(messages[0].text.as_deref(), Some("hello lobby"));
+        assert_eq!(messages[0].direction, crate::models::Direction::Incoming);
+        assert_eq!(messages[0].sender_id, _alice.id.to_string());
+
+        // The sender must not get a second copy of their own message.
+        let alice_storage = server.state.storage_for(&_alice).await.expect("alice storage");
+        let page = alice_storage
+            .list_messages(chat_id, None, 10, false, None)
+            .await
+            .expect("alice messages");
+        assert_eq!(page.messages.len(), 1);
+    }
+
+    #[tokio::test]
     async fn bootstrap_returns_chat_snapshot_without_internal_fields() {
         let server = TestServer::new().await;
         let (token, user) = register_plain(&server, "kate").await;
@@ -6628,6 +7039,232 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
         assert_eq!(body["error"]["code"], "account_not_found");
+    }
+
+    #[tokio::test]
+    async fn telegram_user_login_start_verify_persists_session_and_reconnects() {
+        let (bridge_url, captured) = mock_account_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_chat_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_encrypted_unlocked(&server, "nora").await;
+
+        let credentials = json!({
+            "mode": "user",
+            "phone": "+420123456789",
+            "api_id": "12345",
+            "api_hash": "abcdef",
+        });
+        let (status, created) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({"source": "telegram", "credentials": credentials}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["status"], "connecting", "{created}");
+        let account_id = Uuid::parse_str(created["id"].as_str().expect("id")).expect("uuid");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/start"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "code_sent", "{body}");
+        {
+            let captured = captured.lock().expect("capture");
+            let start = captured.start.as_ref().expect("bridge start body");
+            assert_eq!(start["credentials"]["api_hash"], "abcdef");
+            assert!(start["credentials"].get("session").is_none());
+        }
+
+        // Wrong code stays interactive and does not persist anything.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/verify"),
+                &json!({"code": "00000"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "code_invalid", "{body}");
+
+        // Correct code asks for the 2FA password.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/verify"),
+                &json!({"code": "12345"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "password_required", "{body}");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/verify"),
+                &json!({"password": "correct horse"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "connected", "{body}");
+        assert_eq!(body["detail"], "Signed in to Telegram");
+        assert!(
+            body.get("credentials").is_none(),
+            "never leak session to the client"
+        );
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let stored = storage
+            .read_account_credentials(account_id, Source::Telegram)
+            .expect("stored credentials");
+        assert_eq!(stored["session"], "session-key");
+        assert_eq!(stored["api_hash"], "abcdef");
+
+        // The server restarted the bridge with the new session, so the account
+        // is now connected.
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/accounts/{account_id}"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "connected", "{body}");
+        assert_eq!(body["remote_account_id"], "tg-user", "{body}");
+
+        let captured = captured.lock().expect("capture");
+        assert_eq!(captured.verify.len(), 3);
+        assert_eq!(captured.verify[0]["code"], "00000");
+        assert_eq!(captured.verify[1]["code"], "12345");
+        assert_eq!(captured.verify[2]["password"], "correct horse");
+        assert!(captured.verify.iter().all(|body| {
+            body["credentials"]["api_hash"] == "abcdef"
+                && body["credentials"].get("session").is_none()
+        }));
+    }
+
+    #[tokio::test]
+    async fn account_login_is_not_supported_for_non_interactive_sources() {
+        let (bridge_url, _captured) = mock_account_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_chat_url = bridge_url;
+        })
+        .await;
+        let (token, _user) = register_encrypted_unlocked(&server, "opal").await;
+
+        let (status, created) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({
+                    "source": "discord",
+                    "credentials": {"bot_token": "discord-bot-token"},
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let account_id = created["id"].as_str().expect("id");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/start"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "login_not_supported");
+
+        // A Telegram bot has no interactive conversation either; only `user`
+        // mode stores a phone number to send a code to.
+        let (status, created) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({
+                    "source": "telegram",
+                    "credentials": {"bot_token": "123:telegram-bot-token"},
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let bot_id = created["id"].as_str().expect("id");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{bot_id}/login/start"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "login_not_supported");
+    }
+
+    #[tokio::test]
+    async fn account_login_requires_an_unlocked_vault() {
+        let (bridge_url, _captured) = mock_account_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_chat_url = bridge_url;
+        })
+        .await;
+        let (token, _user) = register_encrypted_unlocked(&server, "pia").await;
+
+        let (status, created) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({
+                    "source": "telegram",
+                    "credentials": {
+                        "mode": "user",
+                        "phone": "+420123456789",
+                        "api_id": "12345",
+                        "api_hash": "abcdef",
+                    },
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let account_id = created["id"].as_str().expect("id");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/lock",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/start"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::LOCKED, "{body}");
+        assert_eq!(body["error"]["code"], "locked");
     }
 
     #[tokio::test]

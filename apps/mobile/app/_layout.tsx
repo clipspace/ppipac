@@ -8,18 +8,20 @@ import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import { useFonts } from "expo-font";
 import {
-  FamiljenGrotesk_400Regular,
-  FamiljenGrotesk_500Medium,
-  FamiljenGrotesk_600SemiBold,
-  FamiljenGrotesk_700Bold,
-} from "@expo-google-fonts/familjen-grotesk";
+  BricolageGrotesque_400Regular,
+  BricolageGrotesque_600SemiBold,
+  BricolageGrotesque_700Bold,
+} from "@expo-google-fonts/bricolage-grotesque";
 import {
-  Literata_400Regular,
-  Literata_400Regular_Italic,
-  Literata_500Medium,
-} from "@expo-google-fonts/literata";
+  InstrumentSans_400Regular,
+  InstrumentSans_400Regular_Italic,
+  InstrumentSans_500Medium,
+  InstrumentSans_600SemiBold,
+  InstrumentSans_700Bold,
+} from "@expo-google-fonts/instrument-sans";
 
 import { AuthProvider } from "@/lib/auth";
+import { I18nProvider } from "@/lib/i18n";
 import { UpdateGate } from "@/components/update-gate";
 import {
   hydrateQueryCache,
@@ -34,13 +36,14 @@ void SplashScreen.preventAutoHideAsync().catch(() => {});
 export default function RootLayout() {
   const [cacheReady, setCacheReady] = useState(false);
   const [fontsLoaded, fontError] = useFonts({
-    FamiljenGrotesk_400Regular,
-    FamiljenGrotesk_500Medium,
-    FamiljenGrotesk_600SemiBold,
-    FamiljenGrotesk_700Bold,
-    Literata_400Regular,
-    Literata_400Regular_Italic,
-    Literata_500Medium,
+    BricolageGrotesque_400Regular,
+    BricolageGrotesque_600SemiBold,
+    BricolageGrotesque_700Bold,
+    InstrumentSans_400Regular,
+    InstrumentSans_400Regular_Italic,
+    InstrumentSans_500Medium,
+    InstrumentSans_600SemiBold,
+    InstrumentSans_700Bold,
   });
 
   useEffect(() => {
@@ -69,9 +72,10 @@ export default function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
         <QueryClientProvider client={queryClient}>
-          <AuthProvider>
-            <RealtimeProvider>
-                <StatusBar style="dark" />
+          <I18nProvider>
+            <AuthProvider>
+              <RealtimeProvider>
+                <StatusBar style="light" />
                 <View style={{ flex: 1, backgroundColor: colors.paper }}>
                   <Stack
                     screenOptions={{
@@ -91,8 +95,9 @@ export default function RootLayout() {
                   </Stack>
                 </View>
                 <UpdateGate />
-            </RealtimeProvider>
-          </AuthProvider>
+              </RealtimeProvider>
+            </AuthProvider>
+          </I18nProvider>
         </QueryClientProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>

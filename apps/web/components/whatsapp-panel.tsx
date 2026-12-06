@@ -230,8 +230,8 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
                       <QRCode
                         value={qr.qr}
                         size={256}
-                        bgColor="#ffffff"
-                        fgColor="#17211a"
+                        bgColor="#f2ede0"
+                        fgColor="#131f1a"
                         style={{ width: "100%", height: "auto" }}
                         aria-label="WhatsApp pairing QR code"
                       />

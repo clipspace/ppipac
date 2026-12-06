@@ -20,16 +20,28 @@ import {
   accountNeedsStart,
   accountSecondaryLabel,
   credentialFieldId,
+  fieldsForMode,
   initialCredentialValues,
+  requiresRiskAcknowledgement,
+  supportsUserMode,
   validateAccountForm,
   type AccountFormErrors,
 } from "@/lib/account-form";
+import {
+  applyLoginResult,
+  EMPTY_LOGIN_FLOW,
+  loginAcceptsInput,
+  loginRequestFor,
+  type AccountLoginFlow,
+} from "@/lib/account-login";
 import type {
   BridgeAccount,
   Capabilities,
+  SignInMode,
   SourceDefinition,
 } from "@/lib/beta";
 import { isMockAccount } from "@/lib/beta";
+import { useI18n } from "@/lib/i18n";
 import {
   CAPABILITY_KEYS,
   CAPABILITY_LABELS,
@@ -60,6 +72,7 @@ export function ConnectionsPanel({ compact = false }: ConnectionsPanelProps) {
   } = useConnections();
   const { openWhatsApp } = useControlRoom();
   const { pushToast } = useToast();
+  const { t } = useI18n();
   const [connectSource, setConnectSource] = useState<SourceDefinition | null>(null);
   const [renameAccount, setRenameAccount] = useState<BridgeAccount | null>(null);
   const [confirm, setConfirm] = useState<{
@@ -263,6 +276,26 @@ export function ConnectionsPanel({ compact = false }: ConnectionsPanelProps) {
             tone: "success",
           });
         }}
+        onPending={(account) => {
+          upsertAccount(account);
+          void refresh();
+        }}
+        onLoginComplete={() => {
+          void refresh();
+          setConnectSource(null);
+          pushToast({
+            message: t("connections.login.connected"),
+            tone: "success",
+          });
+        }}
+        onLoginAbandoned={() => {
+          void refresh();
+          setConnectSource(null);
+          pushToast({
+            message: t("connections.login.abandoned"),
+            tone: "info",
+          });
+        }}
       />
 
       <RenameDialog
@@ -439,43 +472,105 @@ function CapabilityList({ account }: { account: BridgeAccount }) {
   );
 }
 
+const SIGN_IN_MODES: readonly SignInMode[] = ["bot", "user"];
+
 function ConnectDialog({
   source,
   onClose,
   onCreated,
+  onPending,
+  onLoginComplete,
+  onLoginAbandoned,
 }: {
   source: SourceDefinition | null;
   onClose: () => void;
   onCreated: (account: BridgeAccount) => void;
+  onPending: (account: BridgeAccount) => void;
+  onLoginComplete: () => void;
+  onLoginAbandoned: () => void;
 }) {
+  const { t } = useI18n();
   const [displayName, setDisplayName] = useState("");
   const [values, setValues] = useState<Record<string, string>>({});
+  const [mode, setMode] = useState<SignInMode>("bot");
+  const [riskAccepted, setRiskAccepted] = useState(false);
   const [errors, setErrors] = useState<AccountFormErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [pendingAccount, setPendingAccount] = useState<BridgeAccount | null>(null);
+  const [login, setLogin] = useState<AccountLoginFlow>(EMPTY_LOGIN_FLOW);
+  const [loginCode, setLoginCode] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [loginPhone, setLoginPhone] = useState("");
 
   useEffect(() => {
     if (!source) return;
     setDisplayName(source.label);
     setValues(initialCredentialValues(source));
+    setMode("bot");
+    setRiskAccepted(false);
     setErrors({});
     setFormError(null);
     setPending(false);
+    setPendingAccount(null);
+    setLogin(EMPTY_LOGIN_FLOW);
+    setLoginCode("");
+    setLoginPassword("");
+    setLoginBusy(false);
+    setLoginError(null);
+    setLoginPhone("");
   }, [source]);
 
   if (!source) return null;
 
-  function close() {
+  const canUseOwnAccount = supportsUserMode(source);
+  const visibleFields = fieldsForMode(source, mode);
+  const needsRiskAcknowledgement = requiresRiskAcknowledgement(source, mode);
+  const loginBlocked = needsRiskAcknowledgement && !riskAccepted;
+
+  function reset() {
     setValues({});
     setFormError(null);
     setErrors({});
+    setRiskAccepted(false);
+    setPendingAccount(null);
+    setLogin(EMPTY_LOGIN_FLOW);
+    setLoginCode("");
+    setLoginPassword("");
+    setLoginBusy(false);
+    setLoginError(null);
+    setLoginPhone("");
+  }
+
+  function close() {
+    reset();
     onClose();
+  }
+
+  function abandon() {
+    reset();
+    onLoginAbandoned();
+  }
+
+  function chooseMode(next: SignInMode) {
+    if (next === "user" && !canUseOwnAccount) return;
+    setMode(next);
+    setRiskAccepted(false);
+    setErrors({});
+    setFormError(null);
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending) return;
-    const result = validateAccountForm(source!, displayName, values);
+    if (loginBlocked) {
+      setFormError(t("connections.acknowledgeRequired"));
+      return;
+    }
+    const current = source!;
+    const result = validateAccountForm(current, displayName, values, mode);
     if (!result.ok) {
       setErrors(result.errors);
       return;
@@ -486,12 +581,23 @@ function ConnectDialog({
     setFormError(null);
     try {
       const account = await api.createAccount({
-        source: source!.id,
+        source: current.id,
         display_name: result.displayName,
         credentials: result.credentials,
       });
       // Do not keep credentials in memory after the server accepted them.
-      setValues(initialCredentialValues(source!));
+      setValues(initialCredentialValues(current));
+      if (
+        current.id === "telegram" &&
+        mode === "user" &&
+        account.status === "connecting"
+      ) {
+        setPendingAccount(account);
+        setLogin(EMPTY_LOGIN_FLOW);
+        setLoginPhone(values.phone?.trim() ?? "");
+        onPending(account);
+        return;
+      }
       let finalAccount = account;
       if (accountNeedsStart(account)) {
         try {
@@ -509,132 +615,382 @@ function ConnectDialog({
     }
   }
 
+  async function startLogin() {
+    if (!pendingAccount || loginBusy) return;
+    setLoginBusy(true);
+    setLoginError(null);
+    try {
+      const result = await api.startAccountLogin(pendingAccount.id);
+      const next = applyLoginResult(login, result);
+      setLogin(next);
+      setLoginPassword("");
+      if (next.phase === "connected") {
+        onLoginComplete();
+        return;
+      }
+      if (next.phase === "error") {
+        setLoginError(result.detail ?? t("connections.login.failed"));
+      }
+    } catch (cause) {
+      setLoginError(errorMessage(cause));
+    } finally {
+      setLoginBusy(false);
+    }
+  }
+
+  async function verifyLogin(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!pendingAccount || loginBusy) return;
+    const body = loginRequestFor(login, loginCode, loginPassword);
+    if (!body) {
+      setLoginError(
+        login.phase === "password"
+          ? t("connections.login.password")
+          : t("connections.login.code"),
+      );
+      return;
+    }
+    setLoginBusy(true);
+    setLoginError(null);
+    try {
+      const result = await api.verifyAccountLogin(pendingAccount.id, body);
+      const next = applyLoginResult(login, result);
+      setLogin(next);
+      if (next.phase === "connected") {
+        onLoginComplete();
+        return;
+      }
+      if (result.state === "code_invalid") {
+        setLoginError(result.detail ?? t("connections.login.codeInvalid"));
+        setLoginCode("");
+      } else if (next.phase === "error") {
+        setLoginError(result.detail ?? t("connections.login.failed"));
+      } else if (next.phase === "password") {
+        setLoginCode("");
+        setLoginPassword("");
+      }
+    } catch (cause) {
+      setLoginError(errorMessage(cause));
+    } finally {
+      setLoginBusy(false);
+    }
+  }
+
+  const loginMessage = loginError ?? login.error;
+  const showLogin = pendingAccount !== null;
+
   return (
     <Modal
       open={Boolean(source)}
-      onClose={pending ? () => undefined : close}
+      onClose={
+        showLogin
+          ? loginBusy
+            ? () => undefined
+            : abandon
+          : pending
+            ? () => undefined
+            : close
+      }
       title={`Connect ${source.label}`}
       description={source.description}
       width="md"
       footer={
-        <>
-          <Button variant="quiet" onClick={close} disabled={pending}>
-            Cancel
-          </Button>
-          <Button
-            variant="primary"
-            type="submit"
-            form={`connect-${source.id}-form`}
-            disabled={pending}
-          >
-            {pending ? "Connecting…" : "Connect and start"}
-          </Button>
-        </>
+        showLogin ? (
+          <>
+            <Button variant="quiet" onClick={abandon} disabled={loginBusy}>
+              {t("connections.login.cancel")}
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button variant="quiet" onClick={close} disabled={pending}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              type="submit"
+              form={`connect-${source.id}-form`}
+              disabled={pending || loginBlocked}
+            >
+              {pending ? "Connecting…" : "Connect and start"}
+            </Button>
+          </>
+        )
       }
     >
-      <form
-        id={`connect-${source.id}-form`}
-        onSubmit={submit}
-        className="space-y-4"
-        autoComplete="off"
-      >
-        <Field
-          label="Account name"
-          htmlFor={`account-name-${source.id}`}
-          hint="A local label. It is never sent to the network."
-          error={errors.display_name}
-        >
-          <input
-            id={`account-name-${source.id}`}
-            value={displayName}
-            onChange={(event) => setDisplayName(event.target.value)}
-            className={inputClass}
-            maxLength={80}
-          />
-        </Field>
+      {showLogin ? (
+        <div className="space-y-4">
+          <div className="space-y-1 border-l-2 border-signal pl-3">
+            <p className="text-sm font-medium text-ink">
+              {t("connections.login.title")}
+            </p>
+            <p className="text-xs leading-5 text-moss">
+              {pendingAccount.last_error ?? t("connections.login.pending")}
+            </p>
+          </div>
 
-        {source.credentials.map((field) => {
-          const id = credentialFieldId(source.id, field.name);
-          const error = errors[field.name];
-          return (
-            <Field
-              key={field.name}
-              label={field.label}
-              htmlFor={id}
-              optional={!field.required}
-              hint={field.help}
-              error={error}
-            >
-              {field.type === "textarea" ? (
-                <textarea
-                  id={id}
-                  value={values[field.name] ?? ""}
-                  onChange={(event) =>
-                    setValues((current) => ({
-                      ...current,
-                      [field.name]: event.target.value,
-                    }))
-                  }
-                  placeholder={field.placeholder}
-                  className={`${inputClass} min-h-24`}
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-invalid={Boolean(error)}
-                />
-              ) : field.type === "select" ? (
-                <select
-                  id={id}
-                  value={values[field.name] ?? ""}
-                  onChange={(event) =>
-                    setValues((current) => ({
-                      ...current,
-                      [field.name]: event.target.value,
-                    }))
-                  }
-                  className={inputClass}
-                  aria-invalid={Boolean(error)}
+          {login.detail ? (
+            <p className="text-xs leading-5 text-ink" aria-live="polite">
+              {login.detail}
+            </p>
+          ) : null}
+          {loginMessage ? (
+            <p role="alert" className="text-xs leading-5 text-danger">
+              {loginMessage}
+            </p>
+          ) : null}
+
+          {login.phase === "start" || login.phase === "error" ? (
+            <Button variant="primary" onClick={() => void startLogin()} disabled={loginBusy}>
+              {loginBusy
+                ? t("connections.login.sendingCode")
+                : login.phase === "error"
+                  ? t("connections.login.retry")
+                  : t("connections.login.sendCode")}
+            </Button>
+          ) : null}
+
+          {loginAcceptsInput(login) ? (
+            <form onSubmit={verifyLogin} className="space-y-3" autoComplete="off">
+              {login.phase === "code" ? (
+                <Field
+                  label={t("connections.login.code")}
+                  htmlFor={`login-code-${source.id}`}
+                  hint={t("connections.login.codeHint", {
+                    phone: loginPhone || "…",
+                  })}
                 >
-                  <option value="">Choose…</option>
-                  {(field.options ?? []).map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
+                  <input
+                    id={`login-code-${source.id}`}
+                    value={loginCode}
+                    onChange={(event) => setLoginCode(event.target.value)}
+                    className={inputClass}
+                    autoComplete="one-time-code"
+                    inputMode="numeric"
+                    spellCheck={false}
+                    autoFocus
+                  />
+                </Field>
               ) : (
-                <input
-                  id={id}
-                  type={field.type === "password" ? "password" : field.type === "number" ? "number" : "text"}
-                  value={values[field.name] ?? ""}
-                  onChange={(event) =>
-                    setValues((current) => ({
-                      ...current,
-                      [field.name]: event.target.value,
-                    }))
-                  }
-                  placeholder={field.placeholder}
-                  className={inputClass}
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-invalid={Boolean(error)}
-                />
+                <Field
+                  label={t("connections.login.password")}
+                  htmlFor={`login-password-${source.id}`}
+                  hint={t("connections.login.passwordHint")}
+                >
+                  <input
+                    id={`login-password-${source.id}`}
+                    type="password"
+                    value={loginPassword}
+                    onChange={(event) => setLoginPassword(event.target.value)}
+                    className={inputClass}
+                    autoComplete="current-password"
+                    autoFocus
+                  />
+                </Field>
               )}
-            </Field>
-          );
-        })}
+              <Button variant="primary" type="submit" disabled={loginBusy}>
+                {loginBusy
+                  ? t("connections.login.verifying")
+                  : t("connections.login.verify")}
+              </Button>
+            </form>
+          ) : null}
 
-        <p className="border-l-2 border-rule pl-3 text-2xs leading-5 text-moss">
-          Credentials are sent once over the connection to your server and stored
-          encrypted. They are never shown again, and the public API never returns
-          them. A bridge can receive them only while it starts.
-        </p>
+          {login.phase === "connected" ? (
+            <p className="border-l-2 border-ink pl-3 text-xs leading-5 text-ink">
+              {t("connections.login.connected")}
+            </p>
+          ) : null}
+        </div>
+      ) : (
+        <form
+          id={`connect-${source.id}-form`}
+          onSubmit={submit}
+          className="space-y-4"
+          autoComplete="off"
+        >
+          <fieldset>
+            <legend className="text-xs font-semibold text-ink">
+              {t("connections.mode")}
+            </legend>
+            <div
+              className="mt-1.5 grid gap-2 sm:grid-cols-2"
+              role="radiogroup"
+              aria-label={t("connections.mode")}
+            >
+              {SIGN_IN_MODES.map((option) => {
+                const active = mode === option;
+                const disabled = option === "user" && !canUseOwnAccount;
+                return (
+                  <button
+                    key={option}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    disabled={disabled || pending}
+                    onClick={() => chooseMode(option)}
+                    className={[
+                      "rounded-control border px-3 py-2 text-left transition-colors",
+                      active
+                        ? "border-ink bg-ink text-paper"
+                        : "border-edge text-ink hover:border-signal",
+                      disabled ? "cursor-not-allowed opacity-50" : "",
+                    ].join(" ")}
+                  >
+                    <span className="block text-xs font-semibold">
+                      {option === "bot"
+                        ? t("connections.modeBot")
+                        : t("connections.modeUser")}
+                    </span>
+                    <span
+                      className={`mt-0.5 block text-2xs ${
+                        active ? "text-paper/75" : "text-moss"
+                      }`}
+                    >
+                      {option === "bot"
+                        ? t("connections.modeBotHint")
+                        : t("connections.modeUserHint")}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {!canUseOwnAccount ? (
+              <p className="mt-1.5 text-xs leading-5 text-moss">
+                {t("connections.modeUnavailable")}
+              </p>
+            ) : null}
+          </fieldset>
 
-        {formError ? (
-          <p role="alert" className="text-xs leading-5 text-danger">
-            {formError}
+          <Field
+            label="Account name"
+            htmlFor={`account-name-${source.id}`}
+            hint="A local label. It is never sent to the network."
+            error={errors.display_name}
+          >
+            <input
+              id={`account-name-${source.id}`}
+              value={displayName}
+              onChange={(event) => setDisplayName(event.target.value)}
+              className={inputClass}
+              maxLength={80}
+            />
+          </Field>
+
+          {visibleFields.map((field) => {
+            const id = credentialFieldId(source.id, field.name);
+            const error = errors[field.name];
+            return (
+              <Field
+                key={field.name}
+                label={field.label}
+                htmlFor={id}
+                optional={!field.required}
+                hint={field.help}
+                error={error}
+              >
+                {field.type === "textarea" ? (
+                  <textarea
+                    id={id}
+                    value={values[field.name] ?? ""}
+                    onChange={(event) =>
+                      setValues((current) => ({
+                        ...current,
+                        [field.name]: event.target.value,
+                      }))
+                    }
+                    placeholder={field.placeholder}
+                    className={`${inputClass} min-h-24`}
+                    autoComplete="off"
+                    spellCheck={false}
+                    aria-invalid={Boolean(error)}
+                  />
+                ) : field.type === "select" ? (
+                  <select
+                    id={id}
+                    value={values[field.name] ?? ""}
+                    onChange={(event) =>
+                      setValues((current) => ({
+                        ...current,
+                        [field.name]: event.target.value,
+                      }))
+                    }
+                    className={inputClass}
+                    aria-invalid={Boolean(error)}
+                  >
+                    <option value="">Choose…</option>
+                    {(field.options ?? []).map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    id={id}
+                    type={
+                      field.type === "password"
+                        ? "password"
+                        : field.type === "number"
+                          ? "number"
+                          : "text"
+                    }
+                    value={values[field.name] ?? ""}
+                    onChange={(event) =>
+                      setValues((current) => ({
+                        ...current,
+                        [field.name]: event.target.value,
+                      }))
+                    }
+                    placeholder={field.placeholder}
+                    className={inputClass}
+                    autoComplete="off"
+                    spellCheck={false}
+                    aria-invalid={Boolean(error)}
+                  />
+                )}
+              </Field>
+            );
+          })}
+
+          {needsRiskAcknowledgement ? (
+            <div className="space-y-2 border-l-2 border-signal pl-3">
+              <p className="text-xs leading-5 text-ink">
+                {t("connections.unofficialWarning")}
+              </p>
+              <label className="flex items-start gap-2 text-xs leading-5 text-ink">
+                <input
+                  type="checkbox"
+                  checked={riskAccepted}
+                  onChange={(event) => {
+                    setRiskAccepted(event.target.checked);
+                    setFormError(null);
+                  }}
+                  className="mt-1 h-4 w-4 accent-ink"
+                />
+                <span>{t("connections.unofficialAcknowledge")}</span>
+              </label>
+              {!riskAccepted ? (
+                <p className="text-2xs leading-5 text-moss">
+                  {t("connections.acknowledgeRequired")}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          <p className="border-l-2 border-rule pl-3 text-2xs leading-5 text-moss">
+            Credentials are sent once over the connection to your server and stored
+            encrypted. They are never shown again, and the public API never returns
+            them. A bridge can receive them only while it starts.
           </p>
-        ) : null}
-      </form>
+
+          {formError ? (
+            <p role="alert" className="text-xs leading-5 text-danger">
+              {formError}
+            </p>
+          ) : null}
+        </form>
+      )}
     </Modal>
   );
 }

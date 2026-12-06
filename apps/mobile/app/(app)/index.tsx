@@ -30,6 +30,7 @@ import { queryClient, queryKeys, useCachedData } from "@/lib/query";
 import { useRealtime } from "@/lib/realtime";
 import { updateChat } from "@/lib/sync";
 import { useAccounts } from "@/lib/use-beta";
+import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { colors, fonts } from "@/lib/theme";
 import type { ChatRow, ChatSource } from "@/lib/types";
 import type { WhatsAppStatus } from "@ppipac/contracts";
@@ -37,9 +38,18 @@ import { isSnoozed } from "@/lib/scheduling";
 
 type Filter = "all" | "unread" | "archived" | "starred" | "snoozed";
 
+const FILTER_LABELS: Record<Filter, TranslationKey> = {
+  all: "chat.filterAll",
+  unread: "chat.filterUnread",
+  archived: "chat.filterArchived",
+  starred: "chat.filterStarred",
+  snoozed: "chat.filterSnoozed",
+};
+
 function SkeletonRows() {
+  const { t } = useI18n();
   return (
-    <View accessibilityLabel="Loading conversations" accessibilityRole="progressbar">
+    <View accessibilityLabel={t("chat.loading")} accessibilityRole="progressbar">
       {[0, 1, 2, 3, 4, 5, 6].map((index) => (
         <View key={index} style={styles.skeletonRow}>
           <View style={styles.skeletonAvatar} />
@@ -59,6 +69,7 @@ function Separator() {
 
 export default function ChatListScreen() {
   const router = useRouter();
+  const { t } = useI18n();
   const insets = useSafeAreaInsets();
   const realtime = useRealtime();
   const rows = useCachedData<ChatRow[]>(queryKeys.chats);
@@ -237,31 +248,31 @@ export default function ChatListScreen() {
   const header = (
     <View style={styles.header}>
       <View style={styles.titleRow}>
-        <AppText variant="title">Conversations</AppText>
+        <AppText variant="title">{t("nav.conversations")}</AppText>
         <IconButton
           icon="search"
-          label="Search all messages"
+          label={t("chat.searchAllMessages")}
           onPress={() => router.push("/(app)/search")}
         />
         <IconButton
           icon="clock"
-          label="Scheduled messages and reminders"
+          label={t("nav.scheduled")}
           onPress={() => router.push("/(app)/scheduled")}
         />
         <IconButton
           icon="star"
-          label="Saved messages"
+          label={t("nav.saved")}
           onPress={() => router.push("/(app)/saved")}
         />
         <IconButton
           icon="settings"
-          label="Settings"
+          label={t("nav.settings")}
           onPress={() => router.push("/(app)/settings")}
         />
       </View>
       {unreadTotal > 0 ? (
         <AppText variant="micro" style={styles.unreadTotal} accessibilityLiveRegion="polite">
-          {unreadTotal} unread
+          {t("chat.unread", { count: unreadTotal })}
         </AppText>
       ) : null}
 
@@ -322,9 +333,9 @@ export default function ChatListScreen() {
         <TextInput
           value={query}
           onChangeText={setQuery}
-          placeholder="Search conversations"
+          placeholder={t("chat.searchPlaceholder")}
           placeholderTextColor={colors.moss}
-          accessibilityLabel="Search conversations"
+          accessibilityLabel={t("chat.searchPlaceholder")}
           autoCapitalize="none"
           autoCorrect={false}
           returnKeyType="search"
@@ -335,7 +346,7 @@ export default function ChatListScreen() {
         {query.length > 0 ? (
           <IconButton
             icon="close"
-            label="Clear search"
+            label={t("chat.clearSearch")}
             size={15}
             color={colors.moss}
             onPress={() => setQuery("")}
@@ -364,15 +375,7 @@ export default function ChatListScreen() {
                 color={active ? colors.ink : colors.moss}
                 style={styles.filterLabel}
               >
-                {value === "all"
-                  ? "All"
-                  : value === "unread"
-                    ? "Unread"
-                    : value === "archived"
-                      ? "Archived"
-                      : value === "starred"
-                        ? "Starred"
-                        : "Snoozed"}
+                {t(FILTER_LABELS[value])}
               </AppText>
               {value === "unread" && unreadTotal > 0 ? (
                 <AppText variant="micro" color={colors.signal}>
@@ -398,14 +401,13 @@ export default function ChatListScreen() {
         return (
           <View style={styles.emptyWrap}>
             <EmptyState
-              title="Conversations could not load."
+              title={t("chat.loadFailedTitle")}
               body={
-                refreshError ??
-                "Check that the ppipac server is running and reachable, then try again."
+                refreshError ?? t("chat.serverUnreachableBody")
               }
               action={
                 <Button variant="outline" onPress={() => void refresh()} loading={refreshing}>
-                  Try again
+                  {t("common.tryAgain")}
                 </Button>
               }
             />
@@ -423,11 +425,11 @@ export default function ChatListScreen() {
     if (rows.length === 0) {
       return (
         <EmptyState
-          title="No conversations yet."
-          body="Chats appear here after you connect a source. WhatsApp is one source among many."
+          title={t("chat.noChatsTitle")}
+          body={t("chat.noChatsBody")}
           action={
             <Button variant="signal" onPress={() => router.push("/(app)/accounts")}>
-              Connect a source
+              {t("chat.connectSource")}
             </Button>
           }
         />
@@ -438,25 +440,25 @@ export default function ChatListScreen() {
       <EmptyState
         title={
           filter === "unread"
-            ? "Nothing unread."
+            ? t("chat.nothingUnread")
             : filter === "archived"
-              ? "No archived conversations."
+              ? t("chat.nothingArchived")
               : filter === "starred"
-                ? "No starred conversations."
+                ? t("chat.nothingStarred")
                 : filter === "snoozed"
-                  ? "Nothing snoozed."
-                  : "No conversations match."
+                  ? t("chat.nothingSnoozed")
+                  : t("chat.noMatches")
         }
         body={
           filter === "unread"
-            ? "Every conversation in this view has been read."
+            ? t("chat.nothingUnreadBody")
             : filter === "archived"
-              ? "Archived chats stay on the server; this view has none."
+              ? t("chat.nothingArchivedBody")
               : filter === "starred"
-                ? "Star a conversation from its details sheet. Stars are device-local."
+                ? t("chat.nothingStarredBody")
                 : filter === "snoozed"
-                  ? "Long-press a conversation to snooze it. It returns when due."
-                  : `Nothing here matches “${query.trim()}”.`
+                  ? t("chat.nothingSnoozedBody")
+                  : t("chat.noMatchesBody", { query: query.trim() })
         }
         action={
           <Button
@@ -468,7 +470,7 @@ export default function ChatListScreen() {
               setAccountFilter("all");
             }}
           >
-            Clear search and filters
+            {t("chat.clearFilters")}
           </Button>
         }
       />
@@ -518,7 +520,7 @@ export default function ChatListScreen() {
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
-        accessibilityLabel="Conversations"
+        accessibilityLabel={t("nav.conversations")}
       />
 
       <Sheet
@@ -529,7 +531,7 @@ export default function ChatListScreen() {
         }}
       >
         <AppText variant="section" numberOfLines={1}>
-          {actionRow?.chat.title ?? "Conversation"}
+          {actionRow?.chat.title ?? t("nav.conversations")}
         </AppText>
         <Rule />
         {actionRow ? (
@@ -607,10 +609,10 @@ export default function ChatListScreen() {
       <ScheduleSheet
         visible={Boolean(snoozeRow)}
         onClose={() => setSnoozeRow(null)}
-        title="Snooze conversation"
+        title={t("chat.snoozeTitle")}
         subtitle={
           snoozeRow
-            ? `${snoozeRow.chat.title} leaves the inbox and returns when due.`
+            ? t("chat.snoozeHint", { title: snoozeRow.chat.title })
             : undefined
         }
         onPick={(at) => {

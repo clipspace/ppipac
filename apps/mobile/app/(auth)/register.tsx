@@ -1,7 +1,7 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
-import { isApiError, pinStrength } from "@ppipac/client-core";
+import { isApiError } from "@ppipac/client-core";
 import type { StorageMode } from "@ppipac/contracts";
 
 import { AuthShell } from "@/components/auth-shell";
@@ -20,13 +20,9 @@ export default function RegisterScreen() {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [mode, setMode] = useState<StorageMode>("encrypted");
-  const [pin, setPin] = useState("");
-  const [pinConfirm, setPinConfirm] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
-  const strength = useMemo(() => pinStrength(pin), [pin]);
 
   async function submit() {
     if (busy) return;
@@ -43,25 +39,9 @@ export default function RegisterScreen() {
       setError("The passwords do not match.");
       return;
     }
-    if (mode === "encrypted") {
-      if (pin.length < 6) {
-        setError("The vault PIN needs at least 6 characters.");
-        return;
-      }
-      if (pin !== pinConfirm) {
-        setError("The vault PINs do not match.");
-        return;
-      }
-    }
-
     setBusy(true);
     try {
-      await auth.registerAccount({
-        username,
-        password,
-        mode,
-        ...(mode === "encrypted" ? { pin } : {}),
-      });
+      await auth.registerAccount({ username, password, mode });
     } catch (cause) {
       if (isApiError(cause) && cause.status === 409) {
         setError("That username is already taken on this server.");
@@ -78,7 +58,7 @@ export default function RegisterScreen() {
   return (
     <AuthShell
       title="Create an account"
-      lede="This account lives only on your ppipac server. The password protects the session; the vault PIN protects stored messages."
+      lede="This account lives only on your ppipac server. Your password protects both the session and the encrypted vault."
       aside={
         <View style={styles.inline}>
           <AppText variant="body" color={colors.moss}>
@@ -137,8 +117,8 @@ export default function RegisterScreen() {
         </AppText>
         <AppText variant="meta" color={colors.moss}>
           {mode === "encrypted"
-            ? "Messages are encrypted at rest on your server. You unlock them with a vault PIN after every launch. The server can read messages while the vault is unlocked."
-            : "Messages are stored without encryption. Anyone who can read the server files can read them. You can still sign in with a password, but there is no vault PIN."}
+            ? "Messages are encrypted at rest on your server. Your account password derives the key, so there is no separate PIN to remember; after relaunch you enter the same password to unlock. The server can read messages while the vault is unlocked."
+            : "Messages are stored without encryption. Anyone who can read the server files can read them. You can still sign in with a password, but there is no vault key."}
         </AppText>
         <Segmented
           label="Storage mode"
@@ -154,53 +134,16 @@ export default function RegisterScreen() {
         />
       </View>
 
-      {mode === "encrypted" ? (
-        <>
-          <Field
-            label="Vault PIN"
-            value={pin}
-            onChangeText={setPin}
-            secureTextEntry
-            autoCapitalize="none"
-            autoComplete="new-password"
-            textContentType="newPassword"
-            placeholder="At least 6 characters"
-            editable={!busy}
-            hint="Words are stronger than four digits. The PIN never leaves this device."
-          />
-          <View style={styles.strength} accessibilityLabel={`PIN strength: ${strength.label}`}>
-            <View style={styles.meter}>
-              {[1, 2, 3, 4].map((level) => (
-                <View
-                  key={level}
-                  style={[
-                    styles.meterPart,
-                    {
-                      backgroundColor:
-                        strength.score >= level ? colors.signal : colors.rule,
-                    },
-                  ]}
-                />
-              ))}
-            </View>
-            <AppText variant="micro">{strength.label}</AppText>
-          </View>
-          <Field
-            label="Confirm vault PIN"
-            value={pinConfirm}
-            onChangeText={setPinConfirm}
-            secureTextEntry
-            autoCapitalize="none"
-            autoComplete="new-password"
-            textContentType="newPassword"
-            editable={!busy}
-          />
-        </>
-      ) : (
+      {mode === "plain" ? (
         <Notice tone="warn">
           Plain mode is a deliberate choice. Messages are unencrypted on disk; the vault
           lock does not protect them.
         </Notice>
+      ) : (
+        <AppText variant="micro">
+          Encrypted vaults are wrapped with your account password. Signing in on a new
+          device needs only that password; an unlock after relaunch asks for it again.
+        </AppText>
       )}
 
       {error ? <Notice tone="danger">{error}</Notice> : null}
@@ -209,8 +152,8 @@ export default function RegisterScreen() {
         Create account
       </Button>
       <AppText variant="micro">
-        Registration happens on this device. The PIN derives the key; the server stores
-        the wrapped key, never the PIN.
+        Registration happens on this device. Your password derives the key; the server
+        stores only the wrapped key and a salted password hash.
       </AppText>
     </AuthShell>
   );

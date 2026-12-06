@@ -99,4 +99,57 @@ describe("api response handling", () => {
       kind: "gone",
     });
   });
+
+  it("wires the interactive login endpoints and bodies", async () => {
+    setApiToken("token");
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ state: "code_sent", detail: "Code sent" }),
+        {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(api.startAccountLogin("acc-1")).resolves.toEqual({
+      state: "code_sent",
+      detail: "Code sent",
+    });
+    const calls = fetchMock.mock.calls as unknown as Array<
+      [string, RequestInit]
+    >;
+    const [startUrl, startInit] = calls[0]!;
+    expect(startUrl).toContain("/api/v1/accounts/acc-1/login/start");
+    expect(startInit.method).toBe("POST");
+    expect(startInit.body).toBe("{}");
+
+    fetchMock.mockClear();
+    await expect(
+      api.verifyAccountLogin("acc-1", { code: "12345" }),
+    ).resolves.toMatchObject({ state: "code_sent" });
+    const [verifyUrl, verifyInit] = (fetchMock.mock.calls as unknown as Array<
+      [string, RequestInit]
+    >)[0]!;
+    expect(verifyUrl).toContain("/api/v1/accounts/acc-1/login/verify");
+    expect(JSON.parse(String(verifyInit.body))).toEqual({ code: "12345" });
+  });
+
+  it("rejects a login response without a state", async () => {
+    setApiToken("token");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ detail: "nope" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+
+    await expect(api.startAccountLogin("acc-1")).rejects.toMatchObject({
+      code: "invalid_response",
+    });
+  });
 });

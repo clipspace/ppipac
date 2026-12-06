@@ -7,7 +7,10 @@ import {
   accountStatusDetail,
   accountStatusLabel,
   credentialFieldId,
+  fieldsForMode,
   initialCredentialValues,
+  requiresRiskAcknowledgement,
+  supportsUserMode,
   validateAccountForm,
 } from "@/lib/account-form";
 import { fallbackSource } from "@/lib/sources";
@@ -79,6 +82,7 @@ describe("account connection form", () => {
       homeserver_url: "https://matrix.example.org",
       access_token: "syt_token",
       user_id: "",
+      mode: "bot",
     });
   });
 
@@ -141,6 +145,91 @@ describe("account status copy", () => {
   });
 });
 
+describe("sign-in modes", () => {
+  it("filters the Telegram form to the selected mode", () => {
+    const telegram = fallbackSource("telegram");
+    expect(fieldsForMode(telegram, "bot").map((field) => field.name)).toEqual([
+      "bot_token",
+    ]);
+    expect(fieldsForMode(telegram, "user").map((field) => field.name)).toEqual([
+      "phone",
+      "api_id",
+      "api_hash",
+    ]);
+  });
+
+  it("keeps shared fields and drops the synthetic mode field", () => {
+    const matrix = fallbackSource("matrix");
+    expect(fieldsForMode(matrix, "bot").map((field) => field.name)).toEqual([
+      "homeserver_url",
+      "access_token",
+      "user_id",
+    ]);
+    expect(fieldsForMode(matrix, "user").map((field) => field.name)).toEqual([
+      "homeserver_url",
+      "username",
+      "password",
+    ]);
+  });
+
+  it("sends mode and only the selected mode's credentials", () => {
+    const telegram = fallbackSource("telegram");
+    const bot = validateAccountForm(
+      telegram,
+      "Telegram bot",
+      { bot_token: "  123:abc  ", phone: "ignored" },
+      "bot",
+    );
+    expect(bot.ok).toBe(true);
+    expect(bot.credentials).toEqual({ bot_token: "123:abc", mode: "bot" });
+
+    const user = validateAccountForm(
+      telegram,
+      "My Telegram",
+      { phone: " +420123456789 ", api_id: " 12345 ", api_hash: " hash " },
+      "user",
+    );
+    expect(user.ok).toBe(true);
+    expect(user.credentials).toEqual({
+      phone: "+420123456789",
+      api_id: "12345",
+      api_hash: "hash",
+      mode: "user",
+    });
+  });
+
+  it("validates required fields per mode", () => {
+    const telegram = fallbackSource("telegram");
+    const user = validateAccountForm(telegram, "My Telegram", {}, "user");
+    expect(user.ok).toBe(false);
+    expect(user.errors.phone).toMatch(/required/i);
+    expect(user.errors.api_hash).toMatch(/required/i);
+    expect(user.errors.bot_token).toBeUndefined();
+  });
+
+  it("marks sources that cannot sign in as the user yet", () => {
+    expect(supportsUserMode(fallbackSource("telegram"))).toBe(true);
+    expect(supportsUserMode(fallbackSource("slack"))).toBe(true);
+    expect(supportsUserMode(fallbackSource("instagram"))).toBe(false);
+    expect(supportsUserMode(fallbackSource("facebook"))).toBe(false);
+  });
+
+  it("requires an explicit risk acknowledgement for self-bot modes", () => {
+    expect(requiresRiskAcknowledgement(fallbackSource("discord"), "user")).toBe(
+      true,
+    );
+    expect(requiresRiskAcknowledgement(fallbackSource("slack"), "user")).toBe(
+      true,
+    );
+    expect(requiresRiskAcknowledgement(fallbackSource("discord"), "bot")).toBe(
+      false,
+    );
+    expect(requiresRiskAcknowledgement(fallbackSource("telegram"), "user")).toBe(
+      false,
+    );
+  });
+});
+
 describe("fallback source metadata", () => {
   it("includes credential fields for every non-WhatsApp source", () => {
     for (const id of [
@@ -155,5 +244,20 @@ describe("fallback source metadata", () => {
       expect(fallbackSource(id).docs_url).toBeTruthy();
     }
     expect(fallbackSource("whatsapp").credentials).toEqual([]);
+  });
+
+  it("tags fallback fields with their sign-in mode", () => {
+    for (const id of ["telegram", "discord", "slack", "matrix"] as const) {
+      const source = fallbackSource(id);
+      expect(source.credentials.some((field) => field.name === "mode")).toBe(true);
+      expect(source.credentials.some((field) => field.when === "bot")).toBe(true);
+      expect(source.credentials.some((field) => field.when === "user")).toBe(true);
+    }
+    for (const id of ["instagram", "facebook"] as const) {
+      const source = fallbackSource(id);
+      expect(source.credentials.some((field) => field.when === "user")).toBe(
+        false,
+      );
+    }
   });
 });

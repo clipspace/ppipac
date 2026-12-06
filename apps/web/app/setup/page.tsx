@@ -12,7 +12,7 @@ import { useAuth } from "@/components/providers";
 import { Button } from "@/components/ui/button";
 import { Field, inputClass } from "@/components/ui/field";
 import { isApiError } from "@/lib/api";
-import { pinStrength } from "@/lib/crypto";
+import { useI18n } from "@/lib/i18n";
 import {
   normalizePublicUrl,
   parseMaxUsers,
@@ -34,6 +34,7 @@ const FIELD_IDS: Record<SetupField, string> = {
 
 export default function SetupPage() {
   const { status } = useAuth();
+  const { t } = useI18n();
   const {
     instance,
     status: instanceStatus,
@@ -52,11 +53,11 @@ export default function SetupPage() {
   }, [setupComplete, status, router]);
 
   if (status === "loading" || (instanceStatus === "loading" && !instance)) {
-    return <LoadingScreen label="Checking this server…" />;
+    return <LoadingScreen label={t("auth.checkingServer")} />;
   }
   if (setupComplete) {
     return (
-      <LoadingScreen label="This server is already set up. Taking you to sign in…" />
+      <LoadingScreen label={t("auth.alreadySetUp")} />
     );
   }
 
@@ -81,6 +82,7 @@ function SetupForm({
   onInstance: (next: InstanceResponse) => void;
 }) {
   const { setup } = useAuth();
+  const { t } = useI18n();
   const router = useRouter();
   const [publicUrl, setPublicUrl] = useState("");
   const [maxUsers, setMaxUsers] = useState("1");
@@ -88,16 +90,12 @@ function SetupForm({
   const [password, setPassword] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");
   const [mode, setMode] = useState<StorageMode>("encrypted");
-  const [pin, setPin] = useState("");
-  const [pinConfirm, setPinConfirm] = useState("");
   const [pending, setPending] = useState(false);
   const [fieldError, setFieldError] = useState<{
     field: SetupField;
     message: string;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  const strength = useMemo(() => pinStrength(pin), [pin]);
 
   // The browser address is the best default, but only after hydration so the
   // server-rendered markup and the first client render agree.
@@ -123,8 +121,6 @@ function SetupForm({
       password,
       passwordConfirm,
       mode,
-      pin,
-      pinConfirm,
     });
     if (problem) {
       setError(null);
@@ -148,7 +144,6 @@ function SetupForm({
         username: username.trim(),
         password,
         mode,
-        pin: mode === "encrypted" ? pin : undefined,
       });
 
       onInstance({
@@ -173,37 +168,32 @@ function SetupForm({
 
   return (
     <AuthShell
-      title="Set up ppipac"
-      lede="This server has no accounts yet. Create the owner account to finish setting it up."
-      aside={
-        <p>
-          The first account is the owner. It can change the public address and
-          the user limit later from Settings.
-        </p>
-      }
+      title={t("auth.setupTitle")}
+      lede={t("auth.setupLede")}
+      aside={<p>{t("auth.maxUsersHint")}</p>}
     >
       <form onSubmit={handleSubmit} className="space-y-6" noValidate>
         {checkFailed ? (
           <p className="border-l-2 border-signal pl-3 text-xs leading-5 text-ink">
-            The server could not be reached to check whether it is already set
-            up. You can still try; if setup is already finished, the form will
-            say so.
+            {t("auth.setupCheckFailed")}
           </p>
         ) : null}
 
         <section className="space-y-5">
           <div>
-            <h2 className="text-sm font-semibold text-ink">This server</h2>
+            <h2 className="text-sm font-semibold text-ink">
+              {t("auth.serverSection")}
+            </h2>
             <p className="mt-1 text-xs leading-5 text-moss">
-              Where people reach it, and how many accounts it accepts.
+              {t("auth.serverSectionHint")}
             </p>
           </div>
 
           <Field
-            label="Public domain"
+            label={t("auth.publicDomain")}
             htmlFor="setup-public-url"
             error={errorFor("publicUrl")}
-            hint="The address people use to reach this ppipac server. WhatsApp pairing and message links use it. Usually the address in your browser."
+            hint={t("auth.publicDomainHint")}
           >
             <input
               id="setup-public-url"
@@ -228,10 +218,10 @@ function SetupForm({
           </Field>
 
           <Field
-            label="Max users"
+            label={t("auth.maxUsers")}
             htmlFor="setup-max-users"
             error={errorFor("maxUsers")}
-            hint="The first account is the owner and can raise this limit later."
+            hint={t("auth.maxUsersHint")}
           >
             <input
               id="setup-max-users"
@@ -257,14 +247,15 @@ function SetupForm({
 
         <section className="space-y-5 border-t border-rule pt-5">
           <div>
-            <h2 className="text-sm font-semibold text-ink">Owner account</h2>
+            <h2 className="text-sm font-semibold text-ink">
+              {t("auth.ownerAccount")}
+            </h2>
             <p className="mt-1 text-xs leading-5 text-moss">
-              Use a password for signing in. This is separate from the vault
-              PIN.
+              {t("auth.ownerAccountHint")}
             </p>
           </div>
 
-          <Field label="Username" htmlFor="setup-username" error={errorFor("username")}>
+          <Field label={t("auth.username")} htmlFor="setup-username" error={errorFor("username")}>
             <input
               id="setup-username"
               name="username"
@@ -283,11 +274,11 @@ function SetupForm({
             />
           </Field>
           <p id="setup-username-hint" className="-mt-3 text-xs leading-5 text-moss">
-            3–64 characters. Letters, numbers, dots, dashes, and underscores.
+            {t("auth.usernameHint")}
           </p>
 
           <Field
-            label="Password"
+            label={t("auth.password")}
             htmlFor="setup-password"
             error={errorFor("password")}
           >
@@ -307,11 +298,11 @@ function SetupForm({
             />
           </Field>
           <p id="setup-password-hint" className="-mt-3 text-xs leading-5 text-moss">
-            At least 8 characters.
+            {t("auth.passwordMin")}
           </p>
 
           <Field
-            label="Confirm password"
+            label={t("auth.confirmPassword")}
             htmlFor="setup-password-confirm"
             error={errorFor("passwordConfirm")}
           >
@@ -341,82 +332,12 @@ function SetupForm({
         />
 
         {mode === "encrypted" ? (
-          <div className="space-y-5 border-t border-rule pt-5">
-            <Field
-              label="Vault PIN"
-              htmlFor="setup-pin"
-              error={errorFor("pin")}
-            >
-              <input
-                id="setup-pin"
-                name="pin"
-                type="password"
-                autoComplete="new-password"
-                required
-                value={pin}
-                onChange={(event) => setPin(event.target.value)}
-                className={inputClass}
-                aria-invalid={fieldError?.field === "pin" || undefined}
-                aria-describedby={
-                  fieldError?.field === "pin"
-                    ? "setup-pin-strength setup-pin-error"
-                    : "setup-pin-strength"
-                }
-              />
-            </Field>
-
-            <div id="setup-pin-strength" aria-live="polite" className="-mt-3">
-              <div className="flex items-center gap-2">
-                <div className="flex flex-1 gap-1" aria-hidden="true">
-                  {[1, 2, 3, 4].map((step) => (
-                    <span
-                      key={step}
-                      className={`h-1 flex-1 ${
-                        strength.score >= step ? "bg-ink" : "bg-rule"
-                      }`}
-                    />
-                  ))}
-                </div>
-                <span className="w-20 text-right text-2xs text-moss">
-                  {strength.label}
-                </span>
-              </div>
-              <p className="mt-1 text-xs leading-5 text-moss">{strength.hint}</p>
-            </div>
-
-            <Field
-              label="Confirm vault PIN"
-              htmlFor="setup-pin-confirm"
-              error={errorFor("pinConfirm")}
-            >
-              <input
-                id="setup-pin-confirm"
-                name="pin-confirm"
-                type="password"
-                autoComplete="new-password"
-                required
-                value={pinConfirm}
-                onChange={(event) => setPinConfirm(event.target.value)}
-                className={inputClass}
-                aria-invalid={fieldError?.field === "pinConfirm" || undefined}
-                aria-describedby={
-                  fieldError?.field === "pinConfirm"
-                    ? "setup-pin-confirm-error"
-                    : undefined
-                }
-              />
-            </Field>
-
-            <p className="border-l-2 border-signal pl-3 text-xs leading-5 text-ink">
-              There is no PIN recovery. If you forget it, the encrypted vault
-              cannot be opened. A longer PIN or a few unrelated words is safer
-              than six digits.
-            </p>
-          </div>
+          <p className="border-l-2 border-signal pl-3 text-xs leading-5 text-ink">
+            {t("auth.encryptedModeNote")}
+          </p>
         ) : (
           <p className="border-l-2 border-signal pl-3 text-xs leading-5 text-ink">
-            This account stores messages without encryption. Anyone with access
-            to the server files can read them.
+            {t("auth.plainModeNote")}
           </p>
         )}
 
@@ -439,21 +360,17 @@ function SetupForm({
             !maxUsers.trim() ||
             !username.trim() ||
             !password ||
-            !passwordConfirm ||
-            (mode === "encrypted" && (!pin || !pinConfirm))
+            !passwordConfirm
           }
         >
           {pending
             ? mode === "encrypted"
-              ? "Creating the owner and vault…"
-              : "Creating the owner account…"
-            : "Finish setup"}
+              ? t("auth.creatingOwner")
+              : t("auth.creatingOwnerAccount")
+            : t("auth.finishSetup")}
         </Button>
 
-        <p className="text-xs leading-5 text-moss">
-          If this page says the server is already set up, someone finished setup
-          first. Sign in with that account instead.
-        </p>
+        <p className="text-xs leading-5 text-moss">{t("auth.finishSetupHint")}</p>
       </form>
     </AuthShell>
   );

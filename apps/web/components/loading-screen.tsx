@@ -2,7 +2,7 @@ export function LoadingScreen({ label = "Opening the desk…" }: { label?: strin
   return (
     <main id="main" tabIndex={-1} className="grid min-h-dvh place-items-center bg-paper px-6">
       <div className="w-full max-w-xs text-center" aria-busy="true" aria-live="polite">
-        <p className="text-3xl leading-none font-semibold tracking-[-0.04em] text-ink">
+        <p className="font-display text-3xl leading-none font-semibold tracking-[-0.04em] text-ink">
           ppipac
         </p>
         <div className="mx-auto mt-8 flex w-40 items-center gap-2" aria-hidden="true">

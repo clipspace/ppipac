@@ -238,8 +238,9 @@ export function validateSetupForm(input: SetupFormInput): SetupFormError | null 
     return { field: "passwordConfirm", message: "The passwords do not match." };
   }
 
-  if (input.mode === "encrypted") {
-    const pin = input.pin ?? "";
+  // A PIN is optional: by default the account password wraps the vault.
+  if (input.mode === "encrypted" && input.pin) {
+    const pin = input.pin;
     if (pin.length < PIN_MIN_LENGTH) {
       return {
         field: "pin",

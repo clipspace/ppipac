@@ -24,7 +24,7 @@ import {
   ThreadIcon,
   TrashIcon,
 } from "@/components/ui/icons";
-import type { Capabilities, SourceId } from "@/lib/beta";
+import type { Capabilities, ChatSource } from "@/lib/beta";
 import { messagePoll, messageThreadId } from "@/lib/beta";
 import { SOURCE_LABELS } from "@/lib/capabilities";
 import { formatFullTimestamp, formatTime, linkify, messageSnippet } from "@/lib/format";
@@ -37,7 +37,7 @@ interface MessageItemProps {
   replyMessage: Message | null;
   showDelivery: boolean;
   capabilities: Capabilities;
-  source: SourceId;
+  source: ChatSource;
   currentUserId: string;
   threadReplies?: number;
   onReply: (message: Message) => void;

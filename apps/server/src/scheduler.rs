@@ -386,6 +386,11 @@ fn bridge_error_code(error: &BridgeError) -> &'static str {
             400..=499 => "bridge_rejected",
             _ => "bridge_unavailable",
         },
+        BridgeError::Rejected { status, .. } => match status {
+            401 | 403 => "bridge_auth",
+            400..=499 => "bridge_rejected",
+            _ => "bridge_unavailable",
+        },
     }
 }
 

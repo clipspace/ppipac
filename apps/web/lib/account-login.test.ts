@@ -1,0 +1,102 @@
+//Co-created by ai DeepSeek V4.1 Flash 1017
+
+import { describe, expect, it } from "vitest";
+
+import {
+  applyLoginResult,
+  EMPTY_LOGIN_FLOW,
+  loginAcceptsInput,
+  loginPhaseFor,
+  loginRequestFor,
+  type AccountLoginFlow,
+} from "@/lib/account-login";
+import { ApiError } from "@/lib/api";
+
+function flow(overrides: Partial<AccountLoginFlow> = {}): AccountLoginFlow {
+  return { ...EMPTY_LOGIN_FLOW, ...overrides };
+}
+
+describe("interactive login state machine", () => {
+  it("maps every server state to a visible step", () => {
+    expect(loginPhaseFor("code_sent")).toBe("code");
+    expect(loginPhaseFor("password_required")).toBe("password");
+    expect(loginPhaseFor("connected")).toBe("connected");
+    expect(loginPhaseFor("code_invalid")).toBe("code");
+    expect(loginPhaseFor("error")).toBe("error");
+  });
+
+  it("walks code_sent -> password_required -> connected", () => {
+    const codeSent = applyLoginResult(flow(), {
+      state: "code_sent",
+      detail: "Telegram sent a code to +420…",
+    });
+    expect(codeSent.phase).toBe("code");
+    expect(codeSent.detail).toContain("Telegram");
+    expect(codeSent.error).toBeNull();
+
+    const password = applyLoginResult(codeSent, {
+      state: "password_required",
+      detail: "Two-step verification is on.",
+    });
+    expect(password.phase).toBe("password");
+    expect(password.error).toBeNull();
+
+    const done = applyLoginResult(password, {
+      state: "connected",
+      detail: null,
+    });
+    expect(done.phase).toBe("connected");
+    expect(done.detail).toBeNull();
+  });
+
+  it("keeps the code step for a rejected code and allows retry", () => {
+    const code = flow({ phase: "code", detail: "Code sent" });
+    const next = applyLoginResult(code, {
+      state: "code_invalid",
+      detail: "That code was not accepted.",
+    });
+    expect(next.phase).toBe("code");
+    expect(next.error).toMatch(/not accepted/i);
+    expect(next.detail).toBe("That code was not accepted.");
+  });
+
+  it("surfaces a terminal error with the server detail", () => {
+    const next = applyLoginResult(flow({ phase: "code" }), {
+      state: "error",
+      detail: "The bridge rejected the session.",
+    });
+    expect(next.phase).toBe("error");
+    expect(next.error).toBe("The bridge rejected the session.");
+  });
+});
+
+describe("interactive login request bodies", () => {
+  it("sends a trimmed code only on the code step", () => {
+    const code = flow({ phase: "code" });
+    expect(loginRequestFor(code, "  12345 ", "")).toEqual({ code: "12345" });
+    expect(loginRequestFor(code, "   ", "")).toBeNull();
+    expect(loginAcceptsInput(code)).toBe(true);
+  });
+
+  it("sends the password only on the two-step step", () => {
+    const password = flow({ phase: "password" });
+    expect(loginRequestFor(password, "12345", "hunter2")).toEqual({
+      password: "hunter2",
+    });
+    expect(loginRequestFor(password, "12345", "")).toBeNull();
+    expect(loginAcceptsInput(password)).toBe(true);
+  });
+
+  it("sends nothing before the server asks for input", () => {
+    expect(loginRequestFor(flow(), "12345", "hunter2")).toBeNull();
+    expect(loginAcceptsInput(flow())).toBe(false);
+  });
+});
+
+describe("409 login_not_supported", () => {
+  it("turns the code into a readable sentence, not the raw code", () => {
+    const error = new ApiError(409, "login_not_supported", "login_not_supported");
+    expect(error.displayMessage).toContain("no login code");
+    expect(error.displayMessage).not.toContain("login_not_supported");
+  });
+});

@@ -43,6 +43,7 @@ export {
   pinStrength,
   unlockVault,
   vaultAad,
+  vaultKekSource,
   verifyDek,
   verifierMessage,
   zeroize,

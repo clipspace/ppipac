@@ -181,6 +181,11 @@ impl Capabilities {
                 caps.voice = true;
                 caps.mentions = true;
             }
+            // Instance-local rooms copy text only; attachments become an
+            // `[attachment]` placeholder and the other actions do not fan out.
+            "local" => {
+                caps.text = true;
+            }
             _ => {
                 caps.text = true;
                 caps.local_polls = true;
@@ -481,7 +486,7 @@ pub fn source_label(source: &str) -> &'static str {
         "matrix" => "Matrix",
         "instagram" => "Instagram",
         "facebook" => "Facebook",
-        "local" => "Local",
+        "local" => "ppipac",
         _ => "Other source",
     }
 }
@@ -496,7 +501,7 @@ pub fn source_short(source: &str) -> &'static str {
         "matrix" => "MX",
         "instagram" => "IG",
         "facebook" => "FB",
-        "local" => "LC",
+        "local" => "PP",
         _ => "??",
     }
 }

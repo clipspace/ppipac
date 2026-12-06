@@ -3,9 +3,12 @@ import { describe, expect, it } from "vitest";
 import type { BridgeAccount, SourceDefinition } from "@/lib/beta";
 import {
   FALLBACK_CAPABILITIES,
+  LOCAL_CAPABILITIES,
   capabilityLimitations,
+  capabilityNotice,
   pollKindCopy,
   resolveCapabilities,
+  resolveChatCapabilities,
   supports,
   supportsPolls,
 } from "@/lib/capabilities";
@@ -82,6 +85,42 @@ describe("resolveCapabilities", () => {
     });
     expect(resolved.reactions).toBe(true);
     expect(resolved.threads).toBe(true);
+  });
+});
+
+describe("resolveChatCapabilities", () => {
+  it("keeps server-local rooms text-only even with bridge metadata nearby", () => {
+    const resolved = resolveChatCapabilities(
+      "local",
+      account({ source: "whatsapp" }),
+      {
+        id: "whatsapp",
+        label: "WhatsApp",
+        description: "",
+        docs_url: null,
+        credentials: [],
+        capabilities: FALLBACK_CAPABILITIES.whatsapp,
+      },
+    );
+    expect(resolved).toEqual(LOCAL_CAPABILITIES);
+    expect(supports(resolved, "text")).toBe(true);
+    expect(supports(resolved, "media")).toBe(false);
+    expect(supports(resolved, "attachments")).toBe(false);
+    expect(supports(resolved, "local_polls")).toBe(false);
+    expect(supports(resolved, "reactions")).toBe(false);
+    expect(supportsPolls(resolved)).toBe(false);
+  });
+
+  it("uses bridge capabilities for network chats", () => {
+    const resolved = resolveChatCapabilities("discord", account());
+    expect(resolved.threads).toBe(true);
+    expect(resolved.media).toBe(true);
+  });
+
+  it("describes the local text-only limit instead of a thread notice", () => {
+    const notice = capabilityNotice(LOCAL_CAPABILITIES, "local");
+    expect(notice).toContain("copy text only");
+    expect(notice).not.toContain("Threads");
   });
 });
 

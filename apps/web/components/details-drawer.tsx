@@ -25,7 +25,7 @@ import type {
   BridgeAccount,
   Capabilities,
   ChatActionPatch,
-  SourceId,
+  ChatSource,
 } from "@/lib/beta";
 import { chatFlags, isMockAccount } from "@/lib/beta";
 import { api, isApiError } from "@/lib/api";
@@ -47,7 +47,7 @@ interface DetailsDrawerProps {
   onClose: () => void;
   onLock: () => Promise<void>;
   onManageSources: () => void;
-  source: SourceId;
+  source: ChatSource;
   account: BridgeAccount | null;
   capabilities: Capabilities;
   onUpdateChat?: (patch: ChatActionPatch) => Promise<void>;

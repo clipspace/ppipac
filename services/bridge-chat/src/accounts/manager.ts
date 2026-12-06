@@ -1,6 +1,7 @@
 import type { BridgeConfig } from "../config.js";
 import { verifyBridgeToken } from "../auth.js";
 import { BadRequestError, NotFoundError, safeErrorMessage } from "../errors.js";
+import { LoginNotSupportedError, type LoginInput, type LoginResult } from "../login.js";
 import {
   EventDispatcher,
   createEventEnvelope,
@@ -32,6 +33,8 @@ import { MatrixAdapter } from "../adapters/matrix.js";
 import { MockAdapter } from "../adapters/mock.js";
 import { SlackAdapter } from "../adapters/slack.js";
 import { TelegramAdapter } from "../adapters/telegram.js";
+import type { TelegramUserClientFactory } from "../adapters/telegram-user.js";
+import { TelegramLoginManager } from "./telegram-login.js";
 
 export interface AccountManagerOptions {
   config: BridgeConfig;
@@ -39,6 +42,8 @@ export interface AccountManagerOptions {
   media?: MediaClient;
   /** Test overrides selected by source. */
   adapters?: Partial<Record<Source, ChatAdapter>>;
+  /** Injectable MTProto client factory for user-mode sessions and login tests. */
+  telegramUserClientFactory?: TelegramUserClientFactory;
 }
 
 interface AccountEntry {
@@ -47,6 +52,7 @@ interface AccountEntry {
   userId: string;
   eventUrl: string;
   internalBaseUrl: string;
+  readonly credentials: Record<string, unknown>;
   readonly session: ChatSession;
   readonly dispatcher: EventDispatcher;
   readonly token: string;
@@ -100,6 +106,7 @@ export class AccountManager {
   private readonly adapters = new Map<Source, ChatAdapter>();
   private readonly accounts = new Map<string, AccountEntry>();
   private readonly accountTokens = new Map<string, string>();
+  private readonly telegramLogin: TelegramLoginManager;
   private shuttingDown = false;
 
   constructor(options: AccountManagerOptions) {
@@ -117,12 +124,25 @@ export class AccountManager {
       allowedOrigins: parseAllowedOrigins(options.config.allowedServerOrigins.join(",")),
       allowLoopback: options.config.allowLoopbackServerUrls,
     };
+    this.telegramLogin = new TelegramLoginManager({
+      logger: this.logger,
+      ...(options.telegramUserClientFactory !== undefined
+        ? { clientFactory: options.telegramUserClientFactory }
+        : {}),
+    });
     if (options.config.mockBridges) {
       for (const source of ["telegram", "discord", "slack", "matrix"] as const) {
         this.adapters.set(source, new MockAdapter(source));
       }
     } else {
-      this.adapters.set("telegram", new TelegramAdapter());
+      this.adapters.set(
+        "telegram",
+        new TelegramAdapter(
+          options.telegramUserClientFactory !== undefined
+            ? { userClientFactory: options.telegramUserClientFactory }
+            : {},
+        ),
+      );
       this.adapters.set("discord", new DiscordAdapter());
       this.adapters.set("slack", new SlackAdapter());
       this.adapters.set("matrix", new MatrixAdapter());
@@ -177,10 +197,13 @@ export class AccountManager {
           throw new BadRequestError("cannot change internal_base_url origin for a running account");
         }
         if (
-          request.account_token !== undefined &&
-          request.account_token !== existing.token
+          (request.account_token !== undefined &&
+            request.account_token !== existing.token) ||
+          !credentialsEqual(existing.credentials, request.credentials)
         ) {
-          // Token rotation requires a fresh session so every helper uses it.
+          // Token rotation and (for user sessions) a completed interactive
+          // login both need a fresh session: the old one was built from the
+          // credentials that lacked the session key.
           this.closeEntry(existing);
           this.accounts.delete(accountId);
         } else {
@@ -266,6 +289,7 @@ export class AccountManager {
       userId,
       eventUrl,
       internalBaseUrl,
+      credentials: { ...request.credentials },
       session,
       dispatcher,
       token,
@@ -347,7 +371,42 @@ export class AccountManager {
     await this.requireActive(accountId).session.closePoll(request);
   }
 
+  /**
+   * Begin an interactive sign-in. Only Telegram user sessions expose one; the
+   * other networks either use a bot token or an already-issued user token.
+   */
+  async loginStart(
+    accountId: string,
+    credentials: Record<string, unknown>,
+    source?: Source | null,
+  ): Promise<LoginResult> {
+    this.requireLoginSource(accountId, credentials, source);
+    return this.telegramLogin.start(accountId, credentials);
+  }
+
+  async loginVerify(
+    accountId: string,
+    credentials: Record<string, unknown>,
+    input: LoginInput,
+    source?: Source | null,
+  ): Promise<LoginResult> {
+    this.requireLoginSource(accountId, credentials, source);
+    return this.telegramLogin.verify(accountId, credentials, input);
+  }
+
+  private requireLoginSource(
+    accountId: string,
+    credentials: Record<string, unknown>,
+    source: Source | null | undefined,
+  ): void {
+    const resolved = source ?? this.accounts.get(accountId)?.source ?? inferLoginSource(credentials);
+    if (resolved !== "telegram") {
+      throw new LoginNotSupportedError();
+    }
+  }
+
   async logout(accountId: string): Promise<void> {
+    await this.telegramLogin.clear(accountId);
     const entry = this.accounts.get(accountId);
     if (entry === undefined) throw new NotFoundError("account not found");
     entry.running = false;
@@ -367,6 +426,7 @@ export class AccountManager {
 
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
+    await this.telegramLogin.shutdown();
     const entries = [...this.accounts.values()];
     this.accounts.clear();
     this.accountTokens.clear();
@@ -411,4 +471,49 @@ export class AccountManager {
     entry.dispatcher.close();
     void entry.session.stop().catch(() => undefined);
   }
+}
+
+/**
+ * Best-effort source detection for login bodies that omit `source` (the
+ * server always sends it). Telegram user credentials are the only interactive
+ * ones the bridge understands today.
+ */
+function inferLoginSource(credentials: Record<string, unknown>): Source | null {
+  const mode = credentials["mode"];
+  const hasTelegramFields =
+    typeof credentials["phone"] === "string" &&
+    typeof credentials["api_hash"] === "string" &&
+    (typeof credentials["api_id"] === "number" || typeof credentials["api_id"] === "string");
+  if (hasTelegramFields && (mode === undefined || mode === null || mode === "user")) {
+    return "telegram";
+  }
+  return null;
+}
+
+/**
+ * Structural equality for credential blobs. Key order is irrelevant: the
+ * server re-serializes encrypted credentials, so `JSON.stringify` alone would
+ * report a spurious change after a restart. A changed blob means the account
+ * must be rebuilt (for example after an interactive login added `session`).
+ */
+function credentialsEqual(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+): boolean {
+  return canonicalJson(a) === canonicalJson(b);
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+  }
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>).sort(([left], [right]) =>
+      left < right ? -1 : left > right ? 1 : 0,
+    );
+    return `{${entries
+      .map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
 }

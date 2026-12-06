@@ -4,7 +4,7 @@ import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { randomBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 import { base64 } from "@scure/base";
-import type { EncryptedVault, Vault, VaultKdf } from "@ppipac/contracts";
+import type { EncryptedVault, KekSource, Vault, VaultKdf } from "@ppipac/contracts";
 
 export const PIN_MIN_LENGTH = 6;
 export const DEK_BYTES = 32;
@@ -19,6 +19,11 @@ export const DEFAULT_KDF = {
 } as const;
 
 export type KdfCost = Pick<VaultKdf, "m_cost" | "t_cost" | "p_cost">;
+
+/** Which secret unwraps the DEK. Older vaults default to a separate PIN. */
+export function vaultKekSource(vault: EncryptedVault): KekSource {
+  return vault.kdf.kek_source === "password" ? "password" : "pin";
+}
 
 export type VaultUnlockErrorCode =
   | "wrong_pin"
@@ -128,16 +133,22 @@ export interface CreatedVault {
 }
 
 /**
- * Create a client-side vault. The PIN is used only here and in unlockVault;
- * it is never returned or sent anywhere.
+ * Create a client-side vault. The secret (a vault PIN or the account password)
+ * is used only here and in unlockVault; it is never returned or sent anywhere.
  */
 export async function createVault(
   username: string,
   pin: string,
   cost: KdfCost = DEFAULT_KDF,
+  source: KekSource = "pin",
 ): Promise<CreatedVault> {
-  if (pin.length < PIN_MIN_LENGTH) {
-    throw new Error(`PIN must be at least ${PIN_MIN_LENGTH} characters`);
+  const minimum = source === "password" ? 8 : PIN_MIN_LENGTH;
+  if (pin.length < minimum) {
+    throw new Error(
+      source === "password"
+        ? "The account password must be at least 8 characters"
+        : `PIN must be at least ${PIN_MIN_LENGTH} characters`,
+    );
   }
 
   const salt = randomBytes(SALT_BYTES);
@@ -155,6 +166,7 @@ export async function createVault(
       mode: "encrypted",
       kdf: {
         algo: "argon2id",
+        kek_source: source,
         salt_b64: bytesToBase64(salt),
         m_cost: cost.m_cost,
         t_cost: cost.t_cost,

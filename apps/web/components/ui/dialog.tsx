@@ -105,7 +105,7 @@ export function Modal({
         aria-labelledby={titleId}
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
-        className={`my-auto w-full border border-edge bg-paper-raised ${
+        className={`my-auto w-full rounded-card border border-edge bg-paper-raised ${
           width === "md" ? "max-w-xl" : "max-w-md"
         }`}
       >

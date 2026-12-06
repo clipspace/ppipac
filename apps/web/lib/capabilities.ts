@@ -2,6 +2,7 @@ import type {
   BridgeAccount,
   Capabilities,
   CapabilityKey,
+  ChatSource,
   SourceDefinition,
   SourceId,
 } from "@/lib/beta";
@@ -101,7 +102,7 @@ export const FALLBACK_CAPABILITIES: Record<SourceId, Capabilities> = {
   }),
 };
 
-export const SOURCE_LABELS: Record<SourceId, string> = {
+export const SOURCE_LABELS: Record<ChatSource, string> = {
   whatsapp: "WhatsApp",
   telegram: "Telegram",
   discord: "Discord",
@@ -109,6 +110,17 @@ export const SOURCE_LABELS: Record<SourceId, string> = {
   matrix: "Matrix",
   instagram: "Instagram",
   facebook: "Facebook",
+  local: "ppipac",
+};
+
+/**
+ * Instance-local rooms copy text only. Attachments arrive as an
+ * `[attachment]` placeholder and reactions/replies/edits/receipts do not fan
+ * out, so those flags stay false until the server grows that support.
+ */
+export const LOCAL_CAPABILITIES: Capabilities = {
+  ...emptyCapabilities(),
+  text: true,
 };
 
 export function emptyCapabilities(): Capabilities {
@@ -146,6 +158,19 @@ export function resolveCapabilities(
   return mergeCapabilities(base, account?.capabilities ?? null);
 }
 
+/**
+ * Composer/action capabilities for a chat source. Local rooms have no bridge
+ * account and must not inherit WhatsApp or any other network's capabilities.
+ */
+export function resolveChatCapabilities(
+  source: ChatSource,
+  account?: BridgeAccount | null,
+  sourceDefinition?: SourceDefinition | null,
+): Capabilities {
+  if (source === "local") return { ...LOCAL_CAPABILITIES };
+  return resolveCapabilities(source, account, sourceDefinition);
+}
+
 export function supports(
   capabilities: Capabilities,
   key: CapabilityKey,
@@ -166,8 +191,11 @@ export function capabilityLimitations(capabilities: Capabilities): string[] {
 /** A compact, honest list of what is missing on this source. */
 export function capabilityNotice(
   capabilities: Capabilities,
-  source: SourceId,
+  source: ChatSource,
 ): string | null {
+  if (source === "local") {
+    return "Server-local rooms copy text only. Attachments, reactions, replies, polls, edits, deletes and read receipts are not copied to other accounts.";
+  }
   if (capabilities.threads) return null;
   if (source === "discord" || source === "slack" || source === "matrix") {
     return null;
@@ -177,7 +205,7 @@ export function capabilityNotice(
 
 export function pollKindCopy(
   capabilities: Capabilities,
-  source: SourceId,
+  source: ChatSource,
 ): { native: boolean; label: string; detail: string } {
   const label = SOURCE_LABELS[source];
   if (capabilities.native_polls) {

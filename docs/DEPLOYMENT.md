@@ -1,0 +1,135 @@
+# Deploying ppipac
+
+*Co-created by ai DeepSeek V4.1 Flash 1017*
+
+This is the production checklist. For a five-minute local run, use
+`scripts/dev.sh` and the “Development” section of the README instead; nothing
+on this page assumes Node or Cargo is installed on the machine that users talk
+to, except when you build there.
+
+## Target topology
+
+```
+Internet ──TLS──> reverse proxy (Caddy/nginx) ──> web (Next.js)  :18092
+                                      └──/api/*──> server (Rust) :18090
+                                                     ├── bridges (loopback only)
+                                                     └── SQLite + media on disk
+```
+
+- One public hostname, one TLS certificate. The proxy terminates TLS; the
+  Rust server and the Next.js web only listen on loopback.
+- `/api/*` and `/api/v1/ws` go to the server; everything else goes to the web.
+- `/internal/*` must return 404 from the internet — bridges reach it directly
+  on loopback with their scoped tokens.
+- `/downloads/*` may be served by the server (`DOWNLOAD_DIR`) or the proxy;
+  keep `<public origin>/downloads/latest.json` and the APK on the same
+  origin so the Android self-updater works.
+
+A complete Caddy block lives in `deploy/Caddyfile.example`; the host used for
+the public beta is `deploy/Caddyfile` in the deployment notes.
+
+## 1. Host prerequisites
+
+- Linux with a public IPv6 address (or a public IPv4 / tunnel; see below).
+- A DNS record for the instance hostname pointing at the host.
+- Ports 80 and 443 reachable for ACME and HTTPS.
+- ~1 GB RAM for the server, web and bridges; disk for SQLite and media.
+- Rust 1.100+ and Node 22+ **only if you build on the host**. You can build
+  elsewhere and copy the binaries and `.next` output.
+
+## 2. Configuration
+
+Copy `deploy/.env.example` to `deploy/.env` (mode `0600`) and set at least:
+
+| Variable | Meaning |
+| --- | --- |
+| `PUBLIC_URL` | `https://chat.example.com` — what people and clients use |
+| `INTERNAL_URL` | `http://127.0.0.1:18090` — bridges only; never proxied |
+| `BRIDGE_TOKEN` | WhatsApp bridge token; generate a random value |
+| `BRIDGE_TOKEN_CHAT` | Telegram/Discord/Slack/Matrix token; must differ |
+| `BRIDGE_TOKEN_META` | Instagram/Facebook token; must differ |
+| `BIND_ADDR` | `127.0.0.1` behind a proxy |
+| `DOWNLOAD_DIR` | where `latest.json` and the APK are served from |
+
+Do not reuse one token for every bridge: the server refuses to start if a
+scoped token equals `BRIDGE_TOKEN`.
+
+Set `MOCK_WHATSAPP=0` and `MOCK_BRIDGES=0` in production. `NEXT_PUBLIC_*`
+values are baked into the web build, so rebuild the web after changing them.
+
+## 3. Build and start
+
+```sh
+./deploy/run.sh          # builds and starts nohup processes
+```
+
+`deploy/run.sh` is a small restartable supervisor, not a service manager.
+For a reboot-safe install use Docker Compose or a systemd unit:
+
+- Compose: `docker compose --env-file deploy/.env up -d --build`.
+- systemd: one unit per process (`ppipac-server`, `ppipac-web`,
+  `ppipac-bridge-*`), `Restart=always`, `EnvironmentFile=deploy/.env`,
+  `WorkingDirectory` set, and `After=network-online.target`.
+
+Build the web with `NEXT_PUBLIC_API_URL=$PUBLIC_URL`. A correctly deployed
+instance needs no `NEXT_PUBLIC_API_URL` at runtime: the client uses
+same-origin `/api/*` by default.
+
+## 4. First run (do this immediately)
+
+1. Open `https://<host>/setup` before announcing the instance.
+2. Set the **public URL** to the real HTTPS origin, create the owner account,
+   choose encrypted storage (the vault key is derived from the owner
+   password), and set `max_users` (default 1).
+3. The setup endpoint is unauthenticated until the owner exists; do not leave
+   a fresh instance exposed for long.
+4. Sign in, unlock the vault, and confirm `/api/v1/health` reports the
+   expected version.
+
+## 5. Backups and retention
+
+- Back up the SQLite database, the media directory and `deploy/.env`; treat
+  the database as sensitive even when the vault is encrypted.
+- A locked vault keeps message bodies encrypted; deleted messages and
+  view-once media are retained for the owner until purged.
+- Test a restore on a second host before you need it.
+
+## 6. Updates
+
+- Server/web/desktop: build from the `beta` branch, run the full test matrix,
+  deploy the server before the bridges (new server, then bridges).
+- Android: bump `versionCode`, build with the same signing key, publish
+  `ppipac-mobile-<version>.apk` plus `latest.json` and update
+  `ppipac-mobile-latest.apk`. The app checks `<public origin>/downloads/latest.json`
+  at launch and on foreground, verifies SHA-256, then opens the installer.
+- Never point the manifest at another host; relative `apk_url` is resolved
+  against the server that served the manifest.
+
+## 7. Network notes
+
+- The public beta currently has a working IPv6 path and **no external IPv4**
+  because the ISP uses CGNAT. Clients without IPv6 cannot connect until a
+  public IPv4, port forwarding or a tunnel is added.
+- If you use a tunnel, terminate TLS at the tunnel and keep the origin bound
+  to loopback; set `PUBLIC_URL` to the tunnel hostname.
+- Webhooks from the rules engine are restricted to public addresses by
+  default; `WEBHOOK_ALLOW_PRIVATE=1` is a deliberate, risky opt-in.
+
+## 8. Security checklist
+
+- [ ] `deploy/.env` is `0600` and not in git.
+- [ ] Distinct bridge tokens; `/internal/*` returns 404 through the proxy.
+- [ ] HTTPS only; HSTS enabled at the proxy.
+- [ ] `max_users` matches your actual circle.
+- [ ] Backups exist and were restored once in a test.
+- [ ] The Android APK is signed with a real release keystore, not the debug
+      key, before distributing it beyond testers.
+- [ ] You have read `docs/legal/PRIVACY.md` and filled in the operator contact
+      details for your instance.
+
+## 9. Health and logs
+
+- `GET /api/v1/health` → version and status; use it for uptime checks.
+- Bridge `/health` endpoints are loopback-only.
+- Logs go to stdout/journal; the server does not phone home and ships no
+  telemetry.

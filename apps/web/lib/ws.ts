@@ -17,7 +17,12 @@ export type RealtimeConnection =
   | "reconnecting";
 
 export function buildWebSocketUrl(token: string): string {
-  const url = new URL(`${API_ORIGIN}${API_BASE_PATH}/ws`);
+  // A deployed instance serves the API from the same origin; the dev server
+  // points at a separate host through NEXT_PUBLIC_API_URL.
+  const base =
+    API_ORIGIN ||
+    (typeof window === "undefined" ? "http://localhost" : window.location.origin);
+  const url = new URL(`${base}${API_BASE_PATH}/ws`);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.searchParams.set("token", token);
   return url.toString();

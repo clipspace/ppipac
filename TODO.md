@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-05
-Branch: `beta` (pushed; deploy verification in progress)
+Branch: `beta` (local changes below are not committed or deployed yet)
 
 ## What ppipac is
 
@@ -183,11 +183,183 @@ License: AGPL-3.0. Public repo: <https://github.com/OckoTajny/ppipac>.
 - Rollout order: deploy the server before the bridges. The new server accepts
   bridges without `user_id` for account events (it resolves the owner from the
   account), while a new bridge talking to an old server fails account starts.
-- Known deploy nit: `/dl` still redirects to the 0.1.1 APK. The live Caddyfile
-  is root-owned; update that one redirect when sudo is available (or repoint
-  it to `/downloads/ppipac-mobile-latest.apk`).
+- `/dl` now redirects to `/downloads/ppipac-mobile-latest.apk`; the live
+  Caddy was reloaded through the container (`docker exec solta-web caddy
+  reload`) and the redirect was verified with `curl` (302 → latest APK).
 
-### Known gaps
+### 0.3.2 work in progress (2026-12-05)
+
+Requests that drive this batch, in the user's words where it matters:
+
+- Encrypted mode should use the **account password** by default, not a
+  separate vault PIN ("hash passwordu spíš"). Plain mode stays available.
+- Make the “pp” letters read as **glasses** in the logo.
+- Default server URL should be `https://ppipac.solta.tech`; the URL field
+  should suggest it. Both `ppipac.solta.tech` and `pipac.solta.tech` must
+  work, over IPv6.
+- Merge the “Clip Space” promise set, including **ppipac user ↔ ppipac user
+  messaging without WhatsApp**.
+- Put **updates and build/download links on the clipspace page**.
+- Ship the professional-grade extras: **many languages**, an in-app
+  “suggest a better translation” flow, and **legal pages** (privacy, terms,
+  third-party licenses, storage, AGPL notes) fit for a public EU product.
+- Everything goes into the public AGPL repo; keep logging work in `TODO.md`.
+
+Landed locally and verified:
+
+- **Password-derived vaults (default).** `KekSource = "pin" | "password"`
+  in `packages/contracts`; `VaultKdf.kek_source` is persisted and validated
+  in the server and the iced core. `createVault(..., source)` and
+  `vaultKekSource()` exist in client-core and web crypto. Mobile tracks
+  `kekSource`, auto-unlocks password vaults at sign-in, and registration no
+  longer asks for a PIN. Web `prepareVault` now wraps with the account
+  password, `login` auto-unlocks `kek_source = password` vaults, the register
+  and setup pages drop the PIN fields, the unlock page labels the field
+  “Account password” for password vaults, and the storage-mode copy says
+  there is no separate PIN. Legacy PIN vaults still unlock through the PIN
+  path. Client-core vault tests and web `instance.test.ts` pass; web
+  typecheck green.
+- **Server-local messaging (no WhatsApp).** New `apps/server/src/local.rs`:
+  a `ppipac:lobby` chat is created for every account once the instance has
+  more than one user; `send_message` short-circuits local chats so no bridge
+  is called; the sent message is copied into every other account’s own
+  encrypted storage with `remote_id = ppipac:msg:<id>` (so retries cannot
+  double-post). Copies for a locked vault wait in a bounded in-memory queue
+  (500/user) and are flushed on unlock. `ChatDto` reports source `local` for
+  legacy/local chats; bootstrap and `/chats` ensure the lobby exists.
+  New test `lobby_messages_reach_every_account` (alice sends, bob gets
+  exactly one `Incoming` copy attributed to alice, alice does not get a
+  duplicate). Server suite now **147 passed**.
+- **Mobile server URL.** `DEFAULT_SERVER_URL` is
+  `https://ppipac.solta.tech`; `normalizeServerUrl` lives in
+  `apps/mobile/lib/server-url.ts` and defaults public hosts to `https://`,
+  LAN/loopback to `http://`. Five unit tests added; typecheck green.
+- **Domains/TLS.** `ppipac.solta.tech`, `pipac.solta.tech` and
+  `clipspace.solta.tech` all serve the app with valid Let’s Encrypt
+  certificates. Public reachability is **IPv6-only**: external IPv4 is
+  blocked by CGNAT (ISP router WAN `10.228.140.85`), and the host's IPv6
+  default route had to be restored by hand after `dhclient` cleared
+  `accept_ra` (see the deployment item below). Clients without IPv6 need the
+  Cloudflare quick tunnel (`trycloudflare.com`, IPv4) until a real public
+  IPv4 exists.
+
+- **Legal & licensing layer** (done, verified): `docs/legal/PRIVACY.md`,
+  `TERMS.md`, `STORAGE.md`, `AGPL.md` and a generated `THIRD-PARTY.md`
+  (2,003 lines from the real lockfiles; `scripts/licenses.py --check`).
+  Real findings: `LICENSE` is genuine AGPL-3.0; JS manifests now declare
+  `AGPL-3.0-or-later`; `libsignal@6.0.0` (GPL-3.0, WhatsApp bridge) is the only
+  strong-copyleft runtime dep; `sharp/libvips` LGPL, `lightningcss`/`option-ext`
+  MPL, `caniuse-lite` CC-BY, `node-forge` BSD — all documented with
+  obligations. Web gets `/legal/privacy`, `/legal/terms`,
+  `/legal/third-party`, `/legal/storage`, `/legal/agpl`, links in the auth
+  footer and settings. Typecheck, 112 tests and `next build` pass. The docs
+  are honest templates: the operator must fill in identity, contacts,
+  retention, hosting country and the AGPL source offer before publishing.
+- **ClipSpace showcase** (`~/ai_slop/clipspace-web`, clone of
+  `clipspace/clipspace-web`) updated with a `#builds` section, working APK/
+  manifest/web/releases/source links, honest shipping-vs-planned status,
+  lobby mention and corrected E2EE wording; lint and `next build` green.
+  Not pushed or deployed.
+
+Delegated to subagents (in progress; not yet verified or committed):
+
+- **i18n (done, verified)**: typed English source dictionary mirrored into
+  `en, cs, de, es, fr, it, pl, pt, ru, uk` for web and mobile. Locale
+  detection (`localStorage`/`navigator.language`, device `Intl` on mobile),
+  persisted choice, language switchers on auth/settings, and a
+  “suggest a better translation” flow that opens a prefilled GitHub issue
+  (no telemetry). Auth, setup, login/register/unlock, chat list, composer,
+  settings and shared client errors are translated; `docs/I18N.md` documents
+  keys, fallbacks, adding a language and the remaining untranslated screens.
+  Web typecheck + 112 tests; mobile typecheck + 62 tests.
+- **Logo**: new “pp as glasses” mark that is also bent from a single paperclip
+  wire, matching ClipSpace's brass/racing-green palette, regenerated PNG/app
+  icons via `brand/render.mjs` (sharp), wired into web/mobile/desktop.
+- **Design language (done, verified)**: ppipac now shares ClipSpace's racing
+  green / cream / brass palette and Bricolage Grotesque + Instrument Sans.
+  Web remaps `--color-*` dark-first (the light media query is gone) and loads
+  both faces through `next/font/google`; mobile 0.3.1 loads the
+  `@expo-google-fonts` pair; desktop mirrors the palette and the 6 px control
+  radius. Controls 6 px, cards 12 px. Web typecheck + 112 tests + build;
+  mobile typecheck + 62 tests; desktop `cargo check` + 10 tests.
+- **Local messaging UI/docs**: done and verified — `local` source badge and
+  metadata in the contracts, capability-gated composer, lobby empty state and
+  header hint on web/mobile, `docs/LOCAL-MESSAGING.md`; 111 web tests, 46
+  mobile tests, 29 client-core tests, desktop core 57 + 15, lobby server test
+  green. Remaining gaps: text-only fan-out, no reactions/replies/edits, local
+  chats still report bridge capabilities server-side, queued copies are lost
+  on restart while a vault stays locked.
+
+## Beeper-style user sessions (0.3.2, in progress)
+
+Requested after the bridge review: “not bots — log in with my own account, the
+same API endpoints the real apps use, several apps in one GUI”. Beeper itself
+achieves this with the mautrix bridge family, so ppipac now mirrors that model:
+a per-account `mode` (`bot` = official bot/OAuth, `user` = your own account).
+
+Landed in the shared layer (verified: `cargo check -p ppipac-server`):
+
+- `CredentialField.when` (`bot`/`user`/`null`) in Rust, TS contracts and
+  OpenAPI; `validate_credentials` only enforces the selected mode’s fields.
+- Mode-specific credentials for Telegram (`phone`, `api_id`, `api_hash`),
+  Discord (`user_token`), Slack (`xoxc` token + `d` cookie) and Matrix
+  (`username` + `password`); bot fields keep working unchanged. WhatsApp was
+  already a user session (QR pairing).
+- `docs/USER-SESSIONS.md`: the Beeper mapping, the interactive login contract
+  (`/accounts/{id}/login/start|verify`), credential lifecycle and the honest
+  risk notes (Discord/Slack/Meta are unofficial).
+- `resume_accounts` in the server: when a vault unlocks, every account the
+  user did not stop is reconnected, so Beeper-style sessions survive restarts
+  instead of needing a manual “reconnect”. Accounts stay dead while the vault
+  is locked.
+- Server `create_account` already starts the bridge; for user mode that
+  reports `connecting` + “login required” instead of failing, so the account
+  can be completed with the code flow.
+
+Delegated (running in parallel):
+- **Telegram MTProto user login** (gramjs): `telegram-user.ts` adapter, login
+  start/verify with 2FA, session string persisted encrypted at rest, bridge
+  and server routes, tests.
+- **Slack/Discord/Matrix user mode (done, verified)**: `xoxc` + `d` cookie with
+  RTM and a bounded polling fallback (~50 s, ts dedupe, backoff); Discord
+  self-bot token with bare `Authorization` and a browser UA; Matrix
+  `m.login.password` with a memory-only token. `services/bridge-chat` typecheck,
+  build and **92 tests** (10 new) pass. Live RTM/cookie/gateway behaviour is
+  only covered by fakes — needs a real account to confirm.
+- **Connect UI (done, verified)**: mode selector (bot vs your own account),
+  field filtering by `when`, per-mode payloads, unofficial-API warning with an
+  explicit acknowledgement for Slack/Discord user mode, Telegram code/2FA
+  steps with retry/cancel, 409 `login_not_supported` handling, and
+  `connections.*` strings in all 10 locales on web and mobile. Web typecheck +
+  **129 tests** + build; mobile typecheck + **71 tests**.
+
+Still open after that: Instagram/Facebook private-API user sessions (needs a
+real public IPv4 webhook and carries the highest ban risk), and per-mode
+capability matrices (a Telegram user session has read receipts and presence
+that the static bot matrix hides).
+
+Still open:
+
+- **`clipspace.solta.tech` is live** (2026-12-05 late). Root causes fixed:
+  dhclient had cleared `accept_ra` on `enp1s0` and the ISP router's IPv6
+  default route was missing. Added
+  `ip -6 route replace default via fe80::200:ff:fe00:0` and
+  `accept_ra=2` (persisted as `post-up` lines in `/etc/network/interfaces`),
+  then Let’s Encrypt issued a certificate valid until 2027-03-05. Verified:
+  `/`, `/api/v1/health`, `/downloads/latest.json` 200;
+  `/dl` 302 → `ppipac-mobile-latest.apk`; the 114 MB APK 200 with
+  `application/vnd.android.package-archive` on `clipspace`, `ppipac` and
+  `pipac` hosts. The DuckDNS updater now publishes AAAA only (the stale A
+  was cleared) because external IPv4 is still CGNAT-dead.
+- **ClipSpace showcase updated** (`clipspace/clipspace-web` clone at
+  `~/ai_slop/clipspace-web`): real build/download links, honest
+  shipping-vs-planned status, lobby mention, E2EE wording corrected, new
+  `#builds` section, lint and `next build` green. Not pushed or deployed.
+- 1:1 ppipac DMs (room `ppipac:dm:<sorted-pair>`) are designed but not
+  implemented; the lobby is the first shipping slice. Attachments in local
+  rooms are not copied yet (server sends a placeholder).
+
+
 
 - No thread-history convenience endpoint (`GET /messages/{id}/thread`); clients
   use `GET /chats/{id}/messages?thread_id=...`.
@@ -198,6 +370,16 @@ License: AGPL-3.0. Public repo: <https://github.com/OckoTajny/ppipac>.
   so the thread can only be opened from a reply.
 - Native poll voting by bots is unavailable; local polls cover the gap.
 - Instagram/Facebook native DM/story polls unavailable via official API.
+- Meta (Instagram/Facebook) inbound `/webhook` is implemented in
+  `bridge-meta` but **not routed** by the public Caddy config, and Meta posts
+  from IPv4 while this host is IPv6-only. The bridge cannot receive events
+  until there is a stable public IPv4/tunnel and a `/meta/webhook` route.
+- Telegram/Discord/Slack/Matrix all use outbound transports (long poll,
+  gateway WS, Slack Socket Mode, Matrix `/sync`), so they do not need
+  inbound ports and work on the current IPv6-only host.
+- The deployed instance currently has **zero linked bridge accounts**
+  (`bridge_accounts` is empty); bridges run with `MOCK_*=0`, so every network
+  needs real credentials added in the UI before it shows chats.
 - WhatsApp calls unsupported by Baileys; call-log events only.
 - Desktop GUI compiled but not visually tested (headless host).
 - Native mobile APK builds need a local Android SDK/EAS; current APK is
@@ -207,22 +389,30 @@ License: AGPL-3.0. Public repo: <https://github.com/OckoTajny/ppipac>.
 
 ## Next steps
 
-1. Repoint `/dl` at the latest APK (needs the root Caddyfile) and keep
-   `latest.json` current on every mobile release.
-2. Continue the improvement sweep (see `docs/FEATURE-IDEAS.md`).
-3. Resolve public IPv4 for `ppipac.solta.tech` (ISP public IPv4/port
+1. Review the four subagent deliveries (i18n, legal, logo, local-messaging UI),
+   run the full matrix again, then commit and push `beta`.
+2. Get the real “Clip Space” page URL/source from Jachym; then merge its
+   promises (local ppipac ↔ ppipac messaging first), and add release notes,
+   update feed and APK/build links to that page.
+3. Keep `latest.json` and `ppipac-mobile-latest.apk` current on every mobile
+   release (`/dl` already redirects to the latter).
+4. Implement 1:1 ppipac DMs on top of the lobby plumbing (attachments and
+   cross-account edit/delete fan-out are the hard parts).
+5. Continue the improvement sweep (see `docs/FEATURE-IDEAS.md`).
+6. Resolve public IPv4 for `ppipac.solta.tech` (ISP public IPv4/port
    forwarding or a Cloudflare named tunnel). CGNAT blocks external IPv4;
    IPv6 works today.
 
 ## Deployment notes
 
 - Public hostname: `ppipac.solta.tech` (IPv6 works; IPv4 blocked by CGNAT).
-- Temporary quick tunnel: `https://district-postings-peripheral-mailing.trycloudflare.com`.
+- Temporary quick tunnel (IPv4): the hostname changes on restart; read it from
+  `docker logs ppipac-tunnel | grep trycloudflare`.
 - Server `127.0.0.1:18090`, WhatsApp bridge `18091`, web `18092`,
   chat bridge `18101`, Meta bridge `18102`.
 - Downloads: `/home/jachym/web/site/downloads`; the API serves the same
   folder at `/downloads/*` (`DOWNLOAD_DIR`), so self-update does not depend on
-  Caddy. `/dl` still serves APK 0.1.1 until the root Caddyfile is updated.
+  Caddy. `/dl` redirects to `/downloads/ppipac-mobile-latest.apk`.
 - `deploy/.env` is mode `0600`; never commit it.
 
 ## Useful docs

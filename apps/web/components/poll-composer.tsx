@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Field, inputClass } from "@/components/ui/field";
 import { Modal } from "@/components/ui/dialog";
 import { CloseIcon, PlusIcon } from "@/components/ui/icons";
-import type { Capabilities, PollCreateRequest, SourceId } from "@/lib/beta";
+import type { Capabilities, ChatSource, PollCreateRequest } from "@/lib/beta";
 import { pollKindCopy } from "@/lib/capabilities";
 import {
   MAX_POLL_OPTION,
@@ -23,7 +23,7 @@ import {
 interface PollComposerProps {
   open: boolean;
   onClose: () => void;
-  source: SourceId;
+  source: ChatSource;
   capabilities: Capabilities;
   onCreate: (request: PollCreateRequest) => Promise<void>;
 }

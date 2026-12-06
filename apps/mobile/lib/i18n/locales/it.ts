@@ -1,0 +1,298 @@
+//Co-created by ai DeepSeek V4.1 Flash 1017
+import type { TranslationKey } from "./en";
+
+export const it: Record<TranslationKey, string> = {
+  "common.appTagline":
+    "Una sala di controllo per le conversazioni sul tuo computer.",
+  "common.noCloudAccount": "Nessun account cloud.",
+  "common.noTelemetry": "Nessuna telemetria.",
+  "common.yourServer": "Il tuo server.",
+  "common.cancel": "Annulla",
+  "common.close": "Chiudi",
+  "common.tryAgain": "Riprova",
+  "common.language": "Lingua",
+  "common.suggestBetterTranslation": "Suggerisci una traduzione migliore",
+  "common.currentText": "Testo attuale",
+  "common.suggestedTranslation": "Traduzione suggerita",
+  "common.openGitHubIssue": "Apri issue su GitHub",
+  "common.githubIssueNote":
+    "Apre una issue GitHub precompilata. Nulla viene inviato finché non la invii lì.",
+
+  "auth.signIn": "Accedi",
+  "auth.signInLede":
+    "Usa la password dell'account di questo server ppipac.",
+  "auth.username": "Nome utente",
+  "auth.password": "Password",
+  "auth.confirmPassword": "Conferma password",
+  "auth.signingIn": "Accesso…",
+  "auth.createAccount": "Crea un account",
+  "auth.createAccountLede":
+    "Questo account vive sul tuo server ppipac, non nel cloud.",
+  "auth.newHere": "Sei nuovo?",
+  "auth.alreadyHaveAccount": "Hai già un account?",
+  "auth.registrationClosed": "Registrazione chiusa",
+  "auth.registrationClosedLede":
+    "Questo server ppipac non accetta nuovi account in questo momento.",
+  "auth.registrationClosedHint":
+    "Gli account esistenti possono ancora accedere. Il proprietario può alzare il limite nelle Impostazioni.",
+  "auth.goToSignIn": "Vai all'accesso",
+  "auth.unlock": "Sblocca",
+  "auth.unlocking": "Sblocco…",
+  "auth.unlockLede":
+    "La cassaforte di {username} è bloccata. Sbloccala per leggere e inviare messaggi.",
+  "auth.vaultPin": "PIN della cassaforte",
+  "auth.accountPassword": "Password dell'account",
+  "auth.pinHint":
+    "Il tuo PIN non lascia mai questo dispositivo. Da esso deriva la chiave che protegge i messaggi.",
+  "auth.passwordHint":
+    "La tua password non lascia mai questo dispositivo. Da essa deriva la chiave che protegge i messaggi.",
+  "auth.notYou": "Non sei tu? Esci",
+  "auth.signOut": "Esci",
+  "auth.signOutAndStartAgain": "Esci e ricomincia",
+  "auth.noVault":
+    "Questa scheda non ha una cassaforte cifrata da sbloccare. Accedi di nuovo per recuperarla dal server.",
+  "auth.lockNote":
+    "Il server tiene la chiave della cassaforte in memoria solo mentre è sbloccata e la elimina dopo il timeout di inattività.",
+  "auth.setupTitle": "Configura ppipac",
+  "auth.setupLede":
+    "Questo server non ha ancora account. Crea l'account proprietario per completare la configurazione.",
+  "auth.publicDomain": "Dominio pubblico",
+  "auth.maxUsers": "Utenti max",
+  "auth.ownerAccount": "Account proprietario",
+  "auth.setupCheckFailed":
+    "Impossibile verificare se il server è già configurato. Puoi comunque provare.",
+  "auth.serverSection": "Questo server",
+  "auth.serverSectionHint":
+    "Dove si raggiunge e quanti account accetta.",
+  "auth.publicDomainHint":
+    "L'indirizzo con cui si raggiunge questo server. Di solito quello nel browser.",
+  "auth.maxUsersHint":
+    "Il primo account è il proprietario e può alzare questo limite in seguito.",
+  "auth.ownerAccountHint":
+    "Usa una password per accedere. La cassaforte cifrata è protetta dalla stessa password, quindi non c'è un PIN separato.",
+  "auth.passwordMin": "Almeno 8 caratteri.",
+  "auth.finishSetupHint":
+    "Se questa pagina dice che il server è già configurato, qualcuno ha finito prima. Accedi con quell'account.",
+  "auth.creatingOwnerAccount": "Creazione dell'account proprietario…",
+  "auth.finishSetup": "Completa configurazione",
+  "auth.creatingOwner": "Creazione del proprietario e della cassaforte…",
+  "auth.creatingAccount": "Creazione del tuo account…",
+  "auth.creatingVault": "Creazione della cassaforte…",
+  "auth.passwordMinError": "Usa una password di almeno 8 caratteri.",
+  "auth.passwordsDontMatch": "Le password non coincidono.",
+  "auth.usernameHint":
+    "3–64 caratteri. Lettere, numeri, punti, trattini e underscore.",
+  "auth.encryptedModeNote":
+    "I messaggi sono cifrati a riposo. La password dell'account sblocca la cassaforte; non c'è un PIN separato.",
+  "auth.plainModeNote":
+    "Questo account memorizza i messaggi senza cifratura. Chiunque abbia accesso ai file del server può leggerli.",
+  "auth.signInAgainVault":
+    "Accedi di nuovo per recuperare la cassaforte.",
+  "auth.noVaultInTab":
+    "Questa scheda non ha una cassaforte da sbloccare. Accedi di nuovo.",
+  "auth.wrongPin": "Quel PIN non ha sbloccato la cassaforte.",
+  "auth.unreadableVault": "Impossibile leggere la cassaforte salvata.",
+  "auth.serverRejectedKey":
+    "Il server ha rifiutato la chiave sbloccata. Controlla il PIN e riprova.",
+  "auth.autoUnlockFailed":
+    "Account creato, ma la cassaforte non è stata sbloccata automaticamente. Sbloccala con il PIN.",
+  "auth.lockNotConfirmed":
+    "Bloccato su questo dispositivo, ma il server non ha confermato il blocco. Controlla la connessione.",
+  "auth.missingCredentials": "Inserisci nome utente e password.",
+  "auth.accountUnavailable": "Quell'account non può essere aperto ora.",
+  "auth.serverNoAnswer":
+    "Il server non ha risposto. Controlla l'indirizzo e riprova.",
+  "auth.changeServer": "Cambia indirizzo del server",
+  "common.show": "Mostra",
+  "common.hide": "Nascondi",
+  "auth.badCredentials": "Nome utente o password non corrispondono.",
+  "auth.genericError": "Non ha funzionato. Riprova.",
+  "auth.sessionEnded": "La sessione è terminata. Accedi di nuovo.",
+  "auth.vaultLockedNotice":
+    "La cassaforte è bloccata. Sbloccala per leggere e inviare messaggi.",
+  "auth.serverUnreachable":
+    "Il server non è raggiungibile. Mostriamo l'ultima sessione; le azioni verranno ritentate quando torna.",
+  "auth.checkingServer": "Controllo del server…",
+  "auth.alreadySetUp":
+    "Questo server è già configurato. Reindirizzamento all'accesso…",
+  "auth.storageQuestion": "Scegli come questo server memorizza i messaggi.",
+  "auth.storageExplain":
+    "La modalità cifrata protegge il contenuto salvato. La modalità non cifrata lo salva senza protezione.",
+  "auth.storageEncryptedAtRest": "Cifrato a riposo",
+  "auth.storageEncryptedHint":
+    "La password dell'account deriva la chiave su questo dispositivo. Non c'è un PIN separato né recupero se la dimentichi.",
+  "auth.storagePlainOption": "Non cifrato",
+  "auth.storagePlainHint":
+    "Chiunque possa leggere i file del server può leggere i tuoi messaggi. Nulla è bloccato.",
+  "auth.storageHeading": "Archiviazione",
+  "auth.encrypted": "Cifrato",
+  "auth.plain": "Non cifrato",
+
+  "nav.conversations": "Conversazioni",
+  "nav.sources": "Sorgenti",
+  "nav.later": "Più tardi",
+  "nav.settings": "Impostazioni",
+  "nav.search": "Cerca",
+  "nav.lockNow": "Blocca ora",
+  "nav.logOut": "Esci",
+  "nav.saved": "Messaggi salvati",
+  "nav.scheduled": "Messaggi programmati e promemoria",
+
+  "chat.unread": "{count} non letti",
+  "chat.searchPlaceholder": "Cerca conversazioni",
+  "chat.searchAllMessages": "Cerca in tutti i messaggi",
+  "chat.filterAll": "Tutte",
+  "chat.filterUnread": "Non lette",
+  "chat.filterSnoozed": "Rimandate",
+  "chat.filterArchived": "Archiviate",
+  "chat.allAccounts": "Tutti gli account",
+  "chat.filterByAccount": "Filtra per account",
+  "chat.filterBySource": "Filtra per sorgente",
+  "chat.loading": "Caricamento conversazioni",
+  "chat.serverUnreachableTitle": "Il server non è raggiungibile.",
+  "chat.loadFailedTitle": "Impossibile caricare le conversazioni.",
+  "chat.serverUnreachableBody":
+    "Controlla che il server ppipac sia attivo e riprova.",
+  "chat.noChatsTitle": "Ancora nessuna conversazione.",
+  "chat.noChatsBody":
+    "Collega WhatsApp, Telegram, Discord, Slack, Matrix, Instagram o Facebook. Ogni sorgente appare qui con il suo badge.",
+  "chat.connectSource": "Collega una sorgente",
+  "chat.nothingUnread": "Niente di non letto.",
+  "chat.nothingArchived": "Niente di archiviato.",
+  "chat.nothingSnoozed": "Niente di rimandato.",
+  "chat.noMatches": "Nessuna conversazione corrisponde.",
+  "chat.nothingUnreadBody":
+    "Tutte le conversazioni di questo filtro sono state lette.",
+  "chat.nothingArchivedBody":
+    "Le conversazioni archiviate restano qui finché non le ripristini.",
+  "chat.nothingSnoozedBody":
+    "Rimanda una conversazione dai suoi dettagli per metterla qui.",
+  "chat.noMatchesBody": "Qui nulla corrisponde a «{query}».",
+  "chat.clearFilters": "Cancella ricerca e filtri",
+  "chat.archived": "Archiviata",
+  "chat.muted": "Silenziata",
+  "chat.snoozedUntil": "Rimandata fino a {time}",
+  "chat.unsnooze": "Annulla rinvio",
+  "chat.filterStarred": "Preferite",
+  "chat.nothingStarred": "Nessuna conversazione preferita.",
+  "chat.nothingStarredBody":
+    "Aggiungi una conversazione ai preferiti dai suoi dettagli. I preferiti sono locali a questo dispositivo.",
+  "chat.clearSearch": "Cancella ricerca",
+  "chat.snoozeTitle": "Rimanda conversazione",
+  "chat.snoozeHint":
+    "{title} esce dalla casella e torna quando è ora.",
+
+  "composer.writeMessage": "Scrivi un messaggio",
+  "composer.editMessage": "Modifica il messaggio",
+  "composer.messageText": "Testo del messaggio",
+  "composer.editMessageText": "Modifica il testo del messaggio",
+  "composer.sendMessage": "Invia messaggio",
+  "composer.saveEdit": "Salva modifica",
+  "composer.cancelReply": "Annulla risposta",
+  "composer.cancelEdit": "Annulla modifica",
+  "composer.removeAttachment": "Rimuovi allegato",
+  "composer.attachFile": "Allega foto, file o nota vocale",
+  "composer.attach": "Allega",
+  "composer.voiceNote": "Nota vocale",
+  "composer.sticker": "Sticker",
+  "composer.poll": "Sondaggio",
+  "composer.messageNotScheduled": "Il messaggio non è stato programmato. Riprova.",
+  "composer.attachVoice": "Allega una nota vocale",
+  "composer.sendLater": "Invia più tardi",
+  "composer.editNotSaved": "La modifica non è stata salvata.",
+  "composer.attachFailed":
+    "L'allegato non è stato caricato. È ancora allegato; riprova.",
+  "composer.messageNotSent":
+    "Il messaggio non è stato inviato. Riprova.",
+
+  "settings.title": "Impostazioni",
+  "settings.lede":
+    "Account, archiviazione e stato della sala di controllo di questo server.",
+  "settings.account": "Account",
+  "settings.storageMode": "Modalità di archiviazione",
+  "settings.accountCreated": "Account creato",
+  "settings.accountId": "ID account",
+  "settings.sessionNote":
+    "Il token di sessione vive nel sessionStorage di questa scheda e viene dimenticato alla chiusura.",
+  "settings.storageAndEncryption": "Archiviazione e cifratura",
+  "settings.vaultAndLock": "Cassaforte e blocco",
+  "settings.sourcesAndAccounts": "Sorgenti e account",
+  "settings.openSourcesPage": "Apri la pagina delle sorgenti",
+  "settings.dangerZone": "Zona pericolosa",
+  "settings.logoutBody":
+    "Uscendo si revoca il token e si blocca la cassaforte. I messaggi restano sul server.",
+  "settings.logoutTitle": "Uscire?",
+  "settings.logoutDescription":
+    "Revoca il token di sessione sul server e lo cancella da questa scheda.",
+  "settings.logoutDetail":
+    "I messaggi restano sul server e la cassaforte si blocca. Per tornare, accedi con la password e sblocca di nuovo.",
+  "settings.language": "Lingua",
+  "settings.languageLede":
+    "Scegli la lingua per questo browser. La scelta è salvata su questo dispositivo.",
+  "settings.interfaceLanguage": "Lingua dell'interfaccia",
+  "settings.languageHint":
+    "Le traduzioni sono mantenute dalla community. Il testo mancante appare in inglese.",
+
+  "settings.encryptedNote1":
+    "I messaggi e i media sono cifrati a riposo con una chiave derivata dalla password della cassaforte. Il server tiene la chiave in memoria finché la cassaforte è sbloccata per poter sincronizzare con WhatsApp, e la scarta dopo il timeout di inattività o quando blocchi.",
+  "settings.encryptedNote2":
+    "Questa è cifratura a riposo. Finché è sbloccata, il server può leggere il contenuto per sincronizzarlo. Un sistema che tenesse il server senza accesso avrebbe bisogno di un altro progetto delle chiavi.",
+  "settings.encryptedNote3":
+    "Chi ruba la cassaforte può provare password deboli offline. Una password più lunga o alcune parole non correlate è più sicuro.",
+  "settings.noPasswordRecovery":
+    "Non c'è recupero della password. Perderla significa perdere il contenuto cifrato.",
+  "settings.plainTitle": "Questo account memorizza i messaggi senza cifratura.",
+  "settings.plainBody":
+    "Chiunque possa leggere i file o i backup del server può leggere i tuoi messaggi e media. È stata una scelta esplicita alla registrazione, non un ripiego.",
+  "settings.vaultLockedBody":
+    "La cassaforte è bloccata. Lettura e invio restano non disponibili finché non la sblocchi con la password.",
+  "settings.vaultUnlockedBody":
+    "La cassaforte è sbloccata. Bloccare scarta subito la chiave del server; il contenuto in sospeso diventa illeggibile fino al prossimo sblocco.",
+  "settings.vaultPlainBody":
+    "Gli account in modalità non cifrata sono sempre sbloccati. Non c'è una chiave della cassaforte da scartare.",
+  "settings.autoLockNote":
+    "Il server si blocca da solo dopo il timeout di inattività configurato. Il client web non ha un timer proprio; segue lo stato di blocco del server tramite il flusso di eventi e alla richiesta successiva.",
+  "settings.legalAndSource": "Note legali e sorgente",
+  "settings.legalBody":
+    "Questi documenti sono modelli per chi gestisce questa istanza. Non sono consulenza legale. L'operatore deve inserire i contatti e il link al sorgente della versione esatta distribuita qui.",
+  "settings.dangerTitle": "Zona pericolosa",
+  "settings.dangerBody":
+    "Uscire revoca il token di sessione e blocca la cassaforte. I messaggi restano sul server. L'eliminazione dell'account non è disponibile in questa build, e questa pagina non fingerà il contrario.",
+  "settings.logOut": "Esci",
+
+  "feedback.title": "Suggerisci una traduzione migliore",
+  "feedback.description":
+    "Il testo attuale e il tuo suggerimento finiscono in una issue GitHub. Nulla viene inviato finché non la invii lì.",
+  "feedback.key": "Chiave di traduzione",
+  "feedback.suggestedPlaceholder":
+    "Scrivi una formulazione migliore (facoltativo)",
+  "feedback.open": "Apri issue GitHub",
+  "feedback.note": "Nessuna telemetria. Il link apre solo GitHub.",
+
+  "connections.mode": "Modalità di accesso",
+  "connections.modeBot": "Bot / integrazione",
+  "connections.modeUser": "Il tuo account",
+  "connections.modeBotHint": "Agisce come un bot. Vede solo le chat a cui è stato aggiunto.",
+  "connections.modeUserHint": "Agisce come te e vede ciò che vede il tuo account, come Beeper.",
+  "connections.modeUnavailable": "Il tuo account non è ancora disponibile per questa fonte. Usa un bot o un token API.",
+  "connections.unofficialWarning": "Questo usa un'API non ufficiale. Può smettere di funzionare senza preavviso e Discord può bannare l'account.",
+  "connections.unofficialAcknowledge": "Capisco che questo può rompersi o far bannare l'account.",
+  "connections.acknowledgeRequired": "Conferma di aver capito il rischio prima di connettere.",
+  "connections.login.title": "Completa l'accesso",
+  "connections.login.pending": "L'account è salvato. Completa l'accesso ora, oppure annulla e riconnetti più tardi.",
+  "connections.login.sendCode": "Invia codice",
+  "connections.login.sendingCode": "Invio del codice…",
+  "connections.login.code": "Codice di accesso",
+  "connections.login.codeHint": "Inserisci il codice che Telegram ha inviato a {phone}.",
+  "connections.login.verify": "Verifica",
+  "connections.login.verifying": "Verifica in corso…",
+  "connections.login.password": "Password della verifica in due passaggi",
+  "connections.login.passwordHint": "La verifica in due passaggi è attiva. Inserisci la password di questo account.",
+  "connections.login.connected": "Accesso eseguito. Il bridge si sta avviando.",
+  "connections.login.failed": "Accesso non riuscito. Controlla il codice e riprova.",
+  "connections.login.codeInvalid": "Il codice non è stato accettato. Riprova.",
+  "connections.login.notSupported": "Questa fonte non usa un codice interattivo. Riconnettila con le credenziali corrette.",
+  "connections.login.retry": "Invia un nuovo codice",
+  "connections.login.cancel": "Annulla accesso",
+  "connections.login.abandoned": "Account salvato. L'accesso non è stato completato; riconnettiti quando vuoi.",
+};

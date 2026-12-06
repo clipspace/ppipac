@@ -9,10 +9,12 @@ import { Button, TextButton } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { useAuth } from "@/lib/auth";
+import { useI18n } from "@/lib/i18n";
 import { colors } from "@/lib/theme";
 
 export default function LoginScreen() {
   const auth = useAuth();
+  const { t } = useI18n();
   const router = useRouter();
   const [username, setUsername] = useState(auth.user?.username ?? "");
   const [password, setPassword] = useState("");
@@ -23,7 +25,7 @@ export default function LoginScreen() {
   async function submit() {
     if (busy) return;
     if (!username.trim() || !password) {
-      setError("Enter your username and password.");
+      setError(t("auth.missingCredentials"));
       return;
     }
     setBusy(true);
@@ -32,14 +34,14 @@ export default function LoginScreen() {
       await auth.signIn(username, password);
     } catch (cause) {
       if (isApiError(cause) && cause.status === 401) {
-        setError("That username and password did not match.");
+        setError(t("auth.badCredentials"));
       } else if (isApiError(cause) && cause.status === 409) {
-        setError("That account cannot be opened right now.");
+        setError(t("auth.accountUnavailable"));
       } else {
         setError(
           cause instanceof Error
             ? cause.message
-            : "The server did not answer. Check the address and try again.",
+            : t("auth.serverNoAnswer"),
         );
       }
     } finally {
@@ -49,30 +51,30 @@ export default function LoginScreen() {
 
   return (
     <AuthShell
-      title="Sign in"
-      lede="Use the account on your ppipac server. Nothing is sent anywhere else."
+      title={t("auth.signIn")}
+      lede={t("auth.signInLede")}
       aside={
         <View style={styles.aside}>
           <View style={styles.inline}>
             <AppText variant="body" color={colors.moss}>
-              New here?
+              {t("auth.newHere")}
             </AppText>
             <TextButton onPress={() => router.push("/(auth)/register")}>
-              Create an account
+              {t("auth.createAccount")}
             </TextButton>
           </View>
           <TextButton
             onPress={() => router.push("/setup")}
             color={colors.moss}
-            accessibilityLabel="Change server address"
+            accessibilityLabel={t("auth.changeServer")}
           >
-            Change server address
+            {t("auth.changeServer")}
           </TextButton>
         </View>
       }
     >
       <Field
-        label="Username"
+        label={t("auth.username")}
         value={username}
         onChangeText={setUsername}
         autoCapitalize="none"
@@ -84,7 +86,7 @@ export default function LoginScreen() {
         editable={!busy}
       />
       <Field
-        label="Password"
+        label={t("auth.password")}
         value={password}
         onChangeText={setPassword}
         secureTextEntry={!showPassword}
@@ -99,9 +101,11 @@ export default function LoginScreen() {
           <TextButton
             onPress={() => setShowPassword((value) => !value)}
             color={colors.moss}
-            accessibilityLabel={showPassword ? "Hide password" : "Show password"}
+            accessibilityLabel={
+              showPassword ? t("common.hide") : t("common.show")
+            }
           >
-            {showPassword ? "Hide" : "Show"}
+            {showPassword ? t("common.hide") : t("common.show")}
           </TextButton>
         }
       />
@@ -109,7 +113,7 @@ export default function LoginScreen() {
       {error ? <Notice tone="danger">{error}</Notice> : null}
 
       <Button variant="signal" onPress={() => void submit()} loading={busy}>
-        Sign in
+        {t("auth.signIn")}
       </Button>
     </AuthShell>
   );

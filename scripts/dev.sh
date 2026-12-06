@@ -77,7 +77,11 @@ if [[ "${START_BETA_BRIDGES:-0}" == "1" ]]; then
 fi
 
 echo "Starting web on :${PORT_WEB:-3000} (Next.js default)"
-PORT="${PORT_WEB:-3000}" npm run dev:web &
+# The dev web server and the API are on different ports, so point the browser
+# at the API explicitly. A deployed instance uses same-origin `/api/*` and does
+# not need this variable.
+NEXT_PUBLIC_API_URL="${NEXT_PUBLIC_API_URL:-http://127.0.0.1:${PORT:-8080}}" \
+  PORT="${PORT_WEB:-3000}" npm run dev:web &
 pids+=("$!")
 
 wait -n

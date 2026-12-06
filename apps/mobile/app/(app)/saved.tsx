@@ -118,7 +118,7 @@ export default function SavedScreen() {
                 onPress={() => router.push("/(app)")}
                 style={({ pressed }) => [
                   styles.primary,
-                  pressed ? { backgroundColor: colors.wash } : null,
+                  pressed ? { backgroundColor: colors.signal } : null,
                 ]}
               >
                 <AppText variant="label" color={colors.paper}>

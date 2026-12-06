@@ -2,6 +2,7 @@
   "name": "@ppipac/bridge-chat",
   "version": "0.1.0",
   "private": true,
+  "license": "AGPL-3.0-or-later",
   "description": "Internal multi-network chat bridge for ppipac (Telegram, Discord, Slack, Matrix)",
   "type": "module",
   "main": "dist/index.js",
@@ -16,6 +17,7 @@
   },
   "dependencies": {
     "fastify": "5.12.8",
+    "telegram": "^2.26.22",
     "ws": "^8.18.3"
   },
   "devDependencies": {

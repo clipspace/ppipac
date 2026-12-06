@@ -188,7 +188,11 @@ describe("validateSetupForm", () => {
     ).toMatchObject({ field: "passwordConfirm" });
   });
 
-  it("requires a matching PIN in encrypted mode", () => {
+  it("accepts an encrypted setup that uses the account password", () => {
+    expect(validateSetupForm({ ...base, mode: "encrypted" })).toBeNull();
+  });
+
+  it("still validates a PIN when one is supplied", () => {
     expect(
       validateSetupForm({
         ...base,

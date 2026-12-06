@@ -12,6 +12,7 @@ mod db;
 mod downloads;
 mod engine;
 mod error;
+mod local;
 mod models;
 mod rules;
 mod scheduler;

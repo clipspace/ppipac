@@ -6,7 +6,7 @@ import type { Message } from "@ppipac/contracts";
 import { ConfirmDialog } from "@/components/ui/confirm";
 import { Button } from "@/components/ui/button";
 import { CheckIcon } from "@/components/ui/icons";
-import type { Poll, SourceId } from "@/lib/beta";
+import type { ChatSource, Poll } from "@/lib/beta";
 import {
   hasVoted,
   isPollClosed,
@@ -24,7 +24,7 @@ import { SOURCE_LABELS } from "@/lib/capabilities";
 interface PollCardProps {
   poll: Poll;
   message: Message;
-  source: SourceId;
+  source: ChatSource;
   currentUserId: string;
   canClose: boolean;
   disabled?: boolean;

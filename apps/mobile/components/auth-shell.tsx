@@ -8,10 +8,12 @@ import {
 } from "react-native";
 
 import { useAuth } from "@/lib/auth";
+import { useI18n } from "@/lib/i18n";
 import { colors, fonts } from "@/lib/theme";
 import { Screen } from "./ui/screen";
 import { AppText } from "./ui/app-text";
 import { Rule } from "./ui/rule";
+import { LanguageSwitcher } from "./language-picker";
 
 export function AuthShell({
   title,
@@ -27,6 +29,7 @@ export function AuthShell({
   letterhead?: boolean;
 }) {
   const { serverUrl } = useAuth();
+  const { t } = useI18n();
 
   return (
     <Screen edges={["top", "bottom"]}>
@@ -46,7 +49,7 @@ export function AuthShell({
             </AppText>
             {letterhead ? (
               <AppText variant="statement" style={styles.statement}>
-                A control room for conversations that live on your machine.
+                {t("common.appTagline")}
               </AppText>
             ) : null}
           </View>
@@ -75,8 +78,10 @@ export function AuthShell({
 
           <View style={styles.footer}>
             <AppText variant="micro">
-              No cloud account. No telemetry. Your server.
+              {t("common.noCloudAccount")} {t("common.noTelemetry")}{" "}
+              {t("common.yourServer")}
             </AppText>
+            <LanguageSwitcher />
             {serverUrl ? (
               <AppText variant="micro" color={colors.moss} numberOfLines={1}>
                 {serverUrl}

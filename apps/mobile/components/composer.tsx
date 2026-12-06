@@ -12,6 +12,7 @@ import { canCreatePoll, supports } from "@/lib/beta";
 import type { Capabilities } from "@/lib/types";
 import { pickAudio, pickDocument, pickImage, uploadAsset } from "@/lib/media";
 import { formatBytes, messageSnippet } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 import { colors, fonts, layout } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { Icon, type IconName } from "./ui/icons";
@@ -26,6 +27,8 @@ interface ComposerProps {
   chatTitle: string;
   capabilities: Capabilities;
   viewOnceAllowed: boolean;
+  /** True for the instance-local ppipac room. */
+  serverLocal?: boolean;
   onCancelReply: () => void;
   onCancelEdit: () => void;
   onSend: (body: BetaMessageCreate) => void;
@@ -50,6 +53,7 @@ export function Composer({
   chatTitle,
   capabilities,
   viewOnceAllowed,
+  serverLocal = false,
   onCancelReply,
   onCancelEdit,
   onSend,
@@ -61,6 +65,7 @@ export function Composer({
   onTextChange,
 }: ComposerProps) {
   const insets = useSafeAreaInsets();
+  const { t } = useI18n();
   const [text, setText] = useState("");
   const [staged, setStaged] = useState<Staged | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -112,7 +117,7 @@ export function Composer({
       });
       setStaged({ media, name: asset.name });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "The attachment was not uploaded.");
+      setError(cause instanceof Error ? cause.message : t("composer.attachFailed"));
     } finally {
       setUploading(false);
       setProgress(0);
@@ -168,6 +173,17 @@ export function Composer({
     >
       <View style={styles.rule} />
 
+      {serverLocal ? (
+        <View style={styles.localNote}>
+          <AppText variant="micro">
+            <AppText variant="micro" color={colors.ink} style={styles.localTitle}>
+              Stays on this server.
+            </AppText>{" "}
+            Text only: attachments are not copied to other accounts.
+          </AppText>
+        </View>
+      ) : null}
+
       {replyTo ? (
         <View style={styles.context}>
           <View style={styles.contextBody}>
@@ -180,7 +196,7 @@ export function Composer({
           </View>
           <IconButton
             icon="close"
-            label="Cancel reply"
+            label={t("composer.cancelReply")}
             size={16}
             color={colors.moss}
             onPress={onCancelReply}
@@ -200,7 +216,7 @@ export function Composer({
           </View>
           <IconButton
             icon="close"
-            label="Cancel editing"
+            label={t("composer.cancelEdit")}
             size={16}
             color={colors.moss}
             onPress={() => {
@@ -229,7 +245,7 @@ export function Composer({
           ) : null}
           <IconButton
             icon="close"
-            label="Remove attachment"
+            label={t("composer.removeAttachment")}
             size={15}
             color={colors.moss}
             onPress={() => {
@@ -272,8 +288,8 @@ export function Composer({
             icon="attach"
             label={
               canVoice && !canPhoto && !canFile
-                ? "Attach a voice note"
-                : "Attach a photo, file or voice note"
+                ? t("composer.voiceNote")
+                : t("composer.attachFile")
             }
             color={colors.moss}
             disabled={uploading || Boolean(editing)}
@@ -283,7 +299,7 @@ export function Composer({
         {canPoll ? (
           <IconButton
             icon="poll"
-            label="Create a poll"
+            label={t("composer.poll")}
             color={colors.moss}
             disabled={uploading}
             onPress={onCreatePoll}
@@ -296,9 +312,9 @@ export function Composer({
             if (!editing) onTextChange?.(next);
             if (next.length > 0) onTyping();
           }}
-          placeholder={editing ? "Edit the message" : "Write a message"}
+          placeholder={editing ? t("composer.editMessage") : t("composer.writeMessage")}
           placeholderTextColor={colors.moss}
-          accessibilityLabel={editing ? "Edit message text" : "Message text"}
+          accessibilityLabel={editing ? t("composer.editMessageText") : t("composer.messageText")}
           multiline
           maxLength={8000}
           style={styles.input}
@@ -309,7 +325,7 @@ export function Composer({
         {onSchedule && !editing ? (
           <IconButton
             icon="clock"
-            label="Send later"
+            label={t("composer.sendLater")}
             color={colors.moss}
             disabled={!canSend}
             onPress={() => setScheduleOpen(true)}
@@ -319,7 +335,7 @@ export function Composer({
           onPress={submit}
           disabled={!canSend}
           accessibilityRole="button"
-          accessibilityLabel={editing ? "Save edit" : "Send message"}
+          accessibilityLabel={editing ? t("composer.saveEdit") : t("composer.sendMessage")}
           accessibilityState={{ disabled: !canSend }}
           hitSlop={4}
           style={({ pressed }) => [
@@ -377,6 +393,8 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   rule: { height: StyleSheet.hairlineWidth, backgroundColor: colors.edge },
+  localNote: { paddingHorizontal: 20, paddingTop: 7 },
+  localTitle: { fontFamily: fonts.uiMedium },
   context: {
     flexDirection: "row",
     alignItems: "center",

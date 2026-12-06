@@ -3,11 +3,11 @@
     "name": "ppipac",
     "slug": "ppipac",
     "scheme": "ppipac",
-    "version": "0.3.1",
+    "version": "0.3.2",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
-    "backgroundColor": "#E8ECE4",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#131F1A",
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "dev.ppipac.mobile",
@@ -19,11 +19,11 @@
       "package": "dev.ppipac.mobile",
       "predictiveBackGestureEnabled": false,
       "adaptiveIcon": {
-        "backgroundColor": "#E8ECE4",
+        "backgroundColor": "#0B1511",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "versionCode": 7,
+      "versionCode": 8,
       "permissions": [
         "REQUEST_INSTALL_PACKAGES"
       ]
@@ -38,7 +38,7 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#E8ECE4",
+          "backgroundColor": "#131F1A",
           "image": "./assets/splash-icon.png",
           "imageWidth": 128,
           "resizeMode": "contain"

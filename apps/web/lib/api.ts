@@ -52,6 +52,9 @@ import {
   unwrapMessage,
   unwrapPoll,
   unwrapSources,
+  type AccountLoginResult,
+  type AccountLoginState,
+  type AccountLoginVerifyRequest,
   type BetaMessage,
   type BetaMessageCreate,
   type BridgeAccount,
@@ -65,8 +68,14 @@ import {
   type VoteRequest,
 } from "@/lib/beta";
 
+/**
+ * API origin. Empty means "same origin as the web app", which is how a
+ * deployed instance is served (Caddy proxies `/api/*` to the Rust server).
+ * Set `NEXT_PUBLIC_API_URL` only when the API lives on a different origin
+ * (for example the Next.js dev server on :3000 and the server on :8080).
+ */
 export const API_ORIGIN = (
-  process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8080"
+  process.env.NEXT_PUBLIC_API_URL ?? ""
 ).replace(/\/+$/, "");
 
 export const API_BASE = `${API_ORIGIN}${API_BASE_PATH}`;
@@ -140,6 +149,9 @@ export class ApiError extends Error {
     }
     if (this.code === "index_building") {
       return "Search is still indexing. Try again in a moment.";
+    }
+    if (this.code === "login_not_supported") {
+      return "This source signs in directly and has no login code. Connect it again with the right credentials.";
     }
     switch (this.kind) {
       case "unauthorized":
@@ -298,6 +310,62 @@ async function accountAction(
     { method: "POST" },
   );
   return unwrapAccount(response);
+}
+
+const LOGIN_STATES: readonly AccountLoginState[] = [
+  "code_sent",
+  "password_required",
+  "connected",
+  "code_invalid",
+  "error",
+];
+
+function unwrapLoginResult(value: unknown): AccountLoginResult | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  const rawState = record.state;
+  if (typeof rawState !== "string") return null;
+  const state = (LOGIN_STATES as readonly string[]).includes(rawState)
+    ? (rawState as AccountLoginState)
+    : "error";
+  const detail =
+    typeof record.detail === "string" && record.detail.trim()
+      ? record.detail
+      : null;
+  return { state, detail };
+}
+
+function requireLoginResult(value: unknown): AccountLoginResult {
+  const result = unwrapLoginResult(value);
+  if (!result) {
+    throw new ApiError(
+      500,
+      "invalid_response",
+      "The login response was empty.",
+    );
+  }
+  return result;
+}
+
+/** Start an interactive login. Returns 409 `login_not_supported` when N/A. */
+export async function startAccountLogin(id: string): Promise<AccountLoginResult> {
+  const response = await request<unknown>(
+    `/accounts/${encodeURIComponent(id)}/login/start`,
+    { method: "POST", body: {} },
+  );
+  return requireLoginResult(response);
+}
+
+/** Submit a login code or the two-step password. */
+export async function verifyAccountLogin(
+  id: string,
+  body: AccountLoginVerifyRequest,
+): Promise<AccountLoginResult> {
+  const response = await request<unknown>(
+    `/accounts/${encodeURIComponent(id)}/login/verify`,
+    { method: "POST", body },
+  );
+  return requireLoginResult(response);
 }
 
 function requireMessage(value: unknown, message: string): BetaMessage {
@@ -557,6 +625,9 @@ export const api = {
   async logoutAccount(id: string): Promise<BridgeAccount | null> {
     return accountAction(id, "logout");
   },
+
+  startAccountLogin,
+  verifyAccountLogin,
 
   async updateAccount(
     id: string,

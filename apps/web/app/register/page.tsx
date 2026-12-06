@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import type { StorageMode } from "@ppipac/contracts";
 
 import { AuthShell } from "@/components/auth/auth-shell";
@@ -13,12 +13,8 @@ import { authErrorMessage, useAuth } from "@/components/providers";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Field, inputClass } from "@/components/ui/field";
 import { isApiError } from "@/lib/api";
-import { PIN_MIN_LENGTH, pinStrength } from "@/lib/crypto";
-import {
-  REGISTRATION_CLOSED_MESSAGE,
-  registrationGate,
-  validateUsername,
-} from "@/lib/instance";
+import { useI18n } from "@/lib/i18n";
+import { registrationGate, validateUsername } from "@/lib/instance";
 import { consumeReturnTo } from "@/lib/storage";
 
 export default function RegisterPage() {
@@ -31,33 +27,25 @@ export default function RegisterPage() {
 
 function RegisterForm() {
   const { register } = useAuth();
+  const { t } = useI18n();
   const router = useRouter();
   const { instance, refresh } = useInstance();
   const [mode, setMode] = useState<StorageMode>("encrypted");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");
-  const [pin, setPin] = useState("");
-  const [pinConfirm, setPinConfirm] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [raceClosed, setRaceClosed] = useState(false);
 
-  const strength = useMemo(() => pinStrength(pin), [pin]);
   const gate = registrationGate(instance);
   const closed = gate === "closed" || raceClosed;
 
   function validate(): string | null {
     const nameProblem = validateUsername(username);
-    if (nameProblem) return nameProblem;
-    if (password.length < 8) return "Use a password of at least 8 characters.";
-    if (password !== passwordConfirm) return "The passwords do not match.";
-    if (mode === "encrypted") {
-      if (pin.length < PIN_MIN_LENGTH) {
-        return `Use a vault PIN of at least ${PIN_MIN_LENGTH} characters.`;
-      }
-      if (pin !== pinConfirm) return "The vault PINs do not match.";
-    }
+    if (nameProblem) return t("auth.usernameHint");
+    if (password.length < 8) return t("auth.passwordMinError");
+    if (password !== passwordConfirm) return t("auth.passwordsDontMatch");
     return null;
   }
 
@@ -73,12 +61,7 @@ function RegisterForm() {
     setError(null);
     setPending(true);
     try {
-      const result = await register({
-        username: username.trim(),
-        password,
-        mode,
-        pin: mode === "encrypted" ? pin : undefined,
-      });
+      const result = await register({ username: username.trim(), password, mode });
       const returnTo = consumeReturnTo();
       router.replace(result.locked ? "/unlock" : (returnTo ?? "/app"));
     } catch (cause) {
@@ -90,7 +73,7 @@ function RegisterForm() {
         void refresh();
         return;
       }
-      setError(authErrorMessage(cause));
+      setError(authErrorMessage(cause, t));
       setPending(false);
     }
   }
@@ -98,25 +81,15 @@ function RegisterForm() {
   if (closed) {
     return (
       <AuthShell
-        title="Registration closed"
-        lede="This ppipac server is not accepting new accounts right now."
-        aside={
-          <p>
-            Existing accounts can still sign in. The owner can raise the limit
-            from Settings.
-          </p>
-        }
+        title={t("auth.registrationClosed")}
+        lede={t("auth.registrationClosedLede")}
       >
         <div className="space-y-5">
           <p className="border-l-2 border-signal pl-3 text-sm leading-6 text-ink">
-            {REGISTRATION_CLOSED_MESSAGE}
-          </p>
-          <p className="text-xs leading-5 text-moss">
-            Only new registrations are paused. Existing accounts can still sign
-            in and use the server.
+            {t("auth.registrationClosedHint")}
           </p>
           <Link href="/login" className={buttonClass("primary", "md", "w-full")}>
-            Go to sign in
+            {t("auth.goToSignIn")}
           </Link>
         </div>
       </AuthShell>
@@ -125,23 +98,23 @@ function RegisterForm() {
 
   return (
     <AuthShell
-      title="Create an account"
-      lede="This account lives on your ppipac server, not in a cloud service."
+      title={t("auth.createAccount")}
+      lede={t("auth.createAccountLede")}
       aside={
         <p>
-          Already have an account?{" "}
+          {t("auth.alreadyHaveAccount")}{" "}
           <Link
             href="/login"
             className="font-medium text-ink underline decoration-edge underline-offset-4 hover:decoration-signal"
           >
-            Sign in
+            {t("auth.signIn")}
           </Link>
           .
         </p>
       }
     >
       <form onSubmit={handleSubmit} className="space-y-5" noValidate>
-        <Field label="Username" htmlFor="register-username">
+        <Field label={t("auth.username")} htmlFor="register-username">
           <input
             id="register-username"
             name="username"
@@ -157,10 +130,10 @@ function RegisterForm() {
           />
         </Field>
         <p id="register-username-hint" className="-mt-3 text-xs leading-5 text-moss">
-          3–64 characters. Letters, numbers, dots, dashes, and underscores.
+          {t("auth.usernameHint")}
         </p>
 
-        <Field label="Password" htmlFor="register-password">
+        <Field label={t("auth.password")} htmlFor="register-password">
           <input
             id="register-password"
             name="password"
@@ -174,11 +147,10 @@ function RegisterForm() {
           />
         </Field>
         <p id="register-password-hint" className="-mt-3 text-xs leading-5 text-moss">
-          At least 8 characters. This is the account password, separate from the
-          vault PIN.
+          {t("auth.passwordMinError")}
         </p>
 
-        <Field label="Confirm password" htmlFor="register-password-confirm">
+        <Field label={t("auth.confirmPassword")} htmlFor="register-password-confirm">
           <input
             id="register-password-confirm"
             name="password-confirm"
@@ -194,63 +166,12 @@ function RegisterForm() {
         <StorageModeFieldset mode={mode} onChange={setMode} />
 
         {mode === "encrypted" ? (
-          <div className="space-y-5 border-t border-rule pt-5">
-            <Field label="Vault PIN" htmlFor="register-pin">
-              <input
-                id="register-pin"
-                name="pin"
-                type="password"
-                autoComplete="new-password"
-                required
-                value={pin}
-                onChange={(event) => setPin(event.target.value)}
-                className={inputClass}
-                aria-describedby="register-pin-strength"
-              />
-            </Field>
-
-            <div id="register-pin-strength" aria-live="polite" className="-mt-3">
-              <div className="flex items-center gap-2">
-                <div className="flex flex-1 gap-1" aria-hidden="true">
-                  {[1, 2, 3, 4].map((step) => (
-                    <span
-                      key={step}
-                      className={`h-1 flex-1 ${
-                        strength.score >= step ? "bg-ink" : "bg-rule"
-                      }`}
-                    />
-                  ))}
-                </div>
-                <span className="w-20 text-right text-2xs text-moss">
-                  {strength.label}
-                </span>
-              </div>
-              <p className="mt-1 text-xs leading-5 text-moss">{strength.hint}</p>
-            </div>
-
-            <Field label="Confirm vault PIN" htmlFor="register-pin-confirm">
-              <input
-                id="register-pin-confirm"
-                name="pin-confirm"
-                type="password"
-                autoComplete="new-password"
-                required
-                value={pinConfirm}
-                onChange={(event) => setPinConfirm(event.target.value)}
-                className={inputClass}
-              />
-            </Field>
-
-            <p className="border-l-2 border-signal pl-3 text-xs leading-5 text-ink">
-              There is no PIN recovery. If you forget it, the encrypted vault
-              cannot be opened. A longer PIN or a few unrelated words is safer
-              than six digits.
-            </p>
-          </div>
+          <p className="border-l-2 border-signal pl-3 text-xs leading-5 text-ink">
+            {t("auth.encryptedModeNote")}
+          </p>
         ) : (
           <p className="border-l-2 border-signal pl-3 text-xs leading-5 text-ink">
-            This account stores messages without encryption. Anyone with access
-            to the server files can read them.
+            {t("auth.plainModeNote")}
           </p>
         )}
 
@@ -264,19 +185,13 @@ function RegisterForm() {
           type="submit"
           variant="primary"
           className="w-full"
-          disabled={
-            pending ||
-            !username.trim() ||
-            !password ||
-            !passwordConfirm ||
-            (mode === "encrypted" && (!pin || !pinConfirm))
-          }
+          disabled={pending || !username.trim() || !password || !passwordConfirm}
         >
           {pending
             ? mode === "encrypted"
-              ? "Creating your vault…"
-              : "Creating your account…"
-            : "Create account"}
+              ? t("auth.creatingVault")
+              : t("auth.creatingAccount")
+            : t("auth.createAccount")}
         </Button>
       </form>
     </AuthShell>

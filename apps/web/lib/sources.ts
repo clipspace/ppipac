@@ -1,6 +1,7 @@
 import {
   isSourceId,
   type Capabilities,
+  type ChatSource,
   type CredentialField,
   type CredentialOption,
   type SourceDefinition,
@@ -27,17 +28,52 @@ export const FALLBACK_SOURCES: SourceDefinition[] = [
     id: "telegram",
     label: SOURCE_LABELS.telegram,
     description:
-      "Connects a Telegram bot. The bot only sees chats that message it or add it to a group.",
+      "Connects a Telegram bot, or signs in as your own account with a login code like Beeper.",
     docs_url: "https://core.telegram.org/bots/tutorial",
     credentials: [
+      {
+        name: "mode",
+        label: "Sign-in mode",
+        type: "text",
+        required: false,
+        when: null,
+        help: "`user` signs in as your own account (like Beeper). `bot` uses a bot or external API token. Defaults to `bot`.",
+      },
       {
         name: "bot_token",
         label: "Bot token",
         type: "password",
         required: true,
         secret: true,
+        when: "bot",
         placeholder: "123456:ABC…",
-        help: "Create a bot with @BotFather, then copy its token. Telegram shows the token once.",
+        help: "Token from @BotFather. Use a bot that is a member of the chats.",
+      },
+      {
+        name: "phone",
+        label: "Phone number",
+        type: "text",
+        required: true,
+        when: "user",
+        placeholder: "+420123456789",
+        help: "International format, for example +420123456789. Telegram sends a login code to this account.",
+      },
+      {
+        name: "api_id",
+        label: "API id",
+        type: "text",
+        required: true,
+        when: "user",
+        help: "MTProto api_id from my.telegram.org. Register your own app so the rate limits and the account are yours.",
+      },
+      {
+        name: "api_hash",
+        label: "API hash",
+        type: "password",
+        required: true,
+        secret: true,
+        when: "user",
+        help: "MTProto api_hash from my.telegram.org. Stored encrypted together with the session key.",
       },
     ],
     capabilities: FALLBACK_CAPABILITIES.telegram,
@@ -46,24 +82,34 @@ export const FALLBACK_SOURCES: SourceDefinition[] = [
     id: "discord",
     label: SOURCE_LABELS.discord,
     description:
-      "Connects a Discord bot. It can read channels and threads it has been given access to.",
+      "Connects a Discord bot, or uses your own account token. The self-bot path is unofficial and can get the account banned.",
     docs_url: "https://discord.com/developers/docs/getting-started",
     credentials: [
+      {
+        name: "mode",
+        label: "Sign-in mode",
+        type: "text",
+        required: false,
+        when: null,
+        help: "`user` signs in as your own account (like Beeper). `bot` uses a bot token. Defaults to `bot`.",
+      },
       {
         name: "bot_token",
         label: "Bot token",
         type: "password",
         required: true,
         secret: true,
-        help: "From the Discord developer portal. Enable the message content intent for readable messages.",
+        when: "bot",
+        help: "Bot token from the Discord developer portal. Enable the message content intent for readable messages.",
       },
       {
-        name: "guild_id",
-        label: "Server id",
-        type: "text",
-        required: false,
-        placeholder: "Optional",
-        help: "Limit the bridge to one Discord server. Leave blank to use every server the bot joins.",
+        name: "user_token",
+        label: "Account token",
+        type: "password",
+        required: true,
+        secret: true,
+        when: "user",
+        help: "Your own Discord token, used as a self-bot. This is not an official API and can get the account banned.",
       },
     ],
     capabilities: FALLBACK_CAPABILITIES.discord,
@@ -72,26 +118,64 @@ export const FALLBACK_SOURCES: SourceDefinition[] = [
     id: "slack",
     label: SOURCE_LABELS.slack,
     description:
-      "Connects a Slack app with bot and socket-mode tokens. The app only sees channels it joins.",
+      "Connects a Slack app with bot tokens, or signs in with your own web session. The user-session path is unofficial.",
     docs_url: "https://api.slack.com/start",
     credentials: [
+      {
+        name: "mode",
+        label: "Sign-in mode",
+        type: "text",
+        required: false,
+        when: null,
+        help: "`user` signs in as your own account (like Beeper). `bot` uses a Slack app. Defaults to `bot`.",
+      },
       {
         name: "bot_token",
         label: "Bot token",
         type: "password",
         required: true,
         secret: true,
+        when: "bot",
         placeholder: "xoxb-…",
-        help: "Install the app to your workspace and copy the bot OAuth token.",
+        help: "xoxb- token with chat:write and channels:history.",
       },
       {
         name: "app_token",
-        label: "App token",
+        label: "App-level token",
         type: "password",
         required: false,
         secret: true,
+        when: "bot",
         placeholder: "xapp-…",
-        help: "Socket mode needs an app-level token with connections:write.",
+        help: "xapp- token for Socket Mode, if used.",
+      },
+      {
+        name: "signing_secret",
+        label: "Signing secret",
+        type: "password",
+        required: false,
+        secret: true,
+        when: "bot",
+        help: "Only needed for HTTP event subscriptions.",
+      },
+      {
+        name: "user_token",
+        label: "Session token (xoxc-)",
+        type: "password",
+        required: true,
+        secret: true,
+        when: "user",
+        placeholder: "xoxc-…",
+        help: "The xoxc- token from your own Slack web session. Acts as you, like Beeper.",
+      },
+      {
+        name: "cookie",
+        label: "Session cookie (d=)",
+        type: "password",
+        required: true,
+        secret: true,
+        when: "user",
+        help: "The `d` cookie value from the same Slack web session.",
       },
     ],
     capabilities: FALLBACK_CAPABILITIES.slack,
@@ -100,15 +184,25 @@ export const FALLBACK_SOURCES: SourceDefinition[] = [
     id: "matrix",
     label: SOURCE_LABELS.matrix,
     description:
-      "Connects to a Matrix homeserver with an access token. Rooms the account can read become conversations.",
+      "Connects to a Matrix homeserver with a bot access token, or signs in with your own username and password.",
     docs_url: "https://spec.matrix.org/latest/client-server-api/",
     credentials: [
+      {
+        name: "mode",
+        label: "Sign-in mode",
+        type: "text",
+        required: false,
+        when: null,
+        help: "`user` signs in as your own account (like Beeper). `bot` uses an access token. Defaults to `bot`.",
+      },
       {
         name: "homeserver_url",
         label: "Homeserver URL",
         type: "url",
         required: true,
+        when: null,
         placeholder: "https://matrix.example.org",
+        help: "For example https://matrix.org",
       },
       {
         name: "access_token",
@@ -116,6 +210,7 @@ export const FALLBACK_SOURCES: SourceDefinition[] = [
         type: "password",
         required: true,
         secret: true,
+        when: "bot",
         help: "An access token for the bridge account. It can be revoked from the homeserver at any time.",
       },
       {
@@ -123,7 +218,27 @@ export const FALLBACK_SOURCES: SourceDefinition[] = [
         label: "User id",
         type: "text",
         required: false,
+        when: "bot",
         placeholder: "@bridge:example.org",
+        help: "Optional @user:server id for a dedicated bot account.",
+      },
+      {
+        name: "username",
+        label: "Username",
+        type: "text",
+        required: true,
+        when: "user",
+        placeholder: "@you:example.org",
+        help: "Matrix localpart or @user:server, signed in with your password.",
+      },
+      {
+        name: "password",
+        label: "Password",
+        type: "password",
+        required: true,
+        secret: true,
+        when: "user",
+        help: "Only used once to obtain an access token; never stored in plaintext.",
       },
     ],
     capabilities: FALLBACK_CAPABILITIES.matrix,
@@ -132,7 +247,7 @@ export const FALLBACK_SOURCES: SourceDefinition[] = [
     id: "instagram",
     label: SOURCE_LABELS.instagram,
     description:
-      "Connects a professional Instagram account through the Meta Graph API. Meta app review is required for production use.",
+      "Connects a professional Instagram account through the Meta Graph API. Meta app review is required. Signing in as your own account is not available yet.",
     docs_url: "https://developers.facebook.com/docs/instagram-platform",
     credentials: [
       {
@@ -171,7 +286,7 @@ export const FALLBACK_SOURCES: SourceDefinition[] = [
     id: "facebook",
     label: SOURCE_LABELS.facebook,
     description:
-      "Connects a Facebook Page through the Meta Graph API. Each page needs its own token and app permissions.",
+      "Connects a Facebook Page through the Meta Graph API. Each page needs its own token and app permissions. Signing in as your own account is not available yet.",
     docs_url: "https://developers.facebook.com/docs/messenger-platform",
     credentials: [
       {
@@ -276,6 +391,14 @@ function normalizeCredentialField(
   const options = normalizeCredentialOptions(record.options) ?? fallback?.options;
   const required =
     typeof record.required === "boolean" ? record.required : fallback?.required;
+  const rawWhen =
+    Object.prototype.hasOwnProperty.call(record, "when")
+      ? record.when
+      : fallback?.when;
+  const when =
+    rawWhen === "bot" || rawWhen === "user" || rawWhen === null
+      ? rawWhen
+      : undefined;
   return {
     name,
     label,
@@ -285,6 +408,7 @@ function normalizeCredentialField(
     ...(help ? { help } : {}),
     ...(secret ? { secret: true } : {}),
     ...(options ? { options } : {}),
+    ...(when === undefined ? {} : { when }),
   };
 }
 
@@ -377,7 +501,9 @@ export function mergeSourceDefinitions(
   return merged.sort((a, b) => sourceOrder(a.id) - sourceOrder(b.id));
 }
 
-export function sourceOrder(source: SourceId): number {
+/** Local rooms sort after bridge sources; unknown ids sort last. */
+export function sourceOrder(source: ChatSource): number {
+  if (source === "local") return FALLBACK_SOURCES.length;
   const index = FALLBACK_SOURCES.findIndex((entry) => entry.id === source);
   return index === -1 ? FALLBACK_SOURCES.length : index;
 }

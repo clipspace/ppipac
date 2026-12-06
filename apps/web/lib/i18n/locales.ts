@@ -1,0 +1,159 @@
+//Co-created by ai DeepSeek V4.1 Flash 1017
+import type { TranslationKey } from "./locales/en";
+import { en } from "./locales/en";
+
+export type { TranslationKey } from "./locales/en";
+import { cs } from "./locales/cs";
+import { de } from "./locales/de";
+import { es } from "./locales/es";
+import { fr } from "./locales/fr";
+import { it } from "./locales/it";
+import { pl } from "./locales/pl";
+import { pt } from "./locales/pt";
+import { ru } from "./locales/ru";
+import { uk } from "./locales/uk";
+
+export const SUPPORTED_LOCALES = [
+  "en",
+  "cs",
+  "de",
+  "es",
+  "fr",
+  "it",
+  "pl",
+  "pt",
+  "ru",
+  "uk",
+] as const;
+
+export type Locale = (typeof SUPPORTED_LOCALES)[number];
+
+export type TranslationStatus = "core" | "community";
+
+export interface LocaleInfo {
+  code: Locale;
+  /** Endonym, shown in the language picker. */
+  label: string;
+  englishName: string;
+  status: TranslationStatus;
+}
+
+/**
+ * `core` locales are maintained with the repository and were written for the
+ * first release. `community` locales are complete but should be reviewed by
+ * native speakers; the in-app feedback action exists for exactly that.
+ */
+export const LOCALES: readonly LocaleInfo[] = [
+  { code: "en", label: "English", englishName: "English", status: "core" },
+  { code: "cs", label: "Čeština", englishName: "Czech", status: "core" },
+  { code: "de", label: "Deutsch", englishName: "German", status: "community" },
+  { code: "es", label: "Español", englishName: "Spanish", status: "community" },
+  { code: "fr", label: "Français", englishName: "French", status: "community" },
+  { code: "it", label: "Italiano", englishName: "Italian", status: "community" },
+  { code: "pl", label: "Polski", englishName: "Polish", status: "community" },
+  {
+    code: "pt",
+    label: "Português",
+    englishName: "Portuguese",
+    status: "community",
+  },
+  { code: "ru", label: "Русский", englishName: "Russian", status: "community" },
+  { code: "uk", label: "Українська", englishName: "Ukrainian", status: "community" },
+] as const;
+
+export type Dictionary = Record<TranslationKey, string>;
+export type Dictionaries = Record<Locale, Partial<Record<TranslationKey, string>>>;
+
+/** Stable key list for the translation-feedback picker and tests. */
+export const TRANSLATION_KEYS = Object.keys(en) as TranslationKey[];
+
+export const dictionaries: Dictionaries = {
+  en,
+  cs,
+  de,
+  es,
+  fr,
+  it,
+  pl,
+  pt,
+  ru,
+  uk,
+};
+
+export function isLocale(value: string): value is Locale {
+  return (SUPPORTED_LOCALES as readonly string[]).includes(value);
+}
+
+/**
+ * `cs-CZ`, `cs_CZ` and `CS` all become `cs`. Returns `null` when the language
+ * has no dictionary, so callers can decide whether to fall back to English.
+ */
+export function normalizeLocale(
+  raw: string | null | undefined,
+): Locale | null {
+  if (!raw) return null;
+  const base = raw.trim().toLowerCase().replace(/_/g, "-").split("-")[0];
+  if (!base) return null;
+  return isLocale(base) ? base : null;
+}
+
+export function resolveLocale(raw: string | null | undefined): Locale {
+  return normalizeLocale(raw) ?? "en";
+}
+
+export const LOCALE_STORAGE_KEY = "ppipac.locale";
+
+/** Stored preference first, then the browser language, then English. */
+export function detectBrowserLocale(): Locale {
+  if (typeof window === "undefined") return "en";
+  try {
+    const stored = window.localStorage.getItem(LOCALE_STORAGE_KEY);
+    const fromStore = normalizeLocale(stored);
+    if (fromStore) return fromStore;
+  } catch {
+    // localStorage can be unavailable in private modes; detection is optional.
+  }
+  if (typeof navigator === "undefined") return "en";
+  const preferred =
+    (navigator.languages && navigator.languages[0]) || navigator.language;
+  return resolveLocale(preferred);
+}
+
+export type TranslationParams = Record<string, string | number>;
+
+/** Replaces `{name}` placeholders. Unknown placeholders are left intact. */
+export function interpolate(
+  template: string,
+  params?: TranslationParams,
+): string {
+  if (!params) return template;
+  return template.replace(/\{(\w+)\}/g, (match, name: string) => {
+    const value = params[name];
+    return value === undefined ? match : String(value);
+  });
+}
+
+/**
+ * Looks up a message in the selected locale, then English. Empty values and
+ * unknown keys produce an empty string rather than leaking the raw key into
+ * the interface.
+ */
+export function translate(
+  locale: Locale,
+  key: TranslationKey,
+  params?: TranslationParams,
+  messages: Dictionaries = dictionaries,
+): string {
+  const selected = messages[locale]?.[key];
+  if (typeof selected === "string" && selected.trim()) {
+    return interpolate(selected, params);
+  }
+  const fallback = messages.en?.[key];
+  if (typeof fallback === "string" && fallback.trim()) {
+    return interpolate(fallback, params);
+  }
+  return "";
+}
+
+export { buildTranslationIssueUrl } from "./suggestion";
+export type { TranslationIssueInput } from "./suggestion";

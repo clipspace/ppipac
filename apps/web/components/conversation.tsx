@@ -24,8 +24,8 @@ import { isApiError } from "@/lib/api";
 import type {
   BridgeAccount,
   Capabilities,
+  ChatSource,
   PollCreateRequest,
-  SourceId,
 } from "@/lib/beta";
 import { messageThreadId } from "@/lib/beta";
 import { SOURCE_LABELS } from "@/lib/capabilities";
@@ -42,7 +42,7 @@ interface ConversationProps {
   catalogError?: Error | null;
   typing: boolean;
   online: boolean;
-  source: SourceId;
+  source: ChatSource;
   account: BridgeAccount | null;
   capabilities: Capabilities;
   currentUserId: string;
@@ -332,6 +332,16 @@ export function Conversation({
         </button>
       </header>
 
+      {source === "local" ? (
+        <div className="shrink-0 border-b border-rule bg-paper-sunk px-4 py-2 text-2xs leading-5 text-moss">
+          <p>
+            <span className="font-semibold text-ink">Server-local room.</span>{" "}
+            Messages here never leave this server. Every account on this
+            instance can read them.
+          </p>
+        </div>
+      ) : null}
+
       {searchOpen ? (
         <div className="shrink-0 border-b border-rule bg-paper-sunk px-3 py-2 sm:px-4">
           <div className="mx-auto flex w-full max-w-[72ch] items-center gap-2">
@@ -416,10 +426,15 @@ export function Conversation({
 
               {messages.length === 0 && !hasMore ? (
                 <div className="py-10 text-center">
-                  <p className="font-serif text-lg text-ink">No messages yet.</p>
+                  <p className="font-serif text-lg text-ink">
+                    {source === "local"
+                      ? "The ppipac lobby is quiet."
+                      : "No messages yet."}
+                  </p>
                   <p className="mt-2 text-sm text-moss">
-                    Write the first message below. Replies from {SOURCE_LABELS[source]}{" "}
-                    appear here when the bridge is connected.
+                    {source === "local"
+                      ? "Write the first message below. Every account on this instance can read it, and it never leaves this server."
+                      : `Write the first message below. Replies from ${SOURCE_LABELS[source]} appear here when the bridge is connected.`}
                   </p>
                 </div>
               ) : null}

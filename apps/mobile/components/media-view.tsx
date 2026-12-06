@@ -260,7 +260,7 @@ export function MediaView({
           />
           {media.kind === "video" ? (
             <View style={styles.playBadge}>
-              <Icon name="play" size={16} color={colors.paper} />
+              <Icon name="play" size={16} color={colors.ink} />
             </View>
           ) : null}
         </Pressable>
@@ -404,7 +404,7 @@ const styles = StyleSheet.create({
     width: 28,
     height: 28,
     borderRadius: 14,
-    backgroundColor: "rgba(23,33,26,0.72)",
+    backgroundColor: "rgba(11,21,17,0.72)",
     alignItems: "center",
     justifyContent: "center",
   },

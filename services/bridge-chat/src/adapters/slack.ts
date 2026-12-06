@@ -16,12 +16,14 @@ import {
   asArray,
   asRecord,
   asString,
+  Backoff,
   cleanEmoji,
   isoFromUnix,
   mediaKindFromMime,
   nowRfc3339,
   num,
   safeFileName,
+  sleep,
   slackMentionIds,
   str,
 } from "../util.js";
@@ -167,17 +169,32 @@ interface SlackPollEntry {
 
 interface SlackApiOptions {
   fetchImpl?: typeof fetch;
+  /**
+   * The value of the web client's `d` cookie. Only set for user sessions; bot
+   * tokens authenticate without it.
+   */
+  cookie?: string | null;
 }
 
 class SlackApi {
   private readonly token: string;
   private readonly base: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly cookie: string | null;
 
   constructor(token: string, base: string, options: SlackApiOptions = {}) {
     this.token = token;
     this.base = base.replace(/\/+$/, "");
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.cookie = options.cookie ?? null;
+  }
+
+  private headers(contentType: string, authorization = `Bearer ${this.token}`): Record<string, string> {
+    return {
+      authorization,
+      ...(this.cookie === null ? {} : { cookie: `d=${this.cookie}` }),
+      "content-type": contentType,
+    };
   }
 
   async call<T>(method: string, body?: Record<string, unknown>): Promise<T> {
@@ -185,10 +202,7 @@ class SlackApi {
     try {
       response = await this.fetchImpl(`${this.base}/${method}`, {
         method: "POST",
-        headers: {
-          authorization: `Bearer ${this.token}`,
-          "content-type": "application/json; charset=utf-8",
-        },
+        headers: this.headers("application/json; charset=utf-8"),
         body: JSON.stringify(body ?? {}),
         signal: AbortSignal.timeout(30_000),
       });
@@ -209,15 +223,25 @@ class SlackApi {
     return payload as T;
   }
 
+  /**
+   * Open an RTM socket with a *user* token. Socket Mode
+   * (`apps.connections.open`) requires an app-level token and cannot be used
+   * for a user session, so user mode uses the (deprecated but still widely
+   * used) RTM API instead.
+   */
+  async openRtm(): Promise<string> {
+    const payload = await this.call<unknown>("rtm.connect");
+    const url = str(payload, "url");
+    if (url === null) throw new UpstreamError("slack", null, "missing_rtm_url");
+    return url;
+  }
+
   async openSocket(appToken: string): Promise<string> {
     let response: Response;
     try {
       response = await this.fetchImpl(`${this.base}/apps.connections.open`, {
         method: "POST",
-        headers: {
-          authorization: `Bearer ${appToken}`,
-          "content-type": "application/x-www-form-urlencoded",
-        },
+        headers: this.headers("application/x-www-form-urlencoded", `Bearer ${appToken}`),
         body: "",
         signal: AbortSignal.timeout(30_000),
       });
@@ -252,6 +276,20 @@ export class SlackAdapter implements ChatAdapter {
 export class SlackSession extends BaseChatSession {
   private readonly api: SlackApi;
   private readonly appToken: string;
+  private readonly mode: "bot" | "user";
+  private readonly userToken: string | null;
+  private readonly cookie: string | null;
+  /** Fallback polling cadence; overridable for tests and rate-limit tuning. */
+  private readonly pollIntervalMs: number;
+  private readonly startedAt = Math.floor(Date.now() / 1000);
+  /** ts values already emitted (or primed) per channel; capped to stay bounded. */
+  private readonly seenTs = new Map<string, Set<string>>();
+  /** Highest ts emitted per channel, used as `oldest` on the next poll. */
+  private readonly channelCursor = new Map<string, string>();
+  /** Highest ts seen per thread root, so replies are not re-fetched forever. */
+  private readonly threadCursor = new Map<string, string>();
+  /** Round-robin offset so a user in many channels is not polled all at once. */
+  private pollChannelOffset = 0;
   private readonly userCache = new Map<string, string>();
   private readonly channelCache = new Map<string, SlackChannelInfo>();
   private readonly polls = new Map<string, SlackPollEntry>();
@@ -262,16 +300,39 @@ export class SlackSession extends BaseChatSession {
   private botUserId: string | null = null;
   private botId: string | null = null;
   private teamName: string | null = null;
+  private rtmFallbackLogged = false;
 
   constructor(context: AdapterContext) {
     super(context);
-    const botToken = asString(context.credentials["bot_token"])?.trim() ?? "";
-    const appToken = asString(context.credentials["app_token"])?.trim() ?? "";
-    if (botToken === "") throw new Error("slack credentials require bot_token");
-    if (appToken === "") throw new Error("slack credentials require app_token");
+    // `mode` lives in the credential blob: absent/"bot" keeps the official app
+    // path, "user" signs in as the person's own `xoxc-` web session.
+    this.mode = asString(context.credentials["mode"])?.trim() === "user" ? "user" : "bot";
     const apiBase = asString(context.credentials["api_base"])?.trim() || SLACK_API_BASE;
-    this.api = new SlackApi(botToken, apiBase);
-    this.appToken = appToken;
+    if (this.mode === "user") {
+      const userToken = asString(context.credentials["user_token"])?.trim() ?? "";
+      const rawCookie = asString(context.credentials["cookie"])?.trim() ?? "";
+      if (userToken === "") throw new Error("slack user credentials require user_token");
+      if (rawCookie === "") throw new Error("slack user credentials require cookie");
+      // Accept both the bare value and a `d=...` string from copy/paste.
+      this.userToken = userToken;
+      this.cookie = rawCookie.replace(/^d=/, "");
+      this.appToken = "";
+      this.api = new SlackApi(userToken, apiBase, { cookie: this.cookie });
+    } else {
+      const botToken = asString(context.credentials["bot_token"])?.trim() ?? "";
+      const appToken = asString(context.credentials["app_token"])?.trim() ?? "";
+      if (botToken === "") throw new Error("slack credentials require bot_token");
+      if (appToken === "") throw new Error("slack credentials require app_token");
+      this.userToken = null;
+      this.cookie = null;
+      this.api = new SlackApi(botToken, apiBase);
+      this.appToken = appToken;
+    }
+    const configuredPoll = num(context.credentials, "poll_interval_ms");
+    this.pollIntervalMs = Math.max(
+      10,
+      Math.min(configuredPoll ?? 50_000, 300_000),
+    );
   }
 
   async start(): Promise<void> {
@@ -284,15 +345,18 @@ export class SlackSession extends BaseChatSession {
       this.teamName = str(auth, "team");
       this.setConnected(this.botUserId, str(auth, "user") ?? this.teamName);
       this.context.logger.info(
-        { accountId: this.context.accountId, source: "slack" },
-        "slack app connected",
+        { accountId: this.context.accountId, source: "slack", mode: this.mode },
+        this.mode === "user" ? "slack user session connected" : "slack app connected",
       );
     } catch (error) {
       this.setError("slack authentication failed");
       throw error;
     }
     this.abort = new AbortController();
-    this.loop = this.socketLoop(this.abort.signal);
+    this.loop =
+      this.mode === "user"
+        ? this.userLoop(this.abort.signal)
+        : this.socketLoop(this.abort.signal);
   }
 
   async stop(): Promise<void> {
@@ -340,6 +404,9 @@ export class SlackSession extends BaseChatSession {
   }
 
   private socketOnce(url: string, signal: AbortSignal): Promise<void> {
+    // The caller may have stopped between opening and connecting; never leave a
+    // promise that no abort listener can settle.
+    if (signal.aborted) return Promise.resolve();
     return new Promise((resolve) => {
       const ws = new WebSocket(url);
       this.ws = ws;
@@ -390,6 +457,314 @@ export class SlackSession extends BaseChatSession {
         finish();
       }, { once: true });
     });
+  }
+
+  /* --------------------------------------------------------------------- */
+  /* User-session realtime: RTM, with bounded polling as a fallback.        */
+  /* --------------------------------------------------------------------- */
+
+  private async userLoop(signal: AbortSignal): Promise<void> {
+    let backoff = 1_000;
+    while (!this.stopped && !signal.aborted) {
+      let url: string;
+      try {
+        url = await this.api.openRtm();
+      } catch (error) {
+        if (this.stopped || signal.aborted) return;
+        if (!this.rtmFallbackLogged) {
+          this.rtmFallbackLogged = true;
+          // Slack has been deprecating the RTM API. When `rtm.connect` is
+          // refused we deliberately switch to bounded polling instead of
+          // failing the account or retrying a method that may never come back.
+          this.context.logger.info(
+            {
+              accountId: this.context.accountId,
+              source: "slack",
+              error: error instanceof Error ? error.name : "unknown",
+            },
+            "slack RTM unavailable; falling back to bounded polling",
+          );
+        }
+        await this.pollingLoop(signal);
+        return;
+      }
+      try {
+        await this.rtmOnce(url, signal);
+        backoff = 1_000;
+      } catch (error) {
+        if (this.stopped || signal.aborted) return;
+        if (error instanceof Error && error.name === "AbortError") return;
+        this.context.logger.warn(
+          {
+            accountId: this.context.accountId,
+            source: "slack",
+            error: error instanceof Error ? error.name : "unknown",
+          },
+          "slack RTM socket failed; retrying",
+        );
+      }
+      if (this.stopped || signal.aborted) return;
+      await sleep(backoff, signal);
+      backoff = Math.min(backoff * 2, 30_000);
+    }
+  }
+
+  /**
+   * Speak the RTM wire protocol. Unlike Socket Mode there are no envelopes:
+   * every frame is the event object itself, e.g.
+   * `{ "type": "message", "channel": "C1", ... }`.
+   */
+  private rtmOnce(url: string, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+      const ws = new WebSocket(url);
+      this.ws = ws;
+      let settled = false;
+      const finish = (): void => {
+        if (settled) return;
+        settled = true;
+        if (this.ws === ws) this.ws = null;
+        resolve();
+      };
+
+      ws.on("message", (data: RawData) => {
+        let event: unknown;
+        try {
+          event = JSON.parse(data.toString());
+        } catch {
+          return;
+        }
+        const type = str(event, "type");
+        if (type === "hello") {
+          this.context.logger.debug(
+            { accountId: this.context.accountId, source: "slack" },
+            "slack RTM hello",
+          );
+          return;
+        }
+        if (type === "message") {
+          const record = asRecord(event);
+          if (record !== null) {
+            void this.handleMessage(record).catch((error: unknown) => {
+              this.context.logger.warn(
+                {
+                  accountId: this.context.accountId,
+                  source: "slack",
+                  error: error instanceof Error ? error.name : "unknown",
+                },
+                "slack RTM message handling failed",
+              );
+            });
+          }
+          return;
+        }
+        if (type === "reaction_added" || type === "reaction_removed") {
+          const record = asRecord(event);
+          if (record !== null) this.handleReaction(record, type === "reaction_removed");
+          return;
+        }
+        if (type === "presence_change") {
+          const userId = str(event, "user");
+          const presence = str(event, "presence");
+          if (userId !== null && presence !== null) {
+            this.context.emit("presence", {
+              sender_remote_id: userId,
+              status: presence === "active" ? "online" : "offline",
+              timestamp: nowRfc3339(),
+            });
+          }
+          return;
+        }
+        if (type === "user_typing") {
+          const channelId = str(event, "channel");
+          const userId = str(event, "user");
+          if (channelId !== null && userId !== null && userId !== this.botUserId) {
+            this.context.emit("typing", {
+              chat_remote_id: channelId,
+              sender_remote_id: userId,
+              is_typing: true,
+              timestamp: nowRfc3339(),
+            });
+          }
+          return;
+        }
+        if (type === "channel_marked") {
+          const channelId = str(event, "channel");
+          const ts = str(event, "last_read") ?? str(event, "ts");
+          if (channelId !== null && ts !== null) {
+            this.context.emit("receipt", {
+              chat_remote_id: channelId,
+              message_remote_ids: [ts],
+              ...(this.botUserId === null ? {} : { sender_remote_id: this.botUserId }),
+              status: "read",
+              timestamp: nowRfc3339(),
+            });
+          }
+          return;
+        }
+        if (type === "goodbye") {
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+          finish();
+        }
+      });
+
+      ws.on("close", () => finish());
+      ws.on("error", () => {
+        finish();
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      });
+      signal.addEventListener("abort", () => {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+        finish();
+      }, { once: true });
+    });
+  }
+
+  private async pollingLoop(signal: AbortSignal): Promise<void> {
+    const backoff = new Backoff(2_000, 60_000);
+    while (!this.stopped && !signal.aborted) {
+      try {
+        await this.pollChannels(signal);
+        backoff.reset();
+        await sleep(this.pollIntervalMs, signal);
+      } catch (error) {
+        if (this.stopped || signal.aborted) return;
+        if (error instanceof Error && error.name === "AbortError") return;
+        // Rate limits and transient failures are expected here. Back off with
+        // jitter and keep the account connected instead of spamming errors.
+        this.context.logger.warn(
+          {
+            accountId: this.context.accountId,
+            source: "slack",
+            error: error instanceof Error ? error.name : "unknown",
+          },
+          "slack fallback polling failed; retrying",
+        );
+        await sleep(backoff.next() + Math.floor(Math.random() * 1_000), signal);
+      }
+    }
+  }
+
+  private async pollChannels(signal: AbortSignal): Promise<void> {
+    const all = await this.listPolledChannels();
+    // Cap the work per cycle and rotate through the list. This keeps a large
+    // workspace well inside Slack's per-method rate limits; each channel is
+    // visited on a later poll instead of all of them on every tick.
+    const limit = 50;
+    let channels = all;
+    if (all.length > limit) {
+      const start = this.pollChannelOffset % all.length;
+      channels = [...all.slice(start), ...all.slice(0, start)].slice(0, limit);
+      this.pollChannelOffset = (start + channels.length) % all.length;
+    }
+    let replyBudget = 20;
+    for (const channelId of channels) {
+      if (this.stopped || signal.aborted) return;
+      const oldest = this.channelCursor.get(channelId) ?? String(this.startedAt);
+      const history = await this.api.call<unknown>("conversations.history", {
+        channel: channelId,
+        limit: 50,
+        oldest,
+      });
+      // History is newest-first; walk oldest-first so cursors advance in order.
+      const messages = asArray(asRecord(history)?.["messages"])
+        .map((raw) => asRecord(raw))
+        .filter((raw): raw is Record<string, unknown> => raw !== null)
+        .reverse();
+      for (const raw of messages) {
+        const ts = str(raw, "ts");
+        if (ts === null || !this.markSeen(channelId, ts)) continue;
+        this.advanceCursor(channelId, ts);
+        await this.handleMessage(raw);
+        const threadTs = str(raw, "thread_ts");
+        const replyCount = num(raw, "reply_count") ?? 0;
+        if (threadTs !== null && threadTs === ts && replyCount > 0 && replyBudget > 0) {
+          replyBudget -= 1;
+          await this.pollReplies(channelId, ts, signal);
+        }
+      }
+    }
+  }
+
+  private async listPolledChannels(): Promise<string[]> {
+    const ids: string[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < 5; page += 1) {
+      const result = await this.api.call<unknown>("conversations.list", {
+        types: "public_channel,private_channel,mpim,im",
+        limit: 200,
+        exclude_archived: true,
+        ...(cursor === null ? {} : { cursor }),
+      });
+      for (const raw of asArray(asRecord(result)?.["channels"])) {
+        const id = str(raw, "id");
+        if (id !== null) ids.push(id);
+      }
+      const next = str(asRecord(result)?.["response_metadata"], "next_cursor");
+      if (next === null || next === "") break;
+      cursor = next;
+    }
+    return ids;
+  }
+
+  private async pollReplies(
+    channelId: string,
+    threadTs: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const oldest = this.threadCursor.get(threadTs) ?? threadTs;
+    const result = await this.api.call<unknown>("conversations.replies", {
+      channel: channelId,
+      ts: threadTs,
+      oldest,
+      limit: 50,
+    });
+    let newest = oldest;
+    for (const raw of asArray(asRecord(result)?.["messages"])) {
+      if (this.stopped || signal.aborted) return;
+      const record = asRecord(raw);
+      const ts = str(record, "ts");
+      if (record === null || ts === null || ts === threadTs) continue;
+      if (Number(ts) > Number(newest)) newest = ts;
+      if (!this.markSeen(channelId, ts)) continue;
+      this.advanceCursor(channelId, ts);
+      await this.handleMessage(record);
+    }
+    this.threadCursor.set(threadTs, newest);
+  }
+
+  private markSeen(channelId: string, ts: string): boolean {
+    let seen = this.seenTs.get(channelId);
+    if (seen === undefined) {
+      seen = new Set<string>();
+      this.seenTs.set(channelId, seen);
+    }
+    if (seen.has(ts)) return false;
+    seen.add(ts);
+    if (seen.size > 2_000) {
+      const oldest = seen.values().next().value;
+      if (oldest !== undefined) seen.delete(oldest);
+    }
+    return true;
+  }
+
+  private advanceCursor(channelId: string, ts: string): void {
+    const current = this.channelCursor.get(channelId);
+    if (current === undefined || Number(ts) > Number(current)) {
+      this.channelCursor.set(channelId, ts);
+    }
   }
 
   private async handleEvent(payload: unknown): Promise<void> {
@@ -483,7 +858,7 @@ export class SlackSession extends BaseChatSession {
 
     for (const file of normalized.files) {
       const uploaded = await this.ingestRemoteMedia(file.url, {
-        headers: { authorization: `Bearer ${this.tokenForMedia()}` },
+        headers: this.mediaHeaders(),
         kind: file.kind,
         mimeType: file.mimeType,
         fileName: safeFileName(file.fileName, `${normalized.message.remote_id}.bin`),
@@ -520,7 +895,17 @@ export class SlackSession extends BaseChatSession {
   }
 
   private tokenForMedia(): string {
+    if (this.mode === "user") return this.userToken ?? "";
     return asString(this.context.credentials["bot_token"])?.trim() ?? "";
+  }
+
+  private mediaHeaders(): Record<string, string> {
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${this.tokenForMedia()}`,
+    };
+    // Slack file URLs are private and need the same web-session cookie.
+    if (this.mode === "user" && this.cookie !== null) headers["cookie"] = `d=${this.cookie}`;
+    return headers;
   }
 
   private async resolveUser(userId: string): Promise<string> {
@@ -733,7 +1118,10 @@ export class SlackSession extends BaseChatSession {
   }
 
   override async typing(): Promise<void> {
-    // Slack does not expose a typing indicator for bot users.
+    // Slack does not expose a typing indicator for bot users. User sessions
+    // (mode: "user") *can* send typing over RTM and see presence, but the
+    // static CAPABILITIES map is bot-shaped and lives in another module, so the
+    // bridge keeps advertising the bot capability set for both modes.
     this.unsupported("typing indicators");
   }
 

@@ -39,12 +39,20 @@ still required for live accounts.
   testing without a phone.
 - **Chat bridges** (Fastify): Telegram, Discord, Slack and Matrix, with a
   capability matrix, local ppipac polls, reactions, replies/threads where the
-  provider allows them, per-account tokens, and SSRF/redirect hardening.
+  provider allows them, per-account tokens, and SSRF/redirect hardening. Each
+  account picks a sign-in mode: `bot` (official bot/OAuth) or `user` (your own
+  account, the Beeper model — MTProto login for Telegram, `xoxc` + cookie for
+  Slack, self-bot token for Discord, password login for Matrix); see
+  [docs/USER-SESSIONS.md](docs/USER-SESSIONS.md).
 - **Meta bridge** (Fastify): Facebook Messenger Pages and Instagram professional
   accounts through the Graph API, HMAC-verified webhooks, local polls parsed from
   replies/reactions, and honest limits for native polls and personal DMs.
 - **Accounts and sources API**: `GET /sources` and `/accounts` CRUD/start/stop/
   logout, account-scoped chats/messages/media, and bridge event deduplication.
+- **Server-local rooms**: a shared `ppipac lobby` that never touches a bridge.
+  Messages are copied per account, encrypted with each vault, and held in memory
+  for locked vaults. Text only for now; see
+  [docs/LOCAL-MESSAGING.md](docs/LOCAL-MESSAGING.md).
 - **Web client** (Next.js 16): register/login, PIN unlock, responsive workspace,
   optimistic send, media, view-once, deleted-message reveal, WhatsApp pairing,
   settings, and honest lock/bridge status.
@@ -277,6 +285,8 @@ docs/
   ARCHITECTURE.md         components, data flow, storage, key decisions
   SECURITY.md             threat model, encryption design, honest limits
   API.md                  endpoint map, WebSocket events, internal bridge API
+  LOCAL-MESSAGING.md      server-local ppipac lobby: wire shape, limits, DM sketch
+  USER-SESSIONS.md        bot vs user sign-in, Beeper-style accounts, limits
   DESIGN.md               brief for the web client
   ROADMAP.md              phases and exit criteria
 scripts/
@@ -359,3 +369,7 @@ git add .github/workflows/ci.yml && git commit -m "ci: add workflow" && git push
 ppipac is free software under the **GNU Affero General Public License v3.0 or
 later**. See [LICENSE](LICENSE). Contributions are accepted under the same
 license; see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Operators publishing an instance should also adapt the legal templates in
+[`docs/legal/`](docs/legal/): privacy, terms, storage, AGPL guidance, and the
+generated third-party licence list. They are templates, not legal advice.

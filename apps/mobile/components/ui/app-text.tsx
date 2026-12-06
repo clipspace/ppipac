@@ -17,21 +17,21 @@ export type TextVariant =
 
 const styles: Record<TextVariant, TextStyle> = {
   display: {
-    fontFamily: fonts.uiSemibold,
+    fontFamily: fonts.displayBold,
     fontSize: scale.display,
     lineHeight: scale.display * 1.05,
     letterSpacing: -1.1,
     color: colors.ink,
   },
   title: {
-    fontFamily: fonts.uiSemibold,
+    fontFamily: fonts.display,
     fontSize: scale.title,
     lineHeight: scale.title * 1.15,
     letterSpacing: -0.6,
     color: colors.ink,
   },
   section: {
-    fontFamily: fonts.uiSemibold,
+    fontFamily: fonts.display,
     fontSize: scale.section,
     lineHeight: scale.section * 1.25,
     letterSpacing: -0.2,
@@ -68,13 +68,13 @@ const styles: Record<TextVariant, TextStyle> = {
     color: colors.ink,
   },
   readingTitle: {
-    fontFamily: fonts.reading,
+    fontFamily: fonts.display,
     fontSize: scale.title,
     lineHeight: scale.title * 1.3,
     color: colors.ink,
   },
   statement: {
-    fontFamily: fonts.reading,
+    fontFamily: fonts.display,
     fontSize: 21,
     lineHeight: 31,
     color: colors.ink,

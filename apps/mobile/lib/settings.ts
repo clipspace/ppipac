@@ -27,7 +27,7 @@ const ENV_SERVER_URL =
 export const DEFAULT_SERVER_URL =
   ENV_SERVER_URL && ENV_SERVER_URL.trim()
     ? ENV_SERVER_URL.trim()
-    : "http://10.0.2.2:8080";
+    : "https://ppipac.solta.tech";
 
 export interface StoredSession {
   token: string;
@@ -89,34 +89,11 @@ async function secureDelete(key: string): Promise<void> {
  *
  * Deliberately string-based: React Native's URL polyfill has getters but no
  * pathname setter, and setup must work identically on the phone and on web.
+ * The parser lives in ./server-url so it has no React Native imports.
  */
-export function normalizeServerUrl(raw: string): string {
-  let value = raw.trim();
-  if (!value) throw new Error("Enter the address of your ppipac server.");
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) value = `http://${value}`;
+import { normalizeServerUrl } from "./server-url";
 
-  const match = value.match(/^(https?):\/\/([^/?#]+)(\/[^?#]*)?(?:[?#].*)?$/i);
-  if (!match) {
-    throw new Error("That is not a valid address. Try http://192.168.1.20:8080.");
-  }
-  const protocol = (match[1] ?? "http").toLowerCase();
-  if (protocol !== "http" && protocol !== "https") {
-    throw new Error("Use http:// or https://.");
-  }
-
-  const host = (match[2] ?? "").trim();
-  if (!host || /\s/.test(host) || host.includes("@")) {
-    throw new Error("That is not a valid address. Try http://192.168.1.20:8080.");
-  }
-  if (!host.includes(".") && !host.includes(":") && host !== "localhost") {
-    // A single-label host is only useful with an explicit port.
-    throw new Error("Add a port, for example http://myserver:8080.");
-  }
-
-  let path = (match[3] ?? "").replace(/\/+$/, "");
-  path = path.replace(/\/api\/v1$/i, "");
-  return `${protocol}://${host}${path}`;
-}
+export { normalizeServerUrl };
 
 export async function loadServerUrl(): Promise<string | null> {
   if (loaded) return cachedServerUrl;
@@ -207,3 +184,22 @@ export async function readLastSyncedAt(): Promise<string | null> {
 }
 
 export { kv as kvStore };
+
+const LOCALE_KEY = "ppipac.locale";
+
+/** The interface language chosen on this device; English when unset. */
+export async function readLocale(): Promise<string | null> {
+  try {
+    return await kv.getItem(LOCALE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export async function writeLocale(locale: string): Promise<void> {
+  try {
+    await kv.setItem(LOCALE_KEY, locale);
+  } catch {
+    // The in-memory switch still works when persistence is unavailable.
+  }
+}

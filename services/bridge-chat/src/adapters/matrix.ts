@@ -253,11 +253,54 @@ function matrixMediaDescriptor(
 
 class MatrixApi {
   private readonly base: string;
-  private readonly token: string;
+  private token: string | null;
 
-  constructor(base: string, token: string) {
+  constructor(base: string, token: string | null) {
     this.base = base.replace(/\/+$/, "");
     this.token = token;
+  }
+
+  /**
+   * Password login for `mode: "user"`. The access token is kept in memory only;
+   * the adapter logs in again on every start and never persists it. Neither the
+   * password nor the token is ever logged.
+   */
+  async login(
+    username: string,
+    password: string,
+  ): Promise<{ accessToken: string; userId: string | null }> {
+    let response: Response;
+    try {
+      response = await fetch(`${this.base}${MATRIX_CLIENT_PREFIX}/login`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          type: "m.login.password",
+          identifier: { type: "m.id.user", user: username },
+          password,
+        }),
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch {
+      throw new UpstreamError("matrix", null);
+    }
+    let payload: unknown = null;
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
+    }
+    if (!response.ok) {
+      const errcode = str(payload, "errcode");
+      const code = errcode !== null && /^[A-Z0-9_]+$/.test(errcode) ? errcode : null;
+      throw new UpstreamError("matrix", response.status, code);
+    }
+    const accessToken = str(payload, "access_token");
+    if (accessToken === null) {
+      throw new UpstreamError("matrix", response.status, "missing_access_token");
+    }
+    this.token = accessToken;
+    return { accessToken, userId: str(payload, "user_id") };
   }
 
   async call<T>(
@@ -272,7 +315,7 @@ class MatrixApi {
       const init: RequestInit = {
         method,
         headers: {
-          authorization: `Bearer ${this.token}`,
+          ...(this.token === null ? {} : { authorization: `Bearer ${this.token}` }),
           ...(body === undefined ? {} : { "content-type": contentType }),
         },
         signal: signal ?? AbortSignal.timeout(30_000),
@@ -348,6 +391,8 @@ export class MatrixAdapter implements ChatAdapter {
 export class MatrixSession extends BaseChatSession {
   private readonly api: MatrixApi;
   private readonly homeserver: string;
+  private readonly mode: "bot" | "user";
+  private readonly username: string | null;
   private readonly roomNames = new Map<string, string>();
   private readonly userNames = new Map<string, string>();
   private readonly polls = new Map<string, Poll>();
@@ -357,6 +402,8 @@ export class MatrixSession extends BaseChatSession {
   >();
   private readonly typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private ownUserId: string | null = null;
+  /** Access token obtained by password login (user mode); null for bot mode. */
+  private sessionToken: string | null = null;
   private abort: AbortController | null = null;
   private loop: Promise<void> | null = null;
   private since: string | null = null;
@@ -365,30 +412,62 @@ export class MatrixSession extends BaseChatSession {
   constructor(context: AdapterContext) {
     super(context);
     const homeserver = asString(context.credentials["homeserver_url"])?.trim() ?? "";
-    const accessToken = asString(context.credentials["access_token"])?.trim() ?? "";
     if (homeserver === "") throw new Error("matrix credentials require homeserver_url");
-    if (accessToken === "") throw new Error("matrix credentials require access_token");
     this.homeserver = homeserver.replace(/\/+$/, "");
-    this.api = new MatrixApi(this.homeserver, accessToken);
+    this.mode = asString(context.credentials["mode"])?.trim() === "user" ? "user" : "bot";
+    if (this.mode === "user") {
+      const username = asString(context.credentials["username"])?.trim() ?? "";
+      const password = asString(context.credentials["password"]) ?? "";
+      if (username === "") throw new Error("matrix user credentials require username");
+      if (password === "") throw new Error("matrix user credentials require password");
+      this.username = username;
+      this.api = new MatrixApi(this.homeserver, null);
+    } else {
+      const accessToken = asString(context.credentials["access_token"])?.trim() ?? "";
+      if (accessToken === "") throw new Error("matrix credentials require access_token");
+      this.username = null;
+      this.sessionToken = accessToken;
+      this.api = new MatrixApi(this.homeserver, accessToken);
+    }
   }
 
   async start(): Promise<void> {
     this.stopped = false;
     this.setConnecting();
-    try {
-      const who = await this.api.call<unknown>(
-        "GET",
-        `${MATRIX_CLIENT_PREFIX}/account/whoami`,
-      );
-      this.ownUserId = str(who, "user_id");
-      this.setConnected(this.ownUserId, this.ownUserId);
-      this.context.logger.info(
-        { accountId: this.context.accountId, source: "matrix" },
-        "matrix account connected",
-      );
-    } catch (error) {
-      this.setError("matrix authentication failed");
-      throw error;
+    if (this.mode === "user") {
+      try {
+        const login = await this.api.login(
+          this.username ?? "",
+          asString(this.context.credentials["password"]) ?? "",
+        );
+        this.sessionToken = login.accessToken;
+        this.ownUserId = login.userId;
+        this.setConnected(this.ownUserId, this.ownUserId ?? this.username);
+        this.context.logger.info(
+          { accountId: this.context.accountId, source: "matrix", mode: this.mode },
+          "matrix user session connected",
+        );
+      } catch (error) {
+        const message = matrixLoginError(error);
+        this.setError(message);
+        throw new Error(message);
+      }
+    } else {
+      try {
+        const who = await this.api.call<unknown>(
+          "GET",
+          `${MATRIX_CLIENT_PREFIX}/account/whoami`,
+        );
+        this.ownUserId = str(who, "user_id");
+        this.setConnected(this.ownUserId, this.ownUserId);
+        this.context.logger.info(
+          { accountId: this.context.accountId, source: "matrix" },
+          "matrix account connected",
+        );
+      } catch (error) {
+        this.setError("matrix authentication failed");
+        throw error;
+      }
     }
     this.abort = new AbortController();
     this.loop = this.syncLoop(this.abort.signal);
@@ -810,6 +889,7 @@ export class MatrixSession extends BaseChatSession {
   }
 
   private tokenForMedia(): string {
+    if (this.mode === "user") return this.sessionToken ?? "";
     return asString(this.context.credentials["access_token"])?.trim() ?? "";
   }
 
@@ -1018,6 +1098,24 @@ export class MatrixSession extends BaseChatSession {
       }, { once: true });
     });
   }
+}
+
+/**
+ * Turn a login failure into a short, credential-free explanation. The message
+ * never contains the password or any token, only Matrix's own errcode.
+ */
+function matrixLoginError(error: unknown): string {
+  const message = error instanceof Error ? error.message : "";
+  if (message.includes("M_USER_DEACTIVATED")) {
+    return "matrix login failed: this account is deactivated (M_USER_DEACTIVATED)";
+  }
+  if (message.includes("M_FORBIDDEN")) {
+    return "matrix login failed: invalid username or password (M_FORBIDDEN)";
+  }
+  if (message.includes("M_UNKNOWN_TOKEN")) {
+    return "matrix login failed: the homeserver rejected the login (M_UNKNOWN_TOKEN)";
+  }
+  return "matrix login failed";
 }
 
 function matrixMsgtype(kind: string): string {

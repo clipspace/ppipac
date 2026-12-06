@@ -1,4 +1,4 @@
-import type { Poll, PollCreateRequest, PollVote, SourceId } from "@/lib/beta";
+import type { ChatSource, Poll, PollCreateRequest, PollVote } from "@/lib/beta";
 import { SOURCE_LABELS } from "@/lib/capabilities";
 
 export const MIN_POLL_OPTIONS = 2;
@@ -184,7 +184,7 @@ export function pollStatusLabel(poll: Poll, now: Date = new Date()): string {
 }
 
 /** Honest copy about who can vote on a native poll. */
-export function pollVoteHint(poll: Poll, source: SourceId | null): string {
+export function pollVoteHint(poll: Poll, source: ChatSource | null): string {
   if (poll.closed) {
     return "This poll is closed. Totals are kept in the conversation.";
   }

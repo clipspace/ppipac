@@ -10,10 +10,8 @@ import { useInstance } from "@/components/instance-provider";
 import { authErrorMessage, useAuth } from "@/components/providers";
 import { Button } from "@/components/ui/button";
 import { Field, inputClass } from "@/components/ui/field";
-import {
-  REGISTRATION_CLOSED_MESSAGE,
-  registrationGate,
-} from "@/lib/instance";
+import { useI18n } from "@/lib/i18n";
+import { registrationGate } from "@/lib/instance";
 import { consumeReturnTo } from "@/lib/storage";
 
 export default function LoginPage() {
@@ -26,6 +24,7 @@ export default function LoginPage() {
 
 function LoginForm() {
   const { login } = useAuth();
+  const { t } = useI18n();
   const { instance } = useInstance();
   const router = useRouter();
   const [username, setUsername] = useState("");
@@ -44,26 +43,26 @@ function LoginForm() {
       const returnTo = consumeReturnTo();
       router.replace(result.locked ? "/unlock" : (returnTo ?? "/app"));
     } catch (cause) {
-      setError(authErrorMessage(cause));
+      setError(authErrorMessage(cause, t));
       setPending(false);
     }
   }
 
   return (
     <AuthShell
-      title="Sign in"
-      lede="Use the account password for this ppipac server."
+      title={t("auth.signIn")}
+      lede={t("auth.signInLede")}
       aside={
         registrationClosed ? (
-          <p>{REGISTRATION_CLOSED_MESSAGE}</p>
+          <p>{t("auth.registrationClosedHint")}</p>
         ) : (
           <p>
-            New here?{" "}
+            {t("auth.newHere")}{" "}
             <Link
               href="/register"
               className="font-medium text-ink underline decoration-edge underline-offset-4 hover:decoration-signal"
             >
-              Create an account
+              {t("auth.createAccount")}
             </Link>
             .
           </p>
@@ -71,7 +70,7 @@ function LoginForm() {
       }
     >
       <form onSubmit={handleSubmit} className="space-y-5" noValidate>
-        <Field label="Username" htmlFor="login-username">
+        <Field label={t("auth.username")} htmlFor="login-username">
           <input
             id="login-username"
             name="username"
@@ -86,7 +85,7 @@ function LoginForm() {
           />
         </Field>
 
-        <Field label="Password" htmlFor="login-password">
+        <Field label={t("auth.password")} htmlFor="login-password">
           <input
             id="login-password"
             name="password"
@@ -111,7 +110,7 @@ function LoginForm() {
           className="w-full"
           disabled={pending || !username.trim() || !password}
         >
-          {pending ? "Signing in…" : "Sign in"}
+          {pending ? t("auth.signingIn") : t("auth.signIn")}
         </Button>
       </form>
     </AuthShell>

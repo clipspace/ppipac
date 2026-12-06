@@ -191,7 +191,7 @@ export function StatusSpine({ onLock }: { onLock: () => void }) {
     <aside className="hidden w-14 shrink-0 flex-col bg-spine text-spine-ink md:flex xl:w-[72px]">
       <Link
         href="/app"
-        className="grid h-16 place-items-center text-xl leading-none font-semibold tracking-[-0.06em] text-spine-ink focus-visible:outline-spine-signal"
+        className="font-display grid h-16 place-items-center text-xl leading-none font-semibold tracking-[-0.06em] text-spine-ink focus-visible:outline-spine-signal"
         aria-label="ppipac workspace"
       >
         pp
@@ -292,7 +292,7 @@ export function MobileBar({ onOpenStatus }: { onOpenStatus: () => void }) {
     <header className="flex min-h-14 shrink-0 items-center justify-between gap-3 border-b border-rule bg-paper px-3 pt-[env(safe-area-inset-top)] md:hidden">
       <Link
         href="/app"
-        className="text-xl leading-none font-semibold tracking-[-0.05em]"
+        className="font-display text-xl leading-none font-semibold tracking-[-0.05em]"
         aria-label="ppipac workspace"
       >
         ppipac

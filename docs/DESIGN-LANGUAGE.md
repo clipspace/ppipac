@@ -4,15 +4,20 @@ Status: Beta 1, December 2026. This document defines the beta identity and the
 interaction language for the workspace. It builds on `docs/DESIGN.md` and
 `apps/web/DESIGN-NOTES.md`; it does not replace their product constraints.
 
-Read this with `brand/README.md` for asset files and `brand/tokens.css` for the
-values an implementation should consume.
+**ClipSpace and ppipac share this language.** The showcase at
+clipspace.solta.tech and this app are two views of one desk: same palette, same
+type pair, same rules. `docs/CLIPSPACE.md` maps the promise to what ships here;
+the values are in `brand/tokens.css` and the showcase's
+`clipspace-web/src/app/globals.css`.
+
+Read this with `brand/README.md` for asset files.
 
 ## The desk
 
 ppipac is a self-hosted switchboard for correspondence. The conversation is
-paper; the switchboard is the frame around it. The interface should feel left
-running on a desk, not opened in a tab: cool paper, dark ink, one signal lamp,
-fine rules where a lesser product would put a card.
+the cream page; the switchboard is the frame around it. The interface should
+feel left running on a desk, not opened in a tab: green baize, cream ink, one
+brass lamp, fine rules where a lesser product would put a card.
 
 The beta adds something the phase-1 design only promised: **many lines**. A
 WhatsApp chat, a Telegram group, a Discord server and a Matrix room can sit on
@@ -60,9 +65,9 @@ Rules:
   deviations.
 - A trace is 1.5 px in icons and 1 px as a structural rule. It turns at 90°,
   not at decorative angles.
-- The amber square is the **one lamp**. It appears in the i-dot, the P's port,
-  unread counts, the active source underline, and focus. If everything is
-  amber, nothing is.
+- Brass is the **one lamp**. It appears in the i-dot, the bridge loop of the
+  spectacles, unread counts, the active source underline, and focus. If
+  everything is brass, nothing is.
 - The spine uses short state words (`Live`, `Sync`, `Off`, `Error`) to fit 72
   px. Details and the status sheet use the full words (`Connected`, `Syncing`,
   `Disconnected`, `Error`). Vault state always uses the lock glyph and a word.
@@ -71,35 +76,38 @@ Rules:
 
 ## Palette
 
-Light is primary. Dark follows the system preference with the same hierarchy,
-not a different personality.
+Dark is the theme: a green baize ground, cream text, one brass lamp. The same
+values are in the ClipSpace showcase, so the marketing page and the app read as
+one product.
 
-| Token | Light | Dark | Role |
-| --- | --- | --- | --- |
-| `--pp-paper` | `#E8ECE4` | `#111711` | ground, reading surface |
-| `--pp-paper-sunk` | `#E1E7DD` | `#0D130E` | list, archive, sealed states |
-| `--pp-paper-raised` | `#F2F4EE` | `#172017` | dialogs, writing surface |
-| `--pp-ink` | `#17211A` | `#E3E9DF` | body, headings, rules |
-| `--pp-moss` | `#55645A` | `#A3B0A5` | metadata, timestamps |
-| `--pp-rule` | `#C2CCBD` | `#2E3B31` | hairlines |
-| `--pp-edge` | `#6F7F70` | `#7C8B7C` | input boundaries, dashed edges |
-| `--pp-signal` | `#A8500F` | `#E39A5C` | attention, unread, focus, one action |
-| `--pp-signal-ink` | `#8F3F08` | `#F2B27F` | signal text on sunk surfaces |
-| `--pp-ok` | `#2F5D45` | `#8FC9A8` | connected, live |
-| `--pp-sync` | `#7A5A18` | `#D8B26A` | syncing, reconnecting |
-| `--pp-warn` | `#8A4B12` | `#E0A06A` | plain storage, degraded |
-| `--pp-danger` | `#9B2C1F` | `#E88978` | error, destructive copy |
-| `--pp-spine` | `#16241B` | `#0B100C` | status column |
-| `--pp-spine-ink` | `#E6EBDD` | `#DCE5D8` | status column text |
-| `--pp-spine-signal` | `#F0A35F` | `#F0A35F` | signal on spine |
+| Token | Value | Role |
+| --- | --- | --- |
+| `--pp-paper` | `#131f1a` | ground, reading surface |
+| `--pp-paper-sunk` | `#0f1813` | list, archive, sealed states |
+| `--pp-paper-raised` | `#1b2a23` | dialogs, writing surface |
+| `--pp-ink` | `#f2ede0` | body, headings |
+| `--pp-moss` | `#9daa9f` | metadata, timestamps |
+| `--pp-rule` | `#f2ede01a` | cream hairlines |
+| `--pp-edge` | `#7d8f82` | input boundaries, dashed edges |
+| `--pp-signal` | `#d9a441` | attention, unread, focus, one action |
+| `--pp-signal-ink` | `#e5b455` | brass-soft for signal text on raised/wash |
+| `--pp-ok` | `#8fc9a8` | connected, live |
+| `--pp-sync` | `#d8c07a` | syncing, reconnecting |
+| `--pp-warn` | `#e0a06a` | plain storage, degraded |
+| `--pp-danger` | `#e8897d` | error, destructive copy |
+| `--pp-spine` | `#0b1511` | status column, a darker green |
+| `--pp-spine-ink` | `#f2ede0` | status column text |
+| `--pp-spine-soft` | `#9daa9f` | status column metadata |
+| `--pp-spine-signal` | `#e5b455` | signal on spine |
 
-Contrast notes (light, on paper):
+Contrast notes (on paper `#131f1a`):
 
-- ink 13.8:1; moss 5.2:1; danger 6.3:1; ok 6.3:1; sync 5.3:1.
-- signal is 4.59:1 on paper and 4.37:1 on paper-sunk. Use `signal-ink`
-  (5.79:1 on paper-sunk) for small text; use signal for shapes, rules, focus and
-  large marks.
-- edge is 3.55:1 on paper; it is a boundary colour, not body text.
+- ink 14.5:1; moss 7.0:1; danger 6.7:1; ok 8.9:1; sync 9.5:1.
+- signal (brass) is 7.5:1 on paper, 6.7:1 on paper-raised and 5.9:1 on wash,
+  so it may carry small text — but it is still the attention colour, not body.
+- edge is 4.9:1 on paper; it is a boundary colour, not body text.
+- green ink on brass is 7.5:1 too: primary buttons are cream or brass with
+  green labels, never cream text on brass.
 
 There are **no per-source colours**. WhatsApp does not get green, Telegram does
 not get blue, Discord does not get blurple. The source tag is ink. The networks
@@ -118,34 +126,33 @@ Status colour rules:
 
 ## Type
 
-Two families, both already self-hosted.
+Two families, the same pair as the ClipSpace showcase. Web loads them with
+`next/font/google`; mobile loads the `@expo-google-fonts` packages.
 
 | Family | Role | Weights |
 | --- | --- | --- |
-| **Familjen Grotesk** | interface, labels, headings, buttons, status, source codes, wordmark | 400, 500, 600, 700 |
-| **Literata** | message text, poll questions, empty-state headlines, one sentence on auth | 400, 500 |
+| **Bricolage Grotesque** | display: page and section headings; the live face behind the outlined wordmark | 400-700 |
+| **Instrument Sans** | interface, labels, buttons, status, and the reading column | 400-700 |
 
-Why keep them: Familjen has enough warmth in the curves to keep dense labels
-from feeling like a terminal, and enough spine to hold a switchboard. Literata
-is a screen-reading face, not a display face; it earns its place because the
-conversation is the content. The pairing is not cream + serif + terracotta: the
-ground is cool green-grey, the ink is green-black, and the accent is a single
-oxide signal.
+Why: Bricolage gives headings the showcase's editorial edge and is the live
+model for the outlined wordmark; Instrument Sans is a plain, high-x-height text
+face that holds 17 px correspondence without a serif's extra weight. Familjen
+Grotesk and Literata are retired on web and mobile. The desktop bundle still
+embeds them until its TTF assets are replaced — its palette is already unified.
 
 Scale:
 
 | Role | Size / line | Family |
 | --- | --- | --- |
-| micro | 11 / 16 | Familjen 500 |
-| meta | 12 / 18 | Familjen 500 |
-| UI small | 13 / 20 | Familjen 500 |
-| UI | 14 / 24 | Familjen 400-500 |
-| message meta | 15 / 24 | Familjen 500 |
-| message | 17 / 29 | Literata 400 |
-| section | 20 / 28 | Familjen 600 |
-| page | 26 / 31 | Familjen 600 |
-| display | 44 / 46 | Familjen 700 |
-| wordmark | 44-64 visual | outlined |
+| micro | 11 / 16 | Instrument 500 |
+| meta | 12 / 18 | Instrument 500 |
+| UI small | 13 / 20 | Instrument 500 |
+| UI | 14 / 24 | Instrument 400-500 |
+| message meta | 15 / 24 | Instrument 500 |
+| message | 17 / 29 | Instrument 400 |
+| section | 20 / 28 | Bricolage 600 |
+| page | 26 / 31 | Bricolage 600 |
+| display | 34-44 / 1.0-1.05 | Bricolage 700 |
 
 Rules:
 
@@ -156,10 +163,12 @@ Rules:
 - No all-caps labels. Source codes (`WA`, `TG`) are codes, not labels; they may
   use 0.02em tracking. Everything else is sentence case.
 - No tracked-out eyebrow above sections. No monospace face for technical
-  values; use Familjen with tabular numerals.
+  values; use Instrument Sans with tabular numerals.
 - Italic is for titles, quotations and editorial emphasis, not for a single
   accented word in a heading.
 - Do not use a third family. There is no "code" or "data" face in the brand.
+- `.message-body` stays on the body face, not the display face: display is for
+  headings and the wordmark.
 
 ---
 
@@ -178,7 +187,7 @@ Token reference (canonical values in `brand/tokens.css`):
 | `--pp-row-height` | 64 px | chat rows |
 | `--pp-header-height` | 56 px | pane headers |
 | `--pp-measure` / `-wide` / `-form` | 68ch / 72ch / 44ch | reading / wide / form |
-| `--pp-radius-none/control/dialog` | 0 / 2 / 2 px | planes / controls / dialogs |
+| `--pp-radius-none/control/card/dialog` | 0 / 6 / 12 / 12 px | planes / controls / cards and dialogs |
 | `--pp-border-hairline/strong` | 1 / 2 px | rule / emphasis |
 | `--pp-focus-ring/offset` | 2 / 2 px | keyboard focus |
 | `--pp-dash-pattern` | `2.5 2` | provisional/local/archived edges |
@@ -214,7 +223,7 @@ The 72 px spine is still the signature element, but it now carries the beta's
 lines. Top to bottom:
 
 1. the compact mark or wordmark;
-2. a `Sources` label in 11 px Familjen 500, not all caps;
+2. a `Sources` label in 11 px Instrument Sans 500, not all caps;
 3. one row per source, up to three visible: a 18 px port tag, the source code
    or state word, and a 1 px trace that runs through the nodes;
 4. an `Add source` row with a dashed tag;
@@ -266,8 +275,8 @@ a sheet with full labels.
   marks local, sealed, or archived.
 - No shadows. Elevation is a tint (`paper-raised`) plus a 1 px boundary.
   Dialogs use a 1 px edge and a scrim; no blur, no glass.
-- Radius: 0 for planes, 2 px for controls and port tags. No 8/12/16 px card
-  radius anywhere. No pills.
+- Radius: 0 for planes; 6 px for controls, inputs and port tags; 12 px for
+  cards and dialogs. No oversized 16 px cards, no pills.
 - Table/list density: chat rows 64 px; message group gap 20 px; within-group
   gap 4 px; composer padding 16 px; pane gutters 20-24 px.
 - 200% zoom and 320 px width must reflow without loss. The four zones become
@@ -279,21 +288,26 @@ a sheet with full labels.
 
 The short version; files and clear-space rules live in `brand/README.md`.
 
-- **Primary wordmark:** lowercase `ppipac` in Familjen Grotesk Bold, tight
-  spacing, square i-dot in signal. This is the name when the name needs to be
-  read.
-- **Compact mark:** a P whose bowl terminates in a square port. This is the
-  icon, favicon, and small chrome.
+- **Primary wordmark:** lowercase `ppipac` in the geometric display cut
+  (outlined Familjen Grotesk, drawn to sit close to Bricolage Grotesque), tight
+  spacing, square i-dot in brass. This is the name when the name needs to be
+  read. The web loads Bricolage Grotesque for live headings; the wordmark is
+  always the outlined SVG, never retyped.
+- **Compact mark:** two lowercase p's read as spectacles and as one continuous
+  paperclip wire. Each bowl is a round lens, each descender is a free arm, and
+  the loop between them is both the bridge and the paperclip's inner coil.
+  This is the icon, favicon, and small chrome.
 - **Lockup:** app tile + wordmark. Use where icon and name appear together.
-- **App icon:** paper P on spine, one signal port. No text.
-- **Monochrome:** `-mono.svg` uses `currentColor`; the square port stays part
-  of the silhouette.
+- **App icon:** racing-green tile, brass wire, one cream bridge loop. No text.
+- **Monochrome:** `-mono.svg` uses `currentColor`; the bridge loop stays part of
+  the silhouette.
 - **Clear space and minimums:** wordmark 120 px wide; mark 16 px; lockup 40 px
   high; source tag 16 px. No stretching, rotation, outline, shadow, gradient,
   or retyping.
 
-The logo is not a chat bubble. The P is a patch cord; the square is the port.
-That is the whole joke, and it is enough.
+The logo is not a chat bubble. The two p's are a pair of spectacles bent from
+one paperclip wire; the loop between them is the bridge and the clip's inner
+coil. That is the whole joke, and it is enough.
 
 ---
 
@@ -364,11 +378,11 @@ appear when the bridge syncs."
   shadows, no second reading column. If a thread is open, the details toggle
   becomes `Thread` and a back action returns to details.
 - **Reactions.** A reaction row sits under the message meta: emoji, count, and
-  a 1 px boundary with 2 px radius. The operator's own reaction gets a 2 px
+  a 1 px boundary with 6 px radius. The operator's own reaction gets a 2 px
   signal underline, not a filled pill. Reactions are never the only way to read
   a message; they are supplementary.
 - **Quoted replies.** Quote block: `paper-sunk`, 1 px left rule in `edge`,
-  sender in 12 px moss, one line of the quoted text in 15 px Literata. Tapping
+  sender in 12 px moss, one line of the quoted text in 15 px Instrument Sans. Tapping
   the quote jumps to the original; the jump is a focus move, not a new page.
 - **Edited/deleted.** `Edited` is a 11 px moss word in the meta line. Deleted
   is handled below. Delivery state is a word (`Sending`, `Sent`, `Delivered`,
@@ -391,7 +405,7 @@ podcast card. The waveform is the message.
 - **Container:** no bubble. The voice row sits in the same reading column as
   text, with a top rule if it follows a different sender. While playing, a 2 px
   signal left rule marks the row; no background wash, no glow.
-- **Play/pause:** 44×44 target, square 2 px radius, 1 px edge. The triangle is
+- **Play/pause:** 44×44 target, 6 px radius, 1 px edge. The triangle is
   ink; pause is two 2 px bars. The button is labelled "Play voice message" /
   "Pause voice message".
 - **Waveform:** 2 px bars, 2 px gaps, square ends, heights 3-22 px. Played bars
@@ -404,7 +418,7 @@ podcast card. The waveform is the message.
   current speed stays visible next to the time; do not hide it in an overflow
   menu. The button's accessible name is "Playback speed, 1.5 times".
 - **Transcript:** a disclosure labelled `Transcript`, 12 px. When open, the
-  transcript uses Literata 15/1.6 at 66ch, with a 1 px left rule in `rule` and
+  transcript uses Instrument Sans 15/1.6 at 66ch, with a 1 px left rule in `rule` and
   a 12 px moss label `Transcript`. If the transcript is local, say `Transcript
   on this device`; if it is from the source, say `Transcript from WhatsApp`. Do
   not claim a transcript exists if it does not. If unavailable: `No transcript
@@ -501,7 +515,7 @@ Which evening works?
 [ ] Saturday 19:00      ██░░░░░░░░   2   22%
 ```
 
-- **Native poll:** source tag + `Poll` label, question in Literata 17-19, total
+- **Native poll:** source tag + `Poll` label, question in Instrument Sans 17-19, total
   votes at the right. Options are rows, not cards. Each row has a square
   selection control, the option text, a 10-cell tally, the vote count and the
   percentage. The leading option's filled cells use signal; other filled cells
@@ -593,8 +607,8 @@ Motion explains a change. It does not decorate arrival.
   `Channel`, `View once`, `Disappears` and `Poll` always carry words.
 - The `ui/` set is the reference. If an icon is missing, draw it on the same
   grid; do not import a rounded icon library.
-- Do not use the P mark as a UI icon. Do not use a chat bubble for "message";
-  the conversation is already on screen.
+- Do not use the spectacles mark as a UI icon. Do not use a chat bubble for
+  "message"; the conversation is already on screen.
 
 ---
 
@@ -650,8 +664,9 @@ Honesty rules:
 
 WCAG 2.2 AA is the floor, not the aspiration.
 
-- Contrast: body 4.5:1, non-text 3:1. Signal on paper-sunk is 4.37:1; use
-  `signal-ink` for small text. Never use colour alone for state.
+- Contrast: body 4.5:1, non-text 3:1. Brass signal is 7.5:1 on paper and
+  8.1:1 on paper-sunk, so it can carry small text; it is still the attention
+  colour. Never use colour alone for state.
 - Focus: 2 px `signal` ring, 2 px offset, on every interactive element. The
   ring must survive on paper, paper-sunk and spine.
 - Targets: 44×44 px on touch. Voice play, source rows, poll options, status
@@ -693,7 +708,7 @@ Do/Don't rules for the components used on every platform. Keep structure with bo
   color: var(--pp-ink);
   background: transparent;
   border: 1px solid var(--pp-edge);
-  border-radius: 2px;
+  border-radius: 6px;
   padding: 8px 12px;
   box-shadow: none;
 }
@@ -702,7 +717,7 @@ Do/Don't rules for the components used on every platform. Keep structure with bo
 /* Don't: border-radius: 999px; box-shadow: 0 4px 12px rgba(...); gradient backgrounds; all-caps labels */
 ```
 
-Do: sentence-case action, 2px radius, signal used once. Don't: pill, shadow, gradient, or signal on every control.
+Do: sentence-case action, 6 px radius, signal used once. Don't: pill, shadow, gradient, or signal on every control.
 
 ### Rule, row, incoming/outgoing message
 
@@ -733,9 +748,9 @@ STATE_SHAPE_ORDER: filled=connected, half=syncing, hollow=offline, cross=error, 
 
 ```css
 /* Do: tint + hairline + scrim; no glass */
-.pp-dialog { background: var(--pp-paper-raised); border: 1px solid var(--pp-edge); border-radius: 2px; }
+.pp-dialog { background: var(--pp-paper-raised); border: 1px solid var(--pp-edge); border-radius: 12px; }
 .pp-scrim { background: color-mix(in srgb, var(--pp-spine) 42%, transparent); }
-/* Don't: backdrop-filter: blur(...); box-shadow; 16px radius; nested cards */
+/* Don't: backdrop-filter: blur(...); box-shadow; 24px radius; nested cards */
 ```
 
 Do: Escape closes and focus returns. Don't: animated entrance over 240ms, pulsing badges, or fake affordances.
@@ -746,16 +761,15 @@ Use `brand/tokens.css` as the only source of truth. Do not copy hex values into 
 
 | Category | Tokens (exact) |
 |---|---|
-| Color (light) | `--pp-paper #E8ECE4`, `--pp-paper-sunk #E1E7DD`, `--pp-paper-raised #F2F4EE`, `--pp-ink #17211A`, `--pp-moss #55645A`, `--pp-rule #C2CCBD`, `--pp-edge #6F7F70`, `--pp-signal #A8500F`, `--pp-signal-ink #8F3F08`, `--pp-ok #2F5D45`, `--pp-sync #7A5A18`, `--pp-warn #8A4B12`, `--pp-danger #9B2C1F`, `--pp-spine #16241B`, `--pp-spine-ink #E6EBDD`, `--pp-spine-soft #A9B8A9`, `--pp-spine-signal #F0A35F` |
-| Color (dark) | `--pp-paper #111711`, `--pp-paper-sunk #0D130E`, `--pp-paper-raised #172017`, `--pp-ink #E3E9DF`, `--pp-moss #A3B0A5`, `--pp-rule #2E3B31`, `--pp-edge #7C8B7C`, `--pp-signal #E39A5C`, `--pp-signal-ink #F2B27F`, `--pp-ok #8FC9A8`, `--pp-sync #D8B26A`, `--pp-warn #E0A06A`, `--pp-danger #E88978`, `--pp-spine #0B100C`, `--pp-spine-ink #DCE5D8`, `--pp-spine-soft #93A394`, `--pp-spine-signal #F0A35F` |
-| Type | `--pp-font-ui "Familjen Grotesk", ui-sans-serif, system-ui, sans-serif`; `--pp-font-reading "Literata", Georgia, "Times New Roman", serif`; sizes 11/12/13/14/15/17/20/26/44 with line tokens as in `tokens.css`; weights 400/500/600/700 |
-| Space/radii/layout | 4px base (`--pp-space-*`), radii 0/2/2, borders 1/2, focus 2+2, row 64, header 56, spine 72/56, list 320/300, details 300, measures 68/72/44ch |
+| Colour | `--pp-paper #131F1A`, `--pp-paper-sunk #0F1813`, `--pp-paper-raised #1B2A23`, `--pp-ink #F2EDE0`, `--pp-moss #9DAA9F`, `--pp-rule #F2EDE01A`, `--pp-edge #7D8F82`, `--pp-signal #D9A441`, `--pp-signal-ink #E5B455`, `--pp-ok #8FC9A8`, `--pp-sync #D8C07A`, `--pp-warn #E0A06A`, `--pp-danger #E8897D`, `--pp-spine #0B1511`, `--pp-spine-ink #F2EDE0`, `--pp-spine-soft #9DAA9F`, `--pp-spine-signal #E5B455` |
+| Type | `--pp-font-ui "Instrument Sans", ui-sans-serif, system-ui, sans-serif`; `--pp-font-reading "Instrument Sans", ...`; `--pp-font-display "Bricolage Grotesque", "Instrument Sans", ...`; sizes 11/12/13/14/15/17/20/26/44 with line tokens as in `tokens.css`; weights 400/500/600/700 |
+| Space/radii/layout | 4px base (`--pp-space-*`), radii 0/6/12/12, borders 1/2, focus 2+2, row 64, header 56, spine 72/56, list 320/300, details 300, measures 68/72/44ch |
 | Motion | 120/180/240ms; standard `cubic-bezier(0.2,0,0,1)`; exit `cubic-bezier(0.4,0,1,1)`; no loops/bounce; honor `prefers-reduced-motion` |
 
 Platform notes:
-- **Web (Next.js/Tailwind):** import `brand/tokens.css`; alias old `--color-*` vars to `--pp-*`; use SVG assets from `/brand/...`; use non-label source SVG + live text.
-- **Mobile (React Native/Expo):** mirror tokens in a `pp` theme module (light/dark objects), load Familjen/Literata, replace `apps/mobile/assets` icons with `brand/app/*` exports, set Android adaptive background `#16241B`.
-- **Desktop (iced, pure Rust):** mirror tokens in `crates/app/src/theme.rs`; keep Familjen for UI and Literata for reading; no shadows/gradients; 2px signal focus ring. Existing code already uses matching light values (WASH may be aligned to `#E2DCCF`).
+- **Web (Next.js/Tailwind):** `apps/web/app/globals.css` aliases `--color-*` to these values; fonts come from `next/font/google` (Bricolage Grotesque + Instrument Sans); use SVG assets from `/brand/...`; use non-label source SVG + live text.
+- **Mobile (React Native/Expo):** `apps/mobile/lib/theme.ts` mirrors the palette; `@expo-google-fonts/bricolage-grotesque` and `instrument-sans` load the same pair; icons come from `brand/app/*`; Android adaptive background `#131F1A`.
+- **Desktop (iced, pure Rust):** `apps/desktop/crates/app/src/theme.rs` mirrors the palette and the 6 px control radius; no shadows/gradients; 2 px brass focus ring. Its bundled fonts are still Familjen Grotesk and Literata until the font assets are swapped.
 
 See `brand/INTEGRATION.md` for exact source→destination paths and code touchpoints.
 
@@ -786,17 +800,19 @@ Beta is a posture, not a badge on every screen.
 - **Per-network colours and official logos.** They make the desk look like a
   integration directory and create trademark and contrast problems. Port tags
   carry identity; text carries the name.
-- **Cream + serif + terracotta.** The brief warned about it; it is the default
-  "calm" costume. The ground is cool green-grey, the accent is oxide signal,
-  and the serif is confined to reading.
-- **Dark-mode-first "serious infrastructure".** Light paper is the primary
-  theme; dark follows with the same hierarchy.
+- **Cream + serif + terracotta.** It is the default "calm" costume. The
+  ground is racing green, the ink is cream, the accent is brass, and the
+  display face does the editorial work — no serif and no oxide orange.
+- **Light paper as the primary theme.** The desk is dark-first: green baize
+  and cream, as on the ClipSpace showcase. A light theme would need its own
+  palette, not an inversion, and is not shipped.
 - **SaaS cards, shadows, gradients, glass.** Rules and tints are structure.
   One radius does not fit every surface, and a shadow is not hierarchy.
 - **A grid of source logos.** The sources are ports in one system, not a logo
   wall.
-- **A generic P in a rounded square.** The P is a patch cord plugged into a
-  port; the square is the port, not a container.
+- **A cartoon pair of glasses.** The mark is two p's first and spectacles
+  second: no eyes, highlights, nose piece, or literal frame. The bridge loop is
+  the paperclip's inner coil, not a container.
 - **Rounded progress bars for polls.** Tallies are square cells; a bar chart is
   a different promise.
 - **A flame for disappearing messages, an eye for view-once, a spinner for
@@ -830,7 +846,7 @@ When adding a state:
 When adding an interaction:
 
 1. Decide whether it is correspondence, a control, or a state.
-2. If it is correspondence, it uses the reading column and Literata.
+2. If it is correspondence, it uses the reading column and Instrument Sans.
 3. If it is a state, it uses a port shape, a word, and a token.
 4. If it is provisional, use the dashed edge or the beta tag, not a new colour.
 5. Add the asset to `ui/` on the 24 px grid, and a line to this document.

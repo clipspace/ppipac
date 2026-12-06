@@ -45,6 +45,9 @@ pub struct User {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultKdf {
     pub algo: String,
+    /// Secret the KEK is derived from; older vaults omitted this (`pin`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kek_source: Option<String>,
     pub salt_b64: String,
     pub m_cost: u32,
     pub t_cost: u32,

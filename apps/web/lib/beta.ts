@@ -20,6 +20,9 @@ export const SOURCE_IDS = [
 
 export type SourceId = (typeof SOURCE_IDS)[number];
 
+/** A bridge source, or a server-local ppipac room. */
+export type ChatSource = SourceId | "local";
+
 export const ACCOUNT_STATUSES = [
   "disconnected",
   "connecting",
@@ -55,6 +58,9 @@ export interface CredentialOption {
   label: string;
 }
 
+/** How a bridge signs in: as a bot/integration, or as the person's account. */
+export type SignInMode = "bot" | "user";
+
 export interface CredentialField {
   name: string;
   label: string;
@@ -65,6 +71,8 @@ export interface CredentialField {
   /** The server should never return a value here, only the field shape. */
   secret?: boolean;
   options?: CredentialOption[];
+  /** `null`/absent means the field applies to both sign-in modes. */
+  when?: SignInMode | null;
 }
 
 export interface SourceDefinition {
@@ -99,6 +107,27 @@ export interface SourcesResponse {
 
 export interface AccountsResponse {
   accounts: BridgeAccount[];
+}
+
+export const ACCOUNT_LOGIN_STATES = [
+  "code_sent",
+  "password_required",
+  "connected",
+  "code_invalid",
+  "error",
+] as const;
+
+export type AccountLoginState = (typeof ACCOUNT_LOGIN_STATES)[number];
+
+/** Interactive login step response from `/accounts/{id}/login/*`. */
+export interface AccountLoginResult {
+  state: AccountLoginState;
+  detail: string | null;
+}
+
+export interface AccountLoginVerifyRequest {
+  code?: string;
+  password?: string;
 }
 
 export interface CreateAccountRequest {
@@ -167,7 +196,7 @@ export type BetaMessage = Message & {
   poll?: Poll | null;
   thread_id?: string | null;
   thread_reply_count?: number | null;
-  source?: SourceId;
+  source?: ChatSource;
   account_id?: string | null;
 };
 
@@ -213,6 +242,10 @@ export function isSourceId(value: unknown): value is SourceId {
   );
 }
 
+export function isChatSource(value: unknown): value is ChatSource {
+  return value === "local" || isSourceId(value);
+}
+
 export function isAccountStatus(value: unknown): value is AccountStatus {
   return (
     typeof value === "string" &&
@@ -220,10 +253,16 @@ export function isAccountStatus(value: unknown): value is AccountStatus {
   );
 }
 
-/** Read the source from a chat without forcing old chats to be upgraded. */
-export function chatSourceId(chat: Chat): SourceId {
+/**
+ * Read the source from a chat without forcing old chats to be upgraded.
+ *
+ * Chats created before the multi-source model have no source. The server
+ * labels server-local rooms `local`; everything else unknown is treated as the
+ * legacy WhatsApp chat so it keeps working.
+ */
+export function chatSourceId(chat: Chat): ChatSource {
   const raw = (chat as BetaChat & { source?: unknown }).source;
-  return isSourceId(raw) ? raw : "whatsapp";
+  return isChatSource(raw) ? raw : "whatsapp";
 }
 
 export function chatAccountId(chat: Chat): string | null {
@@ -231,9 +270,9 @@ export function chatAccountId(chat: Chat): string | null {
   return typeof raw === "string" && raw.trim() ? raw : null;
 }
 
-export function messageSource(message: Message): SourceId | null {
+export function messageSource(message: Message): ChatSource | null {
   const raw = (message as BetaMessage).source;
-  return isSourceId(raw) ? raw : null;
+  return isChatSource(raw) ? raw : null;
 }
 
 export function messageAccountId(message: Message): string | null {

@@ -3149,6 +3149,7 @@ mod tests {
             version: 1,
             kdf: crate::models::VaultKdf {
                 algo: "argon2id".to_owned(),
+                kek_source: None,
                 salt_b64: crypto::b64_encode(&[1_u8; 16]),
                 m_cost: 65_536,
                 t_cost: 3,

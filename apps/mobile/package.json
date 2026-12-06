@@ -1,7 +1,8 @@
 {
   "name": "@ppipac/mobile",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
+  "license": "AGPL-3.0-or-later",
   "main": "index.js",
   "scripts": {
     "start": "expo start",
@@ -14,8 +15,8 @@
     "doctor": "expo-doctor"
   },
   "dependencies": {
-    "@expo-google-fonts/familjen-grotesk": "^0.4.2",
-    "@expo-google-fonts/literata": "^0.4.3",
+    "@expo-google-fonts/bricolage-grotesque": "^0.4.1",
+    "@expo-google-fonts/instrument-sans": "^0.4.2",
     "@expo/metro-runtime": "~58.0.18",
     "@ppipac/client-core": "0.1.0",
     "@ppipac/contracts": "0.1.0",

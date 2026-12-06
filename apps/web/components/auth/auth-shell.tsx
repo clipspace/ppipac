@@ -1,4 +1,12 @@
+"use client";
+//Co-created by ai DeepSeek V4.1 Flash 1017
+
 import type { ReactNode } from "react";
+
+import { LanguageSwitcher } from "@/components/language-switcher";
+import { LegalLinks } from "@/components/legal/legal-links";
+import { TranslationFeedback } from "@/components/translation-feedback";
+import { useI18n } from "@/lib/i18n";
 
 interface AuthShellProps {
   title: string;
@@ -8,29 +16,32 @@ interface AuthShellProps {
 }
 
 export function AuthShell({ title, lede, children, aside }: AuthShellProps) {
+  const { t } = useI18n();
+
   return (
     <main id="main" tabIndex={-1} className="grid min-h-dvh bg-paper lg:grid-cols-[minmax(0,1fr)_minmax(29rem,36rem)]">
       <section className="flex flex-col justify-between gap-12 px-6 py-8 sm:px-10 lg:px-14 lg:py-12">
         <div>
-          <p className="text-4xl leading-none font-semibold tracking-[-0.05em] text-ink">
+          <p className="font-display text-4xl leading-none font-semibold tracking-[-0.05em] text-ink">
             ppipac
           </p>
           <p className="mt-8 max-w-[24ch] font-serif text-[1.375rem] leading-[1.45] text-ink sm:text-[1.625rem]">
-            A control room for conversations that live on your machine.
+            {t("common.appTagline")}
           </p>
         </div>
 
         <div className="max-w-sm space-y-4">
           <hr className="border-rule" />
           <ul className="space-y-1.5 text-sm text-moss">
-            <li>No cloud account.</li>
-            <li>No telemetry.</li>
-            <li>Your server.</li>
+            <li>{t("common.noCloudAccount")}</li>
+            <li>{t("common.noTelemetry")}</li>
+            <li>{t("common.yourServer")}</li>
           </ul>
-          <p className="pt-2 text-2xs leading-5 text-moss">
-            ppipac encrypts stored content in encrypted mode. It is encryption
-            at rest: the server can read messages while the vault is unlocked.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pt-1">
+            <LanguageSwitcher />
+            <TranslationFeedback />
+          </div>
+          <LegalLinks className="pt-1" />
         </div>
       </section>
 

@@ -20,9 +20,16 @@ import {
   createVault,
   pinMeetsMinimum,
   unlockVault,
+  vaultKekSource,
   zeroize,
 } from "@ppipac/client-core";
-import type { LoginResponse, StorageMode, User, Vault } from "@ppipac/contracts";
+import type {
+  KekSource,
+  LoginResponse,
+  StorageMode,
+  User,
+  Vault,
+} from "@ppipac/contracts";
 
 import { api, setApiBaseUrl, setApiStatusHandlers, setApiToken } from "./api";
 import { success, warn } from "./haptics";
@@ -49,6 +56,8 @@ interface AuthContextValue {
   user: User | null;
   serverUrl: string | null;
   storageMode: StorageMode | null;
+  /** Secret needed to unlock the vault: the account password or a PIN. */
+  kekSource: KekSource | null;
   restoreError: string | null;
   /** Base64 DEK for the current session. Kept in a ref-like closure. */
   sessionToken: string | null;
@@ -83,6 +92,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>("booting");
   const [user, setUser] = useState<User | null>(null);
   const [serverUrl, setServerUrl] = useState<string | null>(null);
+  const [kekSource, setKekSource] = useState<KekSource | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
 
@@ -115,6 +125,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setApiToken(null);
     setSessionToken(null);
     setUser(null);
+    setKekSource(null);
     void clearSession();
   }, []);
 
@@ -167,6 +178,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setAuthStatus("signed_out");
           return;
         }
+        setKekSource(vaultKekSource(stored.vault));
         setAuthStatus("locked");
       } else {
         setAuthStatus("unlocked");
@@ -250,7 +262,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!hasEncryptedVault(response.vault)) {
           throw new Error("This encrypted account has no vault on the server.");
         }
+        const source = vaultKekSource(response.vault);
+        setKekSource(source);
         adoptSession(session, "locked");
+        if (source === "password") {
+          // The vault is wrapped with the account password, which is right here
+          // in memory, so a fresh sign-in needs no second prompt.
+          try {
+            const dek = await unlockVault(
+              response.vault,
+              password,
+              response.user.username,
+            );
+            try {
+              await api.unlock(bytesToBase64(dek));
+            } catch (error) {
+              zeroize(dek);
+              throw error;
+            }
+            dekRef.current = dek;
+            setAuthStatus("unlocked");
+          } catch {
+            // Stay locked; the unlock screen will ask for the password.
+          }
+        }
       } else {
         adoptSession(session, "unlocked");
       }
@@ -279,14 +314,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         let vault: Vault;
         if (input.mode === "encrypted") {
-          if (!input.pin || !pinMeetsMinimum(input.pin)) {
+          const usePin = Boolean(input.pin);
+          if (usePin && input.pin && !pinMeetsMinimum(input.pin)) {
             throw new Error("The vault PIN needs at least 6 characters.");
           }
-          const created = await createVault(username, input.pin);
+          const secret = usePin && input.pin ? input.pin : input.password;
+          const created = await createVault(
+            username,
+            secret,
+            undefined,
+            usePin ? "pin" : "password",
+          );
           vault = created.vault;
           dek = created.dek;
+          setKekSource(usePin ? "pin" : "password");
         } else {
           vault = { version: 1, mode: "plain" };
+          setKekSource(null);
         }
 
         const response = await api.register({
@@ -409,6 +453,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       serverUrl,
       storageMode: user?.storage_mode ?? null,
+      kekSource,
       restoreError,
       sessionToken,
       signIn,
@@ -426,6 +471,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       lockFromServer,
       logout,
       registerAccount,
+      kekSource,
       restoreError,
       retryRestore,
       serverUrl,

@@ -8,7 +8,7 @@ import { MessageItem } from "@/components/message-item";
 import { SourceBadge } from "@/components/source-badge";
 import { Button } from "@/components/ui/button";
 import { CloseIcon, ThreadIcon } from "@/components/ui/icons";
-import { messageThreadId, type Capabilities, type SourceId } from "@/lib/beta";
+import { messageThreadId, type Capabilities, type ChatSource } from "@/lib/beta";
 import { messageSnippet } from "@/lib/format";
 
 interface ThreadPanelProps {
@@ -18,7 +18,7 @@ interface ThreadPanelProps {
   loading: boolean;
   error: Error | null;
   capabilities: Capabilities;
-  source: SourceId;
+  source: ChatSource;
   currentUserId: string;
   onClose: () => void;
   onSend: (input: ComposerSendInput) => Promise<boolean>;
