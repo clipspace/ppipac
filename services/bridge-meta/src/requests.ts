@@ -74,6 +74,34 @@ export function parseStartRequest(
   };
 }
 
+export interface LoginBody {
+  source: MetaSource;
+  credentials: Record<string, unknown>;
+  code: string | null;
+  password: string | null;
+}
+
+/**
+ * Body for the two-step sign-in routes. Credentials are relayed from the
+ * server's encrypted vault; the bridge only sees them for this request.
+ */
+export function parseLoginBody(body: unknown, config: MetaConfig): LoginBody {
+  const record = requireRecord(body);
+  const rawSource = requireString(record, "source", 32);
+  if (!SOURCES.includes(rawSource as MetaSource)) {
+    throw new BadRequestError("source must be facebook or instagram");
+  }
+  const credentials = requireRecord(record["credentials"]);
+  // Validates the mode, username and (when present) the serialized session.
+  parseCredentials(credentials, config);
+  return {
+    source: rawSource as MetaSource,
+    credentials,
+    code: optionalString(record, "code", 64),
+    password: optionalString(record, "password", 512),
+  };
+}
+
 export function parseSendRequest(body: unknown): SendRequest {
   const record = requireRecord(body);
   const remoteId = requireString(record, "remote_id", 256);

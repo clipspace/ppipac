@@ -870,7 +870,8 @@ const MATRIX_CREDENTIALS: [CredentialField; 6] = [
     },
 ];
 
-const INSTAGRAM_CREDENTIALS: [CredentialField; 3] = [
+const INSTAGRAM_CREDENTIALS: [CredentialField; 6] = [
+    MODE_FIELD,
     CredentialField {
         name: "access_token",
         label: "Access token",
@@ -878,7 +879,7 @@ const INSTAGRAM_CREDENTIALS: [CredentialField; 3] = [
         required: true,
         secret: true,
         help: Some("Meta Graph API token with instagram_manage_messages."),
-        when: None,
+        when: Some("bot"),
     },
     CredentialField {
         name: "ig_user_id",
@@ -886,17 +887,41 @@ const INSTAGRAM_CREDENTIALS: [CredentialField; 3] = [
         kind: "string",
         required: true,
         secret: false,
-        help: None,
-        when: None,
+        help: Some("Graph API path id for a professional account."),
+        when: Some("bot"),
     },
     CredentialField {
         name: "app_secret",
         label: "App secret",
         kind: "secret",
-        required: false,
+        required: true,
         secret: true,
         help: Some("Used to verify webhook payloads."),
-        when: None,
+        when: Some("bot"),
+    },
+    CredentialField {
+        name: "username",
+        label: "Instagram username",
+        kind: "string",
+        required: true,
+        secret: false,
+        help: Some(
+            "Your own account, like signing in on a phone. No password is sent \
+             anywhere except Instagram.",
+        ),
+        when: Some("user"),
+    },
+    CredentialField {
+        name: "password",
+        label: "Password",
+        kind: "secret",
+        required: true,
+        secret: true,
+        help: Some(
+            "Stored encrypted on your server and used to sign in again after a \
+             restart. Instagram may ask for a two-factor code once.",
+        ),
+        when: Some("user"),
     },
 ];
 
@@ -1157,6 +1182,29 @@ mod tests {
         for role in [UserRole::Owner, UserRole::User] {
             assert_eq!(UserRole::parse(role.as_str()), Some(role));
         }
+    }
+
+    #[test]
+    fn instagram_offers_both_graph_and_personal_sign_in() {
+        let fields = Source::Instagram.credential_fields();
+        let names = |mode: &str| -> Vec<String> {
+            fields
+                .iter()
+                .filter(|field| field.name != "mode" && field.when.is_none_or(|w| w == mode))
+                .map(|field| field.name.to_owned())
+                .collect()
+        };
+        assert_eq!(names("user"), vec!["username", "password"]);
+        assert_eq!(
+            names("bot"),
+            vec!["access_token", "ig_user_id", "app_secret"]
+        );
+
+        // Facebook stays bot-only: no user-mode fields are advertised.
+        assert!(Source::Facebook
+            .credential_fields()
+            .iter()
+            .all(|field| field.when != Some("user")));
     }
 
     #[test]

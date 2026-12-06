@@ -12,16 +12,62 @@ import {
 } from "./validation.js";
 
 const GRAPH_VERSION_RE = /^v\d+\.\d+$/;
+const SESSION_MAX_CHARS = 256 * 1024;
+
+export function credentialMode(record: Record<string, unknown>): "bot" | "user" {
+  const raw = record["mode"];
+  if (raw === undefined || raw === null || raw === "") return "bot";
+  if (raw === "bot") return "bot";
+  if (raw === "user") return "user";
+  throw new BadRequestError("mode must be `bot` or `user`");
+}
 
 /**
  * Parse the plaintext credentials blob passed over loopback at start. The
  * bridge never writes these values to disk or logs.
+ *
+ * `user` mode signs in as the person's own Instagram account through the
+ * private mobile API, so it carries a username/password (and, after the first
+ * successful login, the serialized session) instead of Graph tokens.
  */
 export function parseCredentials(
   value: unknown,
   config: MetaConfig,
 ): MetaCredentials {
   const record = requireRecord(value);
+  const mode = credentialMode(record);
+
+  if (mode === "user") {
+    const username = requireString(record, "username", 128).trim();
+    if (username === "") {
+      throw new BadRequestError("username is required");
+    }
+    const password = optionalString(record, "password", 512);
+    const session = optionalString(record, "session", SESSION_MAX_CHARS);
+    if (password === null && session === null) {
+      throw new BadRequestError(
+        "Instagram needs a password for the first sign-in, or an existing session",
+      );
+    }
+    return {
+      user_id: optionalUuid(record["user_id"], "credentials.user_id"),
+      mode,
+      username,
+      password,
+      session,
+      app_id: optionalString(record, "app_id", 128),
+      app_secret: "",
+      verify_token: "",
+      page_id: null,
+      page_access_token: null,
+      ig_user_id: optionalString(record, "ig_user_id", 128),
+      access_token: null,
+      graph_api_version: null,
+      graph_base_url: null,
+      display_name: optionalString(record, "display_name", 256),
+      resolve_profiles: false,
+    };
+  }
 
   const appSecret =
     optionalString(record, "app_secret", 512) || config.metaAppSecret;
@@ -48,6 +94,10 @@ export function parseCredentials(
 
   return {
     user_id: optionalUuid(record["user_id"], "credentials.user_id"),
+    mode,
+    username: null,
+    password: null,
+    session: null,
     app_id: optionalString(record, "app_id", 128),
     app_secret: appSecret,
     verify_token: verifyToken,

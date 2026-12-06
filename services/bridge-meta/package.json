@@ -16,7 +16,8 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "fastify": "5.12.8"
+    "fastify": "5.12.8",
+    "instagram-private-api": "1.46.1"
   },
   "devDependencies": {
     "@types/node": "^20.19.0",

@@ -10,6 +10,7 @@ import {
   fieldsForMode,
   initialCredentialValues,
   requiresRiskAcknowledgement,
+  supportsInteractiveLogin,
   supportsUserMode,
   validateAccountForm,
 } from "@/lib/account-form";
@@ -210,8 +211,10 @@ describe("sign-in modes", () => {
   it("marks sources that cannot sign in as the user yet", () => {
     expect(supportsUserMode(fallbackSource("telegram"))).toBe(true);
     expect(supportsUserMode(fallbackSource("slack"))).toBe(true);
-    expect(supportsUserMode(fallbackSource("instagram"))).toBe(false);
+    expect(supportsUserMode(fallbackSource("instagram"))).toBe(true);
     expect(supportsUserMode(fallbackSource("facebook"))).toBe(false);
+    expect(supportsInteractiveLogin("instagram")).toBe(true);
+    expect(supportsInteractiveLogin("facebook")).toBe(false);
   });
 
   it("requires an explicit risk acknowledgement for self-bot modes", () => {
@@ -253,11 +256,14 @@ describe("fallback source metadata", () => {
       expect(source.credentials.some((field) => field.when === "bot")).toBe(true);
       expect(source.credentials.some((field) => field.when === "user")).toBe(true);
     }
-    for (const id of ["instagram", "facebook"] as const) {
-      const source = fallbackSource(id);
-      expect(source.credentials.some((field) => field.when === "user")).toBe(
-        false,
-      );
-    }
+    // Instagram now offers both a Graph token and the phone-style sign-in.
+    const instagram = fallbackSource("instagram");
+    expect(instagram.credentials.some((field) => field.when === "bot")).toBe(true);
+    expect(instagram.credentials.some((field) => field.when === "user")).toBe(true);
+    // Facebook stays bot-only: no user-mode session exists in this build.
+    const facebook = fallbackSource("facebook");
+    expect(facebook.credentials.some((field) => field.when === "user")).toBe(
+      false,
+    );
   });
 });

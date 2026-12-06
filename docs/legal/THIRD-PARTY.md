@@ -26,11 +26,11 @@ Lockfile fingerprints (first 12 hex characters of SHA-256):
 
 | Lockfile | SHA-256 (first 12) |
 | --- | --- |
-| `Cargo.lock` | `1ab6e6d91e6a` |
+| `Cargo.lock` | `a2629751ee77` |
 | `apps/desktop/Cargo.lock` | `e48bd24e6cba` |
 | `package-lock.json` | `fb2b3673bf48` |
 | `services/bridge-chat/package-lock.json` | `ff00d0c15a7d` |
-| `services/bridge-meta/package-lock.json` | `3540692535a3` |
+| `services/bridge-meta/package-lock.json` | `5fbc6ecf6d49` |
 
 **Runtime vs development.** The tables list runtime dependencies. Development
 and build-only packages (TypeScript, Vitest, Tailwind, esbuild, Rollup,
@@ -52,7 +52,7 @@ separately.
 | Rust desktop | 602 | 35 | 1 |
 | Web / mobile / WhatsApp bridge | 801 | 21 | 28 |
 | bridge-chat | 95 | 10 | 1 |
-| bridge-meta | 48 | 3 | 0 |
+| bridge-meta | 146 | 9 | 0 |
 
 ## Licences that need attention
 
@@ -285,7 +285,7 @@ Generated from the root `Cargo.lock` (workspace member: `apps/server`).
 | `png` | 0.18.1 | MIT OR Apache-2.0 |
 | `poly1305` | 0.8.0 | Apache-2.0 OR MIT |
 | `potential_utf` | 0.1.6 | Unicode-3.0 |
-| `ppipac-server` | 0.3.3 | AGPL-3.0-or-later |
+| `ppipac-server` | 0.4.0 | AGPL-3.0-or-later |
 | `ppv-lite86` | 0.2.21 | MIT OR Apache-2.0 |
 | `proc-macro2` | 1.0.107 | MIT OR Apache-2.0 |
 | `pxfm` | 0.1.30 | BSD-3-Clause OR Apache-2.0 |
@@ -1980,16 +1980,51 @@ Generated from `services/bridge-meta/package-lock.json`.
 | `@fastify/forwarded` | 3.1.2 | MIT |
 | `@fastify/merge-json-schemas` | 0.2.2 | MIT |
 | `@fastify/proxy-addr` | 5.1.3 | MIT |
+| `@lifeomic/attempt` | 3.1.0 | MIT |
 | `@pinojs/redact` | 0.4.0 | MIT |
+| `@types/bluebird` | 3.5.42 | MIT |
+| `@types/caseless` | 0.12.5 | MIT |
+| `@types/chance` | 1.1.8 | MIT |
+| `@types/node` | 20.19.43 | MIT |
+| `@types/request` | 2.48.13 | MIT |
+| `@types/request-promise` | 4.1.51 | MIT |
+| `@types/tough-cookie` | 4.0.5 | MIT |
 | `abstract-logging` | 2.0.1 | MIT |
+| `ajv` | 6.15.0 | MIT |
 | `ajv` | 8.20.0 | MIT |
 | `ajv-formats` | 3.0.1 | MIT |
+| `asn1` | 0.2.6 | MIT |
+| `assert-plus` | 1.0.0 | MIT |
+| `asynckit` | 0.4.0 | MIT |
 | `atomic-sleep` | 1.0.0 | MIT |
 | `avvio` | 9.3.1 | MIT |
+| `aws-sign2` | 0.7.0 | Apache-2.0 |
+| `aws4` | 1.13.2 | MIT |
+| `bcrypt-pbkdf` | 1.0.2 | BSD-3-Clause |
+| `bignumber.js` | 9.3.1 | MIT |
+| `bluebird` | 3.7.2 | MIT |
+| `call-bind-apply-helpers` | 1.0.2 | MIT |
+| `caseless` | 0.12.0 | Apache-2.0 |
+| `chance` | 1.1.13 | MIT |
+| `class-transformer` | 0.3.1 | MIT |
+| `combined-stream` | 1.0.8 | MIT |
 | `cookie` | 2.0.2 | MIT |
+| `core-util-is` | 1.0.2 | MIT |
+| `dashdash` | 1.14.1 | MIT |
+| `debug` | 4.4.3 | MIT |
+| `delayed-stream` | 1.0.0 | MIT |
 | `dequal` | 2.0.3 | MIT |
+| `dunder-proto` | 1.0.1 | MIT |
+| `ecc-jsbn` | 0.1.2 | MIT |
+| `es-define-property` | 1.0.1 | MIT |
+| `es-errors` | 1.3.0 | MIT |
+| `es-object-atoms` | 1.1.2 | MIT |
+| `es-set-tostringtag` | 2.1.0 | MIT |
+| `extend` | 3.0.2 | MIT |
+| `extsprintf` | 1.3.0 | MIT |
 | `fast-decode-uri-component` | 1.0.1 | MIT |
 | `fast-deep-equal` | 3.1.3 | MIT |
+| `fast-json-stable-stringify` | 2.1.0 | MIT |
 | `fast-json-stringify` | 7.3.12 | MIT |
 | `fast-querystring` | 1.1.2 | MIT |
 | `fast-uri` | 3.1.9 | BSD-3-Clause |
@@ -1997,30 +2032,93 @@ Generated from `services/bridge-meta/package-lock.json`.
 | `fastify` | 5.12.8 | MIT |
 | `fastq` | 1.20.3 | ISC |
 | `find-my-way` | 9.10.2 | MIT |
+| `forever-agent` | 0.6.1 | Apache-2.0 |
+| `form-data` | 2.3.3 | MIT |
+| `form-data` | 2.5.6 | MIT |
+| `function-bind` | 1.1.2 | MIT |
+| `get-intrinsic` | 1.3.0 | MIT |
+| `get-proto` | 1.0.1 | MIT |
+| `getpass` | 0.1.7 | MIT |
+| `gopd` | 1.2.0 | MIT |
+| `har-schema` | 2.0.0 | ISC |
+| `har-validator` | 5.1.5 | MIT |
+| `has-symbols` | 1.1.0 | MIT |
+| `has-tostringtag` | 1.0.2 | MIT |
+| `hasown` | 2.0.4 | MIT |
+| `http-signature` | 1.2.0 | MIT |
+| `image-size` | 0.7.4 | MIT |
+| `instagram-private-api` | 1.46.1 | MIT |
+| `ip-regex` | 4.3.0 | MIT |
 | `ipaddr.js` | 2.5.0 | MIT |
+| `is-typedarray` | 1.0.0 | MIT |
+| `isstream` | 0.1.2 | MIT |
+| `jsbn` | 0.1.1 | MIT |
+| `json-bigint` | 1.0.0 | MIT |
+| `json-schema` | 0.4.0 | (AFL-2.1 OR BSD-3-Clause) |
 | `json-schema-ref-resolver` | 3.0.1 | MIT |
+| `json-schema-traverse` | 0.4.1 | MIT |
 | `json-schema-traverse` | 1.0.0 | MIT |
+| `json-stringify-safe` | 5.0.1 | ISC |
+| `jsprim` | 1.4.2 | MIT |
 | `light-my-request` | 6.8.1 | BSD-3-Clause |
+| `lodash` | 4.18.1 | MIT |
+| `luxon` | 1.28.1 | MIT |
+| `map-obj` | 4.3.0 | MIT |
+| `math-intrinsics` | 1.1.0 | MIT |
+| `mime-db` | 1.52.0 | MIT |
+| `mime-types` | 2.1.35 | MIT |
+| `ms` | 2.1.3 | MIT |
+| `oauth-sign` | 0.9.0 | Apache-2.0 |
 | `on-exit-leak-free` | 2.1.2 | MIT |
+| `performance-now` | 2.1.0 | MIT |
 | `pino` | 10.4.0 | MIT |
 | `pino-abstract-transport` | 3.0.0 | MIT |
 | `pino-std-serializers` | 7.1.0 | MIT |
 | `process-warning` | 5.1.1 | MIT |
+| `psl` | 1.15.0 | MIT |
+| `punycode` | 2.3.1 | MIT |
+| `qs` | 6.5.5 | BSD-3-Clause |
 | `quick-format-unescaped` | 4.0.4 | MIT |
 | `real-require` | 1.0.0 | MIT |
+| `reflect-metadata` | 0.1.14 | Apache-2.0 |
+| `request` | 2.88.2 | Apache-2.0 |
+| `request-promise` | 4.2.6 | ISC |
+| `request-promise-core` | 1.1.4 | ISC |
 | `require-from-string` | 2.0.2 | MIT |
 | `ret` | 0.5.1 | MIT |
 | `reusify` | 1.1.0 | MIT |
 | `rfdc` | 1.4.1 | MIT |
+| `rxjs` | 6.6.7 | Apache-2.0 |
+| `safe-buffer` | 5.2.1 | MIT |
 | `safe-regex2` | 5.1.2 | MIT |
 | `safe-stable-stringify` | 2.5.0 | MIT |
+| `safer-buffer` | 2.1.2 | MIT |
 | `secure-json-parse` | 4.1.1 | BSD-3-Clause |
 | `semver` | 7.8.6 | ISC |
 | `set-cookie-parser` | 3.2.3 | MIT |
+| `snakecase-keys` | 3.2.1 | MIT |
 | `sonic-boom` | 4.2.1 | MIT |
 | `split2` | 4.2.0 | ISC |
+| `sshpk` | 1.18.0 | MIT |
+| `stealthy-require` | 1.1.1 | ISC |
 | `thread-stream` | 4.2.1 | MIT |
+| `tlds` | 1.261.0 | MIT |
+| `to-no-case` | 1.0.2 | MIT |
+| `to-snake-case` | 1.0.0 | MIT |
+| `to-space-case` | 1.0.0 | MIT |
 | `toad-cache` | 3.7.4 | MIT |
+| `tough-cookie` | 2.5.0 | BSD-3-Clause |
+| `ts-custom-error` | 2.2.2 | WTFPL |
+| `ts-xor` | 1.3.0 | MIT |
+| `tslib` | 1.14.1 | 0BSD |
+| `tunnel-agent` | 0.6.0 | Apache-2.0 |
+| `tweetnacl` | 0.14.5 | Unlicense |
+| `undici-types` | 6.21.0 | MIT |
+| `uri-js` | 4.4.1 | BSD-2-Clause |
+| `url-regex-safe` | 3.0.0 | MIT |
+| `utility-types` | 3.11.0 | MIT |
+| `uuid` | 3.4.0 | MIT |
+| `verror` | 1.10.0 | MIT |
 
 ## Development and build dependencies (not listed above)
 
@@ -2032,7 +2130,7 @@ are outside the runtime inventory. Counts by component:
 | --- | --- | --- |
 | Web / mobile / WhatsApp bridge | 121 | MIT (118), 0BSD (1), Apache-2.0 (1), ISC (1) |
 | bridge-chat | 106 | MIT (101), Apache-2.0 (2), ISC (2), BSD-3-Clause (1) |
-| bridge-meta | 105 | MIT (100), Apache-2.0 (2), ISC (2), BSD-3-Clause (1) |
+| bridge-meta | 101 | MIT (96), Apache-2.0 (2), ISC (2), BSD-3-Clause (1) |
 
 Run `python3 scripts/licenses.py --include-dev` if you need the full
 development inventory for a source distribution.

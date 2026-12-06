@@ -1,0 +1,432 @@
+//Co-created by ai DeepSeek V4.1 Flash 1017
+import { describe, expect, it, vi } from "vitest";
+import {
+  IgCheckpointError,
+  IgLoginBadPasswordError,
+  IgLoginTwoFactorRequiredError,
+} from "instagram-private-api";
+
+import { parseCredentials } from "../src/credentials.js";
+import { InstagramLoginManager } from "../src/instagram-user/login.js";
+import { InstagramUserSession } from "../src/instagram-user/session.js";
+import type { InstagramClient } from "../src/instagram-user/client.js";
+import type { AdapterSessionContext } from "../src/meta/session.js";
+import type { ServerClient } from "../src/server-client.js";
+import type { BridgeEventPayload, MediaRef } from "../src/types.js";
+import { INSTAGRAM_ACCOUNT_ID, USER_ID, testConfig } from "./helpers.js";
+
+type Json = Record<string, unknown>;
+
+const logger = {
+  debug: () => undefined,
+  info: () => undefined,
+  warn: () => undefined,
+  error: () => undefined,
+};
+
+/** Minimal shape `IgResponseError` expects; see its constructor. */
+function fakeResponse(body: Json): never {
+  return {
+    request: { method: "POST", uri: { path: "/api/v1/accounts/login/" } },
+    statusCode: 400,
+    statusMessage: "Bad Request",
+    body,
+    headers: {},
+  } as never;
+}
+
+function item(id: string, text: string, at = "1700000000000000"): Json {
+  return {
+    item_id: id,
+    user_id: 7,
+    timestamp: at,
+    item_type: "text",
+    text,
+  };
+}
+
+function thread(items: Json[]): Json {
+  return {
+    thread_id: "t1",
+    users: [
+      { pk: 7, username: "friend", full_name: "Friend" },
+      { pk: 42, username: "me", full_name: "Me" },
+    ],
+    items,
+    is_group: false,
+    thread_type: "private",
+    thread_title: "",
+    last_activity_at: "1700000000000000",
+    last_seen_at: {},
+  };
+}
+
+class FakeFeed {
+  moreAvailable = false;
+  constructor(private readonly pages: Json[][]) {}
+  async items(): Promise<Json[]> {
+    const page = this.pages.shift() ?? [];
+    this.moreAvailable = this.pages.length > 0;
+    return page;
+  }
+}
+
+class FakeInstagram {
+  readonly broadcasts: Array<{ threadId: string; text: string }> = [];
+  readonly seen: string[] = [];
+  readonly deleted: string[] = [];
+  readonly uploads: Array<{ kind: string; bytes: number }> = [];
+  pages: Json[][] = [];
+  failInbox: Error | null = null;
+
+  readonly state = {
+    generateDevice: vi.fn(),
+    deserialize: vi.fn(async () => undefined),
+    serialize: vi.fn(async () => ({ cookies: ["sessionid=abc"] })),
+  };
+
+  readonly account = {
+    login: vi.fn(async (username: string, password: string) => {
+      if (password === "wrong") throw new Error("bad password");
+      return { pk: 42, username, full_name: "Me" };
+    }),
+    twoFactorLogin: vi.fn(async () => ({ status: "ok" })),
+    currentUser: vi.fn(async () => ({
+      pk: 42,
+      username: "me",
+      full_name: "Me",
+    })),
+    logout: vi.fn(async () => ({ status: "ok" })),
+  };
+
+  readonly feed = {
+    directInbox: () => new FakeFeed(this.pages),
+  };
+
+  readonly challenge = {
+    auto: vi.fn(async () => ({ action: "close" })),
+    sendSecurityCode: vi.fn(async () => ({ status: "ok" })),
+  };
+
+  readonly entity = {
+    directThread: (threadId: string) => ({
+      broadcastText: async (text: string) => {
+        this.broadcasts.push({ threadId, text });
+        return { payload: { item_id: `out-${this.broadcasts.length}` } };
+      },
+      broadcastPhoto: async () => ({ payload: { item_id: "out-photo" } }),
+      broadcastVideo: async () => ({ payload: { item_id: "out-video" } }),
+      broadcastVoice: async () => ({ payload: { item_id: "out-voice" } }),
+      markItemSeen: async (id: string) => {
+        this.seen.push(id);
+        return { status: "ok" };
+      },
+      deleteItem: async (id: string) => {
+        this.deleted.push(id);
+        return { status: "ok" };
+      },
+    }),
+  };
+
+  asClient(): InstagramClient {
+    return this as unknown as InstagramClient;
+  }
+}
+
+function context(credentials: Record<string, unknown>): AdapterSessionContext {
+  const server: ServerClient = {
+    fetchMedia: async () => ({ buffer: Buffer.from("bytes"), contentType: "image/jpeg" }),
+    uploadMedia: async (): Promise<MediaRef> => ({
+      id: "media-1",
+      kind: "image",
+      mime_type: "image/jpeg",
+      file_name: null,
+      size_bytes: 5,
+      width: 10,
+      height: 10,
+      duration_ms: null,
+      thumbnail_available: false,
+    }),
+  };
+  return {
+    accountId: INSTAGRAM_ACCOUNT_ID,
+    userId: USER_ID,
+    source: "instagram",
+    eventUrl: "http://127.0.0.1:1/events",
+    internalBaseUrl: "http://127.0.0.1:8080",
+    credentials: parseCredentials(
+      {
+        mode: "user",
+        username: "me",
+        password: "secret",
+        session: "good",
+        ...credentials,
+      },
+      testConfig(),
+    ),
+    config: testConfig({ instagramPollIntervalMs: 2_000 }),
+    logger,
+    server,
+    callbacks: {
+      onEvent: (event: BridgeEventPayload) => events.push(event),
+      onStatus: () => undefined,
+    },
+  };
+}
+
+let events: BridgeEventPayload[] = [];
+
+describe("Instagram user credentials", () => {
+  it("accepts a username and password without Graph tokens", () => {
+    const parsed = parseCredentials(
+      { mode: "user", username: "me", password: "secret" },
+      testConfig(),
+    );
+    expect(parsed.mode).toBe("user");
+    expect(parsed.username).toBe("me");
+    expect(parsed.app_secret).toBe("");
+  });
+
+  it("requires a password for the first sign-in", () => {
+    expect(() =>
+      parseCredentials({ mode: "user", username: "me" }, testConfig()),
+    ).toThrow(/password/i);
+  });
+
+  it("keeps the Graph credentials as the default mode", () => {
+    const parsed = parseCredentials(
+      {
+        app_secret: "s",
+        verify_token: "v",
+        ig_user_id: "1",
+        access_token: "t",
+      },
+      testConfig(),
+    );
+    expect(parsed.mode).toBe("bot");
+    expect(parsed.username).toBeNull();
+  });
+});
+
+describe("InstagramLoginManager", () => {
+  it("returns the serialized session after a password sign-in", async () => {
+    const client = new FakeInstagram();
+    const manager = new InstagramLoginManager({
+      logger,
+      clientFactory: () => client.asClient(),
+    });
+    const result = await manager.start("acc", {
+      mode: "user",
+      username: "me",
+      password: "secret",
+    });
+    expect(result.state).toBe("connected");
+    expect(result.credentials).toMatchObject({
+      mode: "user",
+      username: "me",
+      password: "secret",
+      ig_user_id: "42",
+      display_name: "Me",
+    });
+    expect(String(result.credentials?.["session"])).toContain("sessionid");
+  });
+
+  it("asks for a two-factor code and finishes after verify", async () => {
+    const client = new FakeInstagram();
+    const body = {
+      two_factor_required: true,
+      two_factor_info: {
+        two_factor_identifier: "2fa-id",
+        sms_two_factor_on: true,
+        totp_two_factor_on: false,
+        obfuscated_phone_number: "+420•••123",
+      },
+    };
+    client.account.login.mockRejectedValueOnce(
+      new IgLoginTwoFactorRequiredError(fakeResponse(body)),
+    );
+    const manager = new InstagramLoginManager({
+      logger,
+      clientFactory: () => client.asClient(),
+    });
+    const start = await manager.start("acc", {
+      mode: "user",
+      username: "me",
+      password: "secret",
+    });
+    expect(start.state).toBe("code_sent");
+    expect(start.detail).toContain("+420•••123");
+
+    const verify = await manager.verify(
+      "acc",
+      { mode: "user", username: "me", password: "secret" },
+      { code: "123456" },
+    );
+    expect(verify.state).toBe("connected");
+    expect(client.account.twoFactorLogin).toHaveBeenCalledWith(
+      expect.objectContaining({
+        twoFactorIdentifier: "2fa-id",
+        verificationCode: "123456",
+      }),
+    );
+  });
+
+  it("finishes immediately when a checkpoint resolves without a code", async () => {
+    const client = new FakeInstagram();
+    client.account.login.mockRejectedValueOnce(
+      new IgCheckpointError(
+        fakeResponse({
+          message: "challenge_required",
+          challenge: { url: "https://i.instagram.com/challenge/" },
+        }),
+      ),
+    );
+    const manager = new InstagramLoginManager({
+      logger,
+      clientFactory: () => client.asClient(),
+    });
+    const result = await manager.start("acc", {
+      mode: "user",
+      username: "me",
+      password: "secret",
+    });
+    expect(result.state).toBe("connected");
+    expect(client.challenge.auto).toHaveBeenCalled();
+    expect(client.challenge.sendSecurityCode).not.toHaveBeenCalled();
+  });
+
+  it("does not echo the password in a failure detail", async () => {
+    const client = new FakeInstagram();
+    client.account.login.mockRejectedValueOnce(
+      new IgLoginBadPasswordError(
+        fakeResponse({
+          message: "bad password secret",
+          error_type: "bad_password",
+        }),
+      ),
+    );
+    const manager = new InstagramLoginManager({
+      logger,
+      clientFactory: () => client.asClient(),
+    });
+    const result = await manager.start("acc", {
+      mode: "user",
+      username: "me",
+      password: "secret",
+    });
+    expect(result.state).toBe("error");
+    expect(result.detail).not.toContain("secret");
+  });
+});
+
+describe("InstagramUserSession", () => {
+  it("syncs the inbox and sends text through the private API", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([item("m1", "hello")])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    expect(session.status().state).toBe("connected");
+    expect(
+      events.filter((event) => event.type === "message").map((event) => event.data),
+    ).toEqual([
+      expect.objectContaining({
+        chat: expect.objectContaining({ remote_id: "t1", title: "Friend" }),
+        message: expect.objectContaining({
+          remote_id: "m1",
+          text: "hello",
+          sender_name: "Friend",
+          direction: "incoming",
+        }),
+      }),
+    ]);
+
+    const sent = await session.send({
+      remote_id: "t1",
+      kind: "text",
+      text: "  hi there  ",
+      media: null,
+      poll: null,
+      reply_to: null,
+      thread_id: null,
+      quick_replies: null,
+      template: null,
+    });
+    expect(client.broadcasts).toEqual([{ threadId: "t1", text: "hi there" }]);
+    expect(sent.remote_message_id).toBe("out-1");
+
+    await session.read({ remote_id: "t1", message_remote_ids: ["m1"] });
+    expect(client.seen).toEqual(["m1"]);
+    await session.delete({ remote_id: "t1", message_remote_id: "m1", for_everyone: true });
+    expect(client.deleted).toEqual(["m1"]);
+    await session.stop();
+  });
+
+  it("deduplicates items across polls and emits only new messages", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    const existing = thread([item("m1", "hello")]);
+    client.pages = [[existing]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+
+    const newer = thread([
+      item("m2", "again", "1700000001000000"),
+      item("m1", "hello", "1700000000000000"),
+    ]);
+    client.pages = [[newer]];
+    await (session as unknown as { syncInbox(): Promise<void> }).syncInbox();
+
+    const texts = events
+      .filter((event) => event.type === "message")
+      .map((event) => (event.data as { message: { text?: string } }).message.text);
+    expect(texts).toEqual(["hello", "again"]);
+    await session.stop();
+  });
+
+  it("stays connecting when there is no saved session yet", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    const session = new InstagramUserSession(
+      context({ session: null }),
+      () => client.asClient(),
+    );
+    await session.start();
+    // `connecting` is what makes the client open the sign-in dialog.
+    expect(session.status().state).toBe("connecting");
+    expect(session.status().last_error).toMatch(/sign in/i);
+    // The bridge never performs a silent password login on start.
+    expect(client.account.login).not.toHaveBeenCalled();
+    await session.stop();
+  });
+
+  it("stays connecting when the saved session expired", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.state.deserialize.mockRejectedValueOnce(new Error("expired"));
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    expect(session.status().state).toBe("connecting");
+    expect(session.status().last_error).toMatch(/expired/i);
+    await session.stop();
+  });
+
+  it("reports unsupported capabilities instead of faking them", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    await expect(
+      session.react({
+        remote_id: "t1",
+        message_remote_id: "m1",
+        emoji: "❤",
+      }),
+    ).rejects.toThrow(/reaction/i);
+    await expect(
+      session.typing({ remote_id: "t1", is_typing: true }),
+    ).rejects.toThrow(/typing/i);
+    await session.stop();
+  });
+});

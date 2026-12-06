@@ -32,12 +32,24 @@ import type { MetaAdapter, MetaSession } from "../meta/session.js";
 import { FacebookMessengerAdapter } from "../meta/facebook.js";
 import { InstagramMessagingAdapter } from "../meta/instagram.js";
 import { MockMetaAdapter } from "../meta/mock.js";
+import { InstagramUserAdapter } from "../instagram-user/session.js";
+import { InstagramLoginManager } from "../instagram-user/login.js";
+import type { InstagramClientFactory } from "../instagram-user/client.js";
+import {
+  LoginNotSupportedError,
+  type LoginInput,
+  type LoginResult,
+} from "../login.js";
 
 export interface MetaSessionManagerOptions {
   config: MetaConfig;
   logger: LoggerLike;
   server?: ServerClient;
   adapters?: Partial<Record<MetaSource, MetaAdapter>>;
+  /** Adapter used for `mode: "user"` accounts; defaults to the Instagram one. */
+  userAdapters?: Partial<Record<MetaSource, MetaAdapter>>;
+  /** Injectable private-API client factory for sign-in and session tests. */
+  instagramClientFactory?: InstagramClientFactory;
 }
 
 interface SessionEntry {
@@ -88,6 +100,8 @@ export class MetaSessionManager {
   private readonly logger: LoggerLike;
   private readonly server: ServerClient;
   private readonly adapters: Record<MetaSource, MetaAdapter>;
+  private readonly userAdapters: Partial<Record<MetaSource, MetaAdapter>>;
+  private readonly instagramLogin: InstagramLoginManager;
   private readonly sessions = new Map<string, SessionEntry>();
   private readonly remoteIndex = new Map<string, string>();
   private shuttingDown = false;
@@ -115,6 +129,34 @@ export class MetaSessionManager {
           ? new MockMetaAdapter("instagram")
           : new InstagramMessagingAdapter()),
     };
+    this.userAdapters = {
+      instagram:
+        options.userAdapters?.instagram ??
+        (mock
+          ? new MockMetaAdapter("instagram")
+          : new InstagramUserAdapter(
+              options.instagramClientFactory === undefined
+                ? {}
+                : { clientFactory: options.instagramClientFactory },
+            )),
+    };
+    this.instagramLogin = new InstagramLoginManager({
+      logger: this.logger,
+      ...(options.instagramClientFactory === undefined
+        ? {}
+        : { clientFactory: options.instagramClientFactory }),
+    });
+  }
+
+  private adapterFor(source: MetaSource, mode: MetaCredentials["mode"]): MetaAdapter {
+    if (mode === "user") {
+      const adapter = this.userAdapters[source];
+      if (adapter !== undefined) return adapter;
+      throw new LoginNotSupportedError(
+        `${source} has no user-session adapter in this build`,
+      );
+    }
+    return this.adapters[source];
   }
 
   async start(
@@ -147,7 +189,7 @@ export class MetaSessionManager {
       await this.detach(existing, true);
     }
 
-    const adapter = this.adapters[request.source];
+    const adapter = this.adapterFor(request.source, request.credentials.mode);
     if (adapter === undefined) {
       throw new BadRequestError(`unsupported Meta source: ${request.source}`);
     }
@@ -227,6 +269,7 @@ export class MetaSessionManager {
   }
 
   async logout(accountId: string): Promise<MetaStatus> {
+    this.instagramLogin.clear(accountId);
     const entry = this.sessions.get(accountId);
     if (entry === undefined) return disconnectedStatus(null);
 
@@ -285,6 +328,39 @@ export class MetaSessionManager {
     request: PollCloseRequest,
   ): Promise<PollActionResult> {
     return this.requireEntry(accountId).session.closePoll(request);
+  }
+
+  /**
+   * Interactive sign-in. Instagram user sessions expose a username/password
+   * conversation (with 2FA); Graph accounts and Facebook do not.
+   */
+  async loginStart(
+    accountId: string,
+    credentials: Record<string, unknown>,
+    source: MetaSource,
+  ): Promise<LoginResult> {
+    this.requireUserLogin(source, credentials);
+    return this.instagramLogin.start(accountId, credentials);
+  }
+
+  async loginVerify(
+    accountId: string,
+    credentials: Record<string, unknown>,
+    input: LoginInput,
+    source: MetaSource,
+  ): Promise<LoginResult> {
+    this.requireUserLogin(source, credentials);
+    return this.instagramLogin.verify(accountId, credentials, input);
+  }
+
+  private requireUserLogin(
+    source: MetaSource,
+    credentials: Record<string, unknown>,
+  ): void {
+    if (source !== "instagram") throw new LoginNotSupportedError();
+    if (credentials["mode"] !== "user") {
+      throw new LoginNotSupportedError("interactive login requires user mode");
+    }
   }
 
   verifyWebhookToken(token: string | undefined): boolean {
@@ -391,6 +467,7 @@ export class MetaSessionManager {
 
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
+    this.instagramLogin.shutdown();
     const entries = [...this.sessions.values()];
     this.sessions.clear();
     this.remoteIndex.clear();
@@ -437,6 +514,12 @@ export class MetaSessionManager {
   private indexEntry(entry: SessionEntry): void {
     this.unindexEntry(entry);
     const credentials = entry.session.credentials();
+    // User sessions are authenticated by their own account, not by a Page/IG
+    // id that Meta routes webhooks to.
+    if (credentials.mode === "user") {
+      entry.remoteIds = [];
+      return;
+    }
     // Exactly one account may own a page/IG id. Do not silently shadow an
     // existing account with the same id.
     const ids =

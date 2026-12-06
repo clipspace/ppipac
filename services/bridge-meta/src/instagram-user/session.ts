@@ -1,0 +1,1057 @@
+//Co-created by ai DeepSeek V4.1 Flash 1017
+import {
+  IgCheckpointError,
+  IgLoginRequiredError,
+  IgLoginTwoFactorRequiredError,
+} from "instagram-private-api";
+
+import type { MetaConfig } from "../config.js";
+import {
+  BadRequestError,
+  BridgeUnavailableError,
+  UnsupportedCapabilityError,
+  safeErrorMessage,
+} from "../errors.js";
+import { makeEventId, type LoggerLike } from "../events.js";
+import { INSTAGRAM_USER_CAPABILITIES } from "../meta/capabilities.js";
+import { downloadIncomingAttachment } from "../meta/media.js";
+import type {
+  AdapterSessionContext,
+  MetaAdapter,
+  MetaSession,
+} from "../meta/session.js";
+import type { ServerClient } from "../server-client.js";
+import type {
+  BridgeEventDataMap,
+  BridgeEventPayload,
+  BridgeEventType,
+  BridgeMessage,
+  Capabilities,
+  ChatKind,
+  DeleteRequest,
+  EditRequest,
+  MediaKind,
+  MetaCredentials,
+  MetaSource,
+  MetaStatus,
+  PollActionResult,
+  PollCloseRequest,
+  ReadRequest,
+  ReactRequest,
+  ReceiptEventData,
+  SendRequest,
+  SendResult,
+  TypingRequest,
+  VoteRequest,
+} from "../types.js";
+import type { InstagramClient, InstagramClientFactory } from "./client.js";
+import { defaultInstagramClientFactory } from "./client.js";
+
+type Json = Record<string, unknown>;
+
+interface ThreadUser {
+  id: string;
+  name: string;
+  username: string;
+  avatarUrl: string | null;
+}
+
+interface ThreadInfo {
+  id: string;
+  title: string;
+  kind: ChatKind;
+  users: Map<string, ThreadUser>;
+  lastActivityAt: number;
+}
+
+interface SeenItem {
+  threadId: string;
+  timestamp: number;
+}
+
+const POLL_FLOOR_MS = 2_000;
+const POLL_CEILING_MS = 60_000;
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function asRecord(value: unknown): Json | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Json)
+    : null;
+}
+
+function asArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function asString(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+function asNumber(value: unknown): number | null {
+  const number = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+function asId(value: unknown): string | null {
+  if (typeof value === "string" && value !== "") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return null;
+}
+
+/** Instagram sends microseconds in most item timestamps, seconds in a few. */
+function igTimestamp(value: unknown): number {
+  const raw = asNumber(value);
+  if (raw === null || raw <= 0) return Date.now();
+  if (raw > 1e14) return Math.trunc(raw / 1_000);
+  if (raw > 1e11) return Math.trunc(raw);
+  return Math.trunc(raw * 1_000);
+}
+
+function isoFromIgTimestamp(value: unknown): string {
+  return new Date(igTimestamp(value)).toISOString();
+}
+
+function mediaCandidate(
+  item: Json,
+): { url: string; type: string; kind: MediaKind; width: number | null; height: number | null } | null {
+  const visual = asRecord(item["visual_media"]);
+  const voiceMedia = asRecord(item["voice_media"]);
+  const media: Json | null =
+    asRecord(item["media"]) ??
+    asRecord(visual?.["media"] ?? null) ??
+    asRecord(voiceMedia?.["media"] ?? null);
+  if (media === null) return null;
+
+  const videoVersions = asArray(media["video_versions"]);
+  const videos = videoVersions
+    .map(asRecord)
+    .filter((entry): entry is Json => entry !== null);
+  if (videos.length > 0) {
+    const best = videos[0];
+    const url = asString(best?.["url"]);
+    if (url !== null) {
+      return {
+        url,
+        type: "video",
+        kind: "video",
+        width: asNumber(best?.["width"]),
+        height: asNumber(best?.["height"]),
+      };
+    }
+  }
+
+  const candidates = asArray(asRecord(media["image_versions2"])?.["candidates"])
+    .map(asRecord)
+    .filter((entry): entry is Json => entry !== null);
+  const image = candidates[0];
+  if (image !== undefined) {
+    const url = asString(image["url"]);
+    if (url !== null) {
+      return {
+        url,
+        type: "image",
+        kind: "image",
+        width: asNumber(image["width"]),
+        height: asNumber(image["height"]),
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Instagram DM session for a person's own account, backed by the private
+ * mobile API. Incoming messages are fetched from the direct inbox on a short
+ * interval; the inbox page already carries the last items of each thread, so a
+ * poll is one request. Everything is held in memory and dies with the session.
+ */
+export class InstagramUserSession implements MetaSession {
+  private readonly context: AdapterSessionContext;
+  private readonly credentialsValue: MetaCredentials;
+  private readonly capabilities: Capabilities;
+  private readonly source: MetaSource = "instagram";
+  private readonly accountId: string;
+  private readonly clientFactory: InstagramClientFactory;
+  private readonly logger: LoggerLike;
+  private readonly server: ServerClient;
+  private readonly config: MetaConfig;
+  private readonly pollIntervalMs: number;
+
+  private ig: InstagramClient | null = null;
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private polling = false;
+  private running = false;
+  private connected = false;
+  private selfId: string | null = null;
+  private displayName: string | null = null;
+  private statusValue: MetaStatus;
+
+  private readonly threads = new Map<string, ThreadInfo>();
+  private readonly seen = new Set<string>();
+  private readonly outgoingItems = new Map<string, SeenItem>();
+  private readonly lastSeenByUser = new Map<string, string>();
+  private failures = 0;
+
+  constructor(context: AdapterSessionContext, clientFactory?: InstagramClientFactory) {
+    this.context = context;
+    this.credentialsValue = context.credentials;
+    this.capabilities = INSTAGRAM_USER_CAPABILITIES;
+    this.accountId = context.accountId;
+    this.clientFactory = clientFactory ?? defaultInstagramClientFactory;
+    this.logger = context.logger;
+    this.server = context.server;
+    this.config = context.config;
+    this.pollIntervalMs = this.resolvePollInterval(context.config);
+    this.statusValue = {
+      state: "disconnected",
+      connected: false,
+      source: this.source,
+      remote_account_id: null,
+      display_name: null,
+      last_error: null,
+      capabilities: { ...this.capabilities },
+      updated_at: nowIso(),
+    };
+  }
+
+  credentials(): MetaCredentials {
+    return this.credentialsValue;
+  }
+
+  status(): MetaStatus {
+    return { ...this.statusValue, capabilities: { ...this.capabilities } };
+  }
+
+  async start(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    this.connected = false;
+    this.setStatus("connecting", null, this.credentialsValue.display_name, null);
+    try {
+      this.ig = await this.connect();
+      const me = await this.ig.account.currentUser();
+      this.selfId = String(me.pk);
+      this.displayName =
+        me.full_name.trim() === "" ? me.username : me.full_name.trim();
+      await this.syncInbox();
+      this.connected = true;
+      this.setStatus("connected", this.selfId, this.displayName, null);
+      this.logger.info(
+        { accountId: this.accountId, source: this.source },
+        "Instagram user session started",
+      );
+      this.schedulePoll();
+    } catch (error) {
+      this.running = false;
+      this.connected = false;
+      // A 2FA or checkpoint demand is not a hard failure: the account stays in
+      // `connecting` so the client opens the code dialog, exactly like the
+      // Telegram user flow. Everything else is a real error.
+      const needsCode = requiresInteractiveStep(error);
+      const message = describeStartFailure(error);
+      this.setStatus(
+        needsCode ? "connecting" : "error",
+        null,
+        this.credentialsValue.display_name,
+        message,
+      );
+      this.logger.warn(
+        { accountId: this.accountId, error: safeErrorMessage(error) },
+        "Instagram user session failed to start",
+      );
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.running = false;
+    this.connected = false;
+    if (this.pollTimer !== null) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = null;
+    }
+    this.setStatus("disconnected", null, null, null);
+  }
+
+  async logout(): Promise<void> {
+    try {
+      await this.ig?.account.logout();
+    } catch {
+      // The session may already be gone on Instagram's side.
+    }
+    await this.stop();
+  }
+
+  async send(request: SendRequest): Promise<SendResult> {
+    const ig = this.requireReady();
+    const media = request.media;
+    let response: unknown;
+
+    if (media !== null && media !== undefined) {
+      const downloaded = await this.server.fetchMedia(
+        this.context.internalBaseUrl,
+        this.accountId,
+        media.id,
+      );
+      const thread = ig.entity.directThread(request.remote_id);
+      switch (media.kind) {
+        case "image":
+        case "sticker":
+          response = await thread.broadcastPhoto({ file: downloaded.buffer });
+          break;
+        case "video":
+          response = await thread.broadcastVideo({ video: downloaded.buffer });
+          break;
+        case "audio":
+          response = await thread.broadcastVoice({ file: downloaded.buffer });
+          break;
+        default:
+          throw new UnsupportedCapabilityError(
+            `Instagram DMs cannot send ${media.kind} attachments`,
+          );
+      }
+    } else if (request.text !== null && request.text !== undefined) {
+      const text = request.text.trim();
+      if (text === "") throw new BadRequestError("text is empty");
+      response = await ig.entity
+        .directThread(request.remote_id)
+        .broadcastText(text);
+    } else if (request.poll !== null && request.poll !== undefined) {
+      throw new UnsupportedCapabilityError(
+        "Instagram user sessions cannot send polls",
+      );
+    } else {
+      throw new BadRequestError("message has no content");
+    }
+
+    const itemId = extractItemId(response);
+    const timestamp = nowIso();
+    if (itemId !== null) {
+      this.seen.add(itemId);
+      this.outgoingItems.set(itemId, {
+        threadId: request.remote_id,
+        timestamp: Date.parse(timestamp),
+      });
+    }
+    return { remote_message_id: itemId ?? timestamp, timestamp };
+  }
+
+  async edit(_request: EditRequest): Promise<void> {
+    throw new UnsupportedCapabilityError("Instagram DMs cannot be edited");
+  }
+
+  async delete(request: DeleteRequest): Promise<void> {
+    const ig = this.requireReady();
+    await ig.entity
+      .directThread(request.remote_id)
+      .deleteItem(request.message_remote_id);
+  }
+
+  async read(request: ReadRequest): Promise<void> {
+    const ig = this.requireReady();
+    const ids = request.message_remote_ids ?? [];
+    const thread = ig.entity.directThread(request.remote_id);
+    for (const id of ids.slice(0, 50)) {
+      try {
+        await thread.markItemSeen(id);
+      } catch (error) {
+        this.logger.debug(
+          { accountId: this.accountId, error: safeErrorMessage(error) },
+          "could not mark an Instagram item as seen",
+        );
+      }
+    }
+  }
+
+  async typing(_request: TypingRequest): Promise<void> {
+    throw new UnsupportedCapabilityError(
+      "Instagram user sessions have no typing indicator",
+    );
+  }
+
+  async react(_request: ReactRequest): Promise<void> {
+    throw new UnsupportedCapabilityError(
+      "Instagram DM reactions are not available through the private API",
+    );
+  }
+
+  async vote(_request: VoteRequest): Promise<PollActionResult> {
+    throw new UnsupportedCapabilityError("Instagram user sessions have no polls");
+  }
+
+  async closePoll(_request: PollCloseRequest): Promise<PollActionResult> {
+    throw new UnsupportedCapabilityError("Instagram user sessions have no polls");
+  }
+
+  async handleWebhookEntry(): Promise<void> {
+    // User sessions never receive Meta webhooks.
+  }
+
+  /* ----------------------------------------------------------------------- */
+  /* Connection                                                              */
+  /* ----------------------------------------------------------------------- */
+
+  private resolvePollInterval(config: MetaConfig): number {
+    const configured = config.instagramPollIntervalMs;
+    if (
+      Number.isFinite(configured) &&
+      configured >= POLL_FLOOR_MS &&
+      configured <= POLL_CEILING_MS
+    ) {
+      return configured;
+    }
+    return 5_000;
+  }
+
+  /**
+   * User sessions always start from a stored session. The first sign-in (and
+   * any re-login after expiry) goes through `login/start|verify`, which is the
+   * only path that can hand the server a new serialized session to persist.
+   * Signing in silently here would work once but would lose the session on the
+   * next lock/unlock and look like a new device to Instagram every time.
+   */
+  private async connect(): Promise<InstagramClient> {
+    const ig = this.clientFactory();
+    const session = this.credentialsValue.session;
+    if (session === null) {
+      throw new InstagramSignInRequiredError(
+        "Finish the Instagram sign-in: press Sign in in the connection dialog.",
+      );
+    }
+    try {
+      await ig.state.deserialize(session);
+      await ig.account.currentUser();
+      return ig;
+    } catch (error) {
+      this.logger.info(
+        {
+          accountId: this.accountId,
+          error: error instanceof Error ? error.name : "unknown",
+        },
+        "stored Instagram session is no longer valid",
+      );
+      throw new InstagramSignInRequiredError(
+        "The saved Instagram session expired. Sign in again from the connection dialog.",
+      );
+    }
+  }
+
+  private schedulePoll(delayMs = this.pollIntervalMs): void {
+    if (!this.running) return;
+    if (this.pollTimer !== null) clearTimeout(this.pollTimer);
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = null;
+      void this.poll();
+    }, delayMs);
+    this.pollTimer.unref?.();
+  }
+
+  private async poll(): Promise<void> {
+    if (!this.running || this.polling) return;
+    this.polling = true;
+    try {
+      await this.syncInbox();
+      this.failures = 0;
+    } catch (error) {
+      this.failures += 1;
+      this.logger.debug(
+        { accountId: this.accountId, error: safeErrorMessage(error) },
+        "Instagram inbox poll failed",
+      );
+      if (isAuthFailure(error)) {
+        this.connected = false;
+        this.running = false;
+        this.setStatus(
+          "error",
+          this.selfId,
+          this.displayName,
+          "Instagram signed this session out. Sign in again to reconnect.",
+        );
+        return;
+      }
+    } finally {
+      this.polling = false;
+    }
+    const backoff = Math.min(this.failures, 5) + 1;
+    this.schedulePoll(this.pollIntervalMs * backoff);
+  }
+
+  /* ----------------------------------------------------------------------- */
+  /* Inbox                                                                   */
+  /* ----------------------------------------------------------------------- */
+
+  private async syncInbox(): Promise<void> {
+    const ig = this.ig;
+    if (ig === null) return;
+    const feed = ig.feed.directInbox();
+    let pages = 0;
+    do {
+      const items = await feed.items();
+      for (const raw of items) {
+        await this.ingestThread(asRecord(raw));
+      }
+      pages += 1;
+      // The first page is the recent inbox; older pages only matter on the
+      // initial sync so the server gets a usable history.
+      if (pages >= 3) break;
+    } while ((feed as unknown as { moreAvailable: boolean }).moreAvailable);
+  }
+
+  private async ingestThread(raw: Json | null): Promise<void> {
+    if (raw === null) return;
+    const id = asId(raw["thread_id"]);
+    if (id === null) return;
+
+    const users = new Map<string, ThreadUser>();
+    for (const entry of asArray(raw["users"])) {
+      const user = asRecord(entry);
+      if (user === null) continue;
+      const userId = asId(user["pk"]);
+      if (userId === null) continue;
+      const username = asString(user["username"]) ?? "";
+      const fullName = asString(user["full_name"])?.trim() ?? "";
+      users.set(userId, {
+        id: userId,
+        name: fullName === "" ? username : fullName,
+        username,
+        avatarUrl: asString(user["profile_pic_url"]),
+      });
+    }
+
+    const explicitTitle = asString(raw["thread_title"])?.trim() ?? "";
+    const others = [...users.values()].filter((user) => user.id !== this.selfId);
+    const title =
+      explicitTitle !== ""
+        ? explicitTitle
+        : others.length > 0
+          ? others
+              .map((user) => user.name || user.username || user.id)
+              .join(", ")
+          : (this.displayName ?? "Instagram");
+    const kind: ChatKind =
+      raw["is_group"] === true || others.length > 1 ? "group" : "direct";
+    const lastActivityAt = igTimestamp(raw["last_activity_at"]);
+
+    this.threads.set(id, {
+      id,
+      title,
+      kind,
+      users,
+      lastActivityAt,
+    });
+
+    const thread = this.threads.get(id);
+    if (thread === undefined) return;
+
+    const items = asArray(raw["items"])
+      .map(asRecord)
+      .filter((entry): entry is Json => entry !== null)
+      .sort((left, right) => igTimestamp(left["timestamp"]) - igTimestamp(right["timestamp"]));
+
+    for (const item of items) {
+      await this.ingestItem(thread, item);
+    }
+
+    this.emitReceipts(thread, raw["last_seen_at"]);
+  }
+
+  private async ingestItem(thread: ThreadInfo, item: Json): Promise<void> {
+    const itemId = asId(item["item_id"]);
+    if (itemId === null) return;
+    if (this.seen.has(itemId)) return;
+    this.seen.add(itemId);
+    if (this.seen.size > 5_000) {
+      const drop = [...this.seen].slice(0, 1_000);
+      for (const id of drop) this.seen.delete(id);
+    }
+    this.trimOutgoing();
+
+    const type = asString(item["item_type"]) ?? "unknown";
+    const timestamp = isoFromIgTimestamp(item["timestamp"]);
+    const senderId = asId(item["user_id"]) ?? thread.id;
+    const fromMe = senderId === this.selfId;
+    const senderName = fromMe
+      ? (this.displayName ?? senderId)
+      : (thread.users.get(senderId)?.name ?? senderId);
+
+    if (type === "like" || type === "reaction") {
+      const target =
+        asId(asRecord(item["like"])?.["item_id"]) ??
+        asId(asRecord(item["reaction"])?.["item_id"]);
+      if (target !== null) {
+        const emoji = asString(asRecord(item["reaction"])?.["emoji"]) ?? "❤";
+        this.emitReaction(thread.id, target, emoji, senderId, timestamp, fromMe);
+      }
+      return;
+    }
+
+    const base = {
+      sender_remote_id: senderId,
+      sender_name: senderName,
+      timestamp,
+      direction: fromMe ? ("outgoing" as const) : ("incoming" as const),
+      view_once: type === "raven_media",
+      status: fromMe ? ("sent" as const) : ("delivered" as const),
+    };
+    const metadata: Json = {
+      platform: "instagram",
+      item_id: itemId,
+      item_type: type,
+      thread_id: thread.id,
+    };
+
+    if (type === "text") {
+      const text = asString(item["text"]);
+      if (text !== null) {
+        this.emitMessage(thread, { ...base, remote_id: itemId, kind: "text", text }, metadata, timestamp);
+      }
+      return;
+    }
+    if (type === "link") {
+      const text = asString(asRecord(item["link"])?.["text"]);
+      this.emitMessage(
+        thread,
+        { ...base, remote_id: itemId, kind: "text", text: text ?? "🔗" },
+        metadata,
+        timestamp,
+      );
+      return;
+    }
+    if (type === "media" || type === "raven_media") {
+      await this.emitMedia(thread, item, itemId, type, base, metadata, timestamp);
+      return;
+    }
+    if (type === "voice_media") {
+      const audio = asRecord(
+        asRecord(asRecord(item["voice_media"])?.["media"])?.["audio"],
+      );
+      const url = asString(audio?.["audio_src"]);
+      const durationSeconds = asNumber(audio?.["duration"]);
+      if (url !== null) {
+        await this.emitDownloadedMedia(
+          thread,
+          { url, type: "audio", kind: "audio", width: null, height: null },
+          itemId,
+          base,
+          metadata,
+          timestamp,
+          fromMe ? false : false,
+          durationSeconds === null ? null : Math.round(durationSeconds * 1_000),
+        );
+      } else {
+        this.emitMessage(
+          thread,
+          { ...base, remote_id: itemId, kind: "text", text: "🎙 Voice message" },
+          metadata,
+          timestamp,
+        );
+      }
+      return;
+    }
+    if (type === "animated_media") {
+      const fixed = asRecord(asRecord(asRecord(item["animated_media"])?.["images"])?.["fixed_height"]);
+      const url = asString(fixed?.["url"]);
+      if (url !== null) {
+        await this.emitDownloadedMedia(
+          thread,
+          { url, type: "image", kind: "sticker", width: asNumber(fixed?.["width"]), height: asNumber(fixed?.["height"]) },
+          itemId,
+          base,
+          metadata,
+          timestamp,
+          false,
+          null,
+        );
+      }
+      return;
+    }
+    if (type === "placeholder") {
+      this.emitMessage(
+        thread,
+        {
+          ...base,
+          remote_id: itemId,
+          kind: "system",
+          text: "A disappearing message is no longer available.",
+        },
+        metadata,
+        timestamp,
+      );
+      return;
+    }
+    if (type === "action_log") {
+      const description = asString(asRecord(item["action_log"])?.["description"]);
+      this.emitMessage(
+        thread,
+        { ...base, remote_id: itemId, kind: "system", text: description ?? "Chat updated." },
+        metadata,
+        timestamp,
+      );
+      return;
+    }
+    if (type === "reel_share" || type === "story_share") {
+      const text = asString(asRecord(item["reel_share"])?.["text"]);
+      this.emitMessage(
+        thread,
+        { ...base, remote_id: itemId, kind: "text", text: text ?? "Shared a story" },
+        metadata,
+        timestamp,
+      );
+      return;
+    }
+    if (type === "profile") {
+      this.emitMessage(
+        thread,
+        { ...base, remote_id: itemId, kind: "text", text: "Shared a profile" },
+        metadata,
+        timestamp,
+      );
+      return;
+    }
+    if (type === "location") {
+      this.emitMessage(
+        thread,
+        { ...base, remote_id: itemId, kind: "text", text: "Shared a location" },
+        metadata,
+        timestamp,
+      );
+      return;
+    }
+    this.emitMessage(
+      thread,
+      {
+        ...base,
+        remote_id: itemId,
+        kind: "system",
+        text: `[${type} message]`,
+      },
+      metadata,
+      timestamp,
+    );
+  }
+
+  private async emitMedia(
+    thread: ThreadInfo,
+    item: Json,
+    itemId: string,
+    type: string,
+    base: Omit<BridgeMessage, "remote_id" | "kind">,
+    metadata: Json,
+    timestamp: string,
+  ): Promise<void> {
+    const candidate = mediaCandidate(item);
+    if (candidate === null) {
+      this.emitMessage(
+        thread,
+        {
+          ...base,
+          remote_id: itemId,
+          kind: "text",
+          text: type === "raven_media"
+            ? "View-once photo or video (already opened)"
+            : "Media is not available",
+        },
+        metadata,
+        timestamp,
+      );
+      return;
+    }
+    await this.emitDownloadedMedia(
+      thread,
+      candidate,
+      itemId,
+      base,
+      metadata,
+      timestamp,
+      type === "raven_media",
+      null,
+    );
+  }
+
+  private async emitDownloadedMedia(
+    thread: ThreadInfo,
+    candidate: {
+      url: string;
+      type: string;
+      kind: MediaKind;
+      width: number | null;
+      height: number | null;
+    },
+    itemId: string,
+    base: Omit<BridgeMessage, "remote_id" | "kind">,
+    metadata: Json,
+    timestamp: string,
+    viewOnce: boolean,
+    durationMs: number | null,
+  ): Promise<void> {
+    try {
+      const downloaded = await downloadIncomingAttachment(
+        {
+          type: candidate.type,
+          url: candidate.url,
+          mime_type: null,
+          file_name: null,
+        },
+        {
+          timeoutMs: this.config.mediaDownloadTimeoutMs,
+          maxBytes: this.config.maxMediaBytes,
+          allowedHosts: this.config.allowedMediaHosts,
+        },
+      );
+      const media = await this.server.uploadMedia(
+        this.context.internalBaseUrl,
+        this.accountId,
+        {
+          buffer: downloaded.buffer,
+          kind: candidate.kind === "sticker" ? "image" : candidate.kind,
+          mimeType: downloaded.contentType,
+          fileName: downloaded.fileName,
+          width: candidate.width,
+          height: candidate.height,
+          durationMs,
+          viewOnce,
+        },
+      );
+      this.emitMessage(
+        thread,
+        {
+          ...base,
+          remote_id: itemId,
+          kind: media.kind,
+          media,
+          view_once: viewOnce,
+        },
+        metadata,
+        timestamp,
+      );
+    } catch (error) {
+      this.logger.warn(
+        {
+          accountId: this.accountId,
+          itemId,
+          error: safeErrorMessage(error),
+        },
+        "failed to archive an Instagram attachment",
+      );
+      this.emitMessage(
+        thread,
+        {
+          ...base,
+          remote_id: `${itemId}:unavailable`,
+          kind: "text",
+          text: "[Attachment could not be archived]",
+        },
+        { ...metadata, attachment_error: true },
+        timestamp,
+      );
+    }
+  }
+
+  private emitMessage(
+    thread: ThreadInfo,
+    message: BridgeMessage,
+    metadata: Json,
+    timestamp: string,
+  ): void {
+    void timestamp;
+    this.emit(
+      "message",
+      {
+        chat: {
+          remote_id: thread.id,
+          title: thread.title,
+          kind: thread.kind,
+        },
+        message,
+        raw_metadata: metadata,
+      },
+      makeEventId(this.accountId, "message", `${thread.id}:${message.remote_id}`),
+    );
+  }
+
+  private emitReaction(
+    threadId: string,
+    messageId: string,
+    emoji: string,
+    senderId: string,
+    timestamp: string,
+    fromMe: boolean,
+  ): void {
+    this.emit(
+      "reaction",
+      {
+        chat_remote_id: threadId,
+        message_remote_id: messageId,
+        emoji,
+        sender_remote_id: senderId,
+        timestamp,
+        ...(fromMe ? { from_me: true } : {}),
+      },
+      makeEventId(
+        this.accountId,
+        "reaction",
+        `${threadId}:${messageId}:${senderId}:${emoji}`,
+      ),
+      timestamp,
+    );
+  }
+
+  private emitReceipts(thread: ThreadInfo, lastSeen: unknown): void {
+    const seen = asRecord(lastSeen);
+    if (seen === null) return;
+    for (const [userId, value] of Object.entries(seen)) {
+      if (userId === this.selfId) continue;
+      const itemId = asId(asRecord(value)?.["item_id"]);
+      if (itemId === null) continue;
+      const known = this.outgoingItems.get(itemId);
+      if (known === undefined || known.threadId !== thread.id) continue;
+      const previous = this.lastSeenByUser.get(userId);
+      if (previous === itemId) continue;
+      this.lastSeenByUser.set(userId, itemId);
+      const timestamp = isoFromIgTimestamp(asRecord(value)?.["timestamp"]);
+      const data: ReceiptEventData = {
+        chat_remote_id: thread.id,
+        message_remote_ids: [itemId],
+        status: "read",
+        timestamp,
+      };
+      this.emit(
+        "receipt",
+        data,
+        makeEventId(this.accountId, "receipt", `${thread.id}:${userId}:${itemId}`),
+        timestamp,
+      );
+    }
+  }
+
+  private trimOutgoing(): void {
+    if (this.outgoingItems.size <= 2_000) return;
+    const drop = [...this.outgoingItems.keys()].slice(0, 1_000);
+    for (const id of drop) this.outgoingItems.delete(id);
+  }
+
+  /* ----------------------------------------------------------------------- */
+  /* Helpers                                                                 */
+  /* ----------------------------------------------------------------------- */
+
+  private requireReady(): InstagramClient {
+    if (!this.running || !this.connected || this.ig === null) {
+      throw new BridgeUnavailableError("Instagram account is not connected", 503);
+    }
+    return this.ig;
+  }
+
+  private setStatus(
+    state: MetaStatus["state"],
+    remoteId: string | null,
+    displayName: string | null,
+    lastError: string | null,
+  ): void {
+    const updatedAt = nowIso();
+    this.statusValue = {
+      state,
+      connected: state === "connected",
+      source: this.source,
+      remote_account_id: remoteId,
+      display_name: displayName,
+      last_error: lastError,
+      capabilities: { ...this.capabilities },
+      updated_at: updatedAt,
+    };
+    this.context.callbacks.onStatus(this.status());
+    const data: BridgeEventDataMap["connection"] = {
+      state,
+      capabilities: { ...this.capabilities },
+      ...(remoteId === null ? {} : { remote_account_id: remoteId }),
+      ...(displayName === null ? {} : { display_name: displayName }),
+      ...(lastError === null ? {} : { last_error: lastError }),
+    };
+    this.emit(
+      "connection",
+      data,
+      makeEventId(this.accountId, "connection", `${state}:${updatedAt}`),
+      updatedAt,
+    );
+  }
+
+  private emit<T extends BridgeEventType>(
+    type: T,
+    data: BridgeEventDataMap[T],
+    eventId: string,
+    timestamp: string = nowIso(),
+  ): void {
+    void timestamp;
+    const event: BridgeEventPayload = { type, data } as BridgeEventPayload;
+    this.context.callbacks.onEvent(event);
+  }
+}
+
+export class InstagramUserAdapter implements MetaAdapter {
+  readonly name = "instagram-user";
+  readonly source: MetaSource = "instagram";
+  readonly capabilities = INSTAGRAM_USER_CAPABILITIES;
+  private readonly clientFactory: InstagramClientFactory | undefined;
+
+  constructor(options: { clientFactory?: InstagramClientFactory } = {}) {
+    this.clientFactory = options.clientFactory;
+  }
+
+  createSession(context: AdapterSessionContext): MetaSession {
+    return new InstagramUserSession(context, this.clientFactory);
+  }
+}
+
+function extractItemId(response: unknown): string | null {
+  const root = asRecord(response);
+  if (root === null) return null;
+  const payload = asRecord(root["payload"]);
+  const direct = asId(payload?.["item_id"]) ?? asId(root["item_id"]);
+  if (direct !== null) return direct;
+  const metadata = asArray(root["message_metadata"])
+    .map(asRecord)
+    .find((entry): entry is Json => entry !== null && asId(entry["item_id"]) !== null);
+  return asId(metadata?.["item_id"]);
+}
+
+function isAuthFailure(error: unknown): boolean {
+  if (error instanceof IgLoginRequiredError) return true;
+  const response = asRecord(error)?.["response"];
+  const status = asNumber(asRecord(response)?.["statusCode"]);
+  return status === 401 || status === 403;
+}
+
+/** Session missing/expired: only the interactive login can mint a new one. */
+class InstagramSignInRequiredError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InstagramSignInRequiredError";
+  }
+}
+
+function describeStartFailure(error: unknown): string {
+  if (error instanceof InstagramSignInRequiredError) {
+    return error.message;
+  }
+  const name = error instanceof Error ? error.name : "unknown";
+  if (name === "IgLoginRequiredError" || name === "IgUserHasLoggedOutError") {
+    return "Instagram signed this session out. Sign in again to reconnect.";
+  }
+  if (name === "IgCheckpointError") {
+    return "Instagram wants a security check. Approve the login in the Instagram app, then reconnect.";
+  }
+  if (name === "IgLoginTwoFactorRequiredError") {
+    return "Instagram requires a two-factor code. Sign in again from the connection dialog.";
+  }
+  return "Instagram could not be reached. The bridge will retry when you reconnect.";
+}
+
+/** True when the account can finish by entering a code the user already has. */
+function requiresInteractiveStep(error: unknown): boolean {
+  return (
+    error instanceof InstagramSignInRequiredError ||
+    error instanceof IgLoginTwoFactorRequiredError ||
+    error instanceof IgCheckpointError
+  );
+}

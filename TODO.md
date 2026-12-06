@@ -402,8 +402,46 @@ Still open:
 
 
 
+### 0.4.0: Instagram user sessions (2026-12-06)
+
+Instagram now signs in as your own account, like the phone app, instead of
+only accepting a Graph token. `mode` selects the path: `user` (username +
+password + 2FA/challenge, private mobile API, DMs polled) or `bot` (unchanged
+Graph integration for professional accounts).
+
+- `bridge-meta` gained `instagram-user/` (client factory, sign-in manager with
+  2FA and checkpoint handling, polling session adapter) using
+  `instagram-private-api@1.46.1`. Text, photos, videos, voice notes, deletes
+  and read receipts work; reactions, edits, typing, polls, thread management
+  and realtime do not, and the capability matrix says so instead of faking it.
+- Polling uses `ig.feed.directInbox()` (last ~10 items per thread plus two
+  older pages on first sync) and dedupes by `item_id`.
+  `INSTAGRAM_POLL_INTERVAL_MS` (default 5 000 ms) is the real latency.
+- New bridge routes `POST /accounts/{id}/login/start|verify` reuse the
+  Telegram login contract (`code_sent`, `connected`, `code_invalid`, `error`).
+  The Rust server routes Instagram through the same `run_account_login` and
+  persists the serialized session into the encrypted vault.
+- Server `INSTAGRAM_CREDENTIALS` is mode-aware (`access_token`/`ig_user_id`/
+  `app_secret` for bot, `username`/`password` for user). Web and mobile
+  connect dialogs advertise both modes, add Instagram to the unofficial-API
+  warning set, and drive the code/2FA step from the bridge's `detail`.
+- Facebook stays `bot`-only on purpose: the maintained password-login forks
+  relay the password to a third-party API, so no password field is shipped.
+  `docs/USER-SESSIONS.md` documents the two honest alternatives.
+- Tests: bridge-meta **59** (12 new for credentials, 2FA, checkpoints, polling,
+  unsupported capabilities), server **154** (3 new), web **129**, mobile **71**.
+- Version bumped to **0.4.0** (mobile versionCode 10).
+
+Still open:
+
+- No real Instagram sign-in has been run; the flow is covered by fakes only.
+  A real account may still hit a checkpoint that requires action in the app.
+- Realtime is polling; an MQTT/WebSocket path would need an updated library.
+- Facebook user sessions need a vetted client (or a `mautrix-meta` sidecar).
+
 - No thread-history convenience endpoint (`GET /messages/{id}/thread`); clients
   use `GET /chats/{id}/messages?thread_id=...`.
+
 - No bridge implements thread creation. Clients only offer "Open thread" on
   messages that already carry a network `thread_id`; starting a new thread from
   a parent message is not supported yet.
@@ -411,10 +449,12 @@ Still open:
   so the thread can only be opened from a reply.
 - Native poll voting by bots is unavailable; local polls cover the gap.
 - Instagram/Facebook native DM/story polls unavailable via official API.
-- Meta (Instagram/Facebook) inbound `/webhook` is implemented in
+- Meta (Instagram/Facebook) Graph inbound `/webhook` is implemented in
   `bridge-meta` but **not routed** by the public Caddy config, and Meta posts
-  from IPv4 while this host is IPv6-only. The bridge cannot receive events
+  from IPv4 while this host is IPv6-only. The Graph path cannot receive events
   until there is a stable public IPv4/tunnel and a `/meta/webhook` route.
+  Instagram `user` sessions are unaffected: they poll outbound and need no
+  inbound port.
 - Telegram/Discord/Slack/Matrix all use outbound transports (long poll,
   gateway WS, Slack Socket Mode, Matrix `/sync`), so they do not need
   inbound ports and work on the current IPv6-only host.

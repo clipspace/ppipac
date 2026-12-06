@@ -36,6 +36,7 @@ import {
   selectedPollOptions,
   SOURCE_META,
   sourceLabel,
+  supportsInteractiveLogin,
   supportsUserMode,
   threadReplies,
   toggleReaction,
@@ -485,15 +486,26 @@ describe("sign-in modes", () => {
   it("marks sources without user mode and self-bot risks", () => {
     const telegram = DEFAULT_SOURCES.find((source) => source.id === "telegram")!;
     const discord = DEFAULT_SOURCES.find((source) => source.id === "discord")!;
+    const instagram = DEFAULT_SOURCES.find(
+      (source) => source.id === "instagram",
+    )!;
     const facebook = DEFAULT_SOURCES.find((source) => source.id === "facebook")!;
     expect(supportsUserMode(telegram.credential_fields)).toBe(true);
+    expect(supportsUserMode(instagram.credential_fields)).toBe(true);
     expect(supportsUserMode(facebook.credential_fields)).toBe(false);
+    expect(fieldsForMode(instagram.credential_fields, "user").map((f) => f.name)).toEqual([
+      "username",
+      "password",
+    ]);
     expect(requiresRiskAcknowledgement("discord", "user")).toBe(true);
+    expect(requiresRiskAcknowledgement("instagram", "user")).toBe(true);
     expect(requiresRiskAcknowledgement("discord", "bot")).toBe(false);
     expect(requiresRiskAcknowledgement("telegram", "user")).toBe(false);
     expect(discord.credential_fields.some((field) => field.when === "user")).toBe(
       true,
     );
+    expect(supportsInteractiveLogin("instagram")).toBe(true);
+    expect(supportsInteractiveLogin("facebook")).toBe(false);
   });
 
   it("keeps the server's when tag when normalizing fields", () => {

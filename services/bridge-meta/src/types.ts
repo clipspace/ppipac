@@ -36,6 +36,18 @@ export interface Capabilities {
 export interface MetaCredentials {
   /** ppipac user that owns the account. Supplied at start when available. */
   user_id: string | null;
+  /**
+   * `bot` is the Graph API integration (Page/Instagram professional account).
+   * `user` signs in as the person's own account through the private mobile
+   * API, like Beeper. Missing mode means `bot` for older stored accounts.
+   */
+  mode: "bot" | "user";
+  /** Instagram login name for `user` mode. */
+  username: string | null;
+  /** Instagram password. Required until the server has stored a session. */
+  password: string | null;
+  /** Serialized `instagram-private-api` state (cookies + device). */
+  session: string | null;
   app_id: string | null;
   app_secret: string;
   verify_token: string;
@@ -334,4 +346,5 @@ export type BridgeErrorCode =
   | "not_found"
   | "bridge_unavailable"
   | "unsupported_capability"
+  | "login_not_supported"
   | "internal_error";

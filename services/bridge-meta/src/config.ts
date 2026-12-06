@@ -24,6 +24,11 @@ export interface MetaConfig {
   graphRequestTimeoutMs: number;
   mediaDownloadTimeoutMs: number;
   maxMediaBytes: number;
+  /**
+   * How often an Instagram `user` session polls the direct inbox. The private
+   * API has no push channel in this build, so this is the message latency.
+   */
+  instagramPollIntervalMs: number;
   profileCacheTtlMs: number;
   resolveProfiles: boolean;
 }
@@ -229,6 +234,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): MetaConfig {
       50 * 1024 * 1024,
       1024,
       250 * 1024 * 1024,
+    ),
+    instagramPollIntervalMs: parseInteger(
+      "INSTAGRAM_POLL_INTERVAL_MS",
+      env["INSTAGRAM_POLL_INTERVAL_MS"],
+      5_000,
+      2_000,
+      60_000,
     ),
     profileCacheTtlMs: parseInteger(
       "PROFILE_CACHE_TTL_MS",

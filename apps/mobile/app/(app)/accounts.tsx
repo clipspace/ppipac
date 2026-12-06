@@ -28,6 +28,7 @@ import {
   sourceLabel,
   sourceMeta,
   SOURCE_IDS,
+  supportsInteractiveLogin,
   supportsUserMode,
   type AccountLoginFlow,
 } from "@/lib/beta";
@@ -182,7 +183,7 @@ export default function AccountsScreen() {
       );
       setRiskAccepted(false);
       if (
-        selected === "telegram" &&
+        supportsInteractiveLogin(selected) &&
         mode === "user" &&
         account.status === "connecting"
       ) {
@@ -546,7 +547,9 @@ export default function AccountsScreen() {
                   >
                     {login.phase === "error"
                       ? t("connections.login.retry")
-                      : t("connections.login.sendCode")}
+                      : loginAccount.source === "telegram"
+                        ? t("connections.login.sendCode")
+                        : t("auth.signIn")}
                   </Button>
                 ) : null}
 
@@ -557,10 +560,18 @@ export default function AccountsScreen() {
                         label={t("connections.login.code")}
                         value={loginCode}
                         onChangeText={setLoginCode}
-                        hint={t("connections.login.codeHint", {
-                          phone: loginPhone || "…",
-                        })}
-                        keyboardType="number-pad"
+                        {...(loginAccount.source === "telegram"
+                          ? {
+                              hint: t("connections.login.codeHint", {
+                                phone: loginPhone || "…",
+                              }),
+                            }
+                          : {})}
+                        keyboardType={
+                          loginAccount.source === "telegram"
+                            ? "number-pad"
+                            : "default"
+                        }
                         autoCapitalize="none"
                         autoCorrect={false}
                         editable={!loginBusy}

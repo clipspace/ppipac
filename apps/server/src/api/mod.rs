@@ -1843,7 +1843,7 @@ async fn run_account_login(
         .get_bridge_account(user.id, id)
         .await?
         .ok_or_else(|| AppError::account_not_found("account not found"))?;
-    if account.source != Source::Telegram {
+    if !matches!(account.source, Source::Telegram | Source::Instagram) {
         return Err(AppError::conflict_code(
             "login_not_supported",
             "this source has no interactive login",
@@ -7209,6 +7209,85 @@ mod tests {
             .json(json_request(
                 Method::POST,
                 &format!("/api/v1/accounts/{bot_id}/login/start"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "login_not_supported");
+    }
+
+    #[tokio::test]
+    async fn instagram_user_credentials_require_a_username_and_password() {
+        let server = TestServer::new().await;
+        let (token, _user) = register_encrypted_unlocked(&server, "nadia").await;
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({
+                    "source": "instagram",
+                    "credentials": {"mode": "user", "username": "me"},
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], "bad_request");
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.to_lowercase().contains("password")),
+            "{body}"
+        );
+
+        // A user session needs no Graph app id, secret or verify token.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({
+                    "source": "instagram",
+                    "credentials": {
+                        "mode": "user",
+                        "username": "me",
+                        "password": "hunter2",
+                    },
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+
+    #[tokio::test]
+    async fn instagram_bot_mode_has_no_interactive_login() {
+        let server = TestServer::new().await;
+        let (token, _user) = register_encrypted_unlocked(&server, "ozan").await;
+
+        let (status, created) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({
+                    "source": "instagram",
+                    "credentials": {
+                        "access_token": "ig-token",
+                        "ig_user_id": "1789",
+                        "app_secret": "app-secret",
+                    },
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let account_id = created["id"].as_str().expect("id");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/start"),
                 &json!({}),
                 Some(&token),
             ))

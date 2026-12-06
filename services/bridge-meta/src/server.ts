@@ -30,6 +30,7 @@ import {
 import {
   parseDeleteRequest,
   parseEditRequest,
+  parseLoginBody,
   parsePollCloseRequest,
   parseReactRequest,
   parseReadRequest,
@@ -284,6 +285,32 @@ export function buildServer(
       const accountId = requireUuid(request.params.accountId, "accountId");
       const body = parseStartRequest(request.body, config);
       return manager.start(accountId, body);
+    },
+  );
+
+  app.post<{ Params: AccountParams }>(
+    "/accounts/:accountId/login/start",
+    async (request) => {
+      const accountId = requireUuid(request.params.accountId, "accountId");
+      const body = parseLoginBody(request.body, config);
+      return manager.loginStart(accountId, body.credentials, body.source);
+    },
+  );
+
+  app.post<{ Params: AccountParams }>(
+    "/accounts/:accountId/login/verify",
+    async (request) => {
+      const accountId = requireUuid(request.params.accountId, "accountId");
+      const body = parseLoginBody(request.body, config);
+      return manager.loginVerify(
+        accountId,
+        body.credentials,
+        {
+          ...(body.code === null ? {} : { code: body.code }),
+          ...(body.password === null ? {} : { password: body.password }),
+        },
+        body.source,
+      );
     },
   );
 

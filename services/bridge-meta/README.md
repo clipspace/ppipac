@@ -1,14 +1,15 @@
 # @ppipac/bridge-meta
 
-Standalone sidecar that owns the **official Meta Graph API** connections for
-ppipac:
+Standalone sidecar that owns the Meta connections for ppipac:
 
-- Facebook Messenger Pages
+- Facebook Messenger Pages (official Graph API)
 - Instagram Messaging for professional accounts linked to a Facebook Page
+  (official Graph API)
+- Instagram DMs for a person's own account (private mobile API, `mode: "user"`)
 
 It speaks the beta internal protocol from `docs/BETA-CONTRACT.md` over loopback
 HTTP and is never exposed to browsers. Meta reaches only the `/webhook` route
-through a reverse proxy.
+through a reverse proxy; user-mode accounts do not use webhooks at all.
 
 - Runtime: Node.js 20.19, TypeScript strict, Fastify 5
 - Default port: `3102` (`BRIDGE_META_URL`)
@@ -81,9 +82,29 @@ Capabilities advertised to the server: `text`, `media`, `attachments`,
    `GET /{page-id}?fields=instagram_business_account{id,username,name}`.
 5. Use a token that has `instagram_manage_messages` access.
 
-> **Personal Instagram DMs are not available through the official API.** Only
-> Instagram professional accounts linked to a Facebook Page can use Instagram
-> Messaging. Do not show a “connect personal Instagram” option.
+> **This section is the professional/Graph path only.** Personal Instagram DMs
+> are not available through the official API, so they use
+> `mode: "user"` instead (see below). The two paths coexist: Graph accounts
+> receive webhooks, user sessions poll.
+
+### 3b. Personal Instagram (user session)
+
+No Meta app is needed. Store `{"mode":"user","username":"…","password":"…"}` as
+the account credentials and either start the account (the bridge signs in) or
+call `login/start` to handle 2FA interactively. Capabilities differ from the
+Graph path:
+
+| Feature | User session |
+| --- | --- |
+| Text, photos, videos, voice notes | yes |
+| Delete for everyone | yes |
+| Read receipts | yes |
+| Reactions, edits, typing, polls, threads | no |
+| Realtime | no — inbox polled every 5 s |
+| Ban risk | the private API is unofficial and can trigger a checkpoint |
+
+`INSTAGRAM_POLL_INTERVAL_MS` (2 000–60 000, default 5 000) controls latency and
+request volume.
 
 ### 4. Webhook
 
@@ -165,10 +186,11 @@ Facebook Messenger:
 }
 ```
 
-Instagram:
+Instagram professional account (`mode: "bot"`, the default):
 
 ```json
 {
+  "mode": "bot",
   "app_id": "1234567890",
   "app_secret": "…",
   "verify_token": "…",
@@ -179,6 +201,28 @@ Instagram:
   "resolve_profiles": true
 }
 ```
+
+Instagram user session (`mode: "user"`, like signing in on a phone):
+
+```json
+{
+  "mode": "user",
+  "username": "yourhandle",
+  "password": "…",
+  "session": "{\"cookies\":[…]}"
+}
+```
+
+`session` is the `ig.state.serialize()` blob. It is absent until the first
+interactive sign-in (`POST /accounts/:id/login/start|verify`), which uses the
+password and returns a new serialized session for the server to store. A
+normal start only deserializes that session: the bridge deliberately does not
+sign in with the password behind your back, because it could not persist the
+result and every lock/unlock would look like a new device to Instagram. The
+password stays in the server vault so the sign-in step can be repeated when the
+session expires. User mode never uses Graph tokens, `verify_token` or webhooks:
+incoming DMs are polled from the direct inbox (`INSTAGRAM_POLL_INTERVAL_MS`,
+default 5 s).
 
 Optional fields:
 
@@ -234,7 +278,15 @@ Routes:
 | POST | `/accounts/:accountId/react` | Add/remove reaction |
 | POST | `/accounts/:accountId/vote` | Local poll no-op (`synced_to_meta:false`) |
 | POST | `/accounts/:accountId/poll/close` | Close the local bridge poll |
+| POST | `/accounts/:accountId/login/start` | Start an Instagram user sign-in |
+| POST | `/accounts/:accountId/login/verify` | Submit a 2FA code or checkpoint code |
 | POST | `/accounts/:accountId/logout` | Stop and drop in-memory credentials |
+
+The `login/*` routes take `{ "source": "instagram", "credentials": {…} }` and
+reply with `{ "state": "code_sent" | "connected" | "code_invalid" | "error",
+"detail": "…" }`. On `connected` the body also carries a replacement
+`credentials` blob with the serialized session. They return `409
+login_not_supported` for Facebook, or for Instagram `bot` accounts.
 
 Errors use `{ "error": { "code": "…", "message": "…" } }`. New code:
 `unsupported_capability` (`409`). All account routes fail closed when
@@ -437,7 +489,8 @@ MOCK_BRIDGES=0
 Optional tuning: `EVENT_RETRY_ATTEMPTS`, `EVENT_CONCURRENCY`,
 `EVENT_QUEUE_LIMIT`, `SERVER_REQUEST_TIMEOUT_MS`, `EVENT_REQUEST_TIMEOUT_MS`,
 `GRAPH_REQUEST_TIMEOUT_MS`, `MEDIA_DOWNLOAD_TIMEOUT_MS`, `MAX_MEDIA_BYTES`,
-`PROFILE_CACHE_TTL_MS`, `RESOLVE_PROFILES`.
+`PROFILE_CACHE_TTL_MS`, `RESOLVE_PROFILES`, `INSTAGRAM_POLL_INTERVAL_MS`
+(user-mode inbox poll, default 5 000 ms).
 
 ---
 

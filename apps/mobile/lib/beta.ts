@@ -344,22 +344,33 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
       mentions: true,
     }),
     credential_fields: [
-      field("page_id", "Professional account ID", "text", {
+      MODE_FIELD,
+      field("access_token", "Access token", "password", {
+        when: "bot",
+        placeholder: "EAAG…",
+        help: "Meta Graph API token with instagram_manage_messages.",
+      }),
+      field("ig_user_id", "Professional account ID", "text", {
+        when: "bot",
         placeholder: "1784…",
         help: "The Instagram professional account linked to your Meta app.",
       }),
-      field("access_token", "Page access token", "password", {
-        placeholder: "EAAG…",
-        help: "Needs instagram_basic, instagram_manage_messages and pages_messaging.",
-      }),
       field("app_secret", "App secret", "password", {
-        required: false,
-        help: "Optional, for webhook signature verification.",
+        when: "bot",
+        help: "Used to verify webhook payloads.",
+      }),
+      field("username", "Instagram username", "text", {
+        when: "user",
+        help: "Your own account, like signing in on a phone. No password leaves your server.",
+      }),
+      field("password", "Password", "password", {
+        when: "user",
+        help: "Stored encrypted; used to sign in again after a restart. Instagram may ask for a two-factor code once.",
       }),
     ],
     docs_url: null,
     limit:
-      "Instagram DMs require a Meta app, a professional account and app review. Threads, edits and native polls are not exposed by the API. Signing in as your own account is not available yet.",
+      "User mode signs in as your own account through Instagram's private mobile API: text, media, voice notes, deletes and read receipts work, but edits, reactions, typing, polls and threads do not. It is unofficial and can get the account limited or banned. Bot mode needs a Meta app and app review.",
     partial: ["reactions", "replies", "deletes", "attachments", "voice", "mentions"],
   },
   facebook: {
@@ -419,7 +430,21 @@ export const DEFAULT_SIGN_IN_MODE: SignInMode = "bot";
 const UNOFFICIAL_USER_SOURCES: ReadonlySet<Source> = new Set<Source>([
   "slack",
   "discord",
+  "instagram",
 ]);
+
+/**
+ * Sources whose `user` mode finishes with a code or password conversation:
+ * Telegram (login code + 2FA) and Instagram (password + 2FA/challenge).
+ */
+const INTERACTIVE_LOGIN_SOURCES: ReadonlySet<Source> = new Set<Source>([
+  "telegram",
+  "instagram",
+]);
+
+export function supportsInteractiveLogin(source: Source): boolean {
+  return INTERACTIVE_LOGIN_SOURCES.has(source);
+}
 
 /** True when the source advertises at least one user-mode credential field. */
 export function supportsUserMode(fields: CredentialField[]): boolean {

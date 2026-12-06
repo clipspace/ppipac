@@ -23,6 +23,7 @@ import {
   fieldsForMode,
   initialCredentialValues,
   requiresRiskAcknowledgement,
+  supportsInteractiveLogin,
   supportsUserMode,
   validateAccountForm,
   type AccountFormErrors,
@@ -588,7 +589,7 @@ function ConnectDialog({
       // Do not keep credentials in memory after the server accepted them.
       setValues(initialCredentialValues(current));
       if (
-        current.id === "telegram" &&
+        supportsInteractiveLogin(current.id) &&
         mode === "user" &&
         account.status === "connecting"
       ) {
@@ -743,10 +744,12 @@ function ConnectDialog({
           {login.phase === "start" || login.phase === "error" ? (
             <Button variant="primary" onClick={() => void startLogin()} disabled={loginBusy}>
               {loginBusy
-                ? t("connections.login.sendingCode")
+                ? t("auth.signingIn")
                 : login.phase === "error"
                   ? t("connections.login.retry")
-                  : t("connections.login.sendCode")}
+                  : source.id === "telegram"
+                    ? t("connections.login.sendCode")
+                    : t("auth.signIn")}
             </Button>
           ) : null}
 
@@ -756,9 +759,13 @@ function ConnectDialog({
                 <Field
                   label={t("connections.login.code")}
                   htmlFor={`login-code-${source.id}`}
-                  hint={t("connections.login.codeHint", {
-                    phone: loginPhone || "…",
-                  })}
+                  {...(source.id === "telegram"
+                    ? {
+                        hint: t("connections.login.codeHint", {
+                          phone: loginPhone || "…",
+                        }),
+                      }
+                    : {})}
                 >
                   <input
                     id={`login-code-${source.id}`}
@@ -766,7 +773,7 @@ function ConnectDialog({
                     onChange={(event) => setLoginCode(event.target.value)}
                     className={inputClass}
                     autoComplete="one-time-code"
-                    inputMode="numeric"
+                    inputMode={source.id === "telegram" ? "numeric" : "text"}
                     spellCheck={false}
                     autoFocus
                   />

@@ -92,8 +92,8 @@ feature-count race.
 | **Discord** | `services/bridge-chat/src/adapters/discord.ts`, gateway loop, native poll normalization, thread-channel mapping. | No. Same missing service entrypoint and server routes. | **Partial** | Adapter is not wired; server API and thread/poll UI are missing. |
 | **Slack** | `services/bridge-chat/src/adapters/slack.ts`, Socket Mode, Block Kit local polls, thread timestamps. | No. Same missing service entrypoint and server routes. | **Partial** | Adapter is not wired; no native poll API; no typing. |
 | **Matrix** | Shared bridge-chat source/capability types and config only. No `adapters/matrix.ts`. | No. | **Planned** | Client-server sync adapter, media, and E2E room handling are not built. |
-| **Instagram** | `services/bridge-meta` has auth/errors/types/validation only. No Graph client, webhook server, or adapter. | No. | **Planned** | Meta app, professional account, app review, webhook verification, 24-hour window. |
-| **Facebook** | Same Meta scaffold. No Page adapter or webhook server. | No. | **Planned** | Meta app, Page token, app review, webhook verification, 24-hour window. |
+| **Instagram** | `services/bridge-meta` with a Graph adapter and webhook ingress for professional accounts, plus `instagram-user/` (private mobile API, interactive 2FA, polled DMs) for personal accounts. | Yes for personal accounts (`mode: "user"`, username/password). Graph mode still needs a Meta app and app review. | **Supported** (user mode, with ban-risk caveat) | Private API is unofficial; no realtime, reactions, edits, typing or polls. Graph mode needs a public IPv4 webhook. |
+| **Facebook** | `services/bridge-meta` Page adapter and webhook ingress. No password/user-session client: the maintained forks relay the password to a third party. | Only with an official Page token. | **Partial** (bot only) | Meta app, Page token, app review, webhook verification, public IPv4; no vetted user-session client. |
 
 The foundation server models already define `Source`, `Capabilities`,
 `BridgeAccount`, and `Poll` in `apps/server/src/models/mod.rs`. The public router
@@ -253,6 +253,12 @@ docs must show.
 - A Meta app, a professional Instagram account or Facebook Page, permissions,
   and app review are required for production. This is a policy gate, not a code
   toggle.
+- Instagram `user` mode signs in as the person (`instagram-private-api`), which
+  is how Beeper does it. It needs no webhook (DMs are polled) but is unofficial,
+  has no realtime, reactions, edits, typing or polls, and can trigger a
+  checkpoint/ban. Facebook has no vetted equivalent in this build: the popular
+  password-login forks upload the password to a third-party server, so ppipac
+  does not offer one.
 - **Native DM/story polls are not available through the official APIs.** Local
   poll cards are the only option. A story poll is a separate Stories surface and
   is not a DM poll.

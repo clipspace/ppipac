@@ -27,7 +27,21 @@ export const MODE_FIELD_NAME = "mode";
 const UNOFFICIAL_USER_SOURCES: ReadonlySet<SourceId> = new Set<SourceId>([
   "slack",
   "discord",
+  "instagram",
 ]);
+
+/**
+ * Sources whose `user` mode completes with a code/password conversation:
+ * Telegram (login code + 2FA) and Instagram (password + 2FA/challenge).
+ */
+export const INTERACTIVE_LOGIN_SOURCES: ReadonlySet<SourceId> = new Set<SourceId>([
+  "telegram",
+  "instagram",
+]);
+
+export function supportsInteractiveLogin(id: SourceId): boolean {
+  return INTERACTIVE_LOGIN_SOURCES.has(id);
+}
 
 /** True when the source advertises at least one user-mode credential field. */
 export function supportsUserMode(definition: SourceDefinition): boolean {
