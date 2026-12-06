@@ -34,6 +34,7 @@ import { capabilityLimitations } from "@/lib/capabilities";
 import { formatBytes } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { mediaKindForFile } from "@/lib/media";
+import { usePreferences } from "@/lib/use-preferences";
 
 export interface ComposerSendInput {
   text: string;
@@ -143,6 +144,8 @@ export function Composer({
   onTyping,
 }: ComposerProps) {
   const { t } = useI18n();
+  const preferences = usePreferences();
+  const voiceNotesAllowed = preferences["messaging.send_voice_notes"] !== false;
   const [text, setText] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [kindOverride, setKindOverride] = useState<MediaKind | null>(null);
@@ -704,7 +707,7 @@ export function Composer({
                 </>
               ) : null}
 
-              {capabilities.voice ? (
+              {capabilities.voice && voiceNotesAllowed ? (
                 <button
                   type="button"
                   onClick={startVoiceRecording}

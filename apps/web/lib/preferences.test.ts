@@ -10,10 +10,12 @@ import {
 } from "@ppipac/contracts";
 
 import {
+  mentionsUsername,
   mergePreferences,
   PREFERENCE_ENUM_OPTIONS,
   PREFERENCE_GROUPS,
   preferenceDisabledByIncognito,
+  shouldShowInAppNotification,
 } from "./preferences";
 
 function preferences(patch: Partial<UserPreferences>): UserPreferences {
@@ -181,5 +183,43 @@ describe("PREFERENCE_ENUM_OPTIONS", () => {
       expect(options, key).toContain(PREFERENCE_DEFAULTS[key]);
       expect(new Set(options).size, key).toBe(options.length);
     }
+  });
+});
+
+describe("notification mode", () => {
+  it("matches a whole @username and ignores longer names", () => {
+    expect(mentionsUsername("hey @ann, look", "ann")).toBe(true);
+    expect(mentionsUsername("hey @anna, look", "ann")).toBe(false);
+    expect(mentionsUsername("mail ann@example.com", "ann")).toBe(false);
+    expect(mentionsUsername("@Ann", "ann")).toBe(true);
+  });
+
+  it("respects all, mentions and none", () => {
+    expect(shouldShowInAppNotification(preferences({}), "hello", "ann")).toBe(true);
+    expect(
+      shouldShowInAppNotification(preferences({ "notifications.mode": "none" }), "hello", "ann"),
+    ).toBe(false);
+    expect(
+      shouldShowInAppNotification(
+        preferences({ "notifications.mode": "mentions" }),
+        "hello",
+        "ann",
+      ),
+    ).toBe(false);
+    expect(
+      shouldShowInAppNotification(
+        preferences({ "notifications.mode": "mentions" }),
+        "hi @ann",
+        "ann",
+      ),
+    ).toBe(true);
+    // Without a known username the mention mode stays quiet.
+    expect(
+      shouldShowInAppNotification(
+        preferences({ "notifications.mode": "mentions" }),
+        "hi @ann",
+        null,
+      ),
+    ).toBe(false);
   });
 });

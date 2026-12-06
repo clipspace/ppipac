@@ -38,6 +38,8 @@ import {
   sortMessages,
   upsertMessage,
 } from "@/lib/message-store";
+import { shouldShowInAppNotification } from "@/lib/preferences";
+import { usePreferences } from "@/lib/use-preferences";
 import { formatRelativeTime, messageSnippet } from "@/lib/format";
 import { formatDueTime } from "@/lib/scheduling";
 import type { RealtimeEvent } from "@/lib/ws";
@@ -84,6 +86,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   const { accountForChat, capabilitiesForChat } = useConnections();
   const { pushToast } = useToast();
   const router = useRouter();
+  const preferences = usePreferences();
 
   const [chats, setChats] = useState<Chat[]>([]);
   const [chatsLoading, setChatsLoading] = useState(true);
@@ -1010,7 +1013,16 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           // In-app notification for another conversation, while the app is open.
           if (!isActive && message.direction === "incoming") {
             const chat = chatsRef.current.find((entry) => entry.id === message.chat_id);
-            if (chat && !chat.muted && document.visibilityState === "visible") {
+            if (
+              chat &&
+              !chat.muted &&
+              document.visibilityState === "visible" &&
+              shouldShowInAppNotification(
+                preferences,
+                message.text,
+                user?.username,
+              )
+            ) {
               pushToast({
                 message: `${chat.title}: ${messageSnippet(message)}`,
                 tone: "info",
@@ -1169,10 +1181,12 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     markRead,
     loadChats,
     user?.id,
+    user?.username,
     pushToast,
     updateMessage,
     applyPoll,
     router,
+    preferences,
   ]);
 
   useEffect(() => {

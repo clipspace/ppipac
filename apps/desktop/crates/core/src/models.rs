@@ -85,11 +85,8 @@ pub fn default_preferences() -> UserPreferences {
 pub const PENDING_PREFERENCES: &[&str] = &[
     "archive.keep_deleted",
     "archive.keep_view_once",
-    "archive.confirm_reveal",
     "media.auto_download",
     "media.save_to_device",
-    "messaging.send_voice_notes",
-    "notifications.mode",
     "notifications.sound",
     "notifications.vibration",
     "system.auto_lock_minutes",

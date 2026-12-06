@@ -81,6 +81,7 @@ import type {
 import { formatFullTimestamp, messageSnippet } from "@/lib/format";
 import { formatDueTime } from "@/lib/scheduling";
 import { useDraft } from "@/lib/local-prefs";
+import { usePreferences } from "@/lib/use-preferences";
 
 function optimisticMessage(
   chatId: string,
@@ -154,6 +155,8 @@ export default function ConversationScreen() {
   const { accounts } = useAccounts();
   const { sources } = useSources();
   const { draft, setDraft } = useDraft(chatId);
+  const preferences = usePreferences();
+  const confirmReveal = preferences["archive.confirm_reveal"] !== false;
   const listRef = useRef<FlashListRef<ConversationItem>>(null);
   const [replyTo, setReplyTo] = useState<BetaMessage | null>(null);
   const [editing, setEditing] = useState<BetaMessage | null>(null);
@@ -845,11 +848,25 @@ export default function ConversationScreen() {
 
   const revealForRow = useCallback(
     (message: BetaMessage) => {
-      void revealMessage(message).catch((cause: unknown) =>
-        setError(describeError(cause)),
+      const reveal = () => {
+        void revealMessage(message).catch((cause: unknown) =>
+          setError(describeError(cause)),
+        );
+      };
+      if (!confirmReveal) {
+        reveal();
+        return;
+      }
+      Alert.alert(
+        "Reveal archived content?",
+        "This message was deleted or meant to be viewed once. Revealing keeps it visible in this conversation.",
+        [
+          { text: "Cancel", style: "cancel" },
+          { text: "Reveal", onPress: reveal },
+        ],
       );
     },
-    [revealMessage],
+    [confirmReveal, revealMessage],
   );
 
   const renderItem = useCallback(

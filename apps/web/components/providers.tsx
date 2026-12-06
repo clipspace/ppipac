@@ -41,6 +41,7 @@ import {
   writeStoredSession,
 } from "@/lib/storage";
 import { translate, useI18n, type TranslationKey } from "@/lib/i18n";
+import { resetPreferencesCache } from "@/lib/use-preferences";
 import { ToastProvider, useToast } from "@/components/ui/toast";
 import { InstanceProvider } from "@/components/instance-provider";
 import { RealtimeProvider } from "@/components/realtime-provider";
@@ -596,6 +597,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     clearLocal();
     commit(SIGNED_OUT);
+    resetPreferencesCache();
   }, [clearLocal, commit]);
 
   const kekSource = useMemo<"pin" | "password" | null>(() => {

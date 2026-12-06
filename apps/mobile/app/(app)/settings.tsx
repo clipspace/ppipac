@@ -42,6 +42,7 @@ import {
   type PreferenceOptionValue,
 } from "@/lib/preferences";
 import { useRealtime } from "@/lib/realtime";
+import { queryClient, queryKeys } from "@/lib/query";
 import { readLastSyncedAt } from "@/lib/settings";
 import { useAccounts } from "@/lib/use-beta";
 import { colors, fonts } from "@/lib/theme";
@@ -250,6 +251,7 @@ export default function SettingsScreen() {
     try {
       const next = await api.updatePreferences(patch);
       setPreferences((live) => (live ? { ...live, ...next } : next));
+      await queryClient.invalidateQueries({ queryKey: queryKeys.preferences });
     } catch {
       setPreferences((live) => {
         if (!live) return live;

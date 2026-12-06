@@ -129,11 +129,8 @@ export const PREFERENCE_DEFAULTS: UserPreferences = {
 export const PREFERENCE_PENDING = [
   "archive.keep_deleted",
   "archive.keep_view_once",
-  "archive.confirm_reveal",
   "media.auto_download",
   "media.save_to_device",
-  "messaging.send_voice_notes",
-  "notifications.mode",
   "notifications.sound",
   "notifications.vibration",
   "system.auto_lock_minutes",
@@ -141,7 +138,12 @@ export const PREFERENCE_PENDING = [
   "system.update_channel",
 ] as const satisfies readonly PreferenceKey[];
 
-/** Enforced today: receipts/typing/incognito, polls, scheduler and rules. */
+/**
+ * Enforced today: receipts/typing/incognito, polls, scheduler, rules, the
+ * voice-note gate in the web and mobile composers, the reveal confirmation in
+ * the web, mobile and desktop clients, and `notifications.mode` (the server
+ * gates ntfy push, the web client gates its in-app toast).
+ */
 export const PREFERENCE_ENFORCED: readonly PreferenceKey[] = PREFERENCE_KEYS.filter(
   (key) => !(PREFERENCE_PENDING as readonly PreferenceKey[]).includes(key),
 );

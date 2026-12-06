@@ -27,6 +27,7 @@ import { IconButton, TextButton } from "./ui/button";
 import { Notice } from "./ui/notice";
 import { ScheduleSheet } from "./schedule-sheet";
 import type { BetaMessage, BetaMessageCreate } from "@/lib/types";
+import { usePreferences } from "@/lib/use-preferences";
 
 interface ComposerProps {
   replyTo: BetaMessage | null;
@@ -73,6 +74,8 @@ export function Composer({
 }: ComposerProps) {
   const insets = useSafeAreaInsets();
   const { t } = useI18n();
+  const preferences = usePreferences();
+  const voiceNotesAllowed = preferences["messaging.send_voice_notes"] !== false;
   const [text, setText] = useState("");
   const [staged, setStaged] = useState<Staged | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -109,7 +112,7 @@ export function Composer({
     !editing?.deleted;
   const canPhoto = supports(capabilities, "media");
   const canFile = supports(capabilities, "attachments");
-  const canVoice = supports(capabilities, "voice");
+  const canVoice = supports(capabilities, "voice") && voiceNotesAllowed;
   const canAttach = canPhoto || canFile || canVoice;
   const canPoll = canCreatePoll(capabilities) && !editing;
 

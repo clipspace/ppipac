@@ -44,6 +44,7 @@ export const queryKeys = {
   sources: ["sources"] as const,
   scheduled: ["scheduled"] as const,
   reminders: ["reminders"] as const,
+  preferences: ["preferences"] as const,
 };
 
 export const queryClient = new QueryClient({

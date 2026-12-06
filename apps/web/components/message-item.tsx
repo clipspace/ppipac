@@ -9,6 +9,7 @@ import { ReactionPicker } from "@/components/reaction-picker";
 import { ScheduleMenu } from "@/components/schedule-menu";
 import { useToast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm";
 import { Modal } from "@/components/ui/dialog";
 import {
   AlertIcon,
@@ -29,6 +30,7 @@ import { messagePoll, messageThreadId } from "@/lib/beta";
 import { SOURCE_LABELS } from "@/lib/capabilities";
 import { formatFullTimestamp, formatTime, linkify, messageSnippet } from "@/lib/format";
 import { isOptimisticId } from "@/lib/message-store";
+import { usePreferences } from "@/lib/use-preferences";
 
 interface MessageItemProps {
   message: Message;
@@ -89,9 +91,12 @@ export function MessageItem({
   highlighted = false,
 }: MessageItemProps) {
   const { pushToast } = useToast();
+  const preferences = usePreferences();
+  const confirmReveal = preferences["archive.confirm_reveal"] !== false;
   const [menuOpen, setMenuOpen] = useState(false);
   const [remindOpen, setRemindOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [revealConfirmOpen, setRevealConfirmOpen] = useState(false);
   const [deleting, setDeleting] = useState<"me" | "everyone" | null>(null);
   const [revealing, setRevealing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -182,6 +187,14 @@ export function MessageItem({
     }
   }
 
+  function requestReveal() {
+    if (confirmReveal) {
+      setRevealConfirmOpen(true);
+      return;
+    }
+    void handleReveal();
+  }
+
   return (
     <li
       id={`message-${message.id}`}
@@ -224,7 +237,7 @@ export function MessageItem({
             variant="quiet"
             size="sm"
             className="mt-1 -ml-2"
-            onClick={handleReveal}
+            onClick={requestReveal}
             disabled={revealing}
           >
             <EyeIcon className="h-3.5 w-3.5" />
@@ -546,6 +559,16 @@ export function MessageItem({
           {error}
         </p>
       ) : null}
+
+      <ConfirmDialog
+        open={revealConfirmOpen}
+        onClose={() => setRevealConfirmOpen(false)}
+        title="Reveal archived content?"
+        description="This message was deleted or meant to be viewed once. Revealing keeps it visible in this conversation."
+        confirmLabel="Reveal"
+        tone="default"
+        onConfirm={handleReveal}
+      />
 
       <Modal
         open={deleteOpen}

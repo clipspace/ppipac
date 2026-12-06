@@ -31,6 +31,7 @@ import {
   PREFERENCE_GROUPS,
   preferenceDisabledByIncognito,
 } from "@/lib/preferences";
+import { announcePreferencesChanged } from "@/lib/use-preferences";
 
 type LoadState = "loading" | "ready" | "error";
 
@@ -120,6 +121,7 @@ export function PreferencesPanel() {
             }
             return merged;
           });
+          announcePreferencesChanged();
         }
       } catch (cause) {
         pending.current.delete(key);

@@ -2625,6 +2625,15 @@ impl App {
                 Task::none()
             }
             Message::RequestConfirm(confirm) => {
+                if let Confirm::Reveal {
+                    message_id,
+                    view_once,
+                } = &confirm
+                {
+                    if !preference_flag(&self.preferences, "archive.confirm_reveal", true) {
+                        return self.reveal_message(message_id.clone(), *view_once);
+                    }
+                }
                 self.confirm = Some(confirm);
                 Task::none()
             }
@@ -4385,6 +4394,15 @@ fn activity_key(entry: &ChatWithLastMessage) -> &str {
         .unwrap_or("")
 }
 
+/// Read a boolean preference from the flat server map, falling back to the
+/// contract default when the key is missing or has the wrong type.
+fn preference_flag(preferences: &UserPreferences, key: &str, fallback: bool) -> bool {
+    preferences
+        .get(key)
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(fallback)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4443,5 +4461,15 @@ mod tests {
         remove_saved_row(&mut messages, &mut none, "m2");
         assert!(messages.is_empty());
         assert_eq!(none, None);
+    }
+
+    #[test]
+    fn preference_flags_fall_back_to_the_contract_default() {
+        let mut prefs = UserPreferences::new();
+        assert!(preference_flag(&prefs, "archive.confirm_reveal", true));
+        prefs.insert("archive.confirm_reveal".to_owned(), serde_json::json!(false));
+        assert!(!preference_flag(&prefs, "archive.confirm_reveal", true));
+        prefs.insert("archive.confirm_reveal".to_owned(), serde_json::json!("no"));
+        assert!(preference_flag(&prefs, "archive.confirm_reveal", true));
     }
 }

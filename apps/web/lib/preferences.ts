@@ -134,3 +134,34 @@ export function preferenceDisabledByIncognito(
 ): boolean {
   return values["privacy.incognito"] === true && INCOGNITO_GATED_KEYS.includes(key);
 }
+
+/**
+ * Case-insensitive `@username` lookup for `notifications.mode: "mentions"`.
+ * The name must not continue into a longer word, so `@ann` does not match
+ * `@anna`, and an email address does not count as a mention.
+ */
+export function mentionsUsername(
+  text: string | null | undefined,
+  username: string | null | undefined,
+): boolean {
+  if (!text || !username) return false;
+  const escaped = username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[^\\w@])@${escaped}(?![\\w])`, "i").test(text);
+}
+
+/**
+ * Should an incoming message raise an in-app notification? Mirrors the server
+ * side of `notifications.mode`, which gates ntfy push. `mentions` is matched
+ * against this account's username; without a known username it stays quiet
+ * rather than guessing.
+ */
+export function shouldShowInAppNotification(
+  values: UserPreferences,
+  text: string | null | undefined,
+  username: string | null | undefined,
+): boolean {
+  const mode = values["notifications.mode"];
+  if (mode === "none") return false;
+  if (mode === "mentions") return mentionsUsername(text, username);
+  return true;
+}

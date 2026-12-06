@@ -66,7 +66,7 @@ A row is **Supported** only if bridge + server + client all exist. Adapter code 
 | Thumbnails | Preview before download | Server-side JPEG thumbnails, encrypted at rest | Supported | `apps/server/src/api/mod.rs` (media_thumbnail), `apps/server/src/storage/mod.rs` | no |
 | Upload progress | Progress bar | Web and mobile show upload percent; downloads show a spinner only | Partial | `apps/web/components/composer.tsx`, `apps/mobile/components/composer.tsx` | no |
 | Inline video playback | Play in the app | Web plays inline; mobile and desktop hand the file to the OS | Partial | `apps/web/components/media-view.tsx`, `apps/mobile/components/media-view.tsx` | no |
-| Voice recording | Hold-to-record, cancel, send | Web records with `MediaRecorder` (Opus/WebM, mp4 on Safari); mobile records with `expo-audio` (m4a/aac); desktop still has no recorder | Partial | `apps/web/components/composer.tsx` (`startVoiceRecording`), `apps/mobile/components/composer.tsx` (`startRecording`) | yes (`messaging.send_voice_notes`) |
+| Voice recording | Hold-to-record, cancel, send | Web records with `MediaRecorder` (Opus/WebM, mp4 on Safari); mobile records with `expo-audio` (m4a/aac); desktop still has no recorder. The record button is hidden when `messaging.send_voice_notes` is off | Partial | `apps/web/components/composer.tsx` (`startVoiceRecording`), `apps/mobile/components/composer.tsx` (`startRecording`) | yes (`messaging.send_voice_notes`, enforced in web and mobile) |
 | Voice playback | Seek, speed, duration | Web has seek + 1x/1.5x/2x; mobile and desktop open the system player (desktop cannot decode audio) | Partial | `apps/web/components/media-view.tsx`, `apps/mobile/components/voice-note.tsx`, `apps/desktop/crates/app/src/app/view.rs` | no |
 | Waveform | Real peaks, scrubbable | Server stores peaks only when a bridge sends them; web draws a fixed bar pattern, mobile hashes the media id, desktop needs `raw_metadata.waveform` | Partial | `apps/server/src/models/mod.rs` (waveform), `apps/web/components/media-view.tsx`, `apps/mobile/lib/beta.ts` (`waveformBars`), `apps/desktop/crates/app/src/app/view.rs` | no |
 | Transcription | On-device or opt-in | `GET /messages/:id/transcript` returns stored text only; no transcription engine and no bridge supplies text | Planned | `apps/server/src/api/mod.rs` (message_transcript), `services/whatsapp-bridge/README.md` | no (needs a model) |
@@ -128,7 +128,7 @@ A row is **Supported** only if bridge + server + client all exist. Adapter code 
 | In-app notification | Toast/banner while open | Web toast only when the tab is visible; mobile and desktop have none | Partial | `apps/web/components/workspace.tsx` | yes (`notifications.mode`) |
 | Unread badges | App badge, total unread | In-app counts only; no OS badge | Partial | `apps/web/components/chat-list.tsx`, `apps/mobile/components/chat-row.tsx` | no |
 | Per-chat mute effect | Suppresses alerts | Web suppresses its own toast for muted chats; nothing else exists to suppress | Partial | `apps/web/components/workspace.tsx`, `apps/web/components/details-drawer.tsx` | no (per-chat state) |
-| Mention-only mode | Alert only on mentions | Impossible today: no mention parsing | Planned | no mention code | yes (`notifications.mode`) |
+| Mention-only mode | Alert only on mentions | Server ntfy push and the web in-app toast both honor `mentions` by matching `@username`; mobile and desktop have no alert surface yet | Partial | `apps/server/src/notify.rs`, `apps/web/lib/preferences.ts` (`mentionsUsername`) | yes (`notifications.mode`, enforced) |
 | Quiet hours | Schedule silence | Not implemented | Planned | none | no (no key in 0.4.1) |
 | Sound / vibration | Per-device prefs | No alert sound anywhere; `expo-haptics` fires only for UI actions, never for an incoming message | Planned | `apps/mobile/lib/haptics.ts` | yes (`notifications.sound`, `notifications.vibration`) |
 | No content in payload | Privacy-safe push | The ntfy payload carries a 200-character preview, so content **is** in the push payload today; the web toast shows text in-app | Partial | `apps/server/src/notify.rs` (`preview`), `apps/web/components/workspace.tsx` | no |
@@ -167,7 +167,7 @@ A row is **Supported** only if bridge + server + client all exist. Adapter code 
 | Encryption at rest | Local-first encrypted store | Client-derived KEK/DEK; server holds the DEK only while unlocked | Supported | `apps/server/src/crypto`, `packages/client-core/src/vault.ts`, `docs/SECURITY.md` | no |
 | End-to-end encryption | E2E between users | Not implemented; the bridge and server see plaintext while unlocked | Blocked | `docs/SECURITY.md` | no |
 | Retain deleted messages | Recover deleted content | Soft delete always keeps the row; content hidden until reveal | Supported | `apps/server/src/storage/mod.rs` (mark_deleted), `apps/server/src/api/mod.rs` (reveal_message) | yes (`archive.keep_deleted`) |
-| Reveal on all clients | Owner restores content | Web, mobile, desktop all reveal text and media | Supported | `apps/web/components/message-item.tsx`, `apps/mobile/components/message-actions-sheet.tsx`, `apps/desktop/crates/app/src/app/mod.rs` | yes (`archive.confirm_reveal`, stored only) |
+| Reveal on all clients | Owner restores content | Web, mobile and desktop all reveal text and media; each asks for confirmation first unless `archive.confirm_reveal` is off | Supported | `apps/web/components/message-item.tsx`, `apps/mobile/app/(app)/chat/[id].tsx`, `apps/desktop/crates/app/src/app/mod.rs` | yes (`archive.confirm_reveal`, enforced in all three clients) |
 | Reveal audit log | Who revealed what, when | Only `revealed_at` on the message; no actor, no append-only record, no UI | Planned | `apps/server/src/storage/mod.rs` (mark_revealed) | no |
 | Purge / secure delete | Destroy a retained copy | No purge route or UI; deletion is retention by design | Planned | `apps/server/src/api/mod.rs` | no |
 | Ciphertext backup | Back up and restore | Documented as "back up ciphertext", but no export/import tool | Planned | `docs/SECURITY.md` | no |
@@ -202,7 +202,7 @@ A row is **Supported** only if bridge + server + client all exist. Adapter code 
 
 The registry in `apps/server/src/prefs.rs` is the single source of truth for key names, types, defaults and ranges. `packages/contracts/src/index.ts` mirrors it for clients, `GET/PATCH /api/v1/preferences` validates against it, and the web and mobile settings panels already render every entry. The registry holds **18 keys**, not the 19 in the release note: `privacy.presence` and `archive.reveal_scope` were dropped because nothing in the tree can enforce either, and `archive.confirm_reveal` was added. A client that sends one of the two missing keys gets `400 unknown preference`.
 
-Only six keys change behaviour today: read receipts, typing, incognito (partly), local polls, the scheduler and rules. Everything else is stored, validated and returned, but no layer reads it yet.
+Nine keys change behaviour today: read receipts, typing, incognito (partly), local polls, the scheduler, rules, the reveal confirmation, the voice-note gate and `notifications.mode`. Everything else is stored, validated and returned, but no layer reads it yet.
 
 | Key | Type | Default | Controls | Enforced by |
 | --- | --- | --- | --- | --- |
@@ -211,14 +211,14 @@ Only six keys change behaviour today: read receipts, typing, incognito (partly),
 | `privacy.incognito` | bool | `false` | Master switch over outbound receipts and typing | **server**, but only receipts and typing (there is no presence path to silence) |
 | `archive.keep_deleted` | bool | `true` | Keep an encrypted copy when a message is deleted | UI only (delete always retains today) |
 | `archive.keep_view_once` | bool | `true` | Archive view-once media on receipt | UI only (bridges always archive) |
-| `archive.confirm_reveal` | bool | `true` | Ask before revealing retained content | UI only (no client checks it; reveal is one click) |
+| `archive.confirm_reveal` | bool | `true` | Ask before revealing retained content | Web, mobile and desktop confirmation prompts |
 | `media.auto_download` | enum `never\|wifi\|always` | `wifi` | When clients fetch attachments automatically | UI only (clients fetch on open; no network-type check) |
 | `media.save_to_device` | bool | `false` | Save received media to the device gallery/files | UI only (web download link / mobile share only) |
-| `messaging.send_voice_notes` | bool | `true` | Offer the voice-note send path | UI only (web/mobile recorders are always shown; the gate is not enforced client-side yet) |
+| `messaging.send_voice_notes` | bool | `true` | Offer the voice-note send path | **Web and mobile composers** hide the record button when off; desktop has no recorder yet |
 | `messaging.local_polls` | bool | `true` | Offer ppipac-owned polls on sources without a poll API | **server** (poll create answers `403` when off) |
 | `messaging.scheduler` | bool | `true` | Offer scheduled send; reminders are not gated by it | **server** (scheduled-send create answers `403` when off) |
 | `messaging.rules` | bool | `true` | Offer the rules engine | **server** (rule evaluation is skipped when off) |
-| `notifications.mode` | enum `all\|mentions\|none` | `all` | Which messages may alert | **server** for ntfy push (`notify_incoming`); clients still do not filter toasts |
+| `notifications.mode` | enum `all\|mentions\|none` | `all` | Which messages may alert | **server** for ntfy push (`notify_incoming`) and the **web** in-app toast; mobile and desktop have no alert surface |
 | `notifications.sound` | bool | `true` | Play a sound for alerts | UI only |
 | `notifications.vibration` | bool | `true` | Vibrate on mobile alerts | UI only |
 | `system.auto_lock_minutes` | int `0..1440` | `15` | Idle minutes before the vault locks | UI only (server uses the `UNLOCK_IDLE_MINUTES` env) |
@@ -234,8 +234,8 @@ Keys in the release plan that are **not** in the registry:
 
 Two consequences for the release:
 
-1. A settings screen may ship the keys as **stored** values, but must label the "UI only" rows as not yet enforced. Shipping a toggle that silently does nothing is the exact failure mode this inventory is meant to prevent. As of 0.4.1 all three clients render every "UI only" row as a disabled control tagged `0.5.0`, driven by `PREFERENCE_PENDING` in `packages/contracts/src/index.ts` (mirrored in the desktop core), and the panels carry a one-line note that the value is saved but not applied yet.
-2. `privacy.incognito` is described as hiding read receipts and typing, which is exactly what it does; presence is not claimed. `archive.confirm_reveal` stays disabled until the three reveal buttons ask for confirmation in 0.5.0.
+1. A settings screen may ship the keys as **stored** values, but must label the "UI only" rows as not yet enforced. Shipping a toggle that silently does nothing is the exact failure mode this inventory is meant to prevent. Every remaining "UI only" row is rendered as a disabled control tagged `0.5.0`, driven by `PREFERENCE_PENDING` in `packages/contracts/src/index.ts` (mirrored in the desktop core), and the panels carry a one-line note that the value is saved but not applied yet.
+2. `privacy.incognito` is described as hiding read receipts and typing, which is exactly what it does; presence is not claimed. `archive.confirm_reveal`, `messaging.send_voice_notes` and `notifications.mode` are enforced and were removed from `PREFERENCE_PENDING` in 0.4.4.
 
 ## 3. Honest blockers
 
