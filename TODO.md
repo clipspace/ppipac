@@ -442,6 +442,10 @@ Graph integration for professional accounts).
   `curl -4`: health `0.4.0` on all three hosts, `/dl` 302, and the 0.4.0 APK
   over IPv4 matching
   `c40e071119a71c0a28cea0db6c69617b1f0339c5b7f110704798ba7fdae4b922`.
+- `app.solta.tech` is a temporary fresh alias on the same tunnel: the old
+  `ppipac`/`pipac` CNAME carried a 4 h TTL, so resolvers served the IPv6-only
+  answer for hours after the switch and IPv4-only phones failed to resolve.
+  Remove the alias once those caches have drained.
 
 Still open:
 

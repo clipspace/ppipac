@@ -137,6 +137,11 @@ same-origin `/api/*` by default.
 - Run `curl -4 https://<hostname>/api/v1/health` after any change. It must
   return `{"status":"ok"}`; a `520`/`521` means Cloudflare cannot reach the
   connector, and a `526` means the SSL mode expects an HTTPS origin.
+- Plan DNS changes ahead: the record this replaced had a 4-hour TTL, so
+  resolvers kept returning the old IPv6-only CNAME long after the switch and
+  clients without IPv6 saw "DNS address could not be found". `app.solta.tech`
+  exists as a fresh alias for exactly that window; drop it once the old TTLs
+  have expired everywhere.
 - Webhooks from the rules engine are restricted to public addresses by
   default; `WEBHOOK_ALLOW_PRIVATE=1` is a deliberate, risky opt-in.
 
