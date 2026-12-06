@@ -272,7 +272,7 @@ export const ru: Record<TranslationKey, string> = {
   "connections.modeBotHint": "Работает как бот. Видит только чаты, в которые его добавили.",
   "connections.modeUserHint": "Работает как вы и видит то же, что ваш аккаунт, как Beeper.",
   "connections.modeUnavailable": "Ваш аккаунт пока недоступен для этого источника. Используйте бота или API-токен.",
-  "connections.unofficialWarning": "Используется неофициальный API. Он может перестать работать без предупреждения, а Discord может забанить аккаунт.",
+  "connections.unofficialWarning": "Используется неофициальный API. Он может перестать работать без предупреждения, а платформа может ограничить или забанить аккаунт.",
   "connections.unofficialAcknowledge": "Я понимаю, что это может сломаться или привести к бану аккаунта.",
   "connections.acknowledgeRequired": "Подтвердите, что понимаете риск, прежде чем подключать.",
   "connections.login.title": "Завершить вход",

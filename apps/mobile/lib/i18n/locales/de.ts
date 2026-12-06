@@ -272,7 +272,7 @@ export const de: Record<TranslationKey, string> = {
   "connections.modeBotHint": "Handelt als Bot. Sieht nur Chats, in denen er Mitglied ist.",
   "connections.modeUserHint": "Handelt als Sie und sieht, was Ihr Konto sieht – wie Beeper.",
   "connections.modeUnavailable": "Das eigene Konto ist für diese Quelle noch nicht verfügbar. Nutzen Sie einen Bot oder ein API-Token.",
-  "connections.unofficialWarning": "Dies nutzt eine inoffizielle API. Sie kann ohne Vorwarnung ausfallen, und Discord kann das Konto sperren.",
+  "connections.unofficialWarning": "Dies nutzt eine inoffizielle API. Sie kann ohne Vorwarnung ausfallen, und die Plattform kann das Konto einschränken oder sperren.",
   "connections.unofficialAcknowledge": "Ich verstehe, dass dies ausfallen oder das Konto gesperrt werden kann.",
   "connections.acknowledgeRequired": "Bestätigen Sie das Risiko, bevor Sie fortfahren.",
   "connections.login.title": "Anmeldung abschließen",

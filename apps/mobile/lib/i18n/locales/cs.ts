@@ -266,7 +266,7 @@ export const cs: Record<TranslationKey, string> = {
   "connections.modeBotHint": "Vystupuje jako bot. Vidí jen chaty, do kterých byl přidán.",
   "connections.modeUserHint": "Vystupuje jako vy a vidí to, co váš účet, stejně jako Beeper.",
   "connections.modeUnavailable": "Vlastní účet zatím u tohoto zdroje není dostupný. Použijte bota nebo API token.",
-  "connections.unofficialWarning": "Používá neoficiální API. Může se kdykoli rozbít a Discord může účet zabanovat.",
+  "connections.unofficialWarning": "Používá neoficiální API. Může se kdykoli rozbít a platforma může účet omezit nebo zabanovat.",
   "connections.unofficialAcknowledge": "Rozumím, že se to může rozbít nebo účet dostat ban.",
   "connections.acknowledgeRequired": "Před připojením potvrďte, že rozumíte riziku.",
   "connections.login.title": "Dokončit přihlášení",

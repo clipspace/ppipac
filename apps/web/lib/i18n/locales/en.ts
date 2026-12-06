@@ -273,7 +273,7 @@ export const en = {
   "connections.modeBotHint": "Acts as a bot. Only chats it is added to are visible.",
   "connections.modeUserHint": "Acts as you and sees what your account sees, like Beeper.",
   "connections.modeUnavailable": "Your own account is not available for this source yet. Use a bot or API token.",
-  "connections.unofficialWarning": "This uses an unofficial API. It can break without notice, and Discord can ban the account.",
+  "connections.unofficialWarning": "This uses an unofficial API. It can break without notice, and the platform can limit or ban the account.",
   "connections.unofficialAcknowledge": "I understand this can break or get the account banned.",
   "connections.acknowledgeRequired": "Confirm that you understand the risk before connecting.",
   "connections.login.title": "Finish sign-in",

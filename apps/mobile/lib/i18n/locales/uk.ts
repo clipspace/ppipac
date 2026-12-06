@@ -274,7 +274,7 @@ export const uk: Record<TranslationKey, string> = {
   "connections.modeBotHint": "Працює як бот. Бачить лише чати, до яких його додали.",
   "connections.modeUserHint": "Працює як ви і бачить те саме, що ваш обліковий запис, як Beeper.",
   "connections.modeUnavailable": "Ваш обліковий запис поки недоступний для цього джерела. Використайте бота або API-токен.",
-  "connections.unofficialWarning": "Використовується неофіційний API. Він може перестати працювати без попередження, а Discord може заблокувати обліковий запис.",
+  "connections.unofficialWarning": "Використовується неофіційний API. Він може перестати працювати без попередження, а платформа може обмежити або заблокувати обліковий запис.",
   "connections.unofficialAcknowledge": "Я розумію, що це може зламатися або призвести до блокування облікового запису.",
   "connections.acknowledgeRequired": "Підтвердьте, що розумієте ризик, перш ніж підключати.",
   "connections.login.title": "Завершити вхід",

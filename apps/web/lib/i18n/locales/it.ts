@@ -275,7 +275,7 @@ export const it: Record<TranslationKey, string> = {
   "connections.modeBotHint": "Agisce come un bot. Vede solo le chat a cui è stato aggiunto.",
   "connections.modeUserHint": "Agisce come te e vede ciò che vede il tuo account, come Beeper.",
   "connections.modeUnavailable": "Il tuo account non è ancora disponibile per questa fonte. Usa un bot o un token API.",
-  "connections.unofficialWarning": "Questo usa un'API non ufficiale. Può smettere di funzionare senza preavviso e Discord può bannare l'account.",
+  "connections.unofficialWarning": "Questo usa un'API non ufficiale. Può smettere di funzionare senza preavviso e la piattaforma può limitare o bannare l'account.",
   "connections.unofficialAcknowledge": "Capisco che questo può rompersi o far bannare l'account.",
   "connections.acknowledgeRequired": "Conferma di aver capito il rischio prima di connettere.",
   "connections.login.title": "Completa l'accesso",
