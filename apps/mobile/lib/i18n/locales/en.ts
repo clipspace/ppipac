@@ -10,6 +10,7 @@ export const en = {
   "common.noCloudAccount": "No cloud account.",
   "common.noTelemetry": "No telemetry.",
   "common.yourServer": "Your server.",
+  "common.back": "Back",
   "common.cancel": "Cancel",
   "common.close": "Close",
   "common.tryAgain": "Try again",
@@ -293,6 +294,22 @@ export const en = {
   "connections.login.retry": "Send a new code",
   "connections.login.cancel": "Cancel sign-in",
   "connections.login.abandoned": "Account saved. Sign-in was not finished; reconnect when you are ready.",
+
+  "setup.lede": "Your messages live on a machine you control.",
+  "setup.server": "Server address",
+  "setup.serverHint": "The ppipac instance you want to use. Enter the address your phone can reach.",
+  "setup.address": "Address",
+  "setup.continue": "Save and continue",
+  "setup.test": "Test connection",
+  "setup.reachable": "ppipac {version} answered.",
+  "setup.switchWarning": "Saving a different server signs you out of {username} on this device. The old server keeps its data.",
+  "setup.advanced": "Advanced",
+  "setup.hideAdvanced": "Hide advanced options",
+  "setup.advancedHint": "Self-hosting on a home network? Use the computer's LAN address, or Tailscale or a VPN when you are away. Public servers must use HTTPS.",
+  "setup.emulatorHint": "Android emulator: http://10.0.2.2:8080. A physical phone cannot use localhost.",
+  "setup.footer": "The address is stored on this device only.",
+  "setup.invalid": "That address is not valid.",
+  "setup.saveFailed": "The address was not saved.",
 } as const;
 
 export type TranslationKey = keyof typeof en;

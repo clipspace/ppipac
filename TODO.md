@@ -360,6 +360,25 @@ over IPv6 on `clipspace.solta.tech`, `ppipac.solta.tech` and
   by tests with fakes but no real sign-in has been run yet; Instagram/Facebook
   user sessions still need a public IPv4 webhook; the APK remains debug-signed.
 
+### 0.3.3: production-first mobile setup (2026-12-06)
+
+Jachym’s screenshot showed the old setup screen: light palette, `http://`
+prefilled by hand, LAN/emulator copy in the main flow, and “The server cannot
+be reached” because `http://ppipac.solta.tech` is redirected to HTTPS.
+
+- `apps/mobile/app/setup.tsx` rewritten: dark ClipSpace theme, address
+  prefilled with `https://ppipac.solta.tech`, primary action “Save and
+  continue”, test connection secondary, and the self-hosting/LAN/emulator
+  hints moved behind an **Advanced** disclosure.
+- `normalizeServerUrl` now upgrades `http://` to `https://` for public hosts
+  that do not use an explicit port (the pasted-URL case), while LAN, loopback
+  and custom-port deployments keep plain http. Tests updated.
+- The setup screen is translated into all 10 locales (`setup.*` keys).
+- Mobile **0.3.3** (versionCode 9) built and published:
+  `/downloads/ppipac-mobile-0.3.3-beta.apk`
+  (`sha256 7625b4b1…e9cd`) and GitHub release `mobile-v0.3.3-beta`.
+  Mobile typecheck + **71 tests** pass.
+
 Still open:
 
 - **`clipspace.solta.tech` is live** (2026-12-05 late). Root causes fixed:

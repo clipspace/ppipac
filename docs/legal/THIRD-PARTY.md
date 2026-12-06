@@ -26,7 +26,7 @@ Lockfile fingerprints (first 12 hex characters of SHA-256):
 
 | Lockfile | SHA-256 (first 12) |
 | --- | --- |
-| `Cargo.lock` | `69bcd3dcea0d` |
+| `Cargo.lock` | `1ab6e6d91e6a` |
 | `apps/desktop/Cargo.lock` | `e48bd24e6cba` |
 | `package-lock.json` | `fb2b3673bf48` |
 | `services/bridge-chat/package-lock.json` | `ff00d0c15a7d` |
@@ -285,7 +285,7 @@ Generated from the root `Cargo.lock` (workspace member: `apps/server`).
 | `png` | 0.18.1 | MIT OR Apache-2.0 |
 | `poly1305` | 0.8.0 | Apache-2.0 OR MIT |
 | `potential_utf` | 0.1.6 | Unicode-3.0 |
-| `ppipac-server` | 0.3.2 | AGPL-3.0-or-later |
+| `ppipac-server` | 0.3.3 | AGPL-3.0-or-later |
 | `ppv-lite86` | 0.2.21 | MIT OR Apache-2.0 |
 | `proc-macro2` | 1.0.107 | MIT OR Apache-2.0 |
 | `pxfm` | 0.1.30 | BSD-3-Clause OR Apache-2.0 |

@@ -39,7 +39,7 @@ export function normalizeServerUrl(raw: string): string {
   if (!match) {
     throw new Error("That is not a valid address. Try http://192.168.1.20:8080.");
   }
-  const protocol = (match[1] ?? "http").toLowerCase();
+  let protocol = (match[1] ?? "http").toLowerCase();
   if (protocol !== "http" && protocol !== "https") {
     throw new Error("Use http:// or https://.");
   }
@@ -51,6 +51,20 @@ export function normalizeServerUrl(raw: string): string {
   if (!host.includes(".") && !host.includes(":") && host !== "localhost") {
     // A single-label host is only useful with an explicit port.
     throw new Error("Add a port, for example http://myserver:8080.");
+  }
+
+  // A public host typed with http:// (or pasted from a browser) is almost
+  // always a mistake: public ppipac instances terminate TLS and redirect, and
+  // the app's own test request fails on the redirect. Upgrade it unless the
+  // user explicitly kept a non-standard port for a private deployment.
+  const explicitPort = host.startsWith("[")
+    ? /^\[[^\]]+\]:\d+$/.test(host)
+    : /:\d+$/.test(host);
+  const hostOnly = host.startsWith("[")
+    ? host.replace(/\]:\d+$/, "]")
+    : host.replace(/:\d+$/, "");
+  if (protocol === "http" && !explicitPort && !isLocalHost(hostOnly)) {
+    protocol = "https";
   }
 
   let path = (match[3] ?? "").replace(/\/+$/, "");

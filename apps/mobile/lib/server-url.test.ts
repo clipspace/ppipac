@@ -18,12 +18,25 @@ describe("normalizeServerUrl", () => {
     expect(normalizeServerUrl("[fd00::1]:8080")).toBe("http://[fd00::1]:8080");
   });
 
-  it("respects an explicit scheme", () => {
+  it("respects an explicit scheme, but upgrades public http to https", () => {
+    // Typing or pasting http:// for a public instance is the most common
+    // setup mistake: the app fails on the TLS redirect. Upgrade it.
     expect(normalizeServerUrl("http://ppipac.solta.tech")).toBe(
-      "http://ppipac.solta.tech",
+      "https://ppipac.solta.tech",
+    );
+    expect(normalizeServerUrl("http://clipspace.solta.tech/")).toBe(
+      "https://clipspace.solta.tech",
+    );
+    // A self-hosted instance on a custom port keeps its plain http.
+    expect(normalizeServerUrl("http://example.org:8080")).toBe(
+      "http://example.org:8080",
     );
     expect(normalizeServerUrl("https://192.168.1.20:8443")).toBe(
       "https://192.168.1.20:8443",
+    );
+    // LAN and loopback hosts keep plain http either way.
+    expect(normalizeServerUrl("http://192.168.1.20:8080")).toBe(
+      "http://192.168.1.20:8080",
     );
   });
 

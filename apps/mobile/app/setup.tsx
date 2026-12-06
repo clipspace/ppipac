@@ -1,3 +1,4 @@
+//Co-created by ai DeepSeek V4.1 Flash 1017
 import { useState } from "react";
 import {
   KeyboardAvoidingView,
@@ -16,6 +17,7 @@ import { Screen } from "@/components/ui/screen";
 import { Rule } from "@/components/ui/rule";
 import { api, describeError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { useI18n } from "@/lib/i18n";
 import { DEFAULT_SERVER_URL, normalizeServerUrl } from "@/lib/settings";
 import { colors } from "@/lib/theme";
 
@@ -28,16 +30,18 @@ type TestState =
 export default function SetupScreen() {
   const auth = useAuth();
   const router = useRouter();
+  const { t } = useI18n();
   const [url, setUrl] = useState(auth.serverUrl ?? DEFAULT_SERVER_URL);
   const [test, setTest] = useState<TestState>({ kind: "idle" });
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [advanced, setAdvanced] = useState(false);
 
   function normalized(): string | null {
     try {
       return normalizeServerUrl(url);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "That address is not valid.");
+      setError(cause instanceof Error ? cause.message : t("setup.invalid"));
       return null;
     }
   }
@@ -70,7 +74,7 @@ export default function SetupScreen() {
       await auth.changeServer(target);
       router.replace("/(auth)/login");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "The address was not saved.");
+      setError(cause instanceof Error ? cause.message : t("setup.saveFailed"));
     } finally {
       setSaving(false);
     }
@@ -94,27 +98,25 @@ export default function SetupScreen() {
               </AppText>
               {auth.serverUrl ? (
                 <TextButton onPress={() => router.back()} color={colors.moss}>
-                  Back
+                  {t("common.back")}
                 </TextButton>
               ) : null}
             </View>
             <AppText variant="statement" style={styles.statement}>
-              Your messages live on a machine you control. Point this app at it.
+              {t("setup.lede")}
             </AppText>
           </View>
 
           <View style={styles.form}>
             <Rule />
             <View style={styles.formInner}>
-              <AppText variant="title">Server address</AppText>
+              <AppText variant="title">{t("setup.server")}</AppText>
               <AppText variant="body" color={colors.moss}>
-                The address your phone can reach. On a home network that is the
-                computer&apos;s LAN address; away from home, use Tailscale or a
-                reverse proxy with HTTPS.
+                {t("setup.serverHint")}
               </AppText>
 
               <Field
-                label="Base URL"
+                label={t("setup.address")}
                 value={url}
                 onChangeText={(next) => {
                   setUrl(next);
@@ -124,32 +126,31 @@ export default function SetupScreen() {
                 autoCapitalize="none"
                 autoCorrect={false}
                 keyboardType="url"
-                placeholder="http://192.168.1.20:8080"
-                hint={`Android emulator: ${DEFAULT_SERVER_URL}. A physical phone cannot use localhost.`}
+                placeholder={DEFAULT_SERVER_URL}
                 editable={!saving}
               />
 
               <View style={styles.actions}>
-                <Button
-                  variant="outline"
-                  onPress={() => void testConnection()}
-                  loading={test.kind === "testing"}
-                >
-                  Test connection
-                </Button>
                 <Button
                   variant="signal"
                   onPress={() => void save()}
                   loading={saving}
                   disabled={test.kind === "testing"}
                 >
-                  Save and continue
+                  {t("setup.continue")}
+                </Button>
+                <Button
+                  variant="outline"
+                  onPress={() => void testConnection()}
+                  loading={test.kind === "testing"}
+                >
+                  {t("setup.test")}
                 </Button>
               </View>
 
               {test.kind === "ok" ? (
                 <Notice tone="plain">
-                  ppipac {test.version} answered. Save the address to sign in.
+                  {t("setup.reachable", { version: test.version })}
                 </Notice>
               ) : test.kind === "error" ? (
                 <Notice tone="danger">{test.message}</Notice>
@@ -158,21 +159,31 @@ export default function SetupScreen() {
 
               {auth.user ? (
                 <Notice tone="warn">
-                  Saving a different server signs you out of {auth.user.username} on this
-                  device. The old server keeps its data.
+                  {t("setup.switchWarning", { username: auth.user.username })}
                 </Notice>
               ) : null}
             </View>
           </View>
 
           <View style={styles.footer}>
+            <TextButton
+              onPress={() => setAdvanced((value) => !value)}
+              color={colors.moss}
+            >
+              {advanced ? t("setup.hideAdvanced") : t("setup.advanced")}
+            </TextButton>
+            {advanced ? (
+              <View style={styles.advanced}>
+                <AppText variant="micro" color={colors.moss}>
+                  {t("setup.advancedHint")}
+                </AppText>
+                <AppText variant="micro" color={colors.moss}>
+                  {t("setup.emulatorHint")}
+                </AppText>
+              </View>
+            ) : null}
             <AppText variant="micro" color={colors.moss}>
-              Use HTTPS when the server is not on a trusted local network. The session
-              token travels with each request.
-            </AppText>
-            <AppText variant="micro" color={colors.moss}>
-              Running the server yourself? Bind it to 0.0.0.0 so the phone can reach it,
-              and keep the vault locked when you are away.
+              {t("setup.footer")}
             </AppText>
           </View>
         </ScrollView>
@@ -190,11 +201,16 @@ const styles = StyleSheet.create({
     paddingBottom: 30,
     gap: 30,
   },
-  headRow: { flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between" },
+  headRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+  },
   wordmark: { fontSize: 34, lineHeight: 36, letterSpacing: -1.5 },
   statement: { marginTop: 14, maxWidth: 300 },
   form: { gap: 20 },
   formInner: { gap: 16, marginTop: 6 },
   actions: { gap: 10, marginTop: 4 },
   footer: { gap: 8 },
+  advanced: { gap: 8, marginTop: 2 },
 });
