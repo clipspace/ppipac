@@ -49,6 +49,36 @@ bridge protocol (not part of the public API).
 | POST | `/api/v1/messages/:id/reveal` | yes | Owner reveal of deleted/view-once content |
 | POST | `/api/v1/messages/:id/viewed` | yes | Record view-once consumption |
 | POST | `/api/v1/messages/:id/react` | yes | Add or remove a reaction; body `{emoji, remove?}` |
+| GET | `/api/v1/chats/:id/export?format=json\|html` | yes | Export one of your chats; `include_deleted=1` keeps the archive |
+| GET | `/api/v1/export` | yes | Whole-account JSON backup (`include_deleted=0` to skip retained rows, `include_media=1` for base64 bytes) |
+
+### Backup
+
+`GET /api/v1/export` is scoped to the bearer token: it reads only that
+account's vault, so every user can call it (there is no cross-user owner
+backdoor). The JSON shape is:
+
+```json
+{
+  "format": "ppipac-backup",
+  "version": 1,
+  "exported_at": "2026-12-07T00:00:00Z",
+  "user": {"id": "…", "username": "alice", "role": "owner", "created_at": "…"},
+  "preferences": {"privacy.read_receipts": true, "…": "…"},
+  "include_deleted": true,
+  "include_media": false,
+  "chats": [{"chat": {…}, "messages": [{…}]}],
+  "media": []
+}
+```
+
+Deleted messages are included by default because the archive is part of the
+account; pass `include_deleted=0` to omit them. Attachment metadata is always
+present. `include_media=1` adds `{"id", "mime_type", "file_name",
+"size_bytes", "sha256", "bytes_base64"}` entries, which makes the file much
+larger. The response is decrypted plaintext with
+`Content-Disposition: attachment` and `Cache-Control: no-store`. **There is no
+import/restore endpoint yet**, and the UI says so.
 
 ### Media
 

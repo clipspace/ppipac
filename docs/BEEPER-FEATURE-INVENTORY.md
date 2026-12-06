@@ -116,8 +116,8 @@ A row is **Supported** only if bridge + server + client all exist. Adapter code 
 | Search filters | Source, chat, sender, date, media | Server supports source/account/chat/kind/media/starred/group/date; web exposes a subset, mobile API accepts them | Partial | `apps/server/src/api/mod.rs` (SearchQuery), `apps/web/components/command-palette.tsx` | no |
 | Jump to result | Open in context | `context?before=&after=` route and clients | Supported | `apps/server/src/api/mod.rs` (message_context), `apps/mobile/app/(app)/search.tsx` | no |
 | Deleted content in search | Hide unless revealed | Index is cleared on delete; deleted hits require explicit reveal | Supported | `apps/server/src/search/mod.rs`, `apps/server/src/api/mod.rs` | no |
-| Export one chat | JSON + media | Owner-only per-chat JSON/HTML route; the web button exports only the messages loaded in the tab | Partial | `apps/server/src/api/mod.rs` (export_chat), `apps/web/components/workspace.tsx` (`exportChat`) | no |
-| Export account / all | Full local archive | No route, no CLI | Planned | `apps/server/src/api/mod.rs` | no |
+| Export one chat | JSON + media | `GET /chats/:id/export` serves the full stored chat as JSON or HTML to any authenticated user (the old owner gate was wrong); the in-conversation web button still exports only the loaded tab | Supported | `apps/server/src/api/mod.rs` (export_chat), `apps/web/components/workspace.tsx` (`exportChat`) | no |
+| Export account / all | Full local archive | `GET /api/v1/export` returns one JSON backup of every chat, message and preference for the caller; deleted rows included by default and attachment bytes optional (`include_media=1`). Web and mobile offer the download; desktop has no button yet. No import/restore | Partial | `apps/server/src/api/mod.rs` (export_account), `apps/web/components/export-backup.tsx`, `apps/mobile/app/(app)/settings.tsx` | no |
 | Encrypted export | Password-protected archive | Not implemented | Planned | none | no |
 
 ### Notifications
@@ -170,7 +170,7 @@ A row is **Supported** only if bridge + server + client all exist. Adapter code 
 | Reveal on all clients | Owner restores content | Web, mobile and desktop all reveal text and media; each asks for confirmation first unless `archive.confirm_reveal` is off | Supported | `apps/web/components/message-item.tsx`, `apps/mobile/app/(app)/chat/[id].tsx`, `apps/desktop/crates/app/src/app/mod.rs` | yes (`archive.confirm_reveal`, enforced in all three clients) |
 | Reveal audit log | Who revealed what, when | Only `revealed_at` on the message; no actor, no append-only record, no UI | Planned | `apps/server/src/storage/mod.rs` (mark_revealed) | no |
 | Purge / secure delete | Destroy a retained copy | No purge route or UI; deletion is retention by design | Planned | `apps/server/src/api/mod.rs` | no |
-| Ciphertext backup | Back up and restore | Documented as "back up ciphertext", but no export/import tool | Planned | `docs/SECURITY.md` | no |
+| Ciphertext backup | Back up and restore | No ciphertext-level tool yet; the account export is decrypted plaintext, so it does not replace a raw vault backup | Planned | `docs/SECURITY.md` | no |
 | No telemetry | No analytics or trackers | No analytics SDK, no remote fonts or tracking pixels found in web/client-core | Supported | `apps/web`, `packages/client-core` (grep for analytics/gtag/sentry) | no |
 
 ### Privacy controls (receipts, typing, presence)

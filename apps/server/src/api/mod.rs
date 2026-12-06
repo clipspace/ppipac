@@ -10,7 +10,11 @@ use axum::body::Body;
 use axum::extract::multipart::Multipart;
 use axum::extract::Extension;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
-use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, ETAG};
+use axum::http::header::{
+    AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, ETAG,
+};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine as _;
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
@@ -118,6 +122,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/chats/{id}/typing", post(chat_typing))
         .route("/chats/{id}/polls", post(create_chat_poll))
         .route("/chats/{id}/export", get(export_chat))
+        .route("/export", get(export_account))
         .route(
             "/chats/{id}/snooze",
             post(snooze_chat).delete(unsnooze_chat),
@@ -3436,6 +3441,7 @@ async fn preview_rules(
 struct ExportQuery {
     format: Option<String>,
     include_deleted: Option<String>,
+    include_media: Option<String>,
 }
 
 fn escape_html(value: &str) -> String {
@@ -3453,11 +3459,9 @@ async fn export_chat(
     Path(id): Path<Uuid>,
     Query(query): Query<ExportQuery>,
 ) -> Result<Response, AppError> {
-    if session.user.role != UserRole::Owner {
-        return Err(AppError::forbidden(
-            "only the instance owner can export chats",
-        ));
-    }
+    // `storage_for` is scoped to the authenticated user, so every account can
+    // export its own chats. There is no cross-user owner backdoor; the owner
+    // gate this used to carry was simply wrong.
     let storage = state.storage_for(&session.user).await?;
     let chat = load_chat(&storage, id).await?;
     let messages = storage
@@ -3493,6 +3497,106 @@ async fn export_chat(
         }
         _ => Err(AppError::bad_request("format must be json or html")),
     }
+}
+
+/// Whole-account backup for the authenticated user.
+///
+/// Every chat and its messages are read from the caller's own storage, so the
+/// response can never contain another account's data. Deleted rows are
+/// included by default (`include_deleted=1` is the explicit form; pass `0` to
+/// leave retained content out) because a backup that silently drops the
+/// archive is not a backup. Media metadata is always present; the bytes are
+/// added as base64 only with `include_media=1`, which makes the file much
+/// larger.
+///
+/// This is an export, not a restore: there is no import endpoint yet, and the
+/// manual says so.
+async fn export_account(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Query(query): Query<ExportQuery>,
+) -> Result<Response, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let include_deleted = query
+        .include_deleted
+        .as_deref()
+        .map_or(true, parse_flag);
+    let include_media = parse_optional_flag(query.include_media.as_deref());
+
+    let chats = storage.list_chats_with_last_message().await?;
+    let mut exported = Vec::with_capacity(chats.len());
+    let mut media_items = Vec::new();
+    let mut seen_media = std::collections::HashSet::new();
+
+    for entry in chats {
+        let messages = storage
+            .export_messages(entry.chat.id, include_deleted)
+            .await?;
+        if include_media {
+            for message in &messages {
+                let Some(media) = message.media.as_ref() else {
+                    continue;
+                };
+                if !seen_media.insert(media.id) {
+                    continue;
+                }
+                match storage.read_media_bytes(media.id).await {
+                    Ok((meta, bytes)) => media_items.push(json!({
+                        "id": meta.id,
+                        "kind": meta.kind,
+                        "mime_type": meta.mime_type,
+                        "file_name": meta.file_name,
+                        "size_bytes": meta.size_bytes,
+                        "sha256": meta.sha256,
+                        "bytes_base64": BASE64.encode(&bytes),
+                    })),
+                    Err(error) => tracing::debug!(
+                        code = error.code(),
+                        media = %media.id,
+                        "could not include media in an account export"
+                    ),
+                }
+            }
+        }
+        exported.push(json!({"chat": entry.chat, "messages": messages}));
+    }
+
+    let preferences = crate::prefs::resolve(&state.db.user_preferences(session.user.id).await?);
+    let body = json!({
+        "format": "ppipac-backup",
+        "version": 1,
+        "exported_at": Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+        "user": {
+            "id": session.user.id,
+            "username": session.user.username,
+            "role": session.user.role,
+            "created_at": session.user.created_at,
+        },
+        "preferences": preferences,
+        "include_deleted": include_deleted,
+        "include_media": include_media,
+        "chats": exported,
+        "media": media_items,
+    });
+
+    let safe_name: String = session
+        .user
+        .username
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let filename = format!(
+        "ppipac-{safe_name}-{}.json",
+        Utc::now().format("%Y%m%d-%H%M%S")
+    );
+    let mut response = Json(body).into_response();
+    if let Ok(value) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
+        response.headers_mut().insert(CONTENT_DISPOSITION, value);
+    }
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -12052,4 +12156,115 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
     }
+
+    #[tokio::test]
+    async fn account_export_is_scoped_and_available_to_every_user() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (alice_token, _alice) = register_plain(&server, "alice").await;
+        let (bob_token, _bob) = register_plain(&server, "bob").await;
+        let (_carol_token, _carol) = register_plain(&server, "carol").await;
+
+        // Alice opens a direct room and sends one text message into it.
+        let (status, chat) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct",
+                &json!({"username": "bob"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{chat}");
+        let alice_chat_id = chat["id"].as_str().expect("chat id").to_owned();
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{alice_chat_id}/messages"),
+                &json!({"text": "hello bob"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+
+        // A second direct room with Carol must stay invisible to Bob.
+        let (status, carol_chat) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct",
+                &json!({"username": "carol"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{carol_chat}");
+        let carol_chat_id = carol_chat["id"].as_str().expect("chat id").to_owned();
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{carol_chat_id}/messages"),
+                &json!({"text": "carol only"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+
+        // The whole-account backup answers for a member, not only the owner,
+        // and contains the caller's own copy of the direct room.
+        let (status, alice_export) = server
+            .json(get_request("/api/v1/export?include_deleted=1", &alice_token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{alice_export}");
+        assert_eq!(alice_export["format"], "ppipac-backup");
+        assert_eq!(alice_export["version"], 1);
+        assert_eq!(alice_export["user"]["username"], "alice");
+        assert_eq!(alice_export["include_deleted"], true);
+        assert!(alice_export["media"].as_array().is_some_and(Vec::is_empty));
+        let alice_text = alice_export.to_string();
+        assert!(alice_text.contains("hello bob"));
+        assert!(alice_text.contains("carol only"));
+        assert!(alice_export["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .any(|entry| entry["chat"]["id"] == alice_chat_id.as_str()));
+
+        // Bob's backup never contains Alice's storage, and Alice's chat id is
+        // not readable through his account.
+        let (status, bob_export) = server
+            .json(get_request("/api/v1/export", &bob_token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{bob_export}");
+        assert_eq!(bob_export["user"]["username"], "bob");
+        let bob_text = bob_export.to_string();
+        assert!(bob_text.contains("hello bob"));
+        assert!(!bob_text.contains("carol only"));
+        assert!(!bob_text.contains(&carol_chat_id));
+        let (status, _body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{alice_chat_id}/export"),
+                &bob_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Single-chat export is no longer owner-only: Bob can export the copy
+        // that fan-out created in his own vault.
+        let (status, bob_chats) = server.json(get_request("/api/v1/chats", &bob_token)).await;
+        assert_eq!(status, StatusCode::OK, "{bob_chats}");
+        let bob_chat_id = bob_chats["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|entry| entry["kind"] == "direct")
+            .and_then(|entry| entry["id"].as_str())
+            .expect("bob direct chat")
+            .to_owned();
+        let (status, single) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{bob_chat_id}/export"),
+                &bob_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{single}");
+        assert_eq!(single["messages"].as_array().expect("messages").len(), 1);
+    }
+
 }

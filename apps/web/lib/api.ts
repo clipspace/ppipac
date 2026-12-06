@@ -1070,6 +1070,43 @@ export const api = {
     return response.blob();
   },
 
+  /**
+   * Whole-account backup as JSON. Owner-only no longer applies: every account
+   * exports its own storage. `includeMedia` base64-encodes attachment bytes,
+   * which can make the download much larger.
+   */
+  async exportAccount(
+    options: { includeDeleted?: boolean; includeMedia?: boolean } = {},
+  ): Promise<Blob> {
+    const params = new URLSearchParams();
+    if (options.includeDeleted === false) params.set("include_deleted", "0");
+    if (options.includeMedia) params.set("include_media", "1");
+    const suffix = params.toString() ? `?${params.toString()}` : "";
+
+    const token = authToken();
+    if (!token) {
+      throw new ApiError(401, "unauthorized", "No session token");
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE}/export${suffix}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+      });
+    } catch {
+      throw new ApiError(0, "server_unreachable", "Could not reach the ppipac server.");
+    }
+
+    if (!response.ok) {
+      const { code, message } = await parseError(response);
+      notifyStatus(response.status);
+      throw new ApiError(response.status, code, message);
+    }
+
+    return response.blob();
+  },
+
   /* ----------------------------------------------------------------------- */
   /* WhatsApp                                                                */
   /* ----------------------------------------------------------------------- */

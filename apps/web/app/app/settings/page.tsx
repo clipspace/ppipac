@@ -7,6 +7,7 @@ import Link from "next/link";
 import { RequireAuth } from "@/components/auth/require-auth";
 import { ConnectionsPanel } from "@/components/connections-panel";
 import { ControlRoom } from "@/components/control-room";
+import { ExportBackup } from "@/components/export-backup";
 import { InstanceSettings } from "@/components/instance-settings";
 import { LegalLinks } from "@/components/legal/legal-links";
 import { LanguageSwitcher } from "@/components/language-switcher";
@@ -115,6 +116,13 @@ function SettingsBody() {
                 <p className="mt-1 text-moss">{t("settings.plainBody")}</p>
               </div>
             )}
+          </section>
+
+          <section className="py-6" aria-labelledby="backup-settings-title">
+            <h2 id="backup-settings-title" className="text-md font-semibold text-ink">
+              Backup
+            </h2>
+            <ExportBackup />
           </section>
 
           <section className="py-6" aria-labelledby="language-settings-title">

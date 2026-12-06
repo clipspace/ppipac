@@ -10,6 +10,8 @@ import {
 } from "react-native";
 import { useRouter } from "expo-router";
 import Constants from "expo-constants";
+import * as FileSystem from "expo-file-system/legacy";
+import * as Sharing from "expo-sharing";
 import {
   isPreferencePending,
   type PreferenceKey,
@@ -168,6 +170,8 @@ export default function SettingsScreen() {
   const [savingKeys, setSavingKeys] = useState<PreferenceKey[]>([]);
   const [preferencesError, setPreferencesError] = useState(false);
   const [preferencesUnavailable, setPreferencesUnavailable] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -227,6 +231,43 @@ export default function SettingsScreen() {
       router.replace("/(auth)/unlock");
     } finally {
       setBusy(false);
+    }
+  }
+
+  /**
+   * Write the account backup to the cache and hand it to the share sheet.
+   * Deleted rows are included because the archive belongs to the account;
+   * media bytes are left out so a photo-heavy account does not turn into a
+   * hundreds-of-megabytes JSON file on a phone.
+   */
+  async function exportBackup() {
+    if (exporting) return;
+    setExporting(true);
+    setExportError(null);
+    try {
+      const json = await api.exportAccount({ includeDeleted: true });
+      const directory = FileSystem.cacheDirectory;
+      if (!directory) throw new Error("This device has no cache directory.");
+      const target = `${directory}ppipac-backup-${Date.now()}.json`;
+      await FileSystem.writeAsStringAsync(target, json, {
+        encoding: FileSystem.EncodingType.UTF8,
+      });
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(target, {
+          mimeType: "application/json",
+          dialogTitle: "ppipac backup",
+        });
+      } else {
+        Alert.alert("Backup ready", `Saved to ${target}`);
+      }
+    } catch (cause) {
+      setExportError(
+        cause instanceof Error
+          ? cause.message
+          : "The backup could not be downloaded.",
+      );
+    } finally {
+      setExporting(false);
     }
   }
 
@@ -448,6 +489,36 @@ export default function SettingsScreen() {
               ) : null}
             </>
           )}
+        </Section>
+
+        <Rule />
+
+        <Section title="Backup">
+          <AppText variant="meta" color={colors.moss}>
+            Download every chat, message, and preference in this account as one
+            JSON file. Deleted messages are included; attachment bytes are left
+            out for now.
+          </AppText>
+          <AppText variant="micro" color={colors.moss}>
+            The file is decrypted plaintext and there is no import button yet.
+            Keep it somewhere you trust.
+          </AppText>
+          {exportError ? (
+            <AppText
+              variant="micro"
+              color={colors.danger}
+              accessibilityLiveRegion="polite"
+            >
+              {exportError}
+            </AppText>
+          ) : null}
+          <Button
+            variant="outline"
+            onPress={() => void exportBackup()}
+            loading={exporting}
+          >
+            {exporting ? "Preparing the backup…" : "Download backup"}
+          </Button>
         </Section>
 
         <Rule />

@@ -306,6 +306,26 @@ export const api = {
     return mergePreferences(raw);
   },
 
+  /* ---------------------------------------------------------------- export */
+
+  /**
+   * Whole-account backup as JSON text. Deleted rows are included by default;
+   * media bytes are base64-encoded only when `includeMedia` is set, so the
+   * caller decides whether the file should carry attachments.
+   */
+  exportAccount: async (
+    options: { includeDeleted?: boolean; includeMedia?: boolean } = {},
+  ): Promise<string> => {
+    const params: string[] = [];
+    if (options.includeDeleted === false) params.push("include_deleted=0");
+    if (options.includeMedia) params.push("include_media=1");
+    const suffix = params.length > 0 ? `?${params.join("&")}` : "";
+    return guarded(async () => {
+      const response = await requireClient().download(`${API}/export${suffix}`);
+      return response.text();
+    });
+  },
+
   /* ----------------------------------------------------------------- chats */
 
   chats: (
