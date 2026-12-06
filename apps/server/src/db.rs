@@ -348,6 +348,44 @@ impl Database {
         u32::try_from(count).map_err(|_| AppError::internal("user count overflows u32"))
     }
 
+    /// Every stored preference for one user, as `(key, canonical value)`.
+    pub async fn user_preferences(&self, user_id: Uuid) -> Result<Vec<(String, String)>, AppError> {
+        let rows =
+            sqlx::query("SELECT key, value FROM user_preferences WHERE user_id = ? ORDER BY key")
+                .bind(user_id.to_string())
+                .fetch_all(&self.pool)
+                .await?;
+        rows.iter()
+            .map(|row| Ok((row.try_get("key")?, row.try_get("value")?)))
+            .collect()
+    }
+
+    /// Upsert a validated batch in one transaction, so a partial write can
+    /// never leave the settings screen half-applied.
+    pub async fn set_user_preferences(
+        &self,
+        user_id: Uuid,
+        updates: &[(String, String)],
+    ) -> Result<(), AppError> {
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await?;
+        for (key, value) in updates {
+            sqlx::query(
+                "INSERT INTO user_preferences (user_id, key, value) VALUES (?, ?, ?) \
+                 ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(user_id.to_string())
+            .bind(key)
+            .bind(value)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn set_user_role(&self, id: Uuid, role: UserRole) -> Result<(), AppError> {
         let result = sqlx::query("UPDATE users SET role = ? WHERE id = ?")
             .bind(role.as_str())
@@ -1822,6 +1860,14 @@ const SERVER_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_bridge_accounts_user ON bridge_accounts(user_id)",
     "CREATE INDEX IF NOT EXISTS idx_bridge_accounts_user_source \
         ON bridge_accounts(user_id, source)",
+    // Per-user feature preferences. Values are canonical strings validated by
+    // `prefs::PREFERENCES`; a missing row means "use the default".
+    "CREATE TABLE IF NOT EXISTS user_preferences (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        PRIMARY KEY(user_id, key)
+    )",
     "CREATE TABLE IF NOT EXISTS scheduled_messages (
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

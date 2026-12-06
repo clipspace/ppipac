@@ -14,6 +14,7 @@ mod engine;
 mod error;
 mod local;
 mod models;
+mod prefs;
 mod rules;
 mod scheduler;
 mod search;

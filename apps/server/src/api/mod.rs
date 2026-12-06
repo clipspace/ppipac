@@ -19,7 +19,7 @@ use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::trace::TraceLayer;
@@ -89,6 +89,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/auth/lock", post(lock))
         .route("/auth/logout", post(logout))
         .route("/auth/session", get(session))
+        .route(
+            "/preferences",
+            get(get_preferences).patch(patch_preferences),
+        )
         .route("/bootstrap", get(bootstrap))
         .route("/sync", get(sync))
         .route("/sources", get(list_sources))
@@ -744,6 +748,47 @@ async fn patch_instance(
     instance_response(&state, updated).await
 }
 
+/// Read one boolean preference for an enforcement point. A failed read falls
+/// back to the default instead of failing the request, so a settings-table
+/// problem can never block sending or reading.
+async fn preference_flag(state: &AppState, user_id: Uuid, key: &str, fallback: bool) -> bool {
+    match state.db.user_preferences(user_id).await {
+        Ok(stored) => crate::prefs::resolve(&stored)
+            .get(key)
+            .and_then(Value::as_bool)
+            .unwrap_or(fallback),
+        Err(error) => {
+            tracing::debug!(code = error.code(), "preference read failed");
+            fallback
+        }
+    }
+}
+
+async fn get_preferences(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+) -> Result<Json<Map<String, Value>>, AppError> {
+    let stored = state.db.user_preferences(session.user.id).await?;
+    Ok(Json(crate::prefs::resolve(&stored)))
+}
+
+/// A flat patch (`{"privacy.read_receipts": false}`) validated against
+/// `crate::prefs::PREFERENCES`; the response is always the full merged set so
+/// clients never have to guess a default.
+async fn patch_preferences(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Json(patch): Json<Map<String, Value>>,
+) -> Result<Json<Map<String, Value>>, AppError> {
+    let updates = crate::prefs::validate_patch(&patch)?;
+    state
+        .db
+        .set_user_preferences(session.user.id, &updates)
+        .await?;
+    let stored = state.db.user_preferences(session.user.id).await?;
+    Ok(Json(crate::prefs::resolve(&stored)))
+}
+
 async fn login(
     State(state): State<Arc<AppState>>,
     Json(input): Json<auth::LoginInput>,
@@ -1259,41 +1304,40 @@ async fn send_message(
     });
 
     let poll_payload = poll.as_ref().filter(|poll| poll.native).cloned();
-    let delivery =
-        if crate::local::is_local_chat(&chat) {
-            Ok(crate::bridge::SendResult {
-                remote_message_id: String::new(),
-                timestamp: now().to_rfc3339(),
-            })
-        } else if let (Some(account), Some(remote_id)) = (account.as_ref(), chat.remote_id.as_deref()) {
-            let request = AccountSendRequest {
-                remote_id: remote_id.to_owned(),
-                kind: kind.as_str().to_owned(),
-                text: bridge_text,
-                media: media_payload,
-                poll: poll_payload,
-                reply_to: reply_to_remote_id,
-                thread_id: thread_id.clone(),
-            };
-            state
-                .bridge_for(account.source)
-                .send_account(account.id, &request)
-                .await
-        } else if let Some(remote_id) = chat.remote_id.as_deref() {
-            let request = SendMessageRequest {
-                remote_id: remote_id.to_owned(),
-                text: bridge_text,
-                reply_to_remote_id,
-                view_once: message.view_once,
-                media: media_payload,
-            };
-            state.bridge.send_message(session.user.id, &request).await
-        } else {
-            Ok(crate::bridge::SendResult {
-                remote_message_id: String::new(),
-                timestamp: now().to_rfc3339(),
-            })
+    let delivery = if crate::local::is_local_chat(&chat) {
+        Ok(crate::bridge::SendResult {
+            remote_message_id: String::new(),
+            timestamp: now().to_rfc3339(),
+        })
+    } else if let (Some(account), Some(remote_id)) = (account.as_ref(), chat.remote_id.as_deref()) {
+        let request = AccountSendRequest {
+            remote_id: remote_id.to_owned(),
+            kind: kind.as_str().to_owned(),
+            text: bridge_text,
+            media: media_payload,
+            poll: poll_payload,
+            reply_to: reply_to_remote_id,
+            thread_id: thread_id.clone(),
         };
+        state
+            .bridge_for(account.source)
+            .send_account(account.id, &request)
+            .await
+    } else if let Some(remote_id) = chat.remote_id.as_deref() {
+        let request = SendMessageRequest {
+            remote_id: remote_id.to_owned(),
+            text: bridge_text,
+            reply_to_remote_id,
+            view_once: message.view_once,
+            media: media_payload,
+        };
+        state.bridge.send_message(session.user.id, &request).await
+    } else {
+        Ok(crate::bridge::SendResult {
+            remote_message_id: String::new(),
+            timestamp: now().to_rfc3339(),
+        })
+    };
 
     let message = match delivery {
         Ok(result) => {
@@ -1323,12 +1367,14 @@ async fn send_message(
         broadcast_poll(&state, session.user.id, &message, poll);
     }
     let services = ActionServices::from_state(&state);
-    if let Err(error) = state
-        .rules
-        .evaluate_message(&storage, &session.user, &message, &services)
-        .await
-    {
-        tracing::warn!(code = error.code(), "rule evaluation failed");
+    if preference_flag(&state, session.user.id, "messaging.rules", true).await {
+        if let Err(error) = state
+            .rules
+            .evaluate_message(&storage, &session.user, &message, &services)
+            .await
+        {
+            tracing::warn!(code = error.code(), "rule evaluation failed");
+        }
     }
     let chat = load_chat(&storage, chat.id).await?;
     if let Err(error) =
@@ -1494,8 +1540,14 @@ async fn read_chat(
     let storage = state.storage_for(&session.user).await?;
     let chat = storage.mark_read(id).await?;
     let (source, account, capabilities) = chat_capabilities(&state, session.user.id, &chat).await?;
+    let preferences = crate::prefs::resolve(&state.db.user_preferences(session.user.id).await?);
 
-    if let (Some(remote_id), true) = (chat.remote_id.as_deref(), capabilities.read_receipts) {
+    // The local read state always advances; only the outbound receipt honours
+    // the privacy switch, so turning receipts off never leaves unread badges.
+    if let (Some(remote_id), true) = (
+        chat.remote_id.as_deref(),
+        capabilities.read_receipts && crate::prefs::read_receipts_enabled(&preferences),
+    ) {
         let ids = storage
             .remote_ids_for_direction(chat.id, Direction::Incoming, BRIDGE_READ_LIMIT)
             .await?;
@@ -1541,6 +1593,12 @@ async fn chat_typing(
         return Err(AppError::unsupported_capability(
             "this source does not support typing indicators",
         ));
+    }
+    let preferences = crate::prefs::resolve(&state.db.user_preferences(session.user.id).await?);
+    if !crate::prefs::typing_enabled(&preferences) {
+        // Accepted and intentionally dropped: clients still render the local
+        // indicator, the network never learns that the user is typing.
+        return Ok(Json(json!({"ok": true, "sent": false})));
     }
     if let Some(remote_id) = chat.remote_id.as_deref() {
         let result = if let Some(account) = account.as_ref() {
@@ -1602,9 +1660,7 @@ fn credential_mode(credentials: &Value) -> Result<&'static str, AppError> {
     match credentials.get("mode").and_then(Value::as_str) {
         None | Some("") | Some("bot") => Ok("bot"),
         Some("user") => Ok("user"),
-        Some(_) => Err(AppError::bad_request(
-            "mode must be `bot` or `user`",
-        )),
+        Some(_) => Err(AppError::bad_request("mode must be `bot` or `user`")),
     }
 }
 
@@ -2195,6 +2251,11 @@ async fn create_scheduled_message(
     let (_source, _account, capabilities) =
         chat_capabilities(&state, session.user.id, &chat).await?;
     let send_at = parse_future_time(&input.send_at, "send_at")?;
+    if !preference_flag(&state, session.user.id, "messaging.scheduler", true).await {
+        return Err(AppError::forbidden(
+            "scheduled messages are turned off in this account's settings",
+        ));
+    }
 
     if input.media_ids.len() > 1 {
         return Err(AppError::bad_request(
@@ -2503,6 +2564,11 @@ async fn create_chat_poll(
         ));
     }
     let draft = parse_poll_draft(&input)?;
+    if !preference_flag(&state, session.user.id, "messaging.local_polls", true).await {
+        return Err(AppError::forbidden(
+            "polls are turned off in this account's settings",
+        ));
+    }
     let native = capabilities.native_polls && account.is_some();
     let poll = build_poll(draft, native);
 
@@ -2536,41 +2602,40 @@ async fn create_chat_poll(
     } else {
         UserStorage::poll_summary(&poll)
     };
-    let delivery =
-        if crate::local::is_local_chat(&chat) {
-            Ok(crate::bridge::SendResult {
-                remote_message_id: String::new(),
-                timestamp: now().to_rfc3339(),
-            })
-        } else if let (Some(account), Some(remote_id)) = (account.as_ref(), chat.remote_id.as_deref()) {
-            let request = AccountSendRequest {
-                remote_id: remote_id.to_owned(),
-                kind: MessageKind::Poll.as_str().to_owned(),
-                text: Some(summary),
-                media: None,
-                poll: if poll.native { Some(poll) } else { None },
-                reply_to: None,
-                thread_id: None,
-            };
-            state
-                .bridge_for(source)
-                .send_account(account.id, &request)
-                .await
-        } else if let Some(remote_id) = chat.remote_id.as_deref() {
-            let request = SendMessageRequest {
-                remote_id: remote_id.to_owned(),
-                text: Some(summary),
-                reply_to_remote_id: None,
-                view_once: false,
-                media: None,
-            };
-            state.bridge.send_message(session.user.id, &request).await
-        } else {
-            Ok(crate::bridge::SendResult {
-                remote_message_id: String::new(),
-                timestamp: now().to_rfc3339(),
-            })
+    let delivery = if crate::local::is_local_chat(&chat) {
+        Ok(crate::bridge::SendResult {
+            remote_message_id: String::new(),
+            timestamp: now().to_rfc3339(),
+        })
+    } else if let (Some(account), Some(remote_id)) = (account.as_ref(), chat.remote_id.as_deref()) {
+        let request = AccountSendRequest {
+            remote_id: remote_id.to_owned(),
+            kind: MessageKind::Poll.as_str().to_owned(),
+            text: Some(summary),
+            media: None,
+            poll: if poll.native { Some(poll) } else { None },
+            reply_to: None,
+            thread_id: None,
         };
+        state
+            .bridge_for(source)
+            .send_account(account.id, &request)
+            .await
+    } else if let Some(remote_id) = chat.remote_id.as_deref() {
+        let request = SendMessageRequest {
+            remote_id: remote_id.to_owned(),
+            text: Some(summary),
+            reply_to_remote_id: None,
+            view_once: false,
+            media: None,
+        };
+        state.bridge.send_message(session.user.id, &request).await
+    } else {
+        Ok(crate::bridge::SendResult {
+            remote_message_id: String::new(),
+            timestamp: now().to_rfc3339(),
+        })
+    };
 
     let message = match delivery {
         Ok(result) => {
@@ -3564,12 +3629,14 @@ async fn forward_message(
     };
     broadcast_message(&state, session.user.id, "message.new", &message);
     let services = ActionServices::from_state(&state);
-    if let Err(error) = state
-        .rules
-        .evaluate_message(&storage, &session.user, &message, &services)
-        .await
-    {
-        tracing::warn!(code = error.code(), "rule evaluation failed");
+    if preference_flag(&state, session.user.id, "messaging.rules", true).await {
+        if let Err(error) = state
+            .rules
+            .evaluate_message(&storage, &session.user, &message, &services)
+            .await
+        {
+            tracing::warn!(code = error.code(), "rule evaluation failed");
+        }
     }
     let target = load_chat(&storage, target.id).await?;
     broadcast_chat(&state, &storage, session.user.id, target).await?;
@@ -4664,12 +4731,14 @@ async fn handle_bridge_message(
     // outgoing bridge echoes. A failed evaluation is logged by code and never
     // drops the message.
     let services = ActionServices::from_state(state);
-    if let Err(error) = state
-        .rules
-        .evaluate_message(storage, user, &message, &services)
-        .await
-    {
-        tracing::warn!(code = error.code(), "rule evaluation failed");
+    if preference_flag(state, user_id, "messaging.rules", true).await {
+        if let Err(error) = state
+            .rules
+            .evaluate_message(storage, user, &message, &services)
+            .await
+        {
+            tracing::warn!(code = error.code(), "rule evaluation failed");
+        }
     }
 
     if !historical {
@@ -6504,7 +6573,11 @@ mod tests {
         assert_eq!(messages[0].sender_id, _alice.id.to_string());
 
         // The sender must not get a second copy of their own message.
-        let alice_storage = server.state.storage_for(&_alice).await.expect("alice storage");
+        let alice_storage = server
+            .state
+            .storage_for(&_alice)
+            .await
+            .expect("alice storage");
         let page = alice_storage
             .list_messages(chat_id, None, 10, false, None)
             .await
@@ -11398,5 +11471,169 @@ mod tests {
         let (status, body) = server.json(get_request("/api/v1/reminders", &token)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["reminders"][0]["note"], "private reminder note");
+    }
+
+    #[tokio::test]
+    async fn preferences_start_from_defaults_and_persist_patches() {
+        let server = TestServer::new().await;
+        let (token, _user) = setup_plain(&server, "https://chat.example.com", 3, "admin").await;
+
+        let (status, body) = server
+            .json(get_request("/api/v1/preferences", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["privacy.read_receipts"], true);
+        assert_eq!(body["privacy.incognito"], false);
+        assert_eq!(body["system.auto_lock_minutes"], 15);
+        assert_eq!(body["media.auto_download"], "wifi");
+        assert_eq!(body["system.update_channel"], "beta");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/preferences",
+                &json!({
+                    "privacy.incognito": true,
+                    "system.auto_lock_minutes": 5,
+                    "notifications.mode": "mentions"
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["privacy.incognito"], true);
+        assert_eq!(body["system.auto_lock_minutes"], 5);
+        assert_eq!(body["notifications.mode"], "mentions");
+        // Untouched keys keep their defaults in the same response.
+        assert_eq!(body["privacy.read_receipts"], true);
+
+        let (status, body) = server
+            .json(get_request("/api/v1/preferences", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["privacy.incognito"], true);
+        assert_eq!(body["notifications.mode"], "mentions");
+    }
+
+    #[tokio::test]
+    async fn preferences_reject_unknown_keys_and_invalid_values() {
+        let server = TestServer::new().await;
+        let (token, _user) = setup_plain(&server, "https://chat.example.com", 3, "admin").await;
+
+        for patch in [
+            json!({"nope": true}),
+            json!({"privacy.read_receipts": "yes"}),
+            json!({"system.auto_lock_minutes": 5000}),
+            json!({"system.auto_lock_minutes": 1.5}),
+            json!({"media.auto_download": "sometimes"}),
+            json!({"notifications.mode": 2}),
+        ] {
+            let (status, body) = server
+                .json(json_request(
+                    Method::PATCH,
+                    "/api/v1/preferences",
+                    &patch,
+                    Some(&token),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{patch}: {body}");
+        }
+
+        // A rejected patch changed nothing.
+        let (status, body) = server
+            .json(get_request("/api/v1/preferences", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["system.auto_lock_minutes"], 15);
+        assert_eq!(body["privacy.read_receipts"], true);
+    }
+
+    #[tokio::test]
+    async fn preferences_are_isolated_per_user() {
+        let server = TestServer::new().await;
+        let (owner, _user) = setup_plain(&server, "https://chat.example.com", 2, "admin").await;
+        let (guest, _guest_user) = register_plain(&server, "guest").await;
+
+        let (status, _body) = server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/preferences",
+                &json!({"privacy.read_receipts": false}),
+                Some(&owner),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, body) = server
+            .json(get_request("/api/v1/preferences", &guest))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["privacy.read_receipts"], true);
+
+        let (status, body) = server
+            .json(get_request("/api/v1/preferences", &owner))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["privacy.read_receipts"], false);
+    }
+
+    #[tokio::test]
+    async fn preferences_can_turn_off_local_polls() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "polls").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: None,
+                title: "No polls".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Telegram,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+
+        let (status, _body) = server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/preferences",
+                &json!({"messaging.local_polls": false}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/polls", chat.id),
+                &json!({"question": "Lunch?", "options": ["a", "b"]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"]["code"], "forbidden");
+
+        // Re-enabling restores the action without touching anything else.
+        let (status, _body) = server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/preferences",
+                &json!({"messaging.local_polls": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/polls", chat.id),
+                &json!({"question": "Lunch?", "options": ["a", "b"]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
     }
 }
