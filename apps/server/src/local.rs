@@ -188,6 +188,15 @@ async fn deliver_to_storage(
     if let Err(error) = crate::api::broadcast_chat_update(state, storage, user.id, chat).await {
         tracing::debug!(code = error.code(), "could not broadcast the lobby chat");
     }
+    crate::api::notify_incoming(
+        state,
+        user,
+        LOBBY_TITLE,
+        Some(&pending.sender_name),
+        pending.text.as_deref(),
+        false,
+    )
+    .await;
     Ok(())
 }
 

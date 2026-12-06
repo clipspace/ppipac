@@ -59,6 +59,12 @@ pub struct Config {
     pub search_index_max_messages: usize,
     pub rust_log: String,
     pub web_origins: Vec<HeaderValue>,
+    /// ntfy/UnifiedPush relay base URL, e.g. `https://ntfy.sh`.
+    pub ntfy_url: Option<String>,
+    /// Topic the server publishes inbound-message notifications to.
+    pub ntfy_topic: Option<String>,
+    /// Optional bearer token for a protected ntfy topic.
+    pub ntfy_token: Option<String>,
 }
 
 impl Config {
@@ -119,6 +125,19 @@ impl Config {
         let origins = env::var("WEB_ORIGIN").unwrap_or_else(|_| DEFAULT_WEB_ORIGINS.to_owned());
         let web_origins = parse_web_origins(&origins)?;
 
+        // Push is off unless both halves are configured; a half-set pair is a
+        // misconfiguration that would otherwise fail silently.
+        let ntfy_url = optional_env("NTFY_URL").map(|url| url.trim_end_matches('/').to_owned());
+        let ntfy_topic = optional_env("NTFY_TOPIC");
+        let ntfy_token = optional_env("NTFY_TOKEN");
+        match (&ntfy_url, &ntfy_topic) {
+            (Some(url), Some(topic)) => {
+                crate::notify::validate(url, topic).map_err(anyhow::Error::msg)?;
+            }
+            (None, None) => {}
+            _ => anyhow::bail!("set both NTFY_URL and NTFY_TOPIC, or neither"),
+        }
+
         if bridge_token.trim().is_empty() {
             tracing::warn!(
                 "BRIDGE_TOKEN is empty; bridge session routes must fail closed until it is configured"
@@ -166,6 +185,9 @@ impl Config {
             search_index_max_messages,
             rust_log,
             web_origins,
+            ntfy_url,
+            ntfy_topic,
+            ntfy_token,
         })
     }
 
@@ -238,6 +260,9 @@ impl Config {
             search_index_max_messages: 200_000,
             rust_log: "info".to_owned(),
             web_origins: Vec::new(),
+            ntfy_url: None,
+            ntfy_topic: None,
+            ntfy_token: None,
         }
     }
 }
@@ -265,6 +290,9 @@ impl fmt::Debug for Config {
             .field("search_index_max_messages", &self.search_index_max_messages)
             .field("rust_log", &self.rust_log)
             .field("web_origins", &self.web_origins)
+            .field("ntfy_url", &self.ntfy_url)
+            .field("ntfy_topic", &self.ntfy_topic)
+            .field("ntfy_token", &self.ntfy_token.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }
@@ -293,6 +321,14 @@ where
             .with_context(|| format!("{name} has an invalid value: {raw}")),
         _ => Ok(default),
     }
+}
+
+/// Read an optional string, treating blank values as unset.
+fn optional_env(name: &str) -> Option<String> {
+    env::var(name)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
 }
 
 #[cfg(test)]
