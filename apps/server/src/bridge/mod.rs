@@ -45,6 +45,9 @@ pub struct BridgeHealth {
 pub struct StartSessionRequest {
     pub event_url: String,
     pub internal_base_url: String,
+    /// Ask the bridge for a phone-number pairing code instead of a QR.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone_number: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -258,10 +261,12 @@ impl BridgeClient {
         user_id: Uuid,
         event_url: &str,
         internal_base_url: &str,
+        phone_number: Option<&str>,
     ) -> Result<BridgeStatus, BridgeError> {
         let body = StartSessionRequest {
             event_url: event_url.to_owned(),
             internal_base_url: internal_base_url.to_owned(),
+            phone_number: phone_number.map(ToOwned::to_owned),
         };
         self.post(&self.session_path(user_id, "start"), &body).await
     }

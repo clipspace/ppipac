@@ -162,7 +162,7 @@ All rule routes return `423` while the vault is locked.
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| POST | `/api/v1/whatsapp/session` | yes | Start/resume pairing |
+| POST | `/api/v1/whatsapp/session` | yes | Start/resume pairing; optional `{ "phone_number": "420777123456" }` asks for a code instead of a QR |
 | GET | `/api/v1/whatsapp/status` | yes | Connection state |
 | POST | `/api/v1/whatsapp/logout` | yes | Unlink and delete credentials |
 | GET | `/api/v1/whatsapp/contacts` | yes | Synced contacts |
@@ -215,6 +215,7 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 | `presence` | `chat_id`, `user_id`, `status`, `timestamp` | Online/offline |
 | `typing` | `chat_id`, `user_id`, `is_typing`, `timestamp` | Typing indicator |
 | `whatsapp.qr` | `qr`, `expires_at` | Pairing QR payload |
+| `whatsapp.pairing_code` | `code`, `phone_number`, `expires_at` | 8-character code for "Link with phone number" |
 | `whatsapp.status` | WhatsApp status object | Bridge connection changed |
 | `vault.locked` | `{}` | DEK dropped; data routes return `423` until unlocked |
 | `vault.unlocked` | `{}` | DEK available again |
@@ -410,6 +411,15 @@ The owner can raise `max_users` from the web settings to re-open registration.
 bridge must call the server directly because reverse proxies block
 `/internal/*`; it must never use `public_url`. `POST /api/v1/whatsapp/session`
 sends `{INTERNAL_URL}/internal/bridge/events` and `INTERNAL_URL` to the bridge.
+
+That request takes an optional body. `{ "phone_number": "420777123456" }`
+(digits with the country code; `+`, spaces and dashes are stripped) makes the
+bridge call Baileys' `requestPairingCode`, so the phone can link without a
+camera: WhatsApp → Linked devices → Link with phone number. The bridge answers
+`202` with the usual `{ "status": … }` and pushes the code over the WebSocket as
+`whatsapp.pairing_code`, because a code is short-lived and is never stored.
+Asking again while the vault is not connected restarts pairing, which is how
+"New code" works.
 
 ## Examples
 
@@ -734,6 +744,7 @@ First event after connecting:
 | `presence` | `chat_id`, `user_id`, `status`, `timestamp` | Online/offline |
 | `typing` | `chat_id`, `user_id`, `is_typing`, `timestamp` | Typing indicator |
 | `whatsapp.qr` | `qr`, `expires_at` | Pairing QR payload |
+| `whatsapp.pairing_code` | `code`, `phone_number`, `expires_at` | 8-character code for "Link with phone number" |
 | `whatsapp.status` | WhatsApp status object | Bridge connection changed |
 | `vault.locked` | `{}` | DEK dropped; data routes return `423` until unlocked |
 | `vault.unlocked` | `{}` | DEK available again |

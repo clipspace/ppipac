@@ -293,6 +293,13 @@ export interface PairingQr {
   expires_at: string;
 }
 
+/** An 8-character code the phone enters under "Link with phone number". */
+export interface PairingCode {
+  code: string;
+  phone_number: string;
+  expires_at: string;
+}
+
 export type SyncPhase = "idle" | "syncing" | "live" | "offline";
 
 export type VaultState = "locked" | "unlocked" | "plain";

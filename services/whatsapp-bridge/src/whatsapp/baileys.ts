@@ -3,6 +3,7 @@ import makeWASocket, {
   BufferJSON,
   decryptPollVote,
   DisconnectReason,
+  delay,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
   getContentType,
@@ -74,6 +75,7 @@ import type {
 import type {
   AdapterCallbacks,
   SessionContext,
+  StartSessionOptions,
   WhatsAppAdapter,
   WhatsAppSession,
 } from "./adapter.js";
@@ -111,6 +113,8 @@ import {
 } from "./normalize.js";
 
 const QR_TTL_MS = 60_000;
+/** WhatsApp accepts a pairing code for a few minutes; refresh before it dies. */
+const PAIRING_CODE_TTL_MS = 4 * 60_000;
 const MESSAGE_CACHE_LIMIT = 2_000;
 const POLL_STATE_LIMIT = 1_000;
 
@@ -228,7 +232,7 @@ class BaileysSession implements WhatsAppSession {
     return { ...this.statusValue };
   }
 
-  async start(): Promise<void> {
+  async start(options: StartSessionOptions = {}): Promise<void> {
     if (this.sock !== null) return;
     this.manualStop = false;
     const auth = await this.ensureAuthState();
@@ -266,6 +270,44 @@ class BaileysSession implements WhatsAppSession {
     this.sock = sock;
     this.attach(sock);
     this.setStatus({ state: "pairing", last_error: null });
+
+    // An unregistered device normally waits for a QR. When the caller has the
+    // phone number, ask WhatsApp for a pairing code instead so the phone can
+    // link through "Link with phone number" without a camera.
+    const phone = options.phoneNumber?.replace(/\D/g, "") ?? "";
+    if (phone !== "" && !auth.creds.registered) {
+      // The socket may still be opening; Baileys can refuse the first call.
+      let code: string | null = null;
+      let failure: unknown = null;
+      for (let attempt = 0; attempt < 2 && code === null; attempt += 1) {
+        try {
+          code = await sock.requestPairingCode(phone);
+        } catch (error) {
+          failure = error;
+          if (attempt === 0) await delay(1_500);
+        }
+      }
+      if (code !== null) {
+        this.context.callbacks.onPairingCode({
+          code,
+          phone_number: toE164(phone) ?? phone,
+          expires_at: new Date(Date.now() + PAIRING_CODE_TTL_MS).toISOString(),
+        });
+        this.setStatus({
+          state: "pairing",
+          phone_number: toE164(phone),
+          last_error: null,
+        });
+      } else {
+        const message = safeErrorMessage(failure);
+        this.logger.warn({ error: message }, "pairing code request failed");
+        this.setStatus({
+          state: "pairing",
+          last_error:
+            "WhatsApp did not return a pairing code. Scan the QR code instead.",
+        });
+      }
+    }
   }
 
   async stop(): Promise<void> {

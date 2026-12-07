@@ -32,6 +32,7 @@ import type {
 } from "../types.js";
 import type {
   SessionContext,
+  StartSessionOptions,
   WhatsAppAdapter,
   WhatsAppSession,
 } from "./adapter.js";
@@ -81,7 +82,7 @@ class MockSession implements WhatsAppSession {
     return { ...this.statusValue };
   }
 
-  async start(): Promise<void> {
+  async start(options: StartSessionOptions = {}): Promise<void> {
     if (this.running) return;
     this.running = true;
     this.clearTimers();
@@ -91,6 +92,22 @@ class MockSession implements WhatsAppSession {
       phone_number: null,
       last_error: null,
     });
+
+    const phone = options.phoneNumber?.replace(/\D/g, "") ?? "";
+    if (phone !== "") {
+      try {
+        this.context.callbacks.onPairingCode({
+          code: "MOCK2345",
+          phone_number: `+${phone}`,
+          expires_at: new Date(Date.now() + 4 * 60_000).toISOString(),
+        });
+      } catch (error) {
+        this.logger.warn(
+          { error: safeErrorMessage(error) },
+          "mock adapter failed to emit a pairing code",
+        );
+      }
+    }
     const qr: QrEventData = {
       qr: `mock-whatsapp-qr-${this.context.userId}`,
       expires_at: new Date(Date.now() + 60_000).toISOString(),

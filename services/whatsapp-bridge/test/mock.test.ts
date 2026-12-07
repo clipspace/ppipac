@@ -299,4 +299,49 @@ describe("mock adapter voice notes", () => {
       headers: { "x-bridge-token": TOKEN },
     });
   });
+
+  it("hands out a pairing code when the start request names a phone", async () => {
+    const phoneUser = "2f1c0000-0000-4000-8000-000000000099";
+    const start = await app.inject({
+      method: "POST",
+      url: `/sessions/${phoneUser}/start`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: {
+        event_url: collector.url,
+        internal_base_url: collector.url,
+        phone_number: "420 777 123 456",
+      },
+    });
+    expect(start.statusCode).toBe(200);
+
+    await waitFor(() =>
+      collector.events.some(
+        (event) =>
+          isType(event, "pairing_code") && event.user_id === phoneUser,
+      ),
+    );
+    const code = collector.events.find(
+      (event) =>
+        isType(event, "pairing_code") && event.user_id === phoneUser,
+    );
+    if (code === undefined || !isType(code, "pairing_code")) {
+      throw new Error("missing pairing code event");
+    }
+    expect(code.data.code).toBe("MOCK2345");
+    expect(code.data.phone_number).toBe("+420777123456");
+    expect(Date.parse(code.data.expires_at)).toBeGreaterThan(Date.now());
+
+    const status = await app.inject({
+      method: "GET",
+      url: `/sessions/${phoneUser}/status`,
+      headers: { "x-bridge-token": TOKEN },
+    });
+    expect(status.statusCode).toBe(200);
+
+    await app.inject({
+      method: "POST",
+      url: `/sessions/${phoneUser}/stop`,
+      headers: { "x-bridge-token": TOKEN },
+    });
+  });
 });

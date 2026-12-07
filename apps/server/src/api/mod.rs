@@ -4362,9 +4362,29 @@ async fn store_whatsapp_status(
         .await
 }
 
+/// Optional body for `POST /whatsapp/start`. Older clients send none.
+#[derive(Debug, Default, Deserialize)]
+struct StartWhatsAppInput {
+    /// Full international number; the bridge asks for a pairing code for it.
+    #[serde(default)]
+    phone_number: Option<String>,
+}
+
+/// Digits only, with the country code. WhatsApp codes need 8-15 digits.
+fn normalize_phone_number(raw: &str) -> Result<String, AppError> {
+    let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
+    if !(8..=15).contains(&digits.len()) {
+        return Err(AppError::bad_request(
+            "phone_number must include the country code",
+        ));
+    }
+    Ok(digits)
+}
+
 async fn start_whatsapp(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
+    body: Option<Json<StartWhatsAppInput>>,
 ) -> Result<(StatusCode, Json<Value>), AppError> {
     // Opening storage enforces the unlock requirement for encrypted accounts
     // before the bridge is allowed to hold plaintext credentials.
@@ -4373,9 +4393,30 @@ async fn start_whatsapp(
     // the server over its direct internal address, not the public domain.
     let base = state.config.internal_url.trim_end_matches('/').to_owned();
     let event_url = format!("{base}/internal/bridge/events");
+    let phone_number = body
+        .as_ref()
+        .and_then(|Json(input)| input.phone_number.as_deref())
+        .map(normalize_phone_number)
+        .transpose()?;
+
+    // A fresh code needs a fresh (unregistered) socket. Asking again while a QR
+    // or an older code is on screen restarts into pairing rather than silently
+    // returning the same status.
+    if phone_number.is_some() {
+        let current = current_whatsapp_status(&state, session.user.id).await?;
+        if current.state != WhatsAppConnectionState::Connected {
+            let _ = state.bridge.stop_session(session.user.id).await;
+        }
+    }
+
     let bridge_status = state
         .bridge
-        .start_session(session.user.id, &event_url, &base)
+        .start_session(
+            session.user.id,
+            &event_url,
+            &base,
+            phone_number.as_deref(),
+        )
         .await?;
     let status = whatsapp_status_from_bridge(&bridge_status);
     store_whatsapp_status(&state, session.user.id, &status).await?;
@@ -4771,6 +4812,37 @@ async fn bridge_events(
                 );
             }
         }
+        "pairing_code" => {
+            let data =
+                parse_event_data::<PairingCodeEvent>(envelope.data, "pairing_code")?;
+            if let Some(account_id) = context.account_id {
+                state.ws.broadcast(
+                    user_id,
+                    json!({
+                        "type": "pairing_code",
+                        "data": {
+                            "account_id": account_id,
+                            "source": context.source,
+                            "code": data.code,
+                            "phone_number": data.phone_number,
+                            "expires_at": data.expires_at,
+                        }
+                    }),
+                );
+            } else {
+                state.ws.broadcast(
+                    user_id,
+                    json!({
+                        "type": "whatsapp.pairing_code",
+                        "data": {
+                            "code": data.code,
+                            "phone_number": data.phone_number,
+                            "expires_at": data.expires_at,
+                        }
+                    }),
+                );
+            }
+        }
         "connection" => {
             let data = parse_event_data::<ConnectionEvent>(envelope.data, "connection")?;
             if let Some(account_id) = context.account_id {
@@ -4929,6 +5001,13 @@ async fn bridge_events(
 #[derive(Debug, Deserialize)]
 struct QrEvent {
     qr: String,
+    expires_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct PairingCodeEvent {
+    code: String,
+    phone_number: String,
     expires_at: String,
 }
 
@@ -7024,6 +7103,44 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["state"], "disconnected");
+    }
+
+    #[tokio::test]
+    async fn whatsapp_start_forwards_a_normalized_phone_number() {
+        let (bridge_url, captured) = mock_bridge_capturing_start().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, _user) = register_plain(&server, "phil").await;
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/session",
+                &json!({"phone_number": "+420 777 123 456"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let request = captured
+            .lock()
+            .expect("capture lock")
+            .clone()
+            .expect("start request");
+        assert_eq!(request["phone_number"], "420777123456");
+
+        // Too short to be an international number: reject before the bridge.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/session",
+                &json!({"phone_number": "123"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], "bad_request");
     }
 
     #[tokio::test]

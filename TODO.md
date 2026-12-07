@@ -739,6 +739,22 @@ selection still passes 87.
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
 
+### 0.4.15: link WhatsApp with a phone number
+
+- **No camera needed.** `POST /whatsapp/session` takes an optional
+  `{ "phone_number": "…" }`; the bridge calls Baileys `requestPairingCode`
+  (with one retry while the socket opens) and pushes `whatsapp.pairing_code`
+  over the WebSocket. The connect screen has **Link with phone number**, a
+  number field, and the 8-character code with the
+  WhatsApp → Linked devices → Link with phone number steps and a countdown.
+  Numbers are normalized to digits (country code required, 8-15 digits) on both
+  the bridge and the server; nothing about the code is stored.
+- The screen no longer trusts the start response as a bare status (it is
+  `{ "status": … }`), so the state updates immediately instead of waiting for
+  the next WS event.
+- Mobile version **0.4.15**, versionCode 24. Tests: bridge 58 (1 new), server
+  181 (1 new), mobile 115, client-core 35, web 150; typechecks clean.
+
 ### 0.4.14: no password on launch, and a faster KDF
 
 - **Why signing in took so long.** The vault key used Argon2id at 64 MiB and

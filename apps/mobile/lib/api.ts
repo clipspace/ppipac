@@ -964,10 +964,21 @@ export const api = {
   whatsappStatus: (): Promise<WhatsAppStatus> =>
     guarded(() => requireClient().get<WhatsAppStatus>(`${API}/whatsapp/status`)),
 
-  startWhatsApp: (): Promise<WhatsAppStatus> =>
-    guarded(() =>
-      requireClient().post<WhatsAppStatus>(`${API}/whatsapp/session`),
-    ),
+  /**
+   * Start the WhatsApp session. With `phoneNumber`, the bridge asks WhatsApp
+   * for a pairing code; it arrives over the WebSocket as
+   * `whatsapp.pairing_code`, because a code is short-lived and must not be
+   * persisted with the account.
+   */
+  startWhatsApp: async (phoneNumber?: string): Promise<WhatsAppStatus> => {
+    const answer = await guarded(() =>
+      requireClient().post<{ status: WhatsAppStatus }>(
+        `${API}/whatsapp/session`,
+        phoneNumber === undefined ? undefined : { phone_number: phoneNumber },
+      ),
+    );
+    return answer.status;
+  },
 
   logoutWhatsApp: (): Promise<WhatsAppStatus> =>
     guarded(() =>

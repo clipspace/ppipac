@@ -48,6 +48,7 @@ import type {
   BetaMessage,
   BridgeAccount,
   ChatRow,
+  PairingCode,
   PairingQr,
   Poll,
   SyncPhase,
@@ -75,6 +76,8 @@ interface RealtimeContextValue {
   setWhatsapp: (status: WhatsAppStatus | null) => void;
   qr: PairingQr | null;
   clearQr: () => void;
+  pairingCode: PairingCode | null;
+  clearPairingCode: () => void;
   typing: Record<string, TypingState>;
   presence: Record<string, boolean>;
   notice: MessageNotice | null;
@@ -112,6 +115,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   const [readyCount, setReadyCount] = useState(0);
   const [whatsapp, setWhatsappState] = useState<WhatsAppStatus | null>(null);
   const [qr, setQr] = useState<PairingQr | null>(null);
+  const [pairingCode, setPairingCode] = useState<PairingCode | null>(null);
   const [typing, setTyping] = useState<Record<string, TypingState>>({});
   const [presence, setPresence] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState<MessageNotice | null>(null);
@@ -136,6 +140,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const clearQr = useCallback(() => setQr(null), []);
+  const clearPairingCode = useCallback(() => setPairingCode(null), []);
   const dismissNotice = useCallback(() => setNotice(null), []);
   const setActiveChat = useCallback((chatId: string | null) => {
     activeChatRef.current = chatId;
@@ -380,12 +385,19 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           setQr({ qr: event.qr, expires_at: event.expires_at });
           return;
         }
+        case "whatsapp.pairing_code": {
+          const event = data as PairingCode | null;
+          if (!event?.code) return;
+          setPairingCode(event);
+          return;
+        }
         case "whatsapp.status": {
           const next = data as WhatsAppStatus | null;
           if (!next) return;
           setWhatsapp(next);
           if (next.state === "connected" || next.state === "disconnected") {
             setQr(null);
+            setPairingCode(null);
           }
           return;
         }
@@ -702,6 +714,8 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
       setWhatsapp,
       qr,
       clearQr,
+      pairingCode,
+      clearPairingCode,
       typing,
       presence,
       notice,
@@ -714,6 +728,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     }),
     [
       clearQr,
+      clearPairingCode,
       dismissNotice,
       runDelta,
       connection,
@@ -722,6 +737,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
       notice,
       phase,
       presence,
+      pairingCode,
       qr,
       readyCount,
       reconnect,

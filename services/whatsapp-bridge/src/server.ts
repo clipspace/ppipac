@@ -307,9 +307,19 @@ function parseStartRequest(
     "internal_base_url",
     config.allowedOrigins,
   );
+  const rawPhone = optionalString(record, "phone_number", 32);
+  const phone =
+    rawPhone === null ? undefined : rawPhone.replace(/\D/g, "");
+  if (phone !== undefined && (phone.length < 8 || phone.length > 15)) {
+    throw new BadRequestError(
+      "phone_number must be a full international number, digits only",
+    );
+  }
+
   return {
     event_url: eventUrl,
     internal_base_url: internalBaseUrl,
+    ...(phone === undefined ? {} : { phone_number: phone }),
   };
 }
 

@@ -12,6 +12,7 @@ import type {
   DeleteRequest,
   EditRequest,
   PollCloseRequest,
+  PairingCodeEventData,
   QrEventData,
   ReactRequest,
   ReadRequest,
@@ -179,7 +180,11 @@ export class SessionManager {
     this.sessions.set(userId, entry);
 
     try {
-      await session.start();
+      await session.start(
+        request.phone_number === undefined
+          ? {}
+          : { phoneNumber: request.phone_number },
+      );
     } catch (error) {
       this.sessions.delete(userId);
       this.closeEntry(entry);
@@ -329,6 +334,7 @@ export class SessionManager {
   private createCallbacks(userId: string): AdapterCallbacks {
     return {
       onQr: (data) => this.handleQr(userId, data),
+      onPairingCode: (data) => this.handlePairingCode(userId, data),
       onStatus: (status) => this.handleStatus(userId, status),
       onEvent: (event) => this.handleEvent(userId, event),
       onDisconnect: (info) => this.handleDisconnect(userId, info),
@@ -339,6 +345,12 @@ export class SessionManager {
     const entry = this.sessions.get(userId);
     if (entry === undefined) return;
     this.enqueue(entry, createEventEnvelope(userId, "qr", data));
+  }
+
+  private handlePairingCode(userId: string, data: PairingCodeEventData): void {
+    const entry = this.sessions.get(userId);
+    if (entry === undefined) return;
+    this.enqueue(entry, createEventEnvelope(userId, "pairing_code", data));
   }
 
   private handleStatus(userId: string, status: WhatsAppStatus): void {

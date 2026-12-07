@@ -6,6 +6,7 @@ import type {
   DeleteRequest,
   EditRequest,
   PollCloseRequest,
+  PairingCodeEventData,
   QrEventData,
   ReactRequest,
   ReadRequest,
@@ -26,9 +27,16 @@ import type {
 
 export interface AdapterCallbacks {
   onQr(data: QrEventData): void;
+  /** A phone-number pairing code, when the start request asked for one. */
+  onPairingCode(data: PairingCodeEventData): void;
   onStatus(status: WhatsAppStatus): void;
   onEvent(event: BridgeEventPayload): void;
   onDisconnect(info: { loggedOut: boolean; error: string | null }): void;
+}
+
+export interface StartSessionOptions {
+  /** Digits only, with the country code. */
+  phoneNumber?: string;
 }
 
 export interface SessionContext {
@@ -41,7 +49,8 @@ export interface SessionContext {
 }
 
 export interface WhatsAppSession {
-  start(): Promise<void>;
+  /** `phoneNumber` requests a pairing code instead of waiting for a QR. */
+  start(options?: StartSessionOptions): Promise<void>;
   stop(): Promise<void>;
   status(): WhatsAppStatus;
   send(request: SendRequest): Promise<SendResult>;

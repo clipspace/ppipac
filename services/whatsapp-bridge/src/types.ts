@@ -32,6 +32,19 @@ export interface WhatsAppStatus {
 export interface StartSessionRequest {
   event_url: string;
   internal_base_url: string;
+  /**
+   * Ask Baileys for an 8-character pairing code instead of a QR, so the phone
+   * can link through WhatsApp -> Linked devices -> Link with phone number.
+   * Digits only, with the country code (`420777123456`).
+   */
+  phone_number?: string;
+}
+
+/** Short-lived code shown on the linking screen. */
+export interface PairingCodeEventData {
+  code: string;
+  phone_number: string;
+  expires_at: string;
 }
 
 export type MediaKind = "image" | "video" | "audio" | "document" | "sticker";
@@ -425,6 +438,7 @@ export interface BridgeReaction {
 
 export interface BridgeEventDataMap {
   qr: QrEventData;
+  pairing_code: PairingCodeEventData;
   connection: ConnectionEventData;
   chat: ChatEventData;
   message: MessageEventData;
