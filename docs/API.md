@@ -38,7 +38,7 @@ bridge protocol (not part of the public API).
 | GET | `/api/v1/bootstrap` | yes | One-request client snapshot (chats, last messages, contacts, WhatsApp) |
 | GET | `/api/v1/sync?since=` | yes | Delta sync since an RFC 3339 cursor |
 | GET | `/api/v1/chats` | yes | List chats by recent activity |
-| POST | `/api/v1/chats/direct` | yes | Open/reuse a 1:1 ppipac room `{username}`; text-only, same instance |
+| POST | `/api/v1/chats/direct` | yes | Open/reuse a 1:1 ppipac room `{username}`; text, receipts, edits, deletes and reactions stay on-instance |
 | GET | `/api/v1/chats/:id` | yes | Single chat |
 | GET | `/api/v1/chats/:id/messages` | yes | Page messages (`before`, `limit`, `include_deleted=1`, `thread_id`) |
 | POST | `/api/v1/chats/:id/messages` | yes | Send text and/or media |

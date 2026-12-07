@@ -114,13 +114,36 @@ describe("source metadata and gating", () => {
     expect(sourceLabel("local")).toBe("ppipac");
   });
 
-  it("keeps server-local rooms text-only", () => {
-    const caps = capabilitiesForChat(chat({ source: "local", account_id: null }), []);
+  it("keeps the server-local lobby text-only", () => {
+    const caps = capabilitiesForChat(
+      chat({ source: "local", account_id: null, kind: "group" }),
+      [],
+    );
     expect(caps.text).toBe(true);
     expect(caps.media).toBe(false);
     expect(caps.attachments).toBe(false);
     expect(caps.local_polls).toBe(false);
     expect(caps.reactions).toBe(false);
+    expect(caps.read_receipts).toBe(false);
+    expect(caps.edits).toBe(false);
+    expect(caps.deletes).toBe(false);
+    expect(canCreatePoll(caps)).toBe(false);
+  });
+
+  it("mirrors receipts and text actions in a 1:1 ppipac room", () => {
+    const caps = capabilitiesForChat(
+      chat({ source: "local", account_id: null, kind: "direct" }),
+      [],
+    );
+    expect(caps.text).toBe(true);
+    expect(caps.read_receipts).toBe(true);
+    expect(caps.edits).toBe(true);
+    expect(caps.deletes).toBe(true);
+    expect(caps.reactions).toBe(true);
+    // Still text-only: the server refuses media, replies and polls.
+    expect(caps.media).toBe(false);
+    expect(caps.attachments).toBe(false);
+    expect(caps.replies).toBe(false);
     expect(canCreatePoll(caps)).toBe(false);
   });
 

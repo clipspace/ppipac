@@ -113,22 +113,27 @@ enum. Use the parent chat's `source` for capability decisions. Do not branch on
 
 ## What is not supported
 
-These are deliberately off in the client capability matrix
-(`local` advertises `text: true` and nothing else), and the server now enforces
-the same matrix through `Capabilities::TEXT_ONLY` (a 1:1 room additionally
-enables read receipts), so a hand-crafted request fails with
-`unsupported_capability` instead of storing a sender-only copy:
+The client capability matrix starts from `Capabilities::TEXT_ONLY` (the
+`local` source advertises `text: true` and nothing else) and the server enforces
+the same matrix, so a hand-crafted request fails with
+`unsupported_capability` instead of storing a sender-only copy. A 1:1 room
+advertises `Capabilities::local_dm()`, which adds the four actions that only
+touch its two participants — receipts, edits, deletes and reactions — and
+still refuses everything below.
 
 - **Attachments and media.** A local send with `media_ids` is rejected with
   `409 unsupported_capability`. Local capabilities report `media: false` and
   `attachments: false`.
-- **Reactions, replies and threads.** Rejected server-side. `replies` and
-  `threads` are `false`; replies are not copied as quoted text.
+- **Replies and threads.** Rejected server-side. `replies` and `threads` are
+  `false`; replies are not copied as quoted text.
 - **Local polls.** Rejected server-side: the fan-out copy would have no usable
   poll, so `local_polls` is `false`.
-- **Edits and deletes.** Editing or deleting a message affects only the acting
-  account's copy. There is no edit/delete fan-out, so `edits` and `deletes` are
-  `false`.
+- **Reactions.** In a 1:1 room a reaction is written into the other account's
+  own copy and broadcast there; `reactions` is `true` only for a direct room,
+  never for the shared lobby.
+- **Edits and deletes.** In a 1:1 room an edit or a delete-for-everyone is
+  mirrored into the other account's own copy. A plain local delete still
+  affects only the acting account, and the lobby accepts neither.
 - **Read receipts.** In a 1:1 room, opening the conversation writes a read
   receipt into the sender's own copy and broadcasts it there, gated by the
   reader's `privacy.read_receipts` switch. The lobby has no single peer, so it

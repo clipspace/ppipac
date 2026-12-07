@@ -258,10 +258,17 @@ export function ConnectionsProvider({ children }: { children: React.ReactNode })
         accountForChat(chat),
         definition,
       );
-      // A 1:1 ppipac room copies read receipts into the sender's own vault;
-      // the lobby has no single peer, so it stays text-only.
+      // A 1:1 ppipac room mirrors receipts, edits, deletes and reactions into
+      // the other account's own vault; the lobby has no single peer and stays
+      // text-only.
       if (source === "local" && chat?.kind === "direct") {
-        return { ...capabilities, read_receipts: true };
+        return {
+          ...capabilities,
+          read_receipts: true,
+          edits: true,
+          deletes: true,
+          reactions: true,
+        };
       }
       return capabilities;
     },

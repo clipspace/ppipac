@@ -543,13 +543,16 @@ impl Capabilities {
         mentions: false,
     };
 
-    /// A 1:1 ppipac room. Text and read receipts fan out to the other account;
-    /// the receipt updates the sender's own copy, so it is not a network claim.
-    /// Everything else stays text-only.
+    /// A 1:1 ppipac room. Text, read receipts, edits, deletes and reactions
+    /// fan out to the other account by updating its own copy, so none of them
+    /// is a network claim. Media, replies and polls stay text-only.
     #[must_use]
     pub fn local_dm() -> Self {
         let mut capabilities = Self::TEXT_ONLY;
         capabilities.read_receipts = true;
+        capabilities.edits = true;
+        capabilities.deletes = true;
+        capabilities.reactions = true;
         capabilities
     }
 

@@ -9,9 +9,11 @@
 //! unlock; it is never written as plaintext.
 //!
 //! Local rooms carry text only. `Capabilities::TEXT_ONLY` is enforced on the
-//! server, so media, replies, reactions, edits and deletes do not pretend to
-//! fan out. A 1:1 room additionally delivers read receipts: the reader's
-//! action updates the sender's own copy, which is not a network claim.
+//! server, so media, replies and polls do not pretend to fan out. A 1:1 room
+//! additionally mirrors the actions that only touch the two participants:
+//! read receipts, edits, deletes and reactions. Each one updates the other
+//! account's own copy and broadcasts the event there; none of them is a
+//! network claim.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -51,11 +53,31 @@ pub struct PendingLocal {
     pub timestamp: chrono::DateTime<chrono::Utc>,
 }
 
+/// A follow-up action that belongs to a copy already in the recipient's vault.
+#[derive(Debug, Clone)]
+pub enum LocalMutationAction {
+    Edit { text: String },
+    Delete { reason: String },
+    React { emoji: String, remove: bool },
+}
+
+/// An edit/delete/reaction waiting for a locked vault.
+#[derive(Debug, Clone)]
+pub struct PendingMutation {
+    pub room: String,
+    /// The actor's id; reactions are stored under it on both sides.
+    pub actor_id: Uuid,
+    /// Id of the same message in the recipient's vault.
+    pub target_id: Uuid,
+    pub action: LocalMutationAction,
+}
+
 /// In-memory queue of copies for users whose vault is locked. At-least-once:
 /// insertion deduplicates by `remote_id`, so a replay cannot double-post.
 #[derive(Debug, Default)]
 pub struct LocalQueue {
     pending: Mutex<HashMap<Uuid, Vec<PendingLocal>>>,
+    mutations: Mutex<HashMap<Uuid, Vec<PendingMutation>>>,
 }
 
 impl LocalQueue {
@@ -70,6 +92,33 @@ impl LocalQueue {
 
     pub async fn take(&self, user_id: Uuid) -> Vec<PendingLocal> {
         let mut pending = self.pending.lock().await;
+        pending.remove(&user_id).unwrap_or_default()
+    }
+
+    /// Queue an edit/delete/reaction for a locked vault. Repeated edits of the
+    /// same message collapse into the latest text so a long offline stretch
+    /// cannot flood the queue with stale drafts.
+    pub async fn push_mutation(&self, user_id: Uuid, item: PendingMutation) {
+        let mut pending = self.mutations.lock().await;
+        let entries = pending.entry(user_id).or_default();
+        if matches!(item.action, LocalMutationAction::Edit { .. }) {
+            if let Some(existing) = entries.iter_mut().rev().find(|entry| {
+                entry.target_id == item.target_id
+                    && entry.room == item.room
+                    && matches!(entry.action, LocalMutationAction::Edit { .. })
+            }) {
+                existing.action = item.action;
+                return;
+            }
+        }
+        if entries.len() >= 500 && matches!(item.action, LocalMutationAction::Edit { .. }) {
+            return;
+        }
+        entries.push(item);
+    }
+
+    pub async fn take_mutations(&self, user_id: Uuid) -> Vec<PendingMutation> {
+        let mut pending = self.mutations.lock().await;
         pending.remove(&user_id).unwrap_or_default()
     }
 }
@@ -371,22 +420,252 @@ pub async fn deliver_read_receipt(
     Ok(())
 }
 
+/// Mirror an edit into the other participant's copy of a 1:1 room.
+pub async fn deliver_edit(
+    state: &AppState,
+    author: &User,
+    storage: &UserStorage,
+    chat: &Chat,
+    message: &Message,
+) -> Result<(), AppError> {
+    let text = message.text.clone().unwrap_or_default();
+    fan_out_mutation(
+        state,
+        author,
+        storage,
+        chat,
+        message,
+        LocalMutationAction::Edit { text },
+    )
+    .await
+}
+
+/// Mirror a delete-for-everyone into the other participant's copy.
+pub async fn deliver_delete(
+    state: &AppState,
+    author: &User,
+    storage: &UserStorage,
+    chat: &Chat,
+    message: &Message,
+    reason: &str,
+) -> Result<(), AppError> {
+    fan_out_mutation(
+        state,
+        author,
+        storage,
+        chat,
+        message,
+        LocalMutationAction::Delete {
+            reason: reason.to_owned(),
+        },
+    )
+    .await
+}
+
+/// Mirror a reaction into the other participant's copy.
+pub async fn deliver_reaction(
+    state: &AppState,
+    author: &User,
+    storage: &UserStorage,
+    chat: &Chat,
+    message: &Message,
+    emoji: &str,
+    remove: bool,
+) -> Result<(), AppError> {
+    fan_out_mutation(
+        state,
+        author,
+        storage,
+        chat,
+        message,
+        LocalMutationAction::React {
+            emoji: emoji.to_owned(),
+            remove,
+        },
+    )
+    .await
+}
+
+/// Resolve the recipient and either apply the action now or hold it until
+/// their vault unlocks. The lobby has no single peer, so it is ignored.
+async fn fan_out_mutation(
+    state: &AppState,
+    actor: &User,
+    storage: &UserStorage,
+    chat: &Chat,
+    message: &Message,
+    action: LocalMutationAction,
+) -> Result<(), AppError> {
+    let Some(room) = chat.remote_id.as_deref() else {
+        return Ok(());
+    };
+    let Some((a, b)) = dm_participants(room) else {
+        return Ok(());
+    };
+    if actor.id != a && actor.id != b {
+        return Ok(());
+    }
+    let Some(target_id) = peer_copy_id(storage, message).await else {
+        return Ok(());
+    };
+    let peer_id = if actor.id == a { b } else { a };
+    let Some(peer) = state.db.find_user_by_id(peer_id).await? else {
+        return Ok(());
+    };
+    let pending = PendingMutation {
+        room: room.to_owned(),
+        actor_id: actor.id,
+        target_id,
+        action,
+    };
+    match state.storage_for(&peer).await {
+        Ok(storage) => {
+            if let Err(error) = apply_mutation(state, &peer, &storage, &pending).await {
+                tracing::debug!(
+                    code = error.code(),
+                    user = %peer.username,
+                    "could not mirror a local action"
+                );
+            }
+        }
+        // Locked vault: hold it beside the queued message copies.
+        Err(_) => state.local.push_mutation(peer.id, pending).await,
+    }
+    Ok(())
+}
+
+/// The id of the same message in the other participant's vault. Our outgoing
+/// message keeps its id there, while an incoming copy is tagged with the
+/// peer's original id.
+async fn peer_copy_id(storage: &UserStorage, message: &Message) -> Option<Uuid> {
+    match message.direction {
+        Direction::Outgoing => Some(message.id),
+        Direction::Incoming => storage
+            .get_remote_id(message.id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|remote| remote.strip_prefix("ppipac:msg:").map(str::to_owned))
+            .and_then(|id| Uuid::parse_str(&id).ok()),
+    }
+}
+
+async fn apply_mutation(
+    state: &AppState,
+    owner: &User,
+    storage: &UserStorage,
+    pending: &PendingMutation,
+) -> Result<(), AppError> {
+    let Some(chat) = storage.get_chat_by_remote_id(&pending.room).await? else {
+        return Ok(());
+    };
+    // An outgoing message keeps its id in the receiver's vault only when the
+    // receiver stored it first; the general case is the copy tagged after our
+    // id, so fall back to that tag when the id does not resolve here.
+    let message = match storage.get_message(pending.target_id).await? {
+        Some(message) if message.chat_id == chat.id => message,
+        _ => {
+            let tag = format!("ppipac:msg:{}", pending.target_id);
+            let Some(message) = storage.find_message_by_remote_id(chat.id, &tag).await? else {
+                return Ok(());
+            };
+            message
+        }
+    };
+
+    match &pending.action {
+        LocalMutationAction::Edit { text } => {
+            let updated = storage
+                .update_message_text(message.id, text, chrono::Utc::now())
+                .await?;
+            crate::api::index_message(state, owner.id, storage, &updated).await;
+            crate::api::broadcast_message_event(state, owner.id, "message.updated", &updated);
+        }
+        LocalMutationAction::Delete { reason } => {
+            let deleted = storage.mark_deleted(message.id, Some(reason)).await?;
+            state.search.set_deleted(owner.id, deleted.id, true).await;
+            let deleted_at = deleted.deleted_at;
+            let deleted_reason = deleted.deleted_reason.clone();
+            state.ws.broadcast(
+                owner.id,
+                serde_json::json!({
+                    "type": "message.deleted",
+                    "data": {
+                        "message_id": deleted.id,
+                        "chat_id": deleted.chat_id,
+                        "deleted_at": deleted_at,
+                        "deleted_reason": deleted_reason,
+                    }
+                }),
+            );
+        }
+        LocalMutationAction::React { emoji, remove } => {
+            let actor = pending.actor_id.to_string();
+            let mut reactions = message.reactions.clone();
+            reactions.retain(|reaction| !(reaction.sender_id == actor && reaction.emoji == *emoji));
+            if !remove {
+                reactions.push(crate::models::Reaction {
+                    emoji: emoji.clone(),
+                    sender_id: actor,
+                    timestamp: chrono::Utc::now()
+                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                });
+            }
+            let value = serde_json::to_value(&reactions)
+                .map_err(|error| AppError::internal(format_args!("invalid reactions: {error}")))?;
+            storage.set_reactions(message.id, &value).await?;
+            if let Some(updated) = storage.get_message(message.id).await? {
+                crate::api::broadcast_message_event(state, owner.id, "message.updated", &updated);
+            }
+        }
+    }
+    if let Err(error) = crate::api::broadcast_chat_update(state, storage, owner.id, chat).await {
+        tracing::debug!(
+            code = error.code(),
+            "could not broadcast a mirrored local action"
+        );
+    }
+    Ok(())
+}
+
 /// Deliver copies that waited for this user's vault to unlock.
 pub async fn flush_pending(state: &AppState, user: User) {
     let pending = state.local.take(user.id).await;
-    if pending.is_empty() {
+    let mutations = state.local.take_mutations(user.id).await;
+    if pending.is_empty() && mutations.is_empty() {
         return;
     }
     let Ok(storage) = state.storage_for(&user).await else {
         for item in pending {
             state.local.push(user.id, item).await;
         }
+        for item in mutations {
+            state.local.push_mutation(user.id, item).await;
+        }
         return;
     };
+    let mut delivered = true;
     for item in pending {
         if let Err(error) = deliver_to_storage(state, &user, &storage, &item).await {
             tracing::debug!(code = error.code(), "could not replay a local message");
             state.local.push(user.id, item).await;
+            delivered = false;
+            break;
+        }
+    }
+    if !delivered {
+        // Do not consume follow-ups whose message is still queued.
+        for item in mutations {
+            state.local.push_mutation(user.id, item).await;
+        }
+        return;
+    }
+    // A message is delivered before the edits and deletes that reference it,
+    // so replaying the queues in order reproduces what the sender saw.
+    for item in mutations {
+        if let Err(error) = apply_mutation(state, &user, &storage, &item).await {
+            tracing::debug!(code = error.code(), "could not replay a local action");
+            state.local.push_mutation(user.id, item).await;
             break;
         }
     }

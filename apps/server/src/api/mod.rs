@@ -10,17 +10,15 @@ use axum::body::Body;
 use axum::extract::multipart::Multipart;
 use axum::extract::Extension;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
-use axum::http::header::{
-    AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, ETAG,
-};
-use base64::engine::general_purpose::STANDARD as BASE64;
-use base64::Engine as _;
+use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, ETAG};
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine as _;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -1551,25 +1549,35 @@ async fn edit_message(
             "this source does not support message edits",
         ));
     }
-    if let (Some(remote_id), Some(message_remote_id)) =
-        (chat.remote_id.as_deref(), storage.get_remote_id(id).await?)
-    {
-        if let Some(account) = account.as_ref() {
-            state
-                .bridge_for(source)
-                .edit_account(account.id, remote_id, &message_remote_id, text)
-                .await?;
-        } else {
-            state
-                .bridge
-                .edit_message(session.user.id, remote_id, &message_remote_id, text)
-                .await?;
+    let local = crate::local::is_local_chat(&chat);
+    if !local {
+        if let (Some(remote_id), Some(message_remote_id)) =
+            (chat.remote_id.as_deref(), storage.get_remote_id(id).await?)
+        {
+            if let Some(account) = account.as_ref() {
+                state
+                    .bridge_for(source)
+                    .edit_account(account.id, remote_id, &message_remote_id, text)
+                    .await?;
+            } else {
+                state
+                    .bridge
+                    .edit_message(session.user.id, remote_id, &message_remote_id, text)
+                    .await?;
+            }
         }
     }
 
     let updated = storage.update_message_text(id, text, now()).await?;
     index_message(&state, session.user.id, &storage, &updated).await;
     broadcast_message(&state, session.user.id, "message.updated", &updated);
+    if local {
+        if let Err(error) =
+            crate::local::deliver_edit(&state, &session.user, &storage, &chat, &updated).await
+        {
+            tracing::debug!(code = error.code(), "could not mirror a local edit");
+        }
+    }
     broadcast_chat(&state, &storage, session.user.id, chat).await?;
     Ok(Json(updated))
 }
@@ -1596,7 +1604,8 @@ async fn delete_message(
             "this source does not support deleting for everyone",
         ));
     }
-    if for_everyone && message.direction == Direction::Outgoing {
+    let local = crate::local::is_local_chat(&chat);
+    if !local && for_everyone && message.direction == Direction::Outgoing {
         if let (Some(remote_id), Some(message_remote_id)) =
             (chat.remote_id.as_deref(), storage.get_remote_id(id).await?)
         {
@@ -1621,6 +1630,14 @@ async fn delete_message(
     };
     let mut deleted = storage.mark_deleted(id, Some(reason)).await?;
     state.search.set_deleted(session.user.id, id, true).await;
+    if local && for_everyone && deleted.direction == Direction::Outgoing {
+        if let Err(error) =
+            crate::local::deliver_delete(&state, &session.user, &storage, &chat, &deleted, reason)
+                .await
+        {
+            tracing::debug!(code = error.code(), "could not mirror a local delete");
+        }
+    }
     let deleted_at = deleted.deleted_at;
     let deleted_reason = deleted.deleted_reason.clone();
     deleted.text = None;
@@ -3531,10 +3548,7 @@ async fn export_account(
     Query(query): Query<ExportQuery>,
 ) -> Result<Response, AppError> {
     let storage = state.storage_for(&session.user).await?;
-    let include_deleted = query
-        .include_deleted
-        .as_deref()
-        .map_or(true, parse_flag);
+    let include_deleted = query.include_deleted.as_deref().map_or(true, parse_flag);
     let include_media = parse_optional_flag(query.include_media.as_deref());
 
     let chats = storage.list_chats_with_last_message().await?;
@@ -3735,34 +3749,52 @@ async fn react_message(
 
     // The local state is authoritative for this client; a bridge failure is
     // logged rather than turning a successful local reaction into an error.
-    if let Some(remote_id) = chat.remote_id.as_deref() {
-        if let Some(message_remote_id) = storage.get_remote_id(message.id).await? {
-            let result = if let Some(account) = account.as_ref() {
-                state
-                    .bridge_for(source)
-                    .react_account(account.id, remote_id, &message_remote_id, emoji, remove)
-                    .await
-            } else {
-                state
-                    .bridge
-                    .react(
-                        session.user.id,
-                        remote_id,
-                        &message_remote_id,
-                        emoji,
-                        remove,
-                    )
-                    .await
-            };
-            if let Err(error) = result {
-                let error: AppError = error.into();
-                tracing::debug!(code = error.code(), "bridge reaction failed");
+    let local = crate::local::is_local_chat(&chat);
+    if !local {
+        if let Some(remote_id) = chat.remote_id.as_deref() {
+            if let Some(message_remote_id) = storage.get_remote_id(message.id).await? {
+                let result = if let Some(account) = account.as_ref() {
+                    state
+                        .bridge_for(source)
+                        .react_account(account.id, remote_id, &message_remote_id, emoji, remove)
+                        .await
+                } else {
+                    state
+                        .bridge
+                        .react(
+                            session.user.id,
+                            remote_id,
+                            &message_remote_id,
+                            emoji,
+                            remove,
+                        )
+                        .await
+                };
+                if let Err(error) = result {
+                    let error: AppError = error.into();
+                    tracing::debug!(code = error.code(), "bridge reaction failed");
+                }
             }
         }
     }
 
     let message = load_message(&storage, message.id).await?;
     broadcast_message(&state, session.user.id, "message.updated", &message);
+    if local {
+        if let Err(error) = crate::local::deliver_reaction(
+            &state,
+            &session.user,
+            &storage,
+            &chat,
+            &message,
+            emoji,
+            remove,
+        )
+        .await
+        {
+            tracing::debug!(code = error.code(), "could not mirror a local reaction");
+        }
+    }
     Ok(Json(message))
 }
 
@@ -12223,7 +12255,10 @@ mod tests {
         // The whole-account backup answers for a member, not only the owner,
         // and contains the caller's own copy of the direct room.
         let (status, alice_export) = server
-            .json(get_request("/api/v1/export?include_deleted=1", &alice_token))
+            .json(get_request(
+                "/api/v1/export?include_deleted=1",
+                &alice_token,
+            ))
             .await;
         assert_eq!(status, StatusCode::OK, "{alice_export}");
         assert_eq!(alice_export["format"], "ppipac-backup");
@@ -12242,9 +12277,7 @@ mod tests {
 
         // Bob's backup never contains Alice's storage, and Alice's chat id is
         // not readable through his account.
-        let (status, bob_export) = server
-            .json(get_request("/api/v1/export", &bob_token))
-            .await;
+        let (status, bob_export) = server.json(get_request("/api/v1/export", &bob_token)).await;
         assert_eq!(status, StatusCode::OK, "{bob_export}");
         assert_eq!(bob_export["user"]["username"], "bob");
         let bob_text = bob_export.to_string();
@@ -12280,7 +12313,6 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{single}");
         assert_eq!(single["messages"].as_array().expect("messages").len(), 1);
     }
-
 
     #[tokio::test]
     async fn direct_room_read_receipt_updates_the_sender_copy() {
@@ -12389,4 +12421,144 @@ mod tests {
         assert_eq!(quiet["status"], "sent");
     }
 
+    #[tokio::test]
+    async fn direct_room_edit_delete_and_reaction_reach_the_peer() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (alice_token, alice) = register_plain(&server, "alice").await;
+        let (bob_token, bob) = register_plain(&server, "bob").await;
+
+        let (status, chat) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct",
+                &json!({"username": "bob"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{chat}");
+        let alice_chat_id = chat["id"].as_str().expect("chat id").to_owned();
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{alice_chat_id}/messages"),
+                &json!({"text": "first"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        let alice_message_id = sent["id"].as_str().expect("message id").to_owned();
+
+        let (status, bob_chats) = server.json(get_request("/api/v1/chats", &bob_token)).await;
+        assert_eq!(status, StatusCode::OK, "{bob_chats}");
+        let bob_chat_id = bob_chats["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|entry| entry["kind"] == "direct")
+            .and_then(|entry| entry["id"].as_str())
+            .expect("bob direct chat")
+            .to_owned();
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{bob_chat_id}/messages"),
+                &bob_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let copy = page["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|entry| entry["text"] == "first")
+            .expect("bob's copy");
+        assert_eq!(copy["direction"], "incoming");
+        let bob_copy_id = copy["id"].as_str().expect("copy id").to_owned();
+
+        // An edit by the author lands on the peer's own copy.
+        let (status, edited) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/messages/{alice_message_id}"),
+                &json!({"text": "first edited"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{edited}");
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{bob_chat_id}/messages"),
+                &bob_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let copy = page["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|entry| entry["id"] == bob_copy_id.as_str())
+            .expect("edited copy");
+        assert_eq!(copy["text"], "first edited");
+        assert!(copy["edited_at"].is_string());
+
+        // A reaction from the peer lands on the author's own copy.
+        let (status, reacted) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{bob_copy_id}/react"),
+                &json!({"emoji": "👍"}),
+                Some(&bob_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{reacted}");
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{alice_chat_id}/messages"),
+                &alice_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let original = page["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|entry| entry["id"] == alice_message_id.as_str())
+            .expect("author's copy");
+        let reactions = original["reactions"].as_array().expect("reactions");
+        let reaction = reactions
+            .iter()
+            .find(|entry| entry["emoji"] == "👍")
+            .expect("peer reaction");
+        assert_eq!(reaction["sender_id"], bob.id.to_string());
+
+        // Delete-for-everyone clears the peer's copy too.
+        let (status, deleted) = server
+            .json(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri(format!(
+                        "/api/v1/messages/{alice_message_id}?for_everyone=true"
+                    ))
+                    .header(AUTHORIZATION, format!("Bearer {alice_token}"))
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{deleted}");
+        assert_eq!(deleted["deleted"], true);
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{bob_chat_id}/messages"),
+                &bob_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let copy = page["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|entry| entry["id"] == bob_copy_id.as_str())
+            .expect("deleted copy");
+        assert_eq!(copy["deleted"], true);
+        assert!(copy["text"].is_null());
+    }
 }

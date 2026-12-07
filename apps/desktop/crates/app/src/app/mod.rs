@@ -3238,10 +3238,14 @@ impl App {
         let info = self.sources.iter().find(|info| info.id == chat.source);
         let mut capabilities =
             ppipac_desktop_core::models::capabilities_for(&chat.source, account, info);
-        // A 1:1 ppipac room copies read receipts into the sender's own vault;
-        // the lobby has no single peer and stays text-only.
+        // A 1:1 ppipac room mirrors receipts, edits, deletes and reactions
+        // into the other account's own vault; the lobby has no single peer and
+        // stays text-only.
         if chat.source == "local" && chat.kind == "direct" {
             capabilities.read_receipts = true;
+            capabilities.edits = true;
+            capabilities.deletes = true;
+            capabilities.reactions = true;
         }
         capabilities
     }
