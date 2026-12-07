@@ -655,9 +655,23 @@ selection still passes 87.
   third account's direct room never appears), web 146, mobile 87.
 - Version bumped to **0.4.5** (mobile versionCode 14).
 
+### 0.4.6: read receipts in 1:1 rooms
+
+- **Opening a direct room now marks the sender's copy as read.** The reader's
+  incoming copies are tagged `ppipac:msg:<source id>`, so the server can flip
+  the matching row in the sender's vault and broadcast `message.updated` plus a
+  `receipt` event there. No bridge call is involved.
+- **The reader's `privacy.read_receipts` switch still wins.** With it off, the
+  sender's row stays at `sent`; the test covers both paths.
+- **The lobby stays receipt-free** because it has no single peer. Web, mobile
+  and desktop add `read_receipts` to the local capability matrix only when the
+  chat is `kind: "direct"`; mobile therefore calls `markRead` for DMs now.
+- Tests: server 174, desktop 57+16+11, web 146, mobile 87.
+- Version bumped to **0.4.6** (mobile versionCode 15).
+
 ## Next steps
 
-1. Build and verify the 0.4.5 APK, publish `latest.json` + the APK, and confirm
+1. Build and verify the 0.4.6 APK, publish `latest.json` + the APK, and confirm
    the phone self-updates.
 2. Finish 0.5.0: desktop voice recorder (cpal + opus), Web Push (VAPID) next
    to ntfy, restore verification, and enforcement for the remaining pending
