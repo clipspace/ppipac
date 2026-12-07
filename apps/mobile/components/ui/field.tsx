@@ -14,11 +14,14 @@ interface FieldProps extends TextInputProps {
   label: string;
   hint?: string;
   error?: string | null;
+  /** Rendered before the input, e.g. a country dial-code picker. */
+  leading?: ReactNode;
+  /** Rendered after the input, e.g. a unit or a count. */
   accessory?: ReactNode;
 }
 
 export const Field = forwardRef<ComponentRef<typeof TextInput>, FieldProps>(function Field(
-  { label, hint, error, accessory, style, onFocus, onBlur, ...rest },
+  { label, hint, error, leading, accessory, style, onFocus, onBlur, ...rest },
   ref,
 ) {
   const [focused, setFocused] = useState(false);
@@ -28,6 +31,7 @@ export const Field = forwardRef<ComponentRef<typeof TextInput>, FieldProps>(func
         {label}
       </AppText>
       <View style={styles.row}>
+        {leading ? <View style={styles.leading}>{leading}</View> : null}
         <TextInput
           ref={ref}
           accessibilityLabel={label}
@@ -132,6 +136,7 @@ const styles = StyleSheet.create({
     fontSize: 16,
     lineHeight: 22,
   },
+  leading: { paddingBottom: 2, paddingRight: 10 },
   accessory: { paddingBottom: 4, paddingLeft: 8 },
   helper: { marginTop: 2 },
   segmented: {

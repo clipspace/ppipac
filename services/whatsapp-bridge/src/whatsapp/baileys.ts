@@ -562,6 +562,13 @@ class BaileysSession implements WhatsAppSession {
       this.context.userId,
     );
     const parsed = parseStoredAuthState(stored);
+    // `requestPairingCode` writes `me` and `pairingCode` into the creds before
+    // it sends the node. An attempt that died mid-way therefore leaves a
+    // half-paired identity on disk, and the next start "logs in" as that
+    // number; WhatsApp answers with a failure and the session ends up
+    // permanently "logged out". An unregistered device cannot have a usable
+    // identity, so drop it while loading.
+    const repaired = clearUnregisteredIdentity(parsed.creds);
     this.keyStore = new MemoryKeyStore(parsed.keys, () => this.scheduleSave());
     this.authState = {
       creds: parsed.creds,
@@ -570,7 +577,7 @@ class BaileysSession implements WhatsAppSession {
         this.logger as unknown as SocketConfig["logger"],
       ),
     };
-    if (stored === null) this.scheduleSave();
+    if (stored === null || repaired) this.scheduleSave();
     return this.authState;
   }
 
@@ -799,6 +806,42 @@ class BaileysSession implements WhatsAppSession {
     });
   }
 
+  /**
+   * Drop the identity left by an unfinished pairing, in memory and on disk, so
+   * the socket reconnect starts as a fresh unregistered client.
+   */
+  private resetUnpairedIdentity(): void {
+    const creds = this.authState?.creds;
+    if (creds === undefined || creds.registered) return;
+    if (!clearUnregisteredIdentity(creds)) return;
+    this.scheduleSave();
+  }
+
+  /**
+   * WhatsApp revoked the device (or rejected a half-paired identity). Deleting
+   * both copies is the only way back: the next start can pair again.
+   */
+  private async wipeCreds(): Promise<void> {
+    if (this.saveTimer !== null) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    this.dirty = false;
+    this.authState = null;
+    this.keyStore = null;
+    try {
+      await this.context.server.deleteCreds(
+        this.context.internalBaseUrl,
+        this.context.userId,
+      );
+    } catch (error) {
+      this.logger.warn(
+        { error: safeErrorMessage(error) },
+        "failed to delete WhatsApp credentials",
+      );
+    }
+  }
+
   private clearPairingTimer(): void {
     if (this.pairingTimer === null) return;
     clearTimeout(this.pairingTimer);
@@ -843,6 +886,9 @@ class BaileysSession implements WhatsAppSession {
       this.clearPairingTimer();
       this.pairingPhone = null;
       this.pairingRequested = false;
+      // A code only exists for the socket that asked for it; a reopened socket
+      // must start from a clean, unregistered identity.
+      this.resetUnpairedIdentity();
       const statusCode = disconnectStatusCode(update.lastDisconnect?.error);
       const loggedOut = statusCode === DisconnectReason.loggedOut;
       const error = loggedOut
@@ -850,6 +896,7 @@ class BaileysSession implements WhatsAppSession {
         : disconnectMessage(update.lastDisconnect?.error);
       this.sock = null;
       if (this.manualStop) return;
+      if (loggedOut) await this.wipeCreds();
       this.setStatus({
         state: loggedOut ? "error" : "disconnected",
         last_error: error,
@@ -1891,6 +1938,27 @@ function buildMediaContent(
         mimetype: mimeType,
       };
   }
+}
+
+/**
+ * `me` and `pairingCode` exist only between a pairing request and the moment
+ * the phone accepts the code. Without `registered` they are leftovers that
+ * would be sent as a login.
+ */
+export function clearUnregisteredIdentity(creds: AuthenticationCreds): boolean {
+  // A registered device needs `me` for every request; only an unregistered
+  // client treats it as a leftover.
+  if (creds.registered) return false;
+  let changed = false;
+  if (creds.me !== undefined) {
+    delete creds.me;
+    changed = true;
+  }
+  if (creds.pairingCode !== undefined) {
+    creds.pairingCode = undefined;
+    changed = true;
+  }
+  return changed;
 }
 
 function parseStoredAuthState(value: unknown): SerializedAuthState {

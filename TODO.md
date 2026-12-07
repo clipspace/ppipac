@@ -739,6 +739,27 @@ selection still passes 87.
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
 
+### 0.4.18: repair the identity a failed pairing wrote
+
+- **Why "WhatsApp logged out" was permanent.** `requestPairingCode` writes
+  `me` and `pairingCode` into the auth state *before* it sends the node. When
+  the 0.4.16 call died with `Connection Closed`, those half-paired creds were
+  saved; every later start sent a login as `420792266256`, WhatsApp answered
+  with `CB:failure`, and the bridge mapped that to "logged out" for good.
+  - Loading unregistered creds now drops `me`/`pairingCode`
+    (`clearUnregisteredIdentity`, guarded so registered devices are untouched).
+  - A socket close also clears them, because a code belongs to the socket that
+    requested it.
+  - A real `loggedOut` deletes both copies via `DELETE …/whatsapp/creds`, so
+    the next "Show code" pairs from scratch instead of staying stuck.
+  - The identity-cleanup rule has its own test file (3 tests), including one
+    that asserts a registered device keeps its identity.
+- The country picker moved in front of the number: `Field` gained a `leading`
+  slot, so the phone row reads `🇨🇿 +420 ▾ | 792 266 256`.
+- Mobile **0.4.18**, versionCode 27. Tests: bridge 61 (3 new), mobile 128,
+  server 183, client-core 35, web 150. APK sha256 `cff3b159…44e6`, published
+  as `/downloads/ppipac-mobile-0.4.18-beta-cff3b159.apk` (`required: true`).
+
 ### 0.4.17: a country picker and a pairing code that actually arrives
 
 - **The code request raced the socket.** Baileys only accepts

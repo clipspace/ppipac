@@ -430,6 +430,12 @@ done, so an eager call fails with `Connection Closed`. While a code is pending
 the bridge does not forward QR images; if the handshake never reaches that
 point it reports `last_error` after 30 seconds.
 
+Baileys writes the phone into the credentials before it sends the pairing
+request, so a request that fails leaves a half-paired identity behind. The
+bridge drops `me`/`pairingCode` whenever it loads unregistered credentials or
+the socket closes, and a `loggedOut` disconnect deletes the stored credentials
+(`DELETE /internal/users/{id}/whatsapp/creds`) so pairing can start clean.
+
 ## Examples
 
 ### Register (encrypted mode)

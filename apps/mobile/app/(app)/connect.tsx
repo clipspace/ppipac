@@ -416,7 +416,7 @@ export default function ConnectScreen() {
               error={phoneError}
               hint={phoneHint}
               onSubmitEditing={() => void requestCode()}
-              accessory={
+              leading={
                 <Pressable
                   onPress={() => {
                     setCountryQuery("");
@@ -558,8 +558,8 @@ const styles = StyleSheet.create({
   countryButton: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-    paddingBottom: 4,
+    gap: 3,
+    paddingVertical: 10,
   },
   countryRow: {
     flexDirection: "row",
