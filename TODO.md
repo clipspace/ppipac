@@ -669,9 +669,28 @@ selection still passes 87.
 - Tests: server 174, desktop 57+16+11, web 146, mobile 87.
 - Version bumped to **0.4.6** (mobile versionCode 15).
 
+### 0.4.7: edits, deletes and reactions in 1:1 rooms
+
+- **A 1:1 ppipac room now mirrors the actions that only touch its two
+  accounts.** An edit updates the peer's copy text, a delete-for-everyone
+  marks it deleted there, and a reaction is written into the peer's copy under
+  the reactor's id. Each change is broadcast to the peer's own WebSocket with
+  `message.updated` / `message.deleted`, plus a chat refresh.
+- **Actions made while the peer vault is locked are queued**, not dropped. The
+  queue replays messages first and then edits/deletes/reactions, so the peer's
+  history matches what the sender saw. Repeated edits of one message collapse
+  to the latest text.
+- **The shared lobby stays text-only** because it has no single peer. Media,
+  replies and polls are still rejected with `409 unsupported_capability`.
+- The capability matrix gains `reactions`, `edits` and `deletes` only for
+  `kind: "direct"` local chats in web, mobile and desktop.
+- Tests: server 175 (new test covers edit, peer reaction and delete), web 146,
+  mobile 88, desktop 57+16+11.
+- Version bumped to **0.4.7** (mobile versionCode 16).
+
 ## Next steps
 
-1. Build and verify the 0.4.6 APK, publish `latest.json` + the APK, and confirm
+1. Build and verify the 0.4.7 APK, publish `latest.json` + the APK, and confirm
    the phone self-updates.
 2. Finish 0.5.0: desktop voice recorder (cpal + opus), Web Push (VAPID) next
    to ntfy, restore verification, and enforcement for the remaining pending
