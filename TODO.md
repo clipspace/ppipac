@@ -684,8 +684,8 @@ selection still passes 87.
    promises and add release notes, update feed and APK/build links to that page.
 5. Keep `latest.json` and `ppipac-mobile-latest.apk` current on every mobile
    release (`/dl` already redirects to the latter).
-6. Add cross-account read state and edit/delete fan-out so a DM does not feel
-   one-sided until the other account replies.
+6. Add edit/delete (and reaction) fan-out for 1:1 rooms; read receipts and the
+   original text fan-out are done. Locked-vault replay needs a small queue.
 7. Continue the improvement sweep (see `docs/FEATURE-IDEAS.md`).
 8. Resolve public IPv4 for `ppipac.solta.tech` (ISP public IPv4/port
    forwarding or a Cloudflare named tunnel). CGNAT blocks external IPv4;
