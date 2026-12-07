@@ -264,13 +264,16 @@ and whenever the app returns to the foreground it fetches
 }
 ```
 
-If `versionCode` is greater than the running build, the APK downloads in the
-background (a sheet shows progress and can cancel) and Android's installer is
-opened automatically. Android always shows one confirmation for installing an
-unknown app, so grant ppipac the "install unknown apps" permission once. The
-download and manifest come only from the configured ppipac server; nothing is
-fetched from a third-party update service. Expo Go and the web preview cannot
-replace themselves and skip the check entirely.
+If `versionCode` is greater than the running build, the update is **required**.
+The sheet shows a real progress bar with downloaded/total megabytes, cannot be
+swiped away, and blocks the app until Android's installer has run; there is no
+"later". The download starts automatically, a 45-second stall watchdog turns a
+dead connection into a visible retry, and if the install is canceled the sheet
+keeps an "Open installer again" button. Android always shows one confirmation
+for installing an unknown app, so grant ppipac the "install unknown apps"
+permission once. The download and manifest come only from the configured ppipac
+server; nothing is fetched from a third-party update service. Expo Go and the
+web preview cannot replace themselves and skip the check entirely.
 
 Self-update is enabled when the app runs a production Android bundle with the
 real package id (`dev.ppipac.mobile`) and a package id other than Expo Go's.

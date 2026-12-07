@@ -73,14 +73,24 @@ export async function checkForMobileUpdate(
 
 /** A running download that the UI can cancel without losing the app state. */
 export interface UpdateDownload {
-  /** Resolves after Android's installer was opened (or rejects). */
-  done: Promise<void>;
+  /** Resolves with the cached APK path after Android's installer was opened. */
+  done: Promise<string>;
   cancel: () => Promise<void>;
+}
+
+/** Hand an already downloaded APK back to Android's package installer. */
+export async function openPackageInstaller(uri: string): Promise<void> {
+  const contentUri = await FileSystem.getContentUriAsync(uri);
+  await IntentLauncher.startActivityAsync("android.intent.action.VIEW", {
+    data: contentUri,
+    type: "application/vnd.android.package-archive",
+    flags: 1,
+  });
 }
 
 export function downloadAndInstall(
   update: MobileUpdate,
-  onProgress: (fraction: number) => void,
+  onProgress: (progress: { written: number; total: number }) => void,
 ): UpdateDownload {
   let canceled = false;
   let current: FileSystem.DownloadResumable | null = null;
@@ -100,10 +110,10 @@ export function downloadAndInstall(
       {},
       (progress) => {
         if (canceled) return;
-        const expected = progress.totalBytesExpectedToWrite;
-        if (expected > 0) {
-          onProgress(Math.min(1, progress.totalBytesWritten / expected));
-        }
+        onProgress({
+          written: progress.totalBytesWritten,
+          total: progress.totalBytesExpectedToWrite,
+        });
       },
     );
     current = download;
@@ -132,12 +142,8 @@ export function downloadAndInstall(
       }
     }
 
-    const contentUri = await FileSystem.getContentUriAsync(result.uri);
-    await IntentLauncher.startActivityAsync("android.intent.action.VIEW", {
-      data: contentUri,
-      type: "application/vnd.android.package-archive",
-      flags: 1,
-    });
+    await openPackageInstaller(result.uri);
+    return result.uri;
   })();
 
   return {

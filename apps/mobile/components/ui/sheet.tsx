@@ -35,11 +35,14 @@ export function Sheet({
   onClose,
   children,
   maxHeightRatio = 0.86,
+  dismissible = true,
 }: {
   visible: boolean;
   onClose: () => void;
   children: ReactNode;
   maxHeightRatio?: number;
+  /** Forced flows (e.g. a required update) ignore swipe, backdrop and back. */
+  dismissible?: boolean;
 }) {
   const insets = useSafeAreaInsets();
   const { height: screenHeight } = useWindowDimensions();
@@ -80,6 +83,7 @@ export function Sheet({
   }));
 
   const pan = Gesture.Pan()
+    .enabled(dismissible)
     .onUpdate((event) => {
       drag.value = Math.max(0, event.translationY);
     })
@@ -98,18 +102,24 @@ export function Sheet({
       transparent
       visible
       animationType="none"
-      onRequestClose={onClose}
+      onRequestClose={() => {
+        if (dismissible) onClose();
+      }}
       statusBarTranslucent
       presentationStyle="overFullScreen"
     >
       <GestureHandlerRootView style={styles.root}>
         <Animated.View style={[styles.backdrop, backdropStyle]} pointerEvents="none" />
-        <Pressable
-          style={styles.backdropPress}
-          onPress={onClose}
-          accessibilityRole="button"
-          accessibilityLabel="Close sheet"
-        />
+        {dismissible ? (
+          <Pressable
+            style={styles.backdropPress}
+            onPress={onClose}
+            accessibilityRole="button"
+            accessibilityLabel="Close sheet"
+          />
+        ) : (
+          <View style={styles.backdropPress} pointerEvents="auto" />
+        )}
         <Animated.View
           style={[styles.panel, { maxHeight: panelHeight }, panelStyle]}
           accessibilityViewIsModal
@@ -117,7 +127,7 @@ export function Sheet({
         >
           <GestureDetector gesture={pan}>
             <View style={styles.dragArea}>
-              <View style={styles.handle} />
+              {dismissible ? <View style={styles.handle} /> : null}
             </View>
           </GestureDetector>
           <ScrollView
