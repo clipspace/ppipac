@@ -91,6 +91,7 @@ export default function ChatListScreen() {
   const [snoozeBusy, setSnoozeBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [directOpen, setDirectOpen] = useState(false);
+  const [addAppsOpen, setAddAppsOpen] = useState(false);
 
   // Snoozes expire on the device clock; re-render so a due chat returns.
   useEffect(() => {
@@ -264,15 +265,6 @@ export default function ChatListScreen() {
   const whatsapp = realtime.whatsapp;
   const bridgeDown = whatsapp !== null && whatsapp.state !== "connected";
   const accountError = accounts.find((account) => account.status === "error");
-  const connectedSourceCount = (() => {
-    const connected = new Set<Source>();
-    for (const account of accounts) {
-      if (account.status === "connected") connected.add(account.source);
-    }
-    if (whatsapp?.state === "connected") connected.add("whatsapp");
-    return connected.size;
-  })();
-  const showAddApps = connectedSourceCount < 2;
 
   const header = (
     <View style={styles.header}>
@@ -358,22 +350,16 @@ export default function ChatListScreen() {
         })}
       </ScrollView>
 
-      {showAddApps ? (
-        <AddApps
-          accounts={accounts}
-          whatsappConnected={whatsapp?.state === "connected"}
-          onOpen={openSource}
-        />
-      ) : (
-        <View style={styles.addAppsLink}>
-          <TextButton
-            onPress={() => router.push("/(app)/accounts")}
-            color={colors.signal}
-          >
-            {t("chat.connectSource")}
-          </TextButton>
-        </View>
-      )}
+      <View style={styles.addAppsLink}>
+        <Button
+          variant="outline"
+          size="sm"
+          onPress={() => setAddAppsOpen(true)}
+          accessibilityLabel={t("chat.connectSource")}
+        >
+          {t("chat.connectSource")}
+        </Button>
+      </View>
 
       {availableSources.length > 1 ? (
         <SourceRail
@@ -640,6 +626,21 @@ export default function ChatListScreen() {
         ) : null}
         {actionError ? <Notice tone="danger">{actionError}</Notice> : null}
       </Sheet>
+      <Sheet
+        visible={addAppsOpen}
+        onClose={() => setAddAppsOpen(false)}
+        maxHeightRatio={0.72}
+      >
+        <AppText variant="section">{t("chat.connectSource")}</AppText>
+        <AddApps
+          accounts={accounts}
+          whatsappConnected={whatsapp?.state === "connected"}
+          onOpen={(source) => {
+            setAddAppsOpen(false);
+            openSource(source);
+          }}
+        />
+      </Sheet>
       <ScheduleSheet
         visible={Boolean(snoozeRow)}
         onClose={() => setSnoozeRow(null)}
@@ -711,9 +712,9 @@ const styles = StyleSheet.create({
   searchButton: { width: 36, height: 36 },
   bridgeNotice: { paddingHorizontal: 16, paddingTop: 8 },
   addAppsLink: {
-    alignItems: "flex-end",
+    alignItems: "flex-start",
     paddingHorizontal: 16,
-    paddingTop: 4,
+    paddingTop: 6,
     paddingBottom: 2,
   },
   filters: {
