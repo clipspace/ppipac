@@ -153,6 +153,7 @@ impl UnlockRegistry {
 
     /// Idle window of a live vault: `None` when it is locked, `Some(None)`
     /// when the account disabled auto-lock. Used by the API tests.
+    #[cfg(test)]
     #[must_use]
     pub fn idle_timeout_for(&self, user_id: Uuid) -> Option<Option<Duration>> {
         self.entries
