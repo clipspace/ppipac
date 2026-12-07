@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-07
-Branch: `beta` (0.4.9 self-update fix, Beeper-style inbox)
+Branch: `beta` (0.4.10 brand icon, quick unlock)
 
 ## What ppipac is
 
@@ -738,6 +738,38 @@ selection still passes 87.
 - Tests: mobile 97 (5 new for the update predicate). Web/server/desktop
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
+
+### 0.4.10: the spectacles finally reach the launcher; quick unlock
+
+- **The APK had the wrong icon.** `apps/mobile/android/` is a prebuild artifact
+  and is gitignored, so when the brand moved from the light "pp" mark to the
+  brass paperclip spectacles, the generated `mipmap-*` and splash drawables kept
+  the old art. Release builds up to 0.4.9 shipped that stale icon even though
+  `apps/mobile/assets/` was already correct. New
+  `apps/mobile/scripts/sync-android-icons.mjs` regenerates every launcher
+  density (legacy, round, adaptive foreground, monochrome) and the splash from
+  the source PNGs, and the template colours switch to the dark `#131F1A` field.
+- **Quick unlock on mobile.** Settings → Quick unlock saves a copy of the
+  already-unlocked DEK on the device instead of asking for the account password
+  after every auto-lock:
+  - PIN: 6–12 digits seal the DEK with Argon2id (`wrapDekForPin`, AAD
+    `ppipac:v1:quick:<username>`) in the OS keystore; five wrong tries delete
+    the copy.
+  - Biometrics/device PIN: the DEK is stored behind `expo-secure-store`'s
+    `requireAuthentication`, so Android Keystore / iOS Keychain release it only
+    after the OS prompt. `expo-local-authentication` decides whether to offer
+    it (phone lock screen enrolled) and names it (fingerprint / face / PIN).
+  - The unlock screen defaults to quick unlock when configured and keeps an
+    explicit "use account password" path. Both paths still send the DEK to
+    `/auth/unlock`; nothing skips the server verifier. Sign-out, 401 and server
+    changes wipe the saved key. Documented as convenience, not a second
+    factor, in `docs/SECURITY.md`.
+- Shared crypto stays in `packages/client-core` so web/desktop can adopt the
+  same wrap later; they still require the full vault secret.
+- Tests: client-core 14 in `vault.test.ts` (3 new for the quick wrap), mobile
+  101 (4 new for PIN rules and the update predicate). Server 179, web 150,
+  desktop 12+58+16 unchanged.
+- Version bumped to **0.4.10** (mobile versionCode 19).
 
 ## Next steps
 
