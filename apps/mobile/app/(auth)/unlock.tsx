@@ -56,15 +56,15 @@ export default function UnlockScreen() {
     if (!secret) {
       setError(
         inQuickMode
-          ? "Enter your quick PIN."
+          ? "Enter PIN."
           : usesPassword
-            ? "Enter your account password."
-            : "Enter your vault PIN.",
+            ? "Enter password."
+            : "Enter PIN.",
       );
       return;
     }
     if (inQuickMode && !QUICK_PIN_PATTERN.test(secret)) {
-      setError("The quick PIN is 6 to 12 digits.");
+      setError("6–12 digits.");
       return;
     }
 
@@ -105,8 +105,8 @@ export default function UnlockScreen() {
 
   function confirmSignOut() {
     Alert.alert(
-      "Sign out instead?",
-      "You will need your username and password to sign in again. The vault stays encrypted on the server, and any PIN or fingerprint saved on this device is forgotten.",
+      "Sign out?",
+      "You need your username and password again. The vault stays encrypted.",
       [
         { text: "Stay", style: "cancel" },
         {
@@ -120,15 +120,22 @@ export default function UnlockScreen() {
 
   return (
     <AuthShell
-      title="Locked"
-      lede="Unlock to read and send messages."
+      title={
+        inQuickMode
+          ? quick?.bio
+            ? "Unlock"
+            : "Enter quick PIN"
+          : usesPassword
+            ? "Enter password"
+            : "Enter vault PIN"
+      }
       letterhead={false}
       aside={
         <View style={styles.aside}>
           <View style={styles.userRow}>
             <AppText variant="body">{auth.user?.username ?? "Your account"}</AppText>
             <AppText variant="micro">
-              {auth.storageMode === "encrypted" ? "Encrypted at rest" : "Plain storage"}
+              {auth.storageMode === "encrypted" ? "Encrypted" : "Plain"}
             </AppText>
           </View>
           <TextButton onPress={confirmSignOut} color={colors.moss}>
@@ -140,16 +147,16 @@ export default function UnlockScreen() {
       {inQuickMode ? (
         <AppText variant="meta" color={colors.moss}>
           {quick?.bio && quick?.pin
-            ? "Use your fingerprint, face or device PIN, or the quick PIN you set in ppipac."
+            ? "Fingerprint, face or device PIN — or the quick PIN."
             : quick?.bio
-              ? "The vault key is held by this device's lock screen. Nothing is sent to the server until you unlock."
-              : "A short PIN opens the vault key that is already saved on this device. The account password still works and is never stored."}
+              ? "Uses this device's lock screen."
+              : "PIN unlocks the key saved on this device."}
         </AppText>
       ) : (
         <AppText variant="micro" color={colors.moss}>
           {usesPassword
-            ? "Your account password never leaves this device. It derives the key that protects your messages, so unlocking takes a moment."
-            : "Your PIN never leaves this device. It derives the key that protects your messages. Unlocking takes a moment because the key is derived here."}
+            ? "The key is derived on this device. This takes a moment."
+            : "The key is derived on this device."}
         </AppText>
       )}
 
@@ -203,8 +210,8 @@ export default function UnlockScreen() {
           {typeof quick?.attemptsLeft === "number" && quick.attemptsLeft < 5 ? (
             <AppText variant="micro" color={colors.signal}>
               {quick.attemptsLeft === 1
-                ? "One more wrong try removes the quick PIN."
-                : `${quick.attemptsLeft} tries left before the quick PIN is removed.`}
+                ? "1 try left, then the PIN resets."
+                : `${quick.attemptsLeft} tries left, then the PIN resets.`}
             </AppText>
           ) : null}
         </>
@@ -236,14 +243,11 @@ export default function UnlockScreen() {
 
       {busy ? (
         <AppText variant="meta" color={colors.moss}>
-          Deriving the key on this device. Argon2id takes a few seconds.
+          Deriving the key…
         </AppText>
       ) : hintVisible && error ? (
         <Notice tone="plain">
-          Locking is the normal resting state. If{" "}
-          {inQuickMode ? "the quick PIN" : usesPassword ? "the password" : "the PIN"} keeps
-          failing, switch to the account password or sign out and sign in again to fetch
-          the vault.
+          Locking is normal. If it keeps failing, sign out and sign in again.
         </Notice>
       ) : null}
 
@@ -279,8 +283,8 @@ function describeUnlockError(
     if (cause.code === "missing") return cause.message;
     if (cause.code === "wrong_pin") {
       return cause.attemptsLeft === null || cause.attemptsLeft === undefined
-        ? "That quick PIN is not right."
-        : `That quick PIN is not right. ${cause.attemptsLeft} ${
+        ? "Wrong PIN."
+        : `Wrong PIN. ${cause.attemptsLeft} ${
             cause.attemptsLeft === 1 ? "try" : "tries"
           } left.`;
     }
@@ -289,16 +293,16 @@ function describeUnlockError(
   if (cause instanceof VaultUnlockError) {
     if (cause.code === "wrong_pin" || cause.code === "verifier_mismatch") {
       return quickMode
-        ? "That quick PIN did not unlock the vault. Try again."
+        ? "Wrong PIN."
         : usesPassword
-          ? "That password did not unlock the vault. Try again."
-          : "That PIN did not unlock the vault. Try again.";
+          ? "Wrong password."
+          : "Wrong PIN.";
     }
-    return "This vault cannot be read on this device. Sign in again to restore it.";
+    return "Vault unreadable. Sign in again.";
   }
   return cause instanceof Error
     ? cause.message
-    : "The server did not answer. Check the connection and try again.";
+    : "Server did not answer.";
 }
 
 const styles = StyleSheet.create({

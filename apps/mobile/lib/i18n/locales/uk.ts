@@ -163,6 +163,8 @@ export const uk: Record<TranslationKey, string> = {
   "chat.noChatsBody":
     "Підключіть WhatsApp, Telegram, Discord, Slack, Matrix, Instagram або Facebook. Кожне джерело з'явиться тут зі своїм значком.",
   "chat.connectSource": "Підключити джерело",
+  "chat.sourceConnected": "Connected",
+  "chat.sourceOff": "Off",
   "chat.nothingUnread": "Нічого непрочитаного.",
   "chat.nothingArchived": "Нічого архівованого.",
   "chat.nothingSnoozed": "Нічого відкладеного.",

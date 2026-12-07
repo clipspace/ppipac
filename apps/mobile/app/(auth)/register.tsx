@@ -29,15 +29,15 @@ export default function RegisterScreen() {
     if (busy) return;
     setError(null);
     if (username.trim().length < 3) {
-      setError("Choose a username with at least 3 characters.");
+      setError("Username: at least 3 characters.");
       return;
     }
     if (password.length < 8) {
-      setError("Use a password with at least 8 characters.");
+      setError("Password: at least 8 characters.");
       return;
     }
     if (password !== confirm) {
-      setError("The passwords do not match.");
+      setError("Passwords do not match.");
       return;
     }
     setBusy(true);
@@ -47,25 +47,23 @@ export default function RegisterScreen() {
       // before that work starts.
       const check = await api.checkUsername({ username: username.trim() });
       if (!check.registration_open) {
-        setError(
-          "This server is not taking new accounts. Ask its owner to raise the user limit.",
-        );
+        setError("This server is not taking new accounts.");
         return;
       }
       if (!check.available) {
-        setError("That username is already taken on this server.");
+        setError("Username taken.");
         return;
       }
       await auth.registerAccount({ username, password, mode });
     } catch (cause) {
       if (isApiError(cause) && cause.status === 409) {
-        setError("That username is already taken on this server.");
+        setError("Username taken.");
       } else if (isApiError(cause) && cause.status === 403 && cause.code === "registration_closed") {
-        setError("This server is not taking new accounts. Ask its owner to raise the user limit.");
+        setError("This server is not taking new accounts.");
       } else if (isApiError(cause) && cause.status === 0) {
-        setError("The server cannot be reached. Check the address and try again.");
+        setError("Server unreachable.");
       } else {
-        setError(cause instanceof Error ? cause.message : "The account was not created.");
+        setError(cause instanceof Error ? cause.message : "Account not created.");
       }
     } finally {
       setBusy(false);
@@ -74,8 +72,8 @@ export default function RegisterScreen() {
 
   return (
     <AuthShell
-      title="Create an account"
-      lede="This account lives only on your ppipac server. Your password protects both the session and the encrypted vault."
+      title="Create account"
+      lede="One password for sign-in and the vault."
       aside={
         <View style={styles.inline}>
           <AppText variant="body" color={colors.moss}>
@@ -104,7 +102,7 @@ export default function RegisterScreen() {
         autoCapitalize="none"
         autoComplete="new-password"
         textContentType="newPassword"
-        placeholder="At least 8 characters"
+        placeholder="8+ characters"
         editable={!busy}
         accessory={
           <TextButton
@@ -134,8 +132,8 @@ export default function RegisterScreen() {
         </AppText>
         <AppText variant="meta" color={colors.moss}>
           {mode === "encrypted"
-            ? "Messages are encrypted at rest on your server. Your account password derives the key, so there is no separate PIN to remember; after relaunch you enter the same password to unlock. The server can read messages while the vault is unlocked."
-            : "Messages are stored without encryption. Anyone who can read the server files can read them. You can still sign in with a password, but there is no vault key."}
+            ? "Encrypted on your server. The password unlocks it."
+            : "Unencrypted. Anyone with the server files can read it."}
         </AppText>
         <Segmented
           label="Storage mode"
@@ -152,15 +150,9 @@ export default function RegisterScreen() {
       </View>
 
       {mode === "plain" ? (
-        <Notice tone="warn">
-          Plain mode is a deliberate choice. Messages are unencrypted on disk; the vault
-          lock does not protect them.
-        </Notice>
+        <Notice tone="warn">No encryption at rest.</Notice>
       ) : (
-        <AppText variant="micro">
-          Encrypted vaults are wrapped with your account password. Signing in on a new
-          device needs only that password; an unlock after relaunch asks for it again.
-        </AppText>
+        <AppText variant="micro">No recovery if the password is lost.</AppText>
       )}
 
       {error ? <Notice tone="danger">{error}</Notice> : null}
@@ -168,10 +160,7 @@ export default function RegisterScreen() {
       <Button variant="signal" onPress={() => void submit()} loading={busy}>
         Create account
       </Button>
-      <AppText variant="micro">
-        Registration happens on this device. Your password derives the key; the server
-        stores only the wrapped key and a salted password hash.
-      </AppText>
+      <AppText variant="micro">The key is derived on this device.</AppText>
     </AuthShell>
   );
 }

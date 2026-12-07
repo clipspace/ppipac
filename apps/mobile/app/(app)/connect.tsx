@@ -27,11 +27,11 @@ function statusWord(status: WhatsAppStatus | null): string {
     case "connected":
       return "Connected";
     case "pairing":
-      return "Waiting for pairing";
+      return "Pairing";
     case "error":
-      return "Bridge error";
+      return "Error";
     default:
-      return "Disconnected";
+      return "Off";
   }
 }
 
@@ -102,7 +102,7 @@ export default function ConnectScreen() {
   const unlink = useCallback(() => {
     Alert.alert(
       "Unlink WhatsApp?",
-      "This removes the WhatsApp credentials from your server. Chats and messages already stored here stay.",
+      "Removes WhatsApp credentials from your server. Stored chats stay.",
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -177,13 +177,10 @@ export default function ConnectScreen() {
             ) : null}
           </View>
           <AppText variant="statement" style={styles.statement}>
-            {connected
-              ? "Your WhatsApp line is connected to this server."
-              : "Pair this server with WhatsApp by scanning a code from your phone."}
+            {connected ? "Signed in." : "Scan this QR code."}
           </AppText>
           <AppText variant="meta" color={colors.moss}>
-            Your messages travel through your own bridge. WhatsApp still encrypts its
-            own transport; ppipac encrypts stored content when the vault is encrypted.
+            WhatsApp transport stays encrypted.
           </AppText>
         </View>
 
@@ -196,10 +193,7 @@ export default function ConnectScreen() {
 
         {connected ? (
           <View style={styles.panel}>
-            <AppText variant="body">
-              New messages arrive here automatically. If messages stop, check the bridge
-              on the server and reconnect.
-            </AppText>
+            <AppText variant="body">New messages arrive here.</AppText>
             <Button variant="outline" onPress={() => void start()} loading={starting}>
               Reconnect
             </Button>
@@ -231,31 +225,26 @@ export default function ConnectScreen() {
             </Animated.View>
             <View style={styles.countdown}>
               <AppText variant="meta" accessibilityLiveRegion="polite">
-                Code expires in {formatCountdown(secondsLeft)}
+                Expires in {formatCountdown(secondsLeft)}
               </AppText>
               <TextButton onPress={() => void start()} color={colors.moss}>
                 New code
               </TextButton>
             </View>
             <AppText variant="meta" style={styles.steps}>
-              On your phone: WhatsApp → Linked devices → Link a device, then scan this
-              code. The code passes through your own server.
+              WhatsApp → Linked devices → Link a device.
             </AppText>
           </Animated.View>
         ) : (
           <View style={styles.panel}>
             {expired ? (
-              <Notice tone="warn">That code expired. Request a new one.</Notice>
+              <Notice tone="warn">Code expired. Request a new one.</Notice>
             ) : null}
             {pairing && !qr ? (
               <AppText variant="meta" color={colors.moss}>
-                The bridge is starting. A code will appear here as soon as it is ready.
+                Preparing code…
               </AppText>
             ) : null}
-            <AppText variant="body">
-              Pairing starts a WhatsApp session on your bridge. Your phone remains the
-              device; ppipac receives a copy of the conversation you link.
-            </AppText>
             <Button
               variant="signal"
               onPress={() => void start()}
@@ -274,7 +263,7 @@ export default function ConnectScreen() {
           <AppText variant="meta" style={styles.mono}>
             {realtime.whatsapp?.updated_at
               ? `Last changed ${new Date(realtime.whatsapp.updated_at).toLocaleString()}`
-              : "No bridge event yet."}
+              : "No event yet."}
           </AppText>
         </View>
       </ScrollView>

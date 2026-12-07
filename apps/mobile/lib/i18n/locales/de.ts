@@ -163,6 +163,8 @@ export const de: Record<TranslationKey, string> = {
   "chat.noChatsBody":
     "Verbinde WhatsApp, Telegram, Discord, Slack, Matrix, Instagram oder Facebook. Jede Quelle erscheint hier mit ihrem Abzeichen.",
   "chat.connectSource": "Quelle verbinden",
+  "chat.sourceConnected": "Connected",
+  "chat.sourceOff": "Off",
   "chat.nothingUnread": "Nichts Ungelesenes.",
   "chat.nothingArchived": "Nichts Archiviertes.",
   "chat.nothingSnoozed": "Nichts Zurückgestelltes.",

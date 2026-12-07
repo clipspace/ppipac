@@ -162,6 +162,8 @@ export const ru: Record<TranslationKey, string> = {
   "chat.noChatsBody":
     "Подключите WhatsApp, Telegram, Discord, Slack, Matrix, Instagram или Facebook. Каждый источник появится здесь со своим значком.",
   "chat.connectSource": "Подключить источник",
+  "chat.sourceConnected": "Connected",
+  "chat.sourceOff": "Off",
   "chat.nothingUnread": "Ничего непрочитанного.",
   "chat.nothingArchived": "Ничего в архиве.",
   "chat.nothingSnoozed": "Ничего отложенного.",

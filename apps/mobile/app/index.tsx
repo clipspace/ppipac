@@ -15,7 +15,7 @@ export default function Entry() {
   const router = useRouter();
 
   if (auth.status === "booting") {
-    return <BootScreen message="Opening the workspace…" />;
+    return <BootScreen message="Opening…" />;
   }
 
   if (auth.status === "needs_setup") {
@@ -31,18 +31,17 @@ export default function Entry() {
               ppipac
             </AppText>
             <AppText variant="title" style={styles.title}>
-              Your server is out of reach.
+              Server unreachable.
             </AppText>
             <AppText variant="body" color={colors.moss} style={styles.body}>
               {auth.restoreError ??
-                "Check that the server is running and that this phone is on the same network."}
+                "Check the address and connection."}
             </AppText>
           </View>
 
           <View style={styles.actions}>
             <Notice tone="plain">
-              The cached conversation list stays on this device. Messages are hidden until
-              the vault is unlocked.
+              Cached chats stay. Messages stay hidden until unlocked.
             </Notice>
             <Button
               variant="signal"
@@ -52,7 +51,7 @@ export default function Entry() {
               Try again
             </Button>
             <TextButton onPress={() => router.push("/setup")} color={colors.moss}>
-              Change server address
+              Server address
             </TextButton>
           </View>
         </View>

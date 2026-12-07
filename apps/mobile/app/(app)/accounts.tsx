@@ -158,7 +158,7 @@ export default function AccountsScreen() {
       (field) => field.required && !(credentials[field.name] ?? "").trim(),
     );
     if (missing) {
-      setError(`${missing.label} is required.`);
+      setError(`${missing.label} required.`);
       return;
     }
     const phone = (credentials.phone ?? "").trim();
@@ -194,9 +194,7 @@ export default function AccountsScreen() {
         refetch();
         return;
       }
-      setNotice(
-        `${account.display_name} was added. The bridge is ${accountStatusLabel(account.status).toLowerCase()}.`,
-      );
+      setNotice(`${account.display_name} added.`);
       refetch();
     } catch (cause) {
       setError(describeError(cause));
@@ -301,7 +299,7 @@ export default function AccountsScreen() {
   function confirmDelete(account: BridgeAccount) {
     Alert.alert(
       `Delete ${account.display_name}?`,
-      "This stops the bridge and deletes the stored credentials, conversations and attachments for this account from your server. This cannot be undone.",
+      "Deletes credentials, chats and files from your server. Cannot be undone.",
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -362,15 +360,11 @@ export default function AccountsScreen() {
       >
         {!supported ? (
           <Notice tone="warn">
-            This server does not expose `/accounts`. Only WhatsApp pairing is
-            available until the server is upgraded.
+            This server only supports WhatsApp pairing.
           </Notice>
         ) : null}
         {!sourcesSupported ? (
-          <Notice tone="warn">
-            This server does not expose `/sources`. The credential fields shown
-            below are the beta defaults.
-          </Notice>
+          <Notice tone="warn">Using default fields.</Notice>
         ) : null}
         {accountsError ? (
           <Notice tone="danger">{describeError(accountsError)}</Notice>
@@ -386,12 +380,11 @@ export default function AccountsScreen() {
           <AppText variant="body">
             {realtime.whatsapp?.state === "connected"
               ? `Connected${realtime.whatsapp.phone_number ? ` · ${formatPhone(realtime.whatsapp.phone_number)}` : ""}`
-              : (realtime.whatsapp?.state ?? "disconnected")}
+              : realtime.whatsapp?.state === "pairing"
+                ? "Pairing"
+                : "Off"}
           </AppText>
-          <AppText variant="meta">
-            WhatsApp uses the original pairing flow. Scan a QR from the phone; chats
-            keep `account_id: null` until the server migrates them.
-          </AppText>
+          <AppText variant="meta">Scan a QR from your phone.</AppText>
           <TextButton onPress={() => router.push("/(app)/connect")}>
             {realtime.whatsapp?.state === "connected"
               ? "Manage WhatsApp"
@@ -401,12 +394,9 @@ export default function AccountsScreen() {
 
         <Rule />
 
-        <Section title="Bridge accounts">
+        <Section title="Connected apps">
           {accounts.length === 0 ? (
-            <AppText variant="meta">
-              No bridge accounts yet. Connect Telegram, Discord, Slack, Matrix,
-              Instagram or Facebook below.
-            </AppText>
+            <AppText variant="meta">No apps connected yet.</AppText>
           ) : (
             accounts.map((account) => {
               const working = busy?.startsWith(account.id) ?? false;
@@ -509,7 +499,7 @@ export default function AccountsScreen() {
 
         <Rule />
 
-        <Section title="Connect a source">
+        <Section title={t("chat.connectSource")}>
           <View style={styles.sourceGrid}>
             {SOURCE_IDS.filter((source) => source !== "whatsapp").map((source) => (
               <SourceButton
@@ -517,6 +507,10 @@ export default function AccountsScreen() {
                 source={source}
                 info={sources.find((entry) => entry.id === source)}
                 active={selected === source}
+                connected={accounts.some(
+                  (account) =>
+                    account.source === source && account.status === "connected",
+                )}
                 onPress={() => chooseSource(source)}
               />
             ))}
@@ -611,7 +605,6 @@ export default function AccountsScreen() {
             ) : (
               <View style={styles.form}>
                 <AppText variant="section">{selectedInfo.label}</AppText>
-                <AppText variant="meta">{sourceMeta(selected).limit}</AppText>
 
                 <View style={styles.modeBlock}>
                   <AppText variant="label">{t("connections.mode")}</AppText>
@@ -639,7 +632,7 @@ export default function AccountsScreen() {
                 </View>
 
                 <Field
-                  label="Display name"
+                  label="Name"
                   value={displayName}
                   onChangeText={setDisplayName}
                   placeholder={selectedInfo.label}
@@ -701,8 +694,7 @@ export default function AccountsScreen() {
                 ) : null}
 
                 <AppText variant="micro">
-                  Credentials are sent once to your own server and stored encrypted
-                  there. They never appear in the app again.
+                  Sent once. Stored encrypted on your server.
                 </AppText>
 
                 <Button
@@ -718,20 +710,13 @@ export default function AccountsScreen() {
               </View>
             )
           ) : (
-            <AppText variant="meta">
-              Pick a source to see the credential fields it needs. Nothing is sent
-              until you press Connect.
-            </AppText>
+            <AppText variant="meta">Pick a source.</AppText>
           )}
         </Section>
 
         <Rule />
 
         <View style={styles.footer}>
-          <AppText variant="micro" color={colors.moss}>
-            Pinned, starred and labelled chats are device-local. Archive and mute
-            come from the server and are read-only in this build.
-          </AppText>
           <TextButton onPress={() => router.push("/(app)/settings")} color={colors.moss}>
             Settings
           </TextButton>
@@ -745,11 +730,13 @@ function SourceButton({
   source,
   info,
   active,
+  connected,
   onPress,
 }: {
   source: Source;
   info: SourceInfo | undefined;
   active: boolean;
+  connected: boolean;
   onPress: () => void;
 }) {
   return (
@@ -757,7 +744,7 @@ function SourceButton({
       onPress={onPress}
       accessibilityRole="button"
       accessibilityState={{ selected: active }}
-      accessibilityLabel={`Connect ${info?.label ?? sourceLabel(source)}`}
+      accessibilityLabel={`${connected ? "Manage" : "Connect"} ${info?.label ?? sourceLabel(source)}`}
       style={({ pressed }) => [
         styles.sourceButton,
         active ? styles.sourceButtonActive : null,
@@ -772,7 +759,7 @@ function SourceButton({
         {info?.label ?? sourceLabel(source)}
       </AppText>
       <AppText variant="micro" color={active ? colors.paper : colors.moss}>
-        {fieldsForMode(info?.credential_fields ?? [], "bot").length} fields
+        {connected ? "Connected" : "Add"}
       </AppText>
     </Pressable>
   );

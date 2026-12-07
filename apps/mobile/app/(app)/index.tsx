@@ -12,6 +12,7 @@ import { FlashList } from "@shopify/flash-list";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ChatRowItem } from "@/components/chat-row";
+import { AddApps } from "@/components/add-apps";
 import { DirectSheet } from "@/components/direct-sheet";
 import { ScheduleSheet } from "@/components/schedule-sheet";
 import { SourceRail } from "@/components/source-rail";
@@ -33,7 +34,7 @@ import { updateChat } from "@/lib/sync";
 import { useAccounts } from "@/lib/use-beta";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { colors, fonts } from "@/lib/theme";
-import type { ChatRow, ChatSource } from "@/lib/types";
+import type { ChatRow, ChatSource, Source } from "@/lib/types";
 import type { WhatsAppStatus } from "@ppipac/contracts";
 import { isSnoozed } from "@/lib/scheduling";
 
@@ -195,6 +196,13 @@ export default function ChatListScreen() {
     [router],
   );
 
+  const openSource = useCallback(
+    (source: Source) => {
+      router.push(source === "whatsapp" ? "/(app)/connect" : "/(app)/accounts");
+    },
+    [router],
+  );
+
   const openDirect = useCallback(
     async (username: string) => {
       const chat = normalizeChat(await api.openDirectChat(username));
@@ -256,6 +264,15 @@ export default function ChatListScreen() {
   const whatsapp = realtime.whatsapp;
   const bridgeDown = whatsapp !== null && whatsapp.state !== "connected";
   const accountError = accounts.find((account) => account.status === "error");
+  const connectedSourceCount = (() => {
+    const connected = new Set<Source>();
+    for (const account of accounts) {
+      if (account.status === "connected") connected.add(account.source);
+    }
+    if (whatsapp?.state === "connected") connected.add("whatsapp");
+    return connected.size;
+  })();
+  const showAddApps = connectedSourceCount < 2;
 
   const header = (
     <View style={styles.header}>
@@ -340,6 +357,23 @@ export default function ChatListScreen() {
           );
         })}
       </ScrollView>
+
+      {showAddApps ? (
+        <AddApps
+          accounts={accounts}
+          whatsappConnected={whatsapp?.state === "connected"}
+          onOpen={openSource}
+        />
+      ) : (
+        <View style={styles.addAppsLink}>
+          <TextButton
+            onPress={() => router.push("/(app)/accounts")}
+            color={colors.signal}
+          >
+            {t("chat.connectSource")}
+          </TextButton>
+        </View>
+      )}
 
       {availableSources.length > 1 ? (
         <SourceRail
@@ -676,6 +710,12 @@ const styles = StyleSheet.create({
   },
   searchButton: { width: 36, height: 36 },
   bridgeNotice: { paddingHorizontal: 16, paddingTop: 8 },
+  addAppsLink: {
+    alignItems: "flex-end",
+    paddingHorizontal: 16,
+    paddingTop: 4,
+    paddingBottom: 2,
+  },
   filters: {
     flexDirection: "row",
     gap: 8,
