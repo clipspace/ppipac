@@ -7106,6 +7106,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn legacy_pairing_code_event_is_broadcast() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "walt").await;
+        let mut rx = server.state.ws.subscribe();
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/internal/bridge/events",
+                &json!({
+                    "type": "pairing_code",
+                    "user_id": user.id,
+                    "event_id": "evt-pair-1",
+                    "timestamp": "2026-12-02T18:00:00Z",
+                    "data": {
+                        "code": "ABCD1234",
+                        "phone_number": "+420777123456",
+                        "expires_at": "2026-12-02T18:04:00Z",
+                    },
+                }),
+                Some(&server.state.config.bridge_token.clone()),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let mut found = false;
+        while let Ok(event) = rx.try_recv() {
+            let payload: Value = serde_json::from_str(&event.payload).expect("json");
+            if payload["type"] == "whatsapp.pairing_code" {
+                assert_eq!(payload["data"]["code"], "ABCD1234");
+                assert_eq!(payload["data"]["phone_number"], "+420777123456");
+                found = true;
+            }
+        }
+        assert!(found, "pairing code was not broadcast");
+    }
+
+    #[tokio::test]
     async fn whatsapp_start_forwards_a_normalized_phone_number() {
         let (bridge_url, captured) = mock_bridge_capturing_start().await;
         let server = TestServer::with_config(|config| {

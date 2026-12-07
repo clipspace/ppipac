@@ -753,7 +753,10 @@ selection still passes 87.
   `{ "status": … }`), so the state updates immediately instead of waiting for
   the next WS event.
 - Mobile version **0.4.15**, versionCode 24. Tests: bridge 58 (1 new), server
-  181 (1 new), mobile 115, client-core 35, web 150; typechecks clean.
+  182 (2 new), mobile 115, client-core 35, web 150; typechecks clean. APK
+  sha256 `13d2be22…838c`, published as
+  `/downloads/ppipac-mobile-0.4.15-beta-13d2be22.apk`; the manifest is
+  `required: true`.
 
 ### 0.4.14: no password on launch, and a faster KDF
 
