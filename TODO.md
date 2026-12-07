@@ -739,6 +739,37 @@ selection still passes 87.
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
 
+### 0.4.12: boot race fixed, one password, terse copy, add apps
+
+- **The app was not really logging out.** `loadServerUrl()` set a `loaded`
+  flag before awaiting SQLite, so on a cold start the update gate (which runs
+  before the auth restore) consumed the first read and restore got `null`. The
+  app concluded the device had no server and showed the setup screen even
+  though the session sat safely in SecureStore. Replaced with
+  `lib/cached-async.ts`: concurrent callers share one in-flight promise, `null`
+  is cached deliberately, a failed load is retried, and `saveServerUrl` seeds
+  the cache. 4 new tests.
+- **No second password prompt at sign-in.** The vault is wrapped with the
+  account password, but sign-in used to adopt a *locked* session before trying
+  to unlock it, so the unlock screen appeared for a moment (or permanently when
+  the call failed). Sign-in now derives the DEK and posts it to `/auth/unlock`
+  before handing the session over; only a PIN-wrapped vault lands on the PIN
+  screen.
+- **Terse copy.** Pairing and auth screens are step-shaped now: "Enter the
+  code:", "Scan this QR code.", "Signed in.", "No answer. Check the address."
+  Long essays moved out; one-line honesty notes stay (ban risk, encrypted vs
+  plain, key derivation).
+- **Add apps on the inbox.** All seven sources appear as a compact card row
+  under the filter pills while fewer than two are connected; above that it
+  collapses to an "Add apps" text button. WhatsApp opens pairing, everything
+  else the accounts sheet.
+- **Icon redraw.** The first 0.4.10 mark was two thick rings on a straight
+  bridge bar, which read as binoculars. The mark is now actual spectacles:
+  wire rims, a high curved bridge, and straight temple arms on the outer
+  hinges. Same brass on `#131F1A`, and it still reads at 48 px.
+- Tests: mobile 108 + typechecks clean.
+- Version bumped to **0.4.12** (mobile versionCode 21).
+
 ### 0.4.11: required updates with a real progress bar
 
 - **Updates are forced.** The update sheet no longer has "Later" or a close
