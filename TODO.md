@@ -765,8 +765,8 @@ selection still passes 87.
   it, re-wrapped to 19 MiB, replaced it (`200`), confirmed `423` while locked,
   and opened the stored vault again with the same DEK.
 - Version bumped to **0.4.14** (mobile versionCode 23). APK sha256
-  `51fcfbc9…33d0`; published as
-  `/downloads/ppipac-mobile-0.4.14-beta-51fcfbc9.apk` with `required: true`
+  `060d31eb…b0d5`; published as
+  `/downloads/ppipac-mobile-0.4.14-beta-060d31eb.apk` with `required: true`
   (the launch-password fix only helps once installed). The CDN caches
   `/downloads/*` for four hours, so rebuilt APKs get a fresh hash-suffixed name;
   `apk_url` in `latest.json` points at that name.

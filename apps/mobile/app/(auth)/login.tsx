@@ -117,8 +117,7 @@ export default function LoginScreen() {
       </Button>
       {busy ? (
         <AppText variant="meta" color={colors.moss}>
-          The vault key is derived on this device. After this, the phone opens
-          without asking.
+          Checking the password and unlocking the vault…
         </AppText>
       ) : null}
     </AuthShell>
