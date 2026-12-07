@@ -113,8 +113,14 @@ export default function LoginScreen() {
       {error ? <Notice tone="danger">{error}</Notice> : null}
 
       <Button variant="signal" onPress={() => void submit()} loading={busy}>
-        {t("auth.signIn")}
+        {busy ? t("auth.signingIn") : t("auth.signIn")}
       </Button>
+      {busy ? (
+        <AppText variant="meta" color={colors.moss}>
+          The vault key is derived on this device. After this, the phone opens
+          without asking.
+        </AppText>
+      ) : null}
     </AuthShell>
   );
 }

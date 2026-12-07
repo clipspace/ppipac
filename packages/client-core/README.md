@@ -19,7 +19,9 @@ Rust server:
   `ppipac:v1:vault:<username>`; the stored value is
   `base64(nonce || ciphertext + tag)`.
 - The verifier is `HMAC-SHA256(DEK, "ppipac:v1:verifier:" + username)`.
-- Defaults: m = 65536 KiB, t = 3, p = 1; 16-byte salt; 24-byte nonce.
+- Defaults: m = 19456 KiB, t = 2, p = 1 (OWASP interactive); 16-byte salt;
+  24-byte nonce. Stored vaults keep their own parameters, and `rewrapVault`
+  moves an older vault to the current cost.
 
 Changing any of these breaks existing vaults and server verification. Update
 all three implementations together.

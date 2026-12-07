@@ -21,6 +21,7 @@ import {
   DEK_BYTES,
   base64ToBytes,
   bytesToBase64,
+  kdfNeedsRefresh,
   unwrapDekWithPin,
   verifyDek,
   wrapDekForPin,
@@ -40,12 +41,16 @@ export { MAX_PIN_ATTEMPTS, QUICK_PIN_PATTERN } from "./quick-pin";
 
 const PIN_KEY = "ppipac.quick.pin";
 const BIO_KEY = "ppipac.quick.bio";
+/** DEK sealed by the OS keystore only, so a cold start needs no prompt. */
+const DEVICE_KEY = "ppipac.quick.device";
 const META_KEY = "ppipac.quick.meta";
 
 interface Meta {
   pin?: boolean;
   bio?: boolean;
   failed?: number;
+  /** `false` means the user turned automatic unlock off on purpose. */
+  auto?: boolean;
 }
 
 export interface QuickUnlockState {
@@ -53,6 +58,10 @@ export interface QuickUnlockState {
   pin: boolean;
   /** Fingerprint/face/device PIN is configured. */
   bio: boolean;
+  /** Automatic unlock on launch is allowed (default on). */
+  auto: boolean;
+  /** A sealed DEK is actually stored on this device. */
+  device: boolean;
   attemptsLeft: number;
 }
 
@@ -100,6 +109,7 @@ async function readMeta(): Promise<Meta> {
       pin: value.pin === true,
       bio: value.bio === true,
       failed: Number.isInteger(value.failed) ? Math.max(0, value.failed as number) : 0,
+      auto: value.auto === false ? false : value.auto === true ? true : undefined,
     };
   } catch {
     return {};
@@ -112,15 +122,24 @@ async function writeMeta(meta: Meta): Promise<void> {
 
 export async function readQuickUnlockState(): Promise<QuickUnlockState> {
   if (!isQuickUnlockSupported()) {
-    return { pin: false, bio: false, attemptsLeft: MAX_PIN_ATTEMPTS };
+    return {
+      pin: false,
+      bio: false,
+      auto: false,
+      device: false,
+      attemptsLeft: MAX_PIN_ATTEMPTS,
+    };
   }
   const meta = await readMeta();
   // The meta flag can outlive a cleared keystore entry (OS upgrade, biometric
   // reset), so require the sealed blob too.
   const hasPin = meta.pin === true && Boolean(await SecureStore.getItemAsync(PIN_KEY));
+  const device = Boolean(await SecureStore.getItemAsync(DEVICE_KEY));
   return {
     pin: hasPin,
     bio: meta.bio === true,
+    auto: meta.auto !== false,
+    device,
     attemptsLeft: quickPinAttemptsLeft(meta.failed ?? 0),
   };
 }
@@ -178,6 +197,86 @@ export async function enableQuickBio(dek: Uint8Array): Promise<void> {
   await writeMeta({ ...meta, bio: true });
 }
 
+/**
+ * Keep the DEK on this device so a cold start opens straight to the inbox.
+ * The OS keystore protects it at rest; this is the same trade-off as any
+ * messenger that stays signed in. Remembering respects an explicit opt-out.
+ */
+export async function rememberQuickDevice(dek: Uint8Array): Promise<void> {
+  if (!isQuickUnlockSupported()) return;
+  const meta = await readMeta();
+  if (meta.auto === false) return;
+  await SecureStore.setItemAsync(DEVICE_KEY, bytesToBase64(dek));
+}
+
+export async function enableQuickDevice(dek: Uint8Array): Promise<void> {
+  if (!isQuickUnlockSupported()) {
+    throw new QuickUnlockError(
+      "unsupported",
+      "Automatic unlock needs the native app.",
+    );
+  }
+  await SecureStore.setItemAsync(DEVICE_KEY, bytesToBase64(dek));
+  const meta = await readMeta();
+  await writeMeta({ ...meta, auto: true });
+}
+
+async function forgetQuickDeviceBlob(): Promise<void> {
+  await SecureStore.deleteItemAsync(DEVICE_KEY).catch(() => undefined);
+}
+
+/**
+ * Drop the saved key but keep the automatic-unlock preference. Used by an
+ * explicit "Lock": locking should ask for the password on the next launch,
+ * while the setting stays on for the unlock after that.
+ */
+export async function forgetQuickDevice(): Promise<void> {
+  await forgetQuickDeviceBlob();
+}
+
+export async function disableQuickDevice(): Promise<void> {
+  await forgetQuickDeviceBlob();
+  const meta = await readMeta();
+  await writeMeta({ ...meta, auto: false });
+}
+
+/**
+ * Release the sealed DEK on launch. Returns null when automatic unlock is off,
+ * nothing is stored, or the saved key no longer matches this vault. A stale
+ * blob is dropped; a fresh one arrives the next time the vault is opened.
+ */
+export async function openQuickDevice(
+  username: string,
+  vault: EncryptedVault,
+): Promise<Uint8Array | null> {
+  if (!isQuickUnlockSupported()) return null;
+  const meta = await readMeta();
+  if (meta.auto === false) return null;
+
+  let stored: string | null;
+  try {
+    stored = await SecureStore.getItemAsync(DEVICE_KEY);
+  } catch {
+    return null;
+  }
+  if (!stored) return null;
+
+  let dek: Uint8Array;
+  try {
+    dek = base64ToBytes(stored);
+  } catch {
+    await forgetQuickDeviceBlob();
+    return null;
+  }
+  try {
+    checkDek(vault, dek, username);
+  } catch {
+    await forgetQuickDeviceBlob();
+    return null;
+  }
+  return dek;
+}
+
 export async function disableQuickPin(): Promise<void> {
   await SecureStore.deleteItemAsync(PIN_KEY).catch(() => undefined);
   const meta = await readMeta();
@@ -195,6 +294,7 @@ export async function wipeQuickUnlock(): Promise<void> {
   await Promise.all([
     SecureStore.deleteItemAsync(PIN_KEY).catch(() => undefined),
     SecureStore.deleteItemAsync(BIO_KEY).catch(() => undefined),
+    SecureStore.deleteItemAsync(DEVICE_KEY).catch(() => undefined),
     SecureStore.deleteItemAsync(META_KEY).catch(() => undefined),
   ]);
 }
@@ -254,6 +354,17 @@ export async function openQuickPin(
     throw error;
   }
   await writeMeta({ ...meta, failed: 0 });
+
+  // A quick PIN sealed by an older, heavier KDF is re-wrapped once so the next
+  // unlock is fast. Failure here must not fail the unlock.
+  if (kdfNeedsRefresh(wrap.kdf)) {
+    try {
+      const lighter = await wrapDekForPin(username, pin, dek);
+      await SecureStore.setItemAsync(PIN_KEY, JSON.stringify(lighter));
+    } catch {
+      // Keep the old blob; it still opens this vault.
+    }
+  }
   return dek;
 }
 

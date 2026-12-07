@@ -155,7 +155,9 @@ export default function UnlockScreen() {
       ) : (
         <AppText variant="micro" color={colors.moss}>
           {usesPassword
-            ? "The key is derived on this device. This takes a moment."
+            ? quick?.auto
+              ? "The key is derived on this device, then kept here so launches skip this screen. The password still recovers the vault."
+              : "The key is derived on this device."
             : "The key is derived on this device."}
         </AppText>
       )}
@@ -243,7 +245,7 @@ export default function UnlockScreen() {
 
       {busy ? (
         <AppText variant="meta" color={colors.moss}>
-          Deriving the key…
+          Unlocking…
         </AppText>
       ) : hintVisible && error ? (
         <Notice tone="plain">

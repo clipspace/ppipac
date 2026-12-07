@@ -697,6 +697,54 @@ impl AuthService {
         Ok(LoginResponse { user, token, vault })
     }
 
+    /// Replace the wrapped vault after a client re-wraps its DEK with a cheaper
+    /// KDF.
+    ///
+    /// Only an unlocked vault may change: a stolen session token alone must not
+    /// be able to lock the owner out. The verifier (HMAC of the DEK) and the
+    /// secret source must stay identical, so a buggy client cannot point the
+    /// vault at a key nobody has.
+    pub fn replace_vault(&self, user: &User, vault: Vault) -> Result<Vault, AppError> {
+        if !self.unlocks.is_unlocked(user.id) {
+            return Err(AppError::locked("unlock the vault before replacing it"));
+        }
+        let next = validate_vault(user.storage_mode, Some(vault))?;
+        let paths = UserPaths::new(&self.config.data_dir, &user.username)
+            .map_err(|error| AppError::internal(format_args!("invalid user path: {error}")))?;
+        let stored = storage::read_vault(&paths)?;
+
+        let (
+            Vault::Encrypted {
+                verifier_b64: next_verifier,
+                kdf: next_kdf,
+                ..
+            },
+            Vault::Encrypted {
+                verifier_b64: stored_verifier,
+                kdf: stored_kdf,
+                ..
+            },
+        ) = (&next, &stored)
+        else {
+            return Err(AppError::bad_request(
+                "only an encrypted vault can be re-wrapped",
+            ));
+        };
+        if next_verifier != stored_verifier {
+            return Err(AppError::bad_request(
+                "the new vault wraps a different key",
+            ));
+        }
+        if next_kdf.kek_source != stored_kdf.kek_source {
+            return Err(AppError::bad_request(
+                "the vault secret source cannot change",
+            ));
+        }
+
+        storage::write_vault(&paths, &next)?;
+        Ok(next)
+    }
+
     /// Validate a bearer token and return its user. Expired sessions are
     /// rejected; `last_seen_at` is refreshed on every successful check.
     pub async fn validate_token(&self, token: &str) -> Result<ValidSession, AppError> {

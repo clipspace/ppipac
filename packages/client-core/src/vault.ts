@@ -21,13 +21,30 @@ export const SALT_BYTES = 16;
 export const NONCE_BYTES = 24;
 export const TAG_BYTES = 16;
 
+/**
+ * OWASP's interactive Argon2id baseline: 19 MiB, two passes, one lane.
+ *
+ * The previous 64 MiB / three passes cost ~2.8 s per derivation in the pure-JS
+ * implementation (more on a phone), and every unlock paid it once - on top of
+ * the server's own password hash. That is the "why does signing in take so
+ * long" people felt. Vaults carry their own parameters, so older vaults keep
+ * working; clients re-wrap with this cost after a successful unlock.
+ */
 export const DEFAULT_KDF = {
-  m_cost: 65_536,
-  t_cost: 3,
+  m_cost: 19_456,
+  t_cost: 2,
   p_cost: 1,
 } as const;
 
 export type KdfCost = Pick<VaultKdf, "m_cost" | "t_cost" | "p_cost">;
+
+/** True when a stored vault was wrapped harder than today's default. */
+export function kdfNeedsRefresh(kdf: KdfCost): boolean {
+  return (
+    kdf.m_cost * Math.max(1, kdf.t_cost) >
+    DEFAULT_KDF.m_cost * DEFAULT_KDF.t_cost
+  );
+}
 
 /** Which secret unwraps the DEK. Older vaults default to a separate PIN. */
 export function vaultKekSource(vault: EncryptedVault): KekSource {
@@ -189,6 +206,52 @@ export async function createVault(
   } catch (error) {
     zeroize(dek);
     throw error;
+  } finally {
+    zeroize(kek);
+  }
+}
+
+/**
+ * Wrap an already-open DEK again with today's KDF cost.
+ *
+ * The verifier is HMAC(DEK) and therefore does not change, so the server can
+ * reject a re-wrap that points at a different key. Used after an older vault is
+ * unlocked: the client re-wraps it once and PUTs the result to `/auth/vault`, so
+ * the next unlock is cheaper for every device.
+ */
+export async function rewrapVault(
+  vault: EncryptedVault,
+  dek: Uint8Array,
+  username: string,
+  secret: string,
+  cost: KdfCost = DEFAULT_KDF,
+): Promise<EncryptedVault> {
+  assertVaultShape(vault);
+  if (dek.length !== DEK_BYTES || !verifyDek(vault, dek, username)) {
+    throw new VaultUnlockError(
+      "verifier_mismatch",
+      "That key does not belong to this vault",
+    );
+  }
+  const salt = randomBytes(SALT_BYTES);
+  const kek = await deriveKek(secret, salt, cost);
+  try {
+    const nonce = randomBytes(NONCE_BYTES);
+    const cipher = xchacha20poly1305(kek, nonce, vaultAad(username));
+    return {
+      version: 1,
+      mode: "encrypted",
+      kdf: {
+        algo: "argon2id",
+        ...(vault.kdf.kek_source ? { kek_source: vault.kdf.kek_source } : {}),
+        salt_b64: bytesToBase64(salt),
+        m_cost: cost.m_cost,
+        t_cost: cost.t_cost,
+        p_cost: cost.p_cost,
+      },
+      wrapped_dek_b64: bytesToBase64(concatBytes(nonce, cipher.encrypt(dek))),
+      verifier_b64: vault.verifier_b64,
+    };
   } finally {
     zeroize(kek);
   }

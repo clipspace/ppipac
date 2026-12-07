@@ -12,9 +12,11 @@ export const SALT_BYTES = 16;
 export const NONCE_BYTES = 24;
 export const TAG_BYTES = 16;
 
+// Keep in lockstep with packages/client-core: OWASP's interactive Argon2id
+// baseline. The old 64 MiB / three passes blocked sign-in for seconds.
 export const DEFAULT_KDF = {
-  m_cost: 65_536,
-  t_cost: 3,
+  m_cost: 19_456,
+  t_cost: 2,
   p_cost: 1,
 } as const;
 

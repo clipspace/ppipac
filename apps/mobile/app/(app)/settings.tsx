@@ -189,7 +189,9 @@ export default function SettingsScreen() {
   const [quickPin, setQuickPin] = useState("");
   const [quickPinConfirm, setQuickPinConfirm] = useState("");
   const [quickError, setQuickError] = useState<string | null>(null);
-  const [quickBusy, setQuickBusy] = useState<"pin" | "bio" | null>(null);
+  const [quickBusy, setQuickBusy] = useState<
+    "pin" | "bio" | "device" | null
+  >(null);
 
   useEffect(() => {
     let active = true;
@@ -254,6 +256,24 @@ export default function SettingsScreen() {
     } catch (cause) {
       setQuickError(
         cause instanceof Error ? cause.message : "The quick PIN could not be saved.",
+      );
+    } finally {
+      setQuickBusy(null);
+    }
+  }
+
+  async function toggleAutomaticUnlock() {
+    if (quickBusy) return;
+    setQuickBusy("device");
+    setQuickError(null);
+    try {
+      if (quick?.auto) await auth.disableQuickUnlock("device");
+      else await auth.enableQuickDevice();
+    } catch (cause) {
+      setQuickError(
+        cause instanceof Error
+          ? cause.message
+          : "Automatic unlock could not be changed.",
       );
     } finally {
       setQuickBusy(null);
@@ -731,62 +751,71 @@ export default function SettingsScreen() {
             <Rule />
 
             <Section title="Quick unlock">
-          <AppText variant="body">
-            {quick?.pin && quick?.bio
-              ? "Quick PIN and device unlock are on."
-              : quick?.pin
-                ? "Quick PIN is on."
-                : quick?.bio
-                  ? `${deviceUnlock.label} is on.`
+              <AppText variant="body">
+                {quick?.auto
+                  ? quick?.device
+                    ? "Opens without asking — the vault key is saved on this device."
+                    : "Saves the vault key on this device after your next unlock."
                   : "Off — the account password is needed after every lock."}
-          </AppText>
-          <AppText variant="meta">
-            Quick unlock keeps a copy of the vault key on this device: sealed
-            with your quick PIN, or held behind the phone's lock screen for
-            fingerprint, face or device PIN. It makes unlocking fast, not
-            stronger — the account password is still the way to recover and
-            always works. Signing out deletes the saved key.
-          </AppText>
-
-          {quick?.pin ? (
-            <>
-              <TextButton onPress={openQuickPinSheet}>Change quick PIN</TextButton>
+              </AppText>
+              <AppText variant="meta">
+                The vault key stays in the phone's keystore, protected by the device
+                lock at rest. This is what keeps you signed in between launches. The
+                account password still recovers the vault on a new device, signing
+                out deletes the saved key, and a stolen server token cannot unlock
+                it.
+              </AppText>
               <TextButton
-                color={colors.danger}
+                onPress={() => void toggleAutomaticUnlock()}
                 disabled={quickBusy !== null}
-                onPress={() => {
-                  setQuickError(null);
-                  void auth.disableQuickUnlock("pin").catch((cause: unknown) => {
-                    setQuickError(
-                      cause instanceof Error ? cause.message : "Could not remove the PIN.",
-                    );
-                  });
-                }}
+                color={quick?.auto ? colors.danger : colors.signal}
               >
-                Turn off quick PIN
+                {quickBusy === "device"
+                  ? "Saving…"
+                  : quick?.auto
+                    ? "Ask for the password on launch"
+                    : "Unlock automatically on this device"}
               </TextButton>
-            </>
-          ) : (
-            <TextButton onPress={openQuickPinSheet}>Set up quick PIN</TextButton>
-          )}
 
-          {deviceUnlock.available ? (
-            <TextButton
-              onPress={() => void toggleDeviceUnlock()}
-              disabled={quickBusy !== null}
-            >
-              {quickBusy === "bio"
-                ? "Waiting for the device…"
-                : quick?.bio
-                  ? `Turn off ${deviceUnlock.label.toLowerCase()}`
-                  : `Enable ${deviceUnlock.label.toLowerCase()}`}
-            </TextButton>
-          ) : (
-            <AppText variant="micro" color={colors.moss}>
-              Set a screen lock (PIN, pattern, fingerprint or face) to use device
-              unlock. The quick PIN works without one.
-            </AppText>
-          )}
+              {quick?.pin ? (
+                <>
+                  <TextButton onPress={openQuickPinSheet}>Change quick PIN</TextButton>
+                  <TextButton
+                    color={colors.danger}
+                    disabled={quickBusy !== null}
+                    onPress={() => {
+                      setQuickError(null);
+                      void auth.disableQuickUnlock("pin").catch((cause: unknown) => {
+                        setQuickError(
+                          cause instanceof Error ? cause.message : "Could not remove the PIN.",
+                        );
+                      });
+                    }}
+                  >
+                    Turn off quick PIN
+                  </TextButton>
+                </>
+              ) : (
+                <TextButton onPress={openQuickPinSheet}>Set up quick PIN</TextButton>
+              )}
+
+              {deviceUnlock.available ? (
+                <TextButton
+                  onPress={() => void toggleDeviceUnlock()}
+                  disabled={quickBusy !== null}
+                >
+                  {quickBusy === "bio"
+                    ? "Waiting for the device…"
+                    : quick?.bio
+                      ? `Turn off ${deviceUnlock.label.toLowerCase()}`
+                      : `Enable ${deviceUnlock.label.toLowerCase()}`}
+                </TextButton>
+              ) : (
+                <AppText variant="micro" color={colors.moss}>
+                  Set a screen lock (PIN, pattern, fingerprint or face) to use device
+                  unlock. The quick PIN works without one.
+                </AppText>
+              )}
 
               {quickError && !quickSheetOpen ? (
                 <AppText

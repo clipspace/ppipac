@@ -15,7 +15,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -40,7 +40,7 @@ use crate::models::{
     now, AccountStatus, BridgeAccount, Capabilities, Chat, ChatKind, ChatWithLastMessage, Contact,
     DeliveryStatus, Direction, InstanceSettings, Media, MediaKind, MediaRef, Message, MessageKind,
     NewChat, NewContact, NewMedia, NewMessage, NewPoll, Poll, PollOption, Reminder,
-    ScheduledMessage, ScheduledStatus, Source, StorageMode, User, UserRole,
+    ScheduledMessage, ScheduledStatus, Source, StorageMode, User, UserRole, Vault,
     WhatsAppConnectionState, WhatsAppStatus,
 };
 use crate::rules::{self, ActionSet, ConditionSet, Rule, RuleDraft, RulePatch, RuleRun};
@@ -89,6 +89,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/auth/username", post(check_username))
         .route("/auth/login", post(login))
         .route("/auth/unlock", post(unlock))
+        .route("/auth/vault", put(replace_vault))
         .route("/auth/lock", post(lock))
         .route("/auth/logout", post(logout))
         .route("/auth/session", get(session))
@@ -901,6 +902,21 @@ async fn unlock(
         .unlocks
         .set_idle_timeout(session.user.id, crate::prefs::auto_lock_idle(&values));
     Ok(Json(json!({"unlocked": true})))
+}
+
+/// Request body for `PUT /auth/vault`: the client's re-wrapped vault.
+#[derive(Debug, Deserialize)]
+struct ReplaceVaultRequest {
+    vault: Vault,
+}
+
+async fn replace_vault(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Json(input): Json<ReplaceVaultRequest>,
+) -> Result<Json<Value>, AppError> {
+    let vault = state.auth.replace_vault(&session.user, input.vault)?;
+    Ok(Json(json!({ "vault": vault })))
 }
 
 async fn lock(
@@ -6403,6 +6419,98 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["locked"], true);
+    }
+
+    #[tokio::test]
+    async fn a_client_can_re_wrap_its_vault_while_unlocked() {
+        let server = TestServer::new().await;
+        let (token, _user, key) = register_encrypted(&server, "dana").await;
+        let verifier = crate::crypto::b64_encode(&crate::crypto::verifier(&key, "dana"));
+
+        let rewrapped = |m_cost: u32, verifier: String| {
+            json!({
+                "vault": {
+                    "version": 1,
+                    "mode": "encrypted",
+                    "kdf": {
+                        "algo": "argon2id",
+                        // Same source as the stored vault (which omits it).
+                        "salt_b64": crate::crypto::b64_encode(&[8_u8; 16]),
+                        "m_cost": m_cost,
+                        "t_cost": 2,
+                        "p_cost": 1,
+                    },
+                    "wrapped_dek_b64": crate::crypto::b64_encode(&[10_u8; 72]),
+                    "verifier_b64": verifier,
+                }
+            })
+        };
+
+        // Locked: a stolen session token alone must not replace the vault.
+        let (status, body) = server
+            .json(json_request(
+                Method::PUT,
+                "/api/v1/auth/vault",
+                &rewrapped(19_456, verifier.clone()),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::LOCKED, "{body}");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/unlock",
+                &json!({"dek_b64": crate::crypto::b64_encode(key.as_bytes())}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // A different verifier means a different DEK; reject it.
+        let other = UserKey::generate();
+        let other_verifier = crate::crypto::b64_encode(&crate::crypto::verifier(&other, "dana"));
+        let (status, body) = server
+            .json(json_request(
+                Method::PUT,
+                "/api/v1/auth/vault",
+                &rewrapped(19_456, other_verifier),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::PUT,
+                "/api/v1/auth/vault",
+                &rewrapped(19_456, verifier.clone()),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["vault"]["kdf"]["m_cost"], 19_456);
+        assert_eq!(body["vault"]["verifier_b64"], verifier);
+
+        // The verifier did not change, so the same DEK still unlocks the vault.
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/lock",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/unlock",
+                &json!({"dek_b64": crate::crypto::b64_encode(key.as_bytes())}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
     }
 
     #[allow(clippy::too_many_lines)]

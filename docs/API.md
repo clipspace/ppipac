@@ -27,6 +27,7 @@ bridge protocol (not part of the public API).
 | POST | `/api/v1/auth/username` | no | Is this name free, and is the instance still open? Call before the vault KDF |
 | POST | `/api/v1/auth/login` | no | Password login; returns user, token, and vault |
 | POST | `/api/v1/auth/unlock` | yes | Send DEK over TLS; verifies and caches it in memory |
+| PUT | `/api/v1/auth/vault` | yes + unlocked | Replace the wrapped vault after the client re-wraps its DEK with a new KDF cost |
 | POST | `/api/v1/auth/lock` | yes | Zeroize the in-memory DEK immediately |
 | POST | `/api/v1/auth/logout` | yes | Revoke token and lock vault |
 | GET | `/api/v1/auth/session` | yes | Current user, token expiry, lock state |
@@ -485,6 +486,22 @@ Content-Type: application/json
 auto-zeroized after the account's `system.auto_lock_minutes` idle window
 (`0` disables the idle lock; the `UNLOCK_IDLE_MINUTES` env only seeds the
 default at registration). Never send it over plain HTTP.
+
+A client that opened an older vault may re-wrap the same DEK with today's
+Argon2id cost and store the result:
+
+```http
+PUT /api/v1/auth/vault
+Authorization: Bearer pp_…
+Content-Type: application/json
+
+{ "vault": { "version": 1, "mode": "encrypted", "kdf": { "…": "…" }, "wrapped_dek_b64": "…", "verifier_b64": "…" } }
+```
+
+`200 { "vault": { … } }`. The vault must currently be unlocked, the verifier
+(HMAC of the DEK) must be unchanged, and `kdf.kek_source` cannot switch, so a
+stolen session token alone cannot replace the vault or lock the owner out.
+`423` when locked, `400` for any other mismatch.
 
 ### Send a message
 

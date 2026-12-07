@@ -298,23 +298,27 @@ manifest must allow cleartext traffic (the test build script patches
 HTTPS and leave cleartext disabled. `eas.json` has `development`, `preview`
 (Android APK) and `production` profiles.
 
-### Quick unlock (PIN / biometrics)
+### Automatic unlock and quick unlock
 
-An encrypted vault normally asks for the account password after every lock,
-which means Argon2id every time. Settings → **Quick unlock** can save a copy of
-the already-unlocked vault key on the device instead:
+An encrypted vault would otherwise ask for the account password after every
+lock, which means Argon2id every time. So after a successful unlock the app
+copies the DEK into the OS keystore, and the next launch sends it to
+`POST /auth/unlock`:
 
-- **Quick PIN** — 6–12 digits seal the key with Argon2id. Five wrong tries
-  delete the saved copy; the account password always works.
+- **Automatic unlock** (on by default) — the phone opens straight to the inbox.
+  Settings → **Quick unlock** → *Ask for the password on launch* turns it off.
+  An explicit **Lock** drops the copy, so the next launch asks once.
+- **Quick PIN** — 6–12 digits seal a copy of the key with Argon2id. Five wrong
+  tries delete it; the account password always works.
 - **Fingerprint / face / device PIN** — the key sits behind the OS prompt
-  (Android Keystore / iOS Keychain via `expo-secure-store`). It is only offered
-  when the phone has a screen lock enrolled.
+  (Android Keystore / iOS Keychain via `expo-secure-store`).
 
-Both paths still send the DEK to `POST /auth/unlock`, so the server verifies it
+Every path still sends the DEK to `POST /auth/unlock`, so the server verifies it
 before any content is readable. This is a convenience, not a second factor:
 anyone who can pass the device lock and the quick PIN, or who can read the
-keystore, can unlock. Signing out, a 401, or switching servers deletes the saved
-key. Web and desktop do not offer it. See `docs/SECURITY.md`.
+keystore, can unlock. Signing out, a 401, five wrong quick PINs, or switching
+servers deletes the saved key. Web and desktop do not offer it. See
+`docs/SECURITY.md`.
 
 ## Testing on a phone
 

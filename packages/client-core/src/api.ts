@@ -170,6 +170,15 @@ export class ApiClient {
     );
   }
 
+  put<T>(path: string, body?: unknown, options: RequestOptions = {}): Promise<T> {
+    return this.execute<T>(
+      "PUT",
+      path,
+      body === undefined ? undefined : JSON.stringify(body),
+      options,
+    );
+  }
+
   patch<T>(path: string, body?: unknown, options: RequestOptions = {}): Promise<T> {
     return this.execute<T>(
       "PATCH",

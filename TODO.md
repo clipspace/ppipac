@@ -739,6 +739,29 @@ selection still passes 87.
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
 
+### 0.4.14: no password on launch, and a faster KDF
+
+- **Why signing in took so long.** The vault key used Argon2id at 64 MiB and
+  three passes in pure JavaScript: ~2.8 s per derivation on a desktop, more on
+  a phone, paid once on top of the server's own password hash. The cost is now
+  OWASP's interactive baseline (19 MiB, two passes), and a successful unlock of
+  an older vault re-wraps it and PUTs the result to `/auth/vault`, so every
+  device gets faster after one unlock. The endpoint only accepts a re-wrap while
+  the vault is open, with the same verifier and secret source, so a stolen
+  token cannot lock the owner out.
+- **No password on every launch.** After a successful unlock the DEK is sealed
+  in the OS keystore; a cold start posts it to `/auth/unlock` and opens the
+  inbox. This is on by default (Settings → Quick unlock → "Ask for the password
+  on launch" turns it off), because typing the password into Argon2id after
+  every auto-lock is what made the app feel hostile. Sign-out, 401, five wrong
+  quick PINs or a server change delete the copy; the password still recovers
+  the vault on a new device.
+- Quick PIN blobs made with the old cost are re-sealed after one successful
+  PIN unlock.
+- Tests: client-core 35 (3 new), server 180 (1 new), mobile 115, typecheck
+  clean.
+- Version bumped to **0.4.14** (mobile versionCode 23).
+
 ### 0.4.13: voluntary updates via the manifest
 
 - **Not every update has to block the app.** `/downloads/latest.json` now

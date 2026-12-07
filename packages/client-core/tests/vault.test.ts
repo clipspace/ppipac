@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   DEK_BYTES,
+  DEFAULT_KDF,
   PIN_MIN_LENGTH,
   VaultUnlockError,
   base64ToBytes,
@@ -9,8 +10,10 @@ import {
   computeVerifier,
   constantTimeEqual,
   createVault,
+  kdfNeedsRefresh,
   pinMeetsMinimum,
   pinStrength,
+  rewrapVault,
   unlockVault,
   unwrapDekWithPin,
   verifyDek,
@@ -42,6 +45,45 @@ describe("vault", () => {
     await expect(unlockVault(vault, "wrong pin", "alice")).rejects.toMatchObject({
       code: "wrong_pin",
     });
+  });
+
+  it("re-wraps an open vault with a cheaper cost and keeps the verifier", async () => {
+    const { vault, dek } = await createVault("alice", PIN, COST);
+    const lighter = { m_cost: 512, t_cost: 1, p_cost: 1 };
+
+    const rewrapped = await rewrapVault(vault, dek, "alice", PIN, lighter);
+
+    expect(rewrapped.verifier_b64).toBe(vault.verifier_b64);
+    expect(rewrapped.kdf).toMatchObject({
+      kek_source: "pin",
+      m_cost: 512,
+      t_cost: 1,
+      p_cost: 1,
+    });
+    // A fresh salt and nonce, so the wrapped blob must differ.
+    expect(rewrapped.kdf.salt_b64).not.toBe(vault.kdf.salt_b64);
+    expect(rewrapped.wrapped_dek_b64).not.toBe(vault.wrapped_dek_b64);
+    expect(await unlockVault(rewrapped, PIN, "alice")).toEqual(dek);
+  });
+
+  it("refuses to re-wrap a key that does not match the verifier", async () => {
+    const { vault } = await createVault("alice", PIN, COST);
+    const other = await createVault("alice", PIN, COST);
+
+    await expect(
+      rewrapVault(vault, other.dek, "alice", PIN, COST),
+    ).rejects.toMatchObject({ code: "verifier_mismatch" });
+  });
+
+  it("flags only parameters heavier than the current default", () => {
+    expect(kdfNeedsRefresh(DEFAULT_KDF)).toBe(false);
+    expect(
+      kdfNeedsRefresh({ ...DEFAULT_KDF, m_cost: DEFAULT_KDF.m_cost + 8 }),
+    ).toBe(true);
+    expect(
+      kdfNeedsRefresh({ ...DEFAULT_KDF, t_cost: DEFAULT_KDF.t_cost + 1 }),
+    ).toBe(true);
+    expect(kdfNeedsRefresh(COST)).toBe(false);
   });
 
   it("computes a stable verifier and stores it in the vault", async () => {

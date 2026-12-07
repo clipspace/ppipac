@@ -18,7 +18,9 @@ import {
   VaultUnlockError,
   bytesToBase64,
   createVault,
+  kdfNeedsRefresh,
   pinMeetsMinimum,
+  rewrapVault,
   unlockVault,
   vaultKekSource,
   zeroize,
@@ -37,12 +39,17 @@ import {
   MAX_PIN_ATTEMPTS,
   QuickUnlockError,
   disableQuickBio as disableQuickBioStore,
+  disableQuickDevice as disableQuickDeviceStore,
   disableQuickPin as disableQuickPinStore,
   enableQuickBio as enableQuickBioStore,
+  enableQuickDevice as enableQuickDeviceStore,
+  forgetQuickDevice,
   enableQuickPin as enableQuickPinStore,
   openQuickBio,
+  openQuickDevice,
   openQuickPin,
   readQuickUnlockState,
+  rememberQuickDevice,
   wipeQuickUnlock,
   type QuickUnlockState,
 } from "./quick-unlock";
@@ -88,7 +95,9 @@ interface AuthContextValue {
   unlockWithQuickBio: () => Promise<void>;
   enableQuickPin: (pin: string) => Promise<void>;
   enableQuickBio: () => Promise<void>;
-  disableQuickUnlock: (kind: "pin" | "bio") => Promise<void>;
+  /** Keep the sealed DEK so the next launch needs no prompt. */
+  enableQuickDevice: () => Promise<void>;
+  disableQuickUnlock: (kind: "pin" | "bio" | "device") => Promise<void>;
   refreshQuickUnlock: () => Promise<void>;
   lock: () => Promise<void>;
   lockFromServer: () => void;
@@ -134,10 +143,58 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (mountedRef.current) setQuickUnlock(next);
     } catch {
       if (mountedRef.current) {
-        setQuickUnlock({ pin: false, bio: false, attemptsLeft: MAX_PIN_ATTEMPTS });
+        setQuickUnlock({
+          pin: false,
+          bio: false,
+          auto: false,
+          device: false,
+          attemptsLeft: MAX_PIN_ATTEMPTS,
+        });
       }
     }
   }, []);
+
+  /**
+   * Store the open DEK behind the OS keystore so the next launch is instant.
+   * Signing out, five wrong PINs, a server-side 401 or a server change wipes it.
+   */
+  const rememberDevice = useCallback(async (dek: Uint8Array) => {
+    try {
+      await rememberQuickDevice(dek);
+    } catch {
+      // Convenience only; the password still unlocks.
+    }
+  }, []);
+
+  /**
+   * Old vaults were wrapped with 64 MiB / three Argon2 passes, which costs
+   * seconds on a phone. Once the DEK is open, re-wrap it with today's cost and
+   * store that on the server. Failure is silent: the old vault still works.
+   */
+  const refreshVaultCost = useCallback(
+    async (session: StoredSession, secret: string, dek: Uint8Array) => {
+      const vault = session.vault;
+      if (!hasEncryptedVault(vault) || !kdfNeedsRefresh(vault.kdf)) return;
+      try {
+        const rewrapped = await rewrapVault(
+          vault,
+          dek,
+          session.user.username,
+          secret,
+        );
+        const answer = await api.replaceVault(rewrapped);
+        const next = answer.vault.mode === "encrypted" ? answer.vault : rewrapped;
+        const current = sessionRef.current;
+        if (!current || current.token !== session.token) return;
+        sessionRef.current = { ...current, vault: next };
+        setKekSource(vaultKekSource(next));
+        void writeSession(sessionRef.current);
+      } catch {
+        // Keep the stored vault; the next unlock tries again.
+      }
+    },
+    [],
+  );
 
   const adoptSession = useCallback(
     (session: StoredSession, nextStatus: AuthStatus) => {
@@ -164,7 +221,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .catch(() => undefined)
       .then(() => {
         if (mountedRef.current) {
-          setQuickUnlock({ pin: false, bio: false, attemptsLeft: MAX_PIN_ATTEMPTS });
+          setQuickUnlock({
+            pin: false,
+            bio: false,
+            auto: true,
+            device: false,
+            attemptsLeft: MAX_PIN_ATTEMPTS,
+          });
         }
       });
   }, []);
@@ -220,6 +283,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           return;
         }
         setKekSource(vaultKekSource(stored.vault));
+
+        // Automatic unlock: the DEK was sealed by the OS keystore on the last
+        // successful unlock. The server still has to accept it, so a key that
+        // went stale (sign-out elsewhere, new vault) lands on the unlock screen.
+        const auto = await openQuickDevice(
+          stored.user.username,
+          stored.vault,
+        ).catch(() => null);
+        if (auto) {
+          try {
+            await api.unlock(bytesToBase64(auto));
+            dekRef.current = auto;
+            setAuthStatus("unlocked");
+            return;
+          } catch {
+            zeroize(auto);
+          }
+        }
         setAuthStatus("locked");
       } else {
         setAuthStatus("unlocked");
@@ -334,6 +415,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
           dekRef.current = dek;
           adoptSession(session, "unlocked");
+          await rememberDevice(dek);
+          void refreshVaultCost(session, password, dek);
         } else {
           // A vault wrapped with a separate PIN needs that PIN, which the
           // account password cannot supply.
@@ -344,7 +427,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       success();
     },
-    [adoptSession, serverUrl, setAuthStatus],
+    [adoptSession, refreshVaultCost, rememberDevice, serverUrl, setAuthStatus],
   );
 
   const registerAccount = useCallback(
@@ -406,6 +489,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (input.mode === "encrypted" && dek) {
           await api.unlock(bytesToBase64(dek));
           dekRef.current = dek;
+          void rememberDevice(dek);
           dek = null;
           setAuthStatus("unlocked");
         }
@@ -440,9 +524,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       zeroize(dekRef.current);
       dekRef.current = dek;
       setAuthStatus("unlocked");
+      void rememberDevice(dek);
       success();
     },
-    [setAuthStatus],
+    [rememberDevice, setAuthStatus],
   );
 
   const unlockWithQuickPin = useCallback(
@@ -501,10 +586,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     success();
   }, [currentDek, refreshQuickUnlock]);
 
+  const enableQuickDevice = useCallback(async () => {
+    await enableQuickDeviceStore(currentDek());
+    await refreshQuickUnlock();
+    success();
+  }, [currentDek, refreshQuickUnlock]);
+
   const disableQuickUnlock = useCallback(
-    async (kind: "pin" | "bio") => {
+    async (kind: "pin" | "bio" | "device") => {
       if (kind === "pin") await disableQuickPinStore();
-      else await disableQuickBioStore();
+      else if (kind === "bio") await disableQuickBioStore();
+      else await disableQuickDeviceStore();
       await refreshQuickUnlock();
     },
     [refreshQuickUnlock],
@@ -536,21 +628,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       zeroize(dekRef.current);
       dekRef.current = dek;
       setAuthStatus("unlocked");
+      void rememberDevice(dek);
+      void refreshVaultCost(session, pin, dek);
       success();
     },
-    [setAuthStatus],
+    [refreshVaultCost, rememberDevice, setAuthStatus],
   );
 
   const lock = useCallback(async () => {
     const encrypted = sessionRef.current?.user.storage_mode === "encrypted";
     lockLocally();
+    if (encrypted) {
+      // "Lock" means ask next time, so drop the saved key. The automatic
+      // unlock setting stays on for the unlock after this one.
+      await forgetQuickDevice().catch(() => undefined);
+      await refreshQuickUnlock();
+    }
     if (!encrypted) return;
     try {
       await api.lock();
     } catch {
       // The local lock already happened. The server will drop its key on idle.
     }
-  }, [lockLocally]);
+  }, [lockLocally, refreshQuickUnlock]);
 
   const lockFromServer = useCallback(() => {
     if (statusRef.current === "unlocked") lockLocally();
@@ -606,6 +706,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       unlockWithQuickBio,
       enableQuickPin,
       enableQuickBio,
+      enableQuickDevice,
       disableQuickUnlock,
       refreshQuickUnlock,
       lock,
@@ -618,6 +719,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       changeServer,
       disableQuickUnlock,
       enableQuickBio,
+      enableQuickDevice,
       enableQuickPin,
       lock,
       lockFromServer,

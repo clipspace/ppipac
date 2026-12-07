@@ -13,6 +13,7 @@ import {
 import type {
   AuthResponse,
   Chat,
+  EncryptedVault,
   ChatsResponse,
   EnableRuleRequest,
   Health,
@@ -44,6 +45,7 @@ import type {
   UnlockResponse,
   UserPreferences,
   UsernameCheckRequest,
+  Vault,
   UsernameCheckResponse,
   WhatsAppStatus,
 } from "@ppipac/contracts";
@@ -276,6 +278,10 @@ export const api = {
     requireClient().post<UnlockResponse>(`${API}/auth/unlock`, {
       dek_b64: dekB64,
     }),
+
+  /** Replace the stored vault after the client re-wraps its DEK. */
+  replaceVault: (vault: EncryptedVault): Promise<{ vault: Vault }> =>
+    requireClient().put<{ vault: Vault }>(`${API}/auth/vault`, { vault }),
 
   lock: (): Promise<LockResponse> =>
     requireClient().post<LockResponse>(`${API}/auth/lock`),
