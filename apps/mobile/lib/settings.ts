@@ -9,6 +9,7 @@
 
 import { Platform } from "react-native";
 import * as SecureStore from "expo-secure-store";
+import { createCachedAsync } from "./cached-async";
 import { kv } from "./kv";
 import type { User, Vault } from "@ppipac/contracts";
 
@@ -37,7 +38,6 @@ export interface StoredSession {
 }
 
 let cachedServerUrl: string | null = null;
-let loaded = false;
 
 const memory = new Map<string, string>();
 
@@ -95,32 +95,42 @@ import { normalizeServerUrl } from "./server-url";
 
 export { normalizeServerUrl };
 
-export async function loadServerUrl(): Promise<string | null> {
-  if (loaded) return cachedServerUrl;
-  loaded = true;
+/**
+ * The address is read once and shared by every caller. The previous version
+ * set a `loaded` flag before awaiting SQLite, so a second caller got `null`
+ * while the first was still reading. The update gate runs before the auth
+ * restore on a cold start, which made restore believe no server was
+ * configured and sent a signed-in user back to the setup screen.
+ */
+const serverUrlCache = createCachedAsync<string | null>(async () => {
   try {
     const stored = await kv.getItem(SERVER_KEY);
-    cachedServerUrl = stored ? normalizeServerUrl(stored) : null;
+    return stored ? normalizeServerUrl(stored) : null;
   } catch {
-    cachedServerUrl = null;
+    return null;
   }
+});
+
+export async function loadServerUrl(): Promise<string | null> {
+  cachedServerUrl = await serverUrlCache.get();
   return cachedServerUrl;
 }
 
 export function getCachedServerUrl(): string | null {
-  return cachedServerUrl;
+  return cachedServerUrl ?? serverUrlCache.peek() ?? null;
 }
 
 export async function saveServerUrl(raw: string): Promise<string> {
   const url = normalizeServerUrl(raw);
   await kv.setItem(SERVER_KEY, url);
+  serverUrlCache.set(url);
   cachedServerUrl = url;
-  loaded = true;
   return url;
 }
 
 export async function forgetServerUrl(): Promise<void> {
   await kv.removeItem(SERVER_KEY);
+  serverUrlCache.reset();
   cachedServerUrl = null;
 }
 

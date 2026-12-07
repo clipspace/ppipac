@@ -305,27 +305,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         const source = vaultKekSource(response.vault);
         setKekSource(source);
-        adoptSession(session, "locked");
+
         if (source === "password") {
-          // The vault is wrapped with the account password, which is right here
-          // in memory, so a fresh sign-in needs no second prompt.
+          // The password that just opened the account also unwraps the vault.
+          // Open it *before* exposing the locked screen: adopting a locked
+          // session first sent the user to the unlock screen for a moment (or
+          // for good, when the request failed) and asked for the same password
+          // twice.
+          let dek: Uint8Array;
           try {
-            const dek = await unlockVault(
+            dek = await unlockVault(
               response.vault,
               password,
               response.user.username,
             );
-            try {
-              await api.unlock(bytesToBase64(dek));
-            } catch (error) {
-              zeroize(dek);
-              throw error;
-            }
-            dekRef.current = dek;
-            setAuthStatus("unlocked");
           } catch {
-            // Stay locked; the unlock screen will ask for the password.
+            throw new Error(
+              "Signed in, but the vault did not open. Ask the server owner to check it.",
+            );
           }
+          try {
+            await api.unlock(bytesToBase64(dek));
+          } catch {
+            zeroize(dek);
+            throw new Error(
+              "Signed in, but the server did not unlock the vault. Tap Sign in to try again.",
+            );
+          }
+          dekRef.current = dek;
+          adoptSession(session, "unlocked");
+        } else {
+          // A vault wrapped with a separate PIN needs that PIN, which the
+          // account password cannot supply.
+          adoptSession(session, "locked");
         }
       } else {
         adoptSession(session, "unlocked");
