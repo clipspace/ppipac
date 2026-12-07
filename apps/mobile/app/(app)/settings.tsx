@@ -24,11 +24,12 @@ import {
 
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
-import { Segmented } from "@/components/ui/field";
+import { Field, Segmented } from "@/components/ui/field";
 import { LanguagePicker } from "@/components/language-picker";
 import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
+import { Sheet } from "@/components/ui/sheet";
 import { TranslationFeedback } from "@/components/translation-feedback";
 import { api, isMissingEndpoint } from "@/lib/api";
 import { currentBuildNumber } from "@/lib/app-update";
@@ -47,6 +48,11 @@ import {
 } from "@/lib/preferences";
 import { useRealtime } from "@/lib/realtime";
 import { queryClient, queryKeys } from "@/lib/query";
+import {
+  QUICK_PIN_PATTERN,
+  deviceUnlock as readDeviceUnlock,
+  type DeviceUnlock,
+} from "@/lib/quick-unlock";
 import { readLastSyncedAt } from "@/lib/settings";
 import { useAccounts } from "@/lib/use-beta";
 import { colors, fonts } from "@/lib/theme";
@@ -175,6 +181,15 @@ export default function SettingsScreen() {
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [deviceUnlock, setDeviceUnlock] = useState<DeviceUnlock>({
+    available: false,
+    label: "Device unlock",
+  });
+  const [quickSheetOpen, setQuickSheetOpen] = useState(false);
+  const [quickPin, setQuickPin] = useState("");
+  const [quickPinConfirm, setQuickPinConfirm] = useState("");
+  const [quickError, setQuickError] = useState<string | null>(null);
+  const [quickBusy, setQuickBusy] = useState<"pin" | "bio" | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -205,6 +220,61 @@ export default function SettingsScreen() {
       active = false;
     };
   }, [realtime.phase]);
+
+  useEffect(() => {
+    void readDeviceUnlock().then(setDeviceUnlock);
+  }, []);
+
+  const quick = auth.quickUnlock;
+
+  function openQuickPinSheet() {
+    setQuickError(null);
+    setQuickPin("");
+    setQuickPinConfirm("");
+    setQuickSheetOpen(true);
+  }
+
+  async function saveQuickPin() {
+    if (quickBusy) return;
+    if (!QUICK_PIN_PATTERN.test(quickPin)) {
+      setQuickError("Use 6 to 12 digits.");
+      return;
+    }
+    if (quickPin !== quickPinConfirm) {
+      setQuickError("The two PINs do not match.");
+      return;
+    }
+    setQuickBusy("pin");
+    setQuickError(null);
+    try {
+      await auth.enableQuickPin(quickPin);
+      setQuickSheetOpen(false);
+      setQuickPin("");
+      setQuickPinConfirm("");
+    } catch (cause) {
+      setQuickError(
+        cause instanceof Error ? cause.message : "The quick PIN could not be saved.",
+      );
+    } finally {
+      setQuickBusy(null);
+    }
+  }
+
+  async function toggleDeviceUnlock() {
+    if (quickBusy) return;
+    setQuickBusy("bio");
+    setQuickError(null);
+    try {
+      if (quick?.bio) await auth.disableQuickUnlock("bio");
+      else await auth.enableQuickBio();
+    } catch (cause) {
+      setQuickError(
+        cause instanceof Error ? cause.message : "Device unlock could not be set up.",
+      );
+    } finally {
+      setQuickBusy(null);
+    }
+  }
 
   const version = Constants.expoConfig?.version ?? "0.1.0";
   const build = currentBuildNumber();
@@ -656,6 +726,81 @@ export default function SettingsScreen() {
           <TextButton onPress={() => void realtime.syncNow()}>Sync now</TextButton>
         </Section>
 
+        {auth.storageMode === "encrypted" ? (
+          <>
+            <Rule />
+
+            <Section title="Quick unlock">
+          <AppText variant="body">
+            {quick?.pin && quick?.bio
+              ? "Quick PIN and device unlock are on."
+              : quick?.pin
+                ? "Quick PIN is on."
+                : quick?.bio
+                  ? `${deviceUnlock.label} is on.`
+                  : "Off — the account password is needed after every lock."}
+          </AppText>
+          <AppText variant="meta">
+            Quick unlock keeps a copy of the vault key on this device: sealed
+            with your quick PIN, or held behind the phone's lock screen for
+            fingerprint, face or device PIN. It makes unlocking fast, not
+            stronger — the account password is still the way to recover and
+            always works. Signing out deletes the saved key.
+          </AppText>
+
+          {quick?.pin ? (
+            <>
+              <TextButton onPress={openQuickPinSheet}>Change quick PIN</TextButton>
+              <TextButton
+                color={colors.danger}
+                disabled={quickBusy !== null}
+                onPress={() => {
+                  setQuickError(null);
+                  void auth.disableQuickUnlock("pin").catch((cause: unknown) => {
+                    setQuickError(
+                      cause instanceof Error ? cause.message : "Could not remove the PIN.",
+                    );
+                  });
+                }}
+              >
+                Turn off quick PIN
+              </TextButton>
+            </>
+          ) : (
+            <TextButton onPress={openQuickPinSheet}>Set up quick PIN</TextButton>
+          )}
+
+          {deviceUnlock.available ? (
+            <TextButton
+              onPress={() => void toggleDeviceUnlock()}
+              disabled={quickBusy !== null}
+            >
+              {quickBusy === "bio"
+                ? "Waiting for the device…"
+                : quick?.bio
+                  ? `Turn off ${deviceUnlock.label.toLowerCase()}`
+                  : `Enable ${deviceUnlock.label.toLowerCase()}`}
+            </TextButton>
+          ) : (
+            <AppText variant="micro" color={colors.moss}>
+              Set a screen lock (PIN, pattern, fingerprint or face) to use device
+              unlock. The quick PIN works without one.
+            </AppText>
+          )}
+
+              {quickError && !quickSheetOpen ? (
+                <AppText
+                  variant="micro"
+                  color={colors.danger}
+                  accessibilityLiveRegion="polite"
+                >
+                  {quickError}
+                </AppText>
+              ) : null}
+            </Section>
+          </>
+        ) : null}
+
         <Rule />
 
         <Section title="Updates">
@@ -700,6 +845,57 @@ export default function SettingsScreen() {
           </AppText>
         </View>
       </ScrollView>
+
+      <Sheet
+        visible={quickSheetOpen}
+        onClose={() => {
+          if (quickBusy) return;
+          setQuickSheetOpen(false);
+        }}
+      >
+        <AppText variant="section">Quick PIN</AppText>
+        <AppText variant="meta">
+          6 to 12 digits. It seals the vault key on this device, so you do not
+          type the account password after every lock. Choose a PIN you do not
+          use for the phone itself.
+        </AppText>
+        <Field
+          label="New quick PIN"
+          value={quickPin}
+          onChangeText={setQuickPin}
+          secureTextEntry
+          keyboardType="number-pad"
+          maxLength={12}
+          autoFocus
+          editable={quickBusy === null}
+        />
+        <Field
+          label="Confirm quick PIN"
+          value={quickPinConfirm}
+          onChangeText={setQuickPinConfirm}
+          secureTextEntry
+          keyboardType="number-pad"
+          maxLength={12}
+          editable={quickBusy === null}
+          returnKeyType="done"
+          onSubmitEditing={() => void saveQuickPin()}
+          error={quickError}
+        />
+        <Button
+          variant="signal"
+          onPress={() => void saveQuickPin()}
+          loading={quickBusy === "pin"}
+        >
+          Save quick PIN
+        </Button>
+        <TextButton
+          color={colors.moss}
+          disabled={quickBusy !== null}
+          onPress={() => setQuickSheetOpen(false)}
+        >
+          Cancel
+        </TextButton>
+      </Sheet>
     </Screen>
   );
 }

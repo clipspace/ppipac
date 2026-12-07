@@ -1,0 +1,326 @@
+/**
+ * Device-local quick unlock.
+ *
+ * The vault password/PIN stays the only recovery path. Quick unlock keeps a
+ * copy of the already-unlocked vault key (DEK) on this device:
+ *
+ * - **PIN** — sealed with Argon2id(PIN) by `wrapDekForPin` and stored in the
+ *   OS keystore (Android Keystore / iOS Keychain) through expo-secure-store.
+ * - **Fingerprint / face / device PIN** — stored behind SecureStore's
+ *   `requireAuthentication`, so the OS asks before releasing it.
+ *
+ * This is convenience, not a second factor. Anyone who can pass the device
+ * lock, or read the app's keystore and guess the quick PIN, can unlock. The
+ * server still verifies the DEK. See docs/SECURITY.md.
+ */
+
+import { Platform } from "react-native";
+import * as LocalAuthentication from "expo-local-authentication";
+import * as SecureStore from "expo-secure-store";
+import {
+  DEK_BYTES,
+  base64ToBytes,
+  bytesToBase64,
+  unwrapDekWithPin,
+  verifyDek,
+  wrapDekForPin,
+  zeroize,
+  type LocalKeyWrap,
+} from "@ppipac/client-core";
+import type { EncryptedVault } from "@ppipac/contracts";
+
+import {
+  MAX_PIN_ATTEMPTS,
+  QUICK_PIN_PATTERN,
+  quickPinAttemptsLeft,
+  recordWrongQuickPin,
+} from "./quick-pin";
+
+export { MAX_PIN_ATTEMPTS, QUICK_PIN_PATTERN } from "./quick-pin";
+
+const PIN_KEY = "ppipac.quick.pin";
+const BIO_KEY = "ppipac.quick.bio";
+const META_KEY = "ppipac.quick.meta";
+
+interface Meta {
+  pin?: boolean;
+  bio?: boolean;
+  failed?: number;
+}
+
+export interface QuickUnlockState {
+  /** A 6–12 digit quick PIN is configured. */
+  pin: boolean;
+  /** Fingerprint/face/device PIN is configured. */
+  bio: boolean;
+  attemptsLeft: number;
+}
+
+export type QuickUnlockErrorCode =
+  | "wrong_pin"
+  | "wiped"
+  | "missing"
+  | "stale"
+  | "canceled"
+  | "unsupported";
+
+export class QuickUnlockError extends Error {
+  readonly code: QuickUnlockErrorCode;
+  readonly attemptsLeft: number | null;
+
+  constructor(
+    code: QuickUnlockErrorCode,
+    message: string,
+    attemptsLeft: number | null = null,
+  ) {
+    super(message);
+    this.name = "QuickUnlockError";
+    this.code = code;
+    this.attemptsLeft = attemptsLeft;
+  }
+}
+
+export function isQuickUnlockSupported(): boolean {
+  return Platform.OS === "android" || Platform.OS === "ios";
+}
+
+function isCancel(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /cancel|dismiss/i.test(message);
+}
+
+async function readMeta(): Promise<Meta> {
+  try {
+    const raw = await SecureStore.getItemAsync(META_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return {};
+    const value = parsed as Meta;
+    return {
+      pin: value.pin === true,
+      bio: value.bio === true,
+      failed: Number.isInteger(value.failed) ? Math.max(0, value.failed as number) : 0,
+    };
+  } catch {
+    return {};
+  }
+}
+
+async function writeMeta(meta: Meta): Promise<void> {
+  await SecureStore.setItemAsync(META_KEY, JSON.stringify(meta));
+}
+
+export async function readQuickUnlockState(): Promise<QuickUnlockState> {
+  if (!isQuickUnlockSupported()) {
+    return { pin: false, bio: false, attemptsLeft: MAX_PIN_ATTEMPTS };
+  }
+  const meta = await readMeta();
+  // The meta flag can outlive a cleared keystore entry (OS upgrade, biometric
+  // reset), so require the sealed blob too.
+  const hasPin = meta.pin === true && Boolean(await SecureStore.getItemAsync(PIN_KEY));
+  return {
+    pin: hasPin,
+    bio: meta.bio === true,
+    attemptsLeft: quickPinAttemptsLeft(meta.failed ?? 0),
+  };
+}
+
+/* --------------------------------------------------------------- enabling */
+
+export async function enableQuickPin(
+  username: string,
+  pin: string,
+  dek: Uint8Array,
+): Promise<void> {
+  if (!isQuickUnlockSupported()) {
+    throw new QuickUnlockError("unsupported", "Quick unlock needs the native app.");
+  }
+  if (!QUICK_PIN_PATTERN.test(pin)) {
+    throw new Error("The quick PIN must be 6 to 12 digits.");
+  }
+  const wrap = await wrapDekForPin(username, pin, dek);
+  await SecureStore.setItemAsync(PIN_KEY, JSON.stringify(wrap));
+  const meta = await readMeta();
+  await writeMeta({ ...meta, pin: true, failed: 0 });
+}
+
+/**
+ * Store the DEK behind the OS authentication prompt. Reads once to make sure
+ * the platform can actually release it; if the device has no lock screen the
+ * set or read fails and the caller shows the password path instead.
+ */
+export async function enableQuickBio(dek: Uint8Array): Promise<void> {
+  if (!isQuickUnlockSupported()) {
+    throw new QuickUnlockError("unsupported", "Quick unlock needs the native app.");
+  }
+  const value = bytesToBase64(dek);
+  try {
+    await SecureStore.setItemAsync(BIO_KEY, value, {
+      requireAuthentication: true,
+      authenticationPrompt: "Confirm device unlock for ppipac",
+    });
+    const check = await SecureStore.getItemAsync(BIO_KEY, {
+      requireAuthentication: true,
+      authenticationPrompt: "Confirm device unlock for ppipac",
+    });
+    if (check !== value) throw new Error("The OS returned a different key.");
+  } catch (error) {
+    await SecureStore.deleteItemAsync(BIO_KEY).catch(() => undefined);
+    if (isCancel(error)) {
+      throw new QuickUnlockError("canceled", "Device unlock was canceled.");
+    }
+    throw new QuickUnlockError(
+      "unsupported",
+      "This device could not protect the key. Set a screen lock (PIN, pattern or fingerprint) and try again.",
+    );
+  }
+  const meta = await readMeta();
+  await writeMeta({ ...meta, bio: true });
+}
+
+export async function disableQuickPin(): Promise<void> {
+  await SecureStore.deleteItemAsync(PIN_KEY).catch(() => undefined);
+  const meta = await readMeta();
+  await writeMeta({ ...meta, pin: false, failed: 0 });
+}
+
+export async function disableQuickBio(): Promise<void> {
+  await SecureStore.deleteItemAsync(BIO_KEY).catch(() => undefined);
+  const meta = await readMeta();
+  await writeMeta({ ...meta, bio: false });
+}
+
+/** Signing out forgets the convenience keys; the vault stays on the server. */
+export async function wipeQuickUnlock(): Promise<void> {
+  await Promise.all([
+    SecureStore.deleteItemAsync(PIN_KEY).catch(() => undefined),
+    SecureStore.deleteItemAsync(BIO_KEY).catch(() => undefined),
+    SecureStore.deleteItemAsync(META_KEY).catch(() => undefined),
+  ]);
+}
+
+/* -------------------------------------------------------------- unlocking */
+
+function checkDek(vault: EncryptedVault, dek: Uint8Array, username: string): void {
+  if (dek.length !== DEK_BYTES || !verifyDek(vault, dek, username)) {
+    zeroize(dek);
+    throw new QuickUnlockError(
+      "stale",
+      "The saved key no longer matches this vault. Unlock with your password and set quick unlock up again.",
+    );
+  }
+}
+
+export async function openQuickPin(
+  username: string,
+  vault: EncryptedVault,
+  pin: string,
+): Promise<Uint8Array> {
+  const meta = await readMeta();
+  const raw = await SecureStore.getItemAsync(PIN_KEY);
+  let wrap: LocalKeyWrap;
+  try {
+    if (!raw) throw new Error("missing");
+    wrap = JSON.parse(raw) as LocalKeyWrap;
+  } catch {
+    throw new QuickUnlockError("missing", "No quick PIN is saved on this device.");
+  }
+
+  let dek: Uint8Array;
+  try {
+    dek = await unwrapDekWithPin(wrap, pin, username);
+  } catch {
+    const attempt = recordWrongQuickPin(meta.failed ?? 0);
+    if (attempt.wiped) {
+      await disableQuickPin();
+      throw new QuickUnlockError(
+        "wiped",
+        "Too many wrong quick PINs. The quick PIN was removed; unlock with your account password.",
+        0,
+      );
+    }
+    await writeMeta({ ...meta, failed: attempt.failed });
+    throw new QuickUnlockError(
+      "wrong_pin",
+      "That quick PIN is not right.",
+      attempt.remaining,
+    );
+  }
+
+  try {
+    checkDek(vault, dek, username);
+  } catch (error) {
+    await disableQuickPin();
+    throw error;
+  }
+  await writeMeta({ ...meta, failed: 0 });
+  return dek;
+}
+
+export async function openQuickBio(
+  username: string,
+  vault: EncryptedVault,
+): Promise<Uint8Array> {
+  let stored: string | null;
+  try {
+    stored = await SecureStore.getItemAsync(BIO_KEY, {
+      requireAuthentication: true,
+      authenticationPrompt: "Unlock ppipac",
+    });
+  } catch (error) {
+    if (isCancel(error)) {
+      throw new QuickUnlockError("canceled", "Device unlock was canceled.");
+    }
+    throw new QuickUnlockError(
+      "missing",
+      "This device could not unlock the saved key. Use your account password.",
+    );
+  }
+  if (!stored) {
+    await disableQuickBio();
+    throw new QuickUnlockError("missing", "No device unlock is saved on this device.");
+  }
+
+  let dek: Uint8Array;
+  try {
+    dek = base64ToBytes(stored);
+  } catch {
+    await disableQuickBio();
+    throw new QuickUnlockError("stale", "The saved key is unreadable.");
+  }
+  try {
+    checkDek(vault, dek, username);
+  } catch (error) {
+    await disableQuickBio();
+    throw error;
+  }
+  return dek;
+}
+
+/* ------------------------------------------------------------ capabilities */
+
+export interface DeviceUnlock {
+  available: boolean;
+  label: string;
+}
+
+/** Names the strongest enrolled device lock so the UI does not overpromise. */
+export async function deviceUnlock(): Promise<DeviceUnlock> {
+  if (!isQuickUnlockSupported()) return { available: false, label: "device unlock" };
+  try {
+    const level = await LocalAuthentication.getEnrolledLevelAsync();
+    if (level === LocalAuthentication.SecurityLevel.NONE) {
+      return { available: false, label: "device unlock" };
+    }
+    const types = await LocalAuthentication.supportedAuthenticationTypesAsync();
+    if (types.includes(LocalAuthentication.AuthenticationType.FACIAL_RECOGNITION)) {
+      return { available: true, label: "Face unlock" };
+    }
+    if (types.includes(LocalAuthentication.AuthenticationType.FINGERPRINT)) {
+      return { available: true, label: "Fingerprint unlock" };
+    }
+    return { available: true, label: "Device PIN" };
+  } catch {
+    return { available: false, label: "device unlock" };
+  }
+}

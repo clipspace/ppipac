@@ -197,6 +197,7 @@ A row is **Supported** only if bridge + server + client all exist. Adapter code 
 | Update check | In-app updater | Mobile self-updates from `/downloads/latest.json` unconditionally; web/desktop have none | Partial | `apps/mobile/lib/app-update.ts`, `apps/mobile/components/update-gate.tsx` | yes (`system.auto_update`) |
 | Update channel | Stable/beta | Manifest has a single channel; no channel field | Planned | `apps/mobile/lib/update-manifest.ts` | yes (`system.update_channel`) |
 | Auto-lock | Configurable idle lock | Per-account `system.auto_lock_minutes` (0 disables) drives the server's unlock registry; web, mobile and desktop also lock locally after the same idle time | Supported | `apps/server/src/prefs.rs` (`auto_lock_idle`), `apps/server/src/auth/mod.rs` (`UnlockRegistry`), `apps/web/components/auto-lock.tsx`, `apps/mobile/components/auto-lock.tsx`, `apps/desktop/crates/app/src/app/mod.rs` (`auto_lock_due`) | yes (`system.auto_lock_minutes`, enforced) |
+| Quick unlock | PIN / biometrics instead of the vault secret | Mobile opt-in: a copy of the DEK is sealed with a 6–12 digit PIN (Argon2id) or held behind the OS lock screen (`expo-secure-store` + `expo-local-authentication`). The server still verifies the DEK; five wrong PINs or sign-out remove the copy. Not a second factor | Supported (mobile) | `packages/client-core/src/vault.ts` (`wrapDekForPin`), `apps/mobile/lib/quick-unlock.ts`, `apps/mobile/app/(auth)/unlock.tsx`, `apps/mobile/app/(app)/settings.tsx` | no (device-local) |
 
 ## 2. Planned preference keys (0.4.1)
 

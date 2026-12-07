@@ -312,3 +312,126 @@ function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
   out.set(b, a.length);
   return out;
 }
+
+/* --------------------------------------------------------------------------
+ * Device-local quick unlock
+ *
+ * The vault DEK is already in memory after an unlock. If the user wants a
+ * short PIN instead of the account password next time, the app seals a copy
+ * of that DEK with Argon2id(PIN) and keeps the blob in the OS keystore
+ * (`expo-secure-store`, Android Keystore / iOS Keychain). Biometric unlock
+ * skips this and stores the DEK behind the OS authentication flag instead.
+ *
+ * This is a convenience, not a second factor: anyone who can read the sealed
+ * blob and guess the PIN, or who can pass the device lock, can unlock. The
+ * account password remains the only recovery path, and the server still
+ * verifies the DEK on /unlock.
+ * ----------------------------------------------------------------------- */
+
+export const QUICK_WRAP_VERSION = 1;
+
+export interface LocalKeyWrap {
+  version: typeof QUICK_WRAP_VERSION;
+  kdf: {
+    algo: "argon2id";
+    salt_b64: string;
+    m_cost: number;
+    t_cost: number;
+    p_cost: number;
+  };
+  nonce_b64: string;
+  wrapped_dek_b64: string;
+}
+
+function quickAad(username: string): Uint8Array {
+  return utf8ToBytes(`ppipac:v1:quick:${username}`);
+}
+
+export async function wrapDekForPin(
+  username: string,
+  pin: string,
+  dek: Uint8Array,
+  cost: KdfCost = DEFAULT_KDF,
+): Promise<LocalKeyWrap> {
+  if (pin.length < PIN_MIN_LENGTH) {
+    throw new Error(`PIN must be at least ${PIN_MIN_LENGTH} characters`);
+  }
+  if (dek.length !== DEK_BYTES) {
+    throw new VaultUnlockError("invalid_vault", "Unexpected DEK length");
+  }
+
+  const salt = randomBytes(SALT_BYTES);
+  const kek = await deriveKek(pin, salt, cost);
+  try {
+    const nonce = randomBytes(NONCE_BYTES);
+    const cipher = xchacha20poly1305(kek, nonce, quickAad(username));
+    return {
+      version: QUICK_WRAP_VERSION,
+      kdf: {
+        algo: "argon2id",
+        salt_b64: bytesToBase64(salt),
+        m_cost: cost.m_cost,
+        t_cost: cost.t_cost,
+        p_cost: cost.p_cost,
+      },
+      nonce_b64: bytesToBase64(nonce),
+      wrapped_dek_b64: bytesToBase64(cipher.encrypt(dek)),
+    };
+  } finally {
+    zeroize(kek);
+  }
+}
+
+/**
+ * Open a quick-unlock blob. A wrong PIN and a tampered blob both surface as
+ * `VaultUnlockError`; callers should count the attempt, not distinguish.
+ */
+export async function unwrapDekWithPin(
+  wrap: LocalKeyWrap,
+  pin: string,
+  username: string,
+): Promise<Uint8Array> {
+  if (
+    wrap?.version !== QUICK_WRAP_VERSION ||
+    wrap.kdf?.algo !== "argon2id" ||
+    !Number.isInteger(wrap.kdf.m_cost) ||
+    !Number.isInteger(wrap.kdf.t_cost) ||
+    !Number.isInteger(wrap.kdf.p_cost) ||
+    wrap.kdf.m_cost < 8 ||
+    wrap.kdf.t_cost < 1 ||
+    wrap.kdf.p_cost < 1
+  ) {
+    throw new VaultUnlockError("invalid_vault", "Quick unlock blob is not valid");
+  }
+
+  let salt: Uint8Array;
+  let nonce: Uint8Array;
+  let ciphertext: Uint8Array;
+  try {
+    salt = base64ToBytes(wrap.kdf.salt_b64);
+    nonce = base64ToBytes(wrap.nonce_b64);
+    ciphertext = base64ToBytes(wrap.wrapped_dek_b64);
+  } catch {
+    throw new VaultUnlockError("invalid_vault", "Quick unlock blob is not valid base64");
+  }
+  if (salt.length < 8 || nonce.length !== NONCE_BYTES || ciphertext.length !== DEK_BYTES + TAG_BYTES) {
+    throw new VaultUnlockError("invalid_vault", "Quick unlock blob is incomplete");
+  }
+
+  const kek = await deriveKek(pin, salt, wrap.kdf);
+  let dek: Uint8Array;
+  try {
+    const cipher = xchacha20poly1305(kek, nonce, quickAad(username));
+    dek = cipher.decrypt(ciphertext);
+  } catch {
+    throw new VaultUnlockError("wrong_pin", "Could not open the quick unlock blob");
+  } finally {
+    zeroize(kek);
+  }
+
+  if (dek.length !== DEK_BYTES) {
+    zeroize(dek);
+    throw new VaultUnlockError("invalid_vault", "Unexpected DEK length");
+  }
+  return dek;
+}

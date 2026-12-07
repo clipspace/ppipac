@@ -12,7 +12,9 @@ import {
   pinMeetsMinimum,
   pinStrength,
   unlockVault,
+  unwrapDekWithPin,
   verifyDek,
+  wrapDekForPin,
   zeroize,
 } from "../src/vault.js";
 
@@ -120,5 +122,49 @@ describe("vault", () => {
     await expect(createVault("alice", "123", COST)).rejects.toThrow(
       /PIN must be at least/,
     );
+  });
+});
+
+describe("quick unlock wrap", () => {
+  it("seals the DEK with a PIN and opens it again", async () => {
+    const dek = new Uint8Array(DEK_BYTES).fill(7);
+    const wrap = await wrapDekForPin("alice", "123456", dek, COST);
+    expect(wrap.version).toBe(1);
+    expect(wrap.kdf.m_cost).toBe(COST.m_cost);
+
+    const opened = await unwrapDekWithPin(wrap, "123456", "alice");
+    expect(opened).toEqual(dek);
+  });
+
+  it("rejects a wrong PIN, a different user and a tampered blob", async () => {
+    const dek = new Uint8Array(DEK_BYTES).fill(9);
+    const wrap = await wrapDekForPin("alice", "123456", dek, COST);
+
+    await expect(unwrapDekWithPin(wrap, "654321", "alice")).rejects.toMatchObject({
+      code: "wrong_pin",
+    });
+    await expect(unwrapDekWithPin(wrap, "123456", "bob")).rejects.toMatchObject({
+      code: "wrong_pin",
+    });
+
+    const tampered = {
+      ...wrap,
+      wrapped_dek_b64: wrap.wrapped_dek_b64.slice(0, -4) + "AAAA",
+    };
+    await expect(unwrapDekWithPin(tampered, "123456", "alice")).rejects.toBeInstanceOf(
+      VaultUnlockError,
+    );
+    await expect(
+      unwrapDekWithPin({ ...wrap, version: 2 as 1 }, "123456", "alice"),
+    ).rejects.toMatchObject({ code: "invalid_vault" });
+  });
+
+  it("refuses a short PIN or a DEK of the wrong size", async () => {
+    await expect(
+      wrapDekForPin("alice", "123", new Uint8Array(DEK_BYTES), COST),
+    ).rejects.toThrow(/at least/);
+    await expect(
+      wrapDekForPin("alice", "123456", new Uint8Array(8), COST),
+    ).rejects.toBeInstanceOf(VaultUnlockError);
   });
 });

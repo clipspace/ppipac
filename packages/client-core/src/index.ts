@@ -31,6 +31,7 @@ export {
   DEK_BYTES,
   NONCE_BYTES,
   PIN_MIN_LENGTH,
+  QUICK_WRAP_VERSION,
   SALT_BYTES,
   TAG_BYTES,
   VaultUnlockError,
@@ -46,11 +47,14 @@ export {
   vaultKekSource,
   verifyDek,
   verifierMessage,
+  wrapDekForPin,
+  unwrapDekWithPin,
   zeroize,
 } from "./vault.js";
 export type {
   CreatedVault,
   KdfCost,
+  LocalKeyWrap,
   PinStrength,
   VaultUnlockErrorCode,
 } from "./vault.js";

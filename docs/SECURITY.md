@@ -34,6 +34,7 @@ Out of scope for this build (documented for later phases):
 | Message text and media | High | Encrypted per-user DB / media files |
 | WhatsApp auth credentials | Critical | `whatsapp/creds.enc` (encrypted) |
 | Data-encryption key (DEK) | Critical | Client memory; server memory only while unlocked |
+| Quick-unlock DEK copy (mobile) | Critical | OS keystore (Android Keystore / iOS Keychain) when the user opts in |
 | Vault PIN / KEK | Critical | Client only; never sent to the server |
 | Account password | High | Argon2id hash in `server.db` |
 | Session tokens | High | Client; hash stored in `server.db` |
@@ -171,6 +172,35 @@ The vault allows offline PIN guessing by anyone who steals it. Argon2id raises
 the cost per guess, but a weak 4–6 digit PIN is still weak. UI guidance should
 push for a longer PIN or passphrase. There is no server-side lockout for
 offline attacks. The account password's Argon2id hash is a separate target.
+
+### Device quick unlock (mobile, opt-in)
+
+Typing the account password into Argon2id after every auto-lock is honest but
+tiring. The mobile app offers a local shortcut, and it is a deliberate
+weakening of the same-vault rule:
+
+- **Quick PIN** — a 6–12 digit PIN seals a copy of the DEK with Argon2id
+  (`DEFAULT_KDF`, AAD `ppipac:v1:quick:<username>`) and the blob is kept in the
+  OS keystore via `expo-secure-store`. Opening it derives the key locally.
+- **Fingerprint / face / device PIN** — the DEK copy is stored with
+  SecureStore's `requireAuthentication`, so Android Keystore / iOS Keychain
+  releases it only after the OS authentication prompt. No app-level PIN is
+  involved; the strength is whatever the phone's lock screen provides.
+- Unlocking with either path sends the DEK to `POST /auth/unlock` exactly like
+  a password unlock. The server still verifies the verifier; nothing bypasses
+  it.
+- The quick PIN is removed after five wrong tries, and on sign-out, logout,
+  401, or switching servers. The account password always remains a recovery
+  path.
+- What this does **not** protect against: someone who can pass the device lock
+  and knows the quick PIN; malware with access to the app's keystore; a stolen
+  phone whose OS lock is weak. It is not a second factor and does not make the
+  vault resistant to a compromised client.
+- A password change does not automatically invalidate a saved DEK copy (the
+  DEK itself is unchanged). Remove quick unlock on a device you no longer
+  trust, or sign out there.
+- Web and desktop keep requiring the full vault secret; they have no keystore
+  equivalent wired up in this build.
 
 ## Storage encryption details
 

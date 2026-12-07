@@ -12,14 +12,15 @@
       "supportsTablet": true,
       "bundleIdentifier": "dev.ppipac.mobile",
       "infoPlist": {
-        "NSPhotoLibraryUsageDescription": "ppipac needs access to your photos so you can send them in a conversation."
+        "NSPhotoLibraryUsageDescription": "ppipac needs access to your photos so you can send them in a conversation.",
+        "NSFaceIDUsageDescription": "ppipac uses Face ID to release the vault key saved on this device."
       }
     },
     "android": {
       "package": "dev.ppipac.mobile",
       "predictiveBackGestureEnabled": false,
       "adaptiveIcon": {
-        "backgroundColor": "#0B1511",
+        "backgroundColor": "#131F1A",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },

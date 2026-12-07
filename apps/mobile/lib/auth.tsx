@@ -33,6 +33,19 @@ import type {
 
 import { api, setApiBaseUrl, setApiStatusHandlers, setApiToken } from "./api";
 import { success, warn } from "./haptics";
+import {
+  MAX_PIN_ATTEMPTS,
+  QuickUnlockError,
+  disableQuickBio as disableQuickBioStore,
+  disableQuickPin as disableQuickPinStore,
+  enableQuickBio as enableQuickBioStore,
+  enableQuickPin as enableQuickPinStore,
+  openQuickBio,
+  openQuickPin,
+  readQuickUnlockState,
+  wipeQuickUnlock,
+  type QuickUnlockState,
+} from "./quick-unlock";
 import { clearQueryCache, purgeMessageCache } from "./query";
 import {
   clearSession,
@@ -58,6 +71,8 @@ interface AuthContextValue {
   storageMode: StorageMode | null;
   /** Secret needed to unlock the vault: the account password or a PIN. */
   kekSource: KekSource | null;
+  /** Device-local PIN / biometric unlock, null until the keystore is read. */
+  quickUnlock: QuickUnlockState | null;
   restoreError: string | null;
   /** Base64 DEK for the current session. Kept in a ref-like closure. */
   sessionToken: string | null;
@@ -69,6 +84,12 @@ interface AuthContextValue {
     pin?: string;
   }) => Promise<void>;
   unlock: (pin: string) => Promise<void>;
+  unlockWithQuickPin: (pin: string) => Promise<void>;
+  unlockWithQuickBio: () => Promise<void>;
+  enableQuickPin: (pin: string) => Promise<void>;
+  enableQuickBio: () => Promise<void>;
+  disableQuickUnlock: (kind: "pin" | "bio") => Promise<void>;
+  refreshQuickUnlock: () => Promise<void>;
   lock: () => Promise<void>;
   lockFromServer: () => void;
   logout: () => Promise<void>;
@@ -95,6 +116,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [kekSource, setKekSource] = useState<KekSource | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [quickUnlock, setQuickUnlock] = useState<QuickUnlockState | null>(null);
 
   const sessionRef = useRef<StoredSession | null>(null);
   const dekRef = useRef<Uint8Array | null>(null);
@@ -104,6 +126,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const setAuthStatus = useCallback((next: AuthStatus) => {
     statusRef.current = next;
     if (mountedRef.current) setStatus(next);
+  }, []);
+
+  const refreshQuickUnlock = useCallback(async () => {
+    try {
+      const next = await readQuickUnlockState();
+      if (mountedRef.current) setQuickUnlock(next);
+    } catch {
+      if (mountedRef.current) {
+        setQuickUnlock({ pin: false, bio: false, attemptsLeft: MAX_PIN_ATTEMPTS });
+      }
+    }
   }, []);
 
   const adoptSession = useCallback(
@@ -127,6 +160,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
     setKekSource(null);
     void clearSession();
+    void wipeQuickUnlock()
+      .catch(() => undefined)
+      .then(() => {
+        if (mountedRef.current) {
+          setQuickUnlock({ pin: false, bio: false, attemptsLeft: MAX_PIN_ATTEMPTS });
+        }
+      });
   }, []);
 
   const lockLocally = useCallback(() => {
@@ -141,6 +181,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const restore = useCallback(async () => {
     setAuthStatus("booting");
     setRestoreError(null);
+    await refreshQuickUnlock();
     try {
       const configured = await loadServerUrl();
       if (!configured) {
@@ -198,7 +239,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       );
       setAuthStatus("restore_failed");
     }
-  }, [dropSession, setAuthStatus]);
+  }, [dropSession, refreshQuickUnlock, setAuthStatus]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -368,6 +409,95 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [adoptSession, serverUrl, setAuthStatus],
   );
 
+  /** Send a DEK the keystore just released; the server verifies it. */
+  const unlockWithCachedDek = useCallback(
+    async (dek: Uint8Array) => {
+      if (!sessionRef.current) {
+        zeroize(dek);
+        throw new Error("Sign in first.");
+      }
+      try {
+        await api.unlock(bytesToBase64(dek));
+      } catch {
+        zeroize(dek);
+        throw new VaultUnlockError(
+          "wrong_pin",
+          "The server did not accept the saved key. Unlock with your password.",
+        );
+      }
+      zeroize(dekRef.current);
+      dekRef.current = dek;
+      setAuthStatus("unlocked");
+      success();
+    },
+    [setAuthStatus],
+  );
+
+  const unlockWithQuickPin = useCallback(
+    async (pin: string) => {
+      const session = sessionRef.current;
+      if (!session || !hasEncryptedVault(session.vault)) {
+        throw new Error("Sign in first.");
+      }
+      try {
+        const dek = await openQuickPin(session.user.username, session.vault, pin);
+        await unlockWithCachedDek(dek);
+      } finally {
+        // Wrong attempts and a wipe are reflected in the label right away.
+        await refreshQuickUnlock();
+      }
+    },
+    [refreshQuickUnlock, unlockWithCachedDek],
+  );
+
+  const unlockWithQuickBio = useCallback(
+    async () => {
+      const session = sessionRef.current;
+      if (!session || !hasEncryptedVault(session.vault)) {
+        throw new Error("Sign in first.");
+      }
+      try {
+        const dek = await openQuickBio(session.user.username, session.vault);
+        await unlockWithCachedDek(dek);
+      } finally {
+        await refreshQuickUnlock();
+      }
+    },
+    [refreshQuickUnlock, unlockWithCachedDek],
+  );
+
+  const currentDek = useCallback(() => {
+    const dek = dekRef.current;
+    if (!dek) throw new QuickUnlockError("missing", "Unlock the vault first.");
+    return dek;
+  }, []);
+
+  const enableQuickPin = useCallback(
+    async (pin: string) => {
+      const session = sessionRef.current;
+      if (!session) throw new Error("Sign in first.");
+      await enableQuickPinStore(session.user.username, pin, currentDek());
+      await refreshQuickUnlock();
+      success();
+    },
+    [currentDek, refreshQuickUnlock],
+  );
+
+  const enableQuickBio = useCallback(async () => {
+    await enableQuickBioStore(currentDek());
+    await refreshQuickUnlock();
+    success();
+  }, [currentDek, refreshQuickUnlock]);
+
+  const disableQuickUnlock = useCallback(
+    async (kind: "pin" | "bio") => {
+      if (kind === "pin") await disableQuickPinStore();
+      else await disableQuickBioStore();
+      await refreshQuickUnlock();
+    },
+    [refreshQuickUnlock],
+  );
+
   const unlock = useCallback(
     async (pin: string) => {
       const session = sessionRef.current;
@@ -454,11 +584,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       serverUrl,
       storageMode: user?.storage_mode ?? null,
       kekSource,
+      quickUnlock,
       restoreError,
       sessionToken,
       signIn,
       registerAccount,
       unlock,
+      unlockWithQuickPin,
+      unlockWithQuickBio,
+      enableQuickPin,
+      enableQuickBio,
+      disableQuickUnlock,
+      refreshQuickUnlock,
       lock,
       lockFromServer,
       logout,
@@ -467,9 +604,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }),
     [
       changeServer,
+      disableQuickUnlock,
+      enableQuickBio,
+      enableQuickPin,
       lock,
       lockFromServer,
       logout,
+      quickUnlock,
+      refreshQuickUnlock,
       registerAccount,
       kekSource,
       restoreError,
@@ -479,6 +621,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signIn,
       status,
       unlock,
+      unlockWithQuickBio,
+      unlockWithQuickPin,
       user,
     ],
   );
