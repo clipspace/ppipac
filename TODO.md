@@ -739,6 +739,25 @@ selection still passes 87.
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
 
+### 0.4.11: required updates with a real progress bar
+
+- **Updates are forced.** The update sheet no longer has "Later" or a close
+  gesture: when the server advertises a newer `versionCode`, the download starts
+  by itself and the sheet blocks the app (swipe, backdrop and Android back are
+  all disabled through a new `dismissible={false}` option on `Sheet`) until
+  Android's installer has run. Canceled installs leave an "Open installer
+  again" button instead of unlocking the app.
+- **Visible progress.** The sheet now draws a `ProgressBar` rule instead of a
+  bare percentage: `14% · 16 MB of 116 MB`, with the fraction clamped and
+  `accessibilityRole="progressbar"`. `downloadAndInstall` reports bytes rather
+  than a pre-divided fraction, the pure `lib/update-progress.ts` formats them,
+  and unknown totals stay indeterminate.
+- A 45-second stall watchdog cancels a dead transfer and offers "Try again",
+  so a required update can never hang forever on a broken connection.
+- Tests: mobile 104 (3 new for progress maths). Web 150, client-core 32,
+  server 179, desktop 12+58+16 unchanged.
+- Version bumped to **0.4.11** (mobile versionCode 20).
+
 ### 0.4.10: the spectacles finally reach the launcher; quick unlock
 
 - **The APK had the wrong icon.** `apps/mobile/android/` is a prebuild artifact
@@ -773,11 +792,10 @@ selection still passes 87.
 
 ## Next steps
 
-1. Decide what `system.auto_update = false` should mean. The mobile update gate
-   still downloads and opens the installer unconditionally. Recommended: keep
-   checking the manifest, but show an "Install / Later" prompt instead of
-   auto-downloading; a pure "skip the check" reading would strand users because
-   there is no manual update button.
+1. `system.auto_update` is now inert for mobile: updates are required by
+   owner decision (0.4.11). Decide whether to retire the preference or add a
+   `mandatory: true` flag to `/downloads/latest.json` so a future build can
+   offer "Install / Later" for non-critical drops without stranding users.
 2. Finish 0.5.0: desktop voice recorder (cpal + opus), Web Push (VAPID) next
    to ntfy, restore verification, and enforcement for the remaining pending
    preferences (`archive.keep_*`, `media.*`, `notifications.sound`,
