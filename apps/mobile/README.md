@@ -235,11 +235,18 @@ Local Android release APK (JDK 17, Android SDK 36, NDK 27.1.12297006, CMake
 
 ```sh
 npx expo prebuild --platform android --no-install
+node scripts/sync-android-icons.mjs   # after any change under assets/
 cd android
 printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
 ./gradlew assembleRelease
 # app/build/outputs/apk/release/app-release.apk
 ```
+
+`android/` is a gitignored prebuild artifact and Expo only writes the launcher
+and splash mipmaps during `prebuild`. Re-run `scripts/sync-android-icons.mjs`
+after changing `assets/icon.png`, the adaptive layers or the splash mark,
+otherwise the APK keeps the previous artwork (this is how 0.4.9 shipped the old
+`pp` icon).
 
 ### Self-update
 
@@ -278,6 +285,24 @@ manifest must allow cleartext traffic (the test build script patches
 `android:usesCleartextTraffic="true"`); for anything beyond a trusted LAN use
 HTTPS and leave cleartext disabled. `eas.json` has `development`, `preview`
 (Android APK) and `production` profiles.
+
+### Quick unlock (PIN / biometrics)
+
+An encrypted vault normally asks for the account password after every lock,
+which means Argon2id every time. Settings → **Quick unlock** can save a copy of
+the already-unlocked vault key on the device instead:
+
+- **Quick PIN** — 6–12 digits seal the key with Argon2id. Five wrong tries
+  delete the saved copy; the account password always works.
+- **Fingerprint / face / device PIN** — the key sits behind the OS prompt
+  (Android Keystore / iOS Keychain via `expo-secure-store`). It is only offered
+  when the phone has a screen lock enrolled.
+
+Both paths still send the DEK to `POST /auth/unlock`, so the server verifies it
+before any content is readable. This is a convenience, not a second factor:
+anyone who can pass the device lock and the quick PIN, or who can read the
+keystore, can unlock. Signing out, a 401, or switching servers deletes the saved
+key. Web and desktop do not offer it. See `docs/SECURITY.md`.
 
 ## Testing on a phone
 
