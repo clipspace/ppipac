@@ -3,7 +3,7 @@
     "name": "ppipac",
     "slug": "ppipac",
     "scheme": "ppipac",
-    "version": "0.4.7",
+    "version": "0.4.8",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",

@@ -1,7 +1,7 @@
 # ppipac project status
 
-Last updated: 2026-12-06
-Branch: `beta` (0.4.1 preferences are committed but not released or deployed)
+Last updated: 2026-12-07
+Branch: `beta` (0.4.8 auto-lock enforcement)
 
 ## What ppipac is
 
@@ -688,14 +688,37 @@ selection still passes 87.
   mobile 88, desktop 57+16+11.
 - Version bumped to **0.4.7** (mobile versionCode 16).
 
+### 0.4.8: auto-lock is enforced
+
+- **`system.auto_lock_minutes` left the stored-only list.** Each account's
+  value is applied to the server's unlock registry at registration (seeded by
+  `UNLOCK_IDLE_MINUTES`), on unlock and whenever the key is patched. `0`
+  disables the idle lock; the sweep, `key` and `is_unlocked` all honour the
+  per-account window instead of the global env.
+- **Web** mounts an `AutoLock` inside `RequireAuth`. Pointer, key, wheel and
+  touch events reset the clock; a visibility change and a ≤15 s interval check
+  the elapsed time, so a throttled tab or a sleeping laptop still locks.
+- **Mobile** mounts `AutoLock` in the root layout and records any touch through
+  a responder on the root view; returning to the foreground re-checks the
+  elapsed time instead of trusting a frozen timer.
+- **Desktop** records mouse movement, clicks and scrolling in a process-relative
+  input clock on the event thread, and the existing one-second `Tick` compares
+  it. No extra message or redraw is produced per mouse move.
+- The settings note in all 10 web locales now says the value is enforced by the
+  server and all three clients; the mobile hint already said so. The control is
+  an editable field again, not a disabled `0.5.0` row.
+- Tests: server 179 (registry override/disable, preference wiring, idle math),
+  web 150, mobile 92, desktop 12+58+16.
+- Version bumped to **0.4.8** (mobile versionCode 17).
+
 ## Next steps
 
-1. Build and verify the 0.4.7 APK, publish `latest.json` + the APK, and confirm
+1. Build and verify the 0.4.8 APK, publish `latest.json` + the APK, and confirm
    the phone self-updates.
 2. Finish 0.5.0: desktop voice recorder (cpal + opus), Web Push (VAPID) next
    to ntfy, restore verification, and enforcement for the remaining pending
    preferences (`archive.keep_*`, `media.*`, `notifications.sound`,
-   `notifications.vibration`, `system.auto_lock_minutes`, `system.auto_update`,
+   `notifications.vibration`, `system.auto_update`,
    `system.update_channel`).
 3. Close the security-audit run pinned to `38e003f` (findings + report under
    `~/ai_slop/security-audit/ppipac/run-1`) and fix what it confirms.
@@ -703,8 +726,8 @@ selection still passes 87.
    promises and add release notes, update feed and APK/build links to that page.
 5. Keep `latest.json` and `ppipac-mobile-latest.apk` current on every mobile
    release (`/dl` already redirects to the latter).
-6. Add edit/delete (and reaction) fan-out for 1:1 rooms; read receipts and the
-   original text fan-out are done. Locked-vault replay needs a small queue.
+6. Give the desktop client a preferences panel; it renders none of the 18
+   keys today, so auto-lock there follows the server default until one exists.
 7. Continue the improvement sweep (see `docs/FEATURE-IDEAS.md`).
 8. Resolve public IPv4 for `ppipac.solta.tech` (ISP public IPv4/port
    forwarding or a Cloudflare named tunnel). CGNAT blocks external IPv4;
