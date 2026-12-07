@@ -61,8 +61,13 @@ manifest must be served from the same public origin.
    distributing widely).
 2. Copy the APK and a `latest.json` (see `latest.json.example`) to the directory
    served at `/downloads/`. On this host that is `/home/jachym/web/site/downloads`
-   (mounted as `/srv` in the Caddy container).
-3. Keep `/dl` pointing at the APK, or update the redirect.
+   (mounted as `/srv` in the Caddy container). **Give the APK a name that
+   changes with every build** (`ppipac-mobile-0.4.14-beta-<hash>.apk`): the
+   CDN caches `/downloads/*` for 4 hours, so overwriting `…-latest.apk` or
+   reusing a version-only name can serve the previous bytes to an updater that
+   then rejects them on the SHA-256 check.
+3. Keep `/dl` pointing at the APK, or update the redirect. It may be up to four
+   hours stale; `apk_url` in the manifest is the reliable path.
 4. Android will ask the user to allow "install unknown apps" for ppipac the first
    time. The app shows that note in the update sheet.
 
