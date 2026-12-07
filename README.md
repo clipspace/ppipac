@@ -6,7 +6,8 @@ AGPL-3.0-or-later.
 
 **Status: beta — multi-source.** The stable WhatsApp MVP lives on `main`. The
 `beta` branch adds a multi-source account model, Telegram/Discord/Slack/Matrix
-and Instagram/Facebook bridge services, local ppipac polls, statuses, richer
+and Instagram/Facebook bridge services, local ppipac polls, statuses, private
+1:1 ppipac rooms with read receipts, whole-account JSON backup, richer
 voice/view-once metadata, and the matching web/mobile/desktop UI.
 
 A Rust server, a WhatsApp bridge, a Next.js web client, a native Rust desktop
@@ -70,13 +71,16 @@ still required for live accounts.
   Plain mode is available and clearly labelled.
 - **Deleted messages are retained** as soft-deleted records; the owner can reveal
   the archived content.
+- **Whole-account backup**: `GET /api/v1/export` returns every chat, message and
+  preference as one JSON file (deleted rows included; attachment bytes opt-in).
+  The file is plaintext, and restore is not implemented yet, so the UI says so.
 - **View-once media is archived on receipt**; the first view succeeds, the second
   returns `410`, and an explicit owner reveal makes it available again.
 - **OpenAPI 3.1 contract** in `@ppipac/contracts` for every client.
 
 Still needs: real-device Baileys pairing, provider credentials/App Review for
-live chat and Meta accounts, true zero-knowledge E2E, native mobile builds via
-EAS, and desktop visual QA on a real display. Native polls are only available
+live chat and Meta accounts, true zero-knowledge E2E, release signing/EAS for
+mobile, and desktop visual QA on a real display. Native polls are only available
 where the provider exposes them; elsewhere ppipac uses local poll cards. See
 [docs/SECURITY.md](docs/SECURITY.md) and
 [docs/FEATURE-PARITY.md](docs/FEATURE-PARITY.md) for the honest tradeoff.
@@ -176,8 +180,9 @@ npx expo start
 Scan the QR with Expo Go. The phone must be able to reach the server: use the
 machine's LAN or Tailscale address, and set `BIND_ADDR=0.0.0.0` (or the Tailscale
 IP) if the server is not on the phone. The setup screen stores the server URL and
-tests `GET /health`. A native APK/IPA needs EAS or an Android SDK later; Expo Go
-is enough for development.
+tests `GET /health`. Expo Go is enough for development. A signed APK is built
+locally from `apps/mobile/android` with the Android SDK, currently signed with
+the debug certificate; there is no IPA or EAS pipeline.
 
 ### Try it without a phone
 
@@ -342,10 +347,10 @@ protocol is separate and never exposed to clients — see
   phone; the mock bridge covers the protocol, not WhatsApp's real quirks.
 - The desktop GUI compiles and its core is tested, but it was not launched on a
   display here.
-- No native mobile APK/IPA build; Expo Go and the web export are verified.
-- Reactions are read-only (no write endpoint yet); video/audio use the system
-  player; account deletion is not offered; message lists are paginated, not fully
-  virtualized on web/desktop.
+- The mobile APK is signed with the Android debug certificate, not a release
+  key, and there is no IPA build. Expo Go and the web export are also verified.
+- Video/audio use the system player; account deletion is not offered; message
+  lists are paginated, not fully virtualized on web/desktop.
 - Thumbnails are JPEG only, old media has no retroactive thumbnail, and media
   `ETag`/304 handling is not implemented.
 - This is encryption at rest, not E2E. The server can read while unlocked.
