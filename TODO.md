@@ -739,6 +739,29 @@ selection still passes 87.
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
 
+### 0.4.13: voluntary updates via the manifest
+
+- **Not every update has to block the app.** `/downloads/latest.json` now
+  understands `"required": false`. The parser defaults to `true`, so every
+  manifest written before today keeps its old forced behaviour and a missing or
+  malformed flag can never silently downgrade to "Later". Only a literal
+  boolean `false` (or the older `mandatory` name) makes a drop voluntary.
+- A voluntary update shows an **Install update / Later** sheet. Nothing is
+  downloaded until Install is tapped, the sheet is dismissible, and Later is
+  remembered for three days or until a newer build appears.
+- Required updates are unchanged: automatic download, progress with bytes,
+  non-dismissible until the installer runs, stall watchdog, "Open installer
+  again".
+- **Add apps is a button again.** The card row from 0.4.12 took a third of the
+  inbox on a fresh install. It now sits behind a single "Add apps" button under
+  the filters and opens a sheet with one row per source (state + chevron), so
+  the chat list starts at the top of the screen.
+- 0.4.13 itself stays required because anyone below 0.4.12 still needs the
+  cold-start fix; the next cosmetic drop is the first candidate for
+  `"required": false`.
+- Tests: mobile 115 (1 new for the flag, 6 for the snooze marker) + typecheck clean.
+- Version bumped to **0.4.13** (mobile versionCode 22).
+
 ### 0.4.12: boot race fixed, one password, terse copy, add apps
 
 - **The app was not really logging out.** `loadServerUrl()` set a `loaded`
@@ -823,10 +846,9 @@ selection still passes 87.
 
 ## Next steps
 
-1. `system.auto_update` is now inert for mobile: updates are required by
-   owner decision (0.4.11). Decide whether to retire the preference or add a
-   `mandatory: true` flag to `/downloads/latest.json` so a future build can
-   offer "Install / Later" for non-critical drops without stranding users.
+1. `system.auto_update` is still inert for mobile: forced vs. voluntary now
+   comes from the manifest's `required` flag (0.4.13), not from a preference.
+   Decide whether the setting should mirror the manifest or be retired.
 2. Finish 0.5.0: desktop voice recorder (cpal + opus), Web Push (VAPID) next
    to ntfy, restore verification, and enforcement for the remaining pending
    preferences (`archive.keep_*`, `media.*`, `notifications.sound`,
