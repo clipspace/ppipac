@@ -13,6 +13,7 @@ const manifest = {
   apk_url: "https://ppipac.example/downloads/app.apk",
   sha256: "abc",
   notes: "Saved messages",
+  required: true,
 };
 
 describe("parseUpdateManifest", () => {
@@ -23,6 +24,7 @@ describe("parseUpdateManifest", () => {
       apk_url: "https://ppipac.example/downloads/app.apk",
       sha256: "abc",
       notes: "Saved messages",
+      required: true,
     });
   });
 
@@ -46,6 +48,43 @@ describe("parseUpdateManifest", () => {
       apk_url: "/downloads/app.apk",
     });
     expect(parsed?.apk_url).toBe("/downloads/app.apk");
+  });
+
+  it("only makes an update optional when the manifest says so", () => {
+    // Silence is mandatory: every release before the flag existed blocked the
+    // app, and a truncated manifest must not downgrade to "Later".
+    expect(
+      parseUpdateManifest({
+        version: "0.4.13",
+        versionCode: 22,
+        apk_url: "/downloads/app.apk",
+      })?.required,
+    ).toBe(true);
+    expect(
+      parseUpdateManifest({
+        version: "0.4.13",
+        versionCode: 22,
+        apk_url: "/downloads/app.apk",
+        required: false,
+      })?.required,
+    ).toBe(false);
+    // Cheap drift protection: only a real boolean turns the block off.
+    expect(
+      parseUpdateManifest({
+        version: "0.4.13",
+        versionCode: 22,
+        apk_url: "/downloads/app.apk",
+        required: "false",
+      })?.required,
+    ).toBe(true);
+    expect(
+      parseUpdateManifest({
+        version: "0.4.13",
+        versionCode: 22,
+        apk_url: "/downloads/app.apk",
+        mandatory: false,
+      })?.required,
+    ).toBe(false);
   });
 
   it("treats a missing versionCode as 0 instead of NaN", () => {

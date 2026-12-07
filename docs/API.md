@@ -173,7 +173,7 @@ address the client already uses (LAN, Tailscale, tunnel or the public domain):
 
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
-| GET | `/downloads/latest.json` | no | Manifest: `version`, `versionCode`, `apk_url`, `sha256`, `notes` |
+| GET | `/downloads/latest.json` | no | Manifest: `version`, `versionCode`, `apk_url`, `sha256`, `notes`, `required` |
 | GET | `/downloads/{file}.apk` | no | Release APK, streamed |
 
 Files come from `DOWNLOAD_DIR` (default `./downloads`). Only `latest.json` and
@@ -181,7 +181,8 @@ conservative `*.apk` names are served; directory traversal and other files are
 `404`. Responses set `Content-Length`; `latest.json` is
 `no-cache`, release APKs are cached briefly. The Android client checks the
 manifest at launch and on foreground, then downloads and installs a newer
-`versionCode` by itself. `apk_url` may be a relative path such as
+`versionCode` by itself. `required` defaults to `true`; `false` turns the block
+into an Install/Later prompt. `apk_url` may be a relative path such as
 `/downloads/app.apk`; the client resolves it against the server that served the
 manifest, and verifies `sha256` before opening the installer.
 

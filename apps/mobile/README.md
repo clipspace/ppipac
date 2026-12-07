@@ -260,19 +260,28 @@ and whenever the app returns to the foreground it fetches
   "versionCode": 5,
   "apk_url": "https://ppipac.example/downloads/ppipac-mobile-latest.apk",
   "sha256": "…",
-  "notes": "What changed"
+  "notes": "What changed",
+  "required": false
 }
 ```
 
-If `versionCode` is greater than the running build, the update is **required**.
-The sheet shows a real progress bar with downloaded/total megabytes, cannot be
-swiped away, and blocks the app until Android's installer has run; there is no
-"later". The download starts automatically, a 45-second stall watchdog turns a
-dead connection into a visible retry, and if the install is canceled the sheet
-keeps an "Open installer again" button. Android always shows one confirmation
-for installing an unknown app, so grant ppipac the "install unknown apps"
-permission once. The download and manifest come only from the configured ppipac
-server; nothing is fetched from a third-party update service. Expo Go and the
+If `versionCode` is greater than the running build, the app offers the update.
+`required` defaults to `true`: those builds download automatically, show a real
+progress bar with downloaded/total megabytes, cannot be swiped away, and block
+the app until Android's installer has run - there is no "later". The 45-second
+stall watchdog turns a dead connection into a visible retry, and if the install
+is canceled the sheet keeps an "Open installer again" button.
+
+Set `"required": false` for a cosmetic drop (icon, copy, a new optional
+screen). The sheet is dismissible, nothing downloads until **Install update**
+is tapped, and **Later** hides it for three days or until a newer build
+appears. Never mark a release optional when older clients would lose
+compatibility with the server.
+
+Android always shows one confirmation for installing an unknown app, so grant
+ppipac the "install unknown apps" permission once. The download and manifest
+come only from the configured ppipac server; nothing is fetched from a
+third-party update service. Expo Go and the
 web preview cannot replace themselves and skip the check entirely.
 
 Self-update is enabled when the app runs a production Android bundle with the

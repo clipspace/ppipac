@@ -121,6 +121,8 @@ same-origin `/api/*` by default.
   `ppipac-mobile-<version>.apk` plus `latest.json` and update
   `ppipac-mobile-latest.apk`. The app checks `<public origin>/downloads/latest.json`
   at launch and on foreground, verifies SHA-256, then opens the installer.
+  Add `"required": false` to the manifest for cosmetic drops (icon, copy);
+  omit it for anything older clients need to stay compatible with.
 - Never point the manifest at another host; relative `apk_url` is resolved
   against the server that served the manifest.
 

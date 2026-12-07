@@ -7,8 +7,13 @@
  *
  * ```json
  * { "version": "0.2.1", "versionCode": 4, "apk_url": "https://…/app.apk",
- *   "sha256": "…", "notes": "…" }
+ *   "sha256": "…", "notes": "…", "required": false }
  * ```
+ *
+ * `required` defaults to `true`: a manifest that does not say anything is a
+ * mandatory drop, which is what every release up to 0.4.12 was. Cosmetic
+ * builds (an icon change, new copy) set `"required": false` and the app offers
+ * an Install/Later prompt instead of blocking.
  */
 
 export interface MobileUpdate {
@@ -17,6 +22,8 @@ export interface MobileUpdate {
   apk_url: string;
   sha256?: string;
   notes?: string;
+  /** A blocked app until the installer runs. False offers "Later". */
+  required: boolean;
 }
 
 export interface UpdateContext {
@@ -64,10 +71,15 @@ export function parseUpdateManifest(data: unknown): MobileUpdate | null {
     return null;
   }
   const versionCode = Number(record.versionCode ?? 0);
+  // `mandatory` was the name floated before the field existed; accept it so a
+  // hand-written manifest does not silently become optional.
+  const optional =
+    record.required === false || record.mandatory === false;
   return {
     version: record.version,
     versionCode: Number.isFinite(versionCode) ? versionCode : 0,
     apk_url: record.apk_url,
+    required: !optional,
     ...(typeof record.sha256 === "string" && record.sha256
       ? { sha256: record.sha256 }
       : {}),
