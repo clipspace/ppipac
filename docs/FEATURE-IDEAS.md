@@ -26,25 +26,28 @@ Verified in the beta tree while writing this:
   (`/app/saved`) and mobile. Item #20 is now partially delivered; notes, tags
   and send-to-self remain.
 - Server endpoints: `/sources`, `/accounts`, `/search`, `/chats/:id/export`,
-  `/messages/:id/star`, `/messages/:id/forward`, `/messages/:id/transcript`,
-  `/chats/:id/polls`.
+  `/export` (whole-account JSON), `/messages/:id/star`, `/messages/:id/forward`,
+  `/messages/:id/transcript`, `/chats/:id/polls`, and `/chats/direct` for 1:1
+  ppipac rooms that mirror receipts, edits, deletes and reactions.
 - Media fields for `waveform`, `transcription`, `transcription_status`, and a
   read-only transcript route. The mobile voice-note UI already renders a
   transcript when the bridge supplies one. Note: `media.transcription` is a
   plaintext column today. Treat that as a migration bug before adding local ASR;
   new transcripts/OCR must go into an encrypted derivative column or table.
-- Web search is currently a filter over the loaded chat list. The server
-  `/search` route exists but is owner-only, scans a limited window, and is not
-  used by the clients.
-- `export_chat` is single-chat, owner-only, JSON or HTML. There is no instance
-  backup, no media in the export, and no restore verification.
+- Web search is a filter over the loaded chat list. The server `/search` route
+  is available to every authenticated user and uses a per-user trigram index,
+  but the web UI does not call it yet.
+- `export_chat` serves one chat as JSON or HTML to any authenticated user.
+  `GET /api/v1/export` adds a whole-account JSON backup with optional base64
+  media. There is no restore/import endpoint, so backup is weaker than it
+  should be.
 - No scheduler, rules engine, push transport, local ASR/OCR, semantic index,
   cross-posting, device manager, admin metrics, SSO, or audit log yet.
 
 Two honesty fixes are prerequisites for everything below:
 
-1. `/search` and `/chats/:id/export` must work for every authenticated user, not
-   just the owner. Per-user data is already separated; the owner check is wrong.
+1. ~~`/search` and `/chats/:id/export` must work for every authenticated user.~~
+   Both routes are scoped by the bearer token now; the old owner gate is gone.
 2. The capability matrix must be enforced end to end. Do not show "connected"
    for a source that is only a mock, and do not show a composer action the
    bridge has not advertised.

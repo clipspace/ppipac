@@ -713,6 +713,89 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/export:
+    get:
+      tags: [chats]
+      operationId: exportAccount
+      summary: Download a whole-account JSON backup
+      description: |
+        Scoped to the bearer token: only that account's vault is read, so every
+        authenticated user can export their own data. Deleted messages are
+        included by default because the archive belongs to the account;
+        `include_media=1` embeds attachment bytes as base64 (large).
+        The response is decrypted plaintext with
+        `Content-Disposition: attachment` and `Cache-Control: no-store`.
+        There is no import/restore endpoint yet.
+      parameters:
+        - name: include_deleted
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: true
+        - name: include_media
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: The account backup as a JSON attachment
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [format, version, exported_at, user, chats]
+                properties:
+                  format:
+                    type: string
+                    const: ppipac-backup
+                  version:
+                    type: integer
+                    const: 1
+                  exported_at:
+                    type: string
+                    format: date-time
+                  user:
+                    type: object
+                  preferences:
+                    type: object
+                    additionalProperties: true
+                  include_deleted:
+                    type: boolean
+                  include_media:
+                    type: boolean
+                  chats:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        chat:
+                          $ref: "#/components/schemas/Chat"
+                        messages:
+                          type: array
+                          items:
+                            $ref: "#/components/schemas/Message"
+                  media:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/v1/chats:
     get:
       tags: [chats]
@@ -884,6 +967,48 @@ paths:
           $ref: "#/components/responses/Locked"
         "500":
           $ref: "#/components/responses/InternalError"
+
+  /api/v1/chats/{id}/export:
+    get:
+      tags: [chats]
+      operationId: exportChat
+      summary: Export one of the caller's chats
+      description: |
+        Serves the full stored history of one chat. Storage is already scoped
+        per user, so any authenticated member can export a chat they own;
+        there is no cross-user owner gate.
+      parameters:
+        - $ref: "#/components/parameters/ChatId"
+        - name: format
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [json, html]
+            default: json
+        - name: include_deleted
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: true
+      responses:
+        "200":
+          description: The chat as JSON or a self-contained HTML document
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+            text/html:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
 
   /api/v1/chats/{id}/read:
     post:
