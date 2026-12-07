@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-07
-Branch: `beta` (0.4.8 auto-lock enforcement)
+Branch: `beta` (0.4.9 self-update fix, Beeper-style inbox)
 
 ## What ppipac is
 
@@ -710,6 +710,34 @@ selection still passes 87.
 - Tests: server 179 (registry override/disable, preference wiring, idle math),
   web 150, mobile 92, desktop 12+58+16.
 - Version bumped to **0.4.8** (mobile versionCode 17).
+
+### 0.4.9: the APK actually checks for updates; inbox redesign
+
+- **Self-update was dead in every release APK.** `isStandaloneAndroid()` required
+  `Constants.executionEnvironment === "standalone"`, but expo-constants
+  hard-codes `"bare"` on Android builds that do not ship `expo-updates` — which
+  is this app. The guard therefore returned early and the 0.4.8 APK never
+  fetched `/downloads/latest.json`. The predicate now lives in
+  `lib/update-target.ts` (`shouldSelfUpdate`): Android, a non-dev bundle and a
+  real package id other than Expo Go's. Metro dev builds and the web preview
+  still skip the check.
+- Settings → **Updates** shows the running version and build and opens
+  `<server>/dl`, so a stalled install is still recoverable by hand.
+- **Conversations screen simplified toward Beeper.** The always-on status spine
+  (vault/bridge/sync) and the duplicate "All | ppipac" tab row are gone; a
+  failed bridge still surfaces as one dismissible notice with a Fix action. The
+  header is now a search pill (full-text search plus settings) over a single
+  row of filter pills with unread/snoozed counts. The source/account rail only
+  appears when more than one network is actually connected, and a compose FAB
+  opens the direct-message sheet.
+- **Chat rows follow Beeper's density**: 44 px avatar with a two-letter network
+  tag when several networks share the inbox, title + relative time, one-line
+  preview, and a round unread badge. Source/account/channel/archived/muted text
+  badges and the bordered source chip were removed; that metadata stays in the
+  accessibility label and long-press sheet.
+- Tests: mobile 97 (5 new for the update predicate). Web/server/desktop
+  unchanged.
+- Version bumped to **0.4.9** (mobile versionCode 18).
 
 ## Next steps
 
