@@ -4368,6 +4368,9 @@ struct StartWhatsAppInput {
     /// Full international number; the bridge asks for a pairing code for it.
     #[serde(default)]
     phone_number: Option<String>,
+    /// Drop the current pairing socket first, so a new QR or code is issued.
+    #[serde(default)]
+    restart: bool,
 }
 
 /// Digits only, with the country code. WhatsApp codes need 8-15 digits.
@@ -4398,11 +4401,15 @@ async fn start_whatsapp(
         .and_then(|Json(input)| input.phone_number.as_deref())
         .map(normalize_phone_number)
         .transpose()?;
+    let restart = phone_number.is_some()
+        || body
+            .as_ref()
+            .is_some_and(|Json(input)| input.restart);
 
     // A fresh code needs a fresh (unregistered) socket. Asking again while a QR
     // or an older code is on screen restarts into pairing rather than silently
     // returning the same status.
-    if phone_number.is_some() {
+    if restart {
         let current = current_whatsapp_status(&state, session.user.id).await?;
         if current.state != WhatsAppConnectionState::Connected {
             let _ = state.bridge.stop_session(session.user.id).await;
@@ -7141,6 +7148,83 @@ mod tests {
             }
         }
         assert!(found, "pairing code was not broadcast");
+    }
+
+    #[tokio::test]
+    async fn whatsapp_restart_reopens_pairing() {
+        let stops = Arc::new(std::sync::Mutex::new(0_usize));
+        let counter = Arc::clone(&stops);
+        let app = Router::new()
+            .route(
+                "/sessions/{user}/start",
+                post(|| async {
+                    Json(json!({
+                        "state": "pairing",
+                        "connected": false,
+                        "phone_number": null,
+                        "last_error": null,
+                        "updated_at": "2026-12-02T18:00:00Z",
+                    }))
+                }),
+            )
+            .route(
+                "/sessions/{user}/stop",
+                post(move || {
+                    let counter = Arc::clone(&counter);
+                    async move {
+                        *counter.lock().expect("stop counter") += 1;
+                        StatusCode::OK
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{addr}");
+        })
+        .await;
+        let (token, _user) = register_plain(&server, "rita").await;
+
+        // Starting once leaves a socket in pairing.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/session",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(*stops.lock().expect("stops"), 0);
+
+        // A restart drops it so a fresh QR or code can be issued.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/session",
+                &json!({"restart": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(*stops.lock().expect("stops"), 1);
+
+        // A new phone number always restarts.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/session",
+                &json!({"phone_number": "420777123456"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(*stops.lock().expect("stops"), 2);
     }
 
     #[tokio::test]

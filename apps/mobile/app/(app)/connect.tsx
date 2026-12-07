@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Alert,
   ScrollView,
@@ -18,9 +18,13 @@ import { Field } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
-import { Sheet } from "@/components/ui/sheet";
 import { api, describeError } from "@/lib/api";
 import { formatCountdown, formatPhone } from "@/lib/format";
+import {
+  deviceRegion,
+  dialCodeForRegion,
+  toInternationalDigits,
+} from "@/lib/phone";
 import { readWhatsAppStatusOnce, useRealtime } from "@/lib/realtime";
 import { colors, fonts } from "@/lib/theme";
 
@@ -47,11 +51,12 @@ export default function ConnectScreen() {
   const [unlinking, setUnlinking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
-  const [phoneSheet, setPhoneSheet] = useState(false);
   const [phone, setPhone] = useState("");
   const [phoneBusy, setPhoneBusy] = useState(false);
   const [phoneError, setPhoneError] = useState<string | null>(null);
   const [lastPhone, setLastPhone] = useState<string | null>(null);
+  // The QR is a fallback, like "forgot password": hidden until asked for.
+  const [showQr, setShowQr] = useState(false);
 
   const {
     whatsapp,
@@ -93,6 +98,10 @@ export default function ConnectScreen() {
     return () => clearQr();
   }, [clearQr]);
 
+  const region = useMemo(() => deviceRegion(), []);
+  const dialCode = dialCodeForRegion(region);
+  const resolved = toInternationalDigits(phone, region);
+
   const secondsLeft = qr
     ? Math.max(0, Math.ceil((new Date(qr.expires_at).getTime() - now) / 1_000))
     : 0;
@@ -112,15 +121,16 @@ export default function ConnectScreen() {
   const qrSize = Math.min(240, width - 140);
 
   const start = useCallback(
-    async (phoneNumber?: string) => {
+    async (request?: { phoneNumber?: string; restart?: boolean }) => {
       setStarting(true);
       setError(null);
       clearQr();
       clearPairingCode();
+      if (request?.phoneNumber) setShowQr(false);
       try {
-        const status = await api.startWhatsApp(phoneNumber);
+        const status = await api.startWhatsApp(request);
         setWhatsapp(status);
-        if (phoneNumber) setLastPhone(phoneNumber);
+        if (request?.phoneNumber) setLastPhone(request.phoneNumber);
       } catch (cause) {
         setError(describeError(cause));
       } finally {
@@ -130,17 +140,20 @@ export default function ConnectScreen() {
     [clearPairingCode, clearQr, setWhatsapp],
   );
 
-  async function requestPhoneCode() {
-    const digits = phone.replace(/\D/g, "");
-    if (digits.length < 8 || digits.length > 15) {
-      setPhoneError("Use the country code, e.g. 420777123456.");
+  async function requestCode() {
+    if (resolved.length < 8 || resolved.length > 15) {
+      setPhoneError(`That number looks short. Add the country code, e.g. ${dialCode} 777 123 456.`);
       return;
     }
     setPhoneBusy(true);
     setPhoneError(null);
-    await start(digits);
+    await start({ phoneNumber: resolved });
     setPhoneBusy(false);
-    setPhoneSheet(false);
+  }
+
+  async function requestQr() {
+    setShowQr(true);
+    await start({ restart: true });
   }
 
   const unlink = useCallback(() => {
@@ -160,6 +173,8 @@ export default function ConnectScreen() {
               .then((status) => {
                 setWhatsapp(status);
                 clearQr();
+                clearPairingCode();
+                setShowQr(false);
               })
               .catch((cause: unknown) => setError(describeError(cause)))
               .finally(() => setUnlinking(false));
@@ -167,10 +182,14 @@ export default function ConnectScreen() {
         },
       ],
     );
-  }, [clearQr, setWhatsapp]);
+  }, [clearPairingCode, clearQr, setWhatsapp]);
 
   const connected = whatsapp?.state === "connected";
   const pairing = whatsapp?.state === "pairing";
+  const phoneHint =
+    resolved.length >= 8
+      ? `Will use ${formatPhone(`+${resolved}`)}`
+      : `We add ${dialCode} from this phone. Type + for another country.`;
 
   return (
     <Screen edges={["top", "bottom"]}>
@@ -225,7 +244,9 @@ export default function ConnectScreen() {
               ? "Signed in."
               : pairingCode && !codeExpired
                 ? "Enter this code."
-                : "Scan this QR code."}
+                : showQr
+                  ? "Scan this QR code."
+                  : "Link WhatsApp."}
           </AppText>
           <AppText variant="meta" color={colors.moss}>
             WhatsApp transport stays encrypted.
@@ -233,7 +254,7 @@ export default function ConnectScreen() {
         </View>
 
         {error ? <Notice tone="danger">{error}</Notice> : null}
-        {whatsapp?.last_error && whatsapp.state === "error" ? (
+        {whatsapp?.last_error && !connected ? (
           <Notice tone="danger">{whatsapp.last_error}</Notice>
         ) : null}
 
@@ -256,14 +277,15 @@ export default function ConnectScreen() {
           </View>
         ) : pairingCode ? (
           <View style={styles.panel}>
-            <AppText variant="meta">
-              On the phone: WhatsApp → Linked devices → Link with phone number.
-            </AppText>
             <View style={styles.codeFrame}>
               <AppText variant="statement" style={styles.code}>
                 {shownCode}
               </AppText>
             </View>
+            <AppText variant="meta" style={styles.steps}>
+              On the phone: WhatsApp → Linked devices → Link with phone number,
+              then type the code.
+            </AppText>
             <View style={styles.countdown}>
               <AppText variant="meta" accessibilityLiveRegion="polite">
                 {codeExpired
@@ -271,7 +293,11 @@ export default function ConnectScreen() {
                   : `Expires in ${formatCountdown(codeSecondsLeft)}`}
               </AppText>
               <TextButton
-                onPress={() => void start(pairingCode.phone_number.replace(/\D/g, ""))}
+                onPress={() =>
+                  void start({
+                    phoneNumber: pairingCode.phone_number.replace(/\D/g, ""),
+                  })
+                }
                 color={colors.moss}
               >
                 New code
@@ -280,8 +306,17 @@ export default function ConnectScreen() {
             <AppText variant="meta" color={colors.moss}>
               {formatPhone(pairingCode.phone_number)}
             </AppText>
+            <TextButton
+              onPress={() => {
+                clearPairingCode();
+                setPhone(lastPhone ?? "");
+              }}
+              color={colors.moss}
+            >
+              Use another number
+            </TextButton>
           </View>
-        ) : qr && !expired ? (
+        ) : showQr && qr && !expired ? (
           <Animated.View
             entering={reduced ? undefined : FadeIn.duration(220)}
             style={styles.qrPanel}
@@ -302,47 +337,77 @@ export default function ConnectScreen() {
               <AppText variant="meta" accessibilityLiveRegion="polite">
                 Expires in {formatCountdown(secondsLeft)}
               </AppText>
-              <TextButton onPress={() => void start()} color={colors.moss}>
+              <TextButton
+                onPress={() => void start({ restart: true })}
+                color={colors.moss}
+              >
                 New code
               </TextButton>
             </View>
             <AppText variant="meta" style={styles.steps}>
               WhatsApp → Linked devices → Link a device.
             </AppText>
+            <TextButton onPress={() => setShowQr(false)} color={colors.moss}>
+              Use the phone number instead
+            </TextButton>
           </Animated.View>
-        ) : (
+        ) : showQr ? (
           <View style={styles.panel}>
             {expired ? (
               <Notice tone="warn">Code expired. Request a new one.</Notice>
             ) : null}
-            {pairing && !qr ? (
+            <AppText variant="meta" color={colors.moss}>
+              Preparing QR code…
+            </AppText>
+            <TextButton
+              onPress={() => void start({ restart: true })}
+              color={colors.moss}
+            >
+              New code
+            </TextButton>
+            <TextButton onPress={() => setShowQr(false)} color={colors.moss}>
+              Use the phone number instead
+            </TextButton>
+          </View>
+        ) : (
+          <View style={styles.panel}>
+            {expired ? (
+              <Notice tone="warn">The code expired. Show a new one.</Notice>
+            ) : null}
+            <Field
+              label="Phone number"
+              value={phone}
+              onChangeText={(text) => {
+                setPhone(text);
+                if (phoneError) setPhoneError(null);
+              }}
+              keyboardType="phone-pad"
+              autoComplete="tel"
+              textContentType="telephoneNumber"
+              placeholder={`${dialCode} 777 123 456`}
+              returnKeyType="go"
+              editable={!phoneBusy && !loading}
+              error={phoneError}
+              hint={phoneHint}
+              onSubmitEditing={() => void requestCode()}
+            />
+            <Button
+              variant="signal"
+              onPress={() => void requestCode()}
+              loading={phoneBusy || starting}
+            >
+              Show code
+            </Button>
+            {pairing ? (
               <AppText variant="meta" color={colors.moss}>
                 Preparing code…
               </AppText>
             ) : null}
-            <Button
-              variant="signal"
-              onPress={() => void start()}
-              loading={starting || loading}
-              icon="qr"
-            >
-              {expired ? "Request a new code" : pairing ? "Restart pairing" : "Start pairing"}
-            </Button>
+            <TextButton onPress={() => void requestQr()} color={colors.moss}>
+              Scan a QR code instead
+            </TextButton>
           </View>
         )}
-
-        {!connected ? (
-          <TextButton
-            onPress={() => {
-              setPhoneError(null);
-              setPhone(pairingCode?.phone_number.replace(/\D/g, "") ?? lastPhone ?? "");
-              setPhoneSheet(true);
-            }}
-            color={colors.moss}
-          >
-            Link with phone number
-          </TextButton>
-        ) : null}
 
         <Rule />
 
@@ -355,39 +420,6 @@ export default function ConnectScreen() {
           </AppText>
         </View>
       </ScrollView>
-
-      <Sheet
-        visible={phoneSheet}
-        onClose={() => {
-          if (!phoneBusy) setPhoneSheet(false);
-        }}
-      >
-        <AppText variant="section">Link with phone number</AppText>
-        <AppText variant="meta">
-          Enter the number WhatsApp uses, with the country code. The code that
-          appears here is typed on the phone, so no camera is needed.
-        </AppText>
-        <Field
-          label="Phone number"
-          value={phone}
-          onChangeText={setPhone}
-          keyboardType="phone-pad"
-          autoComplete="tel"
-          textContentType="telephoneNumber"
-          placeholder="420777123456"
-          autoFocus
-          editable={!phoneBusy}
-          error={phoneError}
-          onSubmitEditing={() => void requestPhoneCode()}
-        />
-        <Button
-          variant="signal"
-          onPress={() => void requestPhoneCode()}
-          loading={phoneBusy}
-        >
-          Show code
-        </Button>
-      </Sheet>
     </Screen>
   );
 }
@@ -419,12 +451,12 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 12,
   },
-  steps: { maxWidth: 320, textAlign: "center" },
+  steps: { maxWidth: 340 },
   codeFrame: {
     alignItems: "center",
     borderWidth: 1,
     borderColor: colors.edge,
-    paddingVertical: 22,
+    paddingVertical: 26,
     paddingHorizontal: 16,
   },
   code: {

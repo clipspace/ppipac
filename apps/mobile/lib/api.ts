@@ -970,11 +970,21 @@ export const api = {
    * `whatsapp.pairing_code`, because a code is short-lived and must not be
    * persisted with the account.
    */
-  startWhatsApp: async (phoneNumber?: string): Promise<WhatsAppStatus> => {
+  startWhatsApp: async (request?: {
+    phoneNumber?: string;
+    restart?: boolean;
+  }): Promise<WhatsAppStatus> => {
     const answer = await guarded(() =>
       requireClient().post<{ status: WhatsAppStatus }>(
         `${API}/whatsapp/session`,
-        phoneNumber === undefined ? undefined : { phone_number: phoneNumber },
+        request === undefined
+          ? undefined
+          : {
+              ...(request.phoneNumber === undefined
+                ? {}
+                : { phone_number: request.phoneNumber }),
+              ...(request.restart ? { restart: true } : {}),
+            },
       ),
     );
     return answer.status;

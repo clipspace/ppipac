@@ -739,6 +739,27 @@ selection still passes 87.
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
 
+### 0.4.16: the number without a prefix, and the QR demoted
+
+- **The country code is filled in.** `lib/phone.ts` reads the region from the
+  device locale (`cs-CZ` → `CZ`) and prepends that country's dial code to a
+  number typed the local way (`777 123 456` → `420777123456`). Explicit `+…`
+  and `00…` win, a national trunk `0` is dropped, and 11+ digit input is left
+  alone so `420777123456` is not doubled. The field hint shows the resolved
+  number before a code is requested, so a wrong guess is visible.
+- **The code moved to the top.** The connect screen now opens with the phone
+  field and "Show code"; the 8-character code is the first thing under the
+  status, with the steps, countdown and "Use another number".
+- **The QR is a fallback link**, phrased like "forgot password": a quiet
+  "Scan a QR code instead" under the field, never the default screen.
+- `POST /whatsapp/session` accepts `{"restart": true}` to drop the current
+  pairing socket, so "New code" and the QR fallback always get a fresh socket
+  instead of the stored status. The server test counts stop calls.
+- Mobile **0.4.16**, versionCode 25. Tests: mobile 123 (8 new), server 183
+  (1 new), bridge 58, client-core 35, web 150; typechecks clean. APK sha256
+  `af363cea…7617`, published as
+  `/downloads/ppipac-mobile-0.4.16-beta-af363cea.apk` (`required: true`).
+
 ### 0.4.15: link WhatsApp with a phone number
 
 - **No camera needed.** `POST /whatsapp/session` takes an optional

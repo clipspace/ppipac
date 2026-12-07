@@ -418,8 +418,11 @@ bridge call Baileys' `requestPairingCode`, so the phone can link without a
 camera: WhatsApp → Linked devices → Link with phone number. The bridge answers
 `202` with the usual `{ "status": … }` and pushes the code over the WebSocket as
 `whatsapp.pairing_code`, because a code is short-lived and is never stored.
-Asking again while the vault is not connected restarts pairing, which is how
-"New code" works.
+`{"restart": true}` drops an existing pairing socket first, so a new QR or code
+is issued; a request that carries `phone_number` always restarts. Neither the
+server nor the bridge guesses a country code: the mobile app resolves a locally
+typed number (for example `777 123 456` in Czechia) against the device locale
+before sending it.
 
 ## Examples
 
