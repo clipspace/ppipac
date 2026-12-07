@@ -713,8 +713,11 @@ selection still passes 87.
 
 ## Next steps
 
-1. Build and verify the 0.4.8 APK, publish `latest.json` + the APK, and confirm
-   the phone self-updates.
+1. Decide what `system.auto_update = false` should mean. The mobile update gate
+   still downloads and opens the installer unconditionally. Recommended: keep
+   checking the manifest, but show an "Install / Later" prompt instead of
+   auto-downloading; a pure "skip the check" reading would strand users because
+   there is no manual update button.
 2. Finish 0.5.0: desktop voice recorder (cpal + opus), Web Push (VAPID) next
    to ntfy, restore verification, and enforcement for the remaining pending
    preferences (`archive.keep_*`, `media.*`, `notifications.sound`,
