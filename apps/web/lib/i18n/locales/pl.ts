@@ -269,7 +269,7 @@ export const pl: Record<TranslationKey, string> = {
   "settings.vaultPlainBody":
     "Konta w trybie niezaszyfrowanym są zawsze odblokowane. Nie ma klucza skarbca do odrzucenia.",
   "settings.autoLockNote":
-    "Serwer blokuje się automatycznie po skonfigurowanym limicie bezczynności. Klient webowy nie ma własnego timera; śledzi stan blokady serwera przez strumień zdarzeń i przy następnym żądaniu.",
+    "Po tylu minutach bezczynności sejf zablokuje się na serwerze oraz w klientach web, mobilnym i desktopowym. 0 wyłącza blokadę bezczynności; przycisk blokady nadal blokuje od razu.",
   "settings.legalAndSource": "Informacje prawne i źródło",
   "settings.legalBody":
     "Te dokumenty to szablony dla osoby prowadzącej tę instancję. Nie są poradą prawną. Operator musi uzupełnić dane kontaktowe i link do źródła dokładnej wersji wdrożonej tutaj.",

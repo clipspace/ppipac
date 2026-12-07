@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { usePathname, useRouter } from "next/navigation";
 
+import { AutoLock } from "@/components/auto-lock";
 import { LoadingScreen } from "@/components/loading-screen";
 import { useInstance } from "@/components/instance-provider";
 import { useAuth } from "@/components/providers";
@@ -38,7 +39,12 @@ export function RequireAuth({ children }: { children: React.ReactNode }) {
   if (status === "locked") {
     return <LoadingScreen label="The vault is locked. Taking you to unlock…" />;
   }
-  return <>{children}</>;
+  return (
+    <>
+      {children}
+      <AutoLock />
+    </>
+  );
 }
 
 /** Login and register: an existing session moves on to the workspace. */

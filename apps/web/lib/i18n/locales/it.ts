@@ -272,7 +272,7 @@ export const it: Record<TranslationKey, string> = {
   "settings.vaultPlainBody":
     "Gli account in modalità non cifrata sono sempre sbloccati. Non c'è una chiave della cassaforte da scartare.",
   "settings.autoLockNote":
-    "Il server si blocca da solo dopo il timeout di inattività configurato. Il client web non ha un timer proprio; segue lo stato di blocco del server tramite il flusso di eventi e alla richiesta successiva.",
+    "Dopo questi minuti di inattività la cassaforte si blocca sul server e nei client web, mobile e desktop. 0 disattiva il blocco per inattività; il pulsante di blocco blocca comunque subito.",
   "settings.legalAndSource": "Note legali e sorgente",
   "settings.legalBody":
     "Questi documenti sono modelli per chi gestisce questa istanza. Non sono consulenza legale. L'operatore deve inserire i contatti e il link al sorgente della versione esatta distribuita qui.",

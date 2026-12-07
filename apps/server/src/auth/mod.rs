@@ -79,6 +79,9 @@ pub enum UnlockEvent {
 struct UnlockedKey {
     dek: UserKey,
     last_used: Instant,
+    /// Per-user idle window. `None` means the account turned auto-lock off;
+    /// the registry default only applies until the preference is applied.
+    idle_timeout: Option<Duration>,
 }
 
 /// Process-wide set of unlocked users. Never persisted.
@@ -96,6 +99,14 @@ impl std::fmt::Debug for UnlockRegistry {
             .field("idle_timeout", &self.idle_timeout)
             .finish_non_exhaustive()
     }
+}
+
+/// True when this entry has an idle limit and has passed it. `None` means the
+/// account disabled auto-lock, so only an explicit lock ends the session.
+fn expired(entry: &UnlockedKey) -> bool {
+    entry
+        .idle_timeout
+        .is_some_and(|timeout| entry.last_used.elapsed() > timeout)
 }
 
 impl UnlockRegistry {
@@ -123,9 +134,32 @@ impl UnlockRegistry {
             UnlockedKey {
                 dek,
                 last_used: Instant::now(),
+                idle_timeout: Some(self.idle_timeout),
             },
         );
         let _ = self.events.send(UnlockEvent::Unlocked(user_id));
+    }
+
+    /// Apply the account's `system.auto_lock_minutes` choice to a live vault.
+    ///
+    /// `None` disables the idle lock; the vault still locks on sign-out,
+    /// explicit lock, or a server restart. The preference is read again on
+    /// every unlock, so this only changes the current session.
+    pub fn set_idle_timeout(&self, user_id: Uuid, timeout: Option<Duration>) {
+        if let Some(entry) = self.write().get_mut(&user_id) {
+            entry.idle_timeout = timeout;
+        }
+    }
+
+    /// Idle window of a live vault: `None` when it is locked, `Some(None)`
+    /// when the account disabled auto-lock. Used by the API tests.
+    #[must_use]
+    pub fn idle_timeout_for(&self, user_id: Uuid) -> Option<Option<Duration>> {
+        self.entries
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&user_id)
+            .map(|entry| entry.idle_timeout)
     }
 
     pub fn lock(&self, user_id: Uuid) {
@@ -146,12 +180,12 @@ impl UnlockRegistry {
     }
 
     pub fn is_unlocked(&self, user_id: Uuid) -> bool {
-        let (unlocked, expired) = {
+        let (unlocked, was_expired) = {
             let mut entries = self.write();
             let Some(entry) = entries.get_mut(&user_id) else {
                 return false;
             };
-            if entry.last_used.elapsed() > self.idle_timeout {
+            if expired(entry) {
                 entries.remove(&user_id);
                 (false, true)
             } else {
@@ -159,7 +193,7 @@ impl UnlockRegistry {
                 (true, false)
             }
         };
-        if expired {
+        if was_expired {
             let _ = self.events.send(UnlockEvent::Locked(user_id));
         }
         unlocked
@@ -170,7 +204,7 @@ impl UnlockRegistry {
         let (key, expired) = {
             let mut entries = self.write();
             let entry = entries.get_mut(&user_id)?;
-            if entry.last_used.elapsed() > self.idle_timeout {
+            if expired(entry) {
                 entries.remove(&user_id);
                 (None, true)
             } else {
@@ -194,7 +228,7 @@ impl UnlockRegistry {
             let Some(entry) = entries.get(&user_id) else {
                 return None;
             };
-            if entry.last_used.elapsed() > self.idle_timeout {
+            if expired(entry) {
                 entries.remove(&user_id);
                 (None, true)
             } else {
@@ -214,7 +248,11 @@ impl UnlockRegistry {
             let mut entries = self.write();
             let expired: Vec<Uuid> = entries
                 .iter()
-                .filter(|(_, entry)| now.duration_since(entry.last_used) > self.idle_timeout)
+                .filter(|(_, entry)| {
+                    entry
+                        .idle_timeout
+                        .is_some_and(|timeout| now.duration_since(entry.last_used) > timeout)
+                })
                 .map(|(id, _)| *id)
                 .collect();
             for id in &expired {
@@ -573,6 +611,24 @@ impl AuthService {
             )
             .await?;
 
+        // Seed the server-wide idle policy as this account's initial choice.
+        // The per-user preference can change or disable it later, and every
+        // unlock re-reads it.
+        if let Err(error) = self
+            .db
+            .set_user_preferences(
+                user.id,
+                &[(
+                    "system.auto_lock_minutes".to_owned(),
+                    self.config.unlock_idle_minutes.to_string(),
+                )],
+            )
+            .await
+        {
+            let _ = self.db.delete_user(user.id).await;
+            return Err(error);
+        }
+
         let paths = UserPaths::new(&self.config.data_dir, &user.username)
             .map_err(|error| AppError::internal(format_args!("invalid user path: {error}")))?;
         if let Err(error) = paths
@@ -926,6 +982,28 @@ mod tests {
         let registry = UnlockRegistry::new(Duration::from_millis(1), events);
         let user = Uuid::new_v4();
         registry.unlock(user, UserKey::generate());
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(!registry.is_unlocked(user));
+    }
+
+    #[test]
+    fn auto_lock_can_be_disabled_per_account() {
+        let (events, _) = broadcast::channel(16);
+        let registry = UnlockRegistry::new(Duration::from_millis(1), events);
+        let user = Uuid::new_v4();
+        registry.unlock(user, UserKey::generate());
+        registry.set_idle_timeout(user, None);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(registry.is_unlocked(user));
+    }
+
+    #[test]
+    fn auto_lock_override_is_applied() {
+        let (events, _) = broadcast::channel(16);
+        let registry = UnlockRegistry::new(Duration::from_hours(1), events);
+        let user = Uuid::new_v4();
+        registry.unlock(user, UserKey::generate());
+        registry.set_idle_timeout(user, Some(Duration::from_millis(1)));
         std::thread::sleep(Duration::from_millis(5));
         assert!(!registry.is_unlocked(user));
     }

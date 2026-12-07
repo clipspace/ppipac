@@ -263,7 +263,7 @@ export const en = {
   "settings.vaultPlainBody":
     "Plain-mode accounts are always unlocked. There is no vault key to drop.",
   "settings.autoLockNote":
-    "The server auto-locks after its configured idle timeout. The web client has no separate idle timer; it follows the server's lock state over the event stream and on the next request.",
+    "After this many minutes without activity the vault locks on the server and in the web, mobile and desktop clients. 0 turns the idle lock off; the lock button still locks immediately.",
   "settings.legalAndSource": "Legal and source",
   "settings.legalBody":
     "These documents are templates for the person running this instance. They are not legal advice. The operator must fill in the contact details and the source link for the exact version deployed here.",

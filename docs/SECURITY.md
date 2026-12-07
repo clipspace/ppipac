@@ -148,7 +148,9 @@ rewrite KDF parameters.
 4. Server recomputes the verifier and compares in constant time. On success it
    stores the DEK in `zeroize::Zeroizing` and records `last_used`.
 5. Any authenticated request that touches content refreshes `last_used`.
-   After `UNLOCK_IDLE_MINUTES` of inactivity the DEK is zeroized and dropped.
+   After the account's `system.auto_lock_minutes` idle window the DEK is
+   zeroized and dropped. `0` disables the idle lock; `UNLOCK_IDLE_MINUTES`
+   only seeds each new account's default.
 6. `POST /auth/lock` and `POST /auth/logout` zeroize immediately. Server
    shutdown zeroizes all keys.
 

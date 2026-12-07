@@ -269,7 +269,7 @@ export const de: Record<TranslationKey, string> = {
   "settings.vaultPlainBody":
     "Konten im unverschlüsselten Modus sind immer entsperrt. Es gibt keinen Tresorschlüssel zum Verwerfen.",
   "settings.autoLockNote":
-    "Der Server sperrt nach der eingestellten Leerlaufzeit automatisch. Der Webclient hat keinen eigenen Leerlauf-Timer; er folgt dem Sperrstatus des Servers über den Ereignisstrom und bei der nächsten Anfrage.",
+    "Nach so vielen Minuten ohne Aktivität sperrt sich der Tresor auf dem Server und in den Web-, Mobil- und Desktop-Clients. 0 schaltet die Leerlaufsperre aus; die Sperrtaste sperrt weiterhin sofort.",
   "settings.legalAndSource": "Rechtliches und Quelle",
   "settings.legalBody":
     "Diese Dokumente sind Vorlagen für die Person, die diese Instanz betreibt. Sie sind keine Rechtsberatung. Der Betreiber muss Kontaktdaten und Quellenlink für die hier eingesetzte Version ergänzen.",

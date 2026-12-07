@@ -22,6 +22,8 @@ import {
 
 import { AuthProvider } from "@/lib/auth";
 import { I18nProvider } from "@/lib/i18n";
+import { AutoLock } from "@/components/auto-lock";
+import { markActivity } from "@/lib/auto-lock";
 import { UpdateGate } from "@/components/update-gate";
 import {
   hydrateQueryCache,
@@ -76,7 +78,15 @@ export default function RootLayout() {
             <AuthProvider>
               <RealtimeProvider>
                 <StatusBar style="light" />
-                <View style={{ flex: 1, backgroundColor: colors.paper }}>
+                <View
+                  style={{ flex: 1, backgroundColor: colors.paper }}
+                  onStartShouldSetResponderCapture={() => {
+                    // Any touch keeps the idle lock from firing; returning
+                    // false leaves the touch for the child that owns it.
+                    markActivity();
+                    return false;
+                  }}
+                >
                   <Stack
                     screenOptions={{
                       headerShown: false,
@@ -94,6 +104,7 @@ export default function RootLayout() {
                     <Stack.Screen name="(app)" />
                   </Stack>
                 </View>
+                <AutoLock />
                 <UpdateGate />
               </RealtimeProvider>
             </AuthProvider>

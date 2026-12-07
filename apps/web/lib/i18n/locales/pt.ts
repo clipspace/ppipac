@@ -273,7 +273,7 @@ export const pt: Record<TranslationKey, string> = {
   "settings.vaultPlainBody":
     "As contas em modo sem cifra estão sempre desbloqueadas. Não há chave de cofre a descartar.",
   "settings.autoLockNote":
-    "O servidor bloqueia automaticamente após o tempo de inatividade configurado. O cliente web não tem um temporizador próprio; segue o estado de bloqueio do servidor pelo fluxo de eventos e no pedido seguinte.",
+    "Após estes minutos sem atividade, o cofre bloqueia no servidor e nos clientes web, móvel e desktop. 0 desativa o bloqueio por inatividade; o botão de bloqueio continua a bloquear de imediato.",
   "settings.legalAndSource": "Informação legal e código-fonte",
   "settings.legalBody":
     "Estes documentos são modelos para quem gere esta instância. Não são aconselhamento jurídico. O operador tem de preencher os contactos e a ligação ao código da versão exata aqui implementada.",

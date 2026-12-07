@@ -133,7 +133,6 @@ export const PREFERENCE_PENDING = [
   "media.save_to_device",
   "notifications.sound",
   "notifications.vibration",
-  "system.auto_lock_minutes",
   "system.auto_update",
   "system.update_channel",
 ] as const satisfies readonly PreferenceKey[];
@@ -141,8 +140,10 @@ export const PREFERENCE_PENDING = [
 /**
  * Enforced today: receipts/typing/incognito, polls, scheduler, rules, the
  * voice-note gate in the web and mobile composers, the reveal confirmation in
- * the web, mobile and desktop clients, and `notifications.mode` (the server
- * gates ntfy push, the web client gates its in-app toast).
+ * the web, mobile and desktop clients, `notifications.mode` (the server gates
+ * ntfy push, the web client gates its in-app toast), and
+ * `system.auto_lock_minutes` (all three clients lock an encrypted vault after
+ * that much idle time; 0 disables it).
  */
 export const PREFERENCE_ENFORCED: readonly PreferenceKey[] = PREFERENCE_KEYS.filter(
   (key) => !(PREFERENCE_PENDING as readonly PreferenceKey[]).includes(key),

@@ -4,6 +4,8 @@ mod view;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, SecondsFormat, Utc};
@@ -33,6 +35,22 @@ const TYPING_DEBOUNCE: Duration = Duration::from_millis(1500);
 const TYPING_TTL: Duration = Duration::from_secs(4);
 const TOAST_TTL: Duration = Duration::from_secs(7);
 const SAVED_PAGE_SIZE: u32 = 50;
+
+/// Process-relative clock for idle detection. Mouse movement is recorded here
+/// instead of as a message, so moving the cursor never forces a redraw.
+static INPUT_CLOCK: LazyLock<Instant> = LazyLock::new(Instant::now);
+static LAST_INPUT_MS: AtomicU64 = AtomicU64::new(0);
+
+fn mark_input() {
+    let now = u64::try_from(INPUT_CLOCK.elapsed().as_millis()).unwrap_or(u64::MAX);
+    LAST_INPUT_MS.store(now, Ordering::Relaxed);
+}
+
+fn idle_for() -> Duration {
+    let now = u64::try_from(INPUT_CLOCK.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let last = LAST_INPUT_MS.load(Ordering::Relaxed);
+    Duration::from_millis(now.saturating_sub(last))
+}
 
 /* ------------------------------------------------------------------------- */
 /* Types                                                                     */
@@ -2819,9 +2837,16 @@ impl App {
             Message::Tick(now) => {
                 self.now = now;
                 self.prune_ephemeral();
+                if self.auto_lock_due() {
+                    mark_input();
+                    return self.update(Message::LockNow);
+                }
                 self.typing_stop_task()
             }
-            Message::KeyPressed { key, modifiers } => self.handle_key(key, modifiers),
+            Message::KeyPressed { key, modifiers } => {
+                mark_input();
+                self.handle_key(key, modifiers)
+            }
             Message::WindowEvent(event) => match event {
                 window::Event::Resized(size) => {
                     self.window_size = size;
@@ -2881,9 +2906,16 @@ fn global_event(
 ) -> Option<Message> {
     match event {
         iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+            mark_input();
             Some(Message::KeyPressed { key, modifiers })
         }
         iced::Event::Window(event) => Some(Message::WindowEvent(event)),
+        iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. })
+        | iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_))
+        | iced::Event::Mouse(iced::mouse::Event::WheelScrolled { .. }) => {
+            mark_input();
+            None
+        }
         _ => None,
     }
 }
@@ -3022,6 +3054,7 @@ impl App {
 
     fn enter_workspace(&mut self) -> Task<Message> {
         self.screen = Screen::Workspace;
+        mark_input();
         self.details_open = false;
         self.drawer = Animation::new(0.0);
         self.workspace_view = WorkspaceView::Conversation;
@@ -3611,6 +3644,21 @@ impl App {
         };
         self.messages = self.cache.load_all_messages(&chat_id).unwrap_or_default();
         sync::sort_messages(&mut self.messages);
+    }
+
+    /// True when the workspace has been idle long enough to lock the vault.
+    /// Plain mode has no vault, and `0` disables the idle lock.
+    fn auto_lock_due(&self) -> bool {
+        let minutes = self
+            .preferences
+            .get("system.auto_lock_minutes")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let encrypted = self
+            .user
+            .as_ref()
+            .is_some_and(|user| user.storage_mode == StorageMode::Encrypted);
+        self.screen == Screen::Workspace && idle_lock_due(minutes, encrypted, idle_for())
     }
 
     fn mark_read_if_needed(&mut self) -> Task<Message> {
@@ -4414,6 +4462,14 @@ fn preference_flag(preferences: &UserPreferences, key: &str, fallback: bool) -> 
         .unwrap_or(fallback)
 }
 
+/// Idle-lock arithmetic, split from `App` so the boundary is testable.
+///
+/// `0` disables the idle lock, an unencrypted vault has nothing to lock, and
+/// the deadline is inclusive: exactly N minutes of inactivity locks.
+fn idle_lock_due(minutes: u64, encrypted: bool, idle: Duration) -> bool {
+    encrypted && minutes > 0 && idle >= Duration::from_secs(minutes * 60)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4472,6 +4528,16 @@ mod tests {
         remove_saved_row(&mut messages, &mut none, "m2");
         assert!(messages.is_empty());
         assert_eq!(none, None);
+    }
+
+    #[test]
+    fn idle_lock_fires_at_the_boundary_and_can_be_disabled() {
+        use std::time::Duration;
+        assert!(!idle_lock_due(15, true, Duration::from_mins(14)));
+        assert!(idle_lock_due(15, true, Duration::from_mins(15)));
+        assert!(idle_lock_due(15, true, Duration::from_mins(16)));
+        assert!(!idle_lock_due(0, true, Duration::from_hours(48)));
+        assert!(!idle_lock_due(15, false, Duration::from_hours(48)));
     }
 
     #[test]

@@ -196,13 +196,13 @@ A row is **Supported** only if bridge + server + client all exist. Adapter code 
 | Keyboard shortcuts | Full set | Cmd/Ctrl-K palette only | Partial | `apps/web/components/command-palette.tsx` | no |
 | Update check | In-app updater | Mobile self-updates from `/downloads/latest.json` unconditionally; web/desktop have none | Partial | `apps/mobile/lib/app-update.ts`, `apps/mobile/components/update-gate.tsx` | yes (`system.auto_update`) |
 | Update channel | Stable/beta | Manifest has a single channel; no channel field | Planned | `apps/mobile/lib/update-manifest.ts` | yes (`system.update_channel`) |
-| Auto-lock | Configurable idle lock | Server env `UNLOCK_IDLE_MINUTES` (default 15); no per-user value and the web has no idle timer | Partial | `apps/server/src/config.rs`, `apps/web/lib/i18n/locales/en.ts` (`settings.autoLockNote`) | yes (`system.auto_lock_minutes`) |
+| Auto-lock | Configurable idle lock | Per-account `system.auto_lock_minutes` (0 disables) drives the server's unlock registry; web, mobile and desktop also lock locally after the same idle time | Supported | `apps/server/src/prefs.rs` (`auto_lock_idle`), `apps/server/src/auth/mod.rs` (`UnlockRegistry`), `apps/web/components/auto-lock.tsx`, `apps/mobile/components/auto-lock.tsx`, `apps/desktop/crates/app/src/app/mod.rs` (`auto_lock_due`) | yes (`system.auto_lock_minutes`, enforced) |
 
 ## 2. Planned preference keys (0.4.1)
 
 The registry in `apps/server/src/prefs.rs` is the single source of truth for key names, types, defaults and ranges. `packages/contracts/src/index.ts` mirrors it for clients, `GET/PATCH /api/v1/preferences` validates against it, and the web and mobile settings panels already render every entry. The registry holds **18 keys**, not the 19 in the release note: `privacy.presence` and `archive.reveal_scope` were dropped because nothing in the tree can enforce either, and `archive.confirm_reveal` was added. A client that sends one of the two missing keys gets `400 unknown preference`.
 
-Nine keys change behaviour today: read receipts, typing, incognito (partly), local polls, the scheduler, rules, the reveal confirmation, the voice-note gate and `notifications.mode`. Everything else is stored, validated and returned, but no layer reads it yet.
+Ten keys change behaviour today: read receipts, typing, incognito (partly), local polls, the scheduler, rules, the reveal confirmation, the voice-note gate, `notifications.mode` and `system.auto_lock_minutes`. Everything else is stored, validated and returned, but no layer reads it yet.
 
 | Key | Type | Default | Controls | Enforced by |
 | --- | --- | --- | --- | --- |
@@ -221,7 +221,7 @@ Nine keys change behaviour today: read receipts, typing, incognito (partly), loc
 | `notifications.mode` | enum `all\|mentions\|none` | `all` | Which messages may alert | **server** for ntfy push (`notify_incoming`) and the **web** in-app toast; mobile and desktop have no alert surface |
 | `notifications.sound` | bool | `true` | Play a sound for alerts | UI only |
 | `notifications.vibration` | bool | `true` | Vibrate on mobile alerts | UI only |
-| `system.auto_lock_minutes` | int `0..1440` | `15` | Idle minutes before the vault locks | UI only (server uses the `UNLOCK_IDLE_MINUTES` env) |
+| `system.auto_lock_minutes` | int `0..1440` | `15` | Idle minutes before the vault locks | **server** (`UnlockRegistry` idle window, 0 disables) and the **web, mobile and desktop** idle timers |
 | `system.auto_update` | bool | `true` | Check the server's update manifest | UI only (mobile's update gate runs unconditionally) |
 | `system.update_channel` | enum `stable\|beta` | `beta` | Which release channel to follow | UI only (the manifest has a single channel) |
 
@@ -235,7 +235,7 @@ Keys in the release plan that are **not** in the registry:
 Two consequences for the release:
 
 1. A settings screen may ship the keys as **stored** values, but must label the "UI only" rows as not yet enforced. Shipping a toggle that silently does nothing is the exact failure mode this inventory is meant to prevent. Every remaining "UI only" row is rendered as a disabled control tagged `0.5.0`, driven by `PREFERENCE_PENDING` in `packages/contracts/src/index.ts` (mirrored in the desktop core), and the panels carry a one-line note that the value is saved but not applied yet.
-2. `privacy.incognito` is described as hiding read receipts and typing, which is exactly what it does; presence is not claimed. `archive.confirm_reveal`, `messaging.send_voice_notes` and `notifications.mode` are enforced and were removed from `PREFERENCE_PENDING` in 0.4.4.
+2. `privacy.incognito` is described as hiding read receipts and typing, which is exactly what it does; presence is not claimed. `archive.confirm_reveal`, `messaging.send_voice_notes` and `notifications.mode` were enforced and removed from `PREFERENCE_PENDING` in 0.4.4; `system.auto_lock_minutes` followed in 0.4.8.
 
 ## 3. Honest blockers
 

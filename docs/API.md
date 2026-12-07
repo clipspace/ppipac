@@ -481,7 +481,9 @@ Content-Type: application/json
 ```
 
 `200 { "unlocked": true }`. Wrong DEK → `401`. The DEK is held in memory and
-auto-zeroized after `UNLOCK_IDLE_MINUTES` idle. Never send it over plain HTTP.
+auto-zeroized after the account's `system.auto_lock_minutes` idle window
+(`0` disables the idle lock; the `UNLOCK_IDLE_MINUTES` env only seeds the
+default at registration). Never send it over plain HTTP.
 
 ### Send a message
 

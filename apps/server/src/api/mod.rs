@@ -863,7 +863,16 @@ async fn patch_preferences(
         .set_user_preferences(session.user.id, &updates)
         .await?;
     let stored = state.db.user_preferences(session.user.id).await?;
-    Ok(Json(crate::prefs::resolve(&stored)))
+    let values = crate::prefs::resolve(&stored);
+    if updates
+        .iter()
+        .any(|(key, _)| key == "system.auto_lock_minutes")
+    {
+        state
+            .unlocks
+            .set_idle_timeout(session.user.id, crate::prefs::auto_lock_idle(&values));
+    }
+    Ok(Json(values))
 }
 
 async fn login(
@@ -884,6 +893,13 @@ async fn unlock(
     Json(input): Json<UnlockRequest>,
 ) -> Result<Json<Value>, AppError> {
     state.auth.unlock(&session.user, &input.dek_b64)?;
+    // Apply the account's idle choice to this live vault immediately; the
+    // registry's server default is only a fallback until this point.
+    let stored = state.db.user_preferences(session.user.id).await?;
+    let values = crate::prefs::resolve(&stored);
+    state
+        .unlocks
+        .set_idle_timeout(session.user.id, crate::prefs::auto_lock_idle(&values));
     Ok(Json(json!({"unlocked": true})))
 }
 
@@ -12144,6 +12160,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn auto_lock_preference_reaches_the_live_vault() {
+        let server = TestServer::with_config(|config| config.max_users = 2).await;
+        let (token, user) = register_encrypted_unlocked(&server, "idler").await;
+
+        // Registration seeds the server-wide default, and unlock applies it.
+        assert_eq!(
+            server.state.unlocks.idle_timeout_for(user.id),
+            Some(Some(std::time::Duration::from_mins(15)))
+        );
+
+        for (minutes, expected) in [
+            (0_i64, None),
+            (45, Some(std::time::Duration::from_mins(45))),
+        ] {
+            let (status, body) = server
+                .json(json_request(
+                    Method::PATCH,
+                    "/api/v1/preferences",
+                    &json!({"system.auto_lock_minutes": minutes}),
+                    Some(&token),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(
+                server.state.unlocks.idle_timeout_for(user.id),
+                Some(expected)
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn preferences_can_turn_off_local_polls() {
         let server = TestServer::new().await;
         let (token, user) = register_plain(&server, "polls").await;
@@ -12424,7 +12471,7 @@ mod tests {
     #[tokio::test]
     async fn direct_room_edit_delete_and_reaction_reach_the_peer() {
         let server = TestServer::with_config(|config| config.max_users = 3).await;
-        let (alice_token, alice) = register_plain(&server, "alice").await;
+        let (alice_token, _alice) = register_plain(&server, "alice").await;
         let (bob_token, bob) = register_plain(&server, "bob").await;
 
         let (status, chat) = server

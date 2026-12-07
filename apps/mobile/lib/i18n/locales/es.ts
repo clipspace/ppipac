@@ -261,7 +261,7 @@ export const es: Record<TranslationKey, string> = {
   "settings.vaultPlainBody":
     "Las cuentas en modo sin cifrar siempre están desbloqueadas. No hay clave de bóveda que descartar.",
   "settings.autoLockNote":
-    "El servidor se bloquea solo tras el tiempo de inactividad configurado. El cliente web no tiene un temporizador propio; sigue el estado de bloqueo del servidor por el flujo de eventos y en la siguiente petición.",
+    "Tras estos minutos sin actividad, la bóveda se bloquea en el servidor y en los clientes web, móvil y escritorio. 0 desactiva el bloqueo por inactividad; el botón de bloqueo sigue bloqueando al instante.",
   "settings.legalAndSource": "Legal y código fuente",
   "settings.legalBody":
     "Estos documentos son plantillas para quien gestiona esta instancia. No son asesoramiento jurídico. El operador debe rellenar los datos de contacto y el enlace al código de la versión exacta desplegada aquí.",

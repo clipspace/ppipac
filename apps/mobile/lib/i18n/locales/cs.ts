@@ -255,7 +255,7 @@ export const cs: Record<TranslationKey, string> = {
   "settings.vaultPlainBody":
     "Účty v nešifrovaném režimu jsou vždy odemčené. Neexistuje klíč trezoru, který by se zahazoval.",
   "settings.autoLockNote":
-    "Server se automaticky zamkne po nastaveném limitu nečinnosti. Webový klient nemá vlastní časovač; sleduje stav zámku serveru přes události a při dalším požadavku.",
+    "Po tolika minutách bez aktivity se trezor zamkne na serveru i v klientech pro web, mobil a desktop. 0 vypne zámek při nečinnosti; tlačítko zámku zamkne okamžitě.",
   "settings.legalAndSource": "Právní informace a zdroj",
   "settings.legalBody":
     "Tyto dokumenty jsou šablony pro provozovatele této instance. Nejsou právní radou. Provozovatel musí doplnit kontaktní údaje a odkaz na zdroj přesné verze nasazené zde.",

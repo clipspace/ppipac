@@ -265,7 +265,7 @@ export const fr: Record<TranslationKey, string> = {
   "settings.vaultPlainBody":
     "Les comptes en mode non chiffré sont toujours déverrouillés. Il n'y a pas de clé de coffre à supprimer.",
   "settings.autoLockNote":
-    "Le serveur se verrouille automatiquement après le délai d'inactivité configuré. Le client web n'a pas de minuteur propre ; il suit l'état de verrouillage du serveur via le flux d'événements et à la requête suivante.",
+    "Après ce nombre de minutes sans activité, le coffre se verrouille sur le serveur et dans les clients web, mobile et bureau. 0 désactive le verrouillage d'inactivité ; le bouton de verrouillage verrouille toujours immédiatement.",
   "settings.legalAndSource": "Mentions légales et source",
   "settings.legalBody":
     "Ces documents sont des modèles pour la personne qui exploite cette instance. Ils ne constituent pas un conseil juridique. L'opérateur doit renseigner les coordonnées et le lien vers la source de la version exacte déployée ici.",

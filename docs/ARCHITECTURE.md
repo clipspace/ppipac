@@ -185,7 +185,7 @@ POST /auth/login ─► {user, token, vault}
 client derives KEK from PIN, unwraps DEK locally
 POST /auth/unlock {dek_b64} over TLS ─► server checks verifier
 server stores DEK in Zeroizing<[u8;32]>, last_activity = now
-idle for UNLOCK_IDLE_MINUTES ─► zeroize and drop
+idle for the account's auto-lock window ─► zeroize and drop
 ```
 
 While unlocked, the server can decrypt field and media content. That is the

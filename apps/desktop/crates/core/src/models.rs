@@ -89,7 +89,6 @@ pub const PENDING_PREFERENCES: &[&str] = &[
     "media.save_to_device",
     "notifications.sound",
     "notifications.vibration",
-    "system.auto_lock_minutes",
     "system.auto_update",
     "system.update_channel",
 ];
@@ -1191,6 +1190,15 @@ struct ErrorData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_lock_is_enforced_and_no_longer_pending() {
+        assert!(!preference_is_pending("system.auto_lock_minutes"));
+        assert!(preference_is_pending("system.auto_update"));
+        for key in PENDING_PREFERENCES {
+            assert!(default_preferences().contains_key(*key), "{key}");
+        }
+    }
 
     fn poll(native: bool, closed: bool) -> Poll {
         Poll {

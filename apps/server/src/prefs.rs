@@ -224,6 +224,23 @@ fn outbound_enabled(values: &Map<String, Value>, key: &str) -> bool {
     !flag(values, KEY_INCOGNITO) && flag(values, key)
 }
 
+/// Idle window chosen by the account: `None` means auto-lock is off.
+///
+/// The server applies this to the live vault so every client, including one
+/// with no idle timer of its own, locks at the same time.
+#[must_use]
+pub fn auto_lock_idle(values: &Map<String, Value>) -> Option<std::time::Duration> {
+    let minutes = values
+        .get("system.auto_lock_minutes")
+        .and_then(Value::as_u64)
+        .unwrap_or(15);
+    if minutes == 0 {
+        None
+    } else {
+        Some(std::time::Duration::from_secs(minutes * 60))
+    }
+}
+
 #[must_use]
 pub fn read_receipts_enabled(values: &Map<String, Value>) -> bool {
     outbound_enabled(values, KEY_READ_RECEIPTS)
@@ -246,6 +263,26 @@ mod tests {
         assert_eq!(values["system.auto_lock_minutes"], json!(15));
         assert_eq!(values["system.update_channel"], json!("beta"));
         assert_eq!(values.len(), PREFERENCES.len());
+    }
+
+    #[test]
+    fn auto_lock_minutes_map_to_an_idle_window() {
+        use std::time::Duration;
+        assert_eq!(auto_lock_idle(&resolve(&[])), Some(Duration::from_mins(15)));
+        assert_eq!(
+            auto_lock_idle(&resolve(&[(
+                "system.auto_lock_minutes".to_owned(),
+                "45".to_owned()
+            )])),
+            Some(Duration::from_mins(45))
+        );
+        assert_eq!(
+            auto_lock_idle(&resolve(&[(
+                "system.auto_lock_minutes".to_owned(),
+                "0".to_owned()
+            )])),
+            None
+        );
     }
 
     #[test]
