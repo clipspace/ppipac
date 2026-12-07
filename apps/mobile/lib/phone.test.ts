@@ -2,8 +2,14 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  COUNTRIES,
+  countryForRegion,
   dialCodeForRegion,
+  flagEmoji,
+  nationalDigits,
+  preferredRegion,
   regionFromLocale,
+  rememberRegion,
   toInternationalDigits,
 } from "./phone";
 
@@ -58,5 +64,44 @@ describe("toInternationalDigits", () => {
   it("keeps short and empty input usable", () => {
     expect(toInternationalDigits("", "CZ")).toBe("");
     expect(toInternationalDigits("777", "CZ")).toBe("420777");
+  });
+});
+
+describe("country list", () => {
+  it("has unique regions and dial codes that match the resolver", () => {
+    const regions = new Set(COUNTRIES.map((country) => country.region));
+    expect(regions.size).toBe(COUNTRIES.length);
+    for (const country of COUNTRIES) {
+      expect(dialCodeForRegion(country.region)).toBe(country.dial);
+    }
+  });
+
+  it("finds a country by region and falls back to Czechia", () => {
+    expect(countryForRegion("sk").name).toBe("Slovakia");
+    expect(countryForRegion("ZZ").region).toBe("CZ");
+    expect(countryForRegion("US").dial).toBe("1");
+  });
+
+  it("renders a flag for a region", () => {
+    expect(flagEmoji("CZ")).toBe("\u{1F1E8}\u{1F1FF}");
+    expect(flagEmoji("CZE")).toBe("");
+  });
+});
+
+describe("remembered region", () => {
+  it("keeps the picker choice for the running app", () => {
+    const before = preferredRegion();
+    rememberRegion("de");
+    expect(preferredRegion()).toBe("DE");
+    rememberRegion(before);
+    expect(preferredRegion()).toBe(before);
+  });
+});
+
+describe("nationalDigits", () => {
+  it("strips the dial code when the number carries it", () => {
+    expect(nationalDigits("420792266256", "CZ")).toBe("792266256");
+    expect(nationalDigits("792266256", "CZ")).toBe("792266256");
+    expect(nationalDigits("14155551234", "US")).toBe("4155551234");
   });
 });

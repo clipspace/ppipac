@@ -421,8 +421,14 @@ camera: WhatsApp → Linked devices → Link with phone number. The bridge answe
 `{"restart": true}` drops an existing pairing socket first, so a new QR or code
 is issued; a request that carries `phone_number` always restarts. Neither the
 server nor the bridge guesses a country code: the mobile app resolves a locally
-typed number (for example `777 123 456` in Czechia) against the device locale
-before sending it.
+typed number (for example `792 266 256` in Czechia) against the device locale
+and sends the digits with the prefix.
+
+The bridge asks for the code on the first `qr` update, not right after
+`makeWASocket`: Baileys can only send that node once the WhatsApp handshake is
+done, so an eager call fails with `Connection Closed`. While a code is pending
+the bridge does not forward QR images; if the handshake never reaches that
+point it reports `last_error` after 30 seconds.
 
 ## Examples
 

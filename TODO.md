@@ -739,6 +739,26 @@ selection still passes 87.
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
 
+### 0.4.17: a country picker and a pairing code that actually arrives
+
+- **The code request raced the socket.** Baileys only accepts
+  `requestPairingCode` once the WhatsApp handshake is done; calling it right
+  after `makeWASocket` fails with `Connection Closed` (that is the toast in the
+  0.4.16 screenshot). The bridge now calls it on the first `qr` update, which
+  the server only emits after the handshake, retries four times, suppresses the
+  QR image while a code is pending, and reports `last_error` after 30 s instead
+  of saying "Preparing code…" forever.
+- **Country picker.** The phone field has a `🇨🇿 +420 ▾` button that opens a
+  searchable list of 55 countries; the default comes from the device locale and
+  the choice is remembered while the app runs. The placeholder no longer shows
+  a country code, so people type `792 266 256` and the hint reads
+  "Will use +420 792 266 256".
+- "Use another number" now restores what was typed, not the resolved number.
+- Mobile **0.4.17**, versionCode 26. Tests: mobile 128 (5 new), bridge 58,
+  server 183, client-core 35, web 150; typechecks clean. APK sha256
+  `b94c9a12…1c95`, published as
+  `/downloads/ppipac-mobile-0.4.17-beta-b94c9a12.apk` (`required: true`).
+
 ### 0.4.16: the number without a prefix, and the QR demoted
 
 - **The country code is filled in.** `lib/phone.ts` reads the region from the

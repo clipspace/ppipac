@@ -75,6 +75,101 @@ const DIAL_CODES: Record<string, string> = {
  */
 const DEFAULT_REGION = "CZ";
 
+export interface Country {
+  region: string;
+  name: string;
+  dial: string;
+}
+
+/** The picker list, alphabetical by English name. */
+export const COUNTRIES: readonly Country[] = [
+  { region: "AE", name: "United Arab Emirates", dial: "971" },
+  { region: "AR", name: "Argentina", dial: "54" },
+  { region: "AT", name: "Austria", dial: "43" },
+  { region: "AU", name: "Australia", dial: "61" },
+  { region: "BA", name: "Bosnia and Herzegovina", dial: "387" },
+  { region: "BE", name: "Belgium", dial: "32" },
+  { region: "BG", name: "Bulgaria", dial: "359" },
+  { region: "BR", name: "Brazil", dial: "55" },
+  { region: "CA", name: "Canada", dial: "1" },
+  { region: "CH", name: "Switzerland", dial: "41" },
+  { region: "CN", name: "China", dial: "86" },
+  { region: "CY", name: "Cyprus", dial: "357" },
+  { region: "CZ", name: "Czechia", dial: "420" },
+  { region: "DE", name: "Germany", dial: "49" },
+  { region: "DK", name: "Denmark", dial: "45" },
+  { region: "EE", name: "Estonia", dial: "372" },
+  { region: "EG", name: "Egypt", dial: "20" },
+  { region: "ES", name: "Spain", dial: "34" },
+  { region: "FI", name: "Finland", dial: "358" },
+  { region: "FR", name: "France", dial: "33" },
+  { region: "GB", name: "United Kingdom", dial: "44" },
+  { region: "GR", name: "Greece", dial: "30" },
+  { region: "HR", name: "Croatia", dial: "385" },
+  { region: "HU", name: "Hungary", dial: "36" },
+  { region: "IE", name: "Ireland", dial: "353" },
+  { region: "IL", name: "Israel", dial: "972" },
+  { region: "IN", name: "India", dial: "91" },
+  { region: "IS", name: "Iceland", dial: "354" },
+  { region: "IT", name: "Italy", dial: "39" },
+  { region: "JP", name: "Japan", dial: "81" },
+  { region: "KR", name: "South Korea", dial: "82" },
+  { region: "LT", name: "Lithuania", dial: "370" },
+  { region: "LU", name: "Luxembourg", dial: "352" },
+  { region: "LV", name: "Latvia", dial: "371" },
+  { region: "MD", name: "Moldova", dial: "373" },
+  { region: "ME", name: "Montenegro", dial: "382" },
+  { region: "MK", name: "North Macedonia", dial: "389" },
+  { region: "MT", name: "Malta", dial: "356" },
+  { region: "MX", name: "Mexico", dial: "52" },
+  { region: "NL", name: "Netherlands", dial: "31" },
+  { region: "NO", name: "Norway", dial: "47" },
+  { region: "NZ", name: "New Zealand", dial: "64" },
+  { region: "PL", name: "Poland", dial: "48" },
+  { region: "PT", name: "Portugal", dial: "351" },
+  { region: "RO", name: "Romania", dial: "40" },
+  { region: "RS", name: "Serbia", dial: "381" },
+  { region: "RU", name: "Russia", dial: "7" },
+  { region: "SA", name: "Saudi Arabia", dial: "966" },
+  { region: "SE", name: "Sweden", dial: "46" },
+  { region: "SI", name: "Slovenia", dial: "386" },
+  { region: "SK", name: "Slovakia", dial: "421" },
+  { region: "TR", name: "Türkiye", dial: "90" },
+  { region: "UA", name: "Ukraine", dial: "380" },
+  { region: "US", name: "United States", dial: "1" },
+  { region: "ZA", name: "South Africa", dial: "27" },
+];
+
+/** Regional indicator pair; Android and iOS both render these as flags. */
+export function flagEmoji(region: string): string {
+  const code = region.toUpperCase();
+  if (!/^[A-Z]{2}$/.test(code)) return "";
+  return String.fromCodePoint(
+    ...Array.from(code, (letter) => 0x1f1a5 + letter.charCodeAt(0)),
+  );
+}
+
+export function countryForRegion(region: string): Country {
+  const code = region.toUpperCase();
+  return (
+    COUNTRIES.find((country) => country.region === code) ??
+    COUNTRIES.find((country) => country.region === DEFAULT_REGION) ??
+    COUNTRIES[0]!
+  );
+}
+
+// The picker's choice survives while the app runs, so a person who is not in
+// Czechia does not have to pick their country again on every visit.
+let rememberedRegion: string | null = null;
+
+export function preferredRegion(): string {
+  return rememberedRegion ?? deviceRegion();
+}
+
+export function rememberRegion(region: string): void {
+  rememberedRegion = region.toUpperCase();
+}
+
 /** `"cs-CZ"` / `"en_US"` -> `"CZ"`; unknown input -> the default region. */
 export function regionFromLocale(locale: string | undefined): string {
   if (!locale) return DEFAULT_REGION;
@@ -112,6 +207,19 @@ export function dialCodeForRegion(region: string): string {
  *   person who types `420777123456` is not given `420420777123456`.
  * - Everything else gets the locale's dial code in front.
  */
+/**
+ * The part of an international number after the dial code, so a field can be
+ * prefilled with something the person can edit (`792 266 256`, not
+ * `420 792 266 256`).
+ */
+export function nationalDigits(digits: string, region = deviceRegion()): string {
+  const code = dialCodeForRegion(region);
+  if (digits.startsWith(code) && digits.length > code.length + 6) {
+    return digits.slice(code.length);
+  }
+  return digits;
+}
+
 export function toInternationalDigits(
   raw: string,
   region = deviceRegion(),

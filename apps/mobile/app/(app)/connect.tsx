@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Alert,
+  Pressable,
   ScrollView,
   StyleSheet,
   View,
@@ -18,12 +19,17 @@ import { Field } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
+import { Sheet } from "@/components/ui/sheet";
 import { api, describeError } from "@/lib/api";
 import { formatCountdown, formatPhone } from "@/lib/format";
 import {
-  deviceRegion,
-  dialCodeForRegion,
+  COUNTRIES,
+  countryForRegion,
+  flagEmoji,
+  preferredRegion,
+  rememberRegion,
   toInternationalDigits,
+  type Country,
 } from "@/lib/phone";
 import { readWhatsAppStatusOnce, useRealtime } from "@/lib/realtime";
 import { colors, fonts } from "@/lib/theme";
@@ -55,6 +61,11 @@ export default function ConnectScreen() {
   const [phoneBusy, setPhoneBusy] = useState(false);
   const [phoneError, setPhoneError] = useState<string | null>(null);
   const [lastPhone, setLastPhone] = useState<string | null>(null);
+  const [country, setCountry] = useState<Country>(() =>
+    countryForRegion(preferredRegion()),
+  );
+  const [countrySheet, setCountrySheet] = useState(false);
+  const [countryQuery, setCountryQuery] = useState("");
   // The QR is a fallback, like "forgot password": hidden until asked for.
   const [showQr, setShowQr] = useState(false);
 
@@ -98,9 +109,16 @@ export default function ConnectScreen() {
     return () => clearQr();
   }, [clearQr]);
 
-  const region = useMemo(() => deviceRegion(), []);
-  const dialCode = dialCodeForRegion(region);
-  const resolved = toInternationalDigits(phone, region);
+  const dialCode = country.dial;
+  const resolved = toInternationalDigits(phone, country.region);
+  const filteredCountries = useMemo(() => {
+    const query = countryQuery.trim().toLowerCase().replace(/^\+/, "");
+    if (query === "") return COUNTRIES;
+    return COUNTRIES.filter(
+      (item) =>
+        item.name.toLowerCase().includes(query) || item.dial.startsWith(query),
+    );
+  }, [countryQuery]);
 
   const secondsLeft = qr
     ? Math.max(0, Math.ceil((new Date(qr.expires_at).getTime() - now) / 1_000))
@@ -130,7 +148,6 @@ export default function ConnectScreen() {
       try {
         const status = await api.startWhatsApp(request);
         setWhatsapp(status);
-        if (request?.phoneNumber) setLastPhone(request.phoneNumber);
       } catch (cause) {
         setError(describeError(cause));
       } finally {
@@ -148,7 +165,16 @@ export default function ConnectScreen() {
     setPhoneBusy(true);
     setPhoneError(null);
     await start({ phoneNumber: resolved });
+    setLastPhone(phone.trim());
     setPhoneBusy(false);
+  }
+
+  function pickCountry(next: Country) {
+    rememberRegion(next.region);
+    setCountry(next);
+    setCountrySheet(false);
+    setCountryQuery("");
+    setPhoneError(null);
   }
 
   async function requestQr() {
@@ -189,7 +215,7 @@ export default function ConnectScreen() {
   const phoneHint =
     resolved.length >= 8
       ? `Will use ${formatPhone(`+${resolved}`)}`
-      : `We add ${dialCode} from this phone. Type + for another country.`;
+      : `We add +${dialCode}. Type + for another country.`;
 
   return (
     <Screen edges={["top", "bottom"]}>
@@ -384,12 +410,34 @@ export default function ConnectScreen() {
               keyboardType="phone-pad"
               autoComplete="tel"
               textContentType="telephoneNumber"
-              placeholder={`${dialCode} 777 123 456`}
+              placeholder={country.region === "CZ" ? "777 123 456" : "Your number"}
               returnKeyType="go"
               editable={!phoneBusy && !loading}
               error={phoneError}
               hint={phoneHint}
               onSubmitEditing={() => void requestCode()}
+              accessory={
+                <Pressable
+                  onPress={() => {
+                    setCountryQuery("");
+                    setCountrySheet(true);
+                  }}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Country: ${country.name}, plus ${country.dial}`}
+                  style={({ pressed }) => [
+                    styles.countryButton,
+                    pressed ? { opacity: 0.6 } : null,
+                  ]}
+                >
+                  <AppText variant="body">
+                    {flagEmoji(country.region)} +{country.dial}
+                  </AppText>
+                  <AppText variant="meta" color={colors.moss}>
+                    ▾
+                  </AppText>
+                </Pressable>
+              }
             />
             <Button
               variant="signal"
@@ -420,6 +468,47 @@ export default function ConnectScreen() {
           </AppText>
         </View>
       </ScrollView>
+
+      <Sheet
+        visible={countrySheet}
+        onClose={() => setCountrySheet(false)}
+        maxHeightRatio={0.8}
+      >
+        <AppText variant="section">Country</AppText>
+        <Field
+          label="Search"
+          value={countryQuery}
+          onChangeText={setCountryQuery}
+          placeholder="Country or code"
+          autoFocus
+          autoCorrect={false}
+          autoCapitalize="none"
+        />
+        {filteredCountries.map((item) => {
+          const selected = item.region === country.region;
+          return (
+            <Pressable
+              key={item.region}
+              onPress={() => pickCountry(item)}
+              accessibilityRole="button"
+              accessibilityState={{ selected }}
+              accessibilityLabel={`${item.name}, plus ${item.dial}`}
+              style={({ pressed }) => [
+                styles.countryRow,
+                pressed ? { opacity: 0.6 } : null,
+              ]}
+            >
+              <AppText variant="body">
+                {flagEmoji(item.region)}  {item.name}
+              </AppText>
+              <AppText variant="meta" color={selected ? colors.ink : colors.moss}>
+                +{item.dial}
+                {selected ? "  ✓" : ""}
+              </AppText>
+            </Pressable>
+          );
+        })}
+      </Sheet>
     </Screen>
   );
 }
@@ -466,4 +555,19 @@ const styles = StyleSheet.create({
     letterSpacing: 4,
   },
   mono: { fontFamily: fonts.ui },
+  countryButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingBottom: 4,
+  },
+  countryRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 16,
+    paddingVertical: 13,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.edge,
+  },
 });
