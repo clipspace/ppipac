@@ -742,11 +742,13 @@ selection still passes 87.
 ### 0.4.14: no password on launch, and a faster KDF
 
 - **Why signing in took so long.** The vault key used Argon2id at 64 MiB and
-  three passes in pure JavaScript: ~2.8 s per derivation on a desktop, more on
-  a phone, paid once on top of the server's own password hash. The cost is now
+  three passes in pure JavaScript: measured 2.1 s per unlock on this server,
+  more on a phone, paid once on top of the server's own password hash. The cost
+  is now
   OWASP's interactive baseline (19 MiB, two passes), and a successful unlock of
   an older vault re-wraps it and PUTs the result to `/auth/vault`, so every
-  device gets faster after one unlock. The endpoint only accepts a re-wrap while
+  device gets faster after one unlock (0.4 s here). The endpoint only accepts a
+  re-wrap while
   the vault is open, with the same verifier and secret source, so a stolen
   token cannot lock the owner out.
 - **No password on every launch.** After a successful unlock the DEK is sealed
@@ -758,9 +760,13 @@ selection still passes 87.
   the vault on a new device.
 - Quick PIN blobs made with the old cost are re-sealed after one successful
   PIN unlock.
-- Tests: client-core 35 (3 new), server 180 (1 new), mobile 115, typecheck
-  clean.
-- Version bumped to **0.4.14** (mobile versionCode 23).
+- Tests: client-core 35 (3 new), server 180 (1 new), web 150, mobile 115,
+  typecheck clean. A local end-to-end run registered a heavy vault, unlocked
+  it, re-wrapped to 19 MiB, replaced it (`200`), confirmed `423` while locked,
+  and opened the stored vault again with the same DEK.
+- Version bumped to **0.4.14** (mobile versionCode 23). APK sha256
+  `51fcfbc9…33d0`; published as `/downloads/ppipac-mobile-0.4.14-beta.apk`
+  with `required: true` (the launch-password fix only helps once installed).
 
 ### 0.4.13: voluntary updates via the manifest
 

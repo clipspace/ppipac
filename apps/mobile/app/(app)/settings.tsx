@@ -752,11 +752,13 @@ export default function SettingsScreen() {
 
             <Section title="Quick unlock">
               <AppText variant="body">
-                {quick?.auto
-                  ? quick?.device
-                    ? "Opens without asking — the vault key is saved on this device."
-                    : "Saves the vault key on this device after your next unlock."
-                  : "Off — the account password is needed after every lock."}
+                {quick === null
+                  ? "Checking this device…"
+                  : quick.auto
+                    ? quick.device
+                      ? "Opens without asking — the vault key is saved on this device."
+                      : "Saves the vault key on this device after your next unlock."
+                    : "Off — the account password is needed after every lock."}
               </AppText>
               <AppText variant="meta">
                 The vault key stays in the phone's keystore, protected by the device
@@ -767,7 +769,7 @@ export default function SettingsScreen() {
               </AppText>
               <TextButton
                 onPress={() => void toggleAutomaticUnlock()}
-                disabled={quickBusy !== null}
+                disabled={quick === null || quickBusy !== null}
                 color={quick?.auto ? colors.danger : colors.signal}
               >
                 {quickBusy === "device"
