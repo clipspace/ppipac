@@ -265,6 +265,13 @@ download and manifest come only from the configured ppipac server; nothing is
 fetched from a third-party update service. Expo Go and the web preview cannot
 replace themselves and skip the check entirely.
 
+Self-update is enabled when the app runs a production Android bundle with the
+real package id (`dev.ppipac.mobile`) and a package id other than Expo Go's.
+It deliberately does not read `Constants.executionEnvironment`: expo-constants
+hard-codes that to `bare` for Android builds without `expo-updates`, which
+silently disabled updates in every released APK before 0.4.9. Settings → Updates
+shows the running build and a link to `<server>/dl` as a manual fallback.
+
 The project enables the New Architecture (`newArchEnabled`) because Reanimated 4
 requires it. For testing against a local `http://` server, the generated release
 manifest must allow cleartext traffic (the test build script patches

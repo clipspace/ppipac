@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import {
   Alert,
+  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -30,6 +31,7 @@ import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { TranslationFeedback } from "@/components/translation-feedback";
 import { api, isMissingEndpoint } from "@/lib/api";
+import { currentBuildNumber } from "@/lib/app-update";
 import { useAuth } from "@/lib/auth";
 import { accountStatusLabel } from "@/lib/beta";
 import { formatFullTimestamp, formatPhone } from "@/lib/format";
@@ -172,6 +174,7 @@ export default function SettingsScreen() {
   const [preferencesUnavailable, setPreferencesUnavailable] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -204,6 +207,21 @@ export default function SettingsScreen() {
   }, [realtime.phase]);
 
   const version = Constants.expoConfig?.version ?? "0.1.0";
+  const build = currentBuildNumber();
+
+  async function openDownloads() {
+    const base = auth.serverUrl?.replace(/\/+$/, "");
+    if (!base) {
+      setUpdateError("Set the server address first.");
+      return;
+    }
+    try {
+      setUpdateError(null);
+      await Linking.openURL(`${base}/dl`);
+    } catch {
+      setUpdateError("Could not open a browser for the download link.");
+    }
+  }
   const plain = auth.storageMode === "plain";
 
   function confirmSignOut() {
@@ -603,6 +621,9 @@ export default function SettingsScreen() {
           <TextButton onPress={() => router.push("/(app)/rules")}>
             Manage rules
           </TextButton>
+          <TextButton onPress={() => router.push("/(app)/saved")}>
+            Saved messages
+          </TextButton>
         </Section>
 
         <Section title={t("nav.later")}>
@@ -633,6 +654,28 @@ export default function SettingsScreen() {
             Locking removes message bodies from that cache.
           </AppText>
           <TextButton onPress={() => void realtime.syncNow()}>Sync now</TextButton>
+        </Section>
+
+        <Rule />
+
+        <Section title="Updates">
+          <AppText variant="body">
+            {build > 0 ? `ppipac ${version} (build ${build})` : `ppipac ${version}`}
+          </AppText>
+          <AppText variant="meta">
+            At launch the app asks this server for a newer build and opens the
+            Android installer when one exists. If that did not happen, download
+            the APK here and install it over this copy; your session stays
+            signed in.
+          </AppText>
+          {updateError ? (
+            <AppText variant="micro" color={colors.danger}>
+              {updateError}
+            </AppText>
+          ) : null}
+          <TextButton onPress={() => void openDownloads()}>
+            Open the download page
+          </TextButton>
         </Section>
 
         <Rule />

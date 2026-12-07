@@ -1,4 +1,4 @@
-import Constants, { ExecutionEnvironment } from "expo-constants";
+import Constants from "expo-constants";
 import * as Application from "expo-application";
 import { File } from "expo-file-system";
 import * as FileSystem from "expo-file-system/legacy";
@@ -11,6 +11,7 @@ import {
   selectUpdate,
   type MobileUpdate,
 } from "./update-manifest";
+import { shouldSelfUpdate } from "./update-target";
 
 /**
  * Self-update for the Android APK.
@@ -26,10 +27,11 @@ import {
 export type { MobileUpdate } from "./update-manifest";
 
 export function isStandaloneAndroid(): boolean {
-  return (
-    Platform.OS === "android" &&
-    Constants.executionEnvironment === ExecutionEnvironment.Standalone
-  );
+  return shouldSelfUpdate({
+    platform: Platform.OS,
+    dev: typeof __DEV__ === "undefined" ? undefined : __DEV__,
+    applicationId: Application.applicationId,
+  });
 }
 
 export function currentBuildNumber(): number {
