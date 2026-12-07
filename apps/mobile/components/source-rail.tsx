@@ -2,8 +2,7 @@ import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 
 import { accountStatusLabel, accountsForSource, sourceLabel } from "@/lib/beta";
 import { AppText } from "@/components/ui/app-text";
-import { TextButton } from "@/components/ui/button";
-import { colors, fonts, layout } from "@/lib/theme";
+import { colors, fonts } from "@/lib/theme";
 import type { BridgeAccount, ChatSource } from "@/lib/types";
 
 interface SourceRailProps {
@@ -13,7 +12,6 @@ interface SourceRailProps {
   accounts: BridgeAccount[];
   activeAccountId: string | "all";
   onSelectAccount: (accountId: string | "all") => void;
-  onManage: () => void;
 }
 
 export function SourceRail({
@@ -23,7 +21,6 @@ export function SourceRail({
   accounts,
   activeAccountId,
   onSelectAccount,
-  onManage,
 }: SourceRailProps) {
   const visibleAccounts = accountsForSource(accounts, activeSource);
 
@@ -50,7 +47,7 @@ export function SourceRail({
         ))}
       </ScrollView>
 
-      {accounts.length > 0 || activeSource !== "all" ? (
+      {visibleAccounts.length > 1 ? (
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -71,17 +68,8 @@ export function SourceRail({
               onPress={() => onSelectAccount(account.id)}
             />
           ))}
-          <TextButton onPress={onManage} color={colors.moss} style={styles.manage}>
-            {accounts.length > 0 ? "Manage" : "Connect"}
-          </TextButton>
         </ScrollView>
-      ) : (
-        <View style={styles.connectRow}>
-          <TextButton onPress={onManage} color={colors.moss}>
-            Connect another source
-          </TextButton>
-        </View>
-      )}
+      ) : null}
     </View>
   );
 }
@@ -167,23 +155,29 @@ function AccountChip({
 const styles = StyleSheet.create({
   root: { gap: 0 },
   rail: {
-    gap: 18,
-    paddingHorizontal: 20,
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingTop: 8,
     alignItems: "center",
   },
   chip: {
-    minHeight: 40,
+    minHeight: 30,
+    paddingHorizontal: 11,
     justifyContent: "center",
-    borderBottomWidth: 2,
-    borderBottomColor: "transparent",
+    borderRadius: 15,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.rule,
   },
-  chipActive: { borderBottomColor: colors.ink },
+  chipActive: {
+    borderColor: colors.edge,
+    backgroundColor: colors.wash,
+  },
   chipText: { fontSize: 13, lineHeight: 18 },
   chipTextActive: { fontFamily: fonts.uiMedium },
   accounts: {
-    gap: 10,
-    paddingHorizontal: 20,
-    paddingTop: 2,
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingTop: 6,
     paddingBottom: 2,
     alignItems: "center",
   },
@@ -191,11 +185,11 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    minHeight: 30,
-    paddingHorizontal: 8,
+    minHeight: 28,
+    paddingHorizontal: 10,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.rule,
-    borderRadius: 2,
+    borderRadius: 14,
   },
   accountChipActive: {
     borderColor: colors.edge,
@@ -205,10 +199,4 @@ const styles = StyleSheet.create({
   dotOn: { backgroundColor: colors.ink, borderColor: colors.ink },
   dotOff: { backgroundColor: colors.transparent, borderColor: colors.moss },
   dotAttention: { backgroundColor: colors.signal, borderColor: colors.signal },
-  connectRow: {
-    paddingHorizontal: 20,
-    minHeight: layout.touch,
-    justifyContent: "center",
-  },
-  manage: { paddingLeft: 4, minHeight: 30 },
 });

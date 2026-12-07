@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Pressable,
   RefreshControl,
+  ScrollView,
   StyleSheet,
   TextInput,
   View,
@@ -14,7 +15,6 @@ import { ChatRowItem } from "@/components/chat-row";
 import { DirectSheet } from "@/components/direct-sheet";
 import { ScheduleSheet } from "@/components/schedule-sheet";
 import { SourceRail } from "@/components/source-rail";
-import { StatusStrip } from "@/components/status-sheet";
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -259,49 +259,101 @@ export default function ChatListScreen() {
 
   const header = (
     <View style={styles.header}>
-      <View style={styles.titleRow}>
-        <AppText variant="title">{t("nav.conversations")}</AppText>
-        <IconButton
-          icon="search"
-          label={t("chat.searchAllMessages")}
+      <View style={styles.searchPill}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("chat.searchAllMessages")}
+          accessibilityHint="Opens full message search"
           onPress={() => router.push("/(app)/search")}
+          hitSlop={8}
+          style={styles.searchGlyph}
+        >
+          <Icon name="search" size={18} color={colors.moss} />
+        </Pressable>
+        <TextInput
+          value={query}
+          onChangeText={setQuery}
+          placeholder={t("chat.searchPlaceholder")}
+          placeholderTextColor={colors.moss}
+          accessibilityLabel={t("chat.searchPlaceholder")}
+          autoCapitalize="none"
+          autoCorrect={false}
+          returnKeyType="search"
+          selectionColor={colors.signal}
+          style={styles.searchInput}
         />
-        <IconButton
-          icon="clock"
-          label={t("nav.scheduled")}
-          onPress={() => router.push("/(app)/scheduled")}
-        />
-        <IconButton
-          icon="star"
-          label={t("nav.saved")}
-          onPress={() => router.push("/(app)/saved")}
-        />
+        {query.length > 0 ? (
+          <IconButton
+            icon="close"
+            label={t("chat.clearSearch")}
+            size={16}
+            color={colors.moss}
+            onPress={() => setQuery("")}
+            style={styles.searchButton}
+          />
+        ) : null}
         <IconButton
           icon="settings"
           label={t("nav.settings")}
+          size={19}
+          color={colors.moss}
           onPress={() => router.push("/(app)/settings")}
+          style={styles.searchButton}
         />
       </View>
-      {unreadTotal > 0 ? (
-        <AppText variant="micro" style={styles.unreadTotal} accessibilityLiveRegion="polite">
-          {t("chat.unread", { count: unreadTotal })}
-        </AppText>
+
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.filters}
+        accessibilityRole="tablist"
+      >
+        {(["all", "unread", "archived", "starred", "snoozed"] as const).map((value) => {
+          const active = filter === value;
+          const badge =
+            value === "unread" ? unreadTotal : value === "snoozed" ? snoozedTotal : 0;
+          return (
+            <Pressable
+              key={value}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: active }}
+              onPress={() => setFilter(value)}
+              style={({ pressed }) => [
+                styles.filter,
+                active ? styles.filterActive : null,
+                pressed ? { opacity: 0.7 } : null,
+              ]}
+            >
+              <AppText
+                variant="body"
+                color={active ? colors.paper : colors.moss}
+                style={styles.filterLabel}
+              >
+                {t(FILTER_LABELS[value])}
+              </AppText>
+              {badge > 0 ? (
+                <AppText variant="micro" color={active ? colors.paper : colors.signal}>
+                  {badge}
+                </AppText>
+              ) : null}
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+
+      {availableSources.length > 1 ? (
+        <SourceRail
+          sources={availableSources}
+          activeSource={sourceFilter}
+          onSelectSource={(source) => {
+            setSourceFilter(source);
+            setAccountFilter("all");
+          }}
+          accounts={accounts}
+          activeAccountId={accountFilter}
+          onSelectAccount={setAccountFilter}
+        />
       ) : null}
-
-      <StatusStrip />
-
-      <SourceRail
-        sources={availableSources}
-        activeSource={sourceFilter}
-        onSelectSource={(source) => {
-          setSourceFilter(source);
-          setAccountFilter("all");
-        }}
-        accounts={accounts}
-        activeAccountId={accountFilter}
-        onSelectAccount={setAccountFilter}
-        onManage={() => router.push("/(app)/accounts")}
-      />
 
       {bridgeDown ? (
         <View style={styles.bridgeNotice}>
@@ -339,79 +391,6 @@ export default function ChatListScreen() {
           </Notice>
         </View>
       ) : null}
-
-      <View style={styles.searchRow}>
-        <Icon name="search" size={17} color={colors.moss} />
-        <TextInput
-          value={query}
-          onChangeText={setQuery}
-          placeholder={t("chat.searchPlaceholder")}
-          placeholderTextColor={colors.moss}
-          accessibilityLabel={t("chat.searchPlaceholder")}
-          autoCapitalize="none"
-          autoCorrect={false}
-          returnKeyType="search"
-          clearButtonMode="while-editing"
-          selectionColor={colors.signal}
-          style={styles.searchInput}
-        />
-        <IconButton
-          icon="chat"
-          label={t("chat.newDirect")}
-          size={18}
-          color={colors.moss}
-          onPress={() => setDirectOpen(true)}
-          style={styles.clear}
-        />
-        {query.length > 0 ? (
-          <IconButton
-            icon="close"
-            label={t("chat.clearSearch")}
-            size={15}
-            color={colors.moss}
-            onPress={() => setQuery("")}
-            style={styles.clear}
-          />
-        ) : null}
-      </View>
-
-      <View style={styles.filters} accessibilityRole="tablist">
-        {(["all", "unread", "archived", "starred", "snoozed"] as const).map((value) => {
-          const active = filter === value;
-          return (
-            <Pressable
-              key={value}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: active }}
-              onPress={() => setFilter(value)}
-              style={({ pressed }) => [
-                styles.filter,
-                active ? styles.filterActive : null,
-                pressed ? { opacity: 0.6 } : null,
-              ]}
-            >
-              <AppText
-                variant="body"
-                color={active ? colors.ink : colors.moss}
-                style={styles.filterLabel}
-              >
-                {t(FILTER_LABELS[value])}
-              </AppText>
-              {value === "unread" && unreadTotal > 0 ? (
-                <AppText variant="micro" color={colors.signal}>
-                  {unreadTotal}
-                </AppText>
-              ) : null}
-              {value === "snoozed" && snoozedTotal > 0 ? (
-                <AppText variant="micro" color={colors.moss}>
-                  {snoozedTotal}
-                </AppText>
-              ) : null}
-            </Pressable>
-          );
-        })}
-      </View>
-      <Rule />
     </View>
   );
 
@@ -522,12 +501,13 @@ export default function ChatListScreen() {
               pinned={Boolean(local.pinned)}
               draft={drafts[item.chat.id] ?? ""}
               labels={local.labels ?? []}
+              showSource={availableSources.length > 1}
             />
           );
         }}
         ItemSeparatorComponent={Separator}
         ListEmptyComponent={empty}
-        contentContainerStyle={{ paddingBottom: insets.bottom + 20 }}
+        contentContainerStyle={{ paddingBottom: insets.bottom + 96 }}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -640,6 +620,19 @@ export default function ChatListScreen() {
           if (row) void snooze(row, at);
         }}
       />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("chat.newDirect")}
+        onPress={() => setDirectOpen(true)}
+        style={({ pressed }) => [
+          styles.fab,
+          { bottom: insets.bottom + 20 },
+          pressed ? { opacity: 0.8 } : null,
+        ]}
+      >
+        <Icon name="chat" size={22} color={colors.paper} />
+      </Pressable>
+
       <DirectSheet
         visible={directOpen}
         onClose={() => setDirectOpen(false)}
@@ -652,43 +645,43 @@ export default function ChatListScreen() {
 const styles = StyleSheet.create({
   header: {
     backgroundColor: colors.paper,
-    paddingTop: 8,
-    gap: 2,
+    paddingTop: 6,
+    paddingBottom: 4,
   },
-  titleRow: {
+  searchPill: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    paddingLeft: 20,
-    paddingRight: 12,
-    minHeight: 52,
+    gap: 6,
+    marginHorizontal: 16,
+    paddingLeft: 14,
+    paddingRight: 6,
+    minHeight: 48,
+    borderRadius: 24,
+    backgroundColor: colors.paperSunk,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.rule,
   },
-  unreadTotal: { paddingHorizontal: 20, paddingBottom: 2 },
-  bridgeNotice: { paddingHorizontal: 20, paddingBottom: 8 },
-  searchRow: {
-    flexDirection: "row",
+  searchGlyph: {
+    width: 26,
+    height: 32,
     alignItems: "center",
-    gap: 9,
-    marginHorizontal: 20,
-    marginTop: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.edge,
+    justifyContent: "center",
   },
   searchInput: {
     flex: 1,
-    minHeight: 44,
-    paddingVertical: 9,
+    paddingVertical: 10,
     color: colors.ink,
     fontFamily: fonts.ui,
     fontSize: 15,
   },
-  clear: { width: 36, height: 36 },
+  searchButton: { width: 36, height: 36 },
+  bridgeNotice: { paddingHorizontal: 16, paddingTop: 8 },
   filters: {
     flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 16,
-    paddingHorizontal: 20,
-    marginTop: 2,
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 2,
   },
   actionRow: {
     flexDirection: "row",
@@ -698,15 +691,32 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   filter: {
-    minHeight: 44,
+    minHeight: 36,
     flexDirection: "row",
     alignItems: "center",
+    justifyContent: "center",
     gap: 6,
-    borderBottomWidth: 2,
-    borderBottomColor: "transparent",
+    paddingHorizontal: 14,
+    borderRadius: 18,
+    backgroundColor: colors.paperSunk,
   },
-  filterLabel: { paddingTop: 2 },
-  filterActive: { borderBottomColor: colors.ink },
+  filterLabel: { fontSize: 14, lineHeight: 18 },
+  filterActive: { backgroundColor: colors.signal },
+  fab: {
+    position: "absolute",
+    right: 18,
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: colors.signal,
+    alignItems: "center",
+    justifyContent: "center",
+    elevation: 4,
+    shadowColor: "#000",
+    shadowOpacity: 0.35,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+  },
   separator: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: colors.rule,

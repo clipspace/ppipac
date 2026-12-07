@@ -1,8 +1,7 @@
 import { memo, useCallback } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
-import type { ChatRow } from "@/lib/types";
-import { sourceLabel } from "@/lib/beta";
+import type { ChatRow, ChatSource } from "@/lib/types";
 import { chatPreview, formatRelativeTime, initials, truncate } from "@/lib/format";
 import { formatDueTime, isSnoozed } from "@/lib/scheduling";
 import { colors, fonts } from "@/lib/theme";
@@ -18,7 +17,21 @@ interface ChatRowItemProps {
   pinned?: boolean;
   draft?: string;
   labels?: string[];
+  /** Show the network's corner tag; off when the inbox is filtered to one. */
+  showSource?: boolean;
 }
+
+/** Two letters stand in for a network logo without shipping brand assets. */
+const SOURCE_TAG: Record<ChatSource, string> = {
+  whatsapp: "WA",
+  telegram: "TG",
+  discord: "DC",
+  slack: "SL",
+  matrix: "MX",
+  instagram: "IG",
+  facebook: "FB",
+  local: "PP",
+};
 
 export const ChatRowItem = memo(function ChatRowItem({
   row,
@@ -29,6 +42,7 @@ export const ChatRowItem = memo(function ChatRowItem({
   pinned = false,
   draft = "",
   labels = [],
+  showSource = false,
 }: ChatRowItemProps) {
   const { chat, last_message } = row;
   const unread = chat.unread_count > 0;
@@ -37,10 +51,8 @@ export const ChatRowItem = memo(function ChatRowItem({
     ? truncate(`Draft: ${draft}`, 90)
     : truncate(chatPreview(chat.last_message_preview, last_message), 90);
   const time = formatRelativeTime(chat.last_message_at ?? last_message?.timestamp ?? "");
-  const source = sourceLabel(chat.source);
   const context = [
-    source,
-    accountName ?? (chat.account_id ? "Account" : null),
+    accountName ?? null,
     chat.kind === "channel" ? "Channel" : null,
     chat.archived ? "Archived" : null,
     chat.muted ? "Muted" : null,
@@ -59,14 +71,21 @@ export const ChatRowItem = memo(function ChatRowItem({
       onLongPress={onLongPress ? () => onLongPress(row) : undefined}
       delayLongPress={350}
       accessibilityRole="button"
-      accessibilityLabel={`${chat.title}. ${context}. ${preview}.${time ? ` ${time}.` : ""}${
+      accessibilityLabel={`${chat.title}.${context ? ` ${context}.` : ""} ${preview}.${time ? ` ${time}.` : ""}${
         unread ? ` ${chat.unread_count} unread.` : ""
       }${starred ? " Starred." : ""}`}
       accessibilityHint={onLongPress ? "Opens this conversation. Long press for actions." : "Opens this conversation"}
       style={({ pressed }) => [styles.row, pressed ? styles.pressed : null]}
     >
-      <View style={styles.avatar} accessibilityElementsHidden importantForAccessibility="no">
-        <AppText style={styles.initials}>{initials(chat.title)}</AppText>
+      <View style={styles.avatarWrap} accessibilityElementsHidden importantForAccessibility="no">
+        <View style={styles.avatar}>
+          <AppText style={styles.initials}>{initials(chat.title)}</AppText>
+        </View>
+        {showSource ? (
+          <View style={styles.sourceTag}>
+            <AppText style={styles.sourceTagText}>{SOURCE_TAG[chat.source]}</AppText>
+          </View>
+        ) : null}
       </View>
 
       <View style={styles.body}>
@@ -79,6 +98,7 @@ export const ChatRowItem = memo(function ChatRowItem({
             {chat.title}
           </AppText>
           {pinned ? <Icon name="pin" size={12} color={colors.moss} /> : null}
+          {snoozed ? <Icon name="clock" size={12} color={colors.signal} /> : null}
           {starred ? <Icon name="star" size={12} color={colors.signal} /> : null}
           {time ? (
             <AppText variant="micro" style={styles.time} numberOfLines={1}>
@@ -88,57 +108,24 @@ export const ChatRowItem = memo(function ChatRowItem({
         </View>
 
         <View style={styles.bottom}>
-          <View style={styles.previewWrap}>
+          <AppText
+            variant="meta"
+            numberOfLines={1}
+            style={[styles.preview, draft ? styles.draft : null]}
+          >
+            {preview}
+          </AppText>
+          {labels.slice(0, 2).map((label) => (
             <AppText
-              variant="meta"
+              key={label}
+              variant="micro"
+              color={colors.signal}
               numberOfLines={1}
-              style={[styles.preview, draft ? styles.draft : null]}
+              style={styles.label}
             >
-              {preview}
+              {label}
             </AppText>
-            <View style={styles.badges}>
-              <View style={styles.sourceBadge}>
-                <AppText variant="micro" color={colors.ink} style={styles.sourceText}>
-                  {source}
-                </AppText>
-              </View>
-              {accountName ? (
-                <AppText variant="micro" style={styles.badgeText} numberOfLines={1}>
-                  {accountName}
-                </AppText>
-              ) : null}
-              {chat.kind === "channel" ? (
-                <AppText variant="micro" style={styles.badgeText}>
-                  Channel
-                </AppText>
-              ) : null}
-              {chat.archived ? (
-                <AppText variant="micro" style={styles.badgeText}>
-                  Archived
-                </AppText>
-              ) : null}
-              {chat.muted ? (
-                <AppText variant="micro" style={styles.badgeText}>
-                  Muted
-                </AppText>
-              ) : null}
-              {snoozed && chat.snoozed_until ? (
-                <AppText variant="micro" color={colors.signal} style={styles.badgeText}>
-                  Snoozed
-                </AppText>
-              ) : null}
-              {labels.slice(0, 3).map((label) => (
-                <AppText
-                  key={label}
-                  variant="micro"
-                  color={colors.signal}
-                  style={styles.badgeText}
-                >
-                  {label}
-                </AppText>
-              ))}
-            </View>
-          </View>
+          ))}
           {unread ? (
             <View
               style={styles.unread}
@@ -160,60 +147,74 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 13,
-    paddingHorizontal: 20,
-    paddingVertical: 13,
-    minHeight: 76,
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 11,
+    minHeight: 72,
     backgroundColor: colors.paperSunk,
   },
   pressed: { backgroundColor: colors.wash },
+  avatarWrap: {
+    width: 44,
+    height: 44,
+  },
   avatar: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    borderWidth: 1,
-    borderColor: colors.rule,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: colors.paper,
+    backgroundColor: colors.wash,
   },
   initials: {
     fontFamily: fonts.uiMedium,
-    fontSize: 13,
-    lineHeight: 16,
+    fontSize: 14,
+    lineHeight: 18,
     color: colors.moss,
   },
-  body: { flex: 1, gap: 3, minWidth: 0 },
-  top: { flexDirection: "row", alignItems: "center", gap: 6 },
-  title: { flex: 1, fontFamily: fonts.ui, fontSize: 15, lineHeight: 20 },
-  titleUnread: { fontFamily: fonts.uiSemibold },
-  time: { flexShrink: 0 },
-  bottom: { flexDirection: "row", alignItems: "center", gap: 10 },
-  previewWrap: { flex: 1, minWidth: 0, gap: 2 },
-  preview: { fontSize: 13, lineHeight: 18 },
-  draft: { color: colors.signal },
-  badges: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
-  sourceBadge: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.rule,
-    paddingHorizontal: 4,
-    paddingVertical: 0,
+  sourceTag: {
+    position: "absolute",
+    right: -2,
+    bottom: -2,
+    minWidth: 18,
+    height: 18,
+    paddingHorizontal: 3,
+    borderRadius: 9,
+    borderWidth: 2,
+    borderColor: colors.paperSunk,
+    backgroundColor: colors.edge,
+    alignItems: "center",
+    justifyContent: "center",
   },
-  sourceText: { fontSize: 10, lineHeight: 14 },
-  badgeText: { fontSize: 10.5, lineHeight: 14 },
+  sourceTagText: {
+    fontFamily: fonts.uiSemibold,
+    fontSize: 9,
+    lineHeight: 11,
+    letterSpacing: 0.2,
+    color: colors.paper,
+  },
+  body: { flex: 1, gap: 4, minWidth: 0 },
+  top: { flexDirection: "row", alignItems: "center", gap: 5 },
+  title: { flex: 1, fontFamily: fonts.ui, fontSize: 16, lineHeight: 21 },
+  titleUnread: { fontFamily: fonts.uiSemibold },
+  time: { flexShrink: 0, marginLeft: 2 },
+  bottom: { flexDirection: "row", alignItems: "center", gap: 8 },
+  preview: { flex: 1, minWidth: 0, fontSize: 13.5, lineHeight: 18 },
+  draft: { color: colors.signal },
+  label: { flexShrink: 0, fontSize: 10.5, lineHeight: 14 },
   unread: {
-    minWidth: 20,
-    height: 20,
-    paddingHorizontal: 5,
+    minWidth: 21,
+    height: 21,
+    paddingHorizontal: 6,
     backgroundColor: colors.signal,
     alignItems: "center",
     justifyContent: "center",
-    borderRadius: 2,
+    borderRadius: 11,
   },
   unreadText: {
     fontFamily: fonts.uiSemibold,
     fontSize: 11,
-    lineHeight: 14,
+    lineHeight: 15,
     color: colors.paper,
   },
 });
