@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AuthenticationCreds } from "@whiskeysockets/baileys";
+import type { AuthenticationCreds } from "baileys";
 
 import { clearUnregisteredIdentity } from "../src/whatsapp/baileys.js";
 
@@ -22,11 +22,21 @@ describe("clearUnregisteredIdentity", () => {
     expect(state.pairingCode).toBeUndefined();
   });
 
-  it("keeps a registered device's identity", () => {
+  it("keeps a device paired by the 8-character code", () => {
     const state = creds({
       registered: true,
       me: { id: "420792266256@s.whatsapp.net", name: "ppipac" },
       pairingCode: "ABCD1234",
+    });
+    expect(clearUnregisteredIdentity(state)).toBe(false);
+    expect(state.me?.id).toBe("420792266256@s.whatsapp.net");
+  });
+
+  it("keeps a device paired by QR, which never sets `registered`", () => {
+    const state = creds({
+      registered: false,
+      me: { id: "420792266256@s.whatsapp.net", name: "ppipac" },
+      account: {} as AuthenticationCreds["account"],
     });
     expect(clearUnregisteredIdentity(state)).toBe(false);
     expect(state.me?.id).toBe("420792266256@s.whatsapp.net");

@@ -4,7 +4,8 @@ Internal sidecar that owns the WhatsApp connection. It speaks to the ppipac
 server over loopback HTTP and is never exposed to browsers.
 
 - Runtime: Node.js 20.19, TypeScript strict, Fastify 5
-- WhatsApp client: [`baileys@7.0.0`](https://github.com/WhiskeySockets/Baileys)
+- WhatsApp client: [`baileys@7.1.1`](https://github.com/WhiskeySockets/Baileys)
+  plus `patches/baileys+7.1.1.patch` (pairing fixes, see below)
 - Bind address: `127.0.0.1` only (`BRIDGE_BIND_ADDR`)
 - Auth: every `/sessions/*` route requires `x-bridge-token: $BRIDGE_TOKEN`
   (constant-time comparison; all session routes fail closed when the token is
@@ -63,6 +64,35 @@ Errors use `{ "error": { "code": "…", "message": "…" } }`; JSON bodies are
 limited to 2 MiB. Errors include `unsupported_capability` (409) for actions
 WhatsApp does not expose to a linked device. Request bodies, message content,
 credentials, and tokens are never logged.
+
+## Pairing by phone number
+
+`start` takes an optional `phone_number` (E.164 digits). The bridge waits for
+the first `qr` connection update — the earliest point where the socket can carry
+a node — and then calls `requestPairingCode`, exposing the result as a
+`pairing_code` event. On the phone: **Linked devices → Link a device → Link with
+phone number instead**.
+
+`patches/baileys+7.1.1.patch` (applied by `patch-package` from the root
+`postinstall`) fixes four upstream bugs that make this flow fail with
+*"Couldn't link device"*:
+
+1. `link_code_pairing_nonce` was the string `'0'` (byte `0x30`); WhatsApp Web
+   sends one NUL byte. The phone rejects the wrong nonce.
+2. The first `link_code_companion_reg` notification has no stage and no crypto
+   fields; reading them threw *Invalid buffer* before the real `primary_hello`
+   notification arrived.
+3. `requestPairingCode` used `sendNode`, so a refused request (bad number, rate
+   limit) still returned a code that could never link. It now awaits the IQ
+   answer and rejects, and the bridge surfaces the reason instead of a dead code.
+4. `companion_platform_id` is derived from the Baileys browser name; a brand
+   name maps to `OTHER_WEB_CLIENT` (9), which WhatsApp refuses. The bridge
+   therefore uses `Browsers.ubuntu("Chrome")` (id 1).
+
+The bridge also treats close code `515` as *restart required* (reconnect with
+the fresh credentials), not as a failed pairing, and keeps a QR-paired identity:
+only the code flow sets `creds.registered`, so `creds.account` marks a completed
+pairing when deciding whether a stored `me` is a leftover.
 
 ## URL allowlist
 

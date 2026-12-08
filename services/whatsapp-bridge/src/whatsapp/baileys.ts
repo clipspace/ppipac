@@ -249,7 +249,11 @@ class BaileysSession implements WhatsAppSession {
     const sock = makeWASocket({
       auth,
       printQRInTerminal: false,
-      browser: Browsers.ubuntu("ppipac"),
+      // `companion_platform_id` is derived from `browser[1]` by Baileys and
+      // must be a real browser type (Chrome=1 … Safari=6). A brand name such
+      // as "ppipac" maps to OTHER_WEB_CLIENT (9) and WhatsApp refuses the
+      // pairing request.
+      browser: Browsers.ubuntu("Chrome"),
       syncFullHistory: true,
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: false,
@@ -280,9 +284,10 @@ class BaileysSession implements WhatsAppSession {
     // the first `qr` update is the earliest guaranteed sign of that. Calling
     // `requestPairingCode` right after `makeWASocket` fails with
     // "Connection Closed" on a server uplink.
-    this.pairingPhone = auth.creds.registered
-      ? null
-      : (options.phoneNumber?.replace(/\D/g, "") ?? "");
+    this.pairingPhone =
+      auth.creds.registered || auth.creds.account !== undefined
+        ? null
+        : (options.phoneNumber?.replace(/\D/g, "") ?? "");
     this.pairingRequested = false;
     if (this.pairingPhone === "") this.pairingPhone = null;
 
@@ -891,6 +896,10 @@ class BaileysSession implements WhatsAppSession {
       this.resetUnpairedIdentity();
       const statusCode = disconnectStatusCode(update.lastDisconnect?.error);
       const loggedOut = statusCode === DisconnectReason.loggedOut;
+      // 515 is WhatsApp saying "you are paired, reconnect with the new
+      // credentials". Treating it as an error would make a successful pairing
+      // look like a failure and leave the phone on "Couldn't link device".
+      const restarting = statusCode === DisconnectReason.restartRequired;
       const error = loggedOut
         ? "WhatsApp logged out"
         : disconnectMessage(update.lastDisconnect?.error);
@@ -899,7 +908,7 @@ class BaileysSession implements WhatsAppSession {
       if (loggedOut) await this.wipeCreds();
       this.setStatus({
         state: loggedOut ? "error" : "disconnected",
-        last_error: error,
+        last_error: restarting ? null : error,
       });
       this.context.callbacks.onDisconnect({ loggedOut, error });
     }
@@ -908,8 +917,9 @@ class BaileysSession implements WhatsAppSession {
   /**
    * Ask WhatsApp for an 8-character code, the flow Baileys documents for
    * "Link with phone number". Called from the first `qr` update because that
-   * is the first moment the socket can carry a node; a couple of retries
-   * cover a flaky uplink, and only the final failure is surfaced.
+   * is the first moment the socket can carry a node. `requestPairingCode` now
+   * waits for WhatsApp's answer, so a refusal is a real error instead of a
+   * code that was never registered.
    */
   private async requestPairingCode(phone: string): Promise<void> {
     const sock = this.sock;
@@ -920,12 +930,15 @@ class BaileysSession implements WhatsAppSession {
     }
     let code: string | null = null;
     let failure: unknown = null;
-    for (let attempt = 0; attempt < 4 && code === null; attempt += 1) {
+    for (let attempt = 0; attempt < 3 && code === null; attempt += 1) {
       if (this.sock !== sock) return;
       try {
         code = await sock.requestPairingCode(phone);
       } catch (error) {
         failure = error;
+        // Rate limits and bad requests get worse with retries; only a dropped
+        // frame is worth another try.
+        if (!isRetryablePairingError(error)) break;
         await delay(1_500);
       }
     }
@@ -949,12 +962,17 @@ class BaileysSession implements WhatsAppSession {
       return;
     }
     this.pairingPhone = null;
-    const message = safeErrorMessage(failure);
-    this.logger.warn({ error: message }, "pairing code request failed");
+    const statusCode = errorStatusCode(failure);
+    this.logger.warn(
+      { error: safeErrorMessage(failure), statusCode },
+      "pairing code request failed",
+    );
     this.setStatus({
       state: "pairing",
       last_error:
-        "WhatsApp did not return a pairing code. Scan the QR code instead.",
+        statusCode === 429
+          ? "WhatsApp is limiting pairing right now. Wait a few minutes, or scan the QR code."
+          : "WhatsApp did not accept the pairing code. Check the number, or scan the QR code.",
     });
   }
 
@@ -1948,13 +1966,16 @@ function buildMediaContent(
 
 /**
  * `me` and `pairingCode` exist only between a pairing request and the moment
- * the phone accepts the code. Without `registered` they are leftovers that
- * would be sent as a login.
+ * the phone accepts the code. Without a completed pairing they are leftovers
+ * that would be sent as a login.
+ *
+ * Baileys sets `registered` only for the pairing-code flow; a device paired by
+ * QR has `me` and `account` but `registered: false`. Deleting `me` there would
+ * throw away a working session on every restart, so `account` is the marker of
+ * a completed pairing.
  */
 export function clearUnregisteredIdentity(creds: AuthenticationCreds): boolean {
-  // A registered device needs `me` for every request; only an unregistered
-  // client treats it as a leftover.
-  if (creds.registered) return false;
+  if (creds.registered || creds.account !== undefined) return false;
   let changed = false;
   if (creds.me !== undefined) {
     delete creds.me;
@@ -2027,6 +2048,21 @@ function disconnectStatusCode(error: unknown): number | undefined {
 function disconnectMessage(error: unknown): string {
   if (error instanceof Error && error.message !== "") return error.message;
   return "WhatsApp connection closed";
+}
+
+/** Status code of an IQ/Boom failure, e.g. 400 or 429 from pairing. */
+function errorStatusCode(error: unknown): number | undefined {
+  return disconnectStatusCode(error);
+}
+
+/**
+ * A dropped frame or a server hiccup is worth retrying; a 4xx is WhatsApp
+ * saying no, and repeating it only burns the rate limit.
+ */
+function isRetryablePairingError(error: unknown): boolean {
+  const status = errorStatusCode(error);
+  if (status === undefined) return true;
+  return status === 408 || status === 428 || status >= 500;
 }
 
 // Keep the import meaningful for adapters that want normalized user ids.

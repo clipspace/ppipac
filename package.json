@@ -22,6 +22,10 @@
     "start:bridge": "npm run start --workspace @ppipac/whatsapp-bridge",
     "e2e": "./scripts/e2e.sh",
     "typecheck": "npm run build --workspace @ppipac/contracts && npm run typecheck --workspaces --if-present",
-    "clean": "npm run clean --workspaces --if-present"
+    "clean": "npm run clean --workspaces --if-present",
+    "postinstall": "patch-package"
+  },
+  "devDependencies": {
+    "patch-package": "^8.0.1"
   }
 }

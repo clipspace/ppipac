@@ -739,6 +739,32 @@ selection still passes 87.
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
 
+### 0.4.20a: WhatsApp pairing by phone number actually links
+
+- **“Couldn't link device. Check the phone number is correct.”** The code was
+  issued, the phone rejected it. Three upstream Baileys bugs, all present in
+  7.0.0 and 7.1.1:
+  - `link_code_pairing_nonce` was sent as the string `'0'` (`0x30`); WhatsApp
+    Web sends a single NUL byte and the phone rejects the mismatched nonce.
+  - The first `link_code_companion_reg` notification (sent before the code is
+    typed) has no stage and no crypto fields; reading them threw *Invalid
+    buffer* and killed the flow before the real `primary_hello` arrived.
+  - `requestPairingCode` used `sendNode`, so it returned a code even when
+    WhatsApp refused the request. It now uses `query` and rejects; the bridge
+    maps 429 to “WhatsApp is limiting pairing…” instead of a dead code.
+- **`companion_platform_id` must be a browser id.** Baileys derives it from the
+  browser name; `ppipac` mapped to `OTHER_WEB_CLIENT` (9), which WhatsApp
+  refuses. The bridge now reports `Browsers.ubuntu("Chrome")` (Chrome = 1).
+- **Close 515 is success, not failure.** After the phone accepts the code
+  WhatsApp closes the socket with “restart required”; the bridge now reconnects
+  without surfacing an error.
+- **QR-paired sessions are no longer unpaired on restart.** Baileys sets
+  `creds.registered` only for the code flow, so the cleanup that drops a
+  half-paired `me` now keys on `creds.account` instead.
+- Fixes live in `patches/baileys+7.1.1.patch`, applied by `patch-package` from
+  the root `postinstall`; `test/baileys-patch.test.ts` fails if the patch is
+  missing. Bridge 65 tests (4 new); typecheck clean.
+
 ### 0.4.20: updates that are 7 MB, not 116 MB
 
 - **Why the app seemed never to update itself.** `UpdateGate` checked only at
