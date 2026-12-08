@@ -739,6 +739,25 @@ selection still passes 87.
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
 
+### 0.4.19: guess the country from the phone, not the language
+
+- **A Czech phone with an English UI defaulted to `+1`.** The region came only
+  from the locale (`en-US` -> US), so the first field was wrong and the country
+  had to be searched by hand. `deviceRegion` now reads the time zone first
+  (`Europe/Prague` -> CZ, 60 zones mapped), because the network sets it
+  automatically and it matches where the phone actually is; the locale is the
+  fallback. Nothing is sent anywhere — no IP lookup, no permission.
+- **The country sheet hid behind the keyboard.** Android 15 draws edge to edge,
+  so the modal no longer shrinks when the keyboard opens. `Sheet` now wraps its
+  panel in a `KeyboardAvoidingView`, lets the panel shrink, and dismisses the
+  keyboard on drag, so the search field and the filtered list stay visible.
+- The bridge logs `pairing code issued` (number only, never the code), so a
+  successful request is distinguishable from one that silently did not happen.
+- Mobile **0.4.19**, versionCode 28. Tests: mobile 132 (4 new), bridge 61,
+  server 183, client-core 35, web 150; typechecks clean. APK sha256
+  `3c5bdbfb…f91b`, published as
+  `/downloads/ppipac-mobile-0.4.19-beta-3c5bdbfb.apk` (`required: true`).
+
 ### 0.4.18: repair the identity a failed pairing wrote
 
 - **Why "WhatsApp logged out" was permanent.** `requestPairingCode` writes

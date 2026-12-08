@@ -930,6 +930,12 @@ class BaileysSession implements WhatsAppSession {
       }
     }
     if (code !== null) {
+      // The code itself must never reach the log; the phone number and the
+      // fact that WhatsApp answered are enough to debug a pairing attempt.
+      this.logger.info(
+        { phone: toE164(phone) ?? phone },
+        "pairing code issued",
+      );
       this.context.callbacks.onPairingCode({
         code,
         phone_number: toE164(phone) ?? phone,

@@ -1,14 +1,16 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   COUNTRIES,
   countryForRegion,
   dialCodeForRegion,
   flagEmoji,
+  deviceRegion,
   nationalDigits,
   preferredRegion,
   regionFromLocale,
+  regionFromTimeZone,
   rememberRegion,
   toInternationalDigits,
 } from "./phone";
@@ -24,6 +26,45 @@ describe("regionFromLocale", () => {
   it("falls back to the instance's home region", () => {
     expect(regionFromLocale(undefined)).toBe("CZ");
     expect(regionFromLocale("cs")).toBe("CZ");
+  });
+});
+
+describe("regionFromTimeZone", () => {
+  it("maps the zones a phone reports to their country", () => {
+    expect(regionFromTimeZone("Europe/Prague")).toBe("CZ");
+    expect(regionFromTimeZone("Europe/Bratislava")).toBe("SK");
+    expect(regionFromTimeZone("Europe/Berlin")).toBe("DE");
+    expect(regionFromTimeZone("Europe/Kyiv")).toBe("UA");
+  });
+
+  it("accepts different capitalisation and rejects unknown zones", () => {
+    expect(regionFromTimeZone("europe/prague")).toBe("CZ");
+    expect(regionFromTimeZone("UTC")).toBeNull();
+    expect(regionFromTimeZone(undefined)).toBeNull();
+  });
+});
+
+describe("deviceRegion", () => {
+  it("prefers the time zone over an English locale", () => {
+    const spy = vi
+      .spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions")
+      .mockReturnValue({
+        locale: "en-US",
+        timeZone: "Europe/Prague",
+      } as Intl.ResolvedDateTimeFormatOptions);
+    expect(deviceRegion()).toBe("CZ");
+    spy.mockRestore();
+  });
+
+  it("falls back to the locale when the zone is not in the table", () => {
+    const spy = vi
+      .spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions")
+      .mockReturnValue({
+        locale: "en-US",
+        timeZone: "UTC",
+      } as Intl.ResolvedDateTimeFormatOptions);
+    expect(deviceRegion()).toBe("US");
+    spy.mockRestore();
   });
 });
 

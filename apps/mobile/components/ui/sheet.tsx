@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import {
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -109,38 +111,48 @@ export function Sheet({
       presentationStyle="overFullScreen"
     >
       <GestureHandlerRootView style={styles.root}>
-        <Animated.View style={[styles.backdrop, backdropStyle]} pointerEvents="none" />
-        {dismissible ? (
-          <Pressable
-            style={styles.backdropPress}
-            onPress={onClose}
-            accessibilityRole="button"
-            accessibilityLabel="Close sheet"
-          />
-        ) : (
-          <View style={styles.backdropPress} pointerEvents="auto" />
-        )}
-        <Animated.View
-          style={[styles.panel, { maxHeight: panelHeight }, panelStyle]}
-          accessibilityViewIsModal
-          accessibilityLabel="Sheet"
+        {/* Android 15 draws edge to edge, so the modal no longer shrinks with
+            the keyboard; lift the sheet ourselves or a search field and its
+            results stay behind the keys. iOS pads, Android changes height. */}
+        <KeyboardAvoidingView
+          style={styles.keyboard}
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          keyboardVerticalOffset={0}
         >
-          <GestureDetector gesture={pan}>
-            <View style={styles.dragArea}>
-              {dismissible ? <View style={styles.handle} /> : null}
-            </View>
-          </GestureDetector>
-          <ScrollView
-            contentContainerStyle={[
-              styles.content,
-              { paddingBottom: Math.max(insets.bottom, 16) + 20 },
-            ]}
-            showsVerticalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
+          <Animated.View style={[styles.backdrop, backdropStyle]} pointerEvents="none" />
+          {dismissible ? (
+            <Pressable
+              style={styles.backdropPress}
+              onPress={onClose}
+              accessibilityRole="button"
+              accessibilityLabel="Close sheet"
+            />
+          ) : (
+            <View style={styles.backdropPress} pointerEvents="auto" />
+          )}
+          <Animated.View
+            style={[styles.panel, { maxHeight: panelHeight }, panelStyle]}
+            accessibilityViewIsModal
+            accessibilityLabel="Sheet"
           >
-            {children}
-          </ScrollView>
-        </Animated.View>
+            <GestureDetector gesture={pan}>
+              <View style={styles.dragArea}>
+                {dismissible ? <View style={styles.handle} /> : null}
+              </View>
+            </GestureDetector>
+            <ScrollView
+              contentContainerStyle={[
+                styles.content,
+                { paddingBottom: Math.max(insets.bottom, 16) + 20 },
+              ]}
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+            >
+              {children}
+            </ScrollView>
+          </Animated.View>
+        </KeyboardAvoidingView>
       </GestureHandlerRootView>
     </Modal>
   );
@@ -151,6 +163,10 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: "flex-end",
     backgroundColor: "transparent",
+  },
+  keyboard: {
+    flex: 1,
+    justifyContent: "flex-end",
   },
   backdrop: {
     position: "absolute",
@@ -168,6 +184,8 @@ const styles = StyleSheet.create({
     bottom: 0,
   },
   panel: {
+    // Let the sheet shrink when the keyboard takes part of the screen.
+    flexShrink: 1,
     backgroundColor: colors.paper,
     borderTopLeftRadius: 16,
     borderTopRightRadius: 16,

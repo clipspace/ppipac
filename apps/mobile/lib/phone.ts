@@ -2,8 +2,9 @@
 /**
  * WhatsApp expects the full international number, but people type the number
  * the way they dial it at home. These helpers add the country code inferred
- * from the phone's locale, and the screen shows the resolved number before a
- * code is requested, so a wrong guess is visible and easy to fix.
+ * from where the phone is (its time zone) and, failing that, its locale. The
+ * screen shows the resolved number before a code is requested, so a wrong
+ * guess is visible and easy to fix.
  *
  * Nothing here is authoritative: WhatsApp still decides whether the number is
  * valid, and the UI always lets the person type "+…" themselves.
@@ -69,11 +70,80 @@ const DIAL_CODES: Record<string, string> = {
 };
 
 /**
- * The instance is run from Czechia, so an unknown locale falls back to +420.
- * A person elsewhere sees the guessed number in the field hint and can type
- * "+" to override it.
+ * The instance is run from Czechia, so an unknown device falls back to +420.
+ * A person elsewhere sees the guessed number in the field hint and can pick
+ * their country from the list.
  */
 const DEFAULT_REGION = "CZ";
+
+/**
+ * Where the phone is says more about the number than the language it is set
+ * to: a Czech number on a phone switched to English still lives in Prague.
+ * Time zones are set automatically from the mobile network, so this catches
+ * the same thing an IP lookup would, without sending the address anywhere.
+ */
+const TIMEZONE_REGIONS: Record<string, string> = {
+  "Africa/Cairo": "EG",
+  "Africa/Johannesburg": "ZA",
+  "America/Argentina/Buenos_Aires": "AR",
+  "America/Chicago": "US",
+  "America/Denver": "US",
+  "America/Los_Angeles": "US",
+  "America/Mexico_City": "MX",
+  "America/New_York": "US",
+  "America/Sao_Paulo": "BR",
+  "America/Toronto": "CA",
+  "America/Vancouver": "CA",
+  "Asia/Dubai": "AE",
+  "Asia/Jerusalem": "IL",
+  "Asia/Kolkata": "IN",
+  "Asia/Riyadh": "SA",
+  "Asia/Seoul": "KR",
+  "Asia/Shanghai": "CN",
+  "Asia/Tokyo": "JP",
+  "Atlantic/Reykjavik": "IS",
+  "Australia/Melbourne": "AU",
+  "Australia/Sydney": "AU",
+  "Europe/Amsterdam": "NL",
+  "Europe/Athens": "GR",
+  "Europe/Belgrade": "RS",
+  "Europe/Berlin": "DE",
+  "Europe/Bratislava": "SK",
+  "Europe/Brussels": "BE",
+  "Europe/Bucharest": "RO",
+  "Europe/Budapest": "HU",
+  "Europe/Copenhagen": "DK",
+  "Europe/Dublin": "IE",
+  "Europe/Helsinki": "FI",
+  "Europe/Istanbul": "TR",
+  "Europe/Kyiv": "UA",
+  "Europe/Kiev": "UA",
+  "Europe/Lisbon": "PT",
+  "Europe/Ljubljana": "SI",
+  "Europe/London": "GB",
+  "Europe/Luxembourg": "LU",
+  "Europe/Madrid": "ES",
+  "Europe/Malta": "MT",
+  "Europe/Minsk": "BY",
+  "Europe/Moscow": "RU",
+  "Europe/Oslo": "NO",
+  "Europe/Paris": "FR",
+  "Europe/Podgorica": "ME",
+  "Europe/Prague": "CZ",
+  "Europe/Riga": "LV",
+  "Europe/Rome": "IT",
+  "Europe/Sarajevo": "BA",
+  "Europe/Skopje": "MK",
+  "Europe/Sofia": "BG",
+  "Europe/Stockholm": "SE",
+  "Europe/Tallinn": "EE",
+  "Europe/Vienna": "AT",
+  "Europe/Vilnius": "LT",
+  "Europe/Warsaw": "PL",
+  "Europe/Zagreb": "HR",
+  "Europe/Zurich": "CH",
+  "Pacific/Auckland": "NZ",
+};
 
 export interface Country {
   region: string;
@@ -180,8 +250,40 @@ export function regionFromLocale(locale: string | undefined): string {
   return DEFAULT_REGION;
 }
 
-/** Best guess from the device; `Intl` is available in Hermes and the browser. */
+/** `"Europe/Prague"` -> `"CZ"`; an unknown or aliased zone returns null. */
+export function regionFromTimeZone(timeZone: string | undefined): string | null {
+  if (!timeZone) return null;
+  const exact = TIMEZONE_REGIONS[timeZone];
+  if (exact !== undefined) return exact;
+  // iOS and Android occasionally disagree on capitalisation.
+  const lower = timeZone.toLowerCase();
+  for (const [zone, region] of Object.entries(TIMEZONE_REGIONS)) {
+    if (zone.toLowerCase() === lower) return region;
+  }
+  return null;
+}
+
+/** The device time zone; `Intl` is available in Hermes and the browser. */
+export function deviceTimeZone(): string | undefined {
+  try {
+    const zone =
+      typeof Intl !== "undefined" &&
+      typeof Intl.DateTimeFormat === "function"
+        ? Intl.DateTimeFormat().resolvedOptions().timeZone
+        : undefined;
+    return typeof zone === "string" && zone !== "" ? zone : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Best guess from the device: time zone first (it follows the network, so it
+ * is right even when the phone's language is English), then the locale.
+ */
 export function deviceRegion(): string {
+  const fromTimeZone = regionFromTimeZone(deviceTimeZone());
+  if (fromTimeZone !== null) return fromTimeZone;
   try {
     const locale =
       typeof Intl !== "undefined" &&
