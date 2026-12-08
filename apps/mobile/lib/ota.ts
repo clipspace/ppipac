@@ -32,8 +32,12 @@ export async function downloadJsUpdate(): Promise<JsUpdateResult> {
   if (!hasJsUpdates()) return "unavailable";
   const check = await Updates.checkForUpdateAsync();
   if (!check.isAvailable) return "none";
-  const fetched = await Updates.fetchUpdateAsync();
-  return fetched.isNew ? "downloaded" : "none";
+  // `isNew === false` does not mean "up to date": expo-updates checks on
+  // launch and may have fetched this bundle before we asked. It is still
+  // waiting for a restart, and calling it "up to date" is what made the app
+  // look like it refused to update itself.
+  await Updates.fetchUpdateAsync();
+  return "downloaded";
 }
 
 /** Restart into the most recently downloaded bundle. */

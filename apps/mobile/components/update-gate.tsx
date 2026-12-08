@@ -14,7 +14,7 @@ import {
   type UpdateDownload,
 } from "@/lib/app-update";
 import { kv } from "@/lib/kv";
-import { downloadJsUpdate } from "@/lib/ota";
+import { applyJsUpdate, downloadJsUpdate } from "@/lib/ota";
 import { getCachedServerUrl, loadServerUrl } from "@/lib/settings";
 import { colors } from "@/lib/theme";
 import { isSnoozed, snoozeRecord } from "@/lib/update-snooze";
@@ -39,6 +39,12 @@ const SNOOZE_KEY = "ppipac.update.later";
  * Checks the server's `/downloads/latest.json` at launch and whenever the app
  * returns to the foreground.
  *
+ * A JavaScript bundle is a second, separate path: `expo-updates` checks on
+ * launch, downloads ~7 MB in the background and applies it on the next start.
+ * Because "the next start" never happens if Android keeps the process alive,
+ * a finished download is surfaced with a one-tap restart instead of being
+ * silently swallowed.
+ *
  * A manifest without `required: false` is **required**: the APK downloads
  * automatically and the sheet cannot be dismissed until Android's installer
  * has run. There is no "later" for those, because they carry fixes the app
@@ -60,6 +66,9 @@ export function UpdateGate() {
   );
   const [error, setError] = useState<string | null>(null);
   const [apkUri, setApkUri] = useState<string | null>(null);
+  /** True once a JavaScript bundle is downloaded and waiting for a restart. */
+  const [jsReady, setJsReady] = useState(false);
+  const jsDismissedRef = useRef(false);
 
   const downloadRef = useRef<UpdateDownload | null>(null);
   const activeCodeRef = useRef(0);
@@ -144,29 +153,35 @@ export function UpdateGate() {
     }
   }, [start]);
 
+  const pullJsUpdate = useCallback(async () => {
+    try {
+      const result = await downloadJsUpdate();
+      if (result === "downloaded" && !jsDismissedRef.current) setJsReady(true);
+    } catch (cause) {
+      // Surface the reason in logcat (and in Settings on a manual check)
+      // instead of pretending the app is up to date.
+      console.warn("ppipac: JavaScript update failed", cause);
+    }
+  }, []);
+
   useEffect(() => {
     void check();
-    // `expo-updates` checks on launch by itself (checkAutomatically: ON_LOAD).
-    // Foregrounding and a long-running session are the gaps: a JavaScript-only
-    // release downloads in the background and applies on the next start, with
-    // no APK and no installer prompt.
-    const pullJsUpdate = () => {
-      void downloadJsUpdate().catch(() => {
-        // A server without an update feed, or a check already in flight, is
-        // not worth a message; the next attempt is one launch away.
-      });
-    };
-    const timer = setInterval(pullJsUpdate, JS_UPDATE_POLL_MS);
+    // Ask immediately as well: `expo-updates` checks on launch by itself
+    // (checkAutomatically: ON_LOAD), but a build whose embedded bundle has just
+    // been superseded may have downloaded before this screen mounted. Asking
+    // again is cheap and lets us offer the restart.
+    void pullJsUpdate();
+    const timer = setInterval(() => void pullJsUpdate(), JS_UPDATE_POLL_MS);
     const subscription = AppState.addEventListener("change", (state) => {
       if (state !== "active") return;
       void check();
-      pullJsUpdate();
+      void pullJsUpdate();
     });
     return () => {
       subscription.remove();
       clearInterval(timer);
     };
-  }, [check]);
+  }, [check, pullJsUpdate]);
 
   // A stalled TCP connection must not leave the sheet hanging forever.
   useEffect(() => {
@@ -181,6 +196,39 @@ export function UpdateGate() {
     }, STALL_CHECK_MS);
     return () => clearInterval(timer);
   }, [phase]);
+
+  if (jsReady && !update) {
+    return (
+      <Sheet
+        visible
+        onClose={() => {
+          jsDismissedRef.current = true;
+          setJsReady(false);
+        }}
+        dismissible
+      >
+        <View style={{ padding: 24, gap: 14 }}>
+          <AppText variant="section">Update ready</AppText>
+          <AppText variant="body">
+            ppipac downloaded a new version in the background. Restart now to
+            use it, or it starts by itself the next time you open the app.
+          </AppText>
+          <Button variant="signal" onPress={() => void applyJsUpdate()}>
+            Restart now
+          </Button>
+          <TextButton
+            onPress={() => {
+              jsDismissedRef.current = true;
+              setJsReady(false);
+            }}
+            accessibilityLabel="Restart later"
+          >
+            Later
+          </TextButton>
+        </View>
+      </Sheet>
+    );
+  }
 
   if (!update) return null;
 

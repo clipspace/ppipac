@@ -346,8 +346,15 @@ export default function SettingsScreen() {
           "No newer JavaScript for this build. A new app build still installs itself at launch.",
         );
       }
-    } catch {
-      setUpdateError("Could not check for an update. Try again.");
+    } catch (cause) {
+      // Keep the honest reason: "Unable to resolve host…" is more useful than
+      // a generic retry message when the phone is offline or DNS is broken.
+      const message =
+        cause instanceof Error && cause.message
+          ? `Could not check: ${cause.message}`
+          : "Could not check for an update. Try again.";
+      setUpdateError(message);
+      Alert.alert("Update check failed", message);
     } finally {
       setCheckingUpdate(false);
     }

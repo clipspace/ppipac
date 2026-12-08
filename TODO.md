@@ -739,6 +739,27 @@ selection still passes 87.
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
 
+### 0.4.22: a downloaded update now says so
+
+- **Why "it still does not update itself".** The mechanism was fine: a release
+  build checked, downloaded the 7.4 MB bundle and applied it on a cold start
+  (verified end-to-end on the emulator with `expo-updates` logs). The trap was
+  `downloadJsUpdate`: if `expo-updates` had already fetched the bundle during
+  its own launch check, `fetchUpdateAsync` answered `isNew: false`, the app
+  reported "up to date", and nothing told the user that a restart was pending.
+  Android keeps the process alive, so "next launch" often never happened.
+- **Now.** `checkForUpdateAsync().isAvailable` decides: an update that is
+  already fetched is still a downloaded update, not "up to date". `UpdateGate`
+  asks on mount (not only on foreground/hour), and a finished download opens a
+  small **Update ready** sheet with one-tap **Restart now** (`reloadAsync`) or
+  Later. Failures are logged (`ppipac: JavaScript update failed`) and a manual
+  check shows the real reason instead of a generic message.
+- **Verified** on the x86_64 release build of 0.4.20 pointed at production:
+  download logged `DownloadCompleteWithUpdate`, the restart applied it (next
+  check answered `CheckCompleteUnavailable`), the "Update ready" sheet appeared
+  for the next publish, and "Restart now" reloaded into it without re-prompting.
+  Mobile 141 tests, typecheck green. JS-only; no APK needed.
+
 ### 0.4.21: the chat is a conversation again, not a list
 
 Six independent design proposals were written, each author then ranked all six,
