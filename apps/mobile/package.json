@@ -1,6 +1,6 @@
 {
   "name": "@ppipac/mobile",
-  "version": "0.4.19",
+  "version": "0.4.20",
   "private": true,
   "license": "AGPL-3.0-or-later",
   "main": "index.js",
@@ -42,6 +42,7 @@
     "expo-splash-screen": "~58.0.15",
     "expo-sqlite": "~58.0.18",
     "expo-status-bar": "~58.0.5",
+    "expo-updates": "~58.0.23",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-native": "0.88.1",

@@ -291,6 +291,53 @@ hard-codes that to `bare` for Android builds without `expo-updates`, which
 silently disabled updates in every released APK before 0.4.9. Settings → Updates
 shows the running build and a link to `<server>/dl` as a manual fallback.
 
+### JavaScript updates
+
+Most releases only change screens, copy or styles, and a new APK for those is
+overkill: the universal APK was 116 MB and even an arm64-only one is ~41 MB.
+The app ships `expo-updates`, so those releases are a Hermes bundle (~6 MB)
+plus a few images and apply without Android's installer.
+
+`app.json` holds the update URL and `runtimeVersion`:
+
+```json
+"runtimeVersion": "0.4.20",
+"updates": {
+  "url": "https://ppipac.solta.tech/api/v1/updates/manifest",
+  "enabled": true,
+  "checkAutomatically": "ON_LOAD",
+  "fallbackToCacheTimeout": 0
+}
+```
+
+Publish a JavaScript-only release (about 7 MB) with:
+
+```sh
+DOWNLOAD_DIR=/home/jachym/web/site/downloads node scripts/publish-ota.mjs
+```
+
+The script exports the Android bundle, writes the protocol-v1 manifest and
+copies every file under `downloads/ota/<runtimeVersion>/android/`. The server
+serves that manifest at `/api/v1/updates/manifest` (`apps/server/src/updates.rs`)
+and Caddy serves the bundle/assets as immutable files. Settings → Updates shows
+whether the running JavaScript came from the build or from an update, and
+"Check for updates" can fetch and restart immediately.
+
+`expo-updates` checks at launch (`ON_LOAD`); `UpdateGate` adds a check when the
+app returns to the foreground and once an hour in a long session. A downloaded
+bundle starts on the next launch, with Expo's anti-bricking rollback if it
+crashes twice.
+
+The update URL is compiled into the APK (it must be fixed for rollback to be
+safe), so JavaScript updates always come from `ppipac.solta.tech` even when the
+account is pointed at a LAN or Tailscale server. The APK feed, by contrast,
+follows the configured server.
+
+Bump `runtimeVersion` **together with** `versionCode` whenever native code
+changes; a bundle is only offered to the APK whose runtime version matches.
+Keep the previous runtime's OTA directory for one release so devices that have
+not installed the new APK keep getting fixes.
+
 The project enables the New Architecture (`newArchEnabled`) because Reanimated 4
 requires it. For testing against a local `http://` server, the generated release
 manifest must allow cleartext traffic (the test build script patches

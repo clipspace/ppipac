@@ -187,6 +187,35 @@ into an Install/Later prompt. `apk_url` may be a relative path such as
 `/downloads/app.apk`; the client resolves it against the server that served the
 manifest, and verifies `sha256` before opening the installer.
 
+### JavaScript updates (expo-updates protocol v1)
+
+Releases that change only React code, copy or styles ship as a JavaScript
+bundle instead of an APK. The app is built with `expo-updates` and asks:
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| GET | `/api/v1/updates/manifest` | no | Protocol v1 manifest for `Expo-Platform` + `Expo-Runtime-Version`; `204` when there is nothing newer |
+
+The response is `multipart/mixed` with a `manifest` part and an empty
+`extensions` part, as defined by the
+[Expo Updates specification](https://docs.expo.dev/technical-specs/expo-updates-1/).
+`runtimeVersion` is the APK's `runtimeVersion` (currently the app version), so
+a bundle is only offered to the build that can run it. `Expo-Current-Update-ID`
+is honoured: the manifest the client already runs is answered with `204`.
+
+Files live in `DOWNLOAD_DIR/ota/<runtime>/<platform>/`; the bundle and assets
+are ordinary immutable files served from `/downloads/ota/...`. Publish with:
+
+```sh
+DOWNLOAD_DIR=/home/jachym/web/site/downloads \
+  node apps/mobile/scripts/publish-ota.mjs
+```
+
+The client downloads the ~7 MB bundle in the background and applies it on the
+next launch; Android never shows an installer prompt. Native changes still need
+a new APK (bump `versionCode` **and** `runtimeVersion` so the old bundle stops
+matching), published through `latest.json`.
+
 ## WebSocket
 
 `GET /api/v1/ws?token=<session-token>` → `101 Switching Protocols`.

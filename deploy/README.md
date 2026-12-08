@@ -74,6 +74,29 @@ manifest must be served from the same public origin.
 The app never contacts a third-party update service; the manifest and APK stay on
 the ppipac server.
 
+## Android JavaScript updates
+
+Releases that only change React code, copy or styles ship as a ~7 MB Hermes
+bundle through the Expo Updates protocol instead of a ~41 MB APK. The APK is
+built with `expo-updates` and a `runtimeVersion`; it asks
+`<PUBLIC_URL>/api/v1/updates/manifest` (served by `apps/server/src/updates.rs`)
+and downloads in the background, applying on the next launch without an
+installer prompt.
+
+```sh
+DOWNLOAD_DIR=/home/jachym/web/site/downloads \
+  node apps/mobile/scripts/publish-ota.mjs
+```
+
+The script writes `downloads/ota/<runtimeVersion>/android/` (manifest plus
+content-hashed bundle and assets) and Caddy serves those files from
+`/downloads/ota/...`. Nothing needs a restart: the server reads the manifest
+file on every request, and new bundle filenames avoid the CDN cache.
+
+Bump `runtimeVersion` in `apps/mobile/app.json` together with `versionCode`
+whenever native code changes; leave the previous runtime's directory in place
+for one release so devices that have not taken the new APK still get fixes.
+
 ## Current deployment on this host
 
 - Domain: `https://pipac.solta.tech`

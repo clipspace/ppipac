@@ -37,6 +37,8 @@ import { useAuth } from "@/lib/auth";
 import { accountStatusLabel } from "@/lib/beta";
 import { formatFullTimestamp, formatPhone } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
+import { applyJsUpdate, downloadJsUpdate, otaFacts } from "@/lib/ota";
+import { otaStateLine } from "@/lib/ota-state";
 import {
   clampAutoLockMinutes,
   hasPreferenceHint,
@@ -181,6 +183,7 @@ export default function SettingsScreen() {
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [deviceUnlock, setDeviceUnlock] = useState<DeviceUnlock>({
     available: false,
     label: "Device unlock",
@@ -310,6 +313,43 @@ export default function SettingsScreen() {
       await Linking.openURL(`${base}/dl`);
     } catch {
       setUpdateError("Could not open a browser for the download link.");
+    }
+  }
+
+  async function checkUpdates() {
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      const result = await downloadJsUpdate();
+      if (result === "downloaded") {
+        Alert.alert(
+          "Update downloaded",
+          "Restart ppipac now to use it. If you wait, it starts on the next launch by itself.",
+          [
+            { text: "Later", style: "cancel" },
+            {
+              text: "Restart now",
+              onPress: () => {
+                void applyJsUpdate();
+              },
+            },
+          ],
+        );
+      } else if (result === "unavailable") {
+        Alert.alert(
+          "No JavaScript update",
+          "This build only changes with a new APK from the download page.",
+        );
+      } else {
+        Alert.alert(
+          "Up to date",
+          "No newer JavaScript for this build. A new app build still installs itself at launch.",
+        );
+      }
+    } catch {
+      setUpdateError("Could not check for an update. Try again.");
+    } finally {
+      setCheckingUpdate(false);
     }
   }
   const plain = auth.storageMode === "plain";
@@ -838,17 +878,25 @@ export default function SettingsScreen() {
           <AppText variant="body">
             {build > 0 ? `ppipac ${version} (build ${build})` : `ppipac ${version}`}
           </AppText>
+          <AppText variant="meta">{otaStateLine(otaFacts())}</AppText>
           <AppText variant="meta">
-            At launch the app asks this server for a newer build and opens the
-            Android installer when one exists. If that did not happen, download
-            the APK here and install it over this copy; your session stays
-            signed in.
+            Most releases only change screens and copy, so they arrive as a
+            small JavaScript update that downloads in the background and starts
+            on the next launch. A release that changes native code needs a new
+            APK; the app downloads it at launch and Android asks you to confirm
+            the install.
           </AppText>
           {updateError ? (
             <AppText variant="micro" color={colors.danger}>
               {updateError}
             </AppText>
           ) : null}
+          <TextButton
+            onPress={() => void checkUpdates()}
+            disabled={checkingUpdate}
+          >
+            {checkingUpdate ? "Checking…" : "Check for updates"}
+          </TextButton>
           <TextButton onPress={() => void openDownloads()}>
             Open the download page
           </TextButton>

@@ -14,6 +14,7 @@ import {
   type UpdateDownload,
 } from "@/lib/app-update";
 import { kv } from "@/lib/kv";
+import { downloadJsUpdate } from "@/lib/ota";
 import { getCachedServerUrl, loadServerUrl } from "@/lib/settings";
 import { colors } from "@/lib/theme";
 import { isSnoozed, snoozeRecord } from "@/lib/update-snooze";
@@ -29,6 +30,8 @@ type Phase = "prompt" | "downloading" | "done" | "error";
 /** Give up on a download that has not moved a byte in this long. */
 const STALL_MS = 45_000;
 const STALL_CHECK_MS = 5_000;
+/** How often a long-running session asks for a JavaScript update. */
+const JS_UPDATE_POLL_MS = 60 * 60 * 1000;
 
 const SNOOZE_KEY = "ppipac.update.later";
 
@@ -143,10 +146,26 @@ export function UpdateGate() {
 
   useEffect(() => {
     void check();
+    // `expo-updates` checks on launch by itself (checkAutomatically: ON_LOAD).
+    // Foregrounding and a long-running session are the gaps: a JavaScript-only
+    // release downloads in the background and applies on the next start, with
+    // no APK and no installer prompt.
+    const pullJsUpdate = () => {
+      void downloadJsUpdate().catch(() => {
+        // A server without an update feed, or a check already in flight, is
+        // not worth a message; the next attempt is one launch away.
+      });
+    };
+    const timer = setInterval(pullJsUpdate, JS_UPDATE_POLL_MS);
     const subscription = AppState.addEventListener("change", (state) => {
-      if (state === "active") void check();
+      if (state !== "active") return;
+      void check();
+      pullJsUpdate();
     });
-    return () => subscription.remove();
+    return () => {
+      subscription.remove();
+      clearInterval(timer);
+    };
   }, [check]);
 
   // A stalled TCP connection must not leave the sheet hanging forever.

@@ -123,6 +123,14 @@ same-origin `/api/*` by default.
   at launch and on foreground, verifies SHA-256, then opens the installer.
   Add `"required": false` to the manifest for cosmetic drops (icon, copy);
   omit it for anything older clients need to stay compatible with.
+- JavaScript-only releases do not need an APK. The app talks the Expo Updates
+  protocol to `<public origin>/api/v1/updates/manifest`; publish a bundle with
+  `DOWNLOAD_DIR=<dir> node apps/mobile/scripts/publish-ota.mjs` (about 7 MB)
+  and it downloads in the background, applying on the next launch. The
+  `runtimeVersion` in `apps/mobile/app.json` ties a bundle to the APK that can
+  run it: bump it together with `versionCode` whenever native code changes.
+  Keep the previous runtime's directory for one release so a device that has
+  not taken the new APK yet is not left without updates.
 - Never point the manifest at another host; relative `apk_url` is resolved
   against the server that served the manifest.
 

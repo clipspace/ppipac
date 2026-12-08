@@ -739,6 +739,41 @@ selection still passes 87.
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
 
+### 0.4.20: updates that are 7 MB, not 116 MB
+
+- **Why the app seemed never to update itself.** `UpdateGate` checked only at
+  launch and on foreground; Android suspends background work, and even after the
+  download finished, Android always requires one tap in the package installer
+  (silent install needs device-owner privileges). So the honest answer to "why
+  don't updates happen by themselves" is: checks happen at launch/foreground,
+  the APK download is automatic, the install confirmation is not.
+- **116 MB per release was the real problem.** The universal APK carried four
+  ABIs (101 MB of `lib/*`); a phone only runs one. Releases now build
+  `arm64-v8a` only (~41 MB) and, for the common case, skip the APK entirely.
+- **JavaScript updates (`expo-updates`).** `apps/server/src/updates.rs` speaks
+  the Expo Updates protocol v1 at `/api/v1/updates/manifest`
+  (`Expo-Platform`, `Expo-Runtime-Version`, `Expo-Current-Update-ID`), reading
+  `DOWNLOAD_DIR/ota/<runtime>/<platform>/manifest.json` and answering a
+  `multipart/mixed` manifest, or `204` when there is nothing newer.
+  `apps/mobile/scripts/publish-ota.mjs` exports the Android bundle, hashes the
+  files, writes the manifest and copies everything under
+  `downloads/ota/<runtime>/android/`. A release that only touches screens,
+  copy or styles is a ~6.2 MB Hermes bundle + ~1.2 MB assets: it downloads in
+  the background and starts on the next launch, no installer prompt.
+- **Runtime versions pin bundles to APKs.** `app.json` now has
+  `runtimeVersion: "0.4.20"`; a bundle is only offered to the build that can
+  run it, and native changes bump it together with `versionCode`.
+- **Visibility and control.** Settings → Updates shows whether the running
+  JavaScript came from the build or a downloaded update, and "Check for
+  updates" fetches and offers an immediate restart. `UpdateGate` also checks
+  for a JavaScript update on foreground and once an hour in a long session.
+- `expo-updates` needs a bigger Gradle metaspace; the prebuild's
+  `org.gradle.jvmargs` is now `-Xmx3072m -XX:MaxMetaspaceSize=1024m`
+  (512 MB failed `expo-updates:kspReleaseKotlin`).
+- Mobile **0.4.20**, versionCode 29. Tests: mobile 136 (4 new for the update
+  copy), server 186 (3 new for the manifest endpoint), bridge 61, client-core
+  35, web 150; typechecks clean.
+
 ### 0.4.19: guess the country from the phone, not the language
 
 - **A Czech phone with an English UI defaulted to `+1`.** The region came only

@@ -21,6 +21,7 @@ mod scheduler;
 mod search;
 mod state;
 mod storage;
+mod updates;
 mod ws;
 
 use std::sync::Arc;
@@ -42,7 +43,9 @@ async fn main() -> anyhow::Result<()> {
     let data_dir = config.data_dir.clone();
 
     let state = Arc::new(AppState::new(config).await?);
-    let app = api::router(state.clone()).merge(downloads::router());
+    let app = api::router(state.clone())
+        .merge(downloads::router())
+        .merge(updates::router());
 
     let listener = TcpListener::bind((bind_addr.as_str(), port)).await?;
     tracing::info!(
