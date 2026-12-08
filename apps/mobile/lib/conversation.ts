@@ -1,3 +1,4 @@
+//Co-created by ai DeepSeek V4.1 Flash 1017
 import type { Message } from "@ppipac/contracts";
 
 import { dayKey, formatDayLabel } from "./format";
@@ -8,7 +9,10 @@ export type ConversationItem =
       kind: "message";
       key: string;
       message: BetaMessage;
+      /** First (oldest) message of a group: sender name and avatar go here. */
       showMeta: boolean;
+      /** Last (newest) message of a group: time, ticks and the tail corner. */
+      showTime: boolean;
     }
   | {
       kind: "day";
@@ -24,12 +28,35 @@ function timeValue(message: BetaMessage): number {
 }
 
 /**
+ * Two messages share a bubble group only when they are the same person on the
+ * same day, close in time, and neither starts a new subject (a reply, media or
+ * poll always gets its own group). Bubbles read as one block only then.
+ */
+function sameGroup(older: BetaMessage, newer: BetaMessage): boolean {
+  if (older.direction !== newer.direction) return false;
+  if (older.sender_id !== newer.sender_id) return false;
+  if (dayKey(older.timestamp) !== dayKey(newer.timestamp)) return false;
+  if (Math.abs(timeValue(older) - timeValue(newer)) > GROUP_WINDOW_MS) {
+    return false;
+  }
+  if (older.reply_to || newer.reply_to) return false;
+  if (older.media || newer.media || older.poll || newer.poll) return false;
+  if (older.deleted || newer.deleted) return false;
+  return true;
+}
+
+/**
  * Build the inverted-list data. Messages arrive newest-first; a day separator
  * for a newer day is appended after that day's block, which places it above the
- * block once the list is inverted. Meta appears on the oldest message of a
- * group, matching how the group reads on screen.
+ * block once the list is inverted.
+ *
+ * In this order, a group's *newest* message is on top and its *oldest* at the
+ * bottom, so `showTime` marks the newest (time under the text) and `showMeta`
+ * marks the oldest (sender name above the group).
  */
-export function buildConversationItems(messagesNewestFirst: BetaMessage[]): ConversationItem[] {
+export function buildConversationItems(
+  messagesNewestFirst: BetaMessage[],
+): ConversationItem[] {
   const items: ConversationItem[] = [];
   let currentDay: string | null = null;
   let dayAnchor: string | null = null;
@@ -49,18 +76,13 @@ export function buildConversationItems(messagesNewestFirst: BetaMessage[]): Conv
     }
 
     const older = messagesNewestFirst[index + 1];
-    const sameGroup =
-      older &&
-      older.direction === message.direction &&
-      older.sender_id === message.sender_id &&
-      dayKey(older.timestamp) === day &&
-      Math.abs(timeValue(older) - timeValue(message)) <= GROUP_WINDOW_MS;
-
+    const newer = messagesNewestFirst[index - 1];
     items.push({
       kind: "message",
       key: message.id,
       message,
-      showMeta: !sameGroup,
+      showMeta: !(older && sameGroup(older, message)),
+      showTime: !(newer && sameGroup(message, newer)),
     });
   });
 

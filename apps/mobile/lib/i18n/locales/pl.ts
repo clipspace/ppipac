@@ -189,6 +189,7 @@ export const pl: Record<TranslationKey, string> = {
     "{title} znika ze skrzynki i wraca, gdy nadejdzie czas.",
 
   "composer.writeMessage": "Napisz wiadomość",
+  "composer.caption": "Dodaj podpis",
   "composer.editMessage": "Edytuj wiadomość",
   "composer.messageText": "Treść wiadomości",
   "composer.editMessageText": "Edytuj treść wiadomości",
@@ -347,6 +348,7 @@ export const pl: Record<TranslationKey, string> = {
   "connections.acknowledgeRequired": "Potwierdź, że rozumiesz ryzyko, zanim połączysz.",
   "connections.login.title": "Dokończ logowanie",
   "connections.login.pending": "Konto zostało zapisane. Dokończ logowanie teraz albo anuluj i połącz się później.",
+  "connections.login.continue": "Continue",
   "connections.login.sendCode": "Wyślij kod",
   "connections.login.sendingCode": "Wysyłanie kodu…",
   "connections.login.code": "Kod logowania",

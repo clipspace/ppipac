@@ -193,6 +193,7 @@ export const pt: Record<TranslationKey, string> = {
     "{title} sai da caixa de entrada e volta quando for altura.",
 
   "composer.writeMessage": "Escreva uma mensagem",
+  "composer.caption": "Adicionar legenda",
   "composer.editMessage": "Editar a mensagem",
   "composer.messageText": "Texto da mensagem",
   "composer.editMessageText": "Editar o texto da mensagem",
@@ -351,6 +352,7 @@ export const pt: Record<TranslationKey, string> = {
   "connections.acknowledgeRequired": "Confirme que compreende o risco antes de ligar.",
   "connections.login.title": "Terminar início de sessão",
   "connections.login.pending": "A conta está guardada. Termine o início de sessão agora ou cancele e volte a ligar mais tarde.",
+  "connections.login.continue": "Continue",
   "connections.login.sendCode": "Enviar código",
   "connections.login.sendingCode": "A enviar código…",
   "connections.login.code": "Código de início de sessão",

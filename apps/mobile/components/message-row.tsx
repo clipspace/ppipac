@@ -1,10 +1,6 @@
+//Co-created by ai DeepSeek V4.1 Flash 1017
 import { memo, useEffect, useRef } from "react";
-import {
-  Linking,
-  Pressable,
-  StyleSheet,
-  View,
-} from "react-native";
+import { Linking, Pressable, StyleSheet, View } from "react-native";
 import ReanimatedSwipeable, {
   type SwipeableMethods,
 } from "react-native-gesture-handler/ReanimatedSwipeable";
@@ -21,7 +17,7 @@ import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
 import { ephemeralLabel, groupReactions, supports } from "@/lib/beta";
 import { deliveryLabel, formatTime, linkify, messageSnippet } from "@/lib/format";
 import { tapLight } from "@/lib/haptics";
-import { colors, fonts } from "@/lib/theme";
+import { bubble, colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { Icon } from "./ui/icons";
 import { TextButton } from "./ui/button";
@@ -31,7 +27,12 @@ import { PollCard } from "./poll-card";
 interface MessageRowProps {
   message: BetaMessage;
   chatTitle: string;
+  /** Oldest message of a group: sender name goes here. */
   showMeta: boolean;
+  /** Newest message of a group: time, ticks and the tail corner go here. */
+  showTime: boolean;
+  /** 1:1 chats never repeat a name; only groups label the sender. */
+  direct?: boolean;
   replyMessage: BetaMessage | null;
   capabilities: Capabilities;
   source: ChatSource;
@@ -62,8 +63,8 @@ function ReplyAction({ progress }: { progress: SharedValue<number> }) {
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
     >
-      <Icon name="reply" size={20} color={colors.ink} />
-      <AppText variant="micro" color={colors.ink}>
+      <Icon name="reply" size={20} color={colors.text} />
+      <AppText variant="micro" color={colors.text}>
         Reply
       </AppText>
     </Animated.View>
@@ -74,6 +75,8 @@ export const MessageRow = memo(function MessageRow({
   message,
   chatTitle,
   showMeta,
+  showTime,
+  direct = false,
   replyMessage,
   capabilities,
   source,
@@ -99,10 +102,11 @@ export const MessageRow = memo(function MessageRow({
   const showPoll = Boolean(message.poll) && !message.deleted;
   const fresh = Date.now() - new Date(message.timestamp).getTime() < 4_000;
   const appear = useSharedValue(fresh && !reduced ? 0 : 1);
+  const hasMedia = Boolean(message.media);
 
   useEffect(() => {
     if (!fresh || reduced) return;
-    appear.value = withTiming(1, { duration: 200 });
+    appear.value = withTiming(1, { duration: 180 });
   }, [appear, fresh, reduced]);
 
   const appearStyle = useAnimatedStyle(() => ({
@@ -134,10 +138,20 @@ export const MessageRow = memo(function MessageRow({
     message.text ??
       (message.media || message.poll ? messageSnippet(message) : "Message deleted"),
     message.edited_at ? "edited" : "",
-    message.status === "failed" ? "Not sent" : "",
+    deliveryLabel(message.status),
   ]
     .filter(Boolean)
     .join(". ");
+
+  // Groups report each sender's name; fall back to the chat title when the
+  // bridge did not (older WhatsApp rows, direct chats).
+  const senderName = outgoing
+    ? "You"
+    : message.sender_name?.trim() || chatTitle;
+  // The last bubble of a group carries the tail corner; the others stay round
+  // so a stack reads as one block.
+  const tail = showTime;
+  const timeInside = showTime || message.status === "failed";
 
   const body = (
     <Pressable
@@ -160,216 +174,233 @@ export const MessageRow = memo(function MessageRow({
       }}
       style={({ pressed }) => [
         styles.row,
+        outgoing ? styles.rowOut : styles.rowIn,
         showMeta ? styles.groupStart : null,
-        highlighted ? styles.highlighted : null,
         pressed ? { opacity: 0.96 } : null,
       ]}
     >
       <View
         style={[
-          styles.plane,
-          outgoing ? styles.outgoing : null,
-          hidden ? styles.hiddenPlane : null,
+          styles.column,
+          outgoing ? styles.columnOut : styles.columnIn,
+          highlighted ? styles.highlighted : null,
         ]}
       >
-        {showMeta ? (
-          <View style={styles.meta}>
-            <AppText
-              variant="micro"
-              color={outgoing ? colors.ink : colors.moss}
-              style={styles.sender}
-              numberOfLines={1}
-            >
-              {outgoing ? "You" : chatTitle}
-            </AppText>
-            <AppText variant="micro">{formatTime(message.timestamp)}</AppText>
-            {message.edited_at ? <AppText variant="micro">· edited</AppText> : null}
-            {message.deleted && (message.text || message.media) ? (
-              <AppText variant="micro" color={colors.signal}>
-                · archived copy
+        {showMeta && !direct && !outgoing ? (
+          <AppText variant="micro" color={colors.mutedStrong} style={styles.sender}>
+            {senderName}
+          </AppText>
+        ) : null}
+
+        <View
+          style={[
+            styles.bubble,
+            outgoing ? styles.bubbleOut : styles.bubbleIn,
+            tail ? (outgoing ? styles.tailOut : styles.tailIn) : null,
+            hasMedia ? styles.bubbleMedia : null,
+          ]}
+        >
+          {message.reply_to ? (
+            <View style={styles.replyQuote}>
+              <AppText variant="micro" color={colors.accent} style={styles.replyAuthor}>
+                {replyAuthor}
               </AppText>
-            ) : null}
-            {outgoing ? (
-              <View style={styles.delivery}>
-                {message.status === "read" ? (
-                  <Icon name="checks" size={13} color={colors.ink} />
-                ) : message.status === "delivered" ? (
-                  <Icon name="checks" size={13} color={colors.moss} />
-                ) : message.status === "sent" ? (
-                  <Icon name="check" size={13} color={colors.moss} />
-                ) : null}
-                <AppText
-                  variant="micro"
-                  color={message.status === "failed" ? colors.danger : colors.moss}
-                >
-                  {deliveryLabel(message.status)}
-                </AppText>
-              </View>
-            ) : null}
-          </View>
-        ) : null}
+              <AppText variant="micro" numberOfLines={2}>
+                {replyMessage
+                  ? messageSnippet(replyMessage)
+                  : "This reply points to a message outside the loaded history."}
+              </AppText>
+            </View>
+          ) : null}
 
-        {message.reply_to ? (
-          <View style={styles.replyQuote}>
-            <AppText variant="micro" color={colors.ink} style={styles.replyAuthor}>
-              {replyAuthor}
-            </AppText>
-            <AppText variant="micro" numberOfLines={2}>
-              {replyMessage
-                ? messageSnippet(replyMessage)
-                : "This reply points to a message outside the loaded history."}
-            </AppText>
-          </View>
-        ) : null}
+          {message.media ? (
+            <MediaView
+              message={message}
+              senderLabel={senderName}
+              onViewed={onViewed}
+            />
+          ) : null}
 
-        {message.media ? (
-          <MediaView
-            message={message}
-            senderLabel={outgoing ? "You" : chatTitle}
-            onViewed={onViewed}
-          />
-        ) : null}
-
-        {hidden ? (
-          <View style={styles.deleted}>
-            <AppText variant="body" color={colors.moss}>
-              Message deleted
-            </AppText>
-            <AppText variant="micro">
-              {message.deleted_reason === "deleted_for_everyone"
-                ? "Deleted for everyone. A copy stays encrypted on your server."
-                : "Hidden here. A copy stays encrypted on your server."}
-            </AppText>
-            <TextButton
-              onPress={() => onReveal(message)}
-              color={colors.moss}
-              accessibilityLabel="Reveal archived copy"
-            >
-              Reveal archived copy
-            </TextButton>
-          </View>
-        ) : !message.text && !message.media && message.status === "pending" ? (
-          <AppText variant="reading" color={colors.moss} style={styles.text}>
-            Sending attachment…
-          </AppText>
-        ) : message.text && !showPoll ? (
-          <AppText variant="reading" style={styles.text} selectable>
-            {linkify(message.text).map((part, index) =>
-              part.type === "link" ? (
-                <AppText
-                  key={`${part.value}-${index}`}
-                  variant="reading"
-                  color={colors.signal}
-                  style={styles.link}
-                  onPress={() => {
-                    if (part.href) void Linking.openURL(part.href);
-                  }}
-                  accessibilityRole="link"
-                >
-                  {part.value}
-                </AppText>
-              ) : (
-                <AppText key={`text-${index}`} variant="reading" style={styles.text}>
-                  {part.value}
-                </AppText>
-              ),
-            )}
-          </AppText>
-        ) : null}
-
-        {showPoll && message.poll ? (
-          <PollCard
-            poll={message.poll}
-            userId={userId}
-            capabilities={capabilities}
-            source={source}
-            isMine={outgoing}
-            busy={pollBusy}
-            onVote={(optionIds) => onVotePoll?.(message, optionIds)}
-            onClose={() => onClosePoll?.(message)}
-          />
-        ) : null}
-
-        {message.reactions.length > 0 ? (
-          <View style={styles.reactions}>
-            {groupReactions(message.reactions, userId).map((group) => {
-              const interactive = supports(capabilities, "reactions") && Boolean(onToggleReaction);
-              return (
-                <Pressable
-                  key={group.emoji}
-                  disabled={!interactive}
-                  onPress={() => onToggleReaction?.(message, group.emoji)}
-                  accessibilityRole={interactive ? "button" : "text"}
-                  accessibilityLabel={`${group.emoji} ${group.count}${
-                    group.names.length > 0 ? ` from ${group.names.join(", ")}` : ""
-                  }`}
-                  accessibilityHint={
-                    interactive ? "Adds or removes your reaction" : undefined
-                  }
-                  style={({ pressed }) => [
-                    styles.reaction,
-                    group.mine ? styles.reactionMine : null,
-                    pressed && interactive ? { opacity: 0.7 } : null,
-                  ]}
-                >
-                  <AppText style={styles.reactionEmoji}>{group.emoji}</AppText>
-                  <AppText variant="micro" color={colors.ink}>
-                    {group.count}
-                  </AppText>
-                </Pressable>
-              );
-            })}
-          </View>
-        ) : null}
-
-        {!supports(capabilities, "reactions") ? (
-          <AppText variant="micro" color={colors.moss}>
-            Reactions are not available on this server.
-          </AppText>
-        ) : null}
-
-        {supports(capabilities, "threads") && Boolean(message.thread_id) ? (
-          <TextButton
-            onPress={() => onOpenThread?.(message)}
-            color={colors.moss}
-            style={styles.threadLink}
-            accessibilityLabel={
-              threadCount > 0
-                ? `Open thread, ${threadCount} replies`
-                : "Open thread"
-            }
-          >
-            {threadCount > 0
-              ? `${threadCount} ${threadCount === 1 ? "reply" : "replies"}`
-              : "Open thread"}
-          </TextButton>
-        ) : null}
-
-        {ephemeralLabel(message) && !message.media ? (
-          <AppText variant="micro" color={colors.signal}>
-            {ephemeralLabel(message)}
-          </AppText>
-        ) : null}
-
-        {message.status === "failed" ? (
-          <View style={styles.failed}>
-            <AppText variant="micro" color={colors.danger}>
-              Not sent
-            </AppText>
-            {message.id.startsWith("local:") ? (
-              <TextButton onPress={() => onRetry(message)} color={colors.danger}>
-                Try again
+          {hidden ? (
+            <View style={styles.deleted}>
+              <AppText variant="body" color={colors.muted}>
+                Message deleted
+              </AppText>
+              <AppText variant="micro">
+                {message.deleted_reason === "deleted_for_everyone"
+                  ? "Deleted for everyone. A copy stays encrypted on your server."
+                  : "Hidden here. A copy stays encrypted on your server."}
+              </AppText>
+              <TextButton
+                onPress={() => onReveal(message)}
+                color={colors.muted}
+                accessibilityLabel="Reveal archived copy"
+              >
+                Reveal archived copy
               </TextButton>
-            ) : null}
-          </View>
-        ) : null}
+            </View>
+          ) : !message.text && !message.media && message.status === "pending" ? (
+            <AppText variant="reading" color={colors.muted} style={styles.text}>
+              Sending attachment…
+            </AppText>
+          ) : message.text && !showPoll ? (
+            <AppText variant="reading" style={styles.text} selectable>
+              {linkify(message.text).map((part, index) =>
+                part.type === "link" ? (
+                  <AppText
+                    key={`${part.value}-${index}`}
+                    variant="reading"
+                    color={colors.accent}
+                    style={styles.link}
+                    onPress={() => {
+                      if (part.href) void Linking.openURL(part.href);
+                    }}
+                    accessibilityRole="link"
+                  >
+                    {part.value}
+                  </AppText>
+                ) : (
+                  <AppText key={`text-${index}`} variant="reading" style={styles.text}>
+                    {part.value}
+                  </AppText>
+                ),
+              )}
+            </AppText>
+          ) : null}
+
+          {showPoll && message.poll ? (
+            <PollCard
+              poll={message.poll}
+              userId={userId}
+              capabilities={capabilities}
+              source={source}
+              isMine={outgoing}
+              busy={pollBusy}
+              onVote={(optionIds) => onVotePoll?.(message, optionIds)}
+              onClose={() => onClosePoll?.(message)}
+            />
+          ) : null}
+
+          {message.reactions.length > 0 ? (
+            <View style={styles.reactions}>
+              {groupReactions(message.reactions, userId).map((group) => {
+                const interactive =
+                  supports(capabilities, "reactions") && Boolean(onToggleReaction);
+                return (
+                  <Pressable
+                    key={group.emoji}
+                    disabled={!interactive}
+                    onPress={() => onToggleReaction?.(message, group.emoji)}
+                    accessibilityRole={interactive ? "button" : "text"}
+                    accessibilityLabel={`${group.emoji} ${group.count}${
+                      group.names.length > 0 ? ` from ${group.names.join(", ")}` : ""
+                    }`}
+                    accessibilityHint={
+                      interactive ? "Adds or removes your reaction" : undefined
+                    }
+                    style={({ pressed }) => [
+                      styles.reaction,
+                      group.mine ? styles.reactionMine : null,
+                      pressed && interactive ? { opacity: 0.7 } : null,
+                    ]}
+                  >
+                    <AppText style={styles.reactionEmoji}>{group.emoji}</AppText>
+                    <AppText variant="micro" color={colors.mutedStrong}>
+                      {group.count}
+                    </AppText>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : null}
+
+          {!supports(capabilities, "reactions") ? (
+            <AppText variant="micro" color={colors.muted}>
+              Reactions are not available on this server.
+            </AppText>
+          ) : null}
+
+          {supports(capabilities, "threads") && Boolean(message.thread_id) ? (
+            <TextButton
+              onPress={() => onOpenThread?.(message)}
+              color={colors.muted}
+              style={styles.threadLink}
+              accessibilityLabel={
+                threadCount > 0
+                  ? `Open thread, ${threadCount} replies`
+                  : "Open thread"
+              }
+            >
+              {threadCount > 0
+                ? `${threadCount} ${threadCount === 1 ? "reply" : "replies"}`
+                : "Open thread"}
+            </TextButton>
+          ) : null}
+
+          {ephemeralLabel(message) && !message.media ? (
+            <AppText variant="micro" color={colors.accent}>
+              {ephemeralLabel(message)}
+            </AppText>
+          ) : null}
+
+          {timeInside ? (
+            <View style={styles.timeRow}>
+              {message.edited_at ? (
+                <AppText variant="micro" color={colors.muted}>
+                  edited
+                </AppText>
+              ) : null}
+              {message.deleted && (message.text || message.media) ? (
+                <AppText variant="micro" color={colors.accent}>
+                  archived
+                </AppText>
+              ) : null}
+              {message.status === "failed" ? (
+                <>
+                  <View style={styles.failedDot} />
+                  <AppText variant="micro" color={colors.danger}>
+                    Not sent
+                  </AppText>
+                  {message.id.startsWith("local:") ? (
+                    <TextButton onPress={() => onRetry(message)} color={colors.danger}>
+                      Try again
+                    </TextButton>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <AppText variant="micro" color={colors.muted} style={styles.time}>
+                    {formatTime(message.timestamp)}
+                  </AppText>
+                  {outgoing ? (
+                    <View
+                      style={styles.delivery}
+                      accessibilityElementsHidden
+                      importantForAccessibility="no-hide-descendants"
+                    >
+                      {message.status === "read" ? (
+                        <Icon name="checks" size={12} color={colors.accent} />
+                      ) : message.status === "delivered" ? (
+                        <Icon name="checks" size={12} color={colors.muted} />
+                      ) : message.status === "sent" ? (
+                        <Icon name="check" size={12} color={colors.muted} />
+                      ) : (
+                        <Icon name="clock" size={11} color={colors.muted} />
+                      )}
+                    </View>
+                  ) : null}
+                </>
+              )}
+            </View>
+          ) : null}
+        </View>
       </View>
     </Pressable>
   );
 
   return (
     <Animated.View
-      entering={fresh && !reduced ? FadeIn.duration(200) : undefined}
+      entering={fresh && !reduced ? FadeIn.duration(180) : undefined}
       layout={reduced ? undefined : LinearTransition.duration(160)}
     >
       <Animated.View style={appearStyle}>
@@ -398,79 +429,99 @@ export const MessageRow = memo(function MessageRow({
 });
 
 const styles = StyleSheet.create({
-  row: { paddingHorizontal: 16, paddingVertical: 2 },
+  row: { paddingHorizontal: 12, paddingVertical: 1 },
+  rowOut: { alignItems: "flex-end" },
+  rowIn: { alignItems: "flex-start" },
   groupStart: { marginTop: 10 },
+  column: { maxWidth: "82%" },
+  columnOut: { alignItems: "flex-end" },
+  columnIn: { alignItems: "flex-start" },
   highlighted: {
-    backgroundColor: colors.wash,
-    borderLeftWidth: 2,
-    borderLeftColor: colors.signal,
+    backgroundColor: colors.highlight,
+    borderRadius: 12,
   },
-  swipeContainer: { backgroundColor: colors.paper },
-  swipeAction: {
-    width: 76,
-    justifyContent: "center",
-    alignItems: "center",
-    gap: 2,
-    paddingLeft: 8,
-  },
-  plane: {
-    paddingVertical: 2,
-    gap: 3,
-    maxWidth: 640,
-  },
-  outgoing: {
-    backgroundColor: colors.wash,
-    borderLeftWidth: 2,
-    borderLeftColor: colors.edge,
-    paddingLeft: 11,
-    paddingRight: 10,
+  bubble: {
+    paddingHorizontal: 12,
     paddingVertical: 7,
+    borderRadius: bubble.radius,
+    minWidth: 56,
+    gap: 3,
   },
-  hiddenPlane: { borderLeftWidth: 2, borderLeftColor: colors.rule, paddingLeft: 11 },
-  meta: {
+  bubbleIn: { backgroundColor: colors.bubbleIn },
+  bubbleOut: { backgroundColor: colors.bubbleOut },
+  bubbleMedia: { padding: 4, overflow: "hidden" },
+  tailIn: { borderBottomLeftRadius: bubble.tail },
+  tailOut: { borderBottomRightRadius: bubble.tail },
+  sender: {
+    fontFamily: fonts.uiSemibold,
+    marginLeft: 12,
+    marginBottom: 3,
+  },
+  text: { color: colors.text, paddingHorizontal: 0 },
+  link: { textDecorationLine: "underline" },
+  timeRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-    flexWrap: "wrap",
-    marginBottom: 1,
+    alignSelf: "flex-end",
+    gap: 4,
+    marginTop: 1,
+    paddingHorizontal: 2,
   },
-  sender: { fontFamily: fonts.uiMedium },
-  delivery: { flexDirection: "row", alignItems: "center", gap: 3, marginLeft: 2 },
+  time: { fontVariant: ["tabular-nums"] },
+  delivery: { marginLeft: 1 },
+  failedDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: colors.danger,
+  },
   replyQuote: {
     borderLeftWidth: 2,
-    borderLeftColor: colors.rule,
+    borderLeftColor: colors.accent,
     paddingLeft: 8,
-    paddingVertical: 1,
     gap: 1,
     marginBottom: 2,
-    maxWidth: 320,
+    maxWidth: "92%",
   },
-  replyAuthor: { fontFamily: fonts.uiMedium },
-  text: { fontSize: 17, lineHeight: 27 },
-  link: { textDecorationLine: "underline" },
-  deleted: { gap: 4, paddingVertical: 3 },
-  reactions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 3 },
+  replyAuthor: { fontFamily: fonts.uiSemibold },
+  deleted: { gap: 6, paddingVertical: 2 },
+  reactions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 4,
+    marginTop: 3,
+  },
   reaction: {
     flexDirection: "row",
     alignItems: "center",
     gap: 3,
+    height: 24,
+    paddingHorizontal: 7,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.rule,
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-    borderRadius: 2,
+    borderColor: colors.ruleStrong,
+    backgroundColor: colors.ground,
   },
-  reactionEmoji: { fontSize: 13, lineHeight: 18 },
-  reactionMine: { borderColor: colors.edge, backgroundColor: colors.wash },
-  threadLink: { minHeight: 34, alignSelf: "flex-start" },
-  failed: { flexDirection: "row", alignItems: "center", gap: 8 },
+  reactionMine: {
+    backgroundColor: "#D9A44114",
+    borderColor: "#D9A44166",
+  },
+  reactionEmoji: { fontSize: 12 },
+  threadLink: { alignSelf: "flex-start", marginTop: 2 },
   systemRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
-    paddingHorizontal: 20,
+    paddingHorizontal: 24,
     paddingVertical: 10,
   },
   systemRule: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: colors.rule },
-  systemText: { maxWidth: 260, textAlign: "center" },
+  systemText: { textAlign: "center", color: colors.muted },
+  swipeContainer: { backgroundColor: colors.ground },
+  swipeAction: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingLeft: 20,
+  },
 });

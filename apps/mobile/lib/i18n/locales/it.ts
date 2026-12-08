@@ -192,6 +192,7 @@ export const it: Record<TranslationKey, string> = {
     "{title} esce dalla casella e torna quando è ora.",
 
   "composer.writeMessage": "Scrivi un messaggio",
+  "composer.caption": "Aggiungi didascalia",
   "composer.editMessage": "Modifica il messaggio",
   "composer.messageText": "Testo del messaggio",
   "composer.editMessageText": "Modifica il testo del messaggio",
@@ -350,6 +351,7 @@ export const it: Record<TranslationKey, string> = {
   "connections.acknowledgeRequired": "Conferma di aver capito il rischio prima di connettere.",
   "connections.login.title": "Completa l'accesso",
   "connections.login.pending": "L'account è salvato. Completa l'accesso ora, oppure annulla e riconnetti più tardi.",
+  "connections.login.continue": "Continue",
   "connections.login.sendCode": "Invia codice",
   "connections.login.sendingCode": "Invio del codice…",
   "connections.login.code": "Codice di accesso",

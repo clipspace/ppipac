@@ -1855,13 +1855,7 @@ fn validate_credentials(source: Source, credentials: &Value) -> Result<(), AppEr
     let object = credentials
         .as_object()
         .ok_or_else(|| AppError::bad_request("credentials must be a JSON object"))?;
-    let mode = credential_mode(credentials)?;
     for field in source.credential_fields() {
-        // Fields are tagged with the mode they belong to; only the selected
-        // mode's requirements apply. `mode` itself is never required.
-        if field.name == "mode" || field.when.is_some_and(|when| when != mode) {
-            continue;
-        }
         if field.required
             && object
                 .get(field.name)
@@ -4401,10 +4395,7 @@ async fn start_whatsapp(
         .and_then(|Json(input)| input.phone_number.as_deref())
         .map(normalize_phone_number)
         .transpose()?;
-    let restart = phone_number.is_some()
-        || body
-            .as_ref()
-            .is_some_and(|Json(input)| input.restart);
+    let restart = phone_number.is_some() || body.as_ref().is_some_and(|Json(input)| input.restart);
 
     // A fresh code needs a fresh (unregistered) socket. Asking again while a QR
     // or an older code is on screen restarts into pairing rather than silently
@@ -4418,12 +4409,7 @@ async fn start_whatsapp(
 
     let bridge_status = state
         .bridge
-        .start_session(
-            session.user.id,
-            &event_url,
-            &base,
-            phone_number.as_deref(),
-        )
+        .start_session(session.user.id, &event_url, &base, phone_number.as_deref())
         .await?;
     let status = whatsapp_status_from_bridge(&bridge_status);
     store_whatsapp_status(&state, session.user.id, &status).await?;
@@ -4820,8 +4806,7 @@ async fn bridge_events(
             }
         }
         "pairing_code" => {
-            let data =
-                parse_event_data::<PairingCodeEvent>(envelope.data, "pairing_code")?;
+            let data = parse_event_data::<PairingCodeEvent>(envelope.data, "pairing_code")?;
             if let Some(account_id) = context.account_id {
                 state.ws.broadcast(
                     user_id,
@@ -5622,40 +5607,34 @@ mod tests {
     use tower::ServiceExt;
 
     #[test]
-    fn credential_validation_is_sign_in_mode_aware() {
-        // Bot mode keeps requiring the bot token and ignores user fields.
-        let bot = serde_json::json!({"mode": "bot", "bot_token": "123:abc"});
-        validate_credentials(Source::Telegram, &bot).expect("bot credentials");
-        let missing_token = serde_json::json!({"mode": "bot"});
-        assert!(validate_credentials(Source::Telegram, &missing_token).is_err());
-
-        // User mode requires the person's own login fields instead.
-        let user = serde_json::json!({
+    fn credential_validation_requires_the_advertised_fields() {
+        // Telegram asks for the person's own account: phone + MTProto app keys.
+        let telegram = serde_json::json!({
             "mode": "user",
             "phone": "+420123456789",
             "api_id": "12345",
             "api_hash": "abcdef",
         });
-        validate_credentials(Source::Telegram, &user).expect("user credentials");
-        let user_without_phone =
-            serde_json::json!({"mode": "user", "api_id": "12345", "api_hash": "abcdef"});
-        assert!(validate_credentials(Source::Telegram, &user_without_phone).is_err());
-
-        // A missing mode means `bot`, so pre-existing stored credentials work.
-        let legacy = serde_json::json!({"bot_token": "123:abc"});
-        validate_credentials(Source::Telegram, &legacy).expect("legacy bot credentials");
-
-        // Unknown modes are rejected rather than silently treated as bot.
-        let bogus = serde_json::json!({"mode": "selfbot", "bot_token": "123:abc"});
-        assert!(validate_credentials(Source::Telegram, &bogus).is_err());
+        validate_credentials(Source::Telegram, &telegram).expect("telegram credentials");
+        let no_phone = serde_json::json!({
+            "mode": "user", "api_id": "12345", "api_hash": "abcdef"
+        });
+        assert!(validate_credentials(Source::Telegram, &no_phone).is_err());
 
         // Slack user mode needs both the xoxc token and the d cookie.
-        let slack_user = serde_json::json!({"mode": "user", "user_token": "xoxc-1"});
-        assert!(validate_credentials(Source::Slack, &slack_user).is_err());
-        let slack_user = serde_json::json!({
-            "mode": "user", "user_token": "xoxc-1", "cookie": "d-value"
+        let slack = serde_json::json!({"user_token": "xoxc-1"});
+        assert!(validate_credentials(Source::Slack, &slack).is_err());
+        let slack = serde_json::json!({"user_token": "xoxc-1", "cookie": "d-value"});
+        validate_credentials(Source::Slack, &slack).expect("slack credentials");
+
+        // Instagram is the official Meta path: account id + token.
+        let instagram = serde_json::json!({"ig_user_id": "17841400000000000"});
+        assert!(validate_credentials(Source::Instagram, &instagram).is_err());
+        let instagram = serde_json::json!({
+            "ig_user_id": "17841400000000000",
+            "access_token": "EAAG...",
         });
-        validate_credentials(Source::Slack, &slack_user).expect("slack user credentials");
+        validate_credentials(Source::Instagram, &instagram).expect("instagram credentials");
     }
 
     struct TestServer {
@@ -8040,7 +8019,7 @@ mod tests {
                 "/api/v1/accounts",
                 &json!({
                     "source": "discord",
-                    "credentials": {"bot_token": "discord-bot-token"},
+                    "credentials": {"user_token": "discord-user-token"},
                 }),
                 Some(&token),
             ))
@@ -8059,26 +8038,26 @@ mod tests {
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(body["error"]["code"], "login_not_supported");
 
-        // A Telegram bot has no interactive conversation either; only `user`
-        // mode stores a phone number to send a code to.
+        // Slack stores a session cookie pair, not a phone number, so there is
+        // nothing to verify interactively either.
         let (status, created) = server
             .json(json_request(
                 Method::POST,
                 "/api/v1/accounts",
                 &json!({
-                    "source": "telegram",
-                    "credentials": {"bot_token": "123:telegram-bot-token"},
+                    "source": "slack",
+                    "credentials": {"user_token": "xoxc-slack", "cookie": "d=slack"},
                 }),
                 Some(&token),
             ))
             .await;
         assert_eq!(status, StatusCode::CREATED, "{created}");
-        let bot_id = created["id"].as_str().expect("id");
+        let slack_id = created["id"].as_str().expect("id");
 
         let (status, body) = server
             .json(json_request(
                 Method::POST,
-                &format!("/api/v1/accounts/{bot_id}/login/start"),
+                &format!("/api/v1/accounts/{slack_id}/login/start"),
                 &json!({}),
                 Some(&token),
             ))
@@ -8088,17 +8067,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn instagram_user_credentials_require_a_username_and_password() {
+    async fn instagram_requires_the_official_meta_fields() {
         let server = TestServer::new().await;
         let (token, _user) = register_encrypted_unlocked(&server, "nadia").await;
 
+        // The private username/password API is gone; the only way in is a
+        // professional account id plus a Graph access token.
         let (status, body) = server
             .json(json_request(
                 Method::POST,
                 "/api/v1/accounts",
                 &json!({
                     "source": "instagram",
-                    "credentials": {"mode": "user", "username": "me"},
+                    "credentials": {"ig_user_id": "1789"},
                 }),
                 Some(&token),
             ))
@@ -8108,11 +8089,10 @@ mod tests {
         assert!(
             body["error"]["message"]
                 .as_str()
-                .is_some_and(|m| m.to_lowercase().contains("password")),
+                .is_some_and(|m| m.to_lowercase().contains("access token")),
             "{body}"
         );
 
-        // A user session needs no Graph app id, secret or verify token.
         let (status, body) = server
             .json(json_request(
                 Method::POST,
@@ -8120,9 +8100,8 @@ mod tests {
                 &json!({
                     "source": "instagram",
                     "credentials": {
-                        "mode": "user",
-                        "username": "me",
-                        "password": "hunter2",
+                        "ig_user_id": "1789",
+                        "access_token": "ig-token",
                     },
                 }),
                 Some(&token),

@@ -785,6 +785,8 @@ export interface Message {
   id: string;
   chat_id: string;
   sender_id: string;
+  /** Display name the bridge reported for this sender, when it did. */
+  sender_name?: string | null;
   direction: Direction;
   kind: MessageKind;
   /** Null when deleted/hidden, or for media-only messages. */

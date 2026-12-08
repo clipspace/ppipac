@@ -15,7 +15,6 @@ import {
   DEFAULT_SOURCES,
   EMPTY_LOGIN_FLOW,
   expiryIso,
-  fieldsForMode,
   groupReactions,
   loginAcceptsInput,
   loginErrorText,
@@ -33,11 +32,11 @@ import {
   pollTotals,
   pollVoteCount,
   requiresRiskAcknowledgement,
+  signInModeFor,
   selectedPollOptions,
   SOURCE_META,
   sourceLabel,
   supportsInteractiveLogin,
-  supportsUserMode,
   threadReplies,
   toggleReaction,
   validatePollDraft,
@@ -454,44 +453,33 @@ describe("threads and reactions", () => {
   });
 });
 
-describe("sign-in modes", () => {
-  it("filters the Telegram fallback to the selected mode", () => {
-    const telegram = DEFAULT_SOURCES.find((source) => source.id === "telegram")!;
-    const fields = telegram.credential_fields;
-    expect(fieldsForMode(fields, "bot").map((field) => field.name)).toEqual([
-      "bot_token",
-    ]);
-    expect(fieldsForMode(fields, "user").map((field) => field.name)).toEqual([
-      "phone",
-      "api_id",
-      "api_hash",
-    ]);
+describe("connections", () => {
+  it("offers one set of fields per source, never a mode switch", () => {
+    const names = (id: (typeof DEFAULT_SOURCES)[number]["id"]) =>
+      DEFAULT_SOURCES.find((source) => source.id === id)!.credential_fields.map(
+        (field) => field.name,
+      );
+    expect(names("telegram")).toEqual(["phone", "api_id", "api_hash"]);
+    expect(names("discord")).toEqual(["user_token"]);
+    expect(names("slack")).toEqual(["user_token", "cookie"]);
+    expect(names("matrix")).toEqual(["homeserver_url", "username", "password"]);
+    expect(names("instagram")).toEqual(["ig_user_id", "access_token"]);
+    for (const source of DEFAULT_SOURCES) {
+      expect(
+        source.credential_fields.some((field) => field.name === "mode"),
+      ).toBe(false);
+    }
   });
 
-  it("keeps shared Matrix fields and drops the synthetic mode field", () => {
-    const matrix = DEFAULT_SOURCES.find((source) => source.id === "matrix")!;
-    const fields = matrix.credential_fields;
-    expect(fieldsForMode(fields, "bot").map((field) => field.name)).toEqual([
-      "homeserver_url",
-      "access_token",
-      "user_id",
-    ]);
-    expect(fieldsForMode(fields, "user").map((field) => field.name)).toEqual([
-      "homeserver_url",
-      "username",
-      "password",
-    ]);
+  it("tags the internal sign-in mode the bridge expects", () => {
+    expect(signInModeFor("telegram")).toBe("user");
+    expect(signInModeFor("discord")).toBe("user");
+    expect(signInModeFor("instagram")).toBe("bot");
+    expect(signInModeFor("facebook")).toBe("bot");
   });
 
-  it("sends mode plus only the selected mode's values", () => {
+  it("sends trimmed values plus the mode tag", () => {
     const telegram = DEFAULT_SOURCES.find((source) => source.id === "telegram")!;
-    expect(
-      buildAccountCredentials(
-        telegram.credential_fields,
-        { bot_token: " 123:abc ", phone: "ignored" },
-        "bot",
-      ),
-    ).toEqual({ bot_token: "123:abc", mode: "bot" });
     expect(
       buildAccountCredentials(
         telegram.credential_fields,
@@ -506,28 +494,13 @@ describe("sign-in modes", () => {
     });
   });
 
-  it("marks sources without user mode and self-bot risks", () => {
-    const telegram = DEFAULT_SOURCES.find((source) => source.id === "telegram")!;
-    const discord = DEFAULT_SOURCES.find((source) => source.id === "discord")!;
-    const instagram = DEFAULT_SOURCES.find(
-      (source) => source.id === "instagram",
-    )!;
-    const facebook = DEFAULT_SOURCES.find((source) => source.id === "facebook")!;
-    expect(supportsUserMode(telegram.credential_fields)).toBe(true);
-    expect(supportsUserMode(instagram.credential_fields)).toBe(true);
-    expect(supportsUserMode(facebook.credential_fields)).toBe(false);
-    expect(fieldsForMode(instagram.credential_fields, "user").map((f) => f.name)).toEqual([
-      "username",
-      "password",
-    ]);
-    expect(requiresRiskAcknowledgement("discord", "user")).toBe(true);
-    expect(requiresRiskAcknowledgement("instagram", "user")).toBe(true);
-    expect(requiresRiskAcknowledgement("discord", "bot")).toBe(false);
-    expect(requiresRiskAcknowledgement("telegram", "user")).toBe(false);
-    expect(discord.credential_fields.some((field) => field.when === "user")).toBe(
-      true,
-    );
-    expect(supportsInteractiveLogin("instagram")).toBe(true);
+  it("flags the unofficial self-bot sources only", () => {
+    expect(requiresRiskAcknowledgement("discord")).toBe(true);
+    expect(requiresRiskAcknowledgement("slack")).toBe(true);
+    expect(requiresRiskAcknowledgement("telegram")).toBe(false);
+    expect(requiresRiskAcknowledgement("instagram")).toBe(false);
+    expect(supportsInteractiveLogin("telegram")).toBe(true);
+    expect(supportsInteractiveLogin("instagram")).toBe(false);
     expect(supportsInteractiveLogin("facebook")).toBe(false);
   });
 

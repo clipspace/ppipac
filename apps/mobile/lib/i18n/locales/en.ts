@@ -183,6 +183,7 @@ export const en = {
   "chat.snoozeHint": "{title} leaves the inbox and returns when due.",
 
   "composer.writeMessage": "Write a message",
+  "composer.caption": "Add a caption",
   "composer.editMessage": "Edit the message",
   "composer.messageText": "Message text",
   "composer.editMessageText": "Edit message text",
@@ -338,6 +339,7 @@ export const en = {
   "connections.acknowledgeRequired": "Confirm the risk first.",
   "connections.login.title": "Finish sign-in",
   "connections.login.pending": "Account saved. Finish sign-in.",
+  "connections.login.continue": "Continue",
   "connections.login.sendCode": "Send code",
   "connections.login.sendingCode": "Sending…",
   "connections.login.code": "Enter the code:",

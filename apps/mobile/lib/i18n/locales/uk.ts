@@ -190,6 +190,7 @@ export const uk: Record<TranslationKey, string> = {
     "{title} зникає з вхідних і повертається, коли настане час.",
 
   "composer.writeMessage": "Напишіть повідомлення",
+  "composer.caption": "Додати підпис",
   "composer.editMessage": "Редагувати повідомлення",
   "composer.messageText": "Текст повідомлення",
   "composer.editMessageText": "Редагувати текст повідомлення",
@@ -347,6 +348,7 @@ export const uk: Record<TranslationKey, string> = {
   "connections.acknowledgeRequired": "Підтвердьте, що розумієте ризик, перш ніж підключати.",
   "connections.login.title": "Завершити вхід",
   "connections.login.pending": "Обліковий запис збережено. Завершіть вхід зараз або скасуйте та підключіться пізніше.",
+  "connections.login.continue": "Continue",
   "connections.login.sendCode": "Надіслати код",
   "connections.login.sendingCode": "Надсилання коду…",
   "connections.login.code": "Код входу",

@@ -194,6 +194,7 @@ export const fr: Record<TranslationKey, string> = {
     "{title} quitte la boîte de réception et revient à l'échéance.",
 
   "composer.writeMessage": "Écrire un message",
+  "composer.caption": "Ajouter une légende",
   "composer.editMessage": "Modifier le message",
   "composer.messageText": "Texte du message",
   "composer.editMessageText": "Modifier le texte du message",
@@ -351,6 +352,7 @@ export const fr: Record<TranslationKey, string> = {
   "connections.acknowledgeRequired": "Confirmez que vous comprenez le risque avant de vous connecter.",
   "connections.login.title": "Terminer la connexion",
   "connections.login.pending": "Le compte est enregistré. Terminez la connexion maintenant, ou annulez et reconnectez plus tard.",
+  "connections.login.continue": "Continue",
   "connections.login.sendCode": "Envoyer le code",
   "connections.login.sendingCode": "Envoi du code…",
   "connections.login.code": "Code de connexion",

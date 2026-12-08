@@ -2019,7 +2019,7 @@ impl UserStorage {
             return Err(error.into());
         }
 
-        if new.kind == MediaKind::Image {
+        if matches!(new.kind, MediaKind::Image | MediaKind::Video) {
             self.store_thumbnail(id, &new.mime_type, bytes).await;
         }
 
@@ -2086,17 +2086,24 @@ impl UserStorage {
         Ok(count > 0)
     }
 
-    /// Generate and persist a bounded thumbnail for an uploaded image. Failures
-    /// are non-fatal: the media row simply reports `thumbnail_available: false`.
+    /// Generate and persist a bounded thumbnail for an uploaded image or a
+    /// poster frame for a video. Failures are non-fatal: the media row simply
+    /// reports `thumbnail_available: false`.
     async fn store_thumbnail(&self, id: Uuid, mime_type: &str, bytes: &[u8]) {
         // Decoding is CPU/memory intensive; keep it off the async worker and
         // enforce strict dimension/allocation limits to stop decompression bombs.
         let mime = mime_type.to_owned();
         let source = bytes.to_vec();
-        let thumbnail = tokio::task::spawn_blocking(move || generate_thumbnail(&mime, &source))
-            .await
-            .ok()
-            .flatten();
+        let thumbnail = tokio::task::spawn_blocking(move || {
+            if mime.to_ascii_lowercase().starts_with("video/") {
+                generate_video_poster(&source)
+            } else {
+                generate_thumbnail(&mime, &source)
+            }
+        })
+        .await
+        .ok()
+        .flatten();
         let Some(thumbnail) = thumbnail else {
             return;
         };
@@ -2604,6 +2611,7 @@ impl UserStorage {
             .map_err(|error| AppError::internal(format_args!("invalid chat id: {error}")))?;
 
         let sender_id: Option<String> = row.try_get("sender_id")?;
+        let sender_name: Option<String> = row.try_get("sender_name")?;
         let direction: String = row.try_get("direction")?;
         let direction = Direction::parse(&direction)
             .ok_or_else(|| AppError::internal("invalid message direction"))?;
@@ -2725,6 +2733,7 @@ impl UserStorage {
             id,
             chat_id,
             sender_id: sender_id.unwrap_or_default(),
+            sender_name,
             direction,
             kind,
             text,
@@ -2893,6 +2902,70 @@ fn generate_thumbnail(mime_type: &str, bytes: &[u8]) -> Option<Vec<u8>> {
         )
         .ok()?;
     Some(output)
+}
+
+/// Extract one poster frame from a video with `ffmpeg` and re-encode it as a
+/// bounded JPEG. Returns `None` when ffmpeg is missing or the file cannot be
+/// decoded; a video without a poster keeps working, it just shows a file card.
+///
+/// The bytes are written to a private temp file because MP4 indexes sometimes
+/// sit at the end of the file, which `pipe:0` cannot seek. The file is removed
+/// on every path, including the timeouts.
+fn generate_video_poster(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let dir = std::env::temp_dir();
+    let stem = format!("ppipac-poster-{}", Uuid::new_v4());
+    let input = dir.join(format!("{stem}.src"));
+    let output = dir.join(format!("{stem}.jpg"));
+    std::fs::write(&input, bytes).ok()?;
+
+    // Try one second in (skips black lead-ins); fall back to the first frame
+    // for clips shorter than that.
+    let mut poster = None;
+    for seek in ["1", "0"] {
+        let status = match std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-nostdin", "-ss", seek, "-i"])
+            .arg(&input)
+            .args([
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=512:512:force_original_aspect_ratio=decrease",
+                "-f",
+                "image2",
+                "-c:v",
+                "mjpeg",
+                "-q:v",
+                "4",
+                "-y",
+            ])
+            .arg(&output)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+        {
+            Ok(status) => status,
+            Err(_) => break,
+        };
+        if !status.success() {
+            continue;
+        }
+        let Ok(frame) = std::fs::read(&output) else {
+            continue;
+        };
+        // A JPEG starts with FFD8; anything else is not a usable poster.
+        if frame.len() > 2 && frame[..2] == [0xff, 0xd8] {
+            poster = Some(frame);
+            break;
+        }
+    }
+
+    let _ = std::fs::remove_file(&input);
+    let _ = std::fs::remove_file(&output);
+    poster
 }
 
 pub fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
@@ -3108,6 +3181,39 @@ mod tests {
         .expect("png base64");
         let thumbnail = generate_thumbnail("image/png", &png).expect("thumbnail");
         assert_eq!(&thumbnail[..3], &[0xff, 0xd8, 0xff], "jpeg magic");
+    }
+
+    #[test]
+    fn video_gets_a_jpeg_poster() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let clip = dir.path().join("clip.mp4");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=320x240:rate=10",
+                "-t",
+                "1",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:v",
+                "mpeg4",
+                "-y",
+            ])
+            .arg(&clip)
+            .status();
+        // ffmpeg is optional (the Docker image ships it, a dev box may not).
+        if !matches!(status, Ok(status) if status.success()) {
+            return;
+        }
+        let bytes = std::fs::read(&clip).expect("clip");
+        let poster = generate_video_poster(&bytes).expect("poster");
+        assert_eq!(&poster[..2], &[0xff, 0xd8], "jpeg magic");
+        // A corrupt file is not fatal: videos simply fall back to a file card.
+        assert!(generate_video_poster(b"not a video").is_none());
     }
 
     use crate::crypto;

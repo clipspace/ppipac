@@ -26,6 +26,7 @@ export type IconName =
   | "image"
   | "video"
   | "audio"
+  | "mic"
   | "document"
   | "play"
   | "download"
@@ -176,6 +177,12 @@ export function Icon({
         <>
           <Rect x={3} y={6} width={13} height={12} rx={2} {...stroke} />
           <Path d="m16 10 5-3v10l-5-3" {...stroke} />
+        </>
+      ) : null}
+      {name === "mic" ? (
+        <>
+          <Rect x={9} y={3} width={6} height={11} rx={3} {...stroke} />
+          <Path d="M5 11a7 7 0 0 0 14 0M12 18v3" {...stroke} />
         </>
       ) : null}
       {name === "audio" ? (

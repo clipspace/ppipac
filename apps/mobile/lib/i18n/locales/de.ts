@@ -190,6 +190,7 @@ export const de: Record<TranslationKey, string> = {
     "{title} verlässt den Posteingang und kehrt zurück, wenn es fällig ist.",
 
   "composer.writeMessage": "Nachricht schreiben",
+  "composer.caption": "Bildunterschrift",
   "composer.editMessage": "Nachricht bearbeiten",
   "composer.messageText": "Nachrichtentext",
   "composer.editMessageText": "Nachrichtentext bearbeiten",
@@ -345,6 +346,7 @@ export const de: Record<TranslationKey, string> = {
   "connections.acknowledgeRequired": "Bestätigen Sie das Risiko, bevor Sie fortfahren.",
   "connections.login.title": "Anmeldung abschließen",
   "connections.login.pending": "Das Konto ist gespeichert. Schließen Sie die Anmeldung jetzt ab oder brechen Sie ab und verbinden Sie später erneut.",
+  "connections.login.continue": "Continue",
   "connections.login.sendCode": "Code senden",
   "connections.login.sendingCode": "Code wird gesendet…",
   "connections.login.code": "Anmeldecode",

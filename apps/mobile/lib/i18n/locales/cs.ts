@@ -178,6 +178,7 @@ export const cs: Record<TranslationKey, string> = {
   "chat.snoozeHint": "{title} zmizí ze schránky a vrátí se, až bude čas.",
 
   "composer.writeMessage": "Napište zprávu",
+  "composer.caption": "Přidat popisek",
   "composer.editMessage": "Upravit zprávu",
   "composer.messageText": "Text zprávy",
   "composer.editMessageText": "Upravit text zprávy",
@@ -331,6 +332,7 @@ export const cs: Record<TranslationKey, string> = {
   "connections.acknowledgeRequired": "Nejdřív potvrďte riziko.",
   "connections.login.title": "Dokončit přihlášení",
   "connections.login.pending": "Účet uložen. Dokončete přihlášení.",
+  "connections.login.continue": "Pokračovat",
   "connections.login.sendCode": "Poslat kód",
   "connections.login.sendingCode": "Posílám…",
   "connections.login.code": "Zadejte kód:",

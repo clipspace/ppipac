@@ -97,9 +97,9 @@ export const ChatRowItem = memo(function ChatRowItem({
           >
             {chat.title}
           </AppText>
-          {pinned ? <Icon name="pin" size={12} color={colors.moss} /> : null}
-          {snoozed ? <Icon name="clock" size={12} color={colors.signal} /> : null}
-          {starred ? <Icon name="star" size={12} color={colors.signal} /> : null}
+          {pinned ? <Icon name="pin" size={12} color={colors.muted} /> : null}
+          {snoozed ? <Icon name="clock" size={12} color={colors.accent} /> : null}
+          {starred ? <Icon name="star" size={12} color={colors.accent} /> : null}
           {time ? (
             <AppText variant="micro" style={styles.time} numberOfLines={1}>
               {time}
@@ -119,7 +119,7 @@ export const ChatRowItem = memo(function ChatRowItem({
             <AppText
               key={label}
               variant="micro"
-              color={colors.signal}
+              color={colors.accent}
               numberOfLines={1}
               style={styles.label}
             >
@@ -150,10 +150,10 @@ const styles = StyleSheet.create({
     gap: 12,
     paddingHorizontal: 16,
     paddingVertical: 11,
-    minHeight: 72,
-    backgroundColor: colors.paperSunk,
+    minHeight: 68,
+    backgroundColor: colors.ground,
   },
-  pressed: { backgroundColor: colors.wash },
+  pressed: { backgroundColor: colors.raised },
   avatarWrap: {
     width: 44,
     height: 44,
@@ -164,13 +164,13 @@ const styles = StyleSheet.create({
     borderRadius: 22,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: colors.wash,
+    backgroundColor: colors.raised,
   },
   initials: {
     fontFamily: fonts.uiMedium,
     fontSize: 14,
     lineHeight: 18,
-    color: colors.moss,
+    color: colors.mutedStrong,
   },
   sourceTag: {
     position: "absolute",
@@ -181,7 +181,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 3,
     borderRadius: 9,
     borderWidth: 2,
-    borderColor: colors.paperSunk,
+    borderColor: colors.ground,
     backgroundColor: colors.edge,
     alignItems: "center",
     justifyContent: "center",
@@ -191,22 +191,28 @@ const styles = StyleSheet.create({
     fontSize: 9,
     lineHeight: 11,
     letterSpacing: 0.2,
-    color: colors.paper,
+    color: colors.text,
   },
   body: { flex: 1, gap: 4, minWidth: 0 },
   top: { flexDirection: "row", alignItems: "center", gap: 5 },
-  title: { flex: 1, fontFamily: fonts.ui, fontSize: 16, lineHeight: 21 },
+  title: { flex: 1, fontFamily: fonts.ui, fontSize: 16, lineHeight: 21, color: colors.text },
   titleUnread: { fontFamily: fonts.uiSemibold },
   time: { flexShrink: 0, marginLeft: 2 },
   bottom: { flexDirection: "row", alignItems: "center", gap: 8 },
-  preview: { flex: 1, minWidth: 0, fontSize: 13.5, lineHeight: 18 },
-  draft: { color: colors.signal },
+  preview: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 13.5,
+    lineHeight: 18,
+    color: colors.muted,
+  },
+  draft: { color: colors.accent },
   label: { flexShrink: 0, fontSize: 10.5, lineHeight: 14 },
   unread: {
     minWidth: 21,
     height: 21,
     paddingHorizontal: 6,
-    backgroundColor: colors.signal,
+    backgroundColor: colors.accent,
     alignItems: "center",
     justifyContent: "center",
     borderRadius: 11,
@@ -215,6 +221,6 @@ const styles = StyleSheet.create({
     fontFamily: fonts.uiSemibold,
     fontSize: 11,
     lineHeight: 15,
-    color: colors.paper,
+    color: colors.accentInk,
   },
 });

@@ -344,6 +344,9 @@ pub struct Message {
     pub chat_id: Uuid,
     /// Local user UUID or bridge-native sender id.
     pub sender_id: String,
+    /// Display name the bridge reported for this sender, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_name: Option<String>,
     pub direction: Direction,
     pub kind: MessageKind,
     /// Null when hidden (deleted content without reveal) or media-only.
@@ -723,44 +726,15 @@ pub struct SourceMetadata {
     pub docs_url: &'static str,
 }
 
-/// Shared field that selects how an account signs in. `user` is the Beeper
-/// model: the bridge acts as the person's own account. `bot` keeps the
-/// original bot/OAuth integration. Missing means `bot` for compatibility.
-const MODE_FIELD: CredentialField = CredentialField {
-    name: "mode",
-    label: "Sign-in mode",
-    kind: "string",
-    required: false,
-    secret: false,
-    help: Some(
-        "`user` signs in as your own account (like Beeper). `bot` uses a bot or \
-         external API token. Defaults to `bot`.",
-    ),
-    when: None,
-};
-
-const TELEGRAM_CREDENTIALS: [CredentialField; 5] = [
-    MODE_FIELD,
-    CredentialField {
-        name: "bot_token",
-        label: "Bot token",
-        kind: "secret",
-        required: true,
-        secret: true,
-        help: Some("Token from @BotFather. Use a bot that is a member of the chats."),
-        when: Some("bot"),
-    },
+const TELEGRAM_CREDENTIALS: [CredentialField; 3] = [
     CredentialField {
         name: "phone",
         label: "Phone number",
         kind: "string",
         required: true,
         secret: false,
-        help: Some(
-            "International format, for example +420123456789. Telegram sends a \
-             login code to this account.",
-        ),
-        when: Some("user"),
+        help: Some("With the country code, for example +420701123456."),
+        when: None,
     },
     CredentialField {
         name: "api_id",
@@ -768,8 +742,8 @@ const TELEGRAM_CREDENTIALS: [CredentialField; 5] = [
         kind: "string",
         required: true,
         secret: false,
-        help: Some("Optional MTProto api_id from my.telegram.org."),
-        when: Some("user"),
+        help: Some("From my.telegram.org, API development tools."),
+        when: None,
     },
     CredentialField {
         name: "api_hash",
@@ -777,97 +751,83 @@ const TELEGRAM_CREDENTIALS: [CredentialField; 5] = [
         kind: "secret",
         required: true,
         secret: true,
-        help: Some("Optional MTProto api_hash from my.telegram.org."),
-        when: Some("user"),
+        help: Some("From the same page as the API id."),
+        when: None,
     },
 ];
 
-const DISCORD_CREDENTIALS: [CredentialField; 3] = [
-    MODE_FIELD,
-    CredentialField {
-        name: "bot_token",
-        label: "Bot token",
-        kind: "secret",
-        required: true,
-        secret: true,
-        help: Some("Bot token from the Discord developer portal."),
-        when: Some("bot"),
-    },
-    CredentialField {
-        name: "user_token",
-        label: "Account token",
-        kind: "secret",
-        required: true,
-        secret: true,
-        help: Some(
-            "Your own Discord token, used as a self-bot. This is not an official \
-             API and can get the account banned.",
-        ),
-        when: Some("user"),
-    },
-];
+const DISCORD_CREDENTIALS: [CredentialField; 1] = [CredentialField {
+    name: "user_token",
+    label: "Account token",
+    kind: "secret",
+    required: true,
+    secret: true,
+    help: Some("Your own Discord token. Unofficial, can get the account banned."),
+    when: None,
+}];
 
-const SLACK_CREDENTIALS: [CredentialField; 6] = [
-    MODE_FIELD,
-    CredentialField {
-        name: "bot_token",
-        label: "Bot token",
-        kind: "secret",
-        required: true,
-        secret: true,
-        help: Some("xoxb- token with chat:write and channels:history."),
-        when: Some("bot"),
-    },
-    CredentialField {
-        name: "app_token",
-        label: "App-level token",
-        kind: "secret",
-        required: false,
-        secret: true,
-        help: Some("xapp- token for Socket Mode, if used."),
-        when: Some("bot"),
-    },
-    CredentialField {
-        name: "signing_secret",
-        label: "Signing secret",
-        kind: "secret",
-        required: false,
-        secret: true,
-        help: Some("Only needed for HTTP event subscriptions."),
-        when: Some("bot"),
-    },
+const SLACK_CREDENTIALS: [CredentialField; 2] = [
     CredentialField {
         name: "user_token",
-        label: "Session token (xoxc-)",
+        label: "Session token",
         kind: "secret",
         required: true,
         secret: true,
-        help: Some(
-            "The xoxc- token from your own Slack web session. Acts as you, like \
-             Beeper.",
-        ),
-        when: Some("user"),
+        help: Some("The xoxc- token from your Slack web session."),
+        when: None,
     },
     CredentialField {
         name: "cookie",
-        label: "Session cookie (d=)",
+        label: "Session cookie",
         kind: "secret",
         required: true,
         secret: true,
-        help: Some("The `d` cookie value from the same Slack web session."),
-        when: Some("user"),
+        help: Some("The d= cookie from the same browser session."),
+        when: None,
     },
 ];
 
-const MATRIX_CREDENTIALS: [CredentialField; 6] = [
-    MODE_FIELD,
+const MATRIX_CREDENTIALS: [CredentialField; 3] = [
     CredentialField {
         name: "homeserver_url",
-        label: "Homeserver URL",
+        label: "Homeserver",
         kind: "url",
         required: true,
         secret: false,
         help: Some("For example https://matrix.org"),
+        when: None,
+    },
+    CredentialField {
+        name: "username",
+        label: "Username",
+        kind: "string",
+        required: true,
+        secret: false,
+        help: Some("Your Matrix id or localpart."),
+        when: None,
+    },
+    CredentialField {
+        name: "password",
+        label: "Password",
+        kind: "secret",
+        required: true,
+        secret: true,
+        help: Some("Used once to get a token; never stored in plaintext."),
+        when: None,
+    },
+];
+
+/// Instagram's private mobile API no longer answers (`i.instagram.com` returns
+/// 404 for this client), so the only working sign-in is Meta's official
+/// Instagram Messaging API. It needs a professional account linked to a Page.
+const INSTAGRAM_CREDENTIALS: [CredentialField; 2] = [
+    CredentialField {
+        name: "ig_user_id",
+        label: "Instagram user id",
+        kind: "string",
+        required: true,
+        secret: false,
+        help: Some("Meta app → Instagram API → your professional account id."),
         when: None,
     },
     CredentialField {
@@ -876,90 +836,8 @@ const MATRIX_CREDENTIALS: [CredentialField; 6] = [
         kind: "secret",
         required: true,
         secret: true,
-        help: None,
-        when: Some("bot"),
-    },
-    CredentialField {
-        name: "user_id",
-        label: "User id",
-        kind: "string",
-        required: false,
-        secret: false,
-        help: Some("Optional @user:server id for a dedicated bot account."),
-        when: Some("bot"),
-    },
-    CredentialField {
-        name: "username",
-        label: "Username",
-        kind: "string",
-        required: true,
-        secret: false,
-        help: Some("Matrix localpart or @user:server, signed in with your password."),
-        when: Some("user"),
-    },
-    CredentialField {
-        name: "password",
-        label: "Password",
-        kind: "secret",
-        required: true,
-        secret: true,
-        help: Some("Only used once to obtain an access token; never stored in plaintext."),
-        when: Some("user"),
-    },
-];
-
-const INSTAGRAM_CREDENTIALS: [CredentialField; 6] = [
-    MODE_FIELD,
-    CredentialField {
-        name: "access_token",
-        label: "Access token",
-        kind: "secret",
-        required: true,
-        secret: true,
-        help: Some("Meta Graph API token with instagram_manage_messages."),
-        when: Some("bot"),
-    },
-    CredentialField {
-        name: "ig_user_id",
-        label: "Instagram user id",
-        kind: "string",
-        required: true,
-        secret: false,
-        help: Some("Graph API path id for a professional account."),
-        when: Some("bot"),
-    },
-    CredentialField {
-        name: "app_secret",
-        label: "App secret",
-        kind: "secret",
-        required: true,
-        secret: true,
-        help: Some("Used to verify webhook payloads."),
-        when: Some("bot"),
-    },
-    CredentialField {
-        name: "username",
-        label: "Instagram username",
-        kind: "string",
-        required: true,
-        secret: false,
-        help: Some(
-            "Your own account, like signing in on a phone. No password is sent \
-             anywhere except Instagram.",
-        ),
-        when: Some("user"),
-    },
-    CredentialField {
-        name: "password",
-        label: "Password",
-        kind: "secret",
-        required: true,
-        secret: true,
-        help: Some(
-            "Stored encrypted on your server and used to sign in again after a \
-             restart. Instagram may ask for a two-factor code once.",
-        ),
-        when: Some("user"),
+        help: Some("Token with instagram_manage_messages."),
+        when: None,
     },
 ];
 
@@ -1223,26 +1101,31 @@ mod tests {
     }
 
     #[test]
-    fn instagram_offers_both_graph_and_personal_sign_in() {
-        let fields = Source::Instagram.credential_fields();
-        let names = |mode: &str| -> Vec<String> {
-            fields
-                .iter()
-                .filter(|field| field.name != "mode" && field.when.is_none_or(|w| w == mode))
-                .map(|field| field.name.to_owned())
-                .collect()
-        };
-        assert_eq!(names("user"), vec!["username", "password"]);
-        assert_eq!(
-            names("bot"),
-            vec!["access_token", "ig_user_id", "app_secret"]
-        );
-
-        // Facebook stays bot-only: no user-mode fields are advertised.
-        assert!(Source::Facebook
+    fn instagram_uses_the_official_meta_fields_only() {
+        let names: Vec<&str> = Source::Instagram
             .credential_fields()
             .iter()
-            .all(|field| field.when != Some("user")));
+            .map(|field| field.name)
+            .collect();
+        assert_eq!(names, vec!["ig_user_id", "access_token"]);
+
+        // No source advertises the old bot/user switch any more.
+        for source in [
+            Source::Telegram,
+            Source::Discord,
+            Source::Slack,
+            Source::Matrix,
+            Source::Instagram,
+            Source::Facebook,
+        ] {
+            assert!(
+                source
+                    .credential_fields()
+                    .iter()
+                    .all(|field| field.name != "mode"),
+                "{source:?} still advertises a mode field"
+            );
+        }
     }
 
     #[test]
@@ -1280,6 +1163,7 @@ mod tests {
             id: Uuid::new_v4(),
             chat_id: Uuid::new_v4(),
             sender_id: "alice".to_owned(),
+            sender_name: Some("Alice".to_owned()),
             direction: Direction::Incoming,
             kind: MessageKind::Text,
             text: None,

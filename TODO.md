@@ -1,7 +1,7 @@
 # ppipac project status
 
-Last updated: 2026-12-07
-Branch: `beta` (0.4.10 brand icon, quick unlock)
+Last updated: 2026-12-09
+Branch: `beta` (0.4.21 graphite chat, inline media)
 
 ## What ppipac is
 
@@ -738,6 +738,46 @@ selection still passes 87.
 - Tests: mobile 97 (5 new for the update predicate). Web/server/desktop
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
+
+### 0.4.21: the chat is a conversation again, not a list
+
+Six independent design proposals were written, each author then ranked all six,
+and **graphite-minimal** won five first places and one second. The decision and
+the two named risks are in `docs/design/DECISION.md`; the ballots are in
+`docs/design/proposals/VOTE-*.md`.
+
+- **Ground and bubbles.** The racing-green ground is gone. Warm graphite
+  (`#141312`), one brass signal, 18 pt bubbles with a 4 pt tail on the last
+  message of a group, outgoing lifted to `#37302A` after the first emulator
+  pass showed the two directions too close. No full-width rows, no spines, no
+  wash panels, no repeated names.
+- **Grouping.** `buildConversationItems` now emits `showMeta` (oldest message:
+  sender name) and `showTime` (newest: time, ticks, tail). A reply, media, poll
+  or deletion always starts a new group; five minutes and a day boundary break
+  it. Sender names come from the bridge via a new optional `sender_name` field
+  on `Message` (stored already, now serialized), falling back to the chat title.
+- **Media inline.** Photos bleed to the bubble edge with the caption inside.
+  Videos use a server-rendered JPEG poster (`ffmpeg`, added to the Docker
+  image), a play badge and a duration pill; tapping hands the file to the OS
+  player instead of pretending there is an inline player. Audio is a real
+  waveform row with a brass play button; documents are a compact 56 pt card.
+  Media height is clamped to 340 pt so one portrait photo cannot fill the
+  thread.
+- **Composer.** One input pill, one round brass send (mic in the same slot when
+  there is no text), and a real 60 × 60 preview of the picked photo _before_
+  upload with a remove button and a caption placeholder. Attach, poll and send
+  later live in one row; no second toolbar.
+- **Connections.** One path per network, no bot/user segmented control; the
+  account list is a dot, a name, a status and one action. Instagram now offers
+  only the official Meta professional-account fields (`ig_user_id` +
+  `access_token`); the dead private username/password path and its tests are
+  gone. Telegram/Discord/Slack/Matrix remain the personal-account path.
+- **Verification.** Mobile 141 tests and typecheck green; server 187 tests
+  green, including a real `ffmpeg` poster test that skips when ffmpeg is
+  absent. Emulator pass on `ppipac` (x86_64, debug) covered 1:1, group, reply,
+  old/new day separators, photo, video poster, voice note, document, staged
+  photo preview and an outgoing photo (echoed back as incoming by the mock
+  bridge). Version bumped to **0.4.21**, versionCode 30.
 
 ### 0.4.20a: WhatsApp pairing by phone number actually links
 

@@ -877,6 +877,8 @@ export default function ConversationScreen() {
           message={item.message}
           chatTitle={chatTitle}
           showMeta={item.showMeta}
+          showTime={item.showTime}
+          direct={(chat?.kind ?? "direct") === "direct"}
           highlighted={highlightId === item.message.id}
           replyMessage={
             item.message.reply_to ? (replies.get(item.message.reply_to) ?? null) : null
@@ -1210,8 +1212,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     paddingLeft: 4,
     paddingRight: 6,
-    minHeight: 54,
+    minHeight: 52,
     gap: 2,
+    backgroundColor: colors.surface,
   },
   headerBody: { flex: 1, gap: 1, paddingVertical: 6 },
   headerTitle: { fontFamily: fonts.uiSemibold, fontSize: 16, lineHeight: 21 },
@@ -1243,12 +1246,17 @@ const styles = StyleSheet.create({
   day: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
-    paddingHorizontal: 20,
-    paddingVertical: 12,
+    gap: 12,
+    paddingHorizontal: 24,
+    paddingVertical: 14,
   },
   dayRule: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: colors.rule },
-  dayLabel: { textAlign: "center" },
+  dayLabel: {
+    textAlign: "center",
+    textTransform: "uppercase",
+    letterSpacing: 0.8,
+    fontFamily: fonts.uiSemibold,
+  },
   older: {
     flexDirection: "row",
     alignItems: "center",

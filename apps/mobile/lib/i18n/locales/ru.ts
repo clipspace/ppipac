@@ -189,6 +189,7 @@ export const ru: Record<TranslationKey, string> = {
     "{title} исчезает из входящих и возвращается, когда придёт время.",
 
   "composer.writeMessage": "Напишите сообщение",
+  "composer.caption": "Добавить подпись",
   "composer.editMessage": "Изменить сообщение",
   "composer.messageText": "Текст сообщения",
   "composer.editMessageText": "Изменить текст сообщения",
@@ -346,6 +347,7 @@ export const ru: Record<TranslationKey, string> = {
   "connections.acknowledgeRequired": "Подтвердите, что понимаете риск, прежде чем подключать.",
   "connections.login.title": "Завершить вход",
   "connections.login.pending": "Аккаунт сохранён. Завершите вход сейчас или отмените и подключитесь позже.",
+  "connections.login.continue": "Continue",
   "connections.login.sendCode": "Отправить код",
   "connections.login.sendingCode": "Отправка кода…",
   "connections.login.code": "Код входа",

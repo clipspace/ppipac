@@ -5,6 +5,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { Image } from "expo-image";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   RecordingPresets,
@@ -53,6 +54,8 @@ interface ComposerProps {
 interface Staged {
   media: MediaRef;
   name: string;
+  /** Local asset URI so the preview appears before the upload finishes. */
+  previewUri?: string;
 }
 
 export function Composer({
@@ -134,7 +137,11 @@ export function Composer({
         viewOnce,
         onProgress: setProgress,
       });
-      setStaged({ media, name: asset.name });
+      setStaged({
+        media,
+        name: asset.name,
+        ...(source === "photo" ? { previewUri: asset.uri } : {}),
+      });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("composer.attachFailed"));
     } finally {
@@ -298,30 +305,59 @@ export function Composer({
 
       {staged ? (
         <View style={styles.staged}>
-          <Icon name={stagedIcon} size={18} color={colors.ink} />
-          <View style={styles.stagedBody}>
-            <AppText variant="micro" color={colors.ink} numberOfLines={1}>
-              {staged.name}
-            </AppText>
-            <AppText variant="micro">
-              {formatBytes(staged.media.size_bytes)} · ready to send
-            </AppText>
-          </View>
-          {viewOnce ? (
-            <AppText variant="micro" color={colors.signal}>
-              once
-            </AppText>
-          ) : null}
-          <IconButton
-            icon="close"
-            label={t("composer.removeAttachment")}
-            size={15}
-            color={colors.moss}
-            onPress={() => {
-              setStaged(null);
-              setViewOnce(false);
-            }}
-          />
+          {staged.previewUri ? (
+            <View style={styles.stagedThumb}>
+              <Image
+                source={{ uri: staged.previewUri }}
+                style={styles.stagedImage}
+                contentFit="cover"
+                accessibilityIgnoresInvertColors
+              />
+              <Pressable
+                onPress={() => {
+                  setStaged(null);
+                  setViewOnce(false);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={t("composer.removeAttachment")}
+                hitSlop={12}
+                style={styles.stagedRemove}
+              >
+                <Icon name="close" size={11} color={colors.text} />
+              </Pressable>
+              {viewOnce ? (
+                <View style={styles.onceChip}>
+                  <AppText variant="micro" color={colors.accent}>
+                    1×
+                  </AppText>
+                </View>
+              ) : null}
+            </View>
+          ) : (
+            <View style={styles.stagedChip}>
+              <View style={styles.stagedTile}>
+                <Icon name={stagedIcon} size={18} color={colors.text} />
+              </View>
+              <View style={styles.stagedBody}>
+                <AppText variant="micro" color={colors.text} numberOfLines={1}>
+                  {staged.name}
+                </AppText>
+                <AppText variant="micro">
+                  {formatBytes(staged.media.size_bytes)}
+                </AppText>
+              </View>
+              <IconButton
+                icon="close"
+                label={t("composer.removeAttachment")}
+                size={14}
+                color={colors.muted}
+                onPress={() => {
+                  setStaged(null);
+                  setViewOnce(false);
+                }}
+              />
+            </View>
+          )}
         </View>
       ) : null}
 
@@ -363,8 +399,31 @@ export function Composer({
               {t("composer.audioFile")}
             </TextButton>
           ) : null}
+          {canPoll ? (
+            <TextButton
+              onPress={() => {
+                setAttachMenu(false);
+                onCreatePoll();
+              }}
+              color={colors.muted}
+            >
+              {t("composer.poll")}
+            </TextButton>
+          ) : null}
+          {onSchedule && !editing ? (
+            <TextButton
+              onPress={() => {
+                setAttachMenu(false);
+                setScheduleOpen(true);
+              }}
+              color={colors.muted}
+              disabled={!canSend}
+            >
+              {t("composer.sendLater")}
+            </TextButton>
+          ) : null}
           <TextButton onPress={() => setAttachMenu(false)} color={colors.moss}>
-            Cancel
+            Close
           </TextButton>
         </View>
       ) : null}
@@ -373,81 +432,84 @@ export function Composer({
         {canAttach ? (
           <IconButton
             icon="attach"
-            label={
-              canVoice && !canPhoto && !canFile
-                ? t("composer.voiceNote")
-                : t("composer.attachFile")
-            }
-            color={colors.moss}
+            label={t("composer.attachFile")}
+            color={colors.mutedStrong}
             disabled={uploading || Boolean(editing)}
             onPress={() => setAttachMenu((value) => !value)}
           />
         ) : null}
-        {canPoll ? (
-          <IconButton
-            icon="poll"
-            label={t("composer.poll")}
-            color={colors.moss}
-            disabled={uploading}
-            onPress={onCreatePoll}
+        <View style={styles.inputPill}>
+          <TextInput
+            value={text}
+            onChangeText={(next) => {
+              setText(next);
+              if (!editing) onTextChange?.(next);
+              if (next.length > 0) onTyping();
+            }}
+            placeholder={
+              editing
+                ? t("composer.editMessage")
+                : staged
+                  ? t("composer.caption")
+                  : t("composer.writeMessage")
+            }
+            placeholderTextColor={colors.muted}
+            accessibilityLabel={
+              editing ? t("composer.editMessageText") : t("composer.messageText")
+            }
+            multiline
+            maxLength={8000}
+            style={styles.input}
+            textAlignVertical="top"
+            selectionColor={colors.accent}
+            editable={!uploading && !recording}
           />
-        ) : null}
-        {canVoice && !editing ? (
-          <IconButton
-            icon="audio"
-            label={t("composer.voiceNote")}
-            color={recording ? colors.signal : colors.moss}
-            disabled={uploading}
+        </View>
+        {canVoice && !canSend && !editing ? (
+          <Pressable
             onPress={() =>
               recording ? void stopRecording(false) : void startRecording()
             }
-          />
-        ) : null}
-        <TextInput
-          value={text}
-          onChangeText={(next) => {
-            setText(next);
-            if (!editing) onTextChange?.(next);
-            if (next.length > 0) onTyping();
-          }}
-          placeholder={editing ? t("composer.editMessage") : t("composer.writeMessage")}
-          placeholderTextColor={colors.moss}
-          accessibilityLabel={editing ? t("composer.editMessageText") : t("composer.messageText")}
-          multiline
-          maxLength={8000}
-          style={styles.input}
-          textAlignVertical="top"
-          selectionColor={colors.signal}
-          editable={!uploading && !recording}
-        />
-        {onSchedule && !editing ? (
-          <IconButton
-            icon="clock"
-            label={t("composer.sendLater")}
-            color={colors.moss}
+            disabled={uploading}
+            accessibilityRole="button"
+            accessibilityLabel={
+              recording ? t("composer.stopRecording") : t("composer.voiceNote")
+            }
+            style={({ pressed }) => [
+              styles.send,
+              recording ? styles.sendRecording : styles.sendIdle,
+              pressed ? { opacity: 0.8 } : null,
+            ]}
+          >
+            <Icon
+              name="mic"
+              size={19}
+              color={recording ? colors.accentInk : colors.muted}
+            />
+          </Pressable>
+        ) : (
+          <Pressable
+            onPress={submit}
             disabled={!canSend}
-            onPress={() => setScheduleOpen(true)}
-          />
-        ) : null}
-        <Pressable
-          onPress={submit}
-          disabled={!canSend}
-          accessibilityRole="button"
-          accessibilityLabel={editing ? t("composer.saveEdit") : t("composer.sendMessage")}
-          accessibilityState={{ disabled: !canSend }}
-          hitSlop={4}
-          style={({ pressed }) => [
-            styles.send,
-            canSend ? styles.sendEnabled : styles.sendDisabled,
-            pressed && canSend ? { opacity: 0.8 } : null,
-          ]}
-        >
-          <Icon
-            name={editing ? "check" : "arrowUp"}
-            size={19}
-            color={canSend ? colors.paper : colors.moss}
-          />
-        </Pressable>
+            accessibilityRole="button"
+            accessibilityLabel={
+              editing ? t("composer.saveEdit") : t("composer.sendMessage")
+            }
+            accessibilityState={{ disabled: !canSend }}
+            hitSlop={4}
+            style={({ pressed }) => [
+              styles.send,
+              canSend ? styles.sendEnabled : styles.sendIdle,
+              pressed && canSend ? { opacity: 0.85 } : null,
+            ]}
+          >
+            <Icon
+              name={editing ? "check" : "arrowUp"}
+              size={19}
+              color={canSend ? colors.accentInk : colors.muted}
+            />
+          </Pressable>
+        )}
       </View>
 
       {staged && !editing && viewOnceAllowed ? (
@@ -486,11 +548,11 @@ export function Composer({
 
 const styles = StyleSheet.create({
   root: {
-    backgroundColor: colors.paper,
+    backgroundColor: colors.surface,
     paddingTop: 0,
     gap: 4,
   },
-  rule: { height: StyleSheet.hairlineWidth, backgroundColor: colors.edge },
+  rule: { height: StyleSheet.hairlineWidth, backgroundColor: colors.rule },
   localNote: { paddingHorizontal: 20, paddingTop: 7 },
   localTitle: { fontFamily: fonts.uiMedium },
   context: {
@@ -513,8 +575,53 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    paddingHorizontal: 20,
+    paddingHorizontal: 14,
     paddingTop: 8,
+  },
+  stagedThumb: { width: 60, height: 60 },
+  stagedImage: {
+    width: 60,
+    height: 60,
+    borderRadius: 10,
+    backgroundColor: colors.raised,
+  },
+  stagedRemove: {
+    position: "absolute",
+    top: -6,
+    right: -6,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: colors.scrim,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  onceChip: {
+    position: "absolute",
+    left: 4,
+    bottom: 4,
+    paddingHorizontal: 5,
+    borderRadius: 6,
+    backgroundColor: colors.scrim,
+  },
+  stagedChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    height: 44,
+    maxWidth: 260,
+    paddingLeft: 6,
+    paddingRight: 2,
+    borderRadius: 12,
+    backgroundColor: colors.raised,
+  },
+  stagedTile: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(255,255,255,0.06)",
   },
   stagedBody: { flex: 1, minWidth: 0, gap: 1 },
   upload: { paddingHorizontal: 20, gap: 4, paddingTop: 4 },
@@ -537,50 +644,58 @@ const styles = StyleSheet.create({
   recordingSpacer: { flex: 1 },
   attachMenu: {
     flexDirection: "row",
+    flexWrap: "wrap",
     gap: 18,
-    paddingHorizontal: 20,
-    paddingTop: 2,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.rule,
+    paddingHorizontal: 16,
+    paddingTop: 6,
     paddingBottom: 2,
   },
   inputRow: {
     flexDirection: "row",
     alignItems: "flex-end",
-    gap: 2,
-    paddingLeft: 6,
+    gap: 6,
+    paddingLeft: 8,
     paddingRight: 10,
-    paddingTop: 4,
+    paddingTop: 6,
+  },
+  inputPill: {
+    flex: 1,
+    borderRadius: 22,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.ruleStrong,
+    backgroundColor: colors.bubbleIn,
+    paddingHorizontal: 14,
+    minHeight: layout.touch,
+    justifyContent: "center",
   },
   input: {
-    flex: 1,
-    minHeight: layout.composerMinHeight,
-    maxHeight: 132,
+    minHeight: 42,
+    maxHeight: 120,
     paddingTop: 11,
     paddingBottom: 10,
-    paddingHorizontal: 6,
-    color: colors.ink,
+    color: colors.text,
     fontFamily: fonts.ui,
     fontSize: 16,
-    lineHeight: 23,
+    lineHeight: 22,
   },
   send: {
     width: layout.touch,
     height: layout.touch,
-    borderRadius: 2,
+    borderRadius: layout.touch / 2,
     alignItems: "center",
     justifyContent: "center",
     marginBottom: 2,
   },
-  sendEnabled: { backgroundColor: colors.ink },
-  sendDisabled: { backgroundColor: colors.paperSunk, borderWidth: 1, borderColor: colors.rule },
+  sendEnabled: { backgroundColor: colors.accent },
+  sendIdle: { backgroundColor: colors.raised },
+  sendRecording: { backgroundColor: colors.accent },
   onceRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    minHeight: layout.touch,
-    paddingLeft: 20,
-    paddingRight: 20,
+    minHeight: 40,
+    paddingLeft: 16,
+    paddingRight: 16,
   },
   checkbox: {
     width: 15,

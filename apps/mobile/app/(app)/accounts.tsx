@@ -1,17 +1,17 @@
+//Co-created by ai DeepSeek V4.1 Flash 1017
 import { useMemo, useState, type ReactNode } from "react";
 import {
   Alert,
   Pressable,
   ScrollView,
   StyleSheet,
-  TextInput,
   View,
 } from "react-native";
 import { useRouter } from "expo-router";
 
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
-import { Field, Segmented } from "@/components/ui/field";
+import { Field } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
@@ -20,16 +20,16 @@ import {
   accountStatusLabel,
   applyLoginResult,
   buildAccountCredentials,
+  credentialFields,
   EMPTY_LOGIN_FLOW,
-  fieldsForMode,
   loginAcceptsInput,
   loginRequestFor,
   requiresRiskAcknowledgement,
+  signInModeFor,
   sourceLabel,
   sourceMeta,
   SOURCE_IDS,
   supportsInteractiveLogin,
-  supportsUserMode,
   type AccountLoginFlow,
 } from "@/lib/beta";
 import { formatPhone } from "@/lib/format";
@@ -45,7 +45,6 @@ import {
 import type {
   BridgeAccount,
   CredentialField,
-  SignInMode,
   Source,
   SourceInfo,
 } from "@/lib/types";
@@ -60,15 +59,16 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 }
 
 function statusTone(status: BridgeAccount["status"]): string {
-  if (status === "connected") return colors.ink;
+  if (status === "connected") return colors.signal;
   if (status === "error") return colors.danger;
-  if (status === "connecting") return colors.signal;
-  return colors.moss;
+  if (status === "connecting") return colors.moss;
+  return colors.edge;
 }
 
 export default function AccountsScreen() {
   const router = useRouter();
   const realtime = useRealtime();
+  const { t } = useI18n();
   const {
     accounts,
     supported,
@@ -81,80 +81,68 @@ export default function AccountsScreen() {
     error: sourcesError,
   } = useSources();
   const [selected, setSelected] = useState<Source | null>(null);
-  const [displayName, setDisplayName] = useState("");
   const [credentials, setCredentials] = useState<Record<string, string>>({});
-  const [mode, setMode] = useState<SignInMode>("bot");
   const [riskAccepted, setRiskAccepted] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [formBusy, setFormBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [renameId, setRenameId] = useState<string | null>(null);
-  const [renameText, setRenameText] = useState("");
   const [loginAccount, setLoginAccount] = useState<BridgeAccount | null>(null);
   const [login, setLogin] = useState<AccountLoginFlow>(EMPTY_LOGIN_FLOW);
   const [loginCode, setLoginCode] = useState("");
-  const [loginPassword, setLoginPassword] = useState("");
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [loginPhone, setLoginPhone] = useState("");
-  const { t } = useI18n();
 
   const selectedInfo = useMemo(
     () => sources.find((source) => source.id === selected) ?? null,
     [selected, sources],
   );
 
-  const selectedFields = selectedInfo?.credential_fields ?? [];
-  const canUseOwnAccount = supportsUserMode(selectedFields);
-  const visibleFields = fieldsForMode(selectedFields, mode);
-  const needsRiskAcknowledgement =
-    selected !== null && requiresRiskAcknowledgement(selected, mode);
+  const fields = selectedInfo ? credentialFields(selectedInfo.credential_fields) : [];
+  const needsRisk = selected !== null && requiresRiskAcknowledgement(selected);
 
   function resetLogin() {
     setLoginAccount(null);
     setLogin(EMPTY_LOGIN_FLOW);
     setLoginCode("");
-    setLoginPassword("");
     setLoginBusy(false);
     setLoginError(null);
     setLoginPhone("");
   }
 
+  function clearForm() {
+    setSelected(null);
+    setCredentials({});
+    setRiskAccepted(false);
+    setError(null);
+    resetLogin();
+  }
+
   function chooseSource(source: Source) {
     if (selected === source) {
-      setSelected(null);
-      resetLogin();
+      clearForm();
       return;
     }
     setSelected(source);
-    setDisplayName(sourceMeta(source).label);
     setCredentials(
       Object.fromEntries(
         sourceMeta(source).credential_fields.map((field) => [field.name, ""]),
       ),
     );
-    setMode("bot");
     setRiskAccepted(false);
     setError(null);
     setNotice(null);
     resetLogin();
   }
 
-  function chooseMode(next: SignInMode) {
-    if (next === "user" && !canUseOwnAccount) return;
-    setMode(next);
-    setRiskAccepted(false);
-    setError(null);
-  }
-
   async function connect() {
     if (!selected || !selectedInfo) return;
-    if (needsRiskAcknowledgement && !riskAccepted) {
+    if (needsRisk && !riskAccepted) {
       setError(t("connections.acknowledgeRequired"));
       return;
     }
-    const missing = visibleFields.find(
+    const missing = fields.find(
       (field) => field.required && !(credentials[field.name] ?? "").trim(),
     );
     if (missing) {
@@ -168,32 +156,28 @@ export default function AccountsScreen() {
     try {
       const account = await api.createAccount({
         source: selected,
-        display_name: displayName.trim() || selectedInfo.label,
+        display_name: selectedInfo.label,
         credentials: buildAccountCredentials(
           selectedInfo.credential_fields,
           credentials,
-          mode,
+          signInModeFor(selected),
         ),
       });
       upsertAccountCache(account);
-      setCredentials(
-        Object.fromEntries(
-          selectedInfo.credential_fields.map((field) => [field.name, ""]),
-        ),
-      );
+      setCredentials({});
       setRiskAccepted(false);
       if (
         supportsInteractiveLogin(selected) &&
-        mode === "user" &&
         account.status === "connecting"
       ) {
-        // The account exists; Telegram still needs the code/2FA step.
+        // Telegram sends a code before the account can connect.
         setLoginAccount(account);
         setLogin(EMPTY_LOGIN_FLOW);
         setLoginPhone(phone);
         refetch();
         return;
       }
+      clearForm();
       setNotice(`${account.display_name} added.`);
       refetch();
     } catch (cause) {
@@ -204,16 +188,19 @@ export default function AccountsScreen() {
   }
 
   function finishLogin() {
-    resetLogin();
     setSelected(null);
+    resetLogin();
     setNotice(t("connections.login.connected"));
     refetch();
   }
 
   function cancelLogin() {
-    resetLogin();
+    const pending = loginAccount;
     setSelected(null);
-    setNotice(t("connections.login.abandoned"));
+    resetLogin();
+    // A half-finished sign-in leaves an account that can never connect. Drop it
+    // instead of parking it in the list.
+    if (pending) void api.deleteAccount(pending.id).then(refetch).catch(refetch);
     refetch();
   }
 
@@ -225,7 +212,6 @@ export default function AccountsScreen() {
       const result = await api.startAccountLogin(loginAccount.id);
       const next = applyLoginResult(login, result);
       setLogin(next);
-      setLoginPassword("");
       if (next.phase === "connected") {
         finishLogin();
         return;
@@ -242,13 +228,9 @@ export default function AccountsScreen() {
 
   async function verifyLogin() {
     if (!loginAccount || loginBusy) return;
-    const body = loginRequestFor(login, loginCode, loginPassword);
+    const body = loginRequestFor(login, loginCode, "");
     if (!body) {
-      setLoginError(
-        login.phase === "password"
-          ? t("connections.login.password")
-          : t("connections.login.code"),
-      );
+      setLoginError(t("connections.login.code"));
       return;
     }
     setLoginBusy(true);
@@ -266,9 +248,6 @@ export default function AccountsScreen() {
         setLoginCode("");
       } else if (next.phase === "error") {
         setLoginError(result.detail ?? t("connections.login.failed"));
-      } else if (next.phase === "password") {
-        setLoginCode("");
-        setLoginPassword("");
       }
     } catch (cause) {
       setLoginError(describeError(cause));
@@ -277,16 +256,14 @@ export default function AccountsScreen() {
     }
   }
 
-  async function act(account: BridgeAccount, action: "start" | "stop" | "logout") {
+  async function act(account: BridgeAccount, action: "start" | "logout") {
     setBusy(`${account.id}:${action}`);
     setError(null);
     try {
       const updated =
         action === "start"
           ? await api.startAccount(account.id)
-          : action === "stop"
-            ? await api.stopAccount(account.id)
-            : await api.logoutAccount(account.id);
+          : await api.logoutAccount(account.id);
       if (updated) upsertAccountCache(updated);
       else refetch();
     } catch (cause) {
@@ -299,7 +276,7 @@ export default function AccountsScreen() {
   function confirmDelete(account: BridgeAccount) {
     Alert.alert(
       `Delete ${account.display_name}?`,
-      "Deletes credentials, chats and files from your server. Cannot be undone.",
+      "Removes its chats and files from this server.",
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -322,21 +299,8 @@ export default function AccountsScreen() {
     );
   }
 
-  async function saveRename(account: BridgeAccount) {
-    const name = renameText.trim();
-    if (!name) return;
-    setBusy(`${account.id}:rename`);
-    setError(null);
-    try {
-      const updated = await api.patchAccount(account.id, { display_name: name });
-      upsertAccountCache(updated);
-      setRenameId(null);
-    } catch (cause) {
-      setError(describeError(cause));
-    } finally {
-      setBusy(null);
-    }
-  }
+  const whatsapp = realtime.whatsapp;
+  const whatsappOn = whatsapp?.state === "connected";
 
   return (
     <Screen edges={["top"]}>
@@ -359,9 +323,7 @@ export default function AccountsScreen() {
         keyboardShouldPersistTaps="handled"
       >
         {!supported ? (
-          <Notice tone="warn">
-            This server only supports WhatsApp pairing.
-          </Notice>
+          <Notice tone="warn">This server only supports WhatsApp.</Notice>
         ) : null}
         {!sourcesSupported ? (
           <Notice tone="warn">Using default fields.</Notice>
@@ -372,36 +334,31 @@ export default function AccountsScreen() {
         {sourcesError ? (
           <Notice tone="danger">{describeError(sourcesError)}</Notice>
         ) : null}
-
         {error ? <Notice tone="danger">{error}</Notice> : null}
         {notice ? <Notice tone="plain">{notice}</Notice> : null}
 
         <Section title="WhatsApp">
           <AppText variant="body">
-            {realtime.whatsapp?.state === "connected"
-              ? `Connected${realtime.whatsapp.phone_number ? ` · ${formatPhone(realtime.whatsapp.phone_number)}` : ""}`
-              : realtime.whatsapp?.state === "pairing"
+            {whatsappOn
+              ? `Connected${whatsapp?.phone_number ? ` · ${formatPhone(whatsapp.phone_number)}` : ""}`
+              : whatsapp?.state === "pairing"
                 ? "Pairing"
                 : "Off"}
           </AppText>
-          <AppText variant="meta">Scan a QR from your phone.</AppText>
-          <TextButton onPress={() => router.push("/(app)/connect")}>
-            {realtime.whatsapp?.state === "connected"
-              ? "Manage WhatsApp"
-              : "Connect WhatsApp"}
-          </TextButton>
+          <Button variant="signal" onPress={() => router.push("/(app)/connect")}>
+            {whatsappOn ? "Manage WhatsApp" : "Pair WhatsApp"}
+          </Button>
         </Section>
 
         <Rule />
 
-        <Section title="Connected apps">
+        <Section title="Connected">
           {accounts.length === 0 ? (
-            <AppText variant="meta">No apps connected yet.</AppText>
+            <AppText variant="meta">No apps connected.</AppText>
           ) : (
             accounts.map((account) => {
               const working = busy?.startsWith(account.id) ?? false;
               const connected = account.status === "connected";
-              const canLogout = connected || account.status === "error";
               return (
                 <View key={account.id} style={styles.account}>
                   <View style={styles.accountTop}>
@@ -413,11 +370,7 @@ export default function AccountsScreen() {
                         {account.display_name}
                       </AppText>
                       <AppText variant="micro">
-                        {sourceLabel(account.source)} ·{" "}
-                        {accountStatusLabel(account.status)}
-                        {account.remote_account_id
-                          ? ` · ${account.remote_account_id}`
-                          : ""}
+                        {sourceLabel(account.source)} · {accountStatusLabel(account.status)}
                       </AppText>
                     </View>
                   </View>
@@ -426,71 +379,31 @@ export default function AccountsScreen() {
                       {account.last_error}
                     </AppText>
                   ) : null}
-
-                  {renameId === account.id ? (
-                    <View style={styles.renameRow}>
-                      <TextInput
-                        value={renameText}
-                        onChangeText={setRenameText}
-                        accessibilityLabel="Account display name"
-                        placeholder="Display name"
-                        placeholderTextColor={colors.moss}
-                        selectionColor={colors.signal}
-                        style={styles.renameInput}
-                      />
+                  <View style={styles.actions}>
+                    {connected ? (
                       <TextButton
-                        onPress={() => void saveRename(account)}
+                        onPress={() => void act(account, "logout")}
                         disabled={working}
+                        color={colors.moss}
                       >
-                        Save
+                        Log out
                       </TextButton>
-                      <TextButton onPress={() => setRenameId(null)} color={colors.moss}>
-                        Cancel
-                      </TextButton>
-                    </View>
-                  ) : (
-                    <View style={styles.actions}>
+                    ) : (
                       <TextButton
                         onPress={() => void act(account, "start")}
                         disabled={working || account.status === "connecting"}
                       >
-                        {connected ? "Restart" : "Start"}
+                        Reconnect
                       </TextButton>
-                      <TextButton
-                        onPress={() => void act(account, "stop")}
-                        disabled={working || account.status === "disconnected"}
-                        color={colors.moss}
-                      >
-                        Stop
-                      </TextButton>
-                      {canLogout ? (
-                        <TextButton
-                          onPress={() => void act(account, "logout")}
-                          disabled={working}
-                          color={colors.moss}
-                        >
-                          Log out
-                        </TextButton>
-                      ) : null}
-                      <TextButton
-                        onPress={() => {
-                          setRenameId(account.id);
-                          setRenameText(account.display_name);
-                        }}
-                        disabled={working}
-                        color={colors.moss}
-                      >
-                        Rename
-                      </TextButton>
-                      <TextButton
-                        onPress={() => confirmDelete(account)}
-                        disabled={working}
-                        color={colors.danger}
-                      >
-                        {working ? "Working…" : "Delete"}
-                      </TextButton>
-                    </View>
-                  )}
+                    )}
+                    <TextButton
+                      onPress={() => confirmDelete(account)}
+                      disabled={working}
+                      color={colors.danger}
+                    >
+                      {working ? "Working…" : "Delete"}
+                    </TextButton>
+                  </View>
                 </View>
               );
             })
@@ -507,10 +420,6 @@ export default function AccountsScreen() {
                 source={source}
                 info={sources.find((entry) => entry.id === source)}
                 active={selected === source}
-                connected={accounts.some(
-                  (account) =>
-                    account.source === source && account.status === "connected",
-                )}
                 onPress={() => chooseSource(source)}
               />
             ))}
@@ -520,20 +429,42 @@ export default function AccountsScreen() {
             loginAccount ? (
               <View style={styles.form}>
                 <AppText variant="section">
-                  {t("connections.login.title")}
+                  {login.phase === "password"
+                    ? t("connections.login.password")
+                    : t("connections.login.code")}
                 </AppText>
-                <AppText variant="meta">
-                  {loginAccount.last_error ?? t("connections.login.pending")}
-                </AppText>
-
                 {login.detail ? (
                   <AppText variant="meta">{login.detail}</AppText>
-                ) : null}
-                {loginError ?? login.error ? (
-                  <Notice tone="danger">{loginError ?? login.error}</Notice>
+                ) : loginPhone && loginAccount.source === "telegram" ? (
+                  <AppText variant="meta">
+                    {t("connections.login.codeHint", { phone: formatPhone(loginPhone) })}
+                  </AppText>
                 ) : null}
 
-                {login.phase === "start" || login.phase === "error" ? (
+                {loginAcceptsInput(login) ? (
+                  <View style={styles.loginForm}>
+                    <Field
+                      label={
+                        login.phase === "password"
+                          ? t("connections.login.passwordHint")
+                          : "Code"
+                      }
+                      value={loginCode}
+                      onChangeText={setLoginCode}
+                      keyboardType="number-pad"
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      editable={!loginBusy}
+                    />
+                    <Button
+                      variant="signal"
+                      onPress={() => void verifyLogin()}
+                      loading={loginBusy}
+                    >
+                      {t("connections.login.verify")}
+                    </Button>
+                  </View>
+                ) : (
                   <Button
                     variant="signal"
                     onPress={() => void startLogin()}
@@ -541,58 +472,11 @@ export default function AccountsScreen() {
                   >
                     {login.phase === "error"
                       ? t("connections.login.retry")
-                      : loginAccount.source === "telegram"
-                        ? t("connections.login.sendCode")
-                        : t("auth.signIn")}
+                      : t("connections.login.sendCode")}
                   </Button>
-                ) : null}
+                )}
 
-                {loginAcceptsInput(login) ? (
-                  <View style={styles.loginForm}>
-                    {login.phase === "code" ? (
-                      <Field
-                        label={t("connections.login.code")}
-                        value={loginCode}
-                        onChangeText={setLoginCode}
-                        {...(loginAccount.source === "telegram"
-                          ? {
-                              hint: t("connections.login.codeHint", {
-                                phone: loginPhone || "…",
-                              }),
-                            }
-                          : {})}
-                        keyboardType={
-                          loginAccount.source === "telegram"
-                            ? "number-pad"
-                            : "default"
-                        }
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                        editable={!loginBusy}
-                      />
-                    ) : (
-                      <Field
-                        label={t("connections.login.password")}
-                        value={loginPassword}
-                        onChangeText={setLoginPassword}
-                        hint={t("connections.login.passwordHint")}
-                        secureTextEntry
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                        editable={!loginBusy}
-                      />
-                    )}
-                    <Button
-                      variant="signal"
-                      onPress={() => void verifyLogin()}
-                      loading={loginBusy}
-                    >
-                      {loginBusy
-                        ? t("connections.login.verifying")
-                        : t("connections.login.verify")}
-                    </Button>
-                  </View>
-                ) : null}
+                {loginError ? <Notice tone="danger">{loginError}</Notice> : null}
 
                 <TextButton
                   onPress={cancelLogin}
@@ -606,40 +490,7 @@ export default function AccountsScreen() {
               <View style={styles.form}>
                 <AppText variant="section">{selectedInfo.label}</AppText>
 
-                <View style={styles.modeBlock}>
-                  <AppText variant="label">{t("connections.mode")}</AppText>
-                  <Segmented
-                    label={t("connections.mode")}
-                    value={mode}
-                    onChange={chooseMode}
-                    options={[
-                      { value: "bot", label: t("connections.modeBot") },
-                      ...(canUseOwnAccount
-                        ? [{ value: "user" as SignInMode, label: t("connections.modeUser") }]
-                        : []),
-                    ]}
-                  />
-                  <AppText variant="micro">
-                    {mode === "user"
-                      ? t("connections.modeUserHint")
-                      : t("connections.modeBotHint")}
-                  </AppText>
-                  {!canUseOwnAccount ? (
-                    <AppText variant="micro">
-                      {t("connections.modeUnavailable")}
-                    </AppText>
-                  ) : null}
-                </View>
-
-                <Field
-                  label="Name"
-                  value={displayName}
-                  onChangeText={setDisplayName}
-                  placeholder={selectedInfo.label}
-                  editable={!formBusy}
-                />
-
-                {visibleFields.map((field) => (
+                {fields.map((field) => (
                   <CredentialInput
                     key={field.name}
                     field={field}
@@ -654,12 +505,7 @@ export default function AccountsScreen() {
                   />
                 ))}
 
-                {needsRiskAcknowledgement ? (
-                  <Notice tone="warn">
-                    {t("connections.unofficialWarning")}
-                  </Notice>
-                ) : null}
-                {needsRiskAcknowledgement ? (
+                {needsRisk ? (
                   <Pressable
                     onPress={() => {
                       setRiskAccepted((current) => !current);
@@ -681,40 +527,26 @@ export default function AccountsScreen() {
                     </AppText>
                   </Pressable>
                 ) : null}
-                {needsRiskAcknowledgement && !riskAccepted ? (
-                  <AppText variant="micro" color={colors.moss}>
-                    {t("connections.acknowledgeRequired")}
-                  </AppText>
-                ) : null}
-
-                {selectedInfo.docs_url ? (
-                  <AppText variant="micro" selectable>
-                    Docs: {selectedInfo.docs_url}
-                  </AppText>
-                ) : null}
-
-                <AppText variant="micro">
-                  Sent once. Stored encrypted on your server.
-                </AppText>
 
                 <Button
                   variant="signal"
                   onPress={() => void connect()}
                   loading={formBusy}
-                  disabled={
-                    !supported || (needsRiskAcknowledgement && !riskAccepted)
-                  }
+                  disabled={!supported || (needsRisk && !riskAccepted)}
                 >
-                  Connect {selectedInfo.label}
+                  {t("connections.login.continue")}
                 </Button>
+                <TextButton
+                  onPress={clearForm}
+                  disabled={formBusy}
+                  color={colors.moss}
+                >
+                  {t("connections.login.cancel")}
+                </TextButton>
               </View>
             )
-          ) : (
-            <AppText variant="meta">Pick a source.</AppText>
-          )}
+          ) : null}
         </Section>
-
-        <Rule />
 
         <View style={styles.footer}>
           <TextButton onPress={() => router.push("/(app)/settings")} color={colors.moss}>
@@ -730,13 +562,11 @@ function SourceButton({
   source,
   info,
   active,
-  connected,
   onPress,
 }: {
   source: Source;
   info: SourceInfo | undefined;
   active: boolean;
-  connected: boolean;
   onPress: () => void;
 }) {
   return (
@@ -744,7 +574,7 @@ function SourceButton({
       onPress={onPress}
       accessibilityRole="button"
       accessibilityState={{ selected: active }}
-      accessibilityLabel={`${connected ? "Manage" : "Connect"} ${info?.label ?? sourceLabel(source)}`}
+      accessibilityLabel={`${active ? "Cancel" : "Add"} ${info?.label ?? sourceLabel(source)}`}
       style={({ pressed }) => [
         styles.sourceButton,
         active ? styles.sourceButtonActive : null,
@@ -757,9 +587,6 @@ function SourceButton({
         style={styles.sourceLabel}
       >
         {info?.label ?? sourceLabel(source)}
-      </AppText>
-      <AppText variant="micro" color={active ? colors.paper : colors.moss}>
-        {connected ? "Connected" : "Add"}
       </AppText>
     </Pressable>
   );
@@ -776,43 +603,10 @@ function CredentialInput({
   onChange: (value: string) => void;
   editable: boolean;
 }) {
-  if (field.type === "select" && field.options && field.options.length > 0) {
-    return (
-      <View style={styles.select}>
-        <AppText variant="label">{field.label}</AppText>
-        <View style={styles.selectRow}>
-          {field.options.map((option) => {
-            const active = value === option.value;
-            return (
-              <Pressable
-                key={option.value}
-                onPress={() => onChange(option.value)}
-                disabled={!editable}
-                accessibilityRole="radio"
-                accessibilityState={{ checked: active }}
-                accessibilityLabel={option.label}
-                style={({ pressed }) => [
-                  styles.selectChip,
-                  active ? styles.selectChipActive : null,
-                  pressed ? { opacity: 0.7 } : null,
-                ]}
-              >
-                <AppText variant="micro" color={active ? colors.paper : colors.ink}>
-                  {option.label}
-                </AppText>
-              </Pressable>
-            );
-          })}
-        </View>
-        {field.help ? <AppText variant="micro">{field.help}</AppText> : null}
-      </View>
-    );
-  }
-
   const secure = field.type === "password";
   return (
     <Field
-      label={`${field.label}${field.required ? "" : " (optional)"}`}
+      label={field.label}
       value={value}
       onChangeText={onChange}
       placeholder={field.placeholder ?? undefined}
@@ -821,7 +615,6 @@ function CredentialInput({
       autoCapitalize="none"
       autoCorrect={false}
       editable={editable}
-      multiline={field.type === "textarea"}
       keyboardType={field.type === "url" ? "url" : field.type === "number" ? "numeric" : "default"}
     />
   );
@@ -841,10 +634,10 @@ const styles = StyleSheet.create({
     paddingBottom: 40,
     gap: 18,
   },
-  section: { gap: 7 },
-  sectionBody: { gap: 10 },
+  section: { gap: 8 },
+  sectionBody: { gap: 12 },
   account: {
-    gap: 7,
+    gap: 8,
     paddingVertical: 10,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.rule,
@@ -853,56 +646,38 @@ const styles = StyleSheet.create({
   accountBody: { flex: 1, gap: 2 },
   accountName: { fontFamily: fonts.uiMedium },
   dot: { width: 7, height: 7, borderRadius: 4, marginTop: 5 },
-  actions: { flexDirection: "row", flexWrap: "wrap", gap: 14, alignItems: "center" },
-  renameRow: { flexDirection: "row", alignItems: "center", gap: 10 },
-  renameInput: {
-    flex: 1,
-    minHeight: 40,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.edge,
-    color: colors.ink,
-    fontSize: 15,
-    paddingVertical: 8,
-  },
-  sourceGrid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 8,
-  },
+  actions: { flexDirection: "row", gap: 18, alignItems: "center" },
+  sourceGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
   sourceButton: {
-    minWidth: "46%",
+    width: "48%",
     flexGrow: 1,
-    borderWidth: 1,
+    minHeight: 52,
+    justifyContent: "center",
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.edge,
-    borderRadius: 2,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    gap: 1,
   },
-  sourceButtonActive: { backgroundColor: colors.ink, borderColor: colors.ink },
+  sourceButtonActive: {
+    backgroundColor: colors.signal,
+    borderColor: colors.signal,
+  },
   sourceLabel: { fontFamily: fonts.uiMedium },
-  form: { gap: 14, paddingTop: 6 },
-  loginForm: { gap: 12 },
-  modeBlock: { gap: 7 },
-  ack: { flexDirection: "row", alignItems: "flex-start", gap: 9 },
-  ackText: { flex: 1 },
+  form: { gap: 16, paddingTop: 6 },
+  loginForm: { gap: 16 },
+  ack: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
+  ackText: { flex: 1, paddingTop: 1 },
   checkbox: {
-    width: 16,
-    height: 16,
+    width: 18,
+    height: 18,
+    borderRadius: 4,
     borderWidth: 1,
     borderColor: colors.edge,
     marginTop: 1,
   },
-  checkboxOn: { backgroundColor: colors.ink, borderColor: colors.ink },
-  footer: { gap: 4, paddingTop: 4 },
-  select: { gap: 6 },
-  selectRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  selectChip: {
-    minHeight: 32,
-    justifyContent: "center",
-    paddingHorizontal: 10,
-    borderWidth: 1,
-    borderColor: colors.edge,
+  checkboxOn: {
+    backgroundColor: colors.signal,
+    borderColor: colors.signal,
   },
-  selectChipActive: { backgroundColor: colors.ink, borderColor: colors.ink },
+  footer: { paddingTop: 4 },
 });

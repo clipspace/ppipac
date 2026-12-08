@@ -26,7 +26,7 @@ export function VoiceNote({
   const [showTranscript, setShowTranscript] = useState(false);
   const media = message.media;
   if (!media) return null;
-  const bars = waveformBars(media.id, 32);
+  const bars = waveformBars(media.id, 24);
   const duration = formatDuration(media.duration_ms);
   const transcript = message.transcript?.trim();
 
@@ -44,9 +44,9 @@ export function VoiceNote({
           ]}
         >
           {downloading ? (
-            <ActivityIndicator size="small" color={colors.paper} />
+            <ActivityIndicator size="small" color={colors.accentInk} />
           ) : (
-            <Icon name="play" size={15} color={colors.paper} />
+            <Icon name="play" size={15} color={colors.accentInk} />
           )}
         </Pressable>
 
@@ -70,20 +70,16 @@ export function VoiceNote({
           ))}
         </View>
 
-        <AppText variant="micro" color={colors.ink} style={styles.duration}>
-          {duration || "audio"}
+        <AppText variant="micro" color={colors.mutedStrong} style={styles.duration}>
+          {duration || "Audio"}
         </AppText>
       </View>
 
-      <View style={styles.footer}>
-        <AppText variant="micro" numberOfLines={1}>
-          {message.direction === "outgoing" ? "Voice note" : "Voice message"} · open
-          in your audio app
-        </AppText>
-        {transcript ? (
+      {transcript ? (
+        <View style={styles.footer}>
           <TextButton
             onPress={() => setShowTranscript((value) => !value)}
-            color={colors.moss}
+            color={colors.muted}
             style={styles.transcriptToggle}
             accessibilityLabel={
               showTranscript ? "Hide transcript" : "Show transcript"
@@ -91,8 +87,8 @@ export function VoiceNote({
           >
             {showTranscript ? "Hide transcript" : "Transcript"}
           </TextButton>
-        ) : null}
-      </View>
+        </View>
+      ) : null}
 
       {showTranscript && transcript ? (
         <View style={styles.transcript}>
@@ -110,40 +106,42 @@ export function VoiceNote({
 
 const styles = StyleSheet.create({
   card: {
-    gap: 5,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.rule,
-    paddingHorizontal: 9,
-    paddingVertical: 7,
-    maxWidth: 300,
+    gap: 4,
+    paddingHorizontal: 2,
+    paddingVertical: 1,
+    maxWidth: 280,
   },
   row: { flexDirection: "row", alignItems: "center", gap: 8 },
   play: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: colors.ink,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: colors.accent,
     alignItems: "center",
     justifyContent: "center",
   },
   wave: {
     flex: 1,
-    minWidth: 80,
+    minWidth: 60,
     height: 30,
     flexDirection: "row",
     alignItems: "center",
     gap: 2,
+    overflow: "hidden",
   },
-  bar: { width: 2, borderRadius: 1, backgroundColor: colors.moss },
-  duration: { fontFamily: fonts.uiMedium, minWidth: 34, textAlign: "right" },
+  bar: { width: 2, borderRadius: 1, backgroundColor: colors.muted },
+  duration: {
+    fontFamily: fonts.uiMedium,
+    minWidth: 34,
+    textAlign: "right",
+    fontVariant: ["tabular-nums"],
+  },
   footer: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    gap: 6,
     minHeight: 20,
   },
-  transcriptToggle: { minHeight: 28, paddingLeft: 6 },
+  transcriptToggle: { minHeight: 28, paddingLeft: 2 },
   transcript: { gap: 2, paddingTop: 4, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.rule },
   transcriptLabel: { fontFamily: fonts.uiMedium },
   transcriptText: { fontSize: 15, lineHeight: 22 },

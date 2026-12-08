@@ -234,7 +234,7 @@ export default function ConnectScreen() {
           onPress={() => router.push("/(app)/accounts")}
           color={colors.moss}
         >
-          All sources
+          Other apps
         </TextButton>
       </View>
       <Rule />
@@ -267,15 +267,12 @@ export default function ConnectScreen() {
           </View>
           <AppText variant="statement" style={styles.statement}>
             {connected
-              ? "Signed in."
+              ? "Connected."
               : pairingCode && !codeExpired
                 ? "Enter this code."
                 : showQr
-                  ? "Scan this QR code."
-                  : "Link WhatsApp."}
-          </AppText>
-          <AppText variant="meta" color={colors.moss}>
-            WhatsApp transport stays encrypted.
+                  ? "Scan from your phone."
+                  : "Link a device."}
           </AppText>
         </View>
 
@@ -457,16 +454,6 @@ export default function ConnectScreen() {
           </View>
         )}
 
-        <Rule />
-
-        <View style={styles.panel}>
-          <AppText variant="label">Bridge</AppText>
-          <AppText variant="meta" style={styles.mono}>
-            {realtime.whatsapp?.updated_at
-              ? `Last changed ${new Date(realtime.whatsapp.updated_at).toLocaleString()}`
-              : "No event yet."}
-          </AppText>
-        </View>
       </ScrollView>
 
       <Sheet

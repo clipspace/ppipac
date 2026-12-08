@@ -110,11 +110,6 @@ function field(
   };
 }
 
-const MODE_FIELD: CredentialField = field("mode", "Sign-in mode", "text", {
-  required: false,
-  help: "`user` signs in as your own account (like Beeper). `bot` uses a bot or external API token. Defaults to `bot`.",
-});
-
 /**
  * Static fallback metadata copied from docs/BETA-CONTRACT.md. The server's
  * `/sources` response wins when it exists; this keeps the app useful against
@@ -164,29 +159,19 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
       mentions: true,
     }),
     credential_fields: [
-      MODE_FIELD,
-      field("bot_token", "Bot token", "password", {
-        when: "bot",
-        placeholder: "123456:ABC…",
-        help: "Token from @BotFather. Use a bot that is a member of the chats.",
-      }),
       field("phone", "Phone number", "text", {
-        when: "user",
-        placeholder: "+420123456789",
-        help: "International format. Telegram sends a login code to this account.",
+        placeholder: "+420701123456",
+        help: "With the country code.",
       }),
       field("api_id", "API id", "text", {
-        when: "user",
-        help: "MTProto api_id from my.telegram.org. Register your own app so the rate limits and account are yours.",
+        help: "From my.telegram.org, API development tools.",
       }),
       field("api_hash", "API hash", "password", {
-        when: "user",
-        help: "MTProto api_hash from my.telegram.org. Stored encrypted with the session key.",
+        help: "From the same page as the API id.",
       }),
     ],
     docs_url: null,
-    limit:
-      "A bot cannot vote in native polls and cannot read messages from other bots. User mode sees everything your account sees.",
+    limit: "Signs in as you. Telegram sends a code to your phone.",
     partial: ["reactions"],
   },
   discord: {
@@ -210,20 +195,12 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
       mentions: true,
     }),
     credential_fields: [
-      MODE_FIELD,
-      field("bot_token", "Bot token", "password", {
-        when: "bot",
-        placeholder: "Bot …",
-        help: "Bot token from the Discord developer portal. Invite the bot to the servers you want to read.",
-      }),
       field("user_token", "Account token", "password", {
-        when: "user",
-        help: "Your own Discord token, used as a self-bot. This is not an official API and can get the account banned.",
+        help: "Your own Discord token. Unofficial, can get the account banned.",
       }),
     ],
     docs_url: null,
-    limit:
-      "A bot only sees channels it has been invited to. User mode is an unofficial self-bot and can get the account banned.",
+    limit: "Unofficial self-bot. Can get the account banned.",
     partial: ["read_receipts", "voice"],
   },
   slack: {
@@ -244,36 +221,16 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
       mentions: true,
     }),
     credential_fields: [
-      MODE_FIELD,
-      field("bot_token", "Bot token", "password", {
-        when: "bot",
-        placeholder: "xoxb-…",
-        help: "xoxb- token with chat:write and channels:history.",
-      }),
-      field("app_token", "App-level token", "password", {
-        when: "bot",
-        required: false,
-        placeholder: "xapp-…",
-        help: "xapp- token for Socket Mode, if used.",
-      }),
-      field("signing_secret", "Signing secret", "password", {
-        when: "bot",
-        required: false,
-        help: "Only needed for HTTP event subscriptions.",
-      }),
-      field("user_token", "Session token (xoxc-)", "password", {
-        when: "user",
+      field("user_token", "Session token", "password", {
         placeholder: "xoxc-…",
-        help: "The xoxc- token from your own Slack web session. Acts as you, like Beeper.",
+        help: "The xoxc- token from your Slack web session.",
       }),
-      field("cookie", "Session cookie (d=)", "password", {
-        when: "user",
-        help: "The `d` cookie value from the same Slack web session.",
+      field("cookie", "Session cookie", "password", {
+        help: "The d= cookie from the same browser session.",
       }),
     ],
     docs_url: null,
-    limit:
-      "Slack has no public poll API and no typing indicator. User mode uses the unofficial web session, which can break without notice.",
+    limit: "Uses your Slack web session, which can break without notice.",
     partial: ["read_receipts", "voice"],
   },
   matrix: {
@@ -297,35 +254,19 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
       mentions: true,
     }),
     credential_fields: [
-      MODE_FIELD,
-      field("homeserver_url", "Homeserver URL", "url", {
-        placeholder: "https://matrix.example.org",
-        help: "For example https://matrix.org. Stored encrypted on your server.",
-      }),
-      field("access_token", "Access token", "password", {
-        when: "bot",
-        placeholder: "syt_…",
-        help: "An access token for the bridge account. It can be revoked from the homeserver.",
-      }),
-      field("user_id", "User ID", "text", {
-        when: "bot",
-        required: false,
-        placeholder: "@ppipac:example.org",
-        help: "Optional when the token already identifies the account.",
+      field("homeserver_url", "Homeserver", "url", {
+        placeholder: "https://matrix.org",
       }),
       field("username", "Username", "text", {
-        when: "user",
         placeholder: "@you:example.org",
-        help: "Matrix localpart or @user:server, signed in with your password.",
+        help: "Your Matrix id or localpart.",
       }),
       field("password", "Password", "password", {
-        when: "user",
-        help: "Only used once to obtain an access token; never stored in plaintext.",
+        help: "Used once to get a token; never stored in plaintext.",
       }),
     ],
     docs_url: null,
-    limit:
-      "Native polls use MSC3381 and may not render on older homeservers. Password login obtains a normal access token.",
+    limit: "Native polls may not render on older homeservers.",
     partial: [],
   },
   instagram: {
@@ -344,33 +285,17 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
       mentions: true,
     }),
     credential_fields: [
-      MODE_FIELD,
-      field("access_token", "Access token", "password", {
-        when: "bot",
-        placeholder: "EAAG…",
-        help: "Meta Graph API token with instagram_manage_messages.",
-      }),
-      field("ig_user_id", "Professional account ID", "text", {
-        when: "bot",
+      field("ig_user_id", "Instagram user id", "text", {
         placeholder: "1784…",
-        help: "The Instagram professional account linked to your Meta app.",
+        help: "Meta app → Instagram API → your professional account id.",
       }),
-      field("app_secret", "App secret", "password", {
-        when: "bot",
-        help: "Used to verify webhook payloads.",
-      }),
-      field("username", "Instagram username", "text", {
-        when: "user",
-        help: "Your own account, like signing in on a phone. No password leaves your server.",
-      }),
-      field("password", "Password", "password", {
-        when: "user",
-        help: "Stored encrypted; used to sign in again after a restart. Instagram may ask for a two-factor code once.",
+      field("access_token", "Access token", "password", {
+        placeholder: "EAAG…",
+        help: "Token with instagram_manage_messages.",
       }),
     ],
     docs_url: null,
-    limit:
-      "User mode signs in as your own account through Instagram's private mobile API: text, media, voice notes, deletes and read receipts work, but edits, reactions, typing, polls and threads do not. It is unofficial and can get the account limited or banned. Bot mode needs a Meta app and app review.",
+    limit: "Needs a professional account and a Meta app.",
     partial: ["reactions", "replies", "deletes", "attachments", "voice", "mentions"],
   },
   facebook: {
@@ -389,11 +314,11 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
       mentions: true,
     }),
     credential_fields: [
-      field("page_id", "Page ID", "text", {
+      field("page_id", "Page id", "text", {
         placeholder: "104…",
-        help: "The Facebook Page whose Messenger inbox you want to read.",
+        help: "The Page whose Messenger inbox you want to read.",
       }),
-      field("access_token", "Page access token", "password", {
+      field("page_access_token", "Page access token", "password", {
         placeholder: "EAAG…",
         help: "Needs pages_messaging and pages_read_engagement.",
       }),
@@ -403,8 +328,7 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
       }),
     ],
     docs_url: null,
-    limit:
-      "Messenger requires a Meta app, a Page, permissions and app review. Threads, edits and native polls are not exposed by the API. Signing in as your own account is not available yet.",
+    limit: "Needs a Meta app and a Page token.",
     partial: ["replies", "deletes", "attachments", "voice", "mentions"],
   },
 };
@@ -421,59 +345,47 @@ export const DEFAULT_SOURCES: SourceInfo[] = SOURCE_IDS.map((id) => {
 });
 
 /* -------------------------------------------------------------------------- */
-/* Sign-in modes and interactive login                                        */
+/* Connections and interactive login                                         */
 /* -------------------------------------------------------------------------- */
 
-export const DEFAULT_SIGN_IN_MODE: SignInMode = "bot";
+/**
+ * Every network has exactly one way in, so the app never asks the person to
+ * choose a "bot" or "user" mode. Meta's Instagram Messaging API only accepts a
+ * professional account token, so that one source keeps the token mode
+ * internally while the UI shows a single form.
+ */
+export function signInModeFor(source: Source): SignInMode {
+  return source === "instagram" || source === "facebook" ? "bot" : "user";
+}
 
-/** Sources whose `user` mode is an unofficial self-bot/session. */
-const UNOFFICIAL_USER_SOURCES: ReadonlySet<Source> = new Set<Source>([
+/** Sources that sign in as the person's own account through an unofficial API. */
+const UNOFFICIAL_SOURCES: ReadonlySet<Source> = new Set<Source>([
   "slack",
   "discord",
-  "instagram",
 ]);
 
-/**
- * Sources whose `user` mode finishes with a code or password conversation:
- * Telegram (login code + 2FA) and Instagram (password + 2FA/challenge).
- */
+/** Sources whose sign-in finishes with a code or password conversation. */
 const INTERACTIVE_LOGIN_SOURCES: ReadonlySet<Source> = new Set<Source>([
   "telegram",
-  "instagram",
 ]);
 
 export function supportsInteractiveLogin(source: Source): boolean {
   return INTERACTIVE_LOGIN_SOURCES.has(source);
 }
 
-/** True when the source advertises at least one user-mode credential field. */
-export function supportsUserMode(fields: CredentialField[]): boolean {
-  return fields.some((field) => field.when === "user");
+/** Credential fields to show; the legacy `mode` field is never rendered. */
+export function credentialFields(fields: CredentialField[]): CredentialField[] {
+  return fields.filter((field) => field.name !== "mode");
 }
 
-/**
- * Credential fields for one sign-in mode. Fields without `when` apply to both
- * modes. The synthetic `mode` field is owned by the selector and never shown.
- */
-export function fieldsForMode(
-  fields: CredentialField[],
-  mode: SignInMode,
-): CredentialField[] {
-  return fields.filter(
-    (field) =>
-      field.name !== "mode" &&
-      (!field.when || field.when === mode),
-  );
-}
-
-/** Trimmed, non-empty credential values plus the explicit `mode` tag. */
+/** Trimmed, non-empty credential values plus the sign-in mode tag. */
 export function buildAccountCredentials(
   fields: CredentialField[],
   values: Record<string, string>,
   mode: SignInMode,
 ): Record<string, string> {
   const credentials: Record<string, string> = {};
-  for (const field of fieldsForMode(fields, mode)) {
+  for (const field of credentialFields(fields)) {
     const value = (values[field.name] ?? "").trim();
     if (value) credentials[field.name] = value;
   }
@@ -481,11 +393,8 @@ export function buildAccountCredentials(
   return credentials;
 }
 
-export function requiresRiskAcknowledgement(
-  source: Source,
-  mode: SignInMode,
-): boolean {
-  return mode === "user" && UNOFFICIAL_USER_SOURCES.has(source);
+export function requiresRiskAcknowledgement(source: Source): boolean {
+  return UNOFFICIAL_SOURCES.has(source);
 }
 
 export const ACCOUNT_LOGIN_STATES = [
