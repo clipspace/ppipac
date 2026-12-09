@@ -739,6 +739,20 @@ selection still passes 87.
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
 
+### 0.4.24: the bottom-right button became a menu
+
+- **Tap → X → bubbles.** The round clip pal button is a speed dial now. Tap it
+  and the paperclip turns into a cross while two bubbles pop out: **clip pal**
+  (opens the assistant) and **Add apps** (opens the sheet). Picking a bubble
+  folds the menu back up, so the inbox is never left in an open state.
+- The list no longer carries an Add apps button at all; the inbox is chat rows
+  and nothing else.
+- Bubbles animate with a small spring (`FabMenu`, reduced-motion aware) and
+  appear above the button, so nothing sits under the home indicator.
+- Opening a chat also closes the menu, so returning to the inbox finds the
+  paperclip again. Mobile 141 tests and typecheck green. JS-only; runtime
+  stays 0.4.20.
+
 ### 0.4.23: the assistant has a seat, the quick PIN is four digits
 
 - **The inbox got its assistant.** The bottom-right round button is now clip

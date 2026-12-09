@@ -13,6 +13,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ChatRowItem } from "@/components/chat-row";
 import { AddApps } from "@/components/add-apps";
+import { FabMenu } from "@/components/fab-menu";
 import { ScheduleSheet } from "@/components/schedule-sheet";
 import { SourceRail } from "@/components/source-rail";
 import { AppText } from "@/components/ui/app-text";
@@ -90,6 +91,7 @@ export default function ChatListScreen() {
   const [snoozeBusy, setSnoozeBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [addAppsOpen, setAddAppsOpen] = useState(false);
+  const [fabOpen, setFabOpen] = useState(false);
 
   // Snoozes expire on the device clock; re-render so a due chat returns.
   useEffect(() => {
@@ -190,6 +192,7 @@ export default function ChatListScreen() {
 
   const openChat = useCallback(
     (id: string) => {
+      setFabOpen(false);
       router.push({ pathname: "/(app)/chat/[id]", params: { id } });
     },
     [router],
@@ -632,31 +635,33 @@ export default function ChatListScreen() {
           if (row) void snooze(row, at);
         }}
       />
-      {/* The bottom-right round button is the assistant. "Add apps" sits
-          directly under it as a quiet chip, so the inbox itself stays clean. */}
-      <View style={[styles.fabStack, { bottom: insets.bottom + 14 }]}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Assistant"
-          onPress={() => router.push("/(app)/assistant")}
-          style={({ pressed }) => [styles.fab, pressed ? { opacity: 0.8 } : null]}
-        >
-          <Icon name="attach" size={22} color={colors.paper} />
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("chat.connectSource")}
-          onPress={() => setAddAppsOpen(true)}
-          style={({ pressed }) => [
-            styles.addAppsChip,
-            pressed ? { opacity: 0.7 } : null,
-          ]}
-        >
-          <AppText variant="micro" color={colors.moss}>
-            {t("chat.connectSource")}
-          </AppText>
-        </Pressable>
-      </View>
+      {/* One round button in the bottom-right. Tap it and the paperclip turns
+          into a cross while the actions pop out of it as bubbles. */}
+      <FabMenu
+        open={fabOpen}
+        bottom={insets.bottom + 18}
+        onToggle={() => setFabOpen((v) => !v)}
+        items={[
+          {
+            key: "assistant",
+            label: "clip pal",
+            icon: "attach",
+            onPress: () => {
+              setFabOpen(false);
+              router.push("/(app)/assistant");
+            },
+          },
+          {
+            key: "apps",
+            label: t("chat.connectSource"),
+            icon: "server",
+            onPress: () => {
+              setFabOpen(false);
+              setAddAppsOpen(true);
+            },
+          },
+        ]}
+      />
     </Screen>
   );
 }
@@ -695,20 +700,6 @@ const styles = StyleSheet.create({
   },
   searchButton: { width: 36, height: 36 },
   bridgeNotice: { paddingHorizontal: 16, paddingTop: 8 },
-  fabStack: {
-    position: "absolute",
-    right: 18,
-    alignItems: "flex-end",
-    gap: 8,
-  },
-  addAppsChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 14,
-    backgroundColor: colors.paper,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.rule,
-  },
   filters: {
     flexDirection: "row",
     gap: 8,
