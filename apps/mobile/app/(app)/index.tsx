@@ -13,7 +13,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ChatRowItem } from "@/components/chat-row";
 import { AddApps } from "@/components/add-apps";
-import { DirectSheet } from "@/components/direct-sheet";
 import { ScheduleSheet } from "@/components/schedule-sheet";
 import { SourceRail } from "@/components/source-rail";
 import { AppText } from "@/components/ui/app-text";
@@ -90,7 +89,6 @@ export default function ChatListScreen() {
   const [snoozeRow, setSnoozeRow] = useState<ChatRow | null>(null);
   const [snoozeBusy, setSnoozeBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [directOpen, setDirectOpen] = useState(false);
   const [addAppsOpen, setAddAppsOpen] = useState(false);
 
   // Snoozes expire on the device clock; re-render so a due chat returns.
@@ -202,16 +200,6 @@ export default function ChatListScreen() {
       router.push(source === "whatsapp" ? "/(app)/connect" : "/(app)/accounts");
     },
     [router],
-  );
-
-  const openDirect = useCallback(
-    async (username: string) => {
-      const chat = normalizeChat(await api.openDirectChat(username));
-      if (!chat) throw new Error("The server returned an unreadable chat.");
-      await queryClient.invalidateQueries({ queryKey: queryKeys.chats });
-      openChat(chat.id);
-    },
-    [openChat],
   );
 
   const snooze = useCallback(async (row: ChatRow, at: Date) => {
@@ -349,17 +337,6 @@ export default function ChatListScreen() {
           );
         })}
       </ScrollView>
-
-      <View style={styles.addAppsLink}>
-        <Button
-          variant="outline"
-          size="sm"
-          onPress={() => setAddAppsOpen(true)}
-          accessibilityLabel={t("chat.connectSource")}
-        >
-          {t("chat.connectSource")}
-        </Button>
-      </View>
 
       {availableSources.length > 1 ? (
         <SourceRail
@@ -527,7 +504,7 @@ export default function ChatListScreen() {
         }}
         ItemSeparatorComponent={Separator}
         ListEmptyComponent={empty}
-        contentContainerStyle={{ paddingBottom: insets.bottom + 96 }}
+        contentContainerStyle={{ paddingBottom: insets.bottom + 128 }}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -655,24 +632,31 @@ export default function ChatListScreen() {
           if (row) void snooze(row, at);
         }}
       />
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={t("chat.newDirect")}
-        onPress={() => setDirectOpen(true)}
-        style={({ pressed }) => [
-          styles.fab,
-          { bottom: insets.bottom + 20 },
-          pressed ? { opacity: 0.8 } : null,
-        ]}
-      >
-        <Icon name="chat" size={22} color={colors.paper} />
-      </Pressable>
-
-      <DirectSheet
-        visible={directOpen}
-        onClose={() => setDirectOpen(false)}
-        onOpen={openDirect}
-      />
+      {/* The bottom-right round button is the assistant. "Add apps" sits
+          directly under it as a quiet chip, so the inbox itself stays clean. */}
+      <View style={[styles.fabStack, { bottom: insets.bottom + 14 }]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Assistant"
+          onPress={() => router.push("/(app)/assistant")}
+          style={({ pressed }) => [styles.fab, pressed ? { opacity: 0.8 } : null]}
+        >
+          <Icon name="attach" size={22} color={colors.paper} />
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("chat.connectSource")}
+          onPress={() => setAddAppsOpen(true)}
+          style={({ pressed }) => [
+            styles.addAppsChip,
+            pressed ? { opacity: 0.7 } : null,
+          ]}
+        >
+          <AppText variant="micro" color={colors.moss}>
+            {t("chat.connectSource")}
+          </AppText>
+        </Pressable>
+      </View>
     </Screen>
   );
 }
@@ -711,11 +695,19 @@ const styles = StyleSheet.create({
   },
   searchButton: { width: 36, height: 36 },
   bridgeNotice: { paddingHorizontal: 16, paddingTop: 8 },
-  addAppsLink: {
-    alignItems: "flex-start",
-    paddingHorizontal: 16,
-    paddingTop: 6,
-    paddingBottom: 2,
+  fabStack: {
+    position: "absolute",
+    right: 18,
+    alignItems: "flex-end",
+    gap: 8,
+  },
+  addAppsChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+    backgroundColor: colors.paper,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.rule,
   },
   filters: {
     flexDirection: "row",
@@ -744,8 +736,6 @@ const styles = StyleSheet.create({
   filterLabel: { fontSize: 14, lineHeight: 18 },
   filterActive: { backgroundColor: colors.signal },
   fab: {
-    position: "absolute",
-    right: 18,
     width: 52,
     height: 52,
     borderRadius: 26,

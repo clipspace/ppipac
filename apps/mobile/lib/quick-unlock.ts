@@ -54,7 +54,7 @@ interface Meta {
 }
 
 export interface QuickUnlockState {
-  /** A 6–12 digit quick PIN is configured. */
+  /** A 4–12 digit quick PIN is configured. */
   pin: boolean;
   /** Fingerprint/face/device PIN is configured. */
   bio: boolean;
@@ -155,7 +155,7 @@ export async function enableQuickPin(
     throw new QuickUnlockError("unsupported", "Quick unlock needs the native app.");
   }
   if (!QUICK_PIN_PATTERN.test(pin)) {
-    throw new Error("The quick PIN must be 6 to 12 digits.");
+    throw new Error("The quick PIN must be 4 to 12 digits.");
   }
   const wrap = await wrapDekForPin(username, pin, dek);
   await SecureStore.setItemAsync(PIN_KEY, JSON.stringify(wrap));
@@ -424,11 +424,15 @@ export async function deviceUnlock(): Promise<DeviceUnlock> {
       return { available: false, label: "device unlock" };
     }
     const types = await LocalAuthentication.supportedAuthenticationTypesAsync();
-    if (types.includes(LocalAuthentication.AuthenticationType.FACIAL_RECOGNITION)) {
-      return { available: true, label: "Face unlock" };
-    }
+    // expo-secure-store seals the key behind Android's BIOMETRIC_STRONG, which
+    // is the fingerprint sensor on any phone that also offers face unlock
+    // (Android classes face as weak, so the prompt never falls back to it).
+    // Name the fingerprint first instead of scaring people with "face unlock".
     if (types.includes(LocalAuthentication.AuthenticationType.FINGERPRINT)) {
       return { available: true, label: "Fingerprint unlock" };
+    }
+    if (types.includes(LocalAuthentication.AuthenticationType.FACIAL_RECOGNITION)) {
+      return { available: true, label: "Face unlock" };
     }
     return { available: true, label: "Device PIN" };
   } catch {

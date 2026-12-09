@@ -242,7 +242,7 @@ export default function SettingsScreen() {
   async function saveQuickPin() {
     if (quickBusy) return;
     if (!QUICK_PIN_PATTERN.test(quickPin)) {
-      setQuickError("Use 6 to 12 digits.");
+      setQuickError("Use 4 to 12 digits.");
       return;
     }
     if (quickPin !== quickPinConfirm) {
@@ -941,7 +941,7 @@ export default function SettingsScreen() {
       >
         <AppText variant="section">Quick PIN</AppText>
         <AppText variant="meta">
-          6 to 12 digits. It seals the vault key on this device, so you do not
+          4 to 12 digits. It seals the vault key on this device, so you do not
           type the account password after every lock. Choose a PIN you do not
           use for the phone itself.
         </AppText>

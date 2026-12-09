@@ -5,11 +5,15 @@
 
 export const MAX_PIN_ATTEMPTS = 5;
 
-/** 6 to 12 digits: long enough to slow guessing, short enough for a keypad. */
-export const QUICK_PIN_PATTERN = /^\d{6,12}$/;
+/**
+ * 4 to 12 digits. Four is the phone-lock length people actually remember; the
+ * guard against guessing is the five-attempt wipe and the Argon2id wrap, not
+ * the digit count.
+ */
+export const QUICK_PIN_PATTERN = /^\d{4,12}$/;
 
 export function quickPinProblem(pin: string, confirm?: string): string | null {
-  if (!QUICK_PIN_PATTERN.test(pin)) return "Use 6 to 12 digits.";
+  if (!QUICK_PIN_PATTERN.test(pin)) return "Use 4 to 12 digits.";
   if (confirm !== undefined && confirm !== pin) return "The two PINs do not match.";
   return null;
 }

@@ -35,6 +35,10 @@ export default function WorkspaceLayout() {
         <Stack.Screen name="scheduled" />
         <Stack.Screen name="reminders" />
         <Stack.Screen
+          name="assistant"
+          options={{ presentation: "modal", animation: "slide_from_bottom" }}
+        />
+        <Stack.Screen
           name="connect"
           options={{ presentation: "modal", animation: "slide_from_bottom" }}
         />

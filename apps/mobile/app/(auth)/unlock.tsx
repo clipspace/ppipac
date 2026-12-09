@@ -64,7 +64,7 @@ export default function UnlockScreen() {
       return;
     }
     if (inQuickMode && !QUICK_PIN_PATTERN.test(secret)) {
-      setError("6–12 digits.");
+      setError("4–12 digits.");
       return;
     }
 

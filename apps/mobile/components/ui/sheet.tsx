@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import {
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -50,10 +51,32 @@ export function Sheet({
   const { height: screenHeight } = useWindowDimensions();
   const reduced = useReducedMotion();
   const [closing, setClosing] = useState(false);
+  /** Android IME height; see the comment on the keyboard container below. */
+  const [keyboardInset, setKeyboardInset] = useState(0);
   const progress = useSharedValue(0);
   const drag = useSharedValue(0);
 
-  const panelHeight = Math.min(640, screenHeight * maxHeightRatio);
+  const panelHeight = Math.min(
+    640,
+    Math.max(screenHeight - keyboardInset, 240) * maxHeightRatio,
+  );
+
+  useEffect(() => {
+    // `KeyboardAvoidingView` does not resize inside a Modal window on Android
+    // 15 (edge-to-edge), which left the quick-PIN fields and the Save button
+    // under the keys. Track the IME height ourselves and pad the bottom.
+    if (Platform.OS !== "android") return;
+    const show = Keyboard.addListener("keyboardDidShow", (event) => {
+      setKeyboardInset(event.endCoordinates.height);
+    });
+    const hide = Keyboard.addListener("keyboardDidHide", () => {
+      setKeyboardInset(0);
+    });
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
 
   useEffect(() => {
     if (visible) {
@@ -111,12 +134,18 @@ export function Sheet({
       presentationStyle="overFullScreen"
     >
       <GestureHandlerRootView style={styles.root}>
-        {/* Android 15 draws edge to edge, so the modal no longer shrinks with
-            the keyboard; lift the sheet ourselves or a search field and its
-            results stay behind the keys. iOS pads, Android changes height. */}
+        {/* Android 15 draws edge to edge and the Modal window no longer
+            resizes for the IME, so the sheet is lifted by the measured
+            keyboard height instead of relying on KeyboardAvoidingView. iOS
+            still uses the built-in padding. */}
         <KeyboardAvoidingView
-          style={styles.keyboard}
-          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          style={[
+            styles.keyboard,
+            Platform.OS === "android" && keyboardInset > 0
+              ? { paddingBottom: keyboardInset }
+              : null,
+          ]}
+          behavior={Platform.OS === "ios" ? "padding" : undefined}
           keyboardVerticalOffset={0}
         >
           <Animated.View style={[styles.backdrop, backdropStyle]} pointerEvents="none" />

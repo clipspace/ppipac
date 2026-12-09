@@ -739,6 +739,30 @@ selection still passes 87.
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
 
+### 0.4.23: the assistant has a seat, the quick PIN is four digits
+
+- **The inbox got its assistant.** The bottom-right round button is now clip
+  pal (a paperclip, like the mascot), and **Add apps** moved out of the list and
+  under that button as a quiet chip. That is the whole inbox change: nothing
+  else moved, so the list stays the first thing you see.
+- **Honest, not fake.** The assistant screen already does real work (start a
+  1:1 ppipac room, add an app from any source). The "thinking" part needs a
+  model on the server; until `ASSISTANT_BASE_URL`, `ASSISTANT_API_KEY` and
+  `ASSISTANT_MODEL` exist the screen says so instead of inventing answers.
+- **Quick PIN is 4–12 digits** (`QUICK_PIN_PATTERN`), not 6–12. Four digits is
+  what people actually remember; the five-attempt wipe and the Argon2id wrap do
+  the guarding.
+- **The sheet no longer hides behind the keyboard.** `KeyboardAvoidingView`
+  does not resize inside a Modal on Android 15, so `Sheet` now measures the IME
+  with `keyboardDidShow`/`keyboardDidHide` and pads the bottom itself. The quick
+  PIN fields and the Save button stay visible; verified on the x86_64 debug
+  build with the New message sheet.
+- **Fingerprint, not face.** `deviceUnlock()` names the fingerprint first
+  because expo-secure-store seals the key behind Android's BIOMETRIC_STRONG,
+  which is the fingerprint sensor on phones that also have face unlock. The
+  settings row now reads "Turn off fingerprint unlock".
+- Mobile 141 tests and typecheck green. JS-only; runtime stays 0.4.20.
+
 ### 0.4.22: a downloaded update now says so
 
 - **Why "it still does not update itself".** The mechanism was fine: a release
