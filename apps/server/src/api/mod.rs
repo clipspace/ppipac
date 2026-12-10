@@ -1950,6 +1950,56 @@ pub(crate) async fn resume_accounts(state: &AppState, user: &crate::models::User
             tracing::debug!(error = %error, "could not resume bridge account");
         }
     }
+    resume_whatsapp(state, user).await;
+}
+
+/// Bring the WhatsApp session back after the vault opens.
+///
+/// WhatsApp is not a bridge account: it has its own session, and the lock
+/// listener stops it (`stop_session`) so the sidecar holds no credentials while
+/// the vault is closed. Nothing else starts it again, which used to leave the
+/// account looking connected in the app while every send failed with "bridge
+/// unavailable". A linked account comes back here; pairing needs the code on
+/// screen and an unlinked account stays off.
+async fn resume_whatsapp(state: &AppState, user: &crate::models::User) {
+    let stored = match state.db.get_whatsapp_status(user.id).await {
+        Ok(status) => status,
+        Err(error) => {
+            tracing::debug!(error = %error, "could not read WhatsApp status to resume");
+            return;
+        }
+    };
+    if stored.is_none_or(|status| status.state != WhatsAppConnectionState::Connected) {
+        return;
+    }
+    // Same gate as `POST /whatsapp/start`: the bridge may only hold plaintext
+    // credentials while storage is open.
+    if state.storage_for(user).await.is_err() {
+        return;
+    }
+    let base = state.config.internal_url.trim_end_matches('/').to_owned();
+    let event_url = format!("{base}/internal/bridge/events");
+    match state
+        .bridge
+        .start_session(user.id, &event_url, &base, None)
+        .await
+    {
+        Ok(bridge_status) => {
+            let status = whatsapp_status_from_bridge(&bridge_status);
+            if let Err(error) = store_whatsapp_status(state, user.id, &status).await {
+                tracing::debug!(error = %error, "could not store resumed WhatsApp status");
+            }
+        }
+        Err(error) => {
+            let kind = match error {
+                crate::bridge::BridgeError::Config(_) => "config",
+                crate::bridge::BridgeError::Transport(_) => "transport",
+                crate::bridge::BridgeError::Status { .. } => "status",
+                crate::bridge::BridgeError::Rejected { .. } => "rejected",
+            };
+            tracing::debug!(kind, "could not resume the WhatsApp session");
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]

@@ -739,6 +739,21 @@ selection still passes 87.
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
 
+### 0.4.25: WhatsApp comes back when the vault opens
+
+- **The bug:** the vault auto-locks after 15 idle minutes and the lock listener
+  calls `bridge.stop_session()`, because the sidecar must not hold credentials
+  while the vault is closed. On unlock only `bridge_accounts` were resumed —
+  WhatsApp has its own session and was never restarted, so it stayed down until
+  someone pressed Reconnect. Meanwhile the DB still said `connected`, so the
+  inbox looked fine and every send failed with "WhatsApp bridge is unavailable".
+- **The fix:** `resume_accounts()` now also calls `resume_whatsapp()`, which
+  reopens the WhatsApp session when the stored status is `connected`, gated by
+  `storage_for()` exactly like `POST /whatsapp/start`. Pairing sessions (they
+  need the code on screen) and unlinked accounts are left alone, and the
+  refreshed status is stored so the app stops showing a stale `connected`.
+- Server-only; the phone app is unchanged (0.4.24, runtime 0.4.20).
+
 ### 0.4.24: the bottom-right button became a menu
 
 - **Tap → X → bubbles.** The round clip pal button is a speed dial now. Tap it
