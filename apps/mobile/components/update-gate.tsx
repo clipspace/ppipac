@@ -1,10 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, View } from "react-native";
 
-import { AppText } from "@/components/ui/app-text";
-import { Button, TextButton } from "@/components/ui/button";
-import { ProgressBar } from "@/components/ui/progress-bar";
-import { Sheet } from "@/components/ui/sheet";
+import { UpdateScreen } from "@/components/update-screen";
 import {
   checkForMobileUpdate,
   currentAppVersion,
@@ -16,11 +13,10 @@ import {
 import { kv } from "@/lib/kv";
 import { applyJsUpdate, downloadJsUpdate } from "@/lib/ota";
 import { getCachedServerUrl, loadServerUrl } from "@/lib/settings";
-import { colors } from "@/lib/theme";
 import { isSnoozed, snoozeRecord } from "@/lib/update-snooze";
 import {
+  bytesPair,
   downloadProgress,
-  progressLine,
   type DownloadProgress,
 } from "@/lib/update-progress";
 
@@ -198,154 +194,92 @@ export function UpdateGate() {
   }, [phase]);
 
   if (jsReady && !update) {
+    const later = () => {
+      jsDismissedRef.current = true;
+      setJsReady(false);
+    };
     return (
-      <Sheet
-        visible
-        onClose={() => {
-          jsDismissedRef.current = true;
-          setJsReady(false);
-        }}
-        dismissible
-      >
-        <View style={{ padding: 24, gap: 14 }}>
-          <AppText variant="section">Update ready</AppText>
-          <AppText variant="body">
-            ppipac downloaded a new version in the background. Restart now to
-            use it, or it starts by itself the next time you open the app.
-          </AppText>
-          <Button variant="signal" onPress={() => void applyJsUpdate()}>
-            Restart now
-          </Button>
-          <TextButton
-            onPress={() => {
-              jsDismissedRef.current = true;
-              setJsReady(false);
-            }}
-            accessibilityLabel="Restart later"
-          >
-            Later
-          </TextButton>
-        </View>
-      </Sheet>
+      <UpdateScreen
+        phase="ready"
+        version={currentAppVersion()}
+        subtitle="ppipac · JavaScript update"
+        big="100%"
+        small="Downloaded"
+        message="The new version is already on this device. Restart to use it, or it starts by itself the next time you open ppipac."
+        progress={1}
+        closeLabel="Later"
+        primary={{ label: "Restart now", onPress: () => void applyJsUpdate() }}
+        onClose={later}
+        onDismiss={later}
+      />
     );
   }
 
   if (!update) return null;
 
   const voluntary = !update.required;
-  const title =
+  const ringProgress =
     phase === "done"
-      ? "Install the update"
+      ? 1
+      : phase === "downloading" || phase === "error"
+        ? progress.fraction
+        : 0;
+  const big =
+    phase === "prompt"
+      ? `v${update.version}`
+      : phase === "done"
+        ? "100%"
+        : `${progress.percent}%`;
+  const small =
+    phase === "downloading"
+      ? progress.measurable
+        ? bytesPair(progress)
+        : "Starting…"
+      : phase === "done"
+        ? "Download complete"
+        : phase === "error"
+          ? "Stopped"
+          : "Ready to download";
+  const message =
+    phase === "prompt"
+      ? `ppipac ${update.version} is available. Install it now, or keep using ${currentAppVersion()}.`
+      : phase === "downloading"
+        ? voluntary
+          ? "You can keep using ppipac while it downloads."
+          : "ppipac stays locked until this build is installed."
+        : phase === "done"
+          ? "The APK is on this device. Finish in Android's installer; ppipac reopens on the new version."
+          : error;
+  const primary =
+    phase === "prompt"
+      ? { label: "Install update", onPress: () => start(update) }
       : phase === "error"
-        ? "Update interrupted"
-        : voluntary
-          ? phase === "prompt"
-            ? "Update available"
-            : "Downloading the update"
-          : "Update required";
+        ? { label: "Try again", onPress: () => start(update) }
+        : phase === "done" && apkUri
+          ? {
+              label: "Open installer again",
+              onPress: () => {
+                void openPackageInstaller(apkUri).catch(() => {
+                  setError("Android could not open the installer. Try again.");
+                });
+              },
+            }
+          : null;
 
   return (
-    <Sheet visible onClose={dismiss} dismissible={voluntary}>
-      <View style={{ padding: 24, gap: 14 }}>
-        <AppText variant="section">{title}</AppText>
-        <AppText variant="body">
-          {voluntary
-            ? `ppipac ${update.version} is available. Install it now, or keep using ${currentAppVersion()}.`
-            : `ppipac ${update.version} is required on this device. ppipac ${currentAppVersion()} stays locked until the new build is installed.`}
-        </AppText>
-        {update.notes ? (
-          <AppText variant="meta" numberOfLines={6}>
-            {update.notes}
-          </AppText>
-        ) : null}
-
-        {phase === "prompt" ? (
-          <>
-            <Button variant="signal" onPress={() => start(update)}>
-              Install update
-            </Button>
-            <TextButton onPress={dismiss} accessibilityLabel="Install later">
-              Later
-            </TextButton>
-          </>
-        ) : null}
-
-        {phase === "downloading" ? (
-          <View style={{ gap: 8 }}>
-            <ProgressBar
-              value={progress.fraction}
-              label="Downloading the update"
-            />
-            <AppText variant="meta">{progressLine(progress)}</AppText>
-            {voluntary ? (
-              <TextButton
-                onPress={dismiss}
-                accessibilityLabel="Cancel the download"
-              >
-                Cancel
-              </TextButton>
-            ) : null}
-          </View>
-        ) : null}
-
-        {phase === "done" ? (
-          <>
-            <AppText variant="meta">
-              The download finished and Android's installer was opened. Confirm
-              the install to finish; ppipac reopens on the new version.
-            </AppText>
-            {apkUri ? (
-              <Button
-                variant="signal"
-                onPress={() => {
-                  void openPackageInstaller(apkUri).catch(() => {
-                    setError("Android could not open the installer. Try again.");
-                  });
-                }}
-              >
-                Open installer again
-              </Button>
-            ) : null}
-            {error ? (
-              <AppText variant="meta" color={colors.danger}>
-                {error}
-              </AppText>
-            ) : null}
-            {voluntary ? (
-              <TextButton onPress={dismiss} accessibilityLabel="Install later">
-                Later
-              </TextButton>
-            ) : null}
-          </>
-        ) : null}
-
-        {phase === "error" ? (
-          <>
-            <AppText
-              variant="meta"
-              color={colors.danger}
-              accessibilityLiveRegion="polite"
-            >
-              {error}
-            </AppText>
-            <Button variant="signal" onPress={() => start(update)}>
-              Try again
-            </Button>
-            {voluntary ? (
-              <TextButton onPress={dismiss} accessibilityLabel="Install later">
-                Later
-              </TextButton>
-            ) : null}
-          </>
-        ) : null}
-
-        <AppText variant="micro">
-          The APK comes from your own ppipac server. Android may ask you to allow
-          installing unknown apps for ppipac. Your account and vault stay on this
-          device.
-        </AppText>
-      </View>
-    </Sheet>
+    <UpdateScreen
+      phase={phase}
+      version={update.version}
+      big={big}
+      small={small}
+      message={message}
+      notes={update.notes}
+      progress={ringProgress}
+      closeLabel={phase === "downloading" ? "Cancel" : "Later"}
+      primary={primary}
+      onClose={voluntary ? dismiss : null}
+      onDismiss={voluntary ? dismiss : undefined}
+    />
   );
 }
 

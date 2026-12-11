@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  bytesPair,
   downloadProgress,
   formatBytes,
   progressLine,
@@ -36,5 +37,14 @@ describe("update progress", () => {
     expect(progressLine(downloadProgress(58 * 1024 * 1024, 116 * 1024 * 1024))).toBe(
       "50% · 58 MB of 116 MB",
     );
+  });
+
+  it("prints the byte pair under the ring", () => {
+    expect(bytesPair(downloadProgress(15.4 * 1024 * 1024, 48 * 1024 * 1024))).toBe(
+      "15.4 / 48.0 MB",
+    );
+    expect(bytesPair(downloadProgress(0, 48 * 1024 * 1024))).toBe("0.0 / 48.0 MB");
+    // Without a Content-Length there is no honest total to show.
+    expect(bytesPair(downloadProgress(3 * 1024 * 1024, 0))).toBe("3.0 MB");
   });
 });

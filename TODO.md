@@ -739,6 +739,24 @@ selection still passes 87.
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
 
+### 0.4.26: the updater got a room of its own
+
+- **The install is no longer a bottom sheet.** It is a full screen: the app mark
+  and "Downloading update…" at the top, one big ring in the middle with the
+  percentage inside it, `19.7 / 41.3 MB` under that, and one quiet pill at the
+  bottom (Cancel or Later). It borrows the shape of the updaters people already
+  know because an install is a moment, not a side note.
+- **The ring is honest.** The wavy arc is drawn from real bytes
+  (`lib/progress-ring.ts`, tested), so it only moves when data lands; without a
+  `Content-Length` it says "Starting…" instead of inventing a percentage. A
+  stall or a failed download stops the arc where it stopped and says why.
+- **Same one screen for every state**: available (`v0.4.26` in the ring, Install
+  / Later), downloading (percentage + megabytes, Cancel), ready to install
+  (100%, Open installer), interrupted (Try again) and the JavaScript update
+  (100%, Restart now / Later). A required build shows no way out, as before.
+- `bytesPair()` joins `progressLine()` in the tested progress helpers; ring
+  geometry has its own tests. Mobile 148 tests and typecheck green.
+
 ### 0.4.25: WhatsApp comes back when the vault opens
 
 - **The bug:** the vault auto-locks after 15 idle minutes and the lock listener

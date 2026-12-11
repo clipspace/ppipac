@@ -38,3 +38,14 @@ export function progressLine(progress: DownloadProgress): string {
   if (!progress.measurable) return "Downloading…";
   return `${progress.percent}% · ${formatBytes(progress.written)} of ${formatBytes(progress.total)}`;
 }
+
+/**
+ * `15.4 / 48.0 MB`, the quiet line under the big percentage. One decimal on
+ * both sides keeps the number from jumping as it grows, and it matches how the
+ * store-style updaters print it.
+ */
+export function bytesPair(progress: DownloadProgress): string {
+  if (!progress.measurable) return formatBytes(progress.written);
+  const mb = (bytes: number) => (Math.max(0, bytes) / (1024 * 1024)).toFixed(1);
+  return `${mb(progress.written)} / ${mb(progress.total)} MB`;
+}
