@@ -739,6 +739,36 @@ selection still passes 87.
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
 
+### 0.4.27: the thread catches up, groups get their names back
+
+- **A chat log was cached forever and never refetched.** The message query used
+  `staleTime: Infinity` + `refetchOnMount: false`, so a cold start — or a
+  WhatsApp bridge that had been offline for days — left the open thread behind
+  the inbox even after the messages were safely in the vault. The screen now
+  compares the cached newest message with the chat row's newest timestamp and,
+  only when it is behind, fetches the newest page and merges it in
+  (`isHeadStale`, tested). Older pages stay cached; nothing is refetched
+  wholesale.
+- **A bridge backlog reaches open clients.** Historical messages were stored
+  silently (no `message.new`, deliberately — a flood of notifications) but the
+  inbox never learned. The server now moves the chat row and sends one `sync`
+  hint; the app coalesces a burst of hints into a single delta sync.
+- **Group names come back.** Group JIDs were being formatted as phone numbers
+  (`+120363041208266147`), and the app-state sync that carries real subjects
+  failed to decrypt after the outage. The bridge now fetches the participating
+  group list on connect (and one subject on demand for a group that arrives
+  later), and a group never falls back to a phone-number title
+  (`chatTitleFallback`, tested).
+- **Reactions were stored twice.** Baileys reports a reaction both as
+  `messages.reaction` and inside `messages.upsert`; the upsert copy became a
+  `system` message, so a loose 😊 row appeared next to the bubble it belonged
+  to. The bridge now drops reaction content from the message stream.
+- **A reply quotes the person, not the chat.** In groups the quoted header used
+  the chat title (a raw JID before the subject synced); it now uses the quoted
+  message's sender name. Accessibility labels use the sender too.
+- Mobile 152 tests/typecheck, bridge 67, server 187 green. Server + bridge
+  changes need the deploy; mobile ships as JS OTA (runtime stays 0.4.20).
+
 ### 0.4.26: the updater got a room of its own
 
 - **The install is no longer a bottom sheet.** It is a full screen: the app mark

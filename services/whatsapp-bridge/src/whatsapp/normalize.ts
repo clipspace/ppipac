@@ -74,6 +74,19 @@ export function normalizeContent(content: unknown): AnyRecord | undefined {
   return current;
 }
 
+/**
+ * Baileys reports a reaction twice: once as `messages.reaction` (the event the
+ * bridge forwards) and once inside `messages.upsert` as a normal message. The
+ * upsert copy used to become a `system` row, which showed up in the thread as a
+ * loose emoji next to the reaction it belongs to. Skip it here.
+ */
+export function isReactionContent(content: unknown): boolean {
+  const normalized = normalizeContent(content);
+  return (
+    normalized !== undefined && getContentType(normalized) === "reactionMessage"
+  );
+}
+
 export function detectViewOnce(content: unknown): boolean {
   let current = isRecord(content) ? content : undefined;
   for (let index = 0; index < 5; index += 1) {
@@ -507,6 +520,24 @@ export function phoneFromJid(jid: string | null | undefined): string {
 export function toE164(jid: string | null | undefined): string | null {
   const phone = phoneFromJid(jid);
   return phone === "" ? null : `+${phone}`;
+}
+
+/**
+ * The title for a chat whose real name is not known.
+ *
+ * Only a direct chat may fall back to a phone number. A group JID is digits
+ * too, but "+120363041208266147" reads like a stranger's number and would
+ * replace the real subject once the group metadata syncs, so groups and
+ * channels stay unnamed until a subject arrives.
+ */
+export function chatTitleFallback(
+  jid: string,
+  kind: ChatKind,
+  name?: string | null,
+): string {
+  if (typeof name === "string" && name !== "") return name;
+  if (kind === "group" || kind === "channel") return "";
+  return toE164(jid) ?? jid;
 }
 
 export function chatKindFromJid(jid: string): ChatKind {

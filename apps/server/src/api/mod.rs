@@ -5172,30 +5172,42 @@ async fn handle_bridge_message(
         }
     }
 
-    if !historical {
-        broadcast_message(state, user_id, "message.new", &message);
-        if let Some(poll) = &message.poll {
-            broadcast_poll(state, user_id, &message, poll);
-        }
+    if historical {
+        // A backlog (the bridge was offline for a while) arrives as one burst
+        // of historical messages. Open clients still need to know: move the
+        // chat row to its newest message and ask for one delta instead of
+        // firing a `message.new` notice per recovered message.
         let chat = load_chat(storage, chat.id).await?;
-        broadcast_chat(state, storage, user_id, chat.clone()).await?;
+        broadcast_chat(state, storage, user_id, chat).await?;
+        state.ws.broadcast(
+            user_id,
+            json!({"type": "sync", "data": {"reason": "history"}}),
+        );
+        return Ok(());
+    }
 
-        if message.direction == Direction::Incoming {
-            let sender_name = message
-                .raw_metadata
-                .as_ref()
-                .and_then(|value| value.get("sender_name"))
-                .and_then(Value::as_str);
-            notify_incoming(
-                state,
-                user,
-                &chat.title,
-                sender_name,
-                message.text.as_deref(),
-                message.media.is_some(),
-            )
-            .await;
-        }
+    broadcast_message(state, user_id, "message.new", &message);
+    if let Some(poll) = &message.poll {
+        broadcast_poll(state, user_id, &message, poll);
+    }
+    let chat = load_chat(storage, chat.id).await?;
+    broadcast_chat(state, storage, user_id, chat.clone()).await?;
+
+    if message.direction == Direction::Incoming {
+        let sender_name = message
+            .raw_metadata
+            .as_ref()
+            .and_then(|value| value.get("sender_name"))
+            .and_then(Value::as_str);
+        notify_incoming(
+            state,
+            user,
+            &chat.title,
+            sender_name,
+            message.text.as_deref(),
+            message.media.is_some(),
+        )
+        .await;
     }
     Ok(())
 }

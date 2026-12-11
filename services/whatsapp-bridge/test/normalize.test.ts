@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   chatKindFromJid,
+  chatTitleFallback,
   detectViewOnce,
   extractMediaInfo,
   extractProtocolInfo,
@@ -9,6 +10,7 @@ import {
   extractText,
   getContentType,
   isNewsletterJid,
+  isReactionContent,
   isStatusBroadcast,
   mapReceiptStatus,
   messageKindFromContent,
@@ -100,6 +102,24 @@ describe("content normalization", () => {
       targetId: "target-message",
     });
   });
+
+  it("recognises reaction messages so they are not stored twice", () => {
+    expect(
+      isReactionContent({
+        reactionMessage: { text: "😊", key: { id: "target" } },
+      }),
+    ).toBe(true);
+    // Reactions wrapped in an ephemeral envelope are still reactions.
+    expect(
+      isReactionContent({
+        ephemeralMessage: {
+          message: { reactionMessage: { text: "❤️", key: { id: "target" } } },
+        },
+      }),
+    ).toBe(true);
+    expect(isReactionContent({ conversation: "😊" })).toBe(false);
+    expect(isReactionContent(undefined)).toBe(false);
+  });
 });
 
 describe("timestamp and JID helpers", () => {
@@ -120,6 +140,19 @@ describe("timestamp and JID helpers", () => {
     expect(chatKindFromJid("1203630@g.us")).toBe("group");
     expect(chatKindFromJid("1203630@newsletter")).toBe("channel");
     expect(chatKindFromJid("status@broadcast")).toBe("unknown");
+  });
+
+  it("keeps group JIDs out of the title fallback", () => {
+    expect(chatTitleFallback("1203630@g.us", "group")).toBe("");
+    expect(chatTitleFallback("1203630@newsletter", "channel")).toBe("");
+    expect(chatTitleFallback("1203630@g.us", "group", "Rodina")).toBe("Rodina");
+    expect(chatTitleFallback("15551234567@s.whatsapp.net", "direct")).toBe(
+      "+15551234567",
+    );
+    // A direct chat without a phone keeps a stable label instead of going blank.
+    expect(chatTitleFallback("abc@s.whatsapp.net", "direct")).toBe(
+      "abc@s.whatsapp.net",
+    );
   });
 
   it("maps delivery statuses", () => {

@@ -260,3 +260,32 @@ export function flattenNewestFirst(data: MessagePages): BetaMessage[] {
 export function newestMessage(data: MessagePages): BetaMessage | null {
   return data.pages[0]?.messages[0] ?? null;
 }
+
+/**
+ * Whether the server's chat row knows about a message the cached log has not
+ * seen yet.
+ *
+ * A chat log is cached forever (`staleTime: Infinity`) so scrolling back stays
+ * cheap. That means a cold start, or a bridge that was offline for a while,
+ * can leave the open thread behind the inbox: the chat row already carries the
+ * newest timestamp while the cached pages stop earlier. The screen uses this
+ * to fetch just the head once instead of refetching every cached page.
+ */
+export function isHeadStale(
+  data: MessagePages | undefined,
+  row: ChatRow | undefined,
+): boolean {
+  if (!data || !row) return false;
+  // `chat.updated` events carry a fresh `last_message_at` without repeating the
+  // message body, so the row's `last_message` can lag behind it.
+  const knownAt = [
+    row.last_message?.timestamp ?? null,
+    row.chat.last_message_at ?? null,
+  ]
+    .filter((value): value is string => value !== null)
+    .reduce<number>((latest, value) => Math.max(latest, timeValue(value)), -1);
+  if (knownAt < 0) return false;
+  const cached = newestMessage(data);
+  if (cached === null) return true;
+  return timeValue(cached.timestamp) < knownAt;
+}

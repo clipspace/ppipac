@@ -133,6 +133,8 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   const bootOkRef = useRef(false);
   const backgroundAtRef = useRef(0);
   const syncInFlight = useRef(false);
+  /** Coalesces a burst of `sync` hints (a bridge backlog) into one delta. */
+  const syncHintTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const setWhatsapp = useCallback((next: WhatsAppStatus | null) => {
     setWhatsappState(next);
@@ -196,6 +198,17 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           // The first connection follows the launch bootstrap. Only a
           // reconnect needs a delta.
           if (readyRef.current > 1) void runDelta();
+          return;
+        }
+        case "sync": {
+          // The server took in a backlog (a bridge that had been offline) and
+          // asks clients to catch up. Hints arrive per message, so collapse
+          // the burst into one delta instead of a sync per event.
+          if (syncHintTimer.current !== null) return;
+          syncHintTimer.current = setTimeout(() => {
+            syncHintTimer.current = null;
+            void runDelta();
+          }, 1200);
           return;
         }
         case "message.new": {
@@ -656,6 +669,10 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     return () => {
       for (const timer of typingTimers.current.values()) clearTimeout(timer);
       typingTimers.current.clear();
+      if (syncHintTimer.current !== null) {
+        clearTimeout(syncHintTimer.current);
+        syncHintTimer.current = null;
+      }
     };
   }, []);
 

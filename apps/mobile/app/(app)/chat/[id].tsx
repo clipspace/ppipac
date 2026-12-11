@@ -56,9 +56,12 @@ import { tapLight } from "@/lib/haptics";
 import {
   applyMessageToChats,
   insertMessage,
+  isHeadStale,
+  mergeMessages,
   patchMessage,
   readMessagePages,
   replaceOptimistic,
+  type MessagePages,
 } from "@/lib/message-cache";
 import {
   queryClient,
@@ -222,6 +225,37 @@ export default function ConversationScreen() {
       return false;
     },
   });
+
+  /**
+   * The cached log is never refetched wholesale. When the inbox knows about a
+   * newer message than the cache (a cold start, or a bridge that was offline),
+   * pull just the newest page and merge it in, so the thread catches up without
+   * losing the older pages the user can still scroll back to.
+   */
+  const headFetchRef = useRef<string | null>(null);
+  const staleHead = isHeadStale(messagesQuery.data, row);
+  useEffect(() => {
+    if (!chatId || auth.status !== "unlocked" || !staleHead) return;
+    const key = `${chatId}:${row?.last_message?.timestamp ?? ""}:${
+      row?.chat.last_message_at ?? ""
+    }`;
+    if (headFetchRef.current === key) return;
+    headFetchRef.current = key;
+    void api
+      .messages(chatId, { limit: 50 })
+      .then((page) => {
+        queryClient.setQueryData<MessagePages>(
+          queryKeys.messages(chatId),
+          (current) =>
+            current ? mergeMessages(current, page.messages) : current,
+        );
+      })
+      .catch(() => {
+        // Try again the next time the row moves; no error banner for a head
+        // refresh that the websocket will usually cover anyway.
+        headFetchRef.current = null;
+      });
+  }, [auth.status, chatId, row, staleHead]);
 
   const flatMessages = useMemo(
     () => messagesQuery.data?.pages.flatMap((page) => page.messages) ?? [],

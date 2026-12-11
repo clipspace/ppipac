@@ -90,6 +90,7 @@ import {
 } from "./extras.js";
 import {
   chatKindFromJid,
+  chatTitleFallback,
   detectViewOnce,
   extractEphemeralInfo,
   extractMediaInfo,
@@ -100,13 +101,13 @@ import {
   extractReplyTo,
   extractText,
   isNewsletterJid,
+  isReactionContent,
   isStatusBroadcast,
   mapMessageStatus,
   mapReceiptStatus,
   messageKindFromContent,
   normalizeContent,
   nowRfc3339,
-  phoneFromJid,
   timestampToMs,
   timestampToRfc3339,
   toE164,
@@ -205,6 +206,8 @@ class BaileysSession implements WhatsAppSession {
   private readonly contactNames = new Map<string, string>();
   private readonly chatTitles = new Map<string, string>();
   private readonly groupSubjects = new Map<string, string>();
+  /** Group JIDs we are currently asking WhatsApp about, so one fetch per group. */
+  private readonly groupSubjectRequests = new Set<string>();
   private readonly messageCache = new Map<string, WAMessage>();
   private readonly polls = new Map<string, PollSessionState>();
 
@@ -885,6 +888,9 @@ class BaileysSession implements WhatsAppSession {
         phone_number: phone,
         last_error: null,
       });
+      // Names normally come from the app-state sync; fetch them directly once
+      // per connection so a stale sync does not leave the inbox full of JIDs.
+      void this.refreshGroupNames();
     }
 
     if (update.connection === "close") {
@@ -1631,7 +1637,11 @@ class BaileysSession implements WhatsAppSession {
     const content = normalizeMessageContent(rawContent);
     if (content === undefined) return null;
     const contentType = getContentType(content);
-    if (contentType === undefined || contentType === "protocolMessage") {
+    if (
+      contentType === undefined ||
+      contentType === "protocolMessage" ||
+      isReactionContent(rawContent)
+    ) {
       return null;
     }
 
@@ -1792,6 +1802,7 @@ class BaileysSession implements WhatsAppSession {
     let title: string | undefined;
     if (kind === "group") {
       title = this.groupSubjects.get(chatId) ?? this.chatTitles.get(chatId);
+      if (title === undefined) this.refreshGroupSubject(chatId);
     } else if (kind === "channel" || isNewsletterJid(chatId)) {
       title = this.chatTitles.get(chatId);
     } else {
@@ -1803,9 +1814,74 @@ class BaileysSession implements WhatsAppSession {
     }
     return {
       remote_id: chatId,
-      title: title ?? toE164(chatId) ?? phoneFromJid(chatId) ?? chatId,
+      title: title === undefined || title === "" ? chatTitleFallback(chatId, kind) : title,
       kind,
     };
+  }
+
+  /**
+   * Fetch every participating group's subject in one go.
+   *
+   * The app-state sync carries group names, but it can fail to decrypt after a
+   * long outage; this lookup does not depend on it, so the inbox recovers the
+   * real names on the next connect instead of showing `+120363…`.
+   */
+  private async refreshGroupNames(): Promise<void> {
+    const sock = this.sock;
+    if (sock === null) return;
+    try {
+      const groups = await sock.groupFetchAllParticipating();
+      for (const [jid, group] of Object.entries(groups)) {
+        const subject = group.subject;
+        if (typeof subject !== "string" || subject === "") continue;
+        if (this.groupSubjects.get(jid) === subject) continue;
+        this.groupSubjects.set(jid, subject);
+        this.emit({
+          type: "chat",
+          data: { remote_id: jid, title: subject, kind: "group" },
+        });
+      }
+    } catch (error) {
+      this.logger.debug(
+        { error: safeErrorMessage(error) },
+        "could not fetch the participating group list",
+      );
+    }
+  }
+
+  /**
+   * Ask WhatsApp for a group subject.
+   *
+   * Group names normally arrive through the app-state sync, which can be stale
+   * or fail to decrypt (then every group shows up as a JID). A direct metadata
+   * lookup works without app state, so the inbox gets the real name back.
+   */
+  private refreshGroupSubject(jid: string): void {
+    if (this.groupSubjects.has(jid) || this.groupSubjectRequests.has(jid)) return;
+    const sock = this.sock;
+    if (sock === null) return;
+    this.groupSubjectRequests.add(jid);
+    void sock
+      .groupMetadata(jid)
+      .then((group) => {
+        const subject = group.subject;
+        if (typeof subject !== "string" || subject === "") return;
+        if (this.groupSubjects.get(jid) === subject) return;
+        this.groupSubjects.set(jid, subject);
+        this.emit({
+          type: "chat",
+          data: { remote_id: jid, title: subject, kind: "group" },
+        });
+      })
+      .catch((error: unknown) => {
+        this.logger.debug(
+          { chatId: jid, error: safeErrorMessage(error) },
+          "could not fetch group subject",
+        );
+      })
+      .finally(() => {
+        this.groupSubjectRequests.delete(jid);
+      });
   }
 
   private chatEventFromConversation(chat: Partial<Chat>): ChatEventData | null {
@@ -1814,12 +1890,13 @@ class BaileysSession implements WhatsAppSession {
     const name = chat.name ?? undefined;
     if (name !== undefined && name !== "") this.chatTitles.set(id, name);
     const kind = chatKindFromJid(id);
-    const title =
+    const known =
       name ??
       this.contactNames.get(id) ??
       this.chatTitles.get(id) ??
-      toE164(id) ??
-      id;
+      this.groupSubjects.get(id);
+    const title = chatTitleFallback(id, kind, known);
+    if (kind === "group" && title === "") this.refreshGroupSubject(id);
     const lastTimestamp =
       chat.conversationTimestamp ??
       (chat as Chat & { lastMessageRecvTimestamp?: number | null })

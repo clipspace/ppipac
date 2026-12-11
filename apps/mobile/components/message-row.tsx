@@ -126,14 +126,25 @@ export const MessageRow = memo(function MessageRow({
     );
   }
 
+  // In a group the quoted message is someone else, so the chat title would just
+  // repeat the group name (or a raw JID before the subject syncs). Use the
+  // quoted message's own sender name, the way WhatsApp labels a reply.
   const replyAuthor = replyMessage
     ? replyMessage.direction === "outgoing"
       ? "You"
-      : chatTitle
+      : direct
+        ? chatTitle
+        : replyMessage.sender_name?.trim() || chatTitle
     : "Earlier message";
 
+  // Groups report each sender's name; fall back to the chat title when the
+  // bridge did not (older WhatsApp rows, direct chats).
+  const senderName = outgoing
+    ? "You"
+    : message.sender_name?.trim() || chatTitle;
+
   const composedLabel = [
-    outgoing ? "You" : chatTitle,
+    senderName,
     formatTime(message.timestamp),
     message.text ??
       (message.media || message.poll ? messageSnippet(message) : "Message deleted"),
@@ -143,11 +154,6 @@ export const MessageRow = memo(function MessageRow({
     .filter(Boolean)
     .join(". ");
 
-  // Groups report each sender's name; fall back to the chat title when the
-  // bridge did not (older WhatsApp rows, direct chats).
-  const senderName = outgoing
-    ? "You"
-    : message.sender_name?.trim() || chatTitle;
   // The last bubble of a group carries the tail corner; the others stay round
   // so a stack reads as one block.
   const tail = showTime;
