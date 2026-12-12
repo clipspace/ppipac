@@ -1,0 +1,8 @@
+#Co-created by ai DeepSeek V4.1 Flash 1017
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+captures/
+.kotlin/

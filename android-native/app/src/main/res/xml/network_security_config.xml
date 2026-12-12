@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Self-hosted ppipac instances often live on a LAN over plain HTTP.
+     A production build should restrict this to the hosts the user adds. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
