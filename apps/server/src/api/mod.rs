@@ -5041,6 +5041,13 @@ struct MessageUpdateEvent {
 }
 
 #[derive(Debug, Deserialize)]
+struct MessageMediaEvent {
+    chat_remote_id: String,
+    message_remote_id: String,
+    media_id: Uuid,
+}
+
+#[derive(Debug, Deserialize)]
 struct MessageDeleteEvent {
     chat_remote_id: String,
     message_remote_id: String,
@@ -5429,6 +5436,10 @@ async fn bridge_events(
             let data = parse_event_data::<MessageUpdateEvent>(envelope.data, "message_update")?;
             handle_message_update(&state, &storage, user_id, data, context).await?;
         }
+        "message_media" => {
+            let data = parse_event_data::<MessageMediaEvent>(envelope.data, "message_media")?;
+            handle_message_media(&state, &storage, user_id, data, context).await?;
+        }
         "message_delete" => {
             let data = parse_event_data::<MessageDeleteEvent>(envelope.data, "message_delete")?;
             handle_message_delete(&state, &storage, user_id, data, context).await?;
@@ -5714,6 +5725,32 @@ async fn handle_message_update(
     }
 
     let message = load_message(storage, message.id).await?;
+    index_message(state, user_id, storage, &message).await;
+    broadcast_message(state, user_id, "message.updated", &message);
+    Ok(())
+}
+
+async fn handle_message_media(
+    state: &AppState,
+    storage: &UserStorage,
+    user_id: Uuid,
+    event: MessageMediaEvent,
+    context: EventContext,
+) -> Result<(), AppError> {
+    let chat = find_chat_scoped(storage, &event.chat_remote_id, context)
+        .await?
+        .ok_or_else(|| AppError::not_found("chat not found"))?;
+    let message = storage
+        .find_message_by_remote_id(chat.id, &event.message_remote_id)
+        .await?
+        .ok_or_else(|| AppError::not_found("message not found"))?;
+    if storage.get_media(event.media_id).await?.is_none() {
+        return Err(AppError::bad_request("message references unknown media"));
+    }
+
+    let message = storage
+        .set_message_media(message.id, event.media_id)
+        .await?;
     index_message(state, user_id, storage, &message).await;
     broadcast_message(state, user_id, "message.updated", &message);
     Ok(())
@@ -8083,6 +8120,84 @@ mod tests {
             .media_thumbnail_file(&media_id)
             .expect("thumb path")
             .exists());
+    }
+
+    #[tokio::test]
+    async fn bridge_media_retry_attaches_to_the_existing_message() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "rosa").await;
+        let chat_remote = "120363-attach@g.us";
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-attach-chat",
+                json!({"remote_id": chat_remote, "title": "Attach", "kind": "group"}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(upload_request("/api/v1/media", &token, &tiny_png(), false))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let media_id = body["media"]["id"].as_str().expect("media id").to_owned();
+
+        // The bridge stored the message while the upload was still failing, so
+        // it has no media yet.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-attach-message",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Attach", "kind": "group"},
+                    "message": {
+                        "remote_id": "remote-attach-1",
+                        "sender_remote_id": "bob@s.whatsapp.net",
+                        "sender_name": "Bob",
+                        "timestamp": "2026-12-02T18:01:00Z",
+                        "direction": "incoming",
+                        "kind": "image",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+        let messages_uri = format!("/api/v1/chats/{chat_id}/messages");
+
+        let (status, body) = server.json(get_request(&messages_uri, &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 1);
+        assert!(messages[0]["media"].is_null());
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message_media",
+                user.id,
+                "evt-attach-media",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_id": "remote-attach-1",
+                    "media_id": media_id,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server.json(get_request(&messages_uri, &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages[0]["media"]["id"], media_id);
     }
 
     #[tokio::test]

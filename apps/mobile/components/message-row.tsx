@@ -123,6 +123,13 @@ export const MessageRow = memo(function MessageRow({
   const fresh = Date.now() - new Date(message.timestamp).getTime() < 4_000;
   const appear = useSharedValue(fresh && !reduced ? 0 : 1);
   const hasMedia = Boolean(message.media);
+  // History imports deliberately skip media downloads, and a live download can
+  // fail. Say so instead of leaving an empty bubble that reads as a grey bar.
+  const missingMedia =
+    !message.media &&
+    !message.deleted &&
+    message.status !== "pending" &&
+    ["image", "sticker", "video", "audio", "document"].includes(message.kind);
 
   useEffect(() => {
     if (!fresh || reduced) return;
@@ -310,6 +317,47 @@ export const MessageRow = memo(function MessageRow({
               senderLabel={senderName}
               onViewed={onViewed}
             />
+          ) : null}
+
+          {missingMedia ? (
+            <View style={styles.missingMedia}>
+              <View style={styles.missingMediaIcon}>
+                <Icon
+                  name={
+                    message.kind === "video"
+                      ? "video"
+                      : message.kind === "audio"
+                        ? "audio"
+                        : message.kind === "document"
+                          ? "document"
+                          : "image"
+                  }
+                  size={18}
+                  color={colors.muted}
+                />
+              </View>
+              <View style={styles.missingMediaBody}>
+                <AppText
+                  variant="body"
+                  color={colors.text}
+                  style={styles.missingMediaTitle}
+                >
+                  {message.kind === "video"
+                    ? "Video"
+                    : message.kind === "audio"
+                      ? "Audio"
+                      : message.kind === "document"
+                        ? "Document"
+                        : message.kind === "sticker"
+                          ? "Sticker"
+                          : "Photo"}{" "}
+                  unavailable
+                </AppText>
+                <AppText variant="micro">
+                  This attachment was not archived.
+                </AppText>
+              </View>
+            </View>
           ) : null}
 
           {hidden ? (
@@ -559,6 +607,24 @@ const styles = StyleSheet.create({
   bubbleIn: { backgroundColor: colors.bubbleIn },
   bubbleOut: { backgroundColor: colors.bubbleOut },
   bubbleMedia: { padding: 4, overflow: "hidden" },
+  missingMedia: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingVertical: 5,
+    paddingHorizontal: 1,
+    minWidth: 190,
+  },
+  missingMediaIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 9,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(255,255,255,0.06)",
+  },
+  missingMediaBody: { flexShrink: 1, gap: 1 },
+  missingMediaTitle: { fontFamily: fonts.uiMedium },
   tailIn: { borderBottomLeftRadius: bubble.tail },
   tailOut: { borderBottomRightRadius: bubble.tail },
   sender: {

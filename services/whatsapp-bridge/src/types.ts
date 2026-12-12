@@ -284,6 +284,17 @@ export interface MessageEventData {
   raw_metadata?: Record<string, unknown>;
 }
 
+/**
+ * A media attachment that failed at first (usually because the vault was
+ * locked) and succeeded on a later retry. The message already exists, so the
+ * server only links the new media row to it and broadcasts an update.
+ */
+export interface MessageMediaEventData {
+  chat_remote_id: string;
+  message_remote_id: string;
+  media_id: string;
+}
+
 export interface ConnectionEventData {
   state: WhatsAppConnectionState;
   phone_number?: string;
@@ -442,6 +453,7 @@ export interface BridgeEventDataMap {
   connection: ConnectionEventData;
   chat: ChatEventData;
   message: MessageEventData;
+  message_media: MessageMediaEventData;
   message_update: MessageUpdateEventData;
   message_delete: MessageDeleteEventData;
   reaction: ReactionEventData;

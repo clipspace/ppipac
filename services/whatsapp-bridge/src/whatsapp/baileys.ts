@@ -118,6 +118,20 @@ const QR_TTL_MS = 60_000;
 const PAIRING_CODE_TTL_MS = 4 * 60_000;
 const MESSAGE_CACHE_LIMIT = 2_000;
 const POLL_STATE_LIMIT = 1_000;
+/** Media whose first upload failed; retried while the bridge stays connected. */
+const PENDING_MEDIA_LIMIT = 24;
+const PENDING_MEDIA_RETRY_MS = 20_000;
+const PENDING_MEDIA_MAX_ATTEMPTS = 30;
+
+interface PendingMedia {
+  message: WAMessage;
+  chatId: string;
+  messageId: string;
+  mediaInfo: NonNullable<ReturnType<typeof extractMediaInfo>>;
+  viewOnce: boolean;
+  attempts: number;
+  nextAttemptAt: number;
+}
 
 interface SerializedAuthState {
   creds: AuthenticationCreds;
@@ -210,6 +224,14 @@ class BaileysSession implements WhatsAppSession {
   private readonly groupSubjectRequests = new Set<string>();
   private readonly messageCache = new Map<string, WAMessage>();
   private readonly polls = new Map<string, PollSessionState>();
+  /**
+   * Media that could not be uploaded at first (usually because the vault was
+   * locked). The message itself is already on the server, so a successful
+   * retry only needs to attach the media and broadcast an update.
+   */
+  private readonly pendingMedia = new Map<string, PendingMedia>();
+  private mediaRetryTimer: ReturnType<typeof setInterval> | null = null;
+  private mediaRetryBusy = false;
 
   private sock: WASocket | null = null;
   private authState: AuthenticationState | null = null;
@@ -308,10 +330,13 @@ class BaileysSession implements WhatsAppSession {
       }, 30_000);
       this.pairingTimer.unref?.();
     }
+
+    this.startPendingMediaRetry();
   }
 
   async stop(): Promise<void> {
     this.manualStop = true;
+    this.stopPendingMediaRetry();
     this.clearPairingTimer();
     this.pairingPhone = null;
     this.pairingRequested = false;
@@ -334,6 +359,7 @@ class BaileysSession implements WhatsAppSession {
   async logout(): Promise<void> {
     this.manualStop = true;
     this.disposed = true;
+    this.stopPendingMediaRetry();
     if (this.saveTimer !== null) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
@@ -1667,24 +1693,13 @@ class BaileysSession implements WhatsAppSession {
         this.context.config.downloadHistoryMedia;
       if (shouldDownload) {
         try {
-          const buffer = await downloadMediaMessage(
-            message,
-            "buffer",
-            {},
-            {
-              logger: this.logger as unknown as SocketConfig["logger"],
-              reuploadRequest: async (failed) => {
-                if (this.sock === null) return failed;
-                return this.sock.updateMediaMessage(failed);
-              },
-            },
-          );
+          const buffer = await this.downloadMediaBuffer(message);
           media = await uploadIncomingMedia(
             this.context.server,
             this.context.internalBaseUrl,
             this.context.userId,
             {
-              buffer: Buffer.from(buffer),
+              buffer,
               info: mediaInfo,
               viewOnce,
             },
@@ -1700,6 +1715,19 @@ class BaileysSession implements WhatsAppSession {
             },
             "failed to archive WhatsApp media",
           );
+          // Live media is often lost only because the vault is locked and the
+          // server cannot encrypt the upload yet. Keep the message in memory
+          // and retry after the owner unlocks, instead of leaving an empty
+          // bubble forever.
+          if (!options.historical) {
+            this.enqueuePendingMedia(
+              message,
+              chatId,
+              messageId,
+              mediaInfo,
+              viewOnce,
+            );
+          }
         }
       }
     }
@@ -1947,6 +1975,127 @@ class BaileysSession implements WhatsAppSession {
 
   private emit(event: BridgeEventPayload): void {
     this.context.callbacks.onEvent(event);
+  }
+
+  private async downloadMediaBuffer(message: WAMessage): Promise<Buffer> {
+    const buffer = await downloadMediaMessage(
+      message,
+      "buffer",
+      {},
+      {
+        logger: this.logger as unknown as SocketConfig["logger"],
+        reuploadRequest: async (failed) => {
+          if (this.sock === null) return failed;
+          return this.sock.updateMediaMessage(failed);
+        },
+      },
+    );
+    return Buffer.from(buffer);
+  }
+
+  private startPendingMediaRetry(): void {
+    if (this.mediaRetryTimer !== null) return;
+    this.mediaRetryTimer = setInterval(() => {
+      void this.retryPendingMedia();
+    }, PENDING_MEDIA_RETRY_MS);
+    this.mediaRetryTimer.unref?.();
+  }
+
+  private stopPendingMediaRetry(): void {
+    if (this.mediaRetryTimer !== null) {
+      clearInterval(this.mediaRetryTimer);
+      this.mediaRetryTimer = null;
+    }
+  }
+
+  private enqueuePendingMedia(
+    message: WAMessage,
+    chatId: string,
+    messageId: string,
+    mediaInfo: NonNullable<ReturnType<typeof extractMediaInfo>>,
+    viewOnce: boolean,
+  ): void {
+    if (this.pendingMedia.has(messageId)) return;
+    if (this.pendingMedia.size >= PENDING_MEDIA_LIMIT) {
+      const oldest = this.pendingMedia.keys().next();
+      if (!oldest.done) this.pendingMedia.delete(oldest.value);
+    }
+    this.pendingMedia.set(messageId, {
+      message,
+      chatId,
+      messageId,
+      mediaInfo,
+      viewOnce,
+      attempts: 0,
+      nextAttemptAt: Date.now() + 5_000,
+    });
+  }
+
+  /**
+   * Retry media the server could not store while the vault was locked. Each
+   * success attaches the media to the existing message; the server broadcasts
+   * `message.updated`, so the empty placeholder is replaced without a reload.
+   */
+  private async retryPendingMedia(): Promise<void> {
+    if (
+      this.mediaRetryBusy ||
+      this.pendingMedia.size === 0 ||
+      this.sock === null ||
+      this.manualStop
+    ) {
+      return;
+    }
+    this.mediaRetryBusy = true;
+    try {
+      const now = Date.now();
+      for (const pending of [...this.pendingMedia.values()]) {
+        if (pending.nextAttemptAt > now) continue;
+        try {
+          const buffer = await this.downloadMediaBuffer(pending.message);
+          const media = await uploadIncomingMedia(
+            this.context.server,
+            this.context.internalBaseUrl,
+            this.context.userId,
+            {
+              buffer,
+              info: pending.mediaInfo,
+              viewOnce: pending.viewOnce,
+            },
+          );
+          this.pendingMedia.delete(pending.messageId);
+          this.emit({
+            type: "message_media",
+            data: {
+              chat_remote_id: pending.chatId,
+              message_remote_id: pending.messageId,
+              media_id: media.id,
+            },
+          });
+          this.logger.info(
+            { chatId: pending.chatId, messageId: pending.messageId },
+            "attached retried WhatsApp media",
+          );
+        } catch (error) {
+          pending.attempts += 1;
+          if (pending.attempts >= PENDING_MEDIA_MAX_ATTEMPTS) {
+            this.pendingMedia.delete(pending.messageId);
+            this.logger.warn(
+              {
+                chatId: pending.chatId,
+                messageId: pending.messageId,
+                error: safeErrorMessage(error),
+              },
+              "giving up on retried WhatsApp media",
+            );
+            continue;
+          }
+          pending.nextAttemptAt =
+            Date.now() + Math.min(5 * 60_000, 10_000 * 2 ** pending.attempts);
+        }
+      }
+    } finally {
+      this.mediaRetryBusy = false;
+    }
   }
 
   private cacheMessage(message: WAMessage): void {
