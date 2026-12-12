@@ -40,6 +40,7 @@ export function UpdateScreen({
   message,
   notes,
   progress,
+  indeterminate = false,
   closeLabel = "Close",
   primary,
   onClose,
@@ -49,8 +50,8 @@ export function UpdateScreen({
   version: string;
   /** Defaults to `ppipac · v<version>`; the JS path has no new version number. */
   subtitle?: string;
-  /** The loud line inside the ring, e.g. `32%` or `v0.4.25`. */
-  big: string;
+  /** The loud line inside the ring, e.g. `32%` or `v0.4.25`. Omit when unknown. */
+  big?: string;
   /** The quiet line under it, e.g. `15.4 / 48.0 MB`. */
   small: string;
   /** One short paragraph below the ring (why it stopped, what to do). */
@@ -59,6 +60,8 @@ export function UpdateScreen({
   notes?: string | null;
   /** 0..1; only the ring uses it. */
   progress: number;
+  /** Spin the ring instead of filling it, when no byte count exists. */
+  indeterminate?: boolean;
   closeLabel?: string;
   primary?: { label: string; onPress: () => void } | null;
   /** Given only when the update may be left for later. */
@@ -105,16 +108,26 @@ export function UpdateScreen({
             style={{ width: size, height: size }}
             accessibilityRole="progressbar"
             accessibilityLabel={TITLES[phase]}
-            accessibilityValue={{ min: 0, max: 100, now: Math.round(progress * 100) }}
+            accessibilityValue={
+              indeterminate
+                ? undefined
+                : { min: 0, max: 100, now: Math.round(progress * 100) }
+            }
           >
-            <ProgressRing size={size} fraction={progress} />
+            <ProgressRing
+              size={size}
+              fraction={progress}
+              indeterminate={indeterminate}
+            />
             <View style={[StyleSheet.absoluteFill, styles.ringCenter]} pointerEvents="none">
-              <AppText
-                style={[styles.big, { fontSize: size * 0.23, lineHeight: size * 0.25 }]}
-              >
-                {big}
-              </AppText>
-              <AppText variant="meta" numberOfLines={1}>
+              {big && !indeterminate ? (
+                <AppText
+                  style={[styles.big, { fontSize: size * 0.23, lineHeight: size * 0.25 }]}
+                >
+                  {big}
+                </AppText>
+              ) : null}
+              <AppText variant={indeterminate ? "body" : "meta"} numberOfLines={1}>
                 {small}
               </AppText>
             </View>

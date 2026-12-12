@@ -66,3 +66,22 @@ export function fractionArc(fraction: number): { from: number; to: number } {
     : 0;
   return { from: ARC_START, to: ARC_START + TAU * clamped };
 }
+
+/**
+ * The two strokes of the ring: the full track and the filled part.
+ *
+ * They must share the same geometry. The track used to be a clean circle under
+ * a wavy arc, so at 100% the circle showed through at every crest and trough of
+ * the wobble and the ring looked like two parallel lines. With the track waving
+ * in the same phase, `progress` at fraction 1 is byte-for-byte `track` and the
+ * gold simply covers it.
+ */
+export function ringPaths(
+  options: Omit<ArcOptions, "from" | "to"> & { fraction: number },
+): { track: string; progress: string } {
+  const { fraction, ...geometry } = options;
+  return {
+    track: wavyArcPath({ ...geometry, ...fractionArc(1) }),
+    progress: wavyArcPath({ ...geometry, ...fractionArc(fraction) }),
+  };
+}

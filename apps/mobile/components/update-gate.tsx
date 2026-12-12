@@ -64,7 +64,10 @@ export function UpdateGate() {
   const [apkUri, setApkUri] = useState<string | null>(null);
   /** True once a JavaScript bundle is downloaded and waiting for a restart. */
   const [jsReady, setJsReady] = useState(false);
+  /** True while a JavaScript bundle is actually being fetched. */
+  const [jsDownloading, setJsDownloading] = useState(false);
   const jsDismissedRef = useRef(false);
+  const mountedRef = useRef(true);
 
   const downloadRef = useRef<UpdateDownload | null>(null);
   const activeCodeRef = useRef(0);
@@ -150,14 +153,34 @@ export function UpdateGate() {
   }, [start]);
 
   const pullJsUpdate = useCallback(async () => {
+    // Only surface the ring if the fetch is not instant. A bundle that is
+    // already on disk resolves in a frame, and a modal that flashes for one
+    // frame is worse than none.
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      const result = await downloadJsUpdate();
+      const result = await downloadJsUpdate({
+        onDownloadStart: () => {
+          timer = setTimeout(() => {
+            if (mountedRef.current) setJsDownloading(true);
+          }, 400);
+        },
+      });
       if (result === "downloaded" && !jsDismissedRef.current) setJsReady(true);
     } catch (cause) {
       // Surface the reason in logcat (and in Settings on a manual check)
       // instead of pretending the app is up to date.
       console.warn("ppipac: JavaScript update failed", cause);
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+      if (mountedRef.current) setJsDownloading(false);
     }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -192,6 +215,27 @@ export function UpdateGate() {
     }, STALL_CHECK_MS);
     return () => clearInterval(timer);
   }, [phase]);
+
+  if (jsDownloading && !update) {
+    const later = () => {
+      jsDismissedRef.current = true;
+      setJsDownloading(false);
+    };
+    return (
+      <UpdateScreen
+        phase="downloading"
+        version={currentAppVersion()}
+        subtitle="ppipac · JavaScript update"
+        small="Downloading"
+        message="A small update is arriving. It installs itself the next time ppipac starts."
+        progress={0}
+        indeterminate
+        closeLabel="Later"
+        onClose={later}
+        onDismiss={later}
+      />
+    );
+  }
 
   if (jsReady && !update) {
     const later = () => {

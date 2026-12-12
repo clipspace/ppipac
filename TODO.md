@@ -739,6 +739,21 @@ selection still passes 87.
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
 
+### 0.4.29: one ring, and the download is visible
+
+- **The ring was two lines.** The track was a clean circle drawn under a wavy
+  progress arc; at 100% the circle showed through at every crest and trough, so
+  the finished ring read as a doubled contour. The track now uses the same wavy
+  path and phase, so at fraction 1 the progress path is identical to the track
+  and simply covers it (`ringPaths`, tested).
+- **A JavaScript download now shows itself.** `expo-updates` reports no byte
+  count, so the ring spins with no percentage instead of pretending one:
+  "Downloading update…" appears only when a fetch actually runs and takes
+  longer than 400 ms (an already-downloaded bundle still goes straight to
+  "Restart now"), and the ready screen keeps its honest 100% ring.
+- Mobile 159 tests/typecheck green. Mobile only, no server or bridge deploy;
+  ships as JS OTA (runtime stays 0.4.20).
+
 ### 0.4.28: the inbox is ordered by the newest message again
 
 - **Chats with no messages sat above the real inbox.** `sortChats` compared a

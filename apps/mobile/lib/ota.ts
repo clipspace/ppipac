@@ -28,7 +28,16 @@ export function hasJsUpdates(): boolean {
 }
 
 /** Check for a JS update and download it in the background. */
-export async function downloadJsUpdate(): Promise<JsUpdateResult> {
+export async function downloadJsUpdate(
+  options: {
+    /**
+     * Fires only when a bundle actually has to be fetched, not when the one on
+     * disk is already waiting for a restart. `expo-updates` reports no byte
+     * progress, so callers can only show that work is happening.
+     */
+    onDownloadStart?: () => void;
+  } = {},
+): Promise<JsUpdateResult> {
   if (!hasJsUpdates()) return "unavailable";
   const check = await Updates.checkForUpdateAsync();
   if (!check.isAvailable) return "none";
@@ -36,6 +45,7 @@ export async function downloadJsUpdate(): Promise<JsUpdateResult> {
   // launch and may have fetched this bundle before we asked. It is still
   // waiting for a restart, and calling it "up to date" is what made the app
   // look like it refused to update itself.
+  options.onDownloadStart?.();
   await Updates.fetchUpdateAsync();
   return "downloaded";
 }

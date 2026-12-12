@@ -1,7 +1,12 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { describe, expect, it } from "vitest";
 
-import { ARC_START, fractionArc, wavyArcPath } from "./progress-ring";
+import {
+  ARC_START,
+  fractionArc,
+  ringPaths,
+  wavyArcPath,
+} from "./progress-ring";
 
 /** Pull "x y" pairs back out of a path so the geometry can be checked. */
 function points(path: string): Array<{ x: number; y: number }> {
@@ -89,5 +94,48 @@ describe("fractionArc", () => {
 
   it("is half a turn at 50%", () => {
     expect(fractionArc(0.5).to).toBeCloseTo(ARC_START + Math.PI, 5);
+  });
+});
+
+describe("ringPaths", () => {
+  const geometry = {
+    cx: 50,
+    cy: 50,
+    radius: 40,
+    amplitude: 5,
+    wavelength: 22,
+    steps: 360,
+  };
+
+  it("draws the track as the same wavy line, not a plain circle", () => {
+    // The old ring put a clean circle under the wavy arc; at 100% the circle
+    // peeked out at every crest, so the ring read as two parallel lines.
+    const { track } = ringPaths({ ...geometry, fraction: 1 });
+    const radii = points(track).map((point) =>
+      Math.hypot(point.x - 50, point.y - 50),
+    );
+    expect(Math.max(...radii) - Math.min(...radii)).toBeGreaterThan(5);
+  });
+
+  it("covers the track exactly when the update is complete", () => {
+    const { track, progress } = ringPaths({ ...geometry, fraction: 1 });
+    expect(progress).toBe(track);
+  });
+
+  it("keeps a partial fill on the track's own wave", () => {
+    const { track, progress } = ringPaths({ ...geometry, fraction: 0.4 });
+    const trackPoints = points(track);
+    let cursor = 0;
+    for (const point of points(progress)) {
+      // Each progress point matches a track point exactly (same phase).
+      while (
+        cursor < trackPoints.length &&
+        (Math.abs(trackPoints[cursor]!.x - point.x) > 0.01 ||
+          Math.abs(trackPoints[cursor]!.y - point.y) > 0.01)
+      ) {
+        cursor += 1;
+      }
+      expect(cursor).toBeLessThan(trackPoints.length);
+    }
   });
 });
