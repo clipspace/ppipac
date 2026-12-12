@@ -8,6 +8,7 @@ import { AppText } from "@/components/ui/app-text";
 import { IconButton, TextButton } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Notice } from "@/components/ui/notice";
+import { Reveal } from "@/components/ui/reveal";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError } from "@/lib/api";
@@ -87,10 +88,15 @@ export default function ScheduledScreen() {
     }
   }
 
-  function renderItem(item: ScheduledMessage) {
+  function renderItem(item: ScheduledMessage, index: number) {
     const manageable = item.status === "pending" || item.status === "blocked_locked";
     return (
-      <View key={item.id} style={styles.item}>
+      <Reveal
+        key={item.id}
+        delay={Math.min(index, 5) * 35}
+        distance={6}
+        style={styles.item}
+      >
         <AppText variant="body" numberOfLines={2}>
           {item.text ?? "Attachment"}
         </AppText>
@@ -150,7 +156,7 @@ export default function ScheduledScreen() {
             Updating…
           </AppText>
         ) : null}
-      </View>
+      </Reveal>
     );
   }
 

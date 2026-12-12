@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Pressable,
   RefreshControl,
@@ -10,6 +10,13 @@ import {
 import { useRouter } from "expo-router";
 import { FlashList } from "@shopify/flash-list";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import Animated, {
+  runOnJS,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 
 import { ChatRowItem } from "@/components/chat-row";
 import { AddApps } from "@/components/add-apps";
@@ -24,6 +31,7 @@ import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { Sheet } from "@/components/ui/sheet";
+import { SkeletonBlock } from "@/components/ui/skeleton";
 import { api, describeError } from "@/lib/api";
 import { chatMatchesFilters, normalizeChat, SOURCE_IDS } from "@/lib/beta";
 import { useChatPrefs, useDrafts } from "@/lib/local-prefs";
@@ -35,6 +43,7 @@ import { useAccounts } from "@/lib/use-beta";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 import { colors, fonts } from "@/lib/theme";
+import { motion } from "@/lib/motion";
 import type { ChatRow, ChatSource, Source } from "@/lib/types";
 import type { WhatsAppStatus } from "@ppipac/contracts";
 import { isSnoozed } from "@/lib/scheduling";
@@ -55,10 +64,22 @@ function SkeletonRows() {
     <View accessibilityLabel={t("chat.loading")} accessibilityRole="progressbar">
       {[0, 1, 2, 3, 4, 5, 6].map((index) => (
         <View key={index} style={styles.skeletonRow}>
-          <View style={styles.skeletonAvatar} />
+          <SkeletonBlock
+            radiusValue={19}
+            delay={index * 35}
+            style={styles.skeletonAvatar}
+          />
           <View style={styles.skeletonBody}>
-            <View style={[styles.skeletonBar, { width: "38%" }]} />
-            <View style={[styles.skeletonBar, { width: "76%" }]} />
+            <SkeletonBlock
+              radiusValue={1}
+              delay={index * 35 + 70}
+              style={[styles.skeletonBar, { width: "38%" }]}
+            />
+            <SkeletonBlock
+              radiusValue={1}
+              delay={index * 35}
+              style={[styles.skeletonBar, { width: "76%" }]}
+            />
           </View>
         </View>
       ))}
@@ -95,6 +116,52 @@ export default function ChatListScreen() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [addAppsOpen, setAddAppsOpen] = useState(false);
   const [fabOpen, setFabOpen] = useState(false);
+
+  const reducedMotion = useReducedMotion();
+  /** One driver for the first-load row entrance; later mounts see 1. */
+  const entrance = useSharedValue(reducedMotion ? 1 : 0);
+  const entranceStarted = useRef(false);
+  const skeletonOpacity = useSharedValue(1);
+  const [skeletonMounted, setSkeletonMounted] = useState(rows === undefined);
+
+  /** The skeleton is for the first fetch only, not for an offline failure. */
+  const initialLoading =
+    rows === undefined && !(realtime.phase === "offline" || reloadToken > 0);
+
+  // Fade the placeholder out instead of swapping it for rows in one frame.
+  useEffect(() => {
+    if (initialLoading || !skeletonMounted) return;
+    if (reducedMotion) {
+      skeletonOpacity.value = 0;
+      setSkeletonMounted(false);
+      return;
+    }
+    skeletonOpacity.value = withTiming(
+      0,
+      { duration: motion.duration.quick, easing: motion.easing.in },
+      (finished) => {
+        if (finished) runOnJS(setSkeletonMounted)(false);
+      },
+    );
+  }, [initialLoading, reducedMotion, skeletonMounted, skeletonOpacity]);
+
+  // Start the staggered entrance once, when the first page of rows exists.
+  useEffect(() => {
+    if (rows === undefined || entranceStarted.current) return;
+    entranceStarted.current = true;
+    if (reducedMotion) {
+      entrance.value = 1;
+      return;
+    }
+    entrance.value = withTiming(1, {
+      duration: motion.duration.entrance,
+      easing: motion.easing.out,
+    });
+  }, [entrance, reducedMotion, rows]);
+
+  const skeletonStyle = useAnimatedStyle(() => ({
+    opacity: skeletonOpacity.value,
+  }));
 
   // Snoozes expire on the device clock; re-render so a due chat returns.
   useEffect(() => {
@@ -427,11 +494,7 @@ export default function ChatListScreen() {
           </View>
         );
       }
-      return (
-        <View style={styles.skeletonWrap}>
-          <SkeletonRows />
-        </View>
-      );
+      return null;
     }
 
     if (rows.length === 0) {
@@ -497,44 +560,59 @@ export default function ChatListScreen() {
           <Notice tone="danger">{refreshError}</Notice>
         </View>
       ) : null}
-      <FlashList
-        data={visible}
-        keyExtractor={(item) => item.chat.id}
-        renderItem={({ item }) => {
-          const local = prefs[item.chat.id] ?? {};
-          return (
-            <ChatRowItem
-              row={item}
-              onOpen={openChat}
-              onLongPress={setActionRow}
-              accountName={
-                item.chat.account_id ? (accountNames.get(item.chat.account_id) ?? null) : null
-              }
-              starred={Boolean(local.starred)}
-              pinned={Boolean(local.pinned)}
-              draft={drafts[item.chat.id] ?? ""}
-              labels={local.labels ?? []}
-              showSource={availableSources.length > 1}
+      <View style={styles.listArea}>
+        <FlashList
+          data={visible}
+          keyExtractor={(item) => item.chat.id}
+          renderItem={({ item, index }) => {
+            const local = prefs[item.chat.id] ?? {};
+            return (
+              <ChatRowItem
+                row={item}
+                onOpen={openChat}
+                onLongPress={setActionRow}
+                accountName={
+                  item.chat.account_id ? (accountNames.get(item.chat.account_id) ?? null) : null
+                }
+                starred={Boolean(local.starred)}
+                pinned={Boolean(local.pinned)}
+                draft={drafts[item.chat.id] ?? ""}
+                labels={local.labels ?? []}
+                showSource={availableSources.length > 1}
+                entrance={entrance}
+                entranceIndex={index}
+              />
+            );
+          }}
+          ItemSeparatorComponent={Separator}
+          ListEmptyComponent={empty}
+          contentContainerStyle={{ paddingBottom: insets.bottom + keyboardInset + 128 }}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => void refresh()}
+              tintColor={colors.moss}
+              colors={[colors.moss]}
+              progressBackgroundColor={colors.paper}
             />
-          );
-        }}
-        ItemSeparatorComponent={Separator}
-        ListEmptyComponent={empty}
-        contentContainerStyle={{ paddingBottom: insets.bottom + keyboardInset + 128 }}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={() => void refresh()}
-            tintColor={colors.moss}
-            colors={[colors.moss]}
-            progressBackgroundColor={colors.paper}
-          />
-        }
-        keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag"
-        showsVerticalScrollIndicator={false}
-        accessibilityLabel={t("nav.conversations")}
-      />
+          }
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          showsVerticalScrollIndicator={false}
+          style={styles.list}
+          accessibilityLabel={t("nav.conversations")}
+        />
+        {skeletonMounted ? (
+          <Animated.View
+            style={[styles.skeletonOverlay, skeletonStyle]}
+            pointerEvents="none"
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+          >
+            <SkeletonRows />
+          </Animated.View>
+        ) : null}
+      </View>
 
       <Sheet
         visible={Boolean(actionRow)}
@@ -761,7 +839,16 @@ const styles = StyleSheet.create({
     backgroundColor: colors.rule,
     marginLeft: 71,
   },
-  skeletonWrap: { backgroundColor: colors.paperSunk, flex: 1 },
+  listArea: { flex: 1 },
+  list: { flex: 1 },
+  skeletonOverlay: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: colors.paperSunk,
+  },
   skeletonRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -777,10 +864,9 @@ const styles = StyleSheet.create({
     height: 38,
     borderRadius: 19,
     backgroundColor: colors.rule,
-    opacity: 0.55,
   },
   skeletonBody: { flex: 1, gap: 8 },
-  skeletonBar: { height: 10, backgroundColor: colors.rule, opacity: 0.45, borderRadius: 1 },
+  skeletonBar: { height: 10, backgroundColor: colors.rule, borderRadius: 1 },
   emptyWrap: { paddingHorizontal: 0 },
   inlineError: { paddingHorizontal: 20, paddingVertical: 10 },
 });

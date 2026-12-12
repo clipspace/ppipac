@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { StyleSheet, Text, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
 import { FlashList } from "@shopify/flash-list";
 
@@ -8,6 +8,7 @@ import { IconButton } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
+import { PressableScale } from "@/components/ui/pressable-scale";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError } from "@/lib/api";
@@ -76,11 +77,12 @@ function ResultRow({
     .join(" · ");
 
   return (
-    <Pressable
+    <PressableScale
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={`${meta}. ${message.text ?? "Message"}`}
       accessibilityHint="Opens the conversation at this message"
+      containerStyle={styles.rowWrap}
       style={({ pressed }) => [styles.row, pressed ? styles.rowPressed : null]}
     >
       <View style={styles.rowBody}>
@@ -96,7 +98,7 @@ function ResultRow({
         )}
       </View>
       <Icon name="chevronRight" size={16} color={colors.moss} />
-    </Pressable>
+    </PressableScale>
   );
 }
 
@@ -373,6 +375,7 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     minHeight: 64,
   },
+  rowWrap: { alignSelf: "stretch" },
   rowPressed: { backgroundColor: colors.wash },
   rowBody: { flex: 1, gap: 4 },
   meta: { fontFamily: fonts.uiMedium },

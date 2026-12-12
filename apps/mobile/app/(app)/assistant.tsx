@@ -8,6 +8,8 @@ import { AppText } from "@/components/ui/app-text";
 import { IconButton, TextButton } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
+import { PressableScale } from "@/components/ui/pressable-scale";
+import { Reveal } from "@/components/ui/reveal";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { Sheet } from "@/components/ui/sheet";
@@ -65,7 +67,7 @@ export default function AssistantScreen() {
       <Rule />
 
       <ScrollView contentContainerStyle={styles.content}>
-        <View style={styles.palCard}>
+        <Reveal style={styles.palCard} distance={6}>
           <View style={styles.palMark}>
             <Icon name="attach" size={26} color={colors.signal} />
           </View>
@@ -78,12 +80,13 @@ export default function AssistantScreen() {
               Not set up yet — no assistant model is configured.
             </AppText>
           </View>
-        </View>
+        </Reveal>
 
         <AppText variant="label">What works now</AppText>
-        <Pressable
+        <PressableScale
           accessibilityRole="button"
           onPress={() => setDirectOpen(true)}
+          containerStyle={styles.actionWrap}
           style={({ pressed }) => [styles.action, pressed ? { opacity: 0.7 } : null]}
         >
           <Icon name="chat" size={18} color={colors.ink} />
@@ -94,10 +97,11 @@ export default function AssistantScreen() {
             </AppText>
           </View>
           <Icon name="chevronRight" size={16} color={colors.moss} />
-        </Pressable>
-        <Pressable
+        </PressableScale>
+        <PressableScale
           accessibilityRole="button"
           onPress={() => setAddAppsOpen(true)}
+          containerStyle={styles.actionWrap}
           style={({ pressed }) => [styles.action, pressed ? { opacity: 0.7 } : null]}
         >
           <Icon name="server" size={18} color={colors.ink} />
@@ -108,7 +112,7 @@ export default function AssistantScreen() {
             </AppText>
           </View>
           <Icon name="chevronRight" size={16} color={colors.moss} />
-        </Pressable>
+        </PressableScale>
 
         <Notice tone="warn">
           The assistant needs ASSISTANT_BASE_URL, ASSISTANT_API_KEY and
@@ -163,6 +167,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   palCopy: { flex: 1, gap: 6 },
+  actionWrap: { alignSelf: "stretch" },
   action: {
     flexDirection: "row",
     alignItems: "center",
