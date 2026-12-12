@@ -27,7 +27,7 @@ import { Sheet } from "@/components/ui/sheet";
 import { api, describeError } from "@/lib/api";
 import { chatMatchesFilters, normalizeChat, SOURCE_IDS } from "@/lib/beta";
 import { useChatPrefs, useDrafts } from "@/lib/local-prefs";
-import { normalizeChatRows } from "@/lib/message-cache";
+import { compareChatRows, normalizeChatRows } from "@/lib/message-cache";
 import { queryClient, queryKeys, useCachedData } from "@/lib/query";
 import { useRealtime } from "@/lib/realtime";
 import { updateChat } from "@/lib/sync";
@@ -174,10 +174,13 @@ export default function ChatListScreen() {
       return haystack.includes(needle);
     });
 
+    // Pinned chats stay on top; everything else follows the inbox order
+    // (newest activity first, so a chat cannot fall behind its own timestamp).
     return [...matching].sort((a, b) => {
       const pinnedA = prefs[a.chat.id]?.pinned ? 1 : 0;
       const pinnedB = prefs[b.chat.id]?.pinned ? 1 : 0;
-      return pinnedB - pinnedA;
+      if (pinnedA !== pinnedB) return pinnedB - pinnedA;
+      return compareChatRows(a, b);
     });
   }, [
     accountFilter,

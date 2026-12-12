@@ -40,17 +40,32 @@ export function sortNewestFirst(messages: BetaMessage[]): BetaMessage[] {
   });
 }
 
+/** When a chat last moved, in ms. A chat with no messages yet has no time. */
+function lastActivity(row: ChatRow): number {
+  const chatAt = row.chat.last_message_at
+    ? timeValue(row.chat.last_message_at)
+    : -1;
+  const messageAt = row.last_message ? timeValue(row.last_message.timestamp) : -1;
+  return Math.max(chatAt, messageAt);
+}
+
+/**
+ * Newest activity first, then alphabetical.
+ *
+ * The old version compared a fallback of `chat.id` with the timestamps as
+ * strings, so a chat with no messages (id `"fc513bfa-…"`) sorted above every
+ * dated chat (`"2026-12-12T…"`) and pushed the actual inbox down the list.
+ * Empty chats belong at the bottom.
+ */
+export function compareChatRows(a: ChatRow, b: ChatRow): number {
+  const aAt = lastActivity(a);
+  const bAt = lastActivity(b);
+  if (aAt !== bAt) return bAt - aAt;
+  return a.chat.title.localeCompare(b.chat.title);
+}
+
 export function sortChats(rows: ChatRow[]): ChatRow[] {
-  const stamp = (row: ChatRow) =>
-    row.chat.last_message_at ??
-    row.last_message?.timestamp ??
-    row.chat.id;
-  return [...rows].sort((a, b) => {
-    const aStamp = stamp(a);
-    const bStamp = stamp(b);
-    if (aStamp === bStamp) return a.chat.title.localeCompare(b.chat.title);
-    return bStamp.localeCompare(aStamp);
-  });
+  return [...rows].sort(compareChatRows);
 }
 
 export function normalizeChatRows(input: unknown): ChatRow[] {

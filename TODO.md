@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-09
-Branch: `beta` (0.4.21 graphite chat, inline media)
+Branch: `beta` (0.4.28 inbox ordering, group names, reactions)
 
 ## What ppipac is
 
@@ -738,6 +738,21 @@ selection still passes 87.
 - Tests: mobile 97 (5 new for the update predicate). Web/server/desktop
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
+
+### 0.4.28: the inbox is ordered by the newest message again
+
+- **Chats with no messages sat above the real inbox.** `sortChats` compared a
+  fallback of `chat.id` with the timestamps as strings, so a UUID
+  (`"fc513bfa-…"`) sorted above every ISO date (`"2026-12-12T…"`). With 193 of
+  311 chats still empty, the inbox opened on a wall of dead chats and the
+  newest conversations were below the fold. Sorting now uses numeric activity
+  (chat timestamp or last message, whichever is newer) and puts chats without
+  messages at the bottom (`compareChatRows`, tested).
+- **The inbox screen sorts too.** It only re-ordered pinned chats and trusted
+  the cache for the rest; it now uses the same comparator after the pinned
+  group, so a stale cache order or a realtime update cannot misplace a chat.
+- Mobile 156 tests/typecheck green. No server or bridge change; ships as JS
+  OTA (runtime stays 0.4.20).
 
 ### 0.4.27: the thread catches up, groups get their names back
 

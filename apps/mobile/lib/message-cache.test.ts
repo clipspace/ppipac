@@ -1,7 +1,7 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { describe, expect, it } from "vitest";
 
-import { isHeadStale, type MessagePages } from "./message-cache";
+import { isHeadStale, sortChats, type MessagePages } from "./message-cache";
 import type { BetaChat, BetaMessage, ChatRow } from "./types";
 
 function message(id: string, timestamp: string): BetaMessage {
@@ -93,5 +93,66 @@ describe("isHeadStale", () => {
     expect(
       isHeadStale(pages(null), row(message("m1", "2026-12-11T18:33:00.000Z"))),
     ).toBe(true);
+  });
+});
+
+describe("sortChats", () => {
+  function chat(
+    id: string,
+    title: string,
+    lastMessageAt: string | null,
+    last?: { id: string; timestamp: string } | null,
+  ): ChatRow {
+    return {
+      chat: {
+        id,
+        title,
+        kind: "direct",
+        last_message_at: lastMessageAt,
+      } as unknown as BetaChat,
+      last_message: last ? message(last.id, last.timestamp) : null,
+    };
+  }
+
+  it("puts the newest chat first", () => {
+    const rows = [
+      chat("a", "Older", "2026-12-11T16:35:00.000Z"),
+      chat("b", "Newest", "2026-12-12T08:36:00.000Z"),
+      chat("c", "Middle", "2026-12-11T22:57:00.000Z"),
+    ];
+    expect(sortChats(rows).map((row) => row.chat.title)).toEqual([
+      "Newest",
+      "Middle",
+      "Older",
+    ]);
+  });
+
+  it("keeps chats without messages at the bottom", () => {
+    // These used to sort above dated chats, because the fallback compared a
+    // UUID against an ISO timestamp as strings.
+    const rows = [
+      chat("fc513bfa-f0e0-4dfe-9285-900242994bad", "Empty", null),
+      chat("d", "Dated", "2026-12-12T08:36:00.000Z"),
+      chat("aff5c9d8-98bd-4c4c-8e0f-2f7a1f2b0c11", "Also empty", null),
+    ];
+    expect(sortChats(rows).map((row) => row.chat.title)).toEqual([
+      "Dated",
+      "Also empty",
+      "Empty",
+    ]);
+  });
+
+  it("prefers the message timestamp when the chat row lags", () => {
+    const rows = [
+      chat("a", "Stale row", "2026-12-11T10:00:00.000Z", {
+        id: "m1",
+        timestamp: "2026-12-12T09:00:00.000Z",
+      }),
+      chat("b", "Row only", "2026-12-11T23:00:00.000Z"),
+    ];
+    expect(sortChats(rows).map((row) => row.chat.title)).toEqual([
+      "Stale row",
+      "Row only",
+    ]);
   });
 });
