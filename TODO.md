@@ -755,6 +755,11 @@ selection still passes 87.
 - **Quieter menus.** The message sheet is now Reply/Copy/Save/Delete with a
   `More` fold for thread/edit/remind/reveal, and all explanatory hints are gone.
   Details and Settings lost their long ledes; labels were shortened.
+- **A quiet motion pass** (from `feat/animations`): one shared first-load
+  entrance for inbox rows, skeleton-to-content crossfade, press response on rows
+  and cards, staggered auth steps, section reveals, a drawn-in rule for empty
+  states, and a controlled media-viewer open/close. Every animation honours
+  reduced motion; virtualized lists never get layout animations.
 - **Old reaction rows are hidden.** Legacy bridges stored WhatsApp's duplicate
   reaction copies as `system` rows (a loose ❤️ with a timestamp). The thread and
   the inbox preview now skip emoji-only notices; new rows were already blocked.
