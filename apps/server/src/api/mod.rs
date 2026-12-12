@@ -113,6 +113,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/chats", get(list_chats))
         .route("/chats/direct", post(open_direct_chat))
         .route("/chats/{id}", get(get_chat).patch(patch_chat))
+        .route("/chats/{id}/avatar", get(chat_avatar))
         .route(
             "/chats/{id}/messages",
             get(list_messages).post(send_message),
@@ -4074,6 +4075,81 @@ async fn message_transcript(
 }
 
 /* ------------------------------------------------------------------------- */
+/* Chat avatars                                                              */
+/* ------------------------------------------------------------------------- */
+
+fn avatar_response(bytes: Vec<u8>) -> Response {
+    (
+        [
+            (CONTENT_TYPE, HeaderValue::from_static("image/jpeg")),
+            (
+                CACHE_CONTROL,
+                HeaderValue::from_static("private, max-age=86400"),
+            ),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+/// A contact or group photo, cached on the server.
+///
+/// WhatsApp's CDN links expire, so the inbox cannot store them directly. The
+/// first request asks the bridge for the current URL and keeps the bytes; later
+/// requests are served from the vault without touching WhatsApp.
+async fn chat_avatar(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Response, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let chat = storage
+        .get_chat(id)
+        .await?
+        .ok_or_else(|| AppError::not_found("chat not found"))?;
+    if let Some(bytes) = storage.cached_avatar(id) {
+        return Ok(avatar_response(bytes));
+    }
+    let Some(remote_id) = chat.remote_id.clone() else {
+        return Err(AppError::not_found("avatar not available"));
+    };
+    let url = match chat.avatar_url.clone() {
+        Some(url) => Some(url),
+        None => state
+            .bridge_for(chat.source)
+            .profile_picture(session.user.id, &remote_id)
+            .await
+            .ok()
+            .flatten(),
+    };
+    let Some(url) = url else {
+        return Err(AppError::not_found("avatar not available"));
+    };
+    let response = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .map_err(|error| AppError::internal(format_args!("avatar client: {error}")))?
+        .get(url)
+        .send()
+        .await
+        .map_err(|error| AppError::not_found(format!("avatar fetch: {error}")))?;
+    if !response.status().is_success() {
+        return Err(AppError::not_found("avatar not available"));
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|error| AppError::not_found(format!("avatar body: {error}")))?;
+    if bytes.is_empty() || bytes.len() > 2 * 1024 * 1024 {
+        return Err(AppError::not_found("avatar not available"));
+    }
+    if let Err(error) = storage.store_avatar(id, &bytes) {
+        tracing::debug!(%error, "could not cache the chat avatar");
+    }
+    Ok(avatar_response(bytes.to_vec()))
+}
+
+/* ------------------------------------------------------------------------- */
 /* Media                                                                     */
 /* ------------------------------------------------------------------------- */
 
@@ -4778,6 +4854,13 @@ async fn upsert_contacts_event(
     storage: &UserStorage,
     contacts: Vec<ContactEvent>,
 ) -> Result<(), AppError> {
+    // A contact event often carries the address-book name before the chat
+    // metadata does; use it to repair a direct chat stuck on a phone number.
+    for contact in &contacts {
+        if let Some(name) = contact.name.as_deref() {
+            storage.rename_direct_chat(&contact.remote_id, name).await?;
+        }
+    }
     let contacts = contacts
         .into_iter()
         .map(|contact| NewContact {

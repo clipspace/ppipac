@@ -7,14 +7,12 @@ import type { BetaChat } from "@/lib/types";
 import {
   accountForChat,
   accountStatusLabel,
-  capabilitiesForChat,
   sourceLabel,
-  supports,
 } from "@/lib/beta";
 import { formatFullTimestamp, formatPhone } from "@/lib/format";
 import { useAuth } from "@/lib/auth";
 import { useCachedData, queryKeys } from "@/lib/query";
-import { useCachedAccounts, useSources } from "@/lib/use-beta";
+import { useCachedAccounts } from "@/lib/use-beta";
 import { useRealtime } from "@/lib/realtime";
 import { useChatPrefs } from "@/lib/local-prefs";
 import { colors } from "@/lib/theme";
@@ -42,9 +40,7 @@ export function DetailsSheet({
   const router = useRouter();
   const contacts = useCachedData<Contact[]>(queryKeys.contacts) ?? [];
   const { accounts } = useCachedAccounts();
-  const { sources } = useSources();
   const account = accountForChat(chat, accounts);
-  const capabilities = capabilitiesForChat(chat, accounts, sources);
   const { prefs, toggleStar, togglePin, setLabels } = useChatPrefs();
   const local = chat ? (prefs[chat.id] ?? {}) : {};
   const [labelDraft, setLabelDraft] = useState<string | null>(null);
@@ -69,21 +65,6 @@ export function DetailsSheet({
     : chat?.source === "whatsapp"
       ? (realtime.whatsapp?.state ?? "unknown")
       : "Not linked to an account";
-  const featureList = [
-    supports(capabilities, "reactions") ? "reactions" : null,
-    supports(capabilities, "replies") ? "replies" : null,
-    supports(capabilities, "threads") ? "threads" : null,
-    supports(capabilities, "edits") ? "edits" : null,
-    supports(capabilities, "deletes") ? "deletes" : null,
-    supports(capabilities, "native_polls")
-      ? "native polls"
-      : supports(capabilities, "local_polls")
-        ? "local polls"
-        : null,
-    supports(capabilities, "voice") ? "voice" : null,
-  ]
-    .filter(Boolean)
-    .join(", ");
   const storageLabel =
     auth.storageMode === "plain"
       ? "Plain storage"
@@ -148,9 +129,6 @@ export function DetailsSheet({
               {account.last_error}
             </AppText>
           ) : null}
-          <AppText variant="meta">
-            {featureList ? `This source supports ${featureList}.` : "No optional capabilities are advertised."}
-          </AppText>
           <TextButton
             onPress={() => {
               onClose();
@@ -158,7 +136,7 @@ export function DetailsSheet({
             }}
             color={colors.moss}
           >
-            Manage accounts &amp; sources
+            Manage accounts
           </TextButton>
         </View>
 
@@ -167,11 +145,11 @@ export function DetailsSheet({
         <View style={styles.section}>
           <AppText variant="label">Vault</AppText>
           <AppText variant="body">{storageLabel}</AppText>
-          <AppText variant="meta">
-            {auth.storageMode === "plain"
-              ? "Anyone who can read the server files can read these messages."
-              : "The server can read this conversation while the vault is unlocked. WhatsApp also encrypts its own transport."}
-          </AppText>
+          {auth.storageMode === "plain" ? (
+            <AppText variant="meta">
+              Anyone who can read the server files can read these messages.
+            </AppText>
+          ) : null}
           {auth.storageMode === "encrypted" && auth.status === "unlocked" ? (
             <TextButton
               color={colors.ink}
@@ -223,10 +201,6 @@ export function DetailsSheet({
 
         <View style={styles.section}>
           <AppText variant="label">On this device</AppText>
-          <AppText variant="meta">
-            Star, pin and labels are stored only on this phone. The beta API has
-            no write endpoints for them yet.
-          </AppText>
           <View style={styles.inlineWrap}>
             <TextButton
               onPress={() => {

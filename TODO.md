@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-12
-Branch: `beta` (0.4.30 quick reactions, keyboard-safe forms, bridge add-on guard)
+Branch: `beta` (0.4.32 avatars, palettes, quieter menus, template-noise cleanup)
 
 ## What ppipac is
 
@@ -738,6 +738,31 @@ selection still passes 87.
 - Tests: mobile 97 (5 new for the update predicate). Web/server/desktop
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
+
+### 0.4.32: faces, palettes, and less noise
+
+- **Profile photos.** `GET /chats/{id}/avatar` asks the bridge for the current
+  WhatsApp picture once, downloads the bytes and caches them for a week; the
+  inbox and chat header show it with the initials as a fallback. WhatsApp CDN
+  links expire, so storing the URL was never enough.
+- **Names stop disappearing.** Bridge events that only know a group JID or a
+  phone number no longer overwrite a real title, and a contact event repairs a
+  direct chat stuck on a number. Unit-tested in `storage`.
+- **Five palettes** (Graphite, Moss, Cobalt, Violet, Clay) in Settings →
+  Appearance. React Native bakes `StyleSheet` values, so applying one writes a
+  tiny file and reloads the JS bundle; every screen is repainted, none is left
+  half-coloured.
+- **Quieter menus.** The message sheet is now Reply/Copy/Save/Delete with a
+  `More` fold for thread/edit/remind/reveal, and all explanatory hints are gone.
+  Details and Settings lost their long ledes; labels were shortened.
+- **Old reaction rows are hidden.** Legacy bridges stored WhatsApp's duplicate
+  reaction copies as `system` rows (a loose ❤️ with a timestamp). The thread and
+  the inbox preview now skip emoji-only notices; new rows were already blocked.
+- **Scrolling.** Removed per-row `LinearTransition` layout animation and cached
+  `Intl.DateTimeFormat` instances, both of which ran on every visible row.
+- **Pairing code** on the Connect screen is a tap-to-copy button.
+- **Fingerprint prompt** appears automatically on the unlock screen and has a
+  real fingerprint mark instead of an unlabelled gold block.
 
 ### 0.4.31: any emoji, and photos come from ppipac
 

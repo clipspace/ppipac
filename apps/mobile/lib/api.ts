@@ -623,6 +623,11 @@ export const api = {
     return token ? { Authorization: `Bearer ${token}` } : {};
   },
 
+  /** Authenticated URL for a chat's cached profile photo. */
+  chatAvatarUri(chatId: string): string {
+    return `${getApiBaseUrl()}${API}/chats/${encodeURIComponent(chatId)}/avatar`;
+  },
+
   /** Photos already stored in ppipac, for the attachment gallery. */
   async listGallery(limit = 60): Promise<MediaRef[]> {
     const response = await requireClient().get<{ media: MediaRef[] }>(

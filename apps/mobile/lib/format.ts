@@ -9,6 +9,22 @@ import type { BetaMessage } from "./types";
 
 const LOCALE = "en-GB";
 
+/**
+ * `Intl.DateTimeFormat` is expensive to construct and the chat list calls it
+ * for every visible row on every render. One formatter per option set keeps
+ * scrolling smooth.
+ */
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+function formatter(options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = JSON.stringify(options);
+  const cached = formatters.get(key);
+  if (cached) return cached;
+  const created = new Intl.DateTimeFormat(LOCALE, options);
+  formatters.set(key, created);
+  return created;
+}
+
 function toDate(value: string | number | Date): Date | null {
   const date = value instanceof Date ? value : new Date(value);
   return Number.isNaN(date.getTime()) ? null : date;
@@ -32,10 +48,7 @@ export function isSameDay(
 export function formatTime(value: string | number | Date): string {
   const date = toDate(value);
   if (!date) return "";
-  return new Intl.DateTimeFormat(LOCALE, {
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
+  return formatter({ hour: "2-digit", minute: "2-digit" }).format(date);
 }
 
 export function formatDayLabel(value: string | number | Date, now = new Date()): string {
@@ -47,7 +60,7 @@ export function formatDayLabel(value: string | number | Date, now = new Date()):
   yesterday.setDate(now.getDate() - 1);
   if (isSameDay(date, yesterday)) return "Yesterday";
 
-  return new Intl.DateTimeFormat(LOCALE, {
+  return formatter({
     weekday: "long",
     day: "numeric",
     month: "long",
@@ -66,10 +79,10 @@ export function formatRelativeTime(value: string | number | Date, now = new Date
 
   const days = Math.floor((now.getTime() - date.getTime()) / 86_400_000);
   if (days >= 0 && days < 7) {
-    return new Intl.DateTimeFormat(LOCALE, { weekday: "short" }).format(date);
+    return formatter({ weekday: "short" }).format(date);
   }
 
-  return new Intl.DateTimeFormat(LOCALE, {
+  return formatter({
     day: "numeric",
     month: "short",
     ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
@@ -79,7 +92,7 @@ export function formatRelativeTime(value: string | number | Date, now = new Date
 export function formatFullTimestamp(value: string | number | Date): string {
   const date = toDate(value);
   if (!date) return "";
-  return new Intl.DateTimeFormat(LOCALE, {
+  return formatter({
     day: "numeric",
     month: "long",
     year: "numeric",
@@ -170,10 +183,49 @@ export function mediaKindLabel(kind: MediaKind): string {
   }
 }
 
+/**
+ * Old bridges turned WhatsApp's duplicate reaction copies into `system` rows,
+ * so a conversation could grow a column of loose hearts. Those rows are just an
+ * emoji and a timestamp; real system notices are sentences.
+ */
+export function isReactionOnlyText(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed === "") return false;
+  const points = Array.from(trimmed);
+  if (points.length > 8) return false;
+  let hasEmoji = false;
+  for (const character of points) {
+    const point = character.codePointAt(0) ?? 0;
+    const emoji =
+      (point >= 0x1f000 && point <= 0x1faff) ||
+      (point >= 0x2600 && point <= 0x27bf) ||
+      (point >= 0x2b00 && point <= 0x2bff) ||
+      point === 0x2764 ||
+      point === 0x00a9 ||
+      point === 0x00ae;
+    const joiner =
+      point === 0xfe0f ||
+      point === 0xfe0e ||
+      point === 0x200d ||
+      point === 0x20e3 ||
+      (point >= 0x1f3fb && point <= 0x1f3ff) ||
+      (point >= 0xe0020 && point <= 0xe007f);
+    if (emoji) {
+      hasEmoji = true;
+    } else if (!joiner) {
+      return false;
+    }
+  }
+  return hasEmoji;
+}
+
 export function messageSnippet(message: BetaMessage | null | undefined): string {
   if (!message) return "";
   if (message.deleted) return "Message deleted";
-  if (message.kind === "system") return message.text ?? "System notice";
+  if (message.kind === "system") {
+    if (!message.text) return "";
+    return isReactionOnlyText(message.text) ? "" : message.text;
+  }
   if (message.poll) return `Poll: ${message.poll.question}`;
   const media = message.media ? mediaKindLabel(message.media.kind) : null;
   if (message.view_once && media) return `View-once ${media.toLowerCase()}`;
@@ -186,8 +238,11 @@ export function chatPreview(
   preview: string | null | undefined,
   lastMessage: BetaMessage | null | undefined,
 ): string {
-  if (lastMessage) return messageSnippet(lastMessage);
-  return preview ?? "No messages yet";
+  if (lastMessage) {
+    const snippet = messageSnippet(lastMessage);
+    if (snippet) return snippet;
+  }
+  return preview && !isReactionOnlyText(preview) ? preview : "No messages yet";
 }
 
 /** Split text into links and plain runs without pulling in a link library. */

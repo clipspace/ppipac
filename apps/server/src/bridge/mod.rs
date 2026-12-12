@@ -280,6 +280,35 @@ impl BridgeClient {
         self.get(&self.session_path(user_id, "status")).await
     }
 
+    /// Ask the bridge for a contact or group's current avatar URL.
+    pub async fn profile_picture(
+        &self,
+        user_id: Uuid,
+        remote_id: &str,
+    ) -> Result<Option<String>, BridgeError> {
+        #[derive(serde::Deserialize)]
+        struct Avatar {
+            url: Option<String>,
+        }
+        let response = self
+            .http
+            .get(self.session_path(user_id, "profile-picture"))
+            .query(&[("remote_id", remote_id)])
+            .send()
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(BridgeError::Status {
+                status: status.as_u16(),
+            });
+        }
+        let avatar = response
+            .json::<Avatar>()
+            .await
+            .map_err(BridgeError::Transport)?;
+        Ok(avatar.url)
+    }
+
     pub async fn send_message(
         &self,
         user_id: Uuid,

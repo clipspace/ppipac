@@ -1,9 +1,7 @@
 /**
- * The ppipac visual system for mobile: warm graphite ground, cream text, one
- * brass signal. No green cast, no decorative gradients.
- *
- * Dark is the only theme, matching the web and desktop clients. Numbers are
- * deliberately small: mobile text scales with the OS setting.
+ * The ppipac visual system for mobile: a warm dark ground, cream text, one
+ * signal colour. The palette is chosen in Settings and stored on the device;
+ * the app reloads once so every baked StyleSheet picks it up.
  *
  * The `paper`/`ink`/`moss` names are aliases kept while the remaining screens
  * migrate to the semantic tokens; new code should use the semantic names.
@@ -11,40 +9,25 @@
 
 import { StyleSheet } from "react-native";
 
+import { paletteById, readPaletteId } from "./palettes";
+
+const palette = paletteById(readPaletteId()).colors;
+
 export const colors = {
-  /* Semantic roles from the graphite-minimal design (2026-12-09). */
-  ground: "#141312",
-  sunk: "#0E0D0C",
-  surface: "#1A1917",
-  raised: "#26231F",
-  bubbleIn: "#1F1D1A",
-  bubbleOut: "#37302A",
-  text: "#F2EDE4",
-  muted: "#A29C92",
-  mutedStrong: "#BDB6AA",
-  rule: "#FFFFFF14",
-  ruleStrong: "#FFFFFF29",
-  edge: "#4A4540",
-  accent: "#D9A441",
-  accentInk: "#171512",
-  accentDim: "#8A6A2B",
-  danger: "#E8897D",
-  success: "#93C0A3",
-  scrim: "rgba(11,10,9,0.72)",
-  highlight: "#D9A44114",
+  ...palette,
 
   /* Migration aliases: screens not yet rewritten keep working unchanged. */
-  paper: "#141312",
-  paperRaised: "#26231F",
-  paperSunk: "#0E0D0C",
-  ink: "#F2EDE4",
-  moss: "#A29C92",
-  signal: "#D9A441",
-  wash: "#26231F",
-  spine: "#0E0D0C",
-  spineInk: "#F2EDE4",
-  spineSoft: "#A29C92",
-  spineSignal: "#D9A441",
+  paper: palette.ground,
+  paperRaised: palette.raised,
+  paperSunk: palette.sunk,
+  ink: palette.text,
+  moss: palette.muted,
+  signal: palette.accent,
+  wash: palette.raised,
+  spine: palette.sunk,
+  spineInk: palette.text,
+  spineSoft: palette.muted,
+  spineSignal: palette.accent,
   transparent: "transparent",
 } as const;
 

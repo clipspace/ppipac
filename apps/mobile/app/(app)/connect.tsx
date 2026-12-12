@@ -8,6 +8,7 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { useRouter } from "expo-router";
+import * as Clipboard from "expo-clipboard";
 import { useReducedMotion } from "react-native-reanimated";
 import Animated, { FadeIn, ZoomIn } from "react-native-reanimated";
 import QRCode from "react-native-qrcode-svg";
@@ -69,6 +70,7 @@ export default function ConnectScreen() {
   const [countryQuery, setCountryQuery] = useState("");
   // The QR is a fallback, like "forgot password": hidden until asked for.
   const [showQr, setShowQr] = useState(false);
+  const [codeCopied, setCodeCopied] = useState(false);
   /** Android edge-to-edge does not resize for the IME; see `useKeyboardInset`. */
   const keyboardInset = useKeyboardInset();
 
@@ -308,11 +310,27 @@ export default function ConnectScreen() {
           </View>
         ) : pairingCode ? (
           <View style={styles.panel}>
-            <View style={styles.codeFrame}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Copy this WhatsApp pairing code"
+              onPress={() => {
+                void Clipboard.setStringAsync(pairingCode.code).then(() => {
+                  setCodeCopied(true);
+                  setTimeout(() => setCodeCopied(false), 1600);
+                });
+              }}
+              style={({ pressed }) => [
+                styles.codeFrame,
+                pressed ? { opacity: 0.7 } : null,
+              ]}
+            >
               <AppText variant="statement" style={styles.code}>
                 {shownCode}
               </AppText>
-            </View>
+              <AppText variant="micro" color={colors.moss}>
+                {codeCopied ? "Copied" : "Tap to copy"}
+              </AppText>
+            </Pressable>
             <AppText variant="meta" style={styles.steps}>
               On the phone: WhatsApp → Linked devices → Link with phone number,
               then type the code.

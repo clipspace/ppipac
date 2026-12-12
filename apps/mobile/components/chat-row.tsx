@@ -2,10 +2,11 @@ import { memo, useCallback } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
 import type { ChatRow, ChatSource } from "@/lib/types";
-import { chatPreview, formatRelativeTime, initials, truncate } from "@/lib/format";
+import { chatPreview, formatRelativeTime, truncate } from "@/lib/format";
 import { formatDueTime, isSnoozed } from "@/lib/scheduling";
 import { colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
+import { ChatAvatar } from "./chat-avatar";
 import { Icon } from "./ui/icons";
 
 interface ChatRowItemProps {
@@ -78,9 +79,7 @@ export const ChatRowItem = memo(function ChatRowItem({
       style={({ pressed }) => [styles.row, pressed ? styles.pressed : null]}
     >
       <View style={styles.avatarWrap} accessibilityElementsHidden importantForAccessibility="no">
-        <View style={styles.avatar}>
-          <AppText style={styles.initials}>{initials(chat.title)}</AppText>
-        </View>
+        <ChatAvatar chatId={chat.id} title={chat.title} />
         {showSource ? (
           <View style={styles.sourceTag}>
             <AppText style={styles.sourceTagText}>{SOURCE_TAG[chat.source]}</AppText>
@@ -157,20 +156,6 @@ const styles = StyleSheet.create({
   avatarWrap: {
     width: 44,
     height: 44,
-  },
-  avatar: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.raised,
-  },
-  initials: {
-    fontFamily: fonts.uiMedium,
-    fontSize: 14,
-    lineHeight: 18,
-    color: colors.mutedStrong,
   },
   sourceTag: {
     position: "absolute",

@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -42,6 +42,51 @@ use crate::rules::{
     MessageWithChat, Rule, RuleDraft, RulePatch, RuleRun, RuleRunInsert, MAX_RULES,
 };
 use crate::search::{SearchDocument, SearchFilters};
+
+/// A phone-number fallback (``+420 777 123 456``) rather than a real name.
+fn phone_like(value: &str) -> bool {
+    let mut digits = 0usize;
+    for character in value.chars() {
+        if character.is_ascii_digit() {
+            digits += 1;
+        } else if !matches!(character, '+' | ' ' | '-' | '(' | ')' | '.') {
+            return false;
+        }
+    }
+    digits >= 6
+}
+
+/// Keep a real chat name when a later bridge event only carries a placeholder.
+///
+/// WhatsApp group events sometimes arrive before the subject is known (empty
+/// title), and direct chats fall back to the phone number. Either would replace
+/// the name in the inbox until the next sync.
+fn preserve_known_title(
+    incoming: &str,
+    existing: Option<&str>,
+    remote_id: Option<&str>,
+    kind: ChatKind,
+) -> String {
+    let Some(existing) = existing.map(str::trim).filter(|title| !title.is_empty()) else {
+        return incoming.to_owned();
+    };
+    let remote = remote_id.unwrap_or_default();
+    if existing == remote {
+        return incoming.to_owned();
+    }
+    if incoming.trim().is_empty() {
+        return existing.to_owned();
+    }
+    // A group JID is digits too; never let the phone-number fallback stand in
+    // for a subject.
+    if kind == ChatKind::Group && phone_like(incoming) {
+        return existing.to_owned();
+    }
+    if phone_like(incoming) && !phone_like(existing) {
+        return existing.to_owned();
+    }
+    incoming.to_owned()
+}
 
 /// WhatsApp keeps one reaction per person. Older rows predate that rule and can
 /// hold several emojis from one sender; keep the newest so every client shows a
@@ -367,6 +412,18 @@ impl UserPaths {
     }
 
     #[must_use]
+    pub fn avatar_dir(&self) -> PathBuf {
+        self.root.join("avatars")
+    }
+
+    #[must_use]
+    pub fn avatar_file(&self, chat_id: &str) -> Option<PathBuf> {
+        Uuid::parse_str(chat_id)
+            .ok()
+            .map(|_| self.avatar_dir().join(format!("{chat_id}.jpg")))
+    }
+
+    #[must_use]
     pub fn whatsapp_dir(&self) -> PathBuf {
         self.root.join("whatsapp")
     }
@@ -647,9 +704,10 @@ impl UserStorage {
     /* --------------------------------------------------------------------- */
 
     pub async fn upsert_chat(&self, new: NewChat) -> Result<Chat, AppError> {
+        let mut existing_title: Option<String> = None;
         let id = if let Some(remote_id) = &new.remote_id {
             let row = sqlx::query(
-                "SELECT id FROM chats WHERE remote_id = ? \
+                "SELECT id, title FROM chats WHERE remote_id = ? \
                  AND COALESCE(account_id, '') = COALESCE(?, '')",
             )
             .bind(remote_id)
@@ -659,6 +717,7 @@ impl UserStorage {
             match row {
                 Some(row) => {
                     let id: String = row.try_get("id")?;
+                    existing_title = row.try_get("title")?;
                     Uuid::parse_str(&id).map_err(|error| {
                         AppError::internal(format_args!("invalid chat id: {error}"))
                     })?
@@ -669,6 +728,16 @@ impl UserStorage {
             new.id.unwrap_or_else(Uuid::new_v4)
         };
 
+        // A bridge that has not learned the name yet sends an empty title for
+        // groups or a phone number for direct chats. That must not overwrite a
+        // real name the inbox already had.
+        let title = preserve_known_title(
+            &new.title,
+            existing_title.as_deref(),
+            new.remote_id.as_deref(),
+            new.kind,
+        );
+
         let now = now_ms();
         let result = sqlx::query(
             "INSERT INTO chats \
@@ -678,6 +747,7 @@ impl UserStorage {
              ON CONFLICT(id) DO UPDATE SET \
                remote_id = COALESCE(excluded.remote_id, chats.remote_id), \
                title = CASE \
+                 WHEN excluded.title = '' THEN chats.title \
                  WHEN excluded.title = COALESCE(excluded.remote_id, chats.remote_id) \
                    AND chats.title != COALESCE(chats.remote_id, '') \
                  THEN chats.title \
@@ -691,7 +761,7 @@ impl UserStorage {
         )
         .bind(id.to_string())
         .bind(new.remote_id.as_deref())
-        .bind(&new.title)
+        .bind(&title)
         .bind(new.kind.as_str())
         .bind(new.avatar_url.as_deref())
         .bind(new.source.as_str())
@@ -2244,6 +2314,31 @@ impl UserStorage {
             .ok_or_else(|| AppError::internal("invalid media id"))
     }
 
+    /// A cached profile photo younger than a week. WhatsApp's CDN URLs expire,
+    /// so the bytes are kept here instead of the inbox re-fetching a dead link.
+    pub fn cached_avatar(&self, chat_id: Uuid) -> Option<Vec<u8>> {
+        let path = self.paths.avatar_file(&chat_id.to_string())?;
+        let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
+        let age = SystemTime::now()
+            .duration_since(modified)
+            .unwrap_or_default();
+        if age > Duration::from_secs(7 * 24 * 60 * 60) {
+            return None;
+        }
+        std::fs::read(path).ok()
+    }
+
+    pub fn store_avatar(&self, chat_id: Uuid, bytes: &[u8]) -> Result<(), AppError> {
+        let path = self
+            .paths
+            .avatar_file(&chat_id.to_string())
+            .ok_or_else(|| AppError::internal("invalid chat id"))?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        Ok(atomic_write_private(&path, bytes)?)
+    }
+
     /* --------------------------------------------------------------------- */
     /* Contacts and settings                                                 */
     /* --------------------------------------------------------------------- */
@@ -2286,6 +2381,36 @@ impl UserStorage {
             }
         }
         tx.commit().await?;
+        Ok(())
+    }
+
+    /// A contact name also repairs a direct chat that only had its phone number.
+    pub async fn rename_direct_chat(&self, remote_id: &str, name: &str) -> Result<(), AppError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Ok(());
+        }
+        let rows =
+            sqlx::query("SELECT id, title FROM chats WHERE remote_id = ? AND kind = 'direct'")
+                .bind(remote_id)
+                .fetch_all(&self.pool)
+                .await?;
+        for row in rows {
+            let id: String = row.try_get("id")?;
+            let title: String = row.try_get("title")?;
+            if title == name {
+                continue;
+            }
+            if title != remote_id && !phone_like(&title) {
+                continue;
+            }
+            sqlx::query("UPDATE chats SET title = ?, updated_at = ? WHERE id = ?")
+                .bind(name)
+                .bind(now_ms())
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
         Ok(())
     }
 
@@ -3214,6 +3339,48 @@ fn verify_key_against_vault(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bridge_placeholders_do_not_erase_known_names() {
+        let group = "120363041208266147@g.us";
+        assert_eq!(
+            preserve_known_title("", Some("Wien"), Some(group), ChatKind::Group),
+            "Wien"
+        );
+        assert_eq!(
+            preserve_known_title(
+                "+120363041208266147",
+                Some("Wien"),
+                Some(group),
+                ChatKind::Group
+            ),
+            "Wien"
+        );
+        assert_eq!(
+            preserve_known_title(
+                "+420777123456",
+                Some("Alice"),
+                Some("420777123456@s.whatsapp.net"),
+                ChatKind::Direct
+            ),
+            "Alice"
+        );
+        // A real rename still wins.
+        assert_eq!(
+            preserve_known_title(
+                "Alicia",
+                Some("Alice"),
+                Some("a@s.whatsapp.net"),
+                ChatKind::Direct
+            ),
+            "Alicia"
+        );
+        // A chat that only had its JID may take the first real title.
+        assert_eq!(
+            preserve_known_title("Wien", Some(group), Some(group), ChatKind::Group),
+            "Wien"
+        );
+    }
 
     #[test]
     fn legacy_duplicate_reactions_keep_the_newest_per_sender() {

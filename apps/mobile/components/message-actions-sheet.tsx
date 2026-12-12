@@ -8,7 +8,7 @@ import {
 } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import type { BetaMessage, Capabilities } from "@/lib/types";
-import { sourceLabel, supports } from "@/lib/beta";
+import { supports } from "@/lib/beta";
 
 import { colors, fonts } from "@/lib/theme";
 import { tapLight } from "@/lib/haptics";
@@ -25,13 +25,11 @@ const QUICK_REACTIONS = ["👍", "❤️", "😂", "🎉", "👀", "🙏"];
 function ActionRow({
   icon,
   label,
-  hint,
   danger,
   onPress,
 }: {
   icon: IconName;
   label: string;
-  hint?: string;
   danger?: boolean;
   onPress: () => void;
 }) {
@@ -39,7 +37,7 @@ function ActionRow({
     <View>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={hint ? `${label}. ${hint}` : label}
+        accessibilityLabel={label}
         onPress={onPress}
         style={({ pressed }) => [
           styles.action,
@@ -47,12 +45,9 @@ function ActionRow({
         ]}
       >
         <Icon name={icon} size={19} color={danger ? colors.danger : colors.ink} />
-        <View style={styles.actionBody}>
-          <AppText variant="body" color={danger ? colors.danger : colors.ink}>
-            {label}
-          </AppText>
-          {hint ? <AppText variant="micro">{hint}</AppText> : null}
-        </View>
+        <AppText variant="body" color={danger ? colors.danger : colors.ink}>
+          {label}
+        </AppText>
       </Pressable>
       <Rule />
     </View>
@@ -61,7 +56,6 @@ function ActionRow({
 
 export function MessageActionsSheet({
   message,
-  chatTitle,
   capabilities,
   onClose,
   onReply,
@@ -74,7 +68,6 @@ export function MessageActionsSheet({
   onRemind,
 }: {
   message: BetaMessage | null;
-  chatTitle: string;
   capabilities: Capabilities;
   onClose: () => void;
   onReply: (message: BetaMessage) => void;
@@ -94,11 +87,13 @@ export function MessageActionsSheet({
   const [error, setError] = useState<string | null>(null);
   const [customOpen, setCustomOpen] = useState(false);
   const [customEmoji, setCustomEmoji] = useState("");
+  const [moreOpen, setMoreOpen] = useState(false);
 
-  // A different message should not inherit the previous custom emoji draft.
+  // A different message should not inherit the previous sheet state.
   useEffect(() => {
     setCustomOpen(false);
     setCustomEmoji("");
+    setMoreOpen(false);
   }, [message?.id]);
 
   if (!active) return null;
@@ -114,6 +109,8 @@ export function MessageActionsSheet({
   const canDelete = supports(capabilities, "deletes") && !active.deleted;
   const canReact = supports(capabilities, "reactions") && Boolean(onReact) && !active.deleted;
   const canThread = supports(capabilities, "threads") && Boolean(onThread) && Boolean(active.thread_id);
+  const canMore =
+    canThread || canEdit || canReveal || (Boolean(onRemind) && !active.deleted);
 
   async function copy() {
     if (active?.text) {
@@ -297,75 +294,79 @@ export function MessageActionsSheet({
           />
         ) : null}
 
-        {canThread ? (
-          <ActionRow
-            icon="thread"
-            label="Open thread"
-            hint="The thread id comes from the message itself; no new threads are created."
-            onPress={() => {
-              onThread?.(active);
-              onClose();
-            }}
-          />
+        {active.text ? (
+          <ActionRow icon="copy" label="Copy" onPress={() => void copy()} />
         ) : null}
+
         {onStar ? (
           <ActionRow
             icon="star"
-            label={active.starred ? "Remove from saved" : "Save message"}
-            hint={
-              active.starred
-                ? "Only this ppipac server keeps the saved copy."
-                : "Keep it in Saved; the other network is not told."
-            }
+            label={active.starred ? "Saved" : "Save"}
             onPress={() => void star()}
           />
         ) : null}
-        {onRemind && !active.deleted ? (
+
+        {canMore ? (
           <ActionRow
-            icon="bell"
-            label="Remind me"
-            hint="An in-app reminder later; the source network is not told."
-            onPress={() => {
-              onRemind(active);
-              onClose();
-            }}
+            icon="more"
+            label={moreOpen ? "Less" : "More"}
+            onPress={() => setMoreOpen((open) => !open)}
           />
         ) : null}
-        {active.text ? (
-          <ActionRow icon="copy" label="Copy text" onPress={() => void copy()} />
+
+        {moreOpen ? (
+          <>
+            {canThread ? (
+              <ActionRow
+                icon="thread"
+                label="Thread"
+                onPress={() => {
+                  onThread?.(active);
+                  onClose();
+                }}
+              />
+            ) : null}
+            {canEdit ? (
+              <ActionRow
+                icon="edit"
+                label="Edit"
+                onPress={() => {
+                  onEdit(active);
+                  onClose();
+                }}
+              />
+            ) : null}
+            {onRemind && !active.deleted ? (
+              <ActionRow
+                icon="bell"
+                label="Remind"
+                onPress={() => {
+                  onRemind(active);
+                  onClose();
+                }}
+              />
+            ) : null}
+            {canReveal ? (
+              <ActionRow
+                icon="eye"
+                label={busy ? "Revealing…" : "Reveal"}
+                onPress={() => void reveal()}
+              />
+            ) : null}
+          </>
         ) : null}
-        {canEdit ? (
-          <ActionRow
-            icon="edit"
-            label="Edit"
-            hint="Only the text changes for everyone."
-            onPress={() => {
-              onEdit(active);
-              onClose();
-            }}
-          />
-        ) : null}
-        {canReveal ? (
-          <ActionRow
-            icon="eye"
-            label={busy ? "Revealing…" : "Reveal archived copy"}
-            hint="Keeps the archived content in your history."
-            onPress={() => void reveal()}
-          />
-        ) : null}
+
         {canDelete ? (
           <>
             <ActionRow
               icon="trash"
               label="Delete for me"
-              hint="Hidden here; a copy stays on your server."
               onPress={() => askDelete(false)}
             />
             {active.direction === "outgoing" ? (
               <ActionRow
                 icon="trash"
                 label="Delete for everyone"
-                hint="Removes it for other people too."
                 danger
                 onPress={() => askDelete(true)}
               />
@@ -378,10 +379,6 @@ export function MessageActionsSheet({
             <Notice tone="danger">{error}</Notice>
           </View>
         ) : null}
-        <AppText variant="micro" color={colors.moss}>
-          {chatTitle}
-          {active.source ? ` · ${sourceLabel(active.source)}` : ""}
-        </AppText>
       </View>
     </Sheet>
   );

@@ -6,7 +6,6 @@ import ReanimatedSwipeable, {
 } from "react-native-gesture-handler/ReanimatedSwipeable";
 import Animated, {
   FadeIn,
-  LinearTransition,
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
@@ -16,7 +15,13 @@ import Animated, {
 import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
 import { ephemeralLabel, groupReactions, supports } from "@/lib/beta";
 import { createDoubleTapDetector } from "@/lib/double-tap";
-import { deliveryLabel, formatTime, linkify, messageSnippet } from "@/lib/format";
+import {
+  deliveryLabel,
+  formatTime,
+  isReactionOnlyText,
+  linkify,
+  messageSnippet,
+} from "@/lib/format";
 import { tapLight } from "@/lib/haptics";
 import { bubble, colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
@@ -128,10 +133,10 @@ export const MessageRow = memo(function MessageRow({
   }));
 
   if (message.kind === "system") {
-    // Old bridge builds stored encrypted add-ons as empty system rows. They
-    // cannot be rendered, and a blank "System notice" bubble is worse than
-    // nothing, so skip them (new rows are no longer stored at all).
-    if (!message.text) return null;
+    // Old bridge builds stored encrypted add-ons as empty system rows, and
+    // WhatsApp's duplicate reaction copies as an emoji in a system row. Both
+    // are noise; skip them (new rows are no longer stored at all).
+    if (!message.text || isReactionOnlyText(message.text)) return null;
     return (
       <View style={styles.systemRow}>
         <View style={styles.systemRule} />
@@ -463,7 +468,6 @@ export const MessageRow = memo(function MessageRow({
   return (
     <Animated.View
       entering={fresh && !reduced ? FadeIn.duration(180) : undefined}
-      layout={reduced ? undefined : LinearTransition.duration(160)}
     >
       <Animated.View style={appearStyle}>
         <ReanimatedSwipeable

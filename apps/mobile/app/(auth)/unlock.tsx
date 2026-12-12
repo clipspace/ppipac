@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ComponentRef } from "react";
-import { Alert, StyleSheet, TextInput, View } from "react-native";
+import { Alert, Pressable, StyleSheet, TextInput, View } from "react-native";
 import { VaultUnlockError } from "@ppipac/client-core";
 
 import { AuthShell } from "@/components/auth-shell";
 import { AppText } from "@/components/ui/app-text";
 import { Button, TextButton } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icons";
 import { Field } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { useAuth } from "@/lib/auth";
@@ -43,6 +44,19 @@ export default function UnlockScreen() {
     if (quick?.pin || quick?.bio) setMode("quick");
     else if (mode === "quick") setMode("vault");
   }, [quick?.pin, quick?.bio, mode]);
+
+  // Ask the OS for the fingerprint as soon as the unlock screen is up. The
+  // prompt is deliberately one-shot: backing out must leave the PIN form
+  // usable instead of popping the sensor again on every render.
+  const autoPrompted = useRef(false);
+  useEffect(() => {
+    if (autoPrompted.current || mode !== "quick" || !quick?.bio) return;
+    autoPrompted.current = true;
+    const timer = setTimeout(() => void unlockWithDevice(), 450);
+    return () => clearTimeout(timer);
+    // `unlockWithDevice` reads the latest auth state and is stable enough here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, quick?.bio]);
 
   const inQuickMode = mode === "quick" && quickReady;
   const secretLabel = inQuickMode
@@ -163,14 +177,25 @@ export default function UnlockScreen() {
       )}
 
       {inQuickMode && quick?.bio ? (
-        <Button
-          variant="signal"
+        <Pressable
           onPress={() => void unlockWithDevice()}
-          loading={bioBusy}
-          disabled={busy}
+          disabled={busy || bioBusy}
+          accessibilityRole="button"
+          accessibilityLabel={`Unlock with ${deviceLabel.toLowerCase()}`}
+          accessibilityHint="Opens this device's fingerprint or face prompt"
+          style={({ pressed }) => [
+            styles.bio,
+            pressed ? { opacity: 0.72 } : null,
+            busy || bioBusy ? { opacity: 0.6 } : null,
+          ]}
         >
-          Unlock with {deviceLabel.toLowerCase()}
-        </Button>
+          <View style={styles.bioRing}>
+            <Icon name="fingerprint" size={46} color={colors.signal} strokeWidth={1.4} />
+          </View>
+          <AppText variant="meta" color={colors.moss}>
+            {bioBusy ? "Waiting for device…" : "Tap the fingerprint to unlock"}
+          </AppText>
+        </Pressable>
       ) : null}
 
       {inQuickMode && quick?.bio && !quick?.pin && error ? (
@@ -310,4 +335,19 @@ function describeUnlockError(
 const styles = StyleSheet.create({
   aside: { gap: 6 },
   userRow: { gap: 2 },
+  bio: {
+    alignItems: "center",
+    gap: 10,
+    paddingVertical: 10,
+  },
+  bioRing: {
+    width: 84,
+    height: 84,
+    borderRadius: 42,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1,
+    borderColor: colors.signal,
+    backgroundColor: colors.highlight,
+  },
 });

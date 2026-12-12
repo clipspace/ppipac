@@ -24,6 +24,7 @@ import * as Clipboard from "expo-clipboard";
 
 import { Composer } from "@/components/composer";
 import { DetailsSheet } from "@/components/details-sheet";
+import { ChatAvatar } from "@/components/chat-avatar";
 import { MessageActionsSheet } from "@/components/message-actions-sheet";
 import { MessageRow } from "@/components/message-row";
 import { PollComposer } from "@/components/poll-composer";
@@ -1058,23 +1059,26 @@ export default function ConversationScreen() {
           accessibilityRole="button"
           accessibilityLabel={`${chatTitle}. Open conversation details`}
         >
-          <AppText style={styles.headerTitle} numberOfLines={1}>
-            {chatTitle}
-          </AppText>
-          <View style={styles.headerMeta}>
-            <AppText variant="micro" numberOfLines={1}>
-              {sourceLabel(chat?.source ?? "local")}
-              {account ? ` · ${account.display_name}` : ""}
-              {chat?.kind === "channel" ? " · channel" : ""}
+          <ChatAvatar chatId={chatId} title={chatTitle} size={32} />
+          <View style={styles.headerText}>
+            <AppText style={styles.headerTitle} numberOfLines={1}>
+              {chatTitle}
             </AppText>
-            {typing ? (
-              <>
-                <AppText variant="micro">·</AppText>
-                <TypingDots />
-              </>
-            ) : online ? (
-              <AppText variant="micro">· online</AppText>
-            ) : null}
+            <View style={styles.headerMeta}>
+              <AppText variant="micro" numberOfLines={1}>
+                {sourceLabel(chat?.source ?? "local")}
+                {account ? ` · ${account.display_name}` : ""}
+                {chat?.kind === "channel" ? " · channel" : ""}
+              </AppText>
+              {typing ? (
+                <>
+                  <AppText variant="micro">·</AppText>
+                  <TypingDots />
+                </>
+              ) : online ? (
+                <AppText variant="micro">· online</AppText>
+              ) : null}
+            </View>
           </View>
         </Pressable>
         <IconButton
@@ -1214,7 +1218,6 @@ export default function ConversationScreen() {
       />
       <MessageActionsSheet
         message={actionMessage}
-        chatTitle={chatTitle}
         capabilities={capabilities}
         onClose={() => setActionMessage(null)}
         onReply={setReplyTo}
@@ -1275,7 +1278,14 @@ const styles = StyleSheet.create({
     gap: 2,
     backgroundColor: colors.surface,
   },
-  headerBody: { flex: 1, gap: 1, paddingVertical: 6 },
+  headerBody: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 9,
+    paddingVertical: 6,
+  },
+  headerText: { flex: 1, gap: 1 },
   headerTitle: { fontFamily: fonts.uiSemibold, fontSize: 16, lineHeight: 21 },
   headerMeta: { flexDirection: "row", alignItems: "center", gap: 4 },
   localBanner: {

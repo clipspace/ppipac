@@ -31,7 +31,6 @@ import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { Sheet } from "@/components/ui/sheet";
-import { TranslationFeedback } from "@/components/translation-feedback";
 import { api, isMissingEndpoint } from "@/lib/api";
 import { currentBuildNumber } from "@/lib/app-update";
 import { useAuth } from "@/lib/auth";
@@ -40,6 +39,13 @@ import { formatFullTimestamp, formatPhone } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { applyJsUpdate, downloadJsUpdate, otaFacts } from "@/lib/ota";
 import { otaStateLine } from "@/lib/ota-state";
+import {
+  applyPalette,
+  paletteById,
+  readPaletteId,
+  PALETTES,
+  type PaletteId,
+} from "@/lib/palettes";
 import {
   clampAutoLockMinutes,
   hasPreferenceHint,
@@ -199,6 +205,8 @@ export default function SettingsScreen() {
   const [quickBusy, setQuickBusy] = useState<
     "pin" | "bio" | "device" | null
   >(null);
+  const [paletteId, setPaletteId] = useState<PaletteId>(() => readPaletteId());
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -582,13 +590,6 @@ export default function SettingsScreen() {
         {preferencesUnavailable ? null : (
           <>
             <Section title={t("settings.preferences.title")}>
-              <AppText variant="meta" color={colors.moss}>
-                {t("settings.preferences.lede")}
-              </AppText>
-              <AppText variant="micro" color={colors.moss}>
-                {t("prefs.pendingNote")}
-              </AppText>
-
               {preferences ? (
                 PREFERENCE_GROUPS.map((group) => (
                   <View key={group.id} style={styles.preferenceGroup}>
@@ -615,6 +616,40 @@ export default function SettingsScreen() {
           </>
         )}
 
+        <Section title="Appearance">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Colour palette: ${paletteById(paletteId).name}. Change`}
+            onPress={() => setPaletteOpen(true)}
+            style={({ pressed }) => [styles.paletteRow, pressed ? styles.pressed : null]}
+          >
+            <View style={styles.paletteSwatches} accessibilityElementsHidden>
+              {[
+                paletteById(paletteId).colors.ground,
+                paletteById(paletteId).colors.raised,
+                paletteById(paletteId).colors.accent,
+                paletteById(paletteId).colors.text,
+              ].map((swatch) => (
+                <View
+                  key={swatch}
+                  style={[styles.paletteSwatch, { backgroundColor: swatch }]}
+                />
+              ))}
+            </View>
+            <View style={styles.preferenceCopy}>
+              <AppText variant="body">{paletteById(paletteId).name}</AppText>
+              <AppText variant="micro" color={colors.moss}>
+                {paletteById(paletteId).note}
+              </AppText>
+            </View>
+            <TextButton color={colors.moss} onPress={() => setPaletteOpen(true)}>
+              Change
+            </TextButton>
+          </Pressable>
+        </Section>
+
+        <Rule />
+
         <Section title={t("settings.account")}>
           <AppText variant="body" style={styles.username}>
             {auth.user?.username ?? "—"}
@@ -624,7 +659,6 @@ export default function SettingsScreen() {
               ? `Created ${formatFullTimestamp(auth.user.created_at)}`
               : "Account details are not available."}
           </AppText>
-          <AppText variant="meta">Signed in on this device.</AppText>
         </Section>
 
         <Rule />
@@ -633,11 +667,11 @@ export default function SettingsScreen() {
           <AppText variant="body">
             {plain ? "Plain storage" : "Encrypted at rest"}
           </AppText>
-          <AppText variant="meta">
-            {plain
-              ? "Messages are stored without encryption. Anyone who can read the server files can read them."
-              : "Messages are encrypted on the server. The server can read them while the vault is unlocked; it cannot while locked."}
-          </AppText>
+          {plain ? (
+            <AppText variant="meta">
+              Anyone who can read the server files can read your messages.
+            </AppText>
+          ) : null}
           {plain ? (
             <Notice tone="warn">
               Plain mode is a deliberate choice. Moving to encrypted storage is not
@@ -661,14 +695,9 @@ export default function SettingsScreen() {
         <Rule />
 
         <Section title="Backup">
-          <AppText variant="meta" color={colors.moss}>
-            Download every chat, message, and preference in this account as one
-            JSON file. Deleted messages are included; attachment bytes are left
-            out for now.
-          </AppText>
           <AppText variant="micro" color={colors.moss}>
-            The file is decrypted plaintext and there is no import button yet.
-            Keep it somewhere you trust.
+            Plaintext JSON, including deleted messages. Attachment bytes are left
+            out and there is no import yet.
           </AppText>
           {exportError ? (
             <AppText
@@ -691,14 +720,7 @@ export default function SettingsScreen() {
         <Rule />
 
         <Section title={t("settings.language")}>
-          <AppText variant="meta" color={colors.moss}>
-            {t("settings.languageLede")}
-          </AppText>
           <LanguagePicker />
-          <AppText variant="micro" color={colors.moss}>
-            {t("settings.languageHint")}
-          </AppText>
-          <TranslationFeedback translationKey="settings.title" />
         </Section>
 
         <Rule />
@@ -707,11 +729,7 @@ export default function SettingsScreen() {
           <AppText variant="body" style={styles.server} selectable>
             {auth.serverUrl ?? "No server configured"}
           </AppText>
-          <AppText variant="meta">
-            Change this if the phone moves to a different network or you rename the
-            machine. Changing servers signs you out here.
-          </AppText>
-          <TextButton onPress={() => router.push("/setup")}>Change server address</TextButton>
+          <TextButton onPress={() => router.push("/setup")}>Change server</TextButton>
         </Section>
 
         <Rule />
@@ -722,11 +740,6 @@ export default function SettingsScreen() {
             {realtime.whatsapp?.phone_number
               ? ` · ${formatPhone(realtime.whatsapp.phone_number)}`
               : ""}
-          </AppText>
-          <AppText variant="meta">
-            {realtime.whatsapp?.state === "connected"
-              ? "Messages arrive through your own bridge."
-              : "Messages sync when the bridge reconnects."}
           </AppText>
           <TextButton onPress={() => router.push("/(app)/connect")}>
             {realtime.whatsapp?.state === "connected"
@@ -749,26 +762,16 @@ export default function SettingsScreen() {
               {account.last_error ? ` · ${account.last_error}` : ""}
             </AppText>
           ))}
-          <AppText variant="meta">
-            Each source keeps its own capabilities. The app only shows actions a
-            source advertises.
-          </AppText>
           <TextButton onPress={() => router.push("/(app)/accounts")}>
-            Manage accounts &amp; sources
+            Manage accounts
           </TextButton>
         </Section>
 
         <Rule />
 
         <Section title="Automation">
-          <AppText variant="body">Rules</AppText>
-          <AppText variant="meta">
-            Label, archive, mute, forward, or call a signed webhook when a
-            message matches. Rules run on your server, even while this phone is
-            offline.
-          </AppText>
           <TextButton onPress={() => router.push("/(app)/rules")}>
-            Manage rules
+            Rules
           </TextButton>
           <TextButton onPress={() => router.push("/(app)/saved")}>
             Saved messages
@@ -776,11 +779,6 @@ export default function SettingsScreen() {
         </Section>
 
         <Section title={t("nav.later")}>
-          <AppText variant="body">Scheduled messages and reminders</AppText>
-          <AppText variant="meta">
-            Queued messages stay encrypted on the server until they are sent.
-            Snoozed conversations return to the inbox when they are due.
-          </AppText>
           <TextButton onPress={() => router.push("/(app)/scheduled")}>
             Scheduled messages
           </TextButton>
@@ -797,10 +795,6 @@ export default function SettingsScreen() {
             {lastSynced
               ? `Last sync ${formatFullTimestamp(lastSynced)}`
               : "No sync recorded on this device yet."}
-          </AppText>
-          <AppText variant="meta">
-            Cached conversations are stored on this device so the list opens instantly.
-            Locking removes message bodies from that cache.
           </AppText>
           <TextButton onPress={() => void realtime.syncNow()}>Sync now</TextButton>
         </Section>
@@ -819,13 +813,7 @@ export default function SettingsScreen() {
                       : "Saves the vault key on this device after your next unlock."
                     : "Off — the account password is needed after every lock."}
               </AppText>
-              <AppText variant="meta">
-                The vault key stays in the phone's keystore, protected by the device
-                lock at rest. This is what keeps you signed in between launches. The
-                account password still recovers the vault on a new device, signing
-                out deletes the saved key, and a stolen server token cannot unlock
-                it.
-              </AppText>
+
               <TextButton
                 onPress={() => void toggleAutomaticUnlock()}
                 disabled={quick === null || quickBusy !== null}
@@ -898,13 +886,7 @@ export default function SettingsScreen() {
             {build > 0 ? `ppipac ${version} (build ${build})` : `ppipac ${version}`}
           </AppText>
           <AppText variant="meta">{otaStateLine(otaFacts())}</AppText>
-          <AppText variant="meta">
-            Most releases only change screens and copy, so they arrive as a
-            small JavaScript update that downloads in the background and starts
-            on the next launch. A release that changes native code needs a new
-            APK; the app downloads it at launch and Android asks you to confirm
-            the install.
-          </AppText>
+
           {updateError ? (
             <AppText variant="micro" color={colors.danger}>
               {updateError}
@@ -937,9 +919,6 @@ export default function SettingsScreen() {
         <View style={styles.footer}>
           <AppText variant="micro" color={colors.moss}>
             ppipac {version} · mobile
-          </AppText>
-          <AppText variant="micro" color={colors.moss}>
-            Encryption at rest, not end-to-end. WhatsApp encrypts its own transport.
           </AppText>
         </View>
       </ScrollView>
@@ -994,6 +973,61 @@ export default function SettingsScreen() {
           Cancel
         </TextButton>
       </Sheet>
+
+      <Sheet visible={paletteOpen} onClose={() => setPaletteOpen(false)}>
+        <AppText variant="section">Colour palette</AppText>
+        <AppText variant="micro" color={colors.moss}>
+          The app restarts once to repaint every screen.
+        </AppText>
+        <View style={styles.paletteList}>
+          {PALETTES.map((palette) => {
+            const active = palette.id === paletteId;
+            return (
+              <Pressable
+                key={palette.id}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={`${palette.name}. ${palette.note}`}
+                onPress={() => {
+                  setPaletteId(palette.id);
+                  setPaletteOpen(false);
+                  applyPalette(palette.id);
+                }}
+                style={({ pressed }) => [
+                  styles.paletteOption,
+                  active ? { borderColor: palette.colors.accent } : null,
+                  pressed ? styles.pressed : null,
+                ]}
+              >
+                <View style={styles.paletteSwatches} accessibilityElementsHidden>
+                  {[
+                    palette.colors.ground,
+                    palette.colors.raised,
+                    palette.colors.accent,
+                    palette.colors.text,
+                  ].map((swatch) => (
+                    <View
+                      key={swatch}
+                      style={[styles.paletteSwatch, { backgroundColor: swatch }]}
+                    />
+                  ))}
+                </View>
+                <View style={styles.preferenceCopy}>
+                  <AppText variant="body">{palette.name}</AppText>
+                  <AppText variant="micro" color={colors.moss}>
+                    {palette.note}
+                  </AppText>
+                </View>
+                {active ? (
+                  <AppText variant="micro" color={palette.colors.accent}>
+                    Now
+                  </AppText>
+                ) : null}
+              </Pressable>
+            );
+          })}
+        </View>
+      </Sheet>
     </Screen>
   );
 }
@@ -1016,6 +1050,19 @@ const styles = StyleSheet.create({
   sectionBody: { gap: 7 },
   preferenceGroup: { gap: 10, paddingTop: 4 },
   preference: { gap: 6 },
+  paletteRow: { flexDirection: "row", alignItems: "center", gap: 12 },
+  paletteList: { gap: 6, paddingTop: 6 },
+  paletteOption: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+    borderWidth: 1,
+    borderColor: colors.rule,
+  },
+  paletteSwatches: { flexDirection: "row", gap: 3 },
+  paletteSwatch: { width: 12, height: 28, borderRadius: 2 },
   preferenceRow: { flexDirection: "row", alignItems: "center", gap: 12 },
   preferenceCopy: { flex: 1, gap: 2 },
   preferenceLabelRow: {
