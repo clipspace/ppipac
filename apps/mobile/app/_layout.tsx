@@ -23,7 +23,9 @@ import {
 import { AuthProvider } from "@/lib/auth";
 import { I18nProvider } from "@/lib/i18n";
 import { AutoLock } from "@/components/auto-lock";
+import { PushBridge } from "@/components/push-bridge";
 import { markActivity } from "@/lib/auto-lock";
+import { configureNotificationHandling } from "@/lib/push";
 import { UpdateGate } from "@/components/update-gate";
 import {
   hydrateQueryCache,
@@ -34,6 +36,7 @@ import { RealtimeProvider } from "@/lib/realtime";
 import { colors } from "@/lib/theme";
 
 void SplashScreen.preventAutoHideAsync().catch(() => {});
+configureNotificationHandling();
 
 export default function RootLayout() {
   const [cacheReady, setCacheReady] = useState(false);
@@ -106,6 +109,7 @@ export default function RootLayout() {
                 </View>
                 <AutoLock />
                 <UpdateGate />
+                <PushBridge />
               </RealtimeProvider>
             </AuthProvider>
           </I18nProvider>

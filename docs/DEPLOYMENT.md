@@ -57,7 +57,7 @@ scoped token equals `BRIDGE_TOKEN`.
 
 ### Push without Google or Apple
 
-ppipac publishes notifications itself instead of handing messages to FCM or
+ppipac can publish notifications itself instead of handing messages to FCM or
 APNs. Run [ntfy](https://ntfy.sh) (or any UnifiedPush relay) and set:
 
 ```sh
@@ -72,6 +72,26 @@ server sends one JSON notification per inbound bridge or lobby message, with a
 to `@username` mentions. Both variables are required together — a half-set
 pair refuses to start rather than silently doing nothing. iOS still needs
 Apple's push service for background wake, so do not claim "no Apple" there.
+
+### Android system notifications (FCM)
+
+For notifications with the ppipac icon that arrive while the app is closed,
+build the Android app with Firebase Cloud Messaging. This sends message
+previews through Google:
+
+1. Create a Firebase project and add an Android app with the package
+   `dev.ppipac.mobile`.
+2. Download `google-services.json` into `apps/mobile/`.
+3. In Project settings → Service accounts, generate a private key and put the
+   JSON at `deploy/firebase/service-account.json` (mode `0600`).
+4. Set `FCM_SERVICE_ACCOUNT=./deploy/firebase/service-account.json` in
+   `deploy/.env` and restart the server.
+5. Rebuild the APK. The app asks for notification permission on the first
+   unlock and registers its token automatically; `notifications.mode` still
+   gates what is sent.
+
+`FCM_SERVICE_ACCOUNT` is optional and independent of ntfy. Without it the
+server logs `FCM disabled` and the app falls back to in-app updates only.
 
 Set `MOCK_WHATSAPP=0` and `MOCK_BRIDGES=0` in production. `NEXT_PUBLIC_*`
 values are baked into the web build, so rebuild the web after changing them.

@@ -37,6 +37,8 @@ pub struct AppState {
     pub scheduler_wake: Arc<tokio::sync::Notify>,
     /// Lobby copies held for accounts whose vault is locked.
     pub local: Arc<crate::local::LocalQueue>,
+    /// Firebase Cloud Messaging sender, when a service account is configured.
+    pub fcm: Option<Arc<crate::push::Fcm>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -96,6 +98,19 @@ impl AppState {
             ),
         );
         let scheduler_enabled = config.scheduler_enabled;
+        let fcm = match config.fcm_service_account.as_deref() {
+            Some(path) => match crate::push::Fcm::from_file(path) {
+                Ok(fcm) => {
+                    tracing::info!(project = fcm.project_id(), "Firebase push configured");
+                    Some(Arc::new(fcm))
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "FCM disabled; fix FCM_SERVICE_ACCOUNT");
+                    None
+                }
+            },
+            None => None,
+        };
 
         let state = Self {
             config,
@@ -112,6 +127,7 @@ impl AppState {
             instance,
             scheduler_wake: Arc::new(tokio::sync::Notify::new()),
             local: Arc::new(crate::local::LocalQueue::default()),
+            fcm,
         };
         state.spawn_unlock_listener();
         if scheduler_enabled {
@@ -140,6 +156,7 @@ impl AppState {
             instance: Arc::clone(&self.instance),
             scheduler_wake: Arc::clone(&self.scheduler_wake),
             local: Arc::clone(&self.local),
+            fcm: self.fcm.clone(),
         }
     }
 

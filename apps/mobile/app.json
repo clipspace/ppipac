@@ -64,7 +64,8 @@
       ],
       "expo-sharing",
       "expo-audio",
-      "expo-updates"
+      "expo-updates",
+      "expo-notifications"
     ],
     "newArchEnabled": true
   }

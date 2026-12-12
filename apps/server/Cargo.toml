@@ -23,6 +23,7 @@ futures-util.workspace = true
 hmac.workspace = true
 http.workspace = true
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+jsonwebtoken.workspace = true
 mime.workspace = true
 rand.workspace = true
 reqwest.workspace = true

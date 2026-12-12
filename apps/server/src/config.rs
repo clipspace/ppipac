@@ -65,6 +65,9 @@ pub struct Config {
     pub ntfy_topic: Option<String>,
     /// Optional bearer token for a protected ntfy topic.
     pub ntfy_token: Option<String>,
+    /// Google service account JSON for Firebase Cloud Messaging. Unset keeps
+    /// Android push off; ntfy can still be configured separately.
+    pub fcm_service_account: Option<PathBuf>,
 }
 
 impl Config {
@@ -130,6 +133,7 @@ impl Config {
         let ntfy_url = optional_env("NTFY_URL").map(|url| url.trim_end_matches('/').to_owned());
         let ntfy_topic = optional_env("NTFY_TOPIC");
         let ntfy_token = optional_env("NTFY_TOKEN");
+        let fcm_service_account = optional_env("FCM_SERVICE_ACCOUNT").map(PathBuf::from);
         match (&ntfy_url, &ntfy_topic) {
             (Some(url), Some(topic)) => {
                 crate::notify::validate(url, topic).map_err(anyhow::Error::msg)?;
@@ -188,6 +192,7 @@ impl Config {
             ntfy_url,
             ntfy_topic,
             ntfy_token,
+            fcm_service_account,
         })
     }
 
@@ -263,6 +268,7 @@ impl Config {
             ntfy_url: None,
             ntfy_topic: None,
             ntfy_token: None,
+            fcm_service_account: None,
         }
     }
 }

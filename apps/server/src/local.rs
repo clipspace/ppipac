@@ -315,6 +315,7 @@ async fn deliver_to_storage(
         .await?;
     crate::api::index_message(state, user.id, storage, &copy).await;
     crate::api::broadcast_message_event(state, user.id, "message.new", &copy);
+    let chat_id = chat.id;
     if let Err(error) = crate::api::broadcast_chat_update(state, storage, user.id, chat).await {
         tracing::debug!(code = error.code(), "could not broadcast a local chat");
     }
@@ -328,6 +329,9 @@ async fn deliver_to_storage(
     crate::api::notify_incoming(
         state,
         user,
+        storage,
+        chat_id,
+        copy.id,
         chat_title,
         Some(&pending.sender_name),
         pending.text.as_deref(),

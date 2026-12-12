@@ -16,6 +16,7 @@ mod local;
 mod models;
 mod notify;
 mod prefs;
+mod push;
 mod rules;
 mod scheduler;
 mod search;

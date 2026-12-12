@@ -128,6 +128,11 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(snooze_chat).delete(unsnooze_chat),
         )
         .route("/search", get(search_messages))
+        .route(
+            "/push/tokens",
+            post(register_push_token).delete(unregister_push_token),
+        )
+        .route("/push/tokens/unregister", post(unregister_push_token))
         .route("/rules", get(list_rules).post(create_rule))
         .route("/rules/preview", post(preview_rules))
         .route("/rules/reorder", post(reorder_rules))
@@ -795,15 +800,54 @@ async fn preference_flag(state: &AppState, user_id: Uuid, key: &str, fallback: b
 
 /// Decide whether a user wants a push for this inbound message, then hand it
 /// to the relay without blocking message ingestion.
+#[derive(Debug, Deserialize)]
+pub(crate) struct PushTokenRequest {
+    token: String,
+    #[serde(default)]
+    platform: String,
+}
+
+/// Register this phone's FCM token for the signed-in account.
+async fn register_push_token(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Json(request): Json<PushTokenRequest>,
+) -> Result<Json<Value>, AppError> {
+    if state.fcm.is_none() {
+        return Err(AppError::bad_request("push is not configured"));
+    }
+    let storage = state.storage_for(&session.user).await?;
+    storage
+        .register_push_token(&request.token, &request.platform)
+        .await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+/// Remove a token on sign-out so a shared phone stops receiving notifications.
+async fn unregister_push_token(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Json(request): Json<PushTokenRequest>,
+) -> Result<Json<Value>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    storage.remove_push_token(&request.token).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
 pub(crate) async fn notify_incoming(
     state: &AppState,
     user: &User,
+    storage: &Arc<UserStorage>,
+    chat_id: Uuid,
+    message_id: Uuid,
     chat_title: &str,
     sender_name: Option<&str>,
     text: Option<&str>,
     has_media: bool,
 ) {
-    if state.config.ntfy_topic.is_none() {
+    let ntfy = state.config.ntfy_topic.is_some();
+    let fcm = state.fcm.as_ref();
+    if !ntfy && fcm.is_none() {
         return;
     }
     let mode = match state.db.user_preferences(user.id).await {
@@ -840,7 +884,39 @@ pub(crate) async fn notify_incoming(
     } else {
         "New message".to_owned()
     };
-    crate::notify::spawn(state.config.clone(), title, body);
+    if ntfy {
+        crate::notify::spawn(state.config.clone(), title.clone(), body.clone());
+    }
+    let Some(fcm) = fcm else {
+        return;
+    };
+    let Ok(tokens) = storage.list_push_tokens().await else {
+        return;
+    };
+    if tokens.is_empty() {
+        return;
+    }
+    let storage = Arc::clone(storage);
+    let fcm = Arc::clone(fcm);
+    let chat = chat_id.to_string();
+    let message = message_id.to_string();
+    tokio::spawn(async move {
+        let mut dead = Vec::new();
+        for token in tokens {
+            match fcm.send(&token, &title, &body, &chat, &message).await {
+                Ok(()) => {}
+                Err(crate::push::PushError::InvalidToken) => dead.push(token),
+                Err(error) => {
+                    tracing::debug!(%error, "FCM notification failed");
+                }
+            }
+        }
+        if !dead.is_empty() {
+            if let Err(error) = storage.remove_push_tokens(&dead).await {
+                tracing::debug!(%error, "could not prune dead push tokens");
+            }
+        }
+    });
 }
 
 async fn get_preferences(
@@ -5238,7 +5314,7 @@ struct ConnectionEvent {
 
 async fn handle_bridge_message(
     state: &AppState,
-    storage: &UserStorage,
+    storage: &Arc<UserStorage>,
     user: &User,
     event: MessageEvent,
     context: EventContext,
@@ -5366,6 +5442,9 @@ async fn handle_bridge_message(
         notify_incoming(
             state,
             user,
+            storage,
+            chat.id,
+            message.id,
             &chat.title,
             sender_name,
             message.text.as_deref(),

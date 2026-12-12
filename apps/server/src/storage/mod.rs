@@ -224,6 +224,14 @@ const MESSAGES_SCHEMA: &[&str] = &[
         at INTEGER NOT NULL,
         UNIQUE(rule_id, message_id)
     )",
+    // FCM registration tokens. A phone can have several (one per install);
+    // dead tokens are removed when FCM says the registration is gone.
+    "CREATE TABLE IF NOT EXISTS push_tokens (
+        token TEXT PRIMARY KEY,
+        platform TEXT NOT NULL DEFAULT 'android',
+        created_at INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL
+    )",
 ];
 
 /// Indexes are created after [`migrate_messages_schema`] because older
@@ -2379,6 +2387,59 @@ impl UserStorage {
     /* Contacts and settings                                                 */
     /* --------------------------------------------------------------------- */
 
+    /// Store (or refresh) a phone's FCM registration token.
+    pub async fn register_push_token(&self, token: &str, platform: &str) -> Result<(), AppError> {
+        let token = token.trim();
+        if token.is_empty() || token.len() > 4096 {
+            return Err(AppError::bad_request("invalid push token"));
+        }
+        let platform = if platform.trim().is_empty() {
+            "android"
+        } else {
+            platform.trim()
+        };
+        let now = now_ms();
+        sqlx::query(
+            "INSERT INTO push_tokens (token, platform, created_at, last_seen) \
+             VALUES (?, ?, ?, ?) \
+             ON CONFLICT(token) DO UPDATE SET platform = excluded.platform, \
+             last_seen = excluded.last_seen",
+        )
+        .bind(token)
+        .bind(platform)
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn remove_push_token(&self, token: &str) -> Result<(), AppError> {
+        sqlx::query("DELETE FROM push_tokens WHERE token = ?")
+            .bind(token.trim())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn list_push_tokens(&self) -> Result<Vec<String>, AppError> {
+        let rows = sqlx::query("SELECT token FROM push_tokens ORDER BY last_seen DESC")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut tokens = Vec::with_capacity(rows.len());
+        for row in rows {
+            tokens.push(row.try_get("token")?);
+        }
+        Ok(tokens)
+    }
+
+    pub async fn remove_push_tokens(&self, tokens: &[String]) -> Result<(), AppError> {
+        for token in tokens {
+            self.remove_push_token(token).await?;
+        }
+        Ok(())
+    }
+
     pub async fn upsert_contacts(&self, contacts: Vec<NewContact>) -> Result<(), AppError> {
         let mut tx = self.pool.begin().await?;
         let now = now_ms();
@@ -3577,6 +3638,33 @@ mod tests {
             source: Source::Whatsapp,
             account_id: None,
         }
+    }
+
+    #[tokio::test]
+    async fn push_tokens_upsert_and_remove() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        storage
+            .register_push_token("token-a", "android")
+            .await
+            .expect("register");
+        storage
+            .register_push_token("token-a", "android")
+            .await
+            .expect("re-register");
+        storage
+            .register_push_token("token-b", "")
+            .await
+            .expect("register");
+        let mut tokens = storage.list_push_tokens().await.expect("list");
+        tokens.sort();
+        assert_eq!(tokens, vec!["token-a".to_owned(), "token-b".to_owned()]);
+
+        storage.remove_push_token("token-a").await.expect("remove");
+        assert_eq!(
+            storage.list_push_tokens().await.expect("list"),
+            vec!["token-b".to_owned()]
+        );
+        assert!(storage.register_push_token("", "android").await.is_err());
     }
 
     #[tokio::test]
