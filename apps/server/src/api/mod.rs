@@ -74,7 +74,7 @@ pub fn router(state: Arc<AppState>) -> Router {
 
     let max_upload = state.config.max_upload_bytes;
     let media_routes = Router::new()
-        .route("/media", post(upload_media))
+        .route("/media", post(upload_media).get(list_gallery_media))
         .route("/media/{id}", get(download_media))
         .route("/media/{id}/thumbnail", get(media_thumbnail))
         .layer(DefaultBodyLimit::max(max_upload));
@@ -4327,6 +4327,32 @@ async fn upload_media(
             media: media.to_ref(),
         }),
     ))
+}
+
+#[derive(Debug, Deserialize)]
+struct GalleryQuery {
+    limit: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+struct GalleryResponse {
+    media: Vec<MediaRef>,
+}
+
+/// Photos already in the current vault, for the in-app attachment gallery.
+async fn list_gallery_media(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Query(query): Query<GalleryQuery>,
+) -> Result<Json<GalleryResponse>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let media = storage
+        .gallery_media(query.limit.unwrap_or(60))
+        .await?
+        .iter()
+        .map(Media::to_ref)
+        .collect();
+    Ok(Json(GalleryResponse { media }))
 }
 
 #[derive(Debug, Deserialize)]

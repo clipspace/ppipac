@@ -623,6 +623,14 @@ export const api = {
     return token ? { Authorization: `Bearer ${token}` } : {};
   },
 
+  /** Photos already stored in ppipac, for the attachment gallery. */
+  async listGallery(limit = 60): Promise<MediaRef[]> {
+    const response = await requireClient().get<{ media: MediaRef[] }>(
+      `${API}/media?limit=${limit}`,
+    );
+    return response.media;
+  },
+
   uploadMedia(
     asset: UploadAsset,
     options: {

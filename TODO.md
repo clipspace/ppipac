@@ -739,6 +739,22 @@ selection still passes 87.
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
 
+### 0.4.31: any emoji, and photos come from ppipac
+
+- **The reaction sheet takes any emoji.** Besides the six quick ones, the `＋`
+  button opens a field where the phone's emoji keyboard (or a paste) supplies
+  any reaction, not just the fixed set. It shares the sheet's IME padding, so
+  the field and the React button stay above the keys.
+- **Photo attachments open ppipac's gallery, not the phone's.** `GET /media`
+  now lists the photos already attached to live messages (newest first,
+  excluding view-once, expired and deleted media), and the composer shows them
+  as a thumbnail grid. Picking one stages the existing `MediaRef` without
+  uploading again, so a picture received in one chat can be forwarded to
+  another. A small "Phone" action in the sheet still opens the device gallery
+  when the photo is not in ppipac yet.
+- Mobile 170 tests/typecheck green, server 189. The gallery endpoint needs
+  `./deploy/run.sh`; the mobile part also ships as JS OTA (runtime 0.4.20).
+
 ### 0.4.30: double tap a heart, and the keyboard stops eating the form
 
 - **Double tap a bubble to like it.** Two quick taps add ❤️, the way WhatsApp

@@ -2063,6 +2063,26 @@ impl UserStorage {
         row.as_ref().map(media_from_row).transpose()
     }
 
+    /// Photos that are already in this vault, newest first. Only media still
+    /// attached to a live message is listed: orphan uploads, deleted messages,
+    /// view-once media and expired ephemeral media stay out of the gallery.
+    pub async fn gallery_media(&self, limit: u32) -> Result<Vec<Media>, AppError> {
+        let rows = sqlx::query(
+            "SELECT m.id, m.kind, m.mime_type, m.file_name, m.size_bytes, m.width, m.height, \
+             m.duration_ms, m.sha256, m.view_once, m.viewed_at, m.thumbnail_available, \
+             m.expires_at, m.revealed_at, m.ephemeral, m.waveform, m.transcription, \
+             m.transcription_status, m.created_at \
+             FROM media m JOIN messages msg ON msg.media_id = m.id \
+             WHERE m.kind = 'image' AND m.view_once = 0 AND m.expires_at IS NULL \
+               AND m.revealed_at IS NULL AND msg.deleted_at IS NULL \
+             GROUP BY m.id ORDER BY m.created_at DESC LIMIT ?",
+        )
+        .bind(i64::from(limit.clamp(1, 200)))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(media_from_row).collect()
+    }
+
     pub async fn read_media_bytes(&self, id: Uuid) -> Result<(Media, Vec<u8>), AppError> {
         let media = self
             .get_media(id)
@@ -3542,6 +3562,71 @@ mod tests {
             .expect("message");
         assert_eq!(by_media.id, linked.id);
         assert_eq!(by_media.media.expect("media ref").id, media.id);
+    }
+
+    #[tokio::test]
+    async fn gallery_lists_live_images_and_skips_documents_or_deleted_messages() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = make_chat(&storage, "jid-gallery", "Gallery").await;
+        let media = |kind: MediaKind, name: &str| NewMedia {
+            id: None,
+            kind,
+            mime_type: if kind == MediaKind::Image {
+                "image/png".to_owned()
+            } else {
+                "application/pdf".to_owned()
+            },
+            file_name: Some(name.to_owned()),
+            width: None,
+            height: None,
+            duration_ms: None,
+            view_once: false,
+            ephemeral: false,
+            expires_at: None,
+            waveform: None,
+            transcription: None,
+            transcription_status: None,
+        };
+
+        let first = storage
+            .insert_media(media(MediaKind::Image, "first.png"), b"first")
+            .await
+            .expect("first");
+        let second = storage
+            .insert_media(media(MediaKind::Image, "second.png"), b"second")
+            .await
+            .expect("second");
+        let document = storage
+            .insert_media(media(MediaKind::Document, "notes.pdf"), b"doc")
+            .await
+            .expect("document");
+
+        let mut message_ids = Vec::new();
+        for (index, item) in [&first, &second, &document].into_iter().enumerate() {
+            let mut linked = new_message(chat.id, "photo", 1_000 + index as i64);
+            linked.media_id = Some(item.id);
+            let message = storage
+                .insert_message(linked)
+                .await
+                .expect("linked message");
+            message_ids.push(message.id);
+        }
+
+        let listed = storage.gallery_media(60).await.expect("gallery");
+        let ids: Vec<_> = listed.iter().map(|item| item.id).collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&first.id));
+        assert!(ids.contains(&second.id));
+        assert!(!ids.contains(&document.id));
+
+        // Deleting the message that carried a photo removes it from the gallery.
+        storage
+            .mark_deleted(message_ids[0], None)
+            .await
+            .expect("delete");
+        let listed = storage.gallery_media(60).await.expect("gallery");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, second.id);
     }
 
     #[tokio::test]

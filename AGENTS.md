@@ -46,25 +46,25 @@ decision that changes scope, anything that blocks a release.
 - Run the full test matrix before pushing; update `TODO.md` with the batch.
 - New files get `#Co-created by ai <model>` / `//Co-created by ai <model>`.
 
-## Navigation: use zoxide, not `cd`
+## Navigation: use `z pp`, never a long `cd`
 
-The repo lives in `/home/jachym/ai_slop/ppipac (clipspace remaster)` — spaces and
-parentheses, so typing `cd` with a quoted path is noisy and easy to get wrong.
-Use zoxide instead:
+The repo lives in a path with spaces and parentheses. Do not type it and do not
+write `cd "$(zoxide query ppipac)"` — Jachym wants the short form every time:
 
 ```sh
-z ppipac                      # jump to this repo (substring match)
-z -                           # jump back to the previous directory
-z apps/mobile                 # jump to a remembered subdirectory
-zoxide query -l ppipac        # list matches when several repos look similar
+z pp                          # this repo (substring match; `z pp` is enough)
+z apps/mobile                 # a remembered subdirectory
+z -                           # jump back
+zoxide query -l ppipac        # list matches if several look similar
+zoxide add "$PWD"             # index a directory zoxide has not seen yet
 ```
 
-- In an interactive shell `z` is already loaded from `~/.zshrc`.
-- In a non-interactive shell (agent tool calls, scripts) the `z` function is not
-  defined, so use `cd "$(zoxide query ppipac)"` or run
-  `eval "$(zoxide init zsh)"` once in that shell.
-- Never add a new `cd "/home/jachym/ai_slop/ppipac (clipspace remaster)"` prefix
-  to commands; pass `workdir` to the tool or jump with `z`.
+- If the tool starts in the repo already, `z pp` prints "already in the only
+  match" and exits 1; just run the command without jumping, or use the tool's
+  `workdir` argument for a subdirectory.
+- `~/.zshenv` loads `zoxide init zsh`, so `z` also works in non-interactive
+  shells. If it ever says `command not found: z`, run
+  `zoxide add "$PWD"` (or `eval "$(zoxide init zsh)"`) once.
 - Only fall back to an explicit path when the target is outside `~/ai_slop`, and
   quote it because of the space.
 

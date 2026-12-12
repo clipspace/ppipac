@@ -18,7 +18,7 @@ import type { MediaRef } from "@ppipac/contracts";
 
 import { canCreatePoll, supports } from "@/lib/beta";
 import type { Capabilities } from "@/lib/types";
-import { pickAudio, pickDocument, pickImage, uploadAsset } from "@/lib/media";
+import { imageSource, pickAudio, pickDocument, pickImage, uploadAsset } from "@/lib/media";
 import { formatBytes, formatDuration, messageSnippet } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { colors, fonts, layout } from "@/lib/theme";
@@ -27,6 +27,7 @@ import { Icon, type IconName } from "./ui/icons";
 import { IconButton, TextButton } from "./ui/button";
 import { Notice } from "./ui/notice";
 import { ScheduleSheet } from "./schedule-sheet";
+import { GallerySheet } from "./gallery-sheet";
 import type { BetaMessage, BetaMessageCreate } from "@/lib/types";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 import { usePreferences } from "@/lib/use-preferences";
@@ -88,6 +89,7 @@ export function Composer({
   const [progress, setProgress] = useState(0);
   const [viewOnce, setViewOnce] = useState(false);
   const [attachMenu, setAttachMenu] = useState(false);
+  const [galleryOpen, setGalleryOpen] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
@@ -125,32 +127,53 @@ export function Composer({
   async function attach(source: "photo" | "file" | "voice") {
     setAttachMenu(false);
     setError(null);
+    if (source === "photo") {
+      // Photos come from ppipac's own gallery: a picture received in one chat
+      // can be forwarded without saving it to the phone first.
+      setGalleryOpen(true);
+      return;
+    }
     setUploading(true);
     setProgress(0);
     try {
-      const asset =
-        source === "photo"
-          ? await pickImage()
-          : source === "voice"
-            ? await pickAudio()
-            : await pickDocument();
+      const asset = source === "voice" ? await pickAudio() : await pickDocument();
       if (!asset) return;
       const media = await uploadAsset(asset, {
         ...(source === "voice" ? { kind: "audio" as const } : {}),
         viewOnce,
         onProgress: setProgress,
       });
-      setStaged({
-        media,
-        name: asset.name,
-        ...(source === "photo" ? { previewUri: asset.uri } : {}),
-      });
+      setStaged({ media, name: asset.name });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("composer.attachFailed"));
     } finally {
       setUploading(false);
       setProgress(0);
     }
+  }
+
+  /** Explicit "phone" choice inside the gallery sheet. */
+  async function attachDevicePhoto() {
+    setError(null);
+    setUploading(true);
+    setProgress(0);
+    try {
+      const asset = await pickImage();
+      if (!asset) return;
+      const media = await uploadAsset(asset, { viewOnce, onProgress: setProgress });
+      setStaged({ media, name: asset.name, previewUri: asset.uri });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t("composer.attachFailed"));
+    } finally {
+      setUploading(false);
+      setProgress(0);
+    }
+  }
+
+  /** A photo that already lives in ppipac; no upload, just reference it. */
+  function attachExistingPhoto(media: MediaRef) {
+    setError(null);
+    setStaged({ media, name: media.file_name ?? "photo" });
   }
 
   async function startRecording() {
@@ -310,10 +333,14 @@ export function Composer({
 
       {staged ? (
         <View style={styles.staged}>
-          {staged.previewUri ? (
+          {staged.previewUri || staged.media.kind === "image" ? (
             <View style={styles.stagedThumb}>
               <Image
-                source={{ uri: staged.previewUri }}
+                source={
+                  staged.previewUri
+                    ? { uri: staged.previewUri }
+                    : imageSource(staged.media.id, { thumbnail: true })
+                }
                 style={styles.stagedImage}
                 contentFit="cover"
                 accessibilityIgnoresInvertColors
@@ -539,6 +566,13 @@ export function Composer({
           <Notice tone="danger">{error}</Notice>
         </View>
       ) : null}
+
+      <GallerySheet
+        visible={galleryOpen}
+        onClose={() => setGalleryOpen(false)}
+        onSelect={attachExistingPhoto}
+        onPickDevice={() => void attachDevicePhoto()}
+      />
 
       <ScheduleSheet
         visible={scheduleOpen}

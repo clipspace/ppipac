@@ -1,13 +1,20 @@
-import { useRef, useState } from "react";
-import { Alert, Pressable, StyleSheet, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import {
+  Alert,
+  Pressable,
+  StyleSheet,
+  TextInput,
+  View,
+} from "react-native";
 import * as Clipboard from "expo-clipboard";
 import type { BetaMessage, Capabilities } from "@/lib/types";
 import { sourceLabel, supports } from "@/lib/beta";
 
-import { colors } from "@/lib/theme";
+import { colors, fonts } from "@/lib/theme";
 import { tapLight } from "@/lib/haptics";
 import { messageSnippet } from "@/lib/format";
 import { AppText } from "./ui/app-text";
+import { TextButton } from "./ui/button";
 import { Icon, type IconName } from "./ui/icons";
 import { Notice } from "./ui/notice";
 import { Rule } from "./ui/rule";
@@ -85,6 +92,14 @@ export function MessageActionsSheet({
   const active = message ?? lastMessage.current;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [customOpen, setCustomOpen] = useState(false);
+  const [customEmoji, setCustomEmoji] = useState("");
+
+  // A different message should not inherit the previous custom emoji draft.
+  useEffect(() => {
+    setCustomOpen(false);
+    setCustomEmoji("");
+  }, [message?.id]);
 
   if (!active) return null;
 
@@ -190,6 +205,14 @@ export function MessageActionsSheet({
     }
   }
 
+  function sendCustom() {
+    const emoji = customEmoji.trim();
+    if (!emoji || busy) return;
+    setCustomEmoji("");
+    setCustomOpen(false);
+    void react(emoji);
+  }
+
   return (
     <Sheet visible={Boolean(message)} onClose={onClose}>
       <View style={styles.content}>
@@ -201,23 +224,66 @@ export function MessageActionsSheet({
         <Rule />
 
         {canReact ? (
-          <View style={styles.reactionRow} accessibilityLabel="Quick reactions">
-            {QUICK_REACTIONS.map((emoji) => (
+          <>
+            <View style={styles.reactionRow} accessibilityLabel="Quick reactions">
+              {QUICK_REACTIONS.map((emoji) => (
+                <Pressable
+                  key={emoji}
+                  onPress={() => void react(emoji)}
+                  disabled={busy}
+                  accessibilityRole="button"
+                  accessibilityLabel={`React with ${emoji}`}
+                  style={({ pressed }) => [
+                    styles.reactionButton,
+                    pressed ? { backgroundColor: colors.wash } : null,
+                  ]}
+                >
+                  <AppText style={styles.reactionEmoji}>{emoji}</AppText>
+                </Pressable>
+              ))}
               <Pressable
-                key={emoji}
-                onPress={() => void react(emoji)}
+                onPress={() => setCustomOpen((open) => !open)}
                 disabled={busy}
                 accessibilityRole="button"
-                accessibilityLabel={`React with ${emoji}`}
+                accessibilityLabel={
+                  customOpen ? "Close the emoji input" : "Choose another emoji"
+                }
                 style={({ pressed }) => [
                   styles.reactionButton,
                   pressed ? { backgroundColor: colors.wash } : null,
                 ]}
               >
-                <AppText style={styles.reactionEmoji}>{emoji}</AppText>
+                <AppText style={styles.reactionEmoji}>
+                  {customOpen ? "×" : "＋"}
+                </AppText>
               </Pressable>
-            ))}
-          </View>
+            </View>
+            {customOpen ? (
+              <View style={styles.customRow}>
+                <TextInput
+                  value={customEmoji}
+                  onChangeText={setCustomEmoji}
+                  placeholder="Type or paste any emoji"
+                  placeholderTextColor={colors.moss}
+                  autoFocus
+                  maxLength={24}
+                  autoCorrect={false}
+                  returnKeyType="send"
+                  onSubmitEditing={sendCustom}
+                  selectionColor={colors.signal}
+                  accessibilityLabel="Custom emoji"
+                  style={styles.customInput}
+                />
+                <TextButton
+                  onPress={sendCustom}
+                  disabled={!customEmoji.trim() || busy}
+                  color={colors.signal}
+                >
+                  React
+                </TextButton>
+              </View>
+            ) : null}
+          </>
         ) : null}
 
         {canReply ? (
@@ -338,6 +404,21 @@ const styles = StyleSheet.create({
     borderRadius: 2,
   },
   reactionEmoji: { fontSize: 21, lineHeight: 28 },
+  customRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingBottom: 10,
+  },
+  customInput: {
+    flex: 1,
+    color: colors.ink,
+    fontFamily: fonts.ui,
+    fontSize: 20,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.edge,
+  },
   action: {
     flexDirection: "row",
     alignItems: "center",
