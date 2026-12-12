@@ -7,10 +7,12 @@ import Animated, {
   useReducedMotion,
   useSharedValue,
   withSpring,
+  withTiming,
 } from "react-native-reanimated";
 
 import { AppText } from "@/components/ui/app-text";
 import { Icon, type IconName } from "@/components/ui/icons";
+import { motion } from "@/lib/motion";
 import { colors } from "@/lib/theme";
 
 export interface FabMenuItem {
@@ -38,14 +40,19 @@ export function FabMenu({
 }) {
   const reduced = useReducedMotion();
   const progress = useSharedValue(open ? 1 : 0);
+  const press = useSharedValue(0);
 
   useEffect(() => {
     progress.value = reduced
       ? open
         ? 1
         : 0
-      : withSpring(open ? 1 : 0, { damping: 18, stiffness: 220 });
+      : withSpring(open ? 1 : 0, motion.spring.settle);
   }, [open, progress, reduced]);
+
+  const fabStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: 1 - press.value * 0.04 }],
+  }));
 
   return (
     <View style={[styles.wrap, { bottom }]} pointerEvents="box-none">
@@ -66,15 +73,28 @@ export function FabMenu({
           />
         ))}
       </View>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={open ? "Close menu" : "Assistant"}
-        accessibilityState={{ expanded: open }}
-        onPress={onToggle}
-        style={({ pressed }) => [styles.fab, pressed ? { opacity: 0.85 } : null]}
-      >
-        <Icon name={open ? "close" : "attach"} size={22} color={colors.paper} />
-      </Pressable>
+      <Animated.View style={fabStyle}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={open ? "Close menu" : "Assistant"}
+          accessibilityState={{ expanded: open }}
+          onPress={onToggle}
+          onPressIn={() => {
+            if (!reduced) {
+              press.value = withTiming(1, {
+                duration: motion.duration.press,
+                easing: motion.easing.out,
+              });
+            }
+          }}
+          onPressOut={() => {
+            if (!reduced) press.value = withSpring(0, motion.spring.press);
+          }}
+          style={({ pressed }) => [styles.fab, pressed ? { opacity: 0.85 } : null]}
+        >
+          <Icon name={open ? "close" : "attach"} size={22} color={colors.paper} />
+        </Pressable>
+      </Animated.View>
     </View>
   );
 }

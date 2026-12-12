@@ -25,6 +25,7 @@ import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
 import { Field, Segmented } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
+import { Reveal } from "@/components/ui/reveal";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError } from "@/lib/api";
@@ -545,7 +546,12 @@ export default function RulesScreen() {
         ) : null}
 
         {rules.map((rule, index) => (
-          <View key={rule.id} style={styles.ruleCard}>
+          <Reveal
+            key={rule.id}
+            delay={Math.min(index, 5) * 30}
+            distance={6}
+            style={styles.ruleCard}
+          >
             <View style={styles.ruleTitleRow}>
               <AppText variant="body" style={styles.ruleName}>
                 {index + 1}. {rule.name}
@@ -612,7 +618,7 @@ export default function RulesScreen() {
               </TextButton>
             </View>
             {runs?.ruleId === rule.id ? (
-              <View style={styles.runs}>
+              <Reveal style={styles.runs} distance={4}>
                 <View style={styles.ruleTitleRow}>
                   <AppText variant="label">Recent activity</AppText>
                   <TextButton onPress={() => setRuns(null)} color={colors.moss}>
@@ -632,13 +638,13 @@ export default function RulesScreen() {
                     </AppText>
                   ))
                 )}
-              </View>
+              </Reveal>
             ) : null}
-          </View>
+          </Reveal>
         ))}
 
         {builder ? (
-          <View style={styles.editor}>
+          <Reveal style={styles.editor}>
             <View style={styles.ruleTitleRow}>
               <AppText variant="section">
                 {builder.id ? "Edit rule" : "New rule"}
@@ -890,7 +896,7 @@ export default function RulesScreen() {
             </View>
 
             {preview ? (
-              <View style={styles.preview}>
+              <Reveal style={styles.preview} distance={4}>
                 <AppText variant="label">
                   {preview.matched} of {preview.sampled} recent messages match
                 </AppText>
@@ -907,9 +913,9 @@ export default function RulesScreen() {
                     </AppText>
                   ))
                 )}
-              </View>
+              </Reveal>
             ) : null}
-          </View>
+          </Reveal>
         ) : null}
       </ScrollView>
     </Screen>

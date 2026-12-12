@@ -13,6 +13,13 @@ import {
 } from "react-native";
 import { Image } from "expo-image";
 import * as Sharing from "expo-sharing";
+import Animated, {
+  runOnJS,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 
 import type { BetaMessage } from "@/lib/types";
 import { ephemeralLabel } from "@/lib/beta";
@@ -28,6 +35,7 @@ import {
   mediaKindLabel,
 } from "@/lib/format";
 import { colors, fonts } from "@/lib/theme";
+import { motion } from "@/lib/motion";
 import { AppText } from "./ui/app-text";
 import { IconButton, TextButton } from "./ui/button";
 import { Icon, type IconName } from "./ui/icons";
@@ -63,6 +71,44 @@ export function MediaView({
   const [downloading, setDownloading] = useState(false);
   const [thumbUri, setThumbUri] = useState<string | null>(null);
   const [fullUri, setFullUri] = useState<string | null>(null);
+  const reduced = useReducedMotion();
+  const [viewerMounted, setViewerMounted] = useState(false);
+  const viewer = useSharedValue(0);
+
+  // Open in place: the backdrop and the photo settle together. `viewerMounted`
+  // keeps the modal alive for the exit so closing is a fade, not a cut.
+  useEffect(() => {
+    if (!fullOpen) return;
+    setViewerMounted(true);
+    viewer.value = reduced
+      ? 1
+      : withTiming(1, {
+          duration: motion.duration.base,
+          easing: motion.easing.out,
+        });
+  }, [fullOpen, reduced, viewer]);
+
+  useEffect(() => {
+    if (fullOpen || !viewerMounted) return;
+    if (reduced) {
+      viewer.value = 0;
+      setViewerMounted(false);
+      return;
+    }
+    viewer.value = withTiming(
+      0,
+      { duration: motion.duration.quick, easing: motion.easing.in },
+      (finished) => {
+        if (finished) runOnJS(setViewerMounted)(false);
+      },
+    );
+  }, [fullOpen, reduced, viewer, viewerMounted]);
+
+  const viewerStyle = useAnimatedStyle(() => ({ opacity: viewer.value }));
+  const viewerContentStyle = useAnimatedStyle(() => ({
+    opacity: viewer.value,
+    transform: [{ scale: 0.985 + viewer.value * 0.015 }],
+  }));
 
   const alreadyViewed = Boolean(message.viewed_at);
   const revealed = message.deleted && Boolean(message.text || message.media);
@@ -327,53 +373,56 @@ export function MediaView({
 
       {thumbSource && !posterIsVideo ? (
         <Modal
-          visible={fullOpen}
-          animationType="fade"
+          visible={viewerMounted}
+          transparent
+          animationType="none"
           onRequestClose={() => setFullOpen(false)}
           statusBarTranslucent
-          presentationStyle="fullScreen"
+          presentationStyle="overFullScreen"
         >
-          <View style={styles.modal}>
-            <View style={styles.modalBar}>
-              <View style={styles.modalTitle}>
-                <AppText variant="body" color={colors.text}>
-                  {label}
-                </AppText>
-                <AppText variant="micro" numberOfLines={1}>
-                  {senderLabel} · {formatFullTimestamp(message.timestamp)}
-                </AppText>
+          <Animated.View style={[styles.modal, viewerStyle]}>
+            <Animated.View style={[styles.viewerContent, viewerContentStyle]}>
+              <View style={styles.modalBar}>
+                <View style={styles.modalTitle}>
+                  <AppText variant="body" color={colors.text}>
+                    {label}
+                  </AppText>
+                  <AppText variant="micro" numberOfLines={1}>
+                    {senderLabel} · {formatFullTimestamp(message.timestamp)}
+                  </AppText>
+                </View>
+                <IconButton
+                  icon="close"
+                  label="Close photo"
+                  color={colors.text}
+                  onPress={() => setFullOpen(false)}
+                />
               </View>
-              <IconButton
-                icon="close"
-                label="Close photo"
-                color={colors.text}
-                onPress={() => setFullOpen(false)}
-              />
-            </View>
-            <View style={styles.modalImageWrap}>
-              <Image
-                source={
-                  Platform.OS === "web"
-                    ? fullUri
-                      ? { uri: fullUri }
-                      : undefined
-                    : imageSource(media.id, { reveal: message.deleted })
-                }
-                style={styles.fullImage}
-                contentFit="contain"
-                transition={140}
-                cachePolicy="memory-disk"
-                onError={() => setError("The media could not be loaded.")}
-                accessibilityLabel={`${label} from ${senderLabel}`}
-              />
-            </View>
-            <AppText variant="micro" style={styles.modalFooter}>
-              {formatBytes(media.size_bytes)}
-              {media.width && media.height
-                ? ` · ${media.width} × ${media.height}`
-                : ""}
-            </AppText>
-          </View>
+              <View style={styles.modalImageWrap}>
+                <Image
+                  source={
+                    Platform.OS === "web"
+                      ? fullUri
+                        ? { uri: fullUri }
+                        : undefined
+                      : imageSource(media.id, { reveal: message.deleted })
+                  }
+                  style={styles.fullImage}
+                  contentFit="contain"
+                  transition={140}
+                  cachePolicy="memory-disk"
+                  onError={() => setError("The media could not be loaded.")}
+                  accessibilityLabel={`${label} from ${senderLabel}`}
+                />
+              </View>
+              <AppText variant="micro" style={styles.modalFooter}>
+                {formatBytes(media.size_bytes)}
+                {media.width && media.height
+                  ? ` · ${media.width} × ${media.height}`
+                  : ""}
+              </AppText>
+            </Animated.View>
+          </Animated.View>
         </Modal>
       ) : null}
     </>
@@ -445,6 +494,7 @@ const styles = StyleSheet.create({
   },
   fileBody: { flex: 1, minWidth: 0, gap: 1 },
   modal: { flex: 1, backgroundColor: colors.sunk, paddingTop: 44 },
+  viewerContent: { flex: 1 },
   modalBar: {
     flexDirection: "row",
     alignItems: "center",

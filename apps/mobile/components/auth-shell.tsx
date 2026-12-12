@@ -13,6 +13,7 @@ import { useKeyboardInset } from "@/lib/use-keyboard";
 import { colors, fonts } from "@/lib/theme";
 import { Screen } from "./ui/screen";
 import { AppText } from "./ui/app-text";
+import { Reveal } from "./ui/reveal";
 import { Rule } from "./ui/rule";
 import { LanguageSwitcher } from "./language-picker";
 
@@ -56,7 +57,7 @@ export function AuthShell({
           keyboardDismissMode="interactive"
           showsVerticalScrollIndicator={false}
         >
-          <View>
+          <Reveal>
             <AppText variant="display" style={styles.wordmark}>
               ppipac
             </AppText>
@@ -65,9 +66,9 @@ export function AuthShell({
                 {t("common.appTagline")}
               </AppText>
             ) : null}
-          </View>
+          </Reveal>
 
-          <View style={styles.form}>
+          <Reveal delay={40} style={styles.form}>
             <Rule />
             <View style={styles.formInner}>
               <AppText variant="title" style={styles.title}>
@@ -80,16 +81,16 @@ export function AuthShell({
               ) : null}
               <View style={styles.fields}>{children}</View>
             </View>
-          </View>
+          </Reveal>
 
           {aside ? (
-            <View style={styles.aside}>
+            <Reveal delay={80} style={styles.aside}>
               <Rule />
               <View style={styles.asideInner}>{aside}</View>
-            </View>
+            </Reveal>
           ) : null}
 
-          <View style={styles.footer}>
+          <Reveal delay={120} style={styles.footer}>
             <AppText variant="micro">
               {t("common.noCloudAccount")} {t("common.noTelemetry")}{" "}
               {t("common.yourServer")}
@@ -100,7 +101,7 @@ export function AuthShell({
                 {serverUrl}
               </AppText>
             ) : null}
-          </View>
+          </Reveal>
         </ScrollView>
       </KeyboardAvoidingView>
     </Screen>

@@ -13,6 +13,8 @@ import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
+import { PressableScale } from "@/components/ui/pressable-scale";
+import { Reveal } from "@/components/ui/reveal";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError } from "@/lib/api";
@@ -364,11 +366,16 @@ export default function AccountsScreen() {
           {accounts.length === 0 ? (
             <AppText variant="meta">No apps connected.</AppText>
           ) : (
-            accounts.map((account) => {
+            accounts.map((account, index) => {
               const working = busy?.startsWith(account.id) ?? false;
               const connected = account.status === "connected";
               return (
-                <View key={account.id} style={styles.account}>
+                <Reveal
+                  key={account.id}
+                  delay={Math.min(index, 4) * 35}
+                  distance={6}
+                  style={styles.account}
+                >
                   <View style={styles.accountTop}>
                     <View
                       style={[styles.dot, { backgroundColor: statusTone(account.status) }]}
@@ -412,7 +419,7 @@ export default function AccountsScreen() {
                       {working ? "Working…" : "Delete"}
                     </TextButton>
                   </View>
-                </View>
+                </Reveal>
               );
             })
           )}
@@ -435,7 +442,11 @@ export default function AccountsScreen() {
 
           {selected && selectedInfo ? (
             loginAccount ? (
-              <View style={styles.form}>
+              <Reveal
+                key={`login-${loginAccount.id}`}
+                style={styles.form}
+                distance={6}
+              >
                 <AppText variant="section">
                   {login.phase === "password"
                     ? t("connections.login.password")
@@ -450,7 +461,7 @@ export default function AccountsScreen() {
                 ) : null}
 
                 {loginAcceptsInput(login) ? (
-                  <View style={styles.loginForm}>
+                  <Reveal style={styles.loginForm} distance={4}>
                     <Field
                       label={
                         login.phase === "password"
@@ -471,7 +482,7 @@ export default function AccountsScreen() {
                     >
                       {t("connections.login.verify")}
                     </Button>
-                  </View>
+                  </Reveal>
                 ) : (
                   <Button
                     variant="signal"
@@ -493,9 +504,9 @@ export default function AccountsScreen() {
                 >
                   {t("connections.login.cancel")}
                 </TextButton>
-              </View>
+              </Reveal>
             ) : (
-              <View style={styles.form}>
+              <Reveal key={`source-${selected}`} style={styles.form} distance={6}>
                 <AppText variant="section">{selectedInfo.label}</AppText>
 
                 {fields.map((field) => (
@@ -551,7 +562,7 @@ export default function AccountsScreen() {
                 >
                   {t("connections.login.cancel")}
                 </TextButton>
-              </View>
+              </Reveal>
             )
           ) : null}
         </Section>
@@ -578,11 +589,12 @@ function SourceButton({
   onPress: () => void;
 }) {
   return (
-    <Pressable
+    <PressableScale
       onPress={onPress}
       accessibilityRole="button"
       accessibilityState={{ selected: active }}
       accessibilityLabel={`${active ? "Cancel" : "Add"} ${info?.label ?? sourceLabel(source)}`}
+      containerStyle={styles.sourceButtonWrap}
       style={({ pressed }) => [
         styles.sourceButton,
         active ? styles.sourceButtonActive : null,
@@ -596,7 +608,7 @@ function SourceButton({
       >
         {info?.label ?? sourceLabel(source)}
       </AppText>
-    </Pressable>
+    </PressableScale>
   );
 }
 
@@ -656,9 +668,9 @@ const styles = StyleSheet.create({
   dot: { width: 7, height: 7, borderRadius: 4, marginTop: 5 },
   actions: { flexDirection: "row", gap: 18, alignItems: "center" },
   sourceGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  sourceButtonWrap: { width: "48%", flexGrow: 1 },
   sourceButton: {
-    width: "48%",
-    flexGrow: 1,
+    width: "100%",
     minHeight: 52,
     justifyContent: "center",
     paddingHorizontal: 14,
