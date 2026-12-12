@@ -5561,11 +5561,23 @@ async fn handle_bridge_message(
     let user_id = user.id;
     let chat = upsert_chat_event(storage, &event.chat, context).await?;
 
-    if storage
+    if let Some(existing) = storage
         .find_message_by_remote_id(chat.id, &event.message.remote_id)
         .await?
-        .is_some()
     {
+        // A history replay or a retried pending event can carry media for a
+        // message that was first stored while the upload failed. Upgrade the
+        // existing row instead of dropping the bytes.
+        if existing.media.is_none() {
+            if let Some(media) = event.message.media.as_ref() {
+                if storage.get_media(media.id).await?.is_none() {
+                    return Err(AppError::bad_request("message references unknown media"));
+                }
+                let updated = storage.set_message_media(existing.id, media.id).await?;
+                index_message(state, user_id, storage, &updated).await;
+                broadcast_message(state, user_id, "message.updated", &updated);
+            }
+        }
         return Ok(());
     }
 
@@ -8144,9 +8156,7 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
         let media_id = body["media"]["id"].as_str().expect("media id").to_owned();
-
-        // The bridge stored the message while the upload was still failing, so
-        // it has no media yet.
+        let media_value = body["media"].clone();
         let (status, body) = server
             .json(bridge_event(
                 &server,
@@ -8198,6 +8208,61 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         let messages = body["messages"].as_array().expect("messages");
         assert_eq!(messages[0]["media"]["id"], media_id);
+
+        // A later replay that already carries the media upgrades an existing
+        // row instead of being dropped as a duplicate.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-history-first",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Attach", "kind": "group"},
+                    "message": {
+                        "remote_id": "remote-history-1",
+                        "sender_remote_id": "bob@s.whatsapp.net",
+                        "sender_name": "Bob",
+                        "timestamp": "2026-12-02T18:02:00Z",
+                        "direction": "incoming",
+                        "kind": "image",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-history-media",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Attach", "kind": "group"},
+                    "message": {
+                        "remote_id": "remote-history-1",
+                        "sender_remote_id": "bob@s.whatsapp.net",
+                        "sender_name": "Bob",
+                        "timestamp": "2026-12-02T18:02:00Z",
+                        "direction": "incoming",
+                        "kind": "image",
+                        "media": media_value,
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server.json(get_request(&messages_uri, &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 2);
+        assert!(
+            messages
+                .iter()
+                .all(|message| message["media"]["id"] == media_id),
+            "{body}"
+        );
     }
 
     #[tokio::test]
