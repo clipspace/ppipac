@@ -628,6 +628,22 @@ export const api = {
     return `${getApiBaseUrl()}${API}/chats/${encodeURIComponent(chatId)}/avatar`;
   },
 
+  /** Register this phone's FCM token with the signed-in account. */
+  async registerPushToken(token: string): Promise<void> {
+    await requireClient().post(`${API}/push/tokens`, {
+      token,
+      platform: "android",
+    });
+  },
+
+  /** Stop notifications for this device, e.g. on sign-out. */
+  async unregisterPushToken(token: string): Promise<void> {
+    await requireClient().post(`${API}/push/tokens/unregister`, {
+      token,
+      platform: "android",
+    });
+  },
+
   /** Photos already stored in ppipac, for the attachment gallery. */
   async listGallery(limit = 60): Promise<MediaRef[]> {
     const response = await requireClient().get<{ media: MediaRef[] }>(

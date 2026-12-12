@@ -128,6 +128,11 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(snooze_chat).delete(unsnooze_chat),
         )
         .route("/search", get(search_messages))
+        .route(
+            "/push/tokens",
+            post(register_push_token).delete(unregister_push_token),
+        )
+        .route("/push/tokens/unregister", post(unregister_push_token))
         .route("/rules", get(list_rules).post(create_rule))
         .route("/rules/preview", post(preview_rules))
         .route("/rules/reorder", post(reorder_rules))
@@ -793,17 +798,195 @@ async fn preference_flag(state: &AppState, user_id: Uuid, key: &str, fallback: b
     }
 }
 
-/// Decide whether a user wants a push for this inbound message, then hand it
-/// to the relay without blocking message ingestion.
+#[derive(Debug, Deserialize)]
+pub(crate) struct PushTokenRequest {
+    token: String,
+    #[serde(default)]
+    platform: String,
+}
+
+/// Register this phone's FCM token for the signed-in account. Tokens live in
+/// the global database, so the server can notify even while the vault is locked.
+async fn register_push_token(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Json(request): Json<PushTokenRequest>,
+) -> Result<Json<Value>, AppError> {
+    if state.fcm.is_none() {
+        return Err(AppError::bad_request("push is not configured"));
+    }
+    state
+        .db
+        .register_push_token(session.user.id, &request.token, &request.platform)
+        .await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+/// Remove a token on sign-out so a shared phone stops receiving notifications.
+async fn unregister_push_token(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Json(request): Json<PushTokenRequest>,
+) -> Result<Json<Value>, AppError> {
+    state
+        .db
+        .remove_push_token(session.user.id, &request.token)
+        .await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+/// Title/body shared by live and locked-vault notifications.
+fn notification_text(
+    chat_title: &str,
+    sender_name: Option<&str>,
+    text: Option<&str>,
+    has_media: bool,
+) -> (String, String) {
+    let title = match sender_name.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) if chat_title.is_empty() => name.to_owned(),
+        Some(name) => format!("{name} · {chat_title}"),
+        None if chat_title.is_empty() => "ppipac".to_owned(),
+        None => chat_title.to_owned(),
+    };
+    let body = if let Some(value) = text.filter(|value| !value.trim().is_empty()) {
+        crate::notify::preview(Some(value))
+    } else if has_media {
+        "Sent an attachment".to_owned()
+    } else {
+        "New message".to_owned()
+    };
+    (title, body)
+}
+
+/// Decide whether this account wants a push for an inbound message, then hand
+/// it to the relay without blocking message ingestion.
 pub(crate) async fn notify_incoming(
     state: &AppState,
     user: &User,
+    chat_id: Uuid,
+    message_id: Uuid,
     chat_title: &str,
     sender_name: Option<&str>,
     text: Option<&str>,
     has_media: bool,
 ) {
-    if state.config.ntfy_topic.is_none() {
+    let (title, body) = notification_text(chat_title, sender_name, text, has_media);
+    deliver_push(
+        state,
+        user,
+        Some(chat_id),
+        Some(message_id),
+        title,
+        body,
+        text,
+    )
+    .await;
+}
+
+/// A message that arrived while the vault was locked: park it for replay and
+/// wake the phone now, because the text is still readable in the envelope.
+async fn queue_locked_event(
+    state: &AppState,
+    user: &User,
+    envelope: BridgeEventEnvelope,
+    context: EventContext,
+    scope_key: &str,
+) -> Result<Json<Value>, AppError> {
+    if envelope.kind != "message" {
+        // Edits, receipts, typing and presence only make sense against stored
+        // data; queueing them would just replay stale state later.
+        tracing::debug!(kind = %envelope.kind, "bridge event dropped while the vault is locked");
+        return Ok(Json(json!({"ok": true, "dropped": "locked"})));
+    }
+    let data = envelope.data.clone();
+    let event: MessageEvent = parse_event_data::<MessageEvent>(envelope.data, "message")?;
+    if event.message.historical {
+        return Ok(Json(json!({"ok": true, "dropped": "historical"})));
+    }
+    let chat_title = event.chat.title.clone();
+    let sender_name = event.message.sender_name.clone();
+    let text = event.message.text.clone();
+    let has_media = event.message.media.is_some();
+    let incoming = event.message.direction == Direction::Incoming;
+    state
+        .local
+        .push_bridge(
+            user.id,
+            crate::local::PendingBridgeMessage {
+                data,
+                source: context.source,
+                account_id: context.account_id,
+            },
+        )
+        .await;
+    if incoming {
+        let (title, body) = notification_text(
+            &chat_title,
+            sender_name.as_deref(),
+            text.as_deref(),
+            has_media,
+        );
+        deliver_push(state, user, None, None, title, body, text.as_deref()).await;
+    }
+    let _ = state
+        .db
+        .record_bridge_event(scope_key, &envelope.event_id, user.id)
+        .await?;
+    Ok(Json(json!({"ok": true, "queued": true})))
+}
+
+/// Replay messages that arrived while the vault was locked. The phone already
+/// saw a notification, so `notify` is off to avoid a second banner.
+pub(crate) async fn flush_pending_bridge(state: &AppState, user: &User) {
+    let queued = state.local.take_bridge(user.id).await;
+    if queued.is_empty() {
+        return;
+    }
+    let Ok(storage) = state.storage_for(user).await else {
+        for item in queued {
+            state.local.push_bridge(user.id, item).await;
+        }
+        return;
+    };
+    for item in queued {
+        let context = EventContext {
+            source: item.source,
+            account_id: item.account_id,
+        };
+        let event = match serde_json::from_value::<MessageEvent>(item.data.clone()) {
+            Ok(event) => event,
+            Err(error) => {
+                tracing::warn!(%error, "queued bridge message no longer parses");
+                continue;
+            }
+        };
+        if let Err(error) =
+            handle_bridge_message(state, &storage, user, event, context, false).await
+        {
+            tracing::debug!(
+                code = error.code(),
+                "could not replay a queued bridge message"
+            );
+            state.local.push_bridge(user.id, item).await;
+            break;
+        }
+    }
+}
+
+/// One notification to ntfy and every registered phone, after
+/// `notifications.mode` says the account wants it.
+async fn deliver_push(
+    state: &AppState,
+    user: &User,
+    chat_id: Option<Uuid>,
+    message_id: Option<Uuid>,
+    title: String,
+    body: String,
+    text: Option<&str>,
+) {
+    let ntfy = state.config.ntfy_topic.is_some();
+    let fcm = state.fcm.as_ref();
+    if !ntfy && fcm.is_none() {
         return;
     }
     let mode = match state.db.user_preferences(user.id).await {
@@ -827,20 +1010,47 @@ pub(crate) async fn notify_incoming(
         }
     }
 
-    let title = match sender_name.map(str::trim).filter(|name| !name.is_empty()) {
-        Some(name) if chat_title.is_empty() => name.to_owned(),
-        Some(name) => format!("{name} · {chat_title}"),
-        None if chat_title.is_empty() => "ppipac".to_owned(),
-        None => chat_title.to_owned(),
+    if ntfy {
+        crate::notify::spawn(state.config.clone(), title.clone(), body.clone());
+    }
+    let Some(fcm) = fcm else {
+        return;
     };
-    let body = if let Some(value) = text.filter(|value| !value.trim().is_empty()) {
-        crate::notify::preview(Some(value))
-    } else if has_media {
-        "Sent an attachment".to_owned()
-    } else {
-        "New message".to_owned()
+    let db = state.db.clone();
+    let user_id = user.id;
+    let tokens = match db.list_push_tokens(user_id).await {
+        Ok(tokens) => tokens,
+        Err(error) => {
+            tracing::debug!(code = error.code(), "could not read push tokens");
+            return;
+        }
     };
-    crate::notify::spawn(state.config.clone(), title, body);
+    if tokens.is_empty() {
+        return;
+    }
+    let fcm = Arc::clone(fcm);
+    let chat = chat_id.map(|id| id.to_string());
+    let message = message_id.map(|id| id.to_string());
+    tokio::spawn(async move {
+        let mut dead = Vec::new();
+        for token in tokens {
+            match fcm
+                .send(&token, &title, &body, chat.as_deref(), message.as_deref())
+                .await
+            {
+                Ok(()) => {}
+                Err(crate::push::PushError::InvalidToken) => dead.push(token),
+                Err(error) => {
+                    tracing::debug!(%error, "FCM notification failed");
+                }
+            }
+        }
+        if !dead.is_empty() {
+            if let Err(error) = db.prune_push_tokens(user_id, &dead).await {
+                tracing::debug!(code = error.code(), "could not prune dead push tokens");
+            }
+        }
+    });
 }
 
 async fn get_preferences(
@@ -4990,7 +5200,16 @@ async fn bridge_events(
         return Ok(Json(json!({"ok": true, "duplicate": true})));
     }
 
-    let storage = state.storage_for(&user).await?;
+    let storage = match state.storage_for(&user).await {
+        Ok(storage) => storage,
+        // A locked vault cannot decrypt or store anything, but an incoming
+        // message should still wake the phone. Keep it in memory and replay
+        // it once the account unlocks.
+        Err(error) if error.code() == "locked" => {
+            return queue_locked_event(&state, &user, envelope, context, &scope_key).await;
+        }
+        Err(error) => return Err(error),
+    };
     let user_id = user.id;
 
     match envelope.kind.as_str() {
@@ -5120,7 +5339,7 @@ async fn bridge_events(
         }
         "message" => {
             let data = parse_event_data::<MessageEvent>(envelope.data, "message")?;
-            handle_bridge_message(&state, &storage, &user, data, context).await?;
+            handle_bridge_message(&state, &storage, &user, data, context, true).await?;
         }
         "message_update" => {
             let data = parse_event_data::<MessageUpdateEvent>(envelope.data, "message_update")?;
@@ -5238,10 +5457,11 @@ struct ConnectionEvent {
 
 async fn handle_bridge_message(
     state: &AppState,
-    storage: &UserStorage,
+    storage: &Arc<UserStorage>,
     user: &User,
     event: MessageEvent,
     context: EventContext,
+    notify: bool,
 ) -> Result<(), AppError> {
     let user_id = user.id;
     let chat = upsert_chat_event(storage, &event.chat, context).await?;
@@ -5357,7 +5577,7 @@ async fn handle_bridge_message(
     let chat = load_chat(storage, chat.id).await?;
     broadcast_chat(state, storage, user_id, chat.clone()).await?;
 
-    if message.direction == Direction::Incoming {
+    if notify && message.direction == Direction::Incoming {
         let sender_name = message
             .raw_metadata
             .as_ref()
@@ -5366,6 +5586,8 @@ async fn handle_bridge_message(
         notify_incoming(
             state,
             user,
+            chat.id,
+            message.id,
             &chat.title,
             sender_name,
             message.text.as_deref(),
@@ -11937,7 +12159,12 @@ mod tests {
                 Some(&server.state.config.bridge_token),
             ))
             .await;
-        assert_eq!(status, StatusCode::LOCKED, "{body}");
+        // A message is parked in memory for replay rather than rejected: the
+        // phone still gets a notification and the bridge has nothing to retry.
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["queued"], true, "{body}");
+        // Nothing was written while the vault was locked.
+        assert!(server.state.storage_for(&user).await.is_err());
     }
 
     /* Snooze, scheduled messages, reminders                                 */
@@ -12236,6 +12463,76 @@ mod tests {
             .messages;
         assert_eq!(messages[0].id, id);
         assert_eq!(messages[0].text.as_deref(), Some("wait for the key"));
+    }
+
+    #[tokio::test]
+    async fn a_locked_vault_queues_and_replays_a_bridge_message() {
+        let server = TestServer::new().await;
+        let (token, user, key) = register_encrypted(&server, "zoe").await;
+        let dek = crypto::b64_encode(key.as_bytes());
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/unlock",
+                &json!({"dek_b64": dek}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/lock",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // The vault cannot open, so the event is parked instead of rejected
+        // and the bridge must not retry it forever.
+        let event = message_event(user.id, "wa-chat-locked", "wa-msg-locked", "while away");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/internal/bridge/events",
+                &event,
+                Some(&server.state.config.bridge_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["queued"], true, "{body}");
+
+        // Unlock replays the queue into the freshly opened storage.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/unlock",
+                &json!({"dek_b64": dek}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let mut replay = None;
+        for _ in 0..100 {
+            if let Ok(Some(chat)) = storage
+                .get_chat_by_remote_id_scoped("wa-chat-locked", None)
+                .await
+            {
+                let page = storage
+                    .list_messages(chat.id, None, 10, false, None)
+                    .await
+                    .expect("messages");
+                if !page.messages.is_empty() {
+                    replay = Some(page.messages);
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let messages = replay.expect("queued message was replayed after unlock");
+        assert_eq!(messages[0].text.as_deref(), Some("while away"));
     }
 
     #[tokio::test]

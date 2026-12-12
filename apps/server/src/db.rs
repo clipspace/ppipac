@@ -360,6 +360,85 @@ impl Database {
             .collect()
     }
 
+    /// Register (or refresh) a phone's FCM token for this account. A token
+    /// belongs to one account at a time: signing into another account on the
+    /// same phone must move it, not start sending both accounts' messages.
+    pub async fn register_push_token(
+        &self,
+        user_id: Uuid,
+        token: &str,
+        platform: &str,
+    ) -> Result<(), AppError> {
+        let token = token.trim();
+        if token.is_empty() || token.len() > 4096 {
+            return Err(AppError::bad_request("invalid push token"));
+        }
+        let platform = match platform.trim() {
+            "" => "android",
+            value => value,
+        };
+        let now = now_ms();
+        let user = user_id.to_string();
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM push_tokens WHERE token = ? AND user_id <> ?")
+            .bind(token)
+            .bind(&user)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO push_tokens (user_id, token, platform, created_at, last_seen) \
+             VALUES (?, ?, ?, ?, ?) \
+             ON CONFLICT(user_id, token) DO UPDATE SET platform = excluded.platform, \
+             last_seen = excluded.last_seen",
+        )
+        .bind(&user)
+        .bind(token)
+        .bind(platform)
+        .bind(now)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn remove_push_token(&self, user_id: Uuid, token: &str) -> Result<(), AppError> {
+        sqlx::query("DELETE FROM push_tokens WHERE user_id = ? AND token = ?")
+            .bind(user_id.to_string())
+            .bind(token.trim())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Tokens to notify for one account. Readable even while the vault is
+    /// locked, which is exactly when a native notification matters.
+    pub async fn list_push_tokens(&self, user_id: Uuid) -> Result<Vec<String>, AppError> {
+        let rows =
+            sqlx::query("SELECT token FROM push_tokens WHERE user_id = ? ORDER BY last_seen DESC")
+                .bind(user_id.to_string())
+                .fetch_all(&self.pool)
+                .await?;
+        rows.iter().map(|row| Ok(row.try_get("token")?)).collect()
+    }
+
+    /// Drop registrations FCM reported as dead.
+    pub async fn prune_push_tokens(
+        &self,
+        user_id: Uuid,
+        tokens: &[String],
+    ) -> Result<(), AppError> {
+        let user = user_id.to_string();
+        for token in tokens {
+            sqlx::query("DELETE FROM push_tokens WHERE user_id = ? AND token = ?")
+                .bind(&user)
+                .bind(token)
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
+    }
+
     /// Upsert a validated batch in one transaction, so a partial write can
     /// never leave the settings screen half-applied.
     pub async fn set_user_preferences(
@@ -1868,6 +1947,17 @@ const SERVER_SCHEMA: &[&str] = &[
         value TEXT NOT NULL,
         PRIMARY KEY(user_id, key)
     )",
+    // Native push registrations live in the global DB, not the per-user vault,
+    // because a locked vault must still be able to wake the phone.
+    "CREATE TABLE IF NOT EXISTS push_tokens (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        token TEXT NOT NULL,
+        platform TEXT NOT NULL DEFAULT 'android',
+        created_at INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL,
+        PRIMARY KEY(user_id, token)
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_push_tokens_token ON push_tokens(token)",
     "CREATE TABLE IF NOT EXISTS scheduled_messages (
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

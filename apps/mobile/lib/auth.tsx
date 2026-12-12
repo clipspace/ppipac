@@ -35,6 +35,7 @@ import type {
 
 import { api, setApiBaseUrl, setApiStatusHandlers, setApiToken } from "./api";
 import { success, warn } from "./haptics";
+import { unregisterPushToken } from "./push";
 import {
   MAX_PIN_ATTEMPTS,
   QuickUnlockError,
@@ -657,6 +658,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [lockLocally]);
 
   const logout = useCallback(async () => {
+    try {
+      await unregisterPushToken();
+    } catch {
+      // The device may not have registered at all.
+    }
     try {
       await api.logout();
     } catch {

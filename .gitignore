@@ -20,6 +20,10 @@ apps/server/data/
 *.db-shm
 *.db-wal
 
+# Firebase (service account key + Android config)
+deploy/firebase/
+apps/mobile/google-services.json
+
 # OS / editor
 .DS_Store
 .idea/

@@ -72,15 +72,42 @@ pub struct PendingMutation {
     pub action: LocalMutationAction,
 }
 
+/// An inbound bridge message whose account was locked. It cannot be decrypted
+/// or stored yet, so the raw event waits in memory and is replayed on unlock.
+/// The phone is notified right away; the words never touch the disk.
+#[derive(Debug, Clone)]
+pub struct PendingBridgeMessage {
+    pub data: serde_json::Value,
+    pub source: Source,
+    pub account_id: Option<Uuid>,
+}
+
 /// In-memory queue of copies for users whose vault is locked. At-least-once:
 /// insertion deduplicates by `remote_id`, so a replay cannot double-post.
 #[derive(Debug, Default)]
 pub struct LocalQueue {
     pending: Mutex<HashMap<Uuid, Vec<PendingLocal>>>,
     mutations: Mutex<HashMap<Uuid, Vec<PendingMutation>>>,
+    bridge: Mutex<HashMap<Uuid, Vec<PendingBridgeMessage>>>,
 }
 
 impl LocalQueue {
+    /// Hold one inbound bridge message for a locked vault. Bounded like the
+    /// local queue: a very long offline stretch drops the oldest context
+    /// rather than eating the heap.
+    pub async fn push_bridge(&self, user_id: Uuid, item: PendingBridgeMessage) {
+        let mut bridge = self.bridge.lock().await;
+        let entries = bridge.entry(user_id).or_default();
+        if entries.len() < 500 {
+            entries.push(item);
+        }
+    }
+
+    pub async fn take_bridge(&self, user_id: Uuid) -> Vec<PendingBridgeMessage> {
+        let mut bridge = self.bridge.lock().await;
+        bridge.remove(&user_id).unwrap_or_default()
+    }
+
     pub async fn push(&self, user_id: Uuid, item: PendingLocal) {
         let mut pending = self.pending.lock().await;
         let entries = pending.entry(user_id).or_default();
@@ -315,6 +342,7 @@ async fn deliver_to_storage(
         .await?;
     crate::api::index_message(state, user.id, storage, &copy).await;
     crate::api::broadcast_message_event(state, user.id, "message.new", &copy);
+    let chat_id = chat.id;
     if let Err(error) = crate::api::broadcast_chat_update(state, storage, user.id, chat).await {
         tracing::debug!(code = error.code(), "could not broadcast a local chat");
     }
@@ -328,6 +356,8 @@ async fn deliver_to_storage(
     crate::api::notify_incoming(
         state,
         user,
+        chat_id,
+        copy.id,
         chat_title,
         Some(&pending.sender_name),
         pending.text.as_deref(),
