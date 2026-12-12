@@ -3804,14 +3804,20 @@ async fn react_message(
         return Err(AppError::bad_request("invalid emoji"));
     }
     let user_id = session.user.id.to_string();
-    let already_reacted = message
+    // WhatsApp keeps one reaction per person: picking a new emoji replaces the
+    // old one. Keep the latest so a legacy row with several emojis converges.
+    let previous = message
         .reactions
         .iter()
-        .any(|reaction| reaction.sender_id == user_id && reaction.emoji == emoji);
+        .find(|reaction| reaction.sender_id == user_id)
+        .cloned();
+    let already_reacted = previous
+        .as_ref()
+        .is_some_and(|reaction| reaction.emoji == emoji);
     let remove = input.remove.unwrap_or(already_reacted);
 
     let mut reactions = message.reactions;
-    reactions.retain(|reaction| !(reaction.sender_id == user_id && reaction.emoji == emoji));
+    reactions.retain(|reaction| reaction.sender_id != user_id);
     if !remove {
         reactions.push(crate::models::Reaction {
             emoji: emoji.to_owned(),
@@ -3829,6 +3835,44 @@ async fn react_message(
     if !local {
         if let Some(remote_id) = chat.remote_id.as_deref() {
             if let Some(message_remote_id) = storage.get_remote_id(message.id).await? {
+                // WhatsApp stores one reaction per sender, so switching emoji
+                // means removing the old one first; otherwise the recipient
+                // keeps seeing the previous chip next to the new one.
+                let previous_emoji = previous
+                    .as_ref()
+                    .map(|reaction| reaction.emoji.as_str())
+                    .filter(|previous| *previous != emoji);
+                if !remove {
+                    if let Some(previous_emoji) = previous_emoji {
+                        let result = if let Some(account) = account.as_ref() {
+                            state
+                                .bridge_for(source)
+                                .react_account(
+                                    account.id,
+                                    remote_id,
+                                    &message_remote_id,
+                                    previous_emoji,
+                                    true,
+                                )
+                                .await
+                        } else {
+                            state
+                                .bridge
+                                .react(
+                                    session.user.id,
+                                    remote_id,
+                                    &message_remote_id,
+                                    previous_emoji,
+                                    true,
+                                )
+                                .await
+                        };
+                        if let Err(error) = result {
+                            let error: AppError = error.into();
+                            tracing::debug!(code = error.code(), "bridge reaction removal failed");
+                        }
+                    }
+                }
                 let result = if let Some(account) = account.as_ref() {
                     state
                         .bridge_for(source)
@@ -5317,20 +5361,11 @@ async fn handle_reaction(
     }
 
     let mut reactions = message.reactions;
-    // WhatsApp removes a reaction by sending an empty emoji; the bridge cannot
-    // know which emoji was previously set, so a removal with no emoji clears
-    // every reaction from that sender. A removal that names the emoji (local
-    // toggle or an account bridge echoing a delete) only drops that one.
-    let remove_all_for_sender = event.remove && event.emoji.is_empty();
-    reactions.retain(|reaction| {
-        if reaction.sender_id != sender_id {
-            return true;
-        }
-        if remove_all_for_sender {
-            return false;
-        }
-        reaction.emoji != event.emoji
-    });
+    // WhatsApp keeps one reaction per person. An add from a sender replaces
+    // whatever they had before (the wire sends no removal for the old emoji),
+    // and an empty emoji is WhatsApp's "remove" form. Either way, drop the
+    // sender's rows first so one person can never end up with two chips.
+    reactions.retain(|reaction| reaction.sender_id != sender_id);
     if !event.remove {
         reactions.push(crate::models::Reaction {
             emoji: event.emoji,
@@ -10341,7 +10376,8 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(body["reactions"].as_array().unwrap().is_empty(), "{body}");
 
-        // A different emoji from the same user is independent.
+        // A different emoji from the same user replaces the first one, as in
+        // WhatsApp; one person never has two chips.
         let (status, body) = server
             .json(json_request(
                 Method::POST,
@@ -10360,7 +10396,9 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["reactions"].as_array().unwrap().len(), 2, "{body}");
+        let reactions = body["reactions"].as_array().unwrap();
+        assert_eq!(reactions.len(), 1, "{body}");
+        assert_eq!(reactions[0]["emoji"], "🔥", "{body}");
     }
 
     #[tokio::test]
@@ -11013,7 +11051,10 @@ mod tests {
             assert_eq!(status, StatusCode::OK, "{body}");
         }
         let stored = load_message(&storage, message.id).await.expect("message");
-        assert_eq!(stored.reactions.len(), 3, "{:?}", stored.reactions);
+        // The friend's second emoji replaced the first: one reaction per person.
+        assert_eq!(stored.reactions.len(), 2, "{:?}", stored.reactions);
+        assert_eq!(stored.reactions[0].sender_id, "friend@example");
+        assert_eq!(stored.reactions[0].emoji, "🔥");
 
         // WhatsApp un-reacts with an empty emoji: drop all of that sender's
         // reactions, leave everyone else alone.

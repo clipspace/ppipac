@@ -602,7 +602,9 @@ async fn apply_mutation(
         LocalMutationAction::React { emoji, remove } => {
             let actor = pending.actor_id.to_string();
             let mut reactions = message.reactions.clone();
-            reactions.retain(|reaction| !(reaction.sender_id == actor && reaction.emoji == *emoji));
+            // One reaction per person, as in WhatsApp: a new emoji replaces
+            // the old one and a removal clears the sender's only chip.
+            reactions.retain(|reaction| reaction.sender_id != actor);
             if !remove {
                 reactions.push(crate::models::Reaction {
                     emoji: emoji.clone(),

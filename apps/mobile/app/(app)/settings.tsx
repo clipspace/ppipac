@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import {
   Alert,
   Linking,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -57,6 +58,7 @@ import {
 } from "@/lib/quick-unlock";
 import { readLastSyncedAt } from "@/lib/settings";
 import { useAccounts } from "@/lib/use-beta";
+import { useKeyboardInset } from "@/lib/use-keyboard";
 import { colors, fonts } from "@/lib/theme";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -174,6 +176,8 @@ export default function SettingsScreen() {
   const { t } = useI18n();
   const router = useRouter();
   const { accounts } = useAccounts();
+  /** Android needs the IME height by hand; see `useKeyboardInset`. */
+  const keyboardInset = useKeyboardInset();
   const [lastSynced, setLastSynced] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [preferences, setPreferences] = useState<UserPreferences | null>(null);
@@ -564,7 +568,15 @@ export default function SettingsScreen() {
       <Rule />
 
       <ScrollView
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[
+          styles.content,
+          // Edge-to-edge Android does not resize for the IME, so pad the
+          // content to keep the auto-lock field and its −/+ buttons above
+          // the keys.
+          Platform.OS === "android" && keyboardInset > 0
+            ? { paddingBottom: 40 + keyboardInset }
+            : null,
+        ]}
         showsVerticalScrollIndicator={false}
       >
         {preferencesUnavailable ? null : (

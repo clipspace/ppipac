@@ -33,6 +33,7 @@ import {
 } from "@/lib/phone";
 import { readWhatsAppStatusOnce, useRealtime } from "@/lib/realtime";
 import { colors, fonts } from "@/lib/theme";
+import { useKeyboardInset } from "@/lib/use-keyboard";
 
 function statusWord(status: WhatsAppStatus | null): string {
   switch (status?.state) {
@@ -68,6 +69,8 @@ export default function ConnectScreen() {
   const [countryQuery, setCountryQuery] = useState("");
   // The QR is a fallback, like "forgot password": hidden until asked for.
   const [showQr, setShowQr] = useState(false);
+  /** Android edge-to-edge does not resize for the IME; see `useKeyboardInset`. */
+  const keyboardInset = useKeyboardInset();
 
   const {
     whatsapp,
@@ -240,7 +243,12 @@ export default function ConnectScreen() {
       <Rule />
 
       <ScrollView
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[
+          styles.content,
+          // The phone field and "Show code" sit at the bottom of the form; with
+          // the keyboard up a plain ScrollView still ends under the keys.
+          { paddingBottom: styles.content.paddingBottom + keyboardInset },
+        ]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >

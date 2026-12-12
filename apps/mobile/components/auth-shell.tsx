@@ -9,6 +9,7 @@ import {
 
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
+import { useKeyboardInset } from "@/lib/use-keyboard";
 import { colors, fonts } from "@/lib/theme";
 import { Screen } from "./ui/screen";
 import { AppText } from "./ui/app-text";
@@ -30,15 +31,27 @@ export function AuthShell({
 }) {
   const { serverUrl } = useAuth();
   const { t } = useI18n();
+  /** Android IME height; see lib/use-keyboard.ts. */
+  const keyboardInset = useKeyboardInset();
 
   return (
     <Screen edges={["top", "bottom"]}>
       <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        style={[
+          styles.flex,
+          Platform.OS === "android" && keyboardInset > 0
+            ? { paddingBottom: keyboardInset }
+            : null,
+        ]}
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
         <ScrollView
-          contentContainerStyle={styles.content}
+          contentContainerStyle={[
+            styles.content,
+            Platform.OS === "android" && keyboardInset > 0
+              ? { paddingBottom: 28 + keyboardInset }
+              : null,
+          ]}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="interactive"
           showsVerticalScrollIndicator={false}

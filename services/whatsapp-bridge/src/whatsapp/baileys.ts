@@ -1646,6 +1646,12 @@ class BaileysSession implements WhatsAppSession {
     }
 
     const kind = messageKindFromContent(content);
+    // Anything the bridge cannot render (encrypted reactions, edits and
+    // comments, poll votes, sender-key envelopes) still arrives in
+    // `messages.upsert` before Baileys decodes the add-on. Storing it leaves an
+    // empty "System notice" bubble, so skip it here; the history importer has
+    // always done the same.
+    if (kind === "system") return null;
     const text = extractText(content);
     const replyTo = extractReplyTo(content);
     const mediaInfo = extractMediaInfo(content);

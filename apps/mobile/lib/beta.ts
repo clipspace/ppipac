@@ -1169,8 +1169,9 @@ export function threadReplies(messages: BetaMessage[], threadId: string): BetaMe
 }
 
 /**
- * Toggle one emoji for one user. Used for optimistic reaction updates; the
- * server response replaces the optimistic list afterwards.
+ * Toggle one emoji for one user. WhatsApp keeps a single reaction per person,
+ * so a new emoji replaces the previous one; the server response replaces the
+ * optimistic list afterwards.
  */
 export function toggleReaction(
   reactions: Reaction[],
@@ -1178,15 +1179,14 @@ export function toggleReaction(
   userId: string,
   at = new Date().toISOString(),
 ): Reaction[] {
-  const mine = reactions.find(
-    (reaction) => reaction.sender_id === userId && reaction.emoji === emoji,
-  );
-  if (mine) {
-    return reactions.filter(
-      (reaction) => !(reaction.sender_id === userId && reaction.emoji === emoji),
-    );
+  const mine = reactions.find((reaction) => reaction.sender_id === userId);
+  if (mine?.emoji === emoji) {
+    return reactions.filter((reaction) => reaction.sender_id !== userId);
   }
-  return [...reactions, { emoji, sender_id: userId, timestamp: at }];
+  return [
+    ...reactions.filter((reaction) => reaction.sender_id !== userId),
+    { emoji, sender_id: userId, timestamp: at },
+  ];
 }
 
 export interface ReactionGroup {
@@ -1201,8 +1201,17 @@ export function groupReactions(
   userId?: string | null,
   names: Record<string, string> = {},
 ): ReactionGroup[] {
-  const groups = new Map<string, ReactionGroup>();
+  // One reaction per person; a cached row written before that rule may still
+  // carry several emojis from the same sender, so keep their newest one.
+  const latest = new Map<string, Reaction>();
   for (const reaction of reactions) {
+    const previous = latest.get(reaction.sender_id);
+    if (!previous || reaction.timestamp >= previous.timestamp) {
+      latest.set(reaction.sender_id, reaction);
+    }
+  }
+  const groups = new Map<string, ReactionGroup>();
+  for (const reaction of latest.values()) {
     const group = groups.get(reaction.emoji) ?? {
       emoji: reaction.emoji,
       count: 0,

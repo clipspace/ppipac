@@ -14,7 +14,9 @@ import { api, describeError } from "@/lib/api";
 import { formatRelativeTime } from "@/lib/format";
 import { colors, fonts, layout } from "@/lib/theme";
 import type { BetaMessage, SearchResponse } from "@/lib/types";
+import { useKeyboardInset } from "@/lib/use-keyboard";
 
+const LIST_PADDING_BOTTOM = 24;
 const SNIPPET_START = "\u0001";
 const SNIPPET_END = "\u0002";
 
@@ -100,6 +102,7 @@ function ResultRow({
 
 export default function SearchScreen() {
   const router = useRouter();
+  const keyboardInset = useKeyboardInset();
   const [query, setQuery] = useState("");
   const [response, setResponse] = useState<SearchResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -314,7 +317,15 @@ export default function SearchScreen() {
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={styles.list}
+        // Edge-to-edge Android does not shrink for the IME, so the last results
+        // would sit under the keys; pad by its height. iOS and a closed
+        // keyboard keep the inset at 0, so the style is unchanged there.
+        contentContainerStyle={[
+          styles.list,
+          keyboardInset > 0
+            ? { paddingBottom: LIST_PADDING_BOTTOM + keyboardInset }
+            : null,
+        ]}
         accessibilityLabel="Message search results"
       />
     </Screen>
@@ -353,7 +364,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: layout.screenPadding,
     paddingVertical: 10,
   },
-  list: { paddingBottom: 24 },
+  list: { paddingBottom: LIST_PADDING_BOTTOM },
   row: {
     flexDirection: "row",
     alignItems: "center",

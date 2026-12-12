@@ -28,6 +28,7 @@ import { IconButton, TextButton } from "./ui/button";
 import { Notice } from "./ui/notice";
 import { ScheduleSheet } from "./schedule-sheet";
 import type { BetaMessage, BetaMessageCreate } from "@/lib/types";
+import { useKeyboardInset } from "@/lib/use-keyboard";
 import { usePreferences } from "@/lib/use-preferences";
 
 interface ComposerProps {
@@ -76,6 +77,8 @@ export function Composer({
   onTextChange,
 }: ComposerProps) {
   const insets = useSafeAreaInsets();
+  /** Non-zero while Android's keyboard is up; the screen already pads for it. */
+  const keyboardInset = useKeyboardInset();
   const { t } = useI18n();
   const preferences = usePreferences();
   const voiceNotesAllowed = preferences["messaging.send_voice_notes"] !== false;
@@ -244,7 +247,9 @@ export function Composer({
     <View
       style={[
         styles.root,
-        { paddingBottom: Math.max(insets.bottom, 8) },
+        // While the keyboard is up the screen pads by its height, so the nav
+        // bar inset would just be a gap between the field and the keys.
+        { paddingBottom: keyboardInset > 0 ? 8 : Math.max(insets.bottom, 8) },
       ]}
     >
       <View style={styles.rule} />

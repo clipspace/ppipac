@@ -120,6 +120,27 @@ describe("content normalization", () => {
     expect(isReactionContent({ conversation: "😊" })).toBe(false);
     expect(isReactionContent(undefined)).toBe(false);
   });
+
+  it("marks unrenderable add-on envelopes as system so the live path skips them", () => {
+    // These reach `messages.upsert` before Baileys decrypts the add-on; the
+    // bridge drops `system` rows so they do not become empty bubbles.
+    for (const content of [
+      { encReactionMessage: { targetMessageKey: { id: "target" } } },
+      { secretEncryptedMessage: { targetMessageKey: { id: "target" } } },
+      { encCommentMessage: { targetMessageKey: { id: "target" } } },
+      { pollUpdateMessage: { pollCreationMessageKey: { id: "poll" } } },
+      {
+        senderKeyDistributionMessage: { groupId: "g" },
+        messageContextInfo: {},
+      },
+    ]) {
+      expect(messageKindFromContent(content)).toBe("system");
+    }
+    // Real content must keep its kind.
+    expect(messageKindFromContent({ conversation: "hi" })).toBe("text");
+    expect(messageKindFromContent({ imageMessage: {} })).toBe("image");
+    expect(messageKindFromContent({ pollCreationMessage: {} })).toBe("poll");
+  });
 });
 
 describe("timestamp and JID helpers", () => {

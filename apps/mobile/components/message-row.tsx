@@ -15,6 +15,7 @@ import Animated, {
 } from "react-native-reanimated";
 import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
 import { ephemeralLabel, groupReactions, supports } from "@/lib/beta";
+import { createDoubleTapDetector } from "@/lib/double-tap";
 import { deliveryLabel, formatTime, linkify, messageSnippet } from "@/lib/format";
 import { tapLight } from "@/lib/haptics";
 import { bubble, colors, fonts } from "@/lib/theme";
@@ -51,6 +52,8 @@ interface MessageRowProps {
   onClosePoll?: (message: BetaMessage) => void;
   onToggleReaction?: (message: BetaMessage, emoji: string) => void;
 }
+
+const QUICK_REACTION_EMOJI = "❤️";
 
 function ReplyAction({ progress }: { progress: SharedValue<number> }) {
   const style = useAnimatedStyle(() => ({
@@ -99,6 +102,16 @@ export const MessageRow = memo(function MessageRow({
   const outgoing = message.direction === "outgoing";
   const hidden = message.deleted && !message.text && !message.media;
   const canReply = supports(capabilities, "replies") && Boolean(onReply);
+  const canQuickReact =
+    supports(capabilities, "reactions") &&
+    Boolean(onToggleReaction) &&
+    !message.deleted;
+  /** WhatsApp's quick tap adds a heart and never removes one on a re-tap. */
+  const hearted = message.reactions.some(
+    (reaction) =>
+      reaction.sender_id === userId && reaction.emoji === QUICK_REACTION_EMOJI,
+  );
+  const doubleTapRef = useRef(createDoubleTapDetector());
   const showPoll = Boolean(message.poll) && !message.deleted;
   const fresh = Date.now() - new Date(message.timestamp).getTime() < 4_000;
   const appear = useSharedValue(fresh && !reduced ? 0 : 1);
@@ -115,6 +128,10 @@ export const MessageRow = memo(function MessageRow({
   }));
 
   if (message.kind === "system") {
+    // Old bridge builds stored encrypted add-ons as empty system rows. They
+    // cannot be rendered, and a blank "System notice" bubble is worse than
+    // nothing, so skip them (new rows are no longer stored at all).
+    if (!message.text) return null;
     return (
       <View style={styles.systemRow}>
         <View style={styles.systemRule} />
@@ -166,16 +183,34 @@ export const MessageRow = memo(function MessageRow({
       accessibilityRole="text"
       accessibilityLabel={composedLabel}
       accessibilityHint={
-        canReply
-          ? "Swipe right to reply. Long press for message actions."
-          : "Long press for message actions."
+        canQuickReact
+          ? canReply
+            ? "Use the React action to add a heart. Swipe right to reply. Long press for message actions."
+            : "Use the React action to add a heart. Long press for message actions."
+          : canReply
+            ? "Swipe right to reply. Long press for message actions."
+            : "Long press for message actions."
       }
       accessibilityActions={[
         ...(canReply ? [{ name: "activate", label: "Reply" }] : []),
+        ...(canQuickReact
+          ? [
+              {
+                name: "react",
+                label: hearted
+                  ? "Remove heart"
+                  : `React with ${QUICK_REACTION_EMOJI}`,
+              },
+            ]
+          : []),
         { name: "actions", label: "Message actions" },
       ]}
       onAccessibilityAction={(event) => {
         if (event.nativeEvent.actionName === "activate" && canReply) onReply(message);
+        if (event.nativeEvent.actionName === "react" && canQuickReact) {
+          tapLight();
+          onToggleReaction?.(message, QUICK_REACTION_EMOJI);
+        }
         if (event.nativeEvent.actionName === "actions") onActions(message);
       }}
       style={({ pressed }) => [
@@ -198,14 +233,34 @@ export const MessageRow = memo(function MessageRow({
           </AppText>
         ) : null}
 
-        <View
-          style={[
-            styles.bubble,
-            outgoing ? styles.bubbleOut : styles.bubbleIn,
-            tail ? (outgoing ? styles.tailOut : styles.tailIn) : null,
-            hasMedia ? styles.bubbleMedia : null,
-          ]}
+        <Pressable
+          accessible={false}
+          // Arm on touch-down: release-to-release timing missed the 300 ms
+          // window for slower taps. The detector then needs a second press.
+          onPressIn={
+            canQuickReact && !hearted
+              ? () => {
+                  if (!doubleTapRef.current.register(Date.now())) return;
+                  tapLight();
+                  onToggleReaction?.(message, QUICK_REACTION_EMOJI);
+                }
+              : undefined
+          }
+          onLongPress={() => {
+            // A long press must not leave a stale first tap armed.
+            doubleTapRef.current.reset();
+            onActions(message);
+          }}
+          delayLongPress={350}
         >
+          <View
+            style={[
+              styles.bubble,
+              outgoing ? styles.bubbleOut : styles.bubbleIn,
+              tail ? (outgoing ? styles.tailOut : styles.tailIn) : null,
+              hasMedia ? styles.bubbleMedia : null,
+            ]}
+          >
           {message.reply_to ? (
             <View style={styles.replyQuote}>
               <AppText variant="micro" color={colors.accent} style={styles.replyAuthor}>
@@ -400,6 +455,7 @@ export const MessageRow = memo(function MessageRow({
             </View>
           ) : null}
         </View>
+        </Pressable>
       </View>
     </Pressable>
   );
@@ -419,6 +475,11 @@ export const MessageRow = memo(function MessageRow({
           renderLeftActions={(progress) =>
             canReply ? <ReplyAction progress={progress} /> : null
           }
+          onSwipeableOpenStartDrag={() => {
+            // A horizontal drag is not a tap; drop any armed first tap so a
+            // drag followed by a tap cannot count as a double tap.
+            doubleTapRef.current.reset();
+          }}
           onSwipeableWillOpen={() => {
             if (!canReply) return;
             tapLight();

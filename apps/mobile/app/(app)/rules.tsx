@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   Alert,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -27,6 +28,7 @@ import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError } from "@/lib/api";
+import { useKeyboardInset } from "@/lib/use-keyboard";
 import { colors, fonts } from "@/lib/theme";
 
 const FIELDS: { value: RuleField; label: string }[] = [
@@ -299,6 +301,8 @@ function ChipRow<T extends string>({
 
 export default function RulesScreen() {
   const router = useRouter();
+  /** Android needs the IME height by hand; see `useKeyboardInset`. */
+  const keyboardInset = useKeyboardInset();
   const [rules, setRules] = useState<RuleModel[]>([]);
   const [chats, setChats] = useState<Chat[]>([]);
   const [loading, setLoading] = useState(true);
@@ -502,7 +506,17 @@ export default function RulesScreen() {
         <IconButton icon="retry" label="Refresh rules" onPress={() => void load()} />
       </View>
       <Rule />
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView
+        contentContainerStyle={[
+          styles.content,
+          // Edge-to-edge Android does not resize for the IME, so pad the
+          // content to keep the rule builder's name, condition, label and
+          // webhook fields above the keys.
+          Platform.OS === "android" && keyboardInset > 0
+            ? { paddingBottom: 40 + keyboardInset }
+            : null,
+        ]}
+      >
         {error ? <Notice tone="danger">{error}</Notice> : null}
 
         <AppText variant="meta">

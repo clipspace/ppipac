@@ -94,4 +94,21 @@ describe("buildConversationItems", () => {
     ]);
     expect(flags(items).map((item) => item.showMeta)).toEqual([true, true]);
   });
+
+  it("keeps the keys stable when a newer message is inserted", () => {
+    const before = buildConversationItems([message("b"), message("a")]);
+    const after = buildConversationItems([
+      message("new"),
+      message("b"),
+      message("a"),
+    ]);
+    // Only the head changes: the existing rows keep their keys so FlashList
+    // does not remount them (which made the list jump after a send).
+    expect(after[0]!.key).toBe("new");
+    expect(after.slice(1).map((item) => item.key)).toEqual(
+      before.map((item) => item.key),
+    );
+    expect(new Set(after.map((item) => item.key)).size).toBe(after.length);
+    expect(after.filter((item) => item.kind === "day")).toHaveLength(1);
+  });
 });

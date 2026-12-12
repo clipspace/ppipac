@@ -1,7 +1,7 @@
 # ppipac project status
 
-Last updated: 2026-12-09
-Branch: `beta` (0.4.28 inbox ordering, group names, reactions)
+Last updated: 2026-12-12
+Branch: `beta` (0.4.30 quick reactions, keyboard-safe forms, bridge add-on guard)
 
 ## What ppipac is
 
@@ -738,6 +738,42 @@ selection still passes 87.
 - Tests: mobile 97 (5 new for the update predicate). Web/server/desktop
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
+
+### 0.4.30: double tap a heart, and the keyboard stops eating the form
+
+- **Double tap a bubble to like it.** Two quick taps add ❤️, the way WhatsApp
+  does; a single tap still does nothing, a long press still opens the emoji
+  sheet and a right swipe still replies. The gesture arms on touch-down (a
+  release-to-release window missed slower taps), resets on a long press and on
+  a swipe, lights haptics, and is announced to screen readers. The gesture now
+  lives on the bubble rather than the whole row, so tapping the gutter no
+  longer hearts a message.
+- **One person, one reaction.** WhatsApp replaces your emoji when you pick a
+  new one; ppipac used to keep both. The server now drops the sender's previous
+  reaction on both local and bridge writes, tells WhatsApp to remove the old
+  emoji before adding the new one, and the local-room mirror does the same.
+  Reads normalize legacy rows (newest emoji wins), and the mobile helpers
+  replace instead of append, so old vaults and caches stop showing duplicate
+  chips.
+- **Forms stay above the keyboard.** Android runs edge-to-edge, where
+  `KeyboardAvoidingView`'s `height` behavior does not resize; the chat and the
+  PIN sheet already worked around it, but unlock/login, first-run setup,
+  settings, rules, connect, accounts, search and the inbox did not. They now
+  track the real IME height (`useKeyboardInset`) and pad their scroll content,
+  so the focused field and the buttons under it remain visible. The chat
+  composer drops its nav-bar inset while the keys are up.
+- **A sent message stays visible.** FlashList v2 keeps a default anchor to the
+  previous first row and could scroll the just-sent bubble below the viewport;
+  the send path now uses `scrollToIndex({ index: 0 })`, which pauses that
+  correction, and only animates when the list was not already at the bottom.
+- **No more blank "System notice" rows.** Baileys emits encrypted reactions,
+  edits, comments, poll votes and sender-key envelopes in `messages.upsert`
+  before the add-on is decoded; the bridge stored those as empty `system` rows.
+  It now skips unrenderable content (the history importer always did), and the
+  app hides the legacy empty rows that are already in a vault.
+- Mobile 170 tests/typecheck green, bridge 68, server 188. Server and bridge
+  changes need `./deploy/run.sh`; the mobile part also ships as JS OTA (runtime
+  stays 0.4.20).
 
 ### 0.4.29: one ring, and the download is visible
 

@@ -33,6 +33,7 @@ import { useRealtime } from "@/lib/realtime";
 import { updateChat } from "@/lib/sync";
 import { useAccounts } from "@/lib/use-beta";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
+import { useKeyboardInset } from "@/lib/use-keyboard";
 import { colors, fonts } from "@/lib/theme";
 import type { ChatRow, ChatSource, Source } from "@/lib/types";
 import type { WhatsAppStatus } from "@ppipac/contracts";
@@ -73,6 +74,8 @@ export default function ChatListScreen() {
   const router = useRouter();
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
+  /** Android keeps the IME out of the window when edge-to-edge; 0 on iOS. */
+  const keyboardInset = useKeyboardInset();
   const realtime = useRealtime();
   const rows = useCachedData<ChatRow[]>(queryKeys.chats);
   const { accounts, refetch: refetchAccounts } = useAccounts();
@@ -98,6 +101,13 @@ export default function ChatListScreen() {
     const timer = setInterval(() => setNowMs(Date.now()), 30_000);
     return () => clearInterval(timer);
   }, []);
+
+  // The FAB sits at the bottom edge, which the IME covers on edge-to-edge
+  // Android. Fold its speed-dial when the keyboard opens so it does not
+  // reappear already expanded. `keyboardInset` is 0 on iOS, so nothing moves.
+  useEffect(() => {
+    if (keyboardInset > 0) setFabOpen(false);
+  }, [keyboardInset]);
 
   const accountNames = useMemo(() => {
     const map = new Map<string, string>();
@@ -510,7 +520,7 @@ export default function ChatListScreen() {
         }}
         ItemSeparatorComponent={Separator}
         ListEmptyComponent={empty}
-        contentContainerStyle={{ paddingBottom: insets.bottom + 128 }}
+        contentContainerStyle={{ paddingBottom: insets.bottom + keyboardInset + 128 }}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -639,32 +649,36 @@ export default function ChatListScreen() {
         }}
       />
       {/* One round button in the bottom-right. Tap it and the paperclip turns
-          into a cross while the actions pop out of it as bubbles. */}
-      <FabMenu
-        open={fabOpen}
-        bottom={insets.bottom + 18}
-        onToggle={() => setFabOpen((v) => !v)}
-        items={[
-          {
-            key: "assistant",
-            label: "clip pal",
-            icon: "attach",
-            onPress: () => {
-              setFabOpen(false);
-              router.push("/(app)/assistant");
+          into a cross while the actions pop out of it as bubbles. While the IME
+          is up it covers that corner, so the button steps aside instead of
+          leaving a dead target under the keys. */}
+      {keyboardInset > 0 ? null : (
+        <FabMenu
+          open={fabOpen}
+          bottom={insets.bottom + 18}
+          onToggle={() => setFabOpen((v) => !v)}
+          items={[
+            {
+              key: "assistant",
+              label: "clip pal",
+              icon: "attach",
+              onPress: () => {
+                setFabOpen(false);
+                router.push("/(app)/assistant");
+              },
             },
-          },
-          {
-            key: "apps",
-            label: t("chat.connectSource"),
-            icon: "server",
-            onPress: () => {
-              setFabOpen(false);
-              setAddAppsOpen(true);
+            {
+              key: "apps",
+              label: t("chat.connectSource"),
+              icon: "server",
+              onPress: () => {
+                setFabOpen(false);
+                setAddAppsOpen(true);
+              },
             },
-          },
-        ]}
-      />
+          ]}
+        />
+      )}
     </Screen>
   );
 }

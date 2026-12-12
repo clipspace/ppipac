@@ -20,6 +20,7 @@ import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
 import { DEFAULT_SERVER_URL, normalizeServerUrl } from "@/lib/settings";
 import { colors } from "@/lib/theme";
+import { useKeyboardInset } from "@/lib/use-keyboard";
 
 type TestState =
   | { kind: "idle" }
@@ -36,6 +37,8 @@ export default function SetupScreen() {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [advanced, setAdvanced] = useState(false);
+  /** Android IME height; see lib/use-keyboard.ts. */
+  const keyboardInset = useKeyboardInset();
 
   function normalized(): string | null {
     try {
@@ -83,11 +86,21 @@ export default function SetupScreen() {
   return (
     <Screen edges={["top", "bottom"]}>
       <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        style={[
+          styles.flex,
+          Platform.OS === "android" && keyboardInset > 0
+            ? { paddingBottom: keyboardInset }
+            : null,
+        ]}
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
         <ScrollView
-          contentContainerStyle={styles.content}
+          contentContainerStyle={[
+            styles.content,
+            Platform.OS === "android" && keyboardInset > 0
+              ? { paddingBottom: 30 + keyboardInset }
+              : null,
+          ]}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >

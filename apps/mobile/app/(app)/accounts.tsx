@@ -36,6 +36,7 @@ import { formatPhone } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { useRealtime } from "@/lib/realtime";
 import { colors, fonts } from "@/lib/theme";
+import { useKeyboardInset } from "@/lib/use-keyboard";
 import {
   removeAccountCache,
   useAccounts,
@@ -93,6 +94,8 @@ export default function AccountsScreen() {
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [loginPhone, setLoginPhone] = useState("");
+  /** Android edge-to-edge does not resize for the IME; see `useKeyboardInset`. */
+  const keyboardInset = useKeyboardInset();
 
   const selectedInfo = useMemo(
     () => sources.find((source) => source.id === selected) ?? null,
@@ -318,7 +321,12 @@ export default function AccountsScreen() {
       <Rule />
 
       <ScrollView
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[
+          styles.content,
+          // The login code and credential fields live at the bottom of the
+          // form; a plain ScrollView would otherwise end under the keys.
+          { paddingBottom: styles.content.paddingBottom + keyboardInset },
+        ]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >

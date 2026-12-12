@@ -431,6 +431,25 @@ describe("threads and reactions", () => {
     expect(groupReactions(both, "u1")[0]?.mine).toBe(true);
   });
 
+  it("replaces a user's reaction and collapses stale duplicates", () => {
+    const thumbs = toggleReaction([], "👍", "u1");
+    const fire = toggleReaction(thumbs, "🔥", "u1");
+    expect(fire).toHaveLength(1);
+    expect(fire[0]).toMatchObject({ emoji: "🔥", sender_id: "u1" });
+
+    // A cached message written before one-per-person may still hold two rows;
+    // keep the newest so the row shows a single chip and a count of people.
+    const groups = groupReactions(
+      [
+        { emoji: "👍", sender_id: "u1", timestamp: "2026-12-01T10:00:00.000Z" },
+        { emoji: "🔥", sender_id: "u1", timestamp: "2026-12-01T10:01:00.000Z" },
+      ],
+      "u1",
+    );
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ emoji: "🔥", count: 1, mine: true });
+  });
+
   it("filters chats by source and account", () => {
     expect(
       chatMatchesFilters(chat(), { source: "telegram", accountId: "acc1" }),

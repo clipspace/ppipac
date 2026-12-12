@@ -43,6 +43,28 @@ use crate::rules::{
 };
 use crate::search::{SearchDocument, SearchFilters};
 
+/// WhatsApp keeps one reaction per person. Older rows predate that rule and can
+/// hold several emojis from one sender; keep the newest so every client shows a
+/// single chip and a count of people rather than a count of taps.
+fn normalize_reactions(reactions: Vec<Reaction>) -> Vec<Reaction> {
+    let mut positions: HashMap<String, usize> = HashMap::new();
+    let mut kept: Vec<Reaction> = Vec::with_capacity(reactions.len());
+    for reaction in reactions {
+        match positions.get(&reaction.sender_id).copied() {
+            Some(index) => {
+                if reaction.timestamp >= kept[index].timestamp {
+                    kept[index] = reaction;
+                }
+            }
+            None => {
+                positions.insert(reaction.sender_id.clone(), kept.len());
+                kept.push(reaction);
+            }
+        }
+    }
+    kept
+}
+
 const MESSAGES_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS chats (
         id TEXT PRIMARY KEY,
@@ -2686,7 +2708,7 @@ impl UserStorage {
             })
             .transpose();
         let reactions: String = row.try_get("reactions")?;
-        let reactions: Vec<Reaction> = serde_json::from_str(&reactions).unwrap_or_default();
+        let reactions = normalize_reactions(serde_json::from_str(&reactions).unwrap_or_default());
         let status: String = row.try_get("status")?;
         let status = DeliveryStatus::parse(&status)
             .ok_or_else(|| AppError::internal("invalid delivery status"))?;
@@ -3172,6 +3194,24 @@ fn verify_key_against_vault(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_duplicate_reactions_keep_the_newest_per_sender() {
+        let reaction = |sender: &str, emoji: &str, timestamp: &str| Reaction {
+            sender_id: sender.to_owned(),
+            emoji: emoji.to_owned(),
+            timestamp: timestamp.to_owned(),
+        };
+        let kept = normalize_reactions(vec![
+            reaction("me", "👍", "2026-12-01T10:00:00.000Z"),
+            reaction("me", "🔥", "2026-12-01T10:01:00.000Z"),
+            reaction("you", "🎉", "2026-12-01T10:02:00.000Z"),
+            reaction("me", "❤️", "2026-12-01T09:00:00.000Z"),
+        ]);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].emoji, "🔥");
+        assert_eq!(kept[1].sender_id, "you");
+    }
 
     #[test]
     fn tiny_png_gets_a_jpeg_thumbnail() {

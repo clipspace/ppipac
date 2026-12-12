@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AccessibilityInfo,
   ActivityIndicator,
   Alert,
   AppState,
@@ -71,6 +72,7 @@ import {
 import { useAccounts, useSources } from "@/lib/use-beta";
 import { useRealtime, useTyping } from "@/lib/realtime";
 import { updateChat } from "@/lib/sync";
+import { useKeyboardInset } from "@/lib/use-keyboard";
 import { colors, fonts } from "@/lib/theme";
 import type {
   BetaChat,
@@ -161,6 +163,8 @@ export default function ConversationScreen() {
   const preferences = usePreferences();
   const confirmReveal = preferences["archive.confirm_reveal"] !== false;
   const listRef = useRef<FlashListRef<ConversationItem>>(null);
+  /** Android needs the IME height by hand; see `useKeyboardInset`. */
+  const keyboardInset = useKeyboardInset();
   const [replyTo, setReplyTo] = useState<BetaMessage | null>(null);
   const [editing, setEditing] = useState<BetaMessage | null>(null);
   const [actionMessage, setActionMessage] = useState<BetaMessage | null>(null);
@@ -447,7 +451,16 @@ export default function ConversationScreen() {
       rememberChatMessage(temp);
       tapLight();
       requestAnimationFrame(() => {
-        listRef.current?.scrollToOffset({ offset: 0, animated: true });
+        // Offset 0 is the visual bottom of the inverted list (newest first),
+        // but FlashList v2 keeps an anchor to the previous first row by default
+        // and scrolls the just-inserted bubble off-screen. `scrollToIndex`
+        // pauses that offset correction. Animate only if we are not already
+        // sitting at the bottom, so a pinned chat does not jitter.
+        const atBottom = listRef.current?.getAbsoluteLastScrollOffset() === 0;
+        void listRef.current?.scrollToIndex({
+          index: 0,
+          animated: !atBottom,
+        });
       });
 
       void api
@@ -830,6 +843,10 @@ export default function ConversationScreen() {
       );
       const optimistic = toggleReaction(message.reactions, emoji, auth.user.id);
       patchInCache({ ...message, reactions: optimistic });
+      // The chip is a small visual change; announce it for screen readers.
+      AccessibilityInfo.announceForAccessibility(
+        mine ? "Reaction removed" : `Reaction ${emoji} added`,
+      );
       try {
         const saved = mine
           ? await api.unreact(message.id, emoji)
@@ -1137,8 +1154,16 @@ export default function ConversationScreen() {
       ) : null}
 
       <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        style={[
+          styles.flex,
+          // Edge-to-edge Android no longer resizes the window for the keyboard
+          // and `height` behavior is unreliable there, so pad by the real IME
+          // height. Without this the just-sent bubble sits under the keys.
+          Platform.OS === "android" && keyboardInset > 0
+            ? { paddingBottom: keyboardInset }
+            : null,
+        ]}
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
         keyboardVerticalOffset={0}
       >
         <FlashList
