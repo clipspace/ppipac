@@ -297,4 +297,19 @@ mod tests {
         let error = Fcm::from_file(Path::new("/nonexistent/fcm.json")).unwrap_err();
         assert!(matches!(error, PushError::Config(_)));
     }
+
+    /// Run by hand once a real phone has registered:
+    /// `FCM_SERVICE_ACCOUNT=deploy/firebase/service-account.json \
+    ///  PPIPAC_TEST_PUSH_TOKEN=<token from push_tokens> \
+    ///  cargo test -p ppipac-server sends_a_real_notification -- --ignored`
+    #[tokio::test]
+    #[ignore = "needs a real service account and device token"]
+    async fn sends_a_real_notification() {
+        let path = std::env::var("FCM_SERVICE_ACCOUNT").expect("FCM_SERVICE_ACCOUNT");
+        let token = std::env::var("PPIPAC_TEST_PUSH_TOKEN").expect("PPIPAC_TEST_PUSH_TOKEN");
+        let fcm = Fcm::from_file(Path::new(&path)).expect("service account");
+        fcm.send(&token, "ppipac", "Test notification", None, None)
+            .await
+            .expect("FCM accepted the message");
+    }
 }
