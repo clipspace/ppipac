@@ -71,6 +71,11 @@ export function MediaView({
   const [downloading, setDownloading] = useState(false);
   const [thumbUri, setThumbUri] = useState<string | null>(null);
   const [fullUri, setFullUri] = useState<string | null>(null);
+  const [preferFull, setPreferFull] = useState(false);
+  const [imageState, setImageState] = useState<
+    "loading" | "loading-full" | "loaded" | "error"
+  >("loading");
+  const [imageRetry, setImageRetry] = useState(0);
   const reduced = useReducedMotion();
   const [viewerMounted, setViewerMounted] = useState(false);
   const viewer = useSharedValue(0);
@@ -122,6 +127,9 @@ export function MediaView({
     setError(null);
     setThumbUri(null);
     setFullUri(null);
+    setPreferFull(false);
+    setImageState("loading");
+    setImageRetry(0);
   }, [message.id]);
 
   // The server renders a poster frame for videos, so a video reads inline
@@ -133,27 +141,46 @@ export function MediaView({
       media.kind === "video");
   const posterIsVideo = media?.kind === "video";
   const useThumb = Boolean(media?.thumbnail_available) && !waitingToOpen;
+  /** A broken thumbnail falls back to the full file before giving up. */
+  const thumbMode = useThumb && !preferFull;
 
   useEffect(() => {
     if (Platform.OS !== "web" || !media || !thumbSource || waitingToOpen) return;
     let active = true;
     let objectUrl: string | null = null;
     void fetchMediaObjectUrl(media.id, {
-      thumbnail: useThumb,
+      thumbnail: thumbMode,
       ...(message.deleted ? { reveal: true } : {}),
     })
       .then((uri) => {
         objectUrl = uri;
-        if (active) setThumbUri(uri);
+        if (active) {
+          setThumbUri(uri);
+          setImageState("loaded");
+        }
       })
       .catch(() => {
-        if (active) setError("The media could not be loaded.");
+        if (!active) return;
+        if (thumbMode) {
+          // The poster is missing or corrupt; the full photo usually is not.
+          setImageState("loading-full");
+          setPreferFull(true);
+        } else {
+          setImageState("error");
+        }
       });
     return () => {
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [media, message.deleted, thumbSource, useThumb, waitingToOpen]);
+  }, [
+    imageRetry,
+    media,
+    message.deleted,
+    thumbMode,
+    thumbSource,
+    waitingToOpen,
+  ]);
 
   useEffect(() => {
     if (!fullOpen || Platform.OS !== "web" || !media || !thumbSource) return;
@@ -245,6 +272,12 @@ export function MediaView({
     openImage();
   }
 
+  function retryImage() {
+    setError(null);
+    setImageState(preferFull ? "loading-full" : "loading");
+    setImageRetry((count) => count + 1);
+  }
+
   const label = mediaKindLabel(media.kind);
 
   return (
@@ -277,51 +310,89 @@ export function MediaView({
           <AppText variant="micro">Archived on your server</AppText>
         </View>
       ) : thumbSource && useThumb ? (
-        <Pressable
-          onPress={openPoster}
-          accessibilityRole="button"
-          accessibilityLabel={`${label} from ${senderLabel}, ${formatBytes(media.size_bytes)}.${
-            message.viewed_at ? " Already viewed." : ""
-          }`}
-          accessibilityHint={posterIsVideo ? "Plays the video" : "Opens the photo"}
-          style={({ pressed }) => [pressed ? { opacity: 0.9 } : null]}
-        >
-          <Image
-            source={
-              Platform.OS === "web"
-                ? thumbUri
-                  ? { uri: thumbUri }
-                  : undefined
-                : imageSource(media.id, {
-                    thumbnail: true,
-                    reveal: message.deleted,
-                  })
-            }
-            style={[styles.image, { width, height }]}
-            contentFit="cover"
-            transition={120}
-            cachePolicy="memory-disk"
-            onError={() => setError("The media could not be loaded.")}
-            accessibilityIgnoresInvertColors
-          />
-          {posterIsVideo ? (
-            <>
-              <View style={styles.playBadge}>
-                <Icon name="play" size={20} color={colors.ground} />
+        imageState === "error" ? (
+          <Pressable
+            onPress={retryImage}
+            accessibilityRole="button"
+            accessibilityLabel={`${label} could not be loaded. Retry.`}
+            style={({ pressed }) => [
+              styles.unavailable,
+              { width, height },
+              pressed ? { opacity: 0.8 } : null,
+            ]}
+          >
+            <Icon name={kindIcon(media.kind)} size={22} color={colors.muted} />
+            <AppText variant="body" color={colors.text}>
+              {label} didn’t load
+            </AppText>
+            <AppText variant="micro">Tap to retry</AppText>
+          </Pressable>
+        ) : (
+          <Pressable
+            onPress={openPoster}
+            accessibilityRole="button"
+            accessibilityLabel={`${label} from ${senderLabel}, ${formatBytes(media.size_bytes)}.${
+              message.viewed_at ? " Already viewed." : ""
+            }`}
+            accessibilityHint={posterIsVideo ? "Plays the video" : "Opens the photo"}
+            style={({ pressed }) => [pressed ? { opacity: 0.9 } : null]}
+          >
+            <Image
+              key={`${media.id}:${thumbMode ? "thumb" : "full"}:${imageRetry}`}
+              source={
+                Platform.OS === "web"
+                  ? thumbUri
+                    ? { uri: thumbUri }
+                    : undefined
+                  : imageSource(media.id, {
+                      thumbnail: thumbMode,
+                      reveal: message.deleted,
+                    })
+              }
+              style={[styles.image, { width, height }]}
+              contentFit="cover"
+              transition={120}
+              cachePolicy={imageRetry > 0 ? "none" : "memory-disk"}
+              onLoadStart={() =>
+                setImageState(thumbMode ? "loading" : "loading-full")
+              }
+              onLoad={() => setImageState("loaded")}
+              onError={() => {
+                if (thumbMode) {
+                  // Thumbnails are derived files; if one is missing, the full
+                  // upload is often still readable.
+                  setImageState("loading-full");
+                  setPreferFull(true);
+                  return;
+                }
+                setImageState("error");
+              }}
+              accessibilityIgnoresInvertColors
+            />
+            {imageState !== "loaded" ? (
+              <View style={styles.loading} pointerEvents="none">
+                <ActivityIndicator size="small" color={colors.text} />
               </View>
-              <View style={styles.durationPill}>
-                <AppText variant="micro" color={colors.text}>
-                  {media.duration_ms ? formatDuration(media.duration_ms) : "Video"}
-                </AppText>
+            ) : null}
+            {posterIsVideo ? (
+              <>
+                <View style={styles.playBadge}>
+                  <Icon name="play" size={20} color={colors.ground} />
+                </View>
+                <View style={styles.durationPill}>
+                  <AppText variant="micro" color={colors.text}>
+                    {media.duration_ms ? formatDuration(media.duration_ms) : "Video"}
+                  </AppText>
+                </View>
+              </>
+            ) : null}
+            {message.view_once ? (
+              <View style={styles.oncePill}>
+                <Icon name="eye" size={12} color={colors.text} />
               </View>
-            </>
-          ) : null}
-          {message.view_once ? (
-            <View style={styles.oncePill}>
-              <Icon name="eye" size={12} color={colors.text} />
-            </View>
-          ) : null}
-        </Pressable>
+            ) : null}
+          </Pressable>
+        )
       ) : media.kind === "audio" ? (
         <VoiceNote
           message={message}
@@ -442,6 +513,25 @@ const styles = StyleSheet.create({
   image: {
     borderRadius: 14,
     backgroundColor: colors.raised,
+  },
+  loading: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    borderRadius: 14,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(0,0,0,0.12)",
+  },
+  unavailable: {
+    borderRadius: 14,
+    backgroundColor: colors.raised,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingHorizontal: 16,
   },
   playBadge: {
     position: "absolute",

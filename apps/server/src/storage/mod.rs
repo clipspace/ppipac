@@ -1426,6 +1426,23 @@ impl UserStorage {
         Ok(ids)
     }
 
+    /// Attach media to a message that was stored before its bytes arrived
+    /// (the bridge retries uploads that failed while the vault was locked).
+    pub async fn set_message_media(&self, id: Uuid, media_id: Uuid) -> Result<Message, AppError> {
+        let result = sqlx::query("UPDATE messages SET media_id = ?, updated_at = ? WHERE id = ?")
+            .bind(media_id.to_string())
+            .bind(now_ms())
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("message not found"));
+        }
+        self.get_message(id)
+            .await?
+            .ok_or_else(|| AppError::internal("message disappeared after media attach"))
+    }
+
     pub async fn set_status(&self, id: Uuid, status: DeliveryStatus) -> Result<(), AppError> {
         let result = sqlx::query("UPDATE messages SET status = ?, updated_at = ? WHERE id = ?")
             .bind(status.as_str())

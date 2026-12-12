@@ -789,10 +789,18 @@ selection still passes 87.
 - **Reply swipe is deliberate.** A reply needs ~24 px of horizontal travel
   before the gesture arms, then a longer pull (friction 2.2, threshold 56) —
   scrolling a long thread or a slightly diagonal tap no longer opens a reply.
-- Tests: server 195 + 1 ignored (locked-vault queue/replay, token
+- **Photos stop rendering as blank grey bars.** A live attachment whose first
+  upload fails (usually because the vault is locked) is kept by the bridge and
+  retried; the server links the new media to the already-stored message with a
+  new `message_media` event and broadcasts `message.updated`. The app shows a
+  spinner while a photo loads, retries the full file when a thumbnail is
+  broken, and says *Photo unavailable — this attachment was not archived* for
+  history imports that skipped media instead of leaving an empty bubble. The
+  mobile half ships as OTA for runtime 0.5.0.
+- Tests: server 196 + 1 ignored (locked-vault queue/replay, token
   upsert/move/prune, FCM invalid-token detection, sender avatar key, WhatsApp
-  pinned sync), mobile 175, typecheck green, WhatsApp bridge 69, chat/meta
-  bridges green.
+  pinned sync, media retry attach), mobile 175, typecheck green, WhatsApp
+  bridge 69, chat/meta bridges green.
 
 ### 0.4.32: faces, palettes, and less noise
 
