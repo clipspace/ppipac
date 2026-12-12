@@ -423,6 +423,15 @@ impl UserPaths {
             .map(|_| self.avatar_dir().join(format!("{chat_id}.jpg")))
     }
 
+    /// Marks that WhatsApp has no picture for this chat, so the bridge is not
+    /// asked again on every scroll.
+    #[must_use]
+    pub fn avatar_missing_file(&self, chat_id: &str) -> Option<PathBuf> {
+        Uuid::parse_str(chat_id)
+            .ok()
+            .map(|_| self.avatar_dir().join(format!("{chat_id}.none")))
+    }
+
     #[must_use]
     pub fn whatsapp_dir(&self) -> PathBuf {
         self.root.join("whatsapp")
@@ -2336,7 +2345,34 @@ impl UserStorage {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        if let Some(missing) = self.paths.avatar_missing_file(&chat_id.to_string()) {
+            let _ = std::fs::remove_file(missing);
+        }
         Ok(atomic_write_private(&path, bytes)?)
+    }
+
+    /// True when the bridge recently reported that this chat has no photo.
+    pub fn avatar_known_missing(&self, chat_id: Uuid) -> bool {
+        let Some(path) = self.paths.avatar_missing_file(&chat_id.to_string()) else {
+            return false;
+        };
+        let Ok(modified) = std::fs::metadata(&path).and_then(|meta| meta.modified()) else {
+            return false;
+        };
+        SystemTime::now()
+            .duration_since(modified)
+            .unwrap_or_default()
+            < Duration::from_secs(24 * 60 * 60)
+    }
+
+    pub fn mark_avatar_missing(&self, chat_id: Uuid) {
+        let Some(path) = self.paths.avatar_missing_file(&chat_id.to_string()) else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = atomic_write_private(&path, b"");
     }
 
     /* --------------------------------------------------------------------- */

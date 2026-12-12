@@ -109,7 +109,11 @@ export const ChatRowItem = memo(function ChatRowItem({
         style={({ pressed }) => [styles.row, pressed ? styles.pressed : null]}
       >
         <View style={styles.avatarWrap} accessibilityElementsHidden importantForAccessibility="no">
-          <ChatAvatar chatId={chat.id} title={chat.title} />
+          <ChatAvatar
+            chatId={chat.id}
+            title={chat.title}
+            enabled={chat.source === "whatsapp"}
+          />
           {showSource ? (
             <View style={styles.sourceTag}>
               <AppText style={styles.sourceTagText}>{SOURCE_TAG[chat.source]}</AppText>

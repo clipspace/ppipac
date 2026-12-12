@@ -8,6 +8,9 @@ import { initials } from "@/lib/format";
 import { colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 
+// A source without profile-photo support would otherwise retry on every mount.
+const knownMissing = new Set<string>();
+
 /**
  * A chat photo from the server cache, with the two-letter mark as a fallback.
  * The server fetches the WhatsApp photo once and stores the bytes, so this is
@@ -17,12 +20,15 @@ export const ChatAvatar = memo(function ChatAvatar({
   chatId,
   title,
   size = 44,
+  enabled = true,
 }: {
   chatId: string;
   title: string;
   size?: number;
+  /** Sources without photo support draw initials without a request. */
+  enabled?: boolean;
 }) {
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState(() => !enabled || knownMissing.has(chatId));
 
   return (
     <View
@@ -46,7 +52,10 @@ export const ChatAvatar = memo(function ChatAvatar({
           style={{ width: size, height: size }}
           contentFit="cover"
           transition={120}
-          onError={() => setFailed(true)}
+          onError={() => {
+            knownMissing.add(chatId);
+            setFailed(true);
+          }}
           accessibilityIgnoresInvertColors
         />
       )}

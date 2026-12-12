@@ -4110,39 +4110,50 @@ async fn chat_avatar(
     if let Some(bytes) = storage.cached_avatar(id) {
         return Ok(avatar_response(bytes));
     }
+    if storage.avatar_known_missing(id) {
+        return Err(AppError::not_found("avatar not available"));
+    }
     let Some(remote_id) = chat.remote_id.clone() else {
         return Err(AppError::not_found("avatar not available"));
     };
-    let url = match chat.avatar_url.clone() {
-        Some(url) => Some(url),
-        None => state
-            .bridge_for(chat.source)
-            .profile_picture(session.user.id, &remote_id)
-            .await
-            .ok()
-            .flatten(),
-    };
-    let Some(url) = url else {
-        return Err(AppError::not_found("avatar not available"));
-    };
-    let response = reqwest::Client::builder()
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(url) = chat.avatar_url.clone() {
+        candidates.push(url);
+    }
+    if let Ok(Some(url)) = state
+        .bridge_for(chat.source)
+        .profile_picture(session.user.id, &remote_id)
+        .await
+    {
+        if !candidates.contains(&url) {
+            candidates.push(url);
+        }
+    }
+    let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(8))
         .build()
-        .map_err(|error| AppError::internal(format_args!("avatar client: {error}")))?
-        .get(url)
-        .send()
-        .await
-        .map_err(|error| AppError::not_found(format!("avatar fetch: {error}")))?;
-    if !response.status().is_success() {
-        return Err(AppError::not_found("avatar not available"));
+        .map_err(|error| AppError::internal(format!("avatar client: {error}")))?;
+    let mut bytes: Option<bytes::Bytes> = None;
+    for url in candidates {
+        let Ok(response) = client.get(url).send().await else {
+            continue;
+        };
+        if !response.status().is_success() {
+            continue;
+        }
+        let Ok(body) = response.bytes().await else {
+            continue;
+        };
+        if body.is_empty() || body.len() > 2 * 1024 * 1024 {
+            continue;
+        }
+        bytes = Some(body);
+        break;
     }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|error| AppError::not_found(format!("avatar body: {error}")))?;
-    if bytes.is_empty() || bytes.len() > 2 * 1024 * 1024 {
+    let Some(bytes) = bytes else {
+        storage.mark_avatar_missing(id);
         return Err(AppError::not_found("avatar not available"));
-    }
+    };
     if let Err(error) = storage.store_avatar(id, &bytes) {
         tracing::debug!(%error, "could not cache the chat avatar");
     }

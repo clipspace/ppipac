@@ -1059,7 +1059,12 @@ export default function ConversationScreen() {
           accessibilityRole="button"
           accessibilityLabel={`${chatTitle}. Open conversation details`}
         >
-          <ChatAvatar chatId={chatId} title={chatTitle} size={32} />
+          <ChatAvatar
+            chatId={chatId}
+            title={chatTitle}
+            size={32}
+            enabled={chat?.source === "whatsapp"}
+          />
           <View style={styles.headerText}>
             <AppText style={styles.headerTitle} numberOfLines={1}>
               {chatTitle}
