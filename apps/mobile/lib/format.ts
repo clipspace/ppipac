@@ -160,6 +160,31 @@ export function initials(name: string): string {
   return `${(words[0] ?? "").slice(0, 1)}${(words[1] ?? "").slice(0, 1)}`.toUpperCase();
 }
 
+/**
+ * WhatsApp gives every contact a stable colour so initials are recognisable
+ * without a photo. The key is the remote id, not the display name, so renaming
+ * someone does not change their colour.
+ */
+const AVATAR_COLORS = [
+  "#E4B363",
+  "#8FBF9F",
+  "#88AEDB",
+  "#C29AD6",
+  "#DF9A9A",
+  "#76C7BE",
+  "#CBB07A",
+  "#A3A0DE",
+] as const;
+
+export function colorForKey(key: string): string {
+  let hash = 2_166_136_261;
+  for (let index = 0; index < key.length; index += 1) {
+    hash ^= key.charCodeAt(index);
+    hash = Math.imul(hash, 16_777_619);
+  }
+  return AVATAR_COLORS[(hash >>> 0) % AVATAR_COLORS.length] ?? AVATAR_COLORS[0];
+}
+
 export function truncate(text: string, max: number): string {
   if (max <= 0) return "";
   if (text.length <= max) return text;

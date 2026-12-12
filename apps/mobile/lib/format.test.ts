@@ -1,7 +1,7 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { describe, expect, it } from "vitest";
 
-import { chatPreview, isReactionOnlyText } from "./format";
+import { chatPreview, colorForKey, isReactionOnlyText } from "./format";
 
 describe("isReactionOnlyText", () => {
   it("recognises the loose emoji rows old bridges stored", () => {
@@ -23,5 +23,21 @@ describe("chatPreview", () => {
   it("does not surface an old reaction row as the preview", () => {
     expect(chatPreview("❤️", null)).toBe("No messages yet");
     expect(chatPreview("See you at six", null)).toBe("See you at six");
+  });
+});
+
+describe("colorForKey", () => {
+  it("is stable for the same id and spreads different ids", () => {
+    expect(colorForKey("26607423103154@lid")).toBe(
+      colorForKey("26607423103154@lid"),
+    );
+    const colors = new Set(
+      Array.from({ length: 20 }, (_, index) => colorForKey(`sender-${index}`)),
+    );
+    expect(colors.size).toBeGreaterThan(3);
+  });
+
+  it("falls back to something rather than undefined", () => {
+    expect(colorForKey("")).toMatch(/^#[0-9A-F]{6}$/i);
   });
 });

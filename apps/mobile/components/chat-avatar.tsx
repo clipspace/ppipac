@@ -1,10 +1,10 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { memo, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { Image } from "expo-image";
 
 import { api } from "@/lib/api";
-import { initials } from "@/lib/format";
+import { colorForKey, initials } from "@/lib/format";
 import { colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 
@@ -12,10 +12,73 @@ import { AppText } from "./ui/app-text";
 const knownMissing = new Set<string>();
 
 /**
- * A chat photo from the server cache, with the two-letter mark as a fallback.
- * The server fetches the WhatsApp photo once and stores the bytes, so this is
- * one authenticated request instead of an expiring CDN link.
+ * A photo with coloured initials as the fallback. The server fetches the
+ * WhatsApp photo once and stores the bytes, so this is one authenticated
+ * request instead of an expiring CDN link.
  */
+function Avatar({
+  cacheKey,
+  colorKey,
+  uri,
+  title,
+  size,
+  enabled,
+}: {
+  cacheKey: string;
+  colorKey: string;
+  uri: string;
+  title: string;
+  size: number;
+  enabled: boolean;
+}) {
+  const [failed, setFailed] = useState(
+    () => !enabled || knownMissing.has(cacheKey),
+  );
+
+  // The header renders before the chat query resolves, so `enabled` can flip
+  // from false to true; a failed request for the old key must not stick.
+  useEffect(() => {
+    setFailed(!enabled || knownMissing.has(cacheKey));
+  }, [cacheKey, enabled]);
+
+  const backgroundColor = failed ? colorForKey(colorKey) : colors.raised;
+
+  return (
+    <View
+      style={[
+        styles.wrap,
+        { width: size, height: size, borderRadius: size / 2, backgroundColor },
+      ]}
+      accessibilityElementsHidden
+      importantForAccessibility="no"
+    >
+      {failed ? (
+        <AppText
+          style={[
+            styles.initials,
+            { fontSize: size * 0.36, lineHeight: size * 0.44 },
+          ]}
+        >
+          {initials(title)}
+        </AppText>
+      ) : (
+        <Image
+          source={{ uri, headers: api.mediaHeaders() }}
+          style={{ width: size, height: size }}
+          contentFit="cover"
+          transition={120}
+          onError={() => {
+            knownMissing.add(cacheKey);
+            setFailed(true);
+          }}
+          accessibilityIgnoresInvertColors
+        />
+      )}
+    </View>
+  );
+}
+
+/** A chat's photo, used by the inbox and the open conversation header. */
 export const ChatAvatar = memo(function ChatAvatar({
   chatId,
   title,
@@ -28,51 +91,52 @@ export const ChatAvatar = memo(function ChatAvatar({
   /** Sources without photo support draw initials without a request. */
   enabled?: boolean;
 }) {
-  const [failed, setFailed] = useState(() => !enabled || knownMissing.has(chatId));
-
   return (
-    <View
-      style={[
-        styles.wrap,
-        { width: size, height: size, borderRadius: size / 2 },
-      ]}
-      accessibilityElementsHidden
-      importantForAccessibility="no"
-    >
-      {failed ? (
-        <AppText style={[styles.initials, { fontSize: size * 0.32 }]}>
-          {initials(title)}
-        </AppText>
-      ) : (
-        <Image
-          source={{
-            uri: api.chatAvatarUri(chatId),
-            headers: api.mediaHeaders(),
-          }}
-          style={{ width: size, height: size }}
-          contentFit="cover"
-          transition={120}
-          onError={() => {
-            knownMissing.add(chatId);
-            setFailed(true);
-          }}
-          accessibilityIgnoresInvertColors
-        />
-      )}
-    </View>
+    <Avatar
+      cacheKey={`chat:${chatId}`}
+      colorKey={chatId}
+      uri={api.chatAvatarUri(chatId)}
+      title={title}
+      size={size}
+      enabled={enabled}
+    />
+  );
+});
+
+/** A group participant's photo, shown next to the first message of a run. */
+export const SenderAvatar = memo(function SenderAvatar({
+  chatId,
+  senderId,
+  title,
+  size = 28,
+  enabled = true,
+}: {
+  chatId: string;
+  senderId: string;
+  title: string;
+  size?: number;
+  enabled?: boolean;
+}) {
+  return (
+    <Avatar
+      cacheKey={`sender:${chatId}:${senderId}`}
+      colorKey={senderId || title}
+      uri={api.senderAvatarUri(chatId, senderId)}
+      title={title}
+      size={size}
+      enabled={enabled && senderId.includes("@")}
+    />
   );
 });
 
 const styles = StyleSheet.create({
   wrap: {
-    backgroundColor: colors.raised,
     alignItems: "center",
     justifyContent: "center",
     overflow: "hidden",
   },
   initials: {
     fontFamily: fonts.uiMedium,
-    lineHeight: 20,
-    color: colors.mutedStrong,
+    color: colors.ground,
   },
 });

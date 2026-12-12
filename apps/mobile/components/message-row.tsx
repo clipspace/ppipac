@@ -17,6 +17,7 @@ import { ephemeralLabel, groupReactions, supports } from "@/lib/beta";
 import { createDoubleTapDetector } from "@/lib/double-tap";
 import {
   deliveryLabel,
+  colorForKey,
   formatTime,
   isReactionOnlyText,
   linkify,
@@ -27,6 +28,7 @@ import { bubble, colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { Icon } from "./ui/icons";
 import { TextButton } from "./ui/button";
+import { SenderAvatar } from "./chat-avatar";
 import { MediaView } from "./media-view";
 import { PollCard } from "./poll-card";
 
@@ -227,13 +229,36 @@ export const MessageRow = memo(function MessageRow({
     >
       <View
         style={[
-          styles.column,
-          outgoing ? styles.columnOut : styles.columnIn,
-          highlighted ? styles.highlighted : null,
+          styles.messageLine,
+          !direct && !outgoing ? styles.lineGroup : null,
         ]}
       >
+        {!direct && !outgoing ? (
+          <View style={styles.avatarGutter}>
+            {showMeta ? (
+              <SenderAvatar
+                chatId={message.chat_id}
+                senderId={message.sender_id}
+                title={senderName}
+                size={28}
+                enabled={source === "whatsapp"}
+              />
+            ) : null}
+          </View>
+        ) : null}
+        <View
+          style={[
+            styles.column,
+            outgoing ? styles.columnOut : styles.columnIn,
+            highlighted ? styles.highlighted : null,
+          ]}
+        >
         {showMeta && !direct && !outgoing ? (
-          <AppText variant="micro" color={colors.mutedStrong} style={styles.sender}>
+          <AppText
+            variant="micro"
+            color={colorForKey(message.sender_id || senderName)}
+            style={styles.sender}
+          >
             {senderName}
           </AppText>
         ) : null}
@@ -310,7 +335,7 @@ export const MessageRow = memo(function MessageRow({
               Sending attachment…
             </AppText>
           ) : message.text && !showPoll ? (
-            <AppText variant="reading" style={styles.text} selectable>
+            <AppText variant="reading" style={styles.text}>
               {linkify(message.text).map((part, index) =>
                 part.type === "link" ? (
                   <AppText
@@ -461,6 +486,7 @@ export const MessageRow = memo(function MessageRow({
           ) : null}
         </View>
         </Pressable>
+        </View>
       </View>
     </Pressable>
   );
@@ -504,7 +530,14 @@ const styles = StyleSheet.create({
   rowOut: { alignItems: "flex-end" },
   rowIn: { alignItems: "flex-start" },
   groupStart: { marginTop: 10 },
-  column: { maxWidth: "82%" },
+  messageLine: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    maxWidth: "82%",
+  },
+  lineGroup: { maxWidth: "92%" },
+  avatarGutter: { width: 28, marginRight: 8, marginTop: 1 },
+  column: { flexShrink: 1 },
   columnOut: { alignItems: "flex-end" },
   columnIn: { alignItems: "flex-start" },
   highlighted: {

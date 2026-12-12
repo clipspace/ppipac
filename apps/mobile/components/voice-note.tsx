@@ -95,7 +95,7 @@ export function VoiceNote({
           <AppText variant="micro" color={colors.ink} style={styles.transcriptLabel}>
             Transcript · supplied by the bridge
           </AppText>
-          <AppText variant="reading" style={styles.transcriptText} selectable>
+          <AppText variant="reading" style={styles.transcriptText}>
             {transcript}
           </AppText>
         </View>

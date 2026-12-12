@@ -114,6 +114,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/chats/direct", post(open_direct_chat))
         .route("/chats/{id}", get(get_chat).patch(patch_chat))
         .route("/chats/{id}/avatar", get(chat_avatar))
+        .route("/chats/{id}/senders/{sender}/avatar", get(sender_avatar))
         .route(
             "/chats/{id}/messages",
             get(list_messages).post(send_message),
@@ -4302,6 +4303,36 @@ fn avatar_response(bytes: Vec<u8>) -> Response {
         .into_response()
 }
 
+/// Download the first usable photo from a list of candidate URLs.
+async fn download_avatar(
+    client: &reqwest::Client,
+    candidates: Vec<String>,
+) -> Option<bytes::Bytes> {
+    for url in candidates {
+        let Ok(response) = client.get(url).send().await else {
+            continue;
+        };
+        if !response.status().is_success() {
+            continue;
+        }
+        let Ok(body) = response.bytes().await else {
+            continue;
+        };
+        if body.is_empty() || body.len() > 2 * 1024 * 1024 {
+            continue;
+        }
+        return Some(body);
+    }
+    None
+}
+
+fn avatar_client() -> Result<reqwest::Client, AppError> {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .map_err(|error| AppError::internal(format!("avatar client: {error}")))
+}
+
 /// A contact or group photo, cached on the server.
 ///
 /// WhatsApp's CDN links expire, so the inbox cannot store them directly. The
@@ -4330,42 +4361,83 @@ async fn chat_avatar(
     if let Some(url) = chat.avatar_url.clone() {
         candidates.push(url);
     }
-    if let Ok(Some(url)) = state
+    let mut bridge_answered = false;
+    match state
         .bridge_for(chat.source)
         .profile_picture(session.user.id, &remote_id)
         .await
     {
-        if !candidates.contains(&url) {
-            candidates.push(url);
+        Ok(url) => {
+            bridge_answered = true;
+            if let Some(url) = url {
+                if !candidates.contains(&url) {
+                    candidates.push(url);
+                }
+            }
         }
+        Err(error) => tracing::debug!(%error, "could not ask the bridge for a chat avatar"),
     }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(8))
-        .build()
-        .map_err(|error| AppError::internal(format!("avatar client: {error}")))?;
-    let mut bytes: Option<bytes::Bytes> = None;
-    for url in candidates {
-        let Ok(response) = client.get(url).send().await else {
-            continue;
-        };
-        if !response.status().is_success() {
-            continue;
+    let client = avatar_client()?;
+    let Some(bytes) = download_avatar(&client, candidates).await else {
+        // A bridge error is not "no photo"; retry instead of hiding the photo
+        // for half an hour after a restart or reconnect.
+        if bridge_answered {
+            storage.mark_avatar_missing(id);
         }
-        let Ok(body) = response.bytes().await else {
-            continue;
-        };
-        if body.is_empty() || body.len() > 2 * 1024 * 1024 {
-            continue;
-        }
-        bytes = Some(body);
-        break;
-    }
-    let Some(bytes) = bytes else {
-        storage.mark_avatar_missing(id);
         return Err(AppError::not_found("avatar not available"));
     };
     if let Err(error) = storage.store_avatar(id, &bytes) {
         tracing::debug!(%error, "could not cache the chat avatar");
+    }
+    Ok(avatar_response(bytes.to_vec()))
+}
+
+/// A group participant's photo, shown next to their messages.
+///
+/// The bridge may legitimately answer `null` (privacy settings or no photo);
+/// the app then draws coloured initials. A bridge error is not cached as
+/// "missing" so a reconnect does not hide everyone's photo.
+async fn sender_avatar(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path((id, sender)): Path<(Uuid, String)>,
+) -> Result<Response, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let chat = storage
+        .get_chat(id)
+        .await?
+        .ok_or_else(|| AppError::not_found("chat not found"))?;
+    if chat.source != Source::Whatsapp {
+        return Err(AppError::not_found("avatar not available"));
+    }
+    if let Some(bytes) = storage.cached_sender_avatar(&sender) {
+        return Ok(avatar_response(bytes));
+    }
+    if storage.sender_avatar_known_missing(&sender) {
+        return Err(AppError::not_found("avatar not available"));
+    }
+    let url = match state
+        .bridge_for(chat.source)
+        .profile_picture(session.user.id, &sender)
+        .await
+    {
+        Ok(Some(url)) => url,
+        Ok(None) => {
+            storage.mark_sender_avatar_missing(&sender);
+            return Err(AppError::not_found("avatar not available"));
+        }
+        Err(error) => {
+            tracing::debug!(%error, "could not ask the bridge for a sender avatar");
+            return Err(AppError::not_found("avatar not available"));
+        }
+    };
+    let client = avatar_client()?;
+    let Some(bytes) = download_avatar(&client, vec![url]).await else {
+        storage.mark_sender_avatar_missing(&sender);
+        return Err(AppError::not_found("avatar not available"));
+    };
+    if let Err(error) = storage.store_sender_avatar(&sender, &bytes) {
+        tracing::debug!(%error, "could not cache the sender avatar");
     }
     Ok(avatar_response(bytes.to_vec()))
 }

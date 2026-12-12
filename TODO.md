@@ -765,9 +765,20 @@ selection still passes 87.
   JavaScript-only updates continue as OTA after that. `google-services.json`
   and `deploy/firebase/service-account.json` are gitignored; the README in
   `deploy/firebase/` explains where Firebase puts them.
-- Tests: server 193 (locked-vault queue/replay, token upsert/move/prune, FCM
-  invalid-token detection), mobile 173, typecheck green, WhatsApp bridge 68,
-  chat/meta bridges green.
+- **The inbox looks like WhatsApp, not like a table of sources.** The corner
+  tag on an avatar is the WhatsApp mark instead of a "WA" monogram; avatars
+  without a photo get a stable colour (hashed from the id, so a rename keeps
+  it). Group messages show the sender's photo (or coloured initials) at the
+  start of a run and colour their name the same way. `GET
+  /chats/{id}/senders/{sender}/avatar` caches participant photos next to the
+  chat photos; the negative marker now expires after 30 minutes so a bridge
+  restart cannot hide a photo for a day.
+- **Message text is no longer selectable.** A long press opens ppipac's own
+  action sheet (Copy lives there) instead of Android's Translate/Search
+  toolbar, so a message never turns into a blue selection.
+- Tests: server 194 + 1 ignored (locked-vault queue/replay, token
+  upsert/move/prune, FCM invalid-token detection, sender avatar key), mobile
+  175, typecheck green, WhatsApp bridge 68, chat/meta bridges green.
 
 ### 0.4.32: faces, palettes, and less noise
 

@@ -432,6 +432,40 @@ impl UserPaths {
             .map(|_| self.avatar_dir().join(format!("{chat_id}.none")))
     }
 
+    /// A group participant's photo. Sender ids are WhatsApp JIDs, not UUIDs,
+    /// so the filename keeps only characters that cannot escape the avatar
+    /// directory.
+    #[must_use]
+    pub fn sender_avatar_file(&self, remote_id: &str) -> Option<PathBuf> {
+        Self::sender_avatar_key(remote_id)
+            .map(|key| self.avatar_dir().join(format!("sender-{key}.jpg")))
+    }
+
+    #[must_use]
+    pub fn sender_avatar_missing_file(&self, remote_id: &str) -> Option<PathBuf> {
+        Self::sender_avatar_key(remote_id)
+            .map(|key| self.avatar_dir().join(format!("sender-{key}.none")))
+    }
+
+    fn sender_avatar_key(remote_id: &str) -> Option<String> {
+        let filtered: String = remote_id
+            .chars()
+            .map(|character| {
+                if character.is_ascii_alphanumeric()
+                    || character == '-'
+                    || character == '.'
+                    || character == '_'
+                {
+                    character
+                } else {
+                    '_'
+                }
+            })
+            .take(120)
+            .collect();
+        (!filtered.is_empty()).then_some(filtered)
+    }
+
     #[must_use]
     pub fn whatsapp_dir(&self) -> PathBuf {
         self.root.join("whatsapp")
@@ -2352,27 +2386,79 @@ impl UserStorage {
     }
 
     /// True when the bridge recently reported that this chat has no photo.
+    /// The window is short because a failed bridge call (restart, reconnect)
+    /// looks the same as "no photo" and an avatar should recover on its own.
     pub fn avatar_known_missing(&self, chat_id: Uuid) -> bool {
         let Some(path) = self.paths.avatar_missing_file(&chat_id.to_string()) else {
             return false;
         };
-        let Ok(modified) = std::fs::metadata(&path).and_then(|meta| meta.modified()) else {
-            return false;
-        };
-        SystemTime::now()
-            .duration_since(modified)
-            .unwrap_or_default()
-            < Duration::from_secs(24 * 60 * 60)
+        Self::missing_marker_is_fresh(&path)
     }
 
     pub fn mark_avatar_missing(&self, chat_id: Uuid) {
         let Some(path) = self.paths.avatar_missing_file(&chat_id.to_string()) else {
             return;
         };
+        Self::write_missing_marker(&path);
+    }
+
+    /// The same cache, keyed by the participant's WhatsApp JID, for the small
+    /// photos next to group messages.
+    pub fn cached_sender_avatar(&self, remote_id: &str) -> Option<Vec<u8>> {
+        let path = self.paths.sender_avatar_file(remote_id)?;
+        let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
+        let age = SystemTime::now()
+            .duration_since(modified)
+            .unwrap_or_default();
+        if age > Duration::from_secs(7 * 24 * 60 * 60) {
+            return None;
+        }
+        std::fs::read(path).ok()
+    }
+
+    pub fn store_sender_avatar(&self, remote_id: &str, bytes: &[u8]) -> Result<(), AppError> {
+        let path = self
+            .paths
+            .sender_avatar_file(remote_id)
+            .ok_or_else(|| AppError::internal("invalid sender id"))?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if let Some(missing) = self.paths.sender_avatar_missing_file(remote_id) {
+            let _ = std::fs::remove_file(missing);
+        }
+        Ok(atomic_write_private(&path, bytes)?)
+    }
+
+    pub fn sender_avatar_known_missing(&self, remote_id: &str) -> bool {
+        let Some(path) = self.paths.sender_avatar_missing_file(remote_id) else {
+            return false;
+        };
+        Self::missing_marker_is_fresh(&path)
+    }
+
+    pub fn mark_sender_avatar_missing(&self, remote_id: &str) {
+        let Some(path) = self.paths.sender_avatar_missing_file(remote_id) else {
+            return;
+        };
+        Self::write_missing_marker(&path);
+    }
+
+    fn missing_marker_is_fresh(path: &Path) -> bool {
+        let Ok(modified) = std::fs::metadata(path).and_then(|meta| meta.modified()) else {
+            return false;
+        };
+        SystemTime::now()
+            .duration_since(modified)
+            .unwrap_or_default()
+            < Duration::from_secs(30 * 60)
+    }
+
+    fn write_missing_marker(path: &Path) {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let _ = atomic_write_private(&path, b"");
+        let _ = atomic_write_private(path, b"");
     }
 
     /* --------------------------------------------------------------------- */
@@ -3375,6 +3461,19 @@ fn verify_key_against_vault(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sender_avatar_keys_stay_inside_the_avatar_directory() {
+        let key = UserPaths::sender_avatar_key("../etc/pa:sswd@lid").expect("key");
+        assert!(!key.contains('/'));
+        assert!(!key.contains('\\'));
+        assert!(key.contains("_lid"));
+        assert_eq!(UserPaths::sender_avatar_key(""), None);
+        assert_ne!(
+            UserPaths::sender_avatar_key("1@lid"),
+            UserPaths::sender_avatar_key("2@lid")
+        );
+    }
 
     #[test]
     fn bridge_placeholders_do_not_erase_known_names() {

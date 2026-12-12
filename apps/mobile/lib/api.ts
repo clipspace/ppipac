@@ -628,6 +628,11 @@ export const api = {
     return `${getApiBaseUrl()}${API}/chats/${encodeURIComponent(chatId)}/avatar`;
   },
 
+  /** Authenticated URL for a group participant's cached profile photo. */
+  senderAvatarUri(chatId: string, senderId: string): string {
+    return `${getApiBaseUrl()}${API}/chats/${encodeURIComponent(chatId)}/senders/${encodeURIComponent(senderId)}/avatar`;
+  },
+
   /** Register this phone's FCM token with the signed-in account. */
   async registerPushToken(token: string): Promise<void> {
     await requireClient().post(`${API}/push/tokens`, {
