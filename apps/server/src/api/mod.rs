@@ -4984,6 +4984,10 @@ struct ChatEvent {
     kind: ChatKind,
     #[serde(default)]
     avatar_url: Option<String>,
+    /// WhatsApp syncs its pinned chats; mirror that so the inbox can show the
+    /// same conversations on top without pinning them again in ppipac.
+    #[serde(default)]
+    pinned: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -5130,7 +5134,7 @@ async fn upsert_chat_event(
     event: &ChatEvent,
     context: EventContext,
 ) -> Result<Chat, AppError> {
-    storage
+    let chat = storage
         .upsert_chat(NewChat {
             id: None,
             remote_id: Some(event.remote_id.clone()),
@@ -5140,7 +5144,15 @@ async fn upsert_chat_event(
             source: context.source,
             account_id: context.account_id,
         })
-        .await
+        .await?;
+    match event.pinned {
+        Some(pinned) if pinned != chat.pinned => {
+            storage
+                .update_chat_meta(chat.id, None, None, None, None, Some(pinned), None, None)
+                .await
+        }
+        _ => Ok(chat),
+    }
 }
 
 async fn upsert_contacts_event(
@@ -10166,6 +10178,43 @@ mod tests {
                 .any(|chat| chat.chat.title == "Legacy" && chat.chat.account_id.is_none()),
             "{chats:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn whatsapp_chat_events_sync_the_pinned_flag() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "pin-owner").await;
+
+        for (event_id, pinned) in [("evt-pin-on", true), ("evt-pin-off", false)] {
+            let (status, body) = server
+                .json(json_request(
+                    Method::POST,
+                    "/internal/bridge/events",
+                    &json!({
+                        "type": "chat",
+                        "user_id": user.id,
+                        "event_id": event_id,
+                        "timestamp": "2026-12-02T18:00:00Z",
+                        "data": {
+                            "remote_id": "wa-pinned-chat",
+                            "title": "Girlfriend",
+                            "kind": "direct",
+                            "pinned": pinned,
+                        },
+                    }),
+                    Some(&server.state.config.bridge_token.clone()),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+
+            let storage = server.state.storage_for(&user).await.expect("storage");
+            let chat = storage
+                .get_chat_by_remote_id_scoped("wa-pinned-chat", None)
+                .await
+                .expect("chat")
+                .expect("row");
+            assert_eq!(chat.pinned, pinned, "event {event_id}");
+        }
     }
 
     #[tokio::test]

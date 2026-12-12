@@ -100,7 +100,7 @@ export default function ChatListScreen() {
   const realtime = useRealtime();
   const rows = useCachedData<ChatRow[]>(queryKeys.chats);
   const { accounts, refetch: refetchAccounts } = useAccounts();
-  const { prefs } = useChatPrefs();
+  const { prefs, setPin } = useChatPrefs();
   const drafts = useDrafts();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
@@ -253,9 +253,13 @@ export default function ChatListScreen() {
 
     // Pinned chats stay on top; everything else follows the inbox order
     // (newest activity first, so a chat cannot fall behind its own timestamp).
+    // A pin made in ppipac lives in local prefs; one made on the phone arrives
+    // as `chat.pinned` from the WhatsApp bridge.
+    const isPinned = (row: ChatRow) =>
+      Boolean(prefs[row.chat.id]?.pinned || row.chat.pinned);
     return [...matching].sort((a, b) => {
-      const pinnedA = prefs[a.chat.id]?.pinned ? 1 : 0;
-      const pinnedB = prefs[b.chat.id]?.pinned ? 1 : 0;
+      const pinnedA = isPinned(a) ? 1 : 0;
+      const pinnedB = isPinned(b) ? 1 : 0;
       if (pinnedA !== pinnedB) return pinnedB - pinnedA;
       return compareChatRows(a, b);
     });
@@ -283,6 +287,27 @@ export default function ChatListScreen() {
       router.push(source === "whatsapp" ? "/(app)/connect" : "/(app)/accounts");
     },
     [router],
+  );
+
+  /**
+   * Pin in both places: local prefs keep the row on top even offline, and the
+   * server keeps the pin for the next device (or if WhatsApp synced it).
+   */
+  const setPinned = useCallback(
+    (row: ChatRow, pinned: boolean) => {
+      setPin(row.chat.id, pinned);
+      void api
+        .updateChat(row.chat.id, { pinned })
+        .then((updated) => {
+          const chat = normalizeChat(updated);
+          if (chat) updateChat(chat);
+        })
+        .catch(() => {
+          // The local pin above already reorders the inbox; a failed server
+          // write must not undo it.
+        });
+    },
+    [setPin],
   );
 
   const snooze = useCallback(async (row: ChatRow, at: Date) => {
@@ -575,7 +600,7 @@ export default function ChatListScreen() {
                   item.chat.account_id ? (accountNames.get(item.chat.account_id) ?? null) : null
                 }
                 starred={Boolean(local.starred)}
-                pinned={Boolean(local.pinned)}
+                pinned={Boolean(local.pinned || item.chat.pinned)}
                 draft={drafts[item.chat.id] ?? ""}
                 labels={local.labels ?? []}
                 showSource={availableSources.length > 1}
@@ -638,6 +663,27 @@ export default function ChatListScreen() {
             >
               <Icon name="chat" size={18} color={colors.ink} />
               <AppText variant="body">Open conversation</AppText>
+            </Pressable>
+            <Rule />
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                const row = actionRow;
+                setActionRow(null);
+                if (!row) return;
+                const pinned = Boolean(
+                  prefs[row.chat.id]?.pinned || row.chat.pinned,
+                );
+                setPinned(row, !pinned);
+              }}
+              style={styles.actionRow}
+            >
+              <Icon name="pin" size={18} color={colors.ink} />
+              <AppText variant="body">
+                {prefs[actionRow.chat.id]?.pinned || actionRow.chat.pinned
+                  ? "Unpin"
+                  : "Pin to top"}
+              </AppText>
             </Pressable>
             <Rule />
             {isSnoozed(actionRow.chat, nowMs) ? (

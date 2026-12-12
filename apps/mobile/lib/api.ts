@@ -356,6 +356,24 @@ export const api = {
   openDirectChat: (username: string): Promise<Chat> =>
     guarded(() => requireClient().post<Chat>(`${API}/chats/direct`, { username })),
 
+  updateChat: (
+    chatId: string,
+    patch: {
+      title?: string;
+      archived?: boolean;
+      muted?: boolean;
+      pinned?: boolean;
+      labels?: string[];
+      draft?: string | null;
+    },
+  ): Promise<Chat> =>
+    guarded(() =>
+      requireClient().patch<Chat>(
+        `${API}/chats/${encodeURIComponent(chatId)}`,
+        patch,
+      ),
+    ),
+
   /* ------------------------------------------------------ scheduled/reminders */
 
   snoozeChat: (chatId: string, until: string): Promise<Chat> =>

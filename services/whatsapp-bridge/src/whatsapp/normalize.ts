@@ -25,6 +25,10 @@ const WRAPPER_KEYS = [
   "associatedChildMessage",
   "groupStatusMessage",
   "groupStatusMessageV2",
+  // WhatsApp sends newer polls (including single-choice ones) inside a
+  // future-proof envelope. Without this wrapper the poll looks like an
+  // unknown message and the bridge drops it as a system row.
+  "pollCreationMessageV4",
 ] as const;
 
 const MEDIA_KIND_BY_TYPE: Record<string, MediaKind> = {
@@ -39,6 +43,8 @@ const POLL_CREATION_TYPES = [
   "pollCreationMessage",
   "pollCreationMessageV2",
   "pollCreationMessageV3",
+  "pollCreationMessageV5",
+  "pollCreationMessageV6",
 ] as const;
 
 function isRecord(value: unknown): value is AnyRecord {
@@ -297,7 +303,8 @@ export function isProtocolOnly(content: unknown): boolean {
 /* ------------------------------------------------------------------------- */
 
 /**
- * Normalize `pollCreationMessage`/V2/V3 into the generic poll shape.
+ * Normalize a `pollCreationMessage` (V1–V6, including the V4 future-proof
+ * wrapper) into the generic poll shape.
  *
  * `pollId` is the poll creation message id so vote updates can reference it.
  * WhatsApp polls are anonymous: `votes` stays empty and only `totals` are
