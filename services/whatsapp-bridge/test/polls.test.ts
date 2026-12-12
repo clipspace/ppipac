@@ -69,6 +69,31 @@ describe("poll normalization", () => {
     expect(messageKindFromContent(content)).toBe("poll");
   });
 
+  it("unwraps the V4 future-proof envelope and newer schema versions", () => {
+    const inner = {
+      name: "Which day?",
+      options: [{ optionName: "Monday" }, { optionName: "Friday" }],
+      selectableOptionsCount: 1,
+    };
+    // WhatsApp Web wraps single-choice polls in a V4 future-proof message.
+    const wrapped = { pollCreationMessageV4: { message: { pollCreationMessage: inner } } };
+    expect(extractPoll(wrapped, "poll-v4")).toMatchObject({
+      question: "Which day?",
+      multiple: false,
+      native: true,
+    });
+    expect(messageKindFromContent(wrapped)).toBe("poll");
+
+    for (const key of ["pollCreationMessageV5", "pollCreationMessageV6"]) {
+      const content = { [key]: inner };
+      expect(extractPoll(content, "poll-new")).toMatchObject({
+        question: "Which day?",
+        native: true,
+      });
+      expect(messageKindFromContent(content)).toBe("poll");
+    }
+  });
+
   it("maps multi-select polls (selectableCount 0)", () => {
     const poll = extractPoll(
       {

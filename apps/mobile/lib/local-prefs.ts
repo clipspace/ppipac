@@ -113,14 +113,25 @@ export async function toggleChatStar(chatId: string): Promise<void> {
   });
 }
 
+export async function setChatPin(
+  chatId: string,
+  pinned: boolean,
+): Promise<void> {
+  await loadPrefs();
+  const current = prefs ?? {};
+  const entry = current[chatId] ?? {};
+  if (Boolean(entry.pinned) === pinned) return;
+  await writePrefs({
+    ...current,
+    [chatId]: { ...entry, pinned },
+  });
+}
+
 export async function toggleChatPin(chatId: string): Promise<void> {
   await loadPrefs();
   const current = prefs ?? {};
   const entry = current[chatId] ?? {};
-  await writePrefs({
-    ...current,
-    [chatId]: { ...entry, pinned: !entry.pinned },
-  });
+  await setChatPin(chatId, !entry.pinned);
 }
 
 export async function setChatLabels(
@@ -143,6 +154,7 @@ export function useChatPrefs(): {
   prefs: PrefsMap;
   toggleStar: (chatId: string) => void;
   togglePin: (chatId: string) => void;
+  setPin: (chatId: string, pinned: boolean) => void;
   setLabels: (chatId: string, labels: string[]) => void;
 } {
   const snapshot = useSyncExternalStore(
@@ -157,11 +169,14 @@ export function useChatPrefs(): {
   const togglePin = useCallback((chatId: string) => {
     void toggleChatPin(chatId);
   }, []);
+  const setPin = useCallback((chatId: string, pinned: boolean) => {
+    void setChatPin(chatId, pinned);
+  }, []);
   const setLabels = useCallback((chatId: string, labels: string[]) => {
     void setChatLabels(chatId, labels);
   }, []);
 
-  return { prefs: snapshot, toggleStar, togglePin, setLabels };
+  return { prefs: snapshot, toggleStar, togglePin, setPin, setLabels };
 }
 
 /* -------------------------------------------------------------------------- */

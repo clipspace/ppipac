@@ -776,9 +776,23 @@ selection still passes 87.
 - **Message text is no longer selectable.** A long press opens ppipac's own
   action sheet (Copy lives there) instead of Android's Translate/Search
   toolbar, so a message never turns into a blue selection.
-- Tests: server 194 + 1 ignored (locked-vault queue/replay, token
-  upsert/move/prune, FCM invalid-token detection, sender avatar key), mobile
-  175, typecheck green, WhatsApp bridge 68, chat/meta bridges green.
+- **Pinned chats stay on top.** The long-press sheet now has *Pin to top*; the
+  pin is saved locally and through `PATCH /chats/{id}`. Pins made on the phone
+  arrive as `chat.pinned` from the WhatsApp bridge (the server used to drop
+  that field), so the girlfriend and the class group rise to the top without
+  pinning them twice; unpinning on the phone clears the WhatsApp pin too.
+- **Polls are visible.** WhatsApp moved polls into new envelopes
+  (`pollCreationMessageV4` future-proof wrapper, V5/V6). The bridge only knew
+  V1–V3, classified them as an unrenderable *system* row and dropped them, so
+  a poll sent by a friend never appeared. All versions now normalize to the
+  same poll card.
+- **Reply swipe is deliberate.** A reply needs ~24 px of horizontal travel
+  before the gesture arms, then a longer pull (friction 2.2, threshold 56) —
+  scrolling a long thread or a slightly diagonal tap no longer opens a reply.
+- Tests: server 195 + 1 ignored (locked-vault queue/replay, token
+  upsert/move/prune, FCM invalid-token detection, sender avatar key, WhatsApp
+  pinned sync), mobile 175, typecheck green, WhatsApp bridge 69, chat/meta
+  bridges green.
 
 ### 0.4.32: faces, palettes, and less noise
 

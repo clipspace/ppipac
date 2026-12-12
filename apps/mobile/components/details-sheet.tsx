@@ -15,6 +15,7 @@ import { useCachedData, queryKeys } from "@/lib/query";
 import { useCachedAccounts } from "@/lib/use-beta";
 import { useRealtime } from "@/lib/realtime";
 import { useChatPrefs } from "@/lib/local-prefs";
+import { api } from "@/lib/api";
 import { colors } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { Icon } from "./ui/icons";
@@ -41,8 +42,9 @@ export function DetailsSheet({
   const contacts = useCachedData<Contact[]>(queryKeys.contacts) ?? [];
   const { accounts } = useCachedAccounts();
   const account = accountForChat(chat, accounts);
-  const { prefs, toggleStar, togglePin, setLabels } = useChatPrefs();
+  const { prefs, toggleStar, setPin, setLabels } = useChatPrefs();
   const local = chat ? (prefs[chat.id] ?? {}) : {};
+  const pinned = Boolean(local.pinned || chat?.pinned);
   const [labelDraft, setLabelDraft] = useState<string | null>(null);
 
   useEffect(() => {
@@ -200,7 +202,7 @@ export function DetailsSheet({
         <Rule />
 
         <View style={styles.section}>
-          <AppText variant="label">On this device</AppText>
+          <AppText variant="label">Chat actions</AppText>
           <View style={styles.inlineWrap}>
             <TextButton
               onPress={() => {
@@ -212,11 +214,17 @@ export function DetailsSheet({
             </TextButton>
             <TextButton
               onPress={() => {
-                if (chat) togglePin(chat.id);
+                if (!chat) return;
+                setPin(chat.id, !pinned);
+                void api
+                  .updateChat(chat.id, { pinned: !pinned })
+                  .catch(() => {
+                    // Local pin still works if the server is unreachable.
+                  });
               }}
-              color={local.pinned ? colors.ink : colors.moss}
+              color={pinned ? colors.ink : colors.moss}
             >
-              {local.pinned ? "Unpin" : "Pin"}
+              {pinned ? "Unpin" : "Pin"}
             </TextButton>
           </View>
           {labelDraft === null ? (

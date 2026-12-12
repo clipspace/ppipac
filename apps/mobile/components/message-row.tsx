@@ -498,8 +498,13 @@ export const MessageRow = memo(function MessageRow({
       <Animated.View style={appearStyle}>
         <ReanimatedSwipeable
           ref={swipeRef}
-          friction={2}
-          leftThreshold={44}
+          friction={2.2}
+          leftThreshold={56}
+          // A reply is a deliberate gesture: require ~24 px of horizontal
+          // travel before the swipe arms at all, so scrolling a long thread
+          // (or a slightly diagonal tap) no longer opens a reply.
+          dragOffsetFromLeft={24}
+          dragOffsetFromRight={-24}
           overshootLeft={false}
           enabled={canReply}
           renderLeftActions={(progress) =>
