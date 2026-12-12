@@ -190,31 +190,42 @@ impl Fcm {
         Ok(value)
     }
 
-    /// Send one notification to one device token.
+    /// Send one notification to one device token. `chat_id`/`message_id` are
+    /// absent for messages that arrived while the vault was locked, when the
+    /// server has no stored chat to point at.
     pub async fn send(
         &self,
         token: &str,
         title: &str,
         body: &str,
-        chat_id: &str,
-        message_id: &str,
+        chat_id: Option<&str>,
+        message_id: Option<&str>,
     ) -> Result<(), PushError> {
         let access = self.access_token().await?;
+        let mut data = serde_json::Map::new();
+        if let Some(id) = chat_id {
+            data.insert("chat_id".to_owned(), Value::String(id.to_owned()));
+        }
+        if let Some(id) = message_id {
+            data.insert("message_id".to_owned(), Value::String(id.to_owned()));
+        }
+        let mut android_notification = json!({
+            "channel_id": "messages",
+            "sound": "default",
+        });
+        if let Some(id) = chat_id {
+            // One tag per chat: a new message replaces the previous banner
+            // from the same conversation instead of stacking.
+            android_notification["tag"] = Value::String(id.to_owned());
+        }
         let message = json!({
             "message": {
                 "token": token,
                 "notification": { "title": title, "body": body },
-                "data": {
-                    "chat_id": chat_id,
-                    "message_id": message_id,
-                },
+                "data": data,
                 "android": {
                     "priority": "high",
-                    "notification": {
-                        "channel_id": "messages",
-                        "tag": chat_id,
-                        "sound": "default",
-                    },
+                    "notification": android_notification,
                 },
             }
         });
@@ -241,11 +252,14 @@ impl Fcm {
     }
 }
 
-/// FCM reports a dead registration as `UNREGISTERED` or `INVALID_ARGUMENT`
-/// with that status in the error details.
+/// FCM reports a dead registration as `UNREGISTERED`/`NOT_FOUND`, or as
+/// `INVALID_ARGUMENT` with a message about the registration token. A malformed
+/// payload also yields `INVALID_ARGUMENT`, so do not prune every token on it.
 #[must_use]
 pub fn is_invalid_token(body: &str) -> bool {
-    body.contains("UNREGISTERED") || body.contains("NOT_FOUND") || body.contains("INVALID_ARGUMENT")
+    body.contains("UNREGISTERED")
+        || body.contains("NOT_FOUND")
+        || (body.contains("INVALID_ARGUMENT") && body.contains("registration token"))
 }
 
 fn truncate(value: &str) -> String {
@@ -269,7 +283,11 @@ mod tests {
             r#"{"error":{"status":"NOT_FOUND","details":[{"errorCode":"UNREGISTERED"}]}}"#
         ));
         assert!(is_invalid_token(
-            r#"{"error":{"status":"INVALID_ARGUMENT"}}"#
+            r#"{"error":{"status":"INVALID_ARGUMENT","message":"The registration token is not a valid FCM registration token"}}"#
+        ));
+        // A malformed payload must not wipe every stored token.
+        assert!(!is_invalid_token(
+            r#"{"error":{"status":"INVALID_ARGUMENT","message":"Invalid JSON payload"}}"#
         ));
         assert!(!is_invalid_token(r#"{"error":{"status":"UNAVAILABLE"}}"#));
     }

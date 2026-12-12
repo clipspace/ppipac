@@ -90,6 +90,12 @@ previews through Google:
    unlock and registers its token automatically; `notifications.mode` still
    gates what is sent.
 
+Tokens are stored in the global database, not inside the vault, so a
+notification can be sent while the vault is locked. A bridge message that
+arrives while locked waits in memory and is replayed into storage on the next
+unlock; the phone is notified immediately, without a second banner after
+unlocking. Edits, receipts and presence are still dropped while locked.
+
 `FCM_SERVICE_ACCOUNT` is optional and independent of ntfy. Without it the
 server logs `FCM disabled` and the app falls back to in-app updates only.
 

@@ -9,16 +9,29 @@ const TOKEN_KEY = "ppipac.push.token";
 const CHANNEL_ID = "messages";
 
 let currentToken: string | null = null;
+let activeChatId: string | null = null;
 
-/** Show ppipac banners while the app is open, not only in the background. */
+/** Remember which chat is on screen so its own notifications stay quiet. */
+export function setActiveChatForNotifications(chatId: string | null): void {
+  activeChatId = chatId;
+}
+
+/** Show ppipac banners while the app is open, except for the open chat. */
 export function configureNotificationHandling(): void {
   Notifications.setNotificationHandler({
-    handleNotification: async () => ({
-      shouldShowBanner: true,
-      shouldShowList: true,
-      shouldPlaySound: true,
-      shouldSetBadge: false,
-    }),
+    handleNotification: async (notification) => {
+      const data = notification.request.content.data as
+        | Record<string, unknown>
+        | undefined;
+      const visible =
+        typeof data?.chat_id === "string" && data.chat_id === activeChatId;
+      return {
+        shouldShowBanner: !visible,
+        shouldShowList: !visible,
+        shouldPlaySound: !visible,
+        shouldSetBadge: false,
+      };
+    },
   });
 }
 

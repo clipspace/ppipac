@@ -3,12 +3,12 @@
     "name": "ppipac",
     "slug": "ppipac",
     "scheme": "ppipac",
-    "version": "0.4.32",
+    "version": "0.5.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#131F1A",
-    "runtimeVersion": "0.4.20",
+    "runtimeVersion": "0.5.0",
     "updates": {
       "url": "https://ppipac.solta.tech/api/v1/updates/manifest",
       "enabled": true,
@@ -31,10 +31,11 @@
         "foregroundImage": "./assets/android-icon-foreground.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "versionCode": 33,
+      "versionCode": 34,
       "permissions": [
         "REQUEST_INSTALL_PACKAGES"
-      ]
+      ],
+      "googleServicesFile": "./google-services.json"
     },
     "web": {
       "bundler": "metro",
@@ -65,7 +66,8 @@
       "expo-sharing",
       "expo-audio",
       "expo-updates",
-      "expo-notifications"
+      "expo-notifications",
+      "./plugins/with-firebase"
     ],
     "newArchEnabled": true
   }

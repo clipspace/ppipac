@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-12
-Branch: `beta` (0.4.32 avatars, palettes, quieter menus, template-noise cleanup)
+Branch: `beta` (0.5.0 native push via FCM, queued messages for a locked vault)
 
 ## What ppipac is
 
@@ -738,6 +738,36 @@ selection still passes 87.
 - Tests: mobile 97 (5 new for the update predicate). Web/server/desktop
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
+
+### 0.5.0: ppipac notifies you itself
+
+- **Native Android notifications through Firebase Cloud Messaging.** The app
+  asks for notification permission on the first unlock, registers its FCM
+  token with the account and shows a `messages` channel banner with the ppipac
+  icon; a tap opens the chat (or waits for the unlock screen if the vault is
+  locked). Notifications are silent for the chat already on screen.
+- **Server sends them directly.** `push.rs` mints an OAuth token from the
+  service account (`FCM_SERVICE_ACCOUNT`) and posts to FCM HTTP v1 with the chat
+  and message ids as data; FCM's `UNREGISTERED`/`NOT_FOUND` answer prunes dead
+  tokens. `notifications.mode` still gates `all` / `mentions` / `none`.
+- **Tokens live outside the vault.** `push_tokens` (global DB, keyed by user)
+  can be read while the vault is locked, which is exactly when the phone needs
+  a notification. Registering a token on another account moves it, so a shared
+  phone never receives both accounts' messages. `POST /api/v1/push/tokens` and
+  `/push/tokens/unregister` manage it; the app unregisters on sign-out.
+- **Locked vaults no longer lose the message.** A bridge message that arrives
+  while the vault is locked is parked in memory (`PendingBridgeMessage`,
+  bounded) and replayed on unlock; the phone is notified immediately from the
+  envelope. The replay does not notify again. Non-message events (edits,
+  receipts, typing, presence) are still dropped while locked.
+- **New APK.** `expo-notifications` is a native module, so this release bumps
+  the runtime to **0.5.0** (versionCode 34) and needs one manual install;
+  JavaScript-only updates continue as OTA after that. `google-services.json`
+  and `deploy/firebase/service-account.json` are gitignored; the README in
+  `deploy/firebase/` explains where Firebase puts them.
+- Tests: server 193 (locked-vault queue/replay, token upsert/move/prune, FCM
+  invalid-token detection), mobile 173, typecheck green, WhatsApp bridge 68,
+  chat/meta bridges green.
 
 ### 0.4.32: faces, palettes, and less noise
 

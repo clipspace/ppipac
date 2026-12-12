@@ -70,6 +70,7 @@ import {
   queryKeys,
   useCachedData,
 } from "@/lib/query";
+import { setActiveChatForNotifications } from "@/lib/push";
 import { useAccounts, useSources } from "@/lib/use-beta";
 import { useRealtime, useTyping } from "@/lib/realtime";
 import { updateChat } from "@/lib/sync";
@@ -377,6 +378,7 @@ export default function ConversationScreen() {
     useCallback(() => {
       focusedRef.current = true;
       realtime.setActiveChat(chatId);
+      setActiveChatForNotifications(chatId);
       if (!readSent.current) {
         readSent.current = true;
         sendRead();
@@ -384,6 +386,7 @@ export default function ConversationScreen() {
       return () => {
         focusedRef.current = false;
         realtime.setActiveChat(null);
+        setActiveChatForNotifications(null);
       };
     }, [chatId, realtime, sendRead]),
   );
