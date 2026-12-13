@@ -141,7 +141,7 @@ export async function uploadAsset(
 
 export function imageSource(
   mediaId: string,
-  options: { thumbnail?: boolean; reveal?: boolean } = {},
+  options: { thumbnail?: boolean; reveal?: boolean; open?: boolean } = {},
 ): { uri: string; headers: Record<string, string> } {
   return {
     uri: api.mediaUri(mediaId, options),
@@ -152,7 +152,7 @@ export function imageSource(
 /** Web cannot send headers from an <Image>; fetch an object URL instead. */
 export async function fetchMediaObjectUrl(
   mediaId: string,
-  options: { thumbnail?: boolean; reveal?: boolean } = {},
+  options: { thumbnail?: boolean; reveal?: boolean; open?: boolean } = {},
 ): Promise<string> {
   const response = await fetch(api.mediaUri(mediaId, options), {
     headers: api.mediaHeaders(),
@@ -176,6 +176,8 @@ export async function downloadMedia(
   media: MediaRef,
   options: {
     reveal?: boolean;
+    /** `true` spends a view-once message's single view; only the commit sends it. */
+    open?: boolean;
     /** Called with 0..1 while bytes land, so the card can show real progress. */
     onProgress?: (fraction: number) => void;
   } = {},

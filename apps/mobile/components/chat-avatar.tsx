@@ -1,5 +1,5 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { memo, useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { Image } from "expo-image";
 
@@ -7,7 +7,7 @@ import { api } from "@/lib/api";
 import { colorForKey, initials } from "@/lib/format";
 import { colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
-import { useAvatarViewer } from "./avatar-viewer";
+import { useAvatarViewer, type AvatarRect, type ViewHandle } from "./avatar-viewer";
 
 // A source without profile-photo support would otherwise retry on every mount.
 const knownMissing = new Set<string>();
@@ -35,6 +35,7 @@ function Avatar({
   enlarge?: boolean;
 }) {
   const viewer = useAvatarViewer();
+  const circleRef = useRef<ViewHandle>(null);
   const [failed, setFailed] = useState(
     () => !enabled || knownMissing.has(cacheKey),
   );
@@ -48,14 +49,36 @@ function Avatar({
   const backgroundColor = failed ? colorForKey(colorKey) : colors.raised;
   const canEnlarge = enlarge && !failed && viewer !== null;
 
+  /**
+   * The circle measures itself here, where its geometry actually lives, so the
+   * inbox, the chat header and the details sheet all grow the photo out of the
+   * tapped avatar without each of them re-implementing the measurement.
+   */
+  const openPhoto = useCallback(() => {
+    if (!viewer) return;
+    const node = circleRef.current;
+    const show = (rect?: AvatarRect) => viewer.show({ uri, title, rect });
+    if (!node) {
+      show();
+      return;
+    }
+    node.measureInWindow((x, y, width, height) => {
+      // A row unmounted mid-press reports an empty rect; a plain fade is still
+      // better than starting the zoom at the top-left corner.
+      if (width > 0 && height > 0) show({ x, y, width, height });
+      else show();
+    });
+  }, [title, uri, viewer]);
+
   const photo = (
     <View
+      ref={circleRef}
       style={[
         styles.wrap,
         { width: size, height: size, borderRadius: size / 2, backgroundColor },
       ]}
       accessibilityElementsHidden
-      importantForAccessibility="no"
+      importantForAccessibility="no-hide-descendants"
     >
       {failed ? (
         <AppText
@@ -90,7 +113,7 @@ function Avatar({
       accessibilityRole="imagebutton"
       accessibilityLabel={`${title}. Profile photo`}
       accessibilityHint="Opens the photo full screen"
-      onPress={() => viewer?.show({ uri, title })}
+      onPress={openPhoto}
       hitSlop={4}
     >
       {photo}

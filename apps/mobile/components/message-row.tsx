@@ -1,6 +1,13 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { memo, useEffect, useRef } from "react";
-import { Linking, Pressable, StyleSheet, View } from "react-native";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import {
+  Linking,
+  Pressable,
+  StyleSheet,
+  View,
+  type LayoutChangeEvent,
+  type TextLayoutEvent,
+} from "react-native";
 import ReanimatedSwipeable, {
   type SwipeableMethods,
 } from "react-native-gesture-handler/ReanimatedSwipeable";
@@ -14,6 +21,7 @@ import Animated, {
 } from "react-native-reanimated";
 import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
 import { ephemeralLabel, groupReactions, supports } from "@/lib/beta";
+import { META_GAP, metaFitsOnLastLine } from "@/lib/bubble-meta";
 import { createDoubleTapDetector } from "@/lib/double-tap";
 import {
   deliveryLabel,
@@ -69,6 +77,27 @@ const QUICK_REACTION_EMOJI = "❤️";
 
 /** One builder for every fresh bubble: a new one per render is a new prop identity. */
 const FRESH_BUBBLE_ENTRANCE = FadeIn.duration(180);
+
+/** Where the time/tick row sits relative to the text. */
+type TimePlacement = "stacked" | "row" | "float";
+
+/** Last-line and meta geometry for one message; see `lib/bubble-meta.ts`. */
+interface BubbleMeasure {
+  messageId: string;
+  lastLine: { count: number; width: number; x: number } | null;
+  textBoxWidth: number;
+  metaWidth: number;
+  /** Latched: a bubble with a single text line widens for the time. */
+  timeJoinsLine: boolean;
+}
+
+/** Nothing measured yet: the safe stacked bubble. */
+const EMPTY_MEASURE: Omit<BubbleMeasure, "messageId"> = {
+  lastLine: null,
+  textBoxWidth: 0,
+  metaWidth: 0,
+  timeJoinsLine: false,
+};
 
 function ReplyAction({ progress }: { progress: SharedValue<number> }) {
   const style = useAnimatedStyle(() => ({
@@ -128,6 +157,83 @@ export const MessageRow = memo(function MessageRow({
       reaction.sender_id === userId && reaction.emoji === QUICK_REACTION_EMOJI,
   );
   const doubleTapRef = useRef(createDoubleTapDetector());
+  /**
+   * Where the time row goes. `stacked` keeps a line of its own under the text,
+   * `row` shares the single text line, `float` hangs in the empty corner right
+   * of the last line of a wrapped message. See `lib/bubble-meta.ts`.
+   *
+   * The numbers come from `onTextLayout`/`onLayout`, which run after the first
+   * layout, so a bubble starts stacked and settles once. They are kept for one
+   * message id because a virtualised list hands the same component a different
+   * message when it recycles a cell.
+   */
+  const [measured, setMeasured] = useState<BubbleMeasure>(() => ({
+    messageId: message.id,
+    ...EMPTY_MEASURE,
+  }));
+  const measure = measured.messageId === message.id ? measured : EMPTY_MEASURE;
+
+  const measureText = useCallback(
+    (event: TextLayoutEvent) => {
+      const lines = event.nativeEvent.lines;
+      const last = lines[lines.length - 1];
+      if (!last) return;
+      setMeasured((previous) => {
+        // A recycled cell keeps the old message's numbers; start clean.
+        const recycled = previous.messageId !== message.id;
+        const base = recycled ? EMPTY_MEASURE : previous;
+        const sameLine =
+          base.lastLine !== null &&
+          base.lastLine.count === lines.length &&
+          Math.abs(base.lastLine.width - last.width) < 0.5 &&
+          Math.abs(base.lastLine.x - last.x) < 0.5;
+        // A one-line bubble has no slack to measure: it has to grow for the
+        // time, and that switch can re-wrap the line, so latch it and never
+        // flip back.
+        const timeJoinsLine = base.timeJoinsLine || lines.length === 1;
+        if (!recycled && sameLine && timeJoinsLine === base.timeJoinsLine) {
+          return previous;
+        }
+        return {
+          messageId: message.id,
+          lastLine: sameLine
+            ? base.lastLine
+            : { count: lines.length, width: last.width, x: last.x },
+          textBoxWidth: base.textBoxWidth,
+          metaWidth: base.metaWidth,
+          timeJoinsLine,
+        };
+      });
+    },
+    [message.id],
+  );
+
+  const measureTextBox = useCallback(
+    (event: LayoutChangeEvent) => {
+      const width = event.nativeEvent.layout.width;
+      setMeasured((previous) => {
+        const recycled = previous.messageId !== message.id;
+        const base = recycled ? EMPTY_MEASURE : previous;
+        if (!recycled && base.textBoxWidth === width) return previous;
+        return { ...base, messageId: message.id, textBoxWidth: width };
+      });
+    },
+    [message.id],
+  );
+
+  const measureMeta = useCallback(
+    (event: LayoutChangeEvent) => {
+      const width = event.nativeEvent.layout.width;
+      setMeasured((previous) => {
+        const recycled = previous.messageId !== message.id;
+        const base = recycled ? EMPTY_MEASURE : previous;
+        if (!recycled && Math.abs(base.metaWidth - width) < 0.5) return previous;
+        return { ...base, messageId: message.id, metaWidth: width };
+      });
+    },
+    [message.id],
+  );
+
   const showPoll = Boolean(message.poll) && !message.deleted;
   const fresh = Date.now() - new Date(message.timestamp).getTime() < 4_000;
   const appear = useSharedValue(fresh && !reduced ? 0 : 1);
@@ -206,6 +312,102 @@ export const MessageRow = memo(function MessageRow({
   // stickers without a time row let the chip sit on their own art instead.
   const reserveChipBand =
     message.reactions.length > 0 && (!hasMedia || timeInside);
+
+  const threadLink =
+    supports(capabilities, "threads") && Boolean(message.thread_id);
+  const ephemeral = Boolean(ephemeralLabel(message)) && !message.media;
+  // The time can only hug the text when the text is the last thing in the
+  // bubble: a media caption, poll card, thread link or retry button needs the
+  // row below it, and a failed send brings a button instead of a timestamp.
+  const timeCanHugText =
+    Boolean(message.text) &&
+    !showPoll &&
+    !hasMedia &&
+    !missingMedia &&
+    !hidden &&
+    !message.deleted &&
+    message.status !== "failed" &&
+    !threadLink &&
+    !ephemeral &&
+    supports(capabilities, "reactions");
+
+  const timePlacement: TimePlacement =
+    !timeInside || !timeCanHugText
+      ? "stacked"
+      : measure.timeJoinsLine
+        ? "row"
+        : measure.lastLine &&
+            measure.lastLine.count > 1 &&
+            metaFitsOnLastLine({
+              lastLineWidth: measure.lastLine.width,
+              containerWidth: measure.textBoxWidth,
+              metaWidth: measure.metaWidth,
+              gap: META_GAP,
+              lastLineX: measure.lastLine.x,
+            })
+          ? "float"
+          : "stacked";
+
+  // The time, "edited", the ticks and the retry button. One node, three homes:
+  // its own row, the right of a single text line, or the empty corner after a
+  // wrapped last line.
+  const meta = timeInside ? (
+    <View
+      style={[
+        styles.timeRow,
+        timePlacement === "row" ? styles.timeRowOnLine : null,
+        timePlacement === "float" ? styles.timeRowFloating : null,
+      ]}
+      onLayout={measureMeta}
+    >
+      {message.edited_at ? (
+        <AppText variant="micro" color={colors.muted}>
+          edited
+        </AppText>
+      ) : null}
+      {message.deleted && (message.text || message.media) ? (
+        <AppText variant="micro" color={colors.accent}>
+          archived
+        </AppText>
+      ) : null}
+      {message.status === "failed" ? (
+        <>
+          <View style={styles.failedDot} />
+          <AppText variant="micro" color={colors.danger}>
+            Not sent
+          </AppText>
+          {message.id.startsWith("local:") ? (
+            <TextButton onPress={() => onRetry(message)} color={colors.danger}>
+              Try again
+            </TextButton>
+          ) : null}
+        </>
+      ) : (
+        <>
+          <AppText variant="micro" color={colors.muted} style={styles.time}>
+            {formatTime(message.timestamp)}
+          </AppText>
+          {outgoing ? (
+            <View
+              style={styles.delivery}
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+            >
+              {message.status === "read" ? (
+                <Icon name="checks" size={12} color={colors.accent} />
+              ) : message.status === "delivered" ? (
+                <Icon name="checks" size={12} color={colors.muted} />
+              ) : message.status === "sent" ? (
+                <Icon name="check" size={12} color={colors.muted} />
+              ) : (
+                <Icon name="clock" size={11} color={colors.muted} />
+              )}
+            </View>
+          ) : null}
+        </>
+      )}
+    </View>
+  ) : null;
 
   const body = (
     <Pressable
@@ -404,37 +606,45 @@ export const MessageRow = memo(function MessageRow({
               Sending attachment…
             </AppText>
           ) : message.text && !showPoll ? (
-            <AppText variant="reading" style={styles.text}>
-              {linkify(message.text, mentionNames).map((part, index) =>
-                part.type === "link" ? (
-                  <AppText
-                    key={`${part.value}-${index}`}
-                    variant="reading"
-                    color={colors.accent}
-                    style={styles.link}
-                    onPress={() => {
-                      if (part.href) void Linking.openURL(part.href);
-                    }}
-                    accessibilityRole="link"
-                  >
-                    {part.value}
-                  </AppText>
-                ) : part.type === "mention" ? (
-                  <AppText
-                    key={`${part.value}-${index}`}
-                    variant="reading"
-                    color={colors.accent}
-                    style={styles.mention}
-                  >
-                    {part.value}
-                  </AppText>
-                ) : (
-                  <AppText key={`text-${index}`} variant="reading" style={styles.text}>
-                    {part.value}
-                  </AppText>
-                ),
-              )}
-            </AppText>
+            <View style={styles.textBlock}>
+              <AppText
+                variant="reading"
+                style={styles.text}
+                onTextLayout={measureText}
+                onLayout={measureTextBox}
+              >
+                {linkify(message.text, mentionNames).map((part, index) =>
+                  part.type === "link" ? (
+                    <AppText
+                      key={`${part.value}-${index}`}
+                      variant="reading"
+                      color={colors.accent}
+                      style={styles.link}
+                      onPress={() => {
+                        if (part.href) void Linking.openURL(part.href);
+                      }}
+                      accessibilityRole="link"
+                    >
+                      {part.value}
+                    </AppText>
+                  ) : part.type === "mention" ? (
+                    <AppText
+                      key={`${part.value}-${index}`}
+                      variant="reading"
+                      color={colors.accent}
+                      style={styles.mention}
+                    >
+                      {part.value}
+                    </AppText>
+                  ) : (
+                    <AppText key={`text-${index}`} variant="reading" style={styles.text}>
+                      {part.value}
+                    </AppText>
+                  ),
+                )}
+              </AppText>
+              {timePlacement === "row" || timePlacement === "float" ? meta : null}
+            </View>
           ) : null}
 
           {showPoll && message.poll ? (
@@ -456,7 +666,7 @@ export const MessageRow = memo(function MessageRow({
             </AppText>
           ) : null}
 
-          {supports(capabilities, "threads") && Boolean(message.thread_id) ? (
+          {threadLink ? (
             <TextButton
               onPress={() => onOpenThread?.(message)}
               color={colors.muted}
@@ -473,62 +683,13 @@ export const MessageRow = memo(function MessageRow({
             </TextButton>
           ) : null}
 
-          {ephemeralLabel(message) && !message.media ? (
+          {ephemeral ? (
             <AppText variant="micro" color={colors.accent}>
               {ephemeralLabel(message)}
             </AppText>
           ) : null}
 
-          {timeInside ? (
-            <View style={styles.timeRow}>
-              {message.edited_at ? (
-                <AppText variant="micro" color={colors.muted}>
-                  edited
-                </AppText>
-              ) : null}
-              {message.deleted && (message.text || message.media) ? (
-                <AppText variant="micro" color={colors.accent}>
-                  archived
-                </AppText>
-              ) : null}
-              {message.status === "failed" ? (
-                <>
-                  <View style={styles.failedDot} />
-                  <AppText variant="micro" color={colors.danger}>
-                    Not sent
-                  </AppText>
-                  {message.id.startsWith("local:") ? (
-                    <TextButton onPress={() => onRetry(message)} color={colors.danger}>
-                      Try again
-                    </TextButton>
-                  ) : null}
-                </>
-              ) : (
-                <>
-                  <AppText variant="micro" color={colors.muted} style={styles.time}>
-                    {formatTime(message.timestamp)}
-                  </AppText>
-                  {outgoing ? (
-                    <View
-                      style={styles.delivery}
-                      accessibilityElementsHidden
-                      importantForAccessibility="no-hide-descendants"
-                    >
-                      {message.status === "read" ? (
-                        <Icon name="checks" size={12} color={colors.accent} />
-                      ) : message.status === "delivered" ? (
-                        <Icon name="checks" size={12} color={colors.muted} />
-                      ) : message.status === "sent" ? (
-                        <Icon name="check" size={12} color={colors.muted} />
-                      ) : (
-                        <Icon name="clock" size={11} color={colors.muted} />
-                      )}
-                    </View>
-                  ) : null}
-                </>
-              )}
-            </View>
-          ) : null}
+          {timePlacement === "stacked" ? meta : null}
         </View>
         </Pressable>
 
@@ -629,7 +790,10 @@ const styles = StyleSheet.create({
   },
   bubble: {
     paddingHorizontal: 11,
-    paddingVertical: 8,
+    paddingTop: 8,
+    // The timestamp hugs the text now, so the bottom inset matches the sides
+    // (one point under) instead of leaving a padded band under the last line.
+    paddingBottom: 10,
     borderRadius: bubble.radius,
     minWidth: 56,
     gap: 3,
@@ -673,17 +837,25 @@ const styles = StyleSheet.create({
     marginBottom: 2,
   },
   /** Message body reads on a tighter line box than the default reading style. */
-  text: { color: colors.text, lineHeight: 22 },
+  text: { color: colors.text, lineHeight: 22, flexShrink: 1 },
   link: { textDecorationLine: "underline", lineHeight: 22 },
   mention: { fontFamily: fonts.readingMedium, lineHeight: 22 },
+  /**
+   * The text plus, when it fits, the time on the same line. `relative` is the
+   * anchor for the floating time row; `alignItems: flex-end` puts a shared-row
+   * time on the last line's baseline box.
+   */
+  textBlock: { position: "relative", flexDirection: "row", alignItems: "flex-end" },
   timeRow: {
     flexDirection: "row",
     alignItems: "center",
     alignSelf: "flex-end",
     gap: 4,
-    marginTop: 1,
-    paddingHorizontal: 2,
   },
+  /** Single text line: the bubble widens for the time instead of stacking it. */
+  timeRowOnLine: { marginStart: META_GAP },
+  /** Wrapped text: drawn in the empty corner right of the last line. */
+  timeRowFloating: { position: "absolute", right: 0, bottom: 0 },
   time: { fontVariant: ["tabular-nums"] },
   delivery: { marginLeft: 1 },
   failedDot: {

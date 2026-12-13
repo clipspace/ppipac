@@ -11,6 +11,7 @@ import {
   selectedPollOptions,
   votersForOption,
 } from "@/lib/beta";
+import { voteErrorMessage } from "@/lib/poll-error";
 import {
   pollFooter,
   pollHint,
@@ -33,12 +34,6 @@ interface PollCardProps {
   /** Awaited so the card can show progress and roll back a failed tap. */
   onVote: (optionIds: string[]) => void | Promise<void>;
   onClose: () => void;
-}
-
-/** A short line inside the card; the caller throws the human-readable reason. */
-function voteErrorText(cause: unknown): string {
-  const message = cause instanceof Error ? cause.message.trim() : "";
-  return message || "Your vote was not saved.";
 }
 
 export function PollCard({
@@ -81,7 +76,7 @@ export function PollCard({
       await onVote(optionIds);
     } catch (cause) {
       setSelected(previous);
-      setError(voteErrorText(cause));
+      setError(voteErrorMessage(cause));
     } finally {
       setPending(false);
     }
