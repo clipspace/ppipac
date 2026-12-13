@@ -192,7 +192,8 @@ impl Fcm {
 
     /// Send one notification to one device token. `chat_id`/`message_id` are
     /// absent for messages that arrived while the vault was locked, when the
-    /// server has no stored chat to point at.
+    /// server has no stored chat to point at. `image` is a session-free URL to
+    /// the chat photo, which FCM downloads and shows in the expanded banner.
     pub async fn send(
         &self,
         token: &str,
@@ -200,6 +201,7 @@ impl Fcm {
         body: &str,
         chat_id: Option<&str>,
         message_id: Option<&str>,
+        image: Option<&str>,
     ) -> Result<(), PushError> {
         let access = self.access_token().await?;
         let mut data = serde_json::Map::new();
@@ -217,6 +219,11 @@ impl Fcm {
             // One tag per chat: a new message replaces the previous banner
             // from the same conversation instead of stacking.
             android_notification["tag"] = Value::String(id.to_owned());
+        }
+        if let Some(url) = image {
+            // Android downloads this itself and paints it into the expanded
+            // notification; a failed fetch just leaves the plain banner.
+            android_notification["image"] = Value::String(url.to_owned());
         }
         let message = json!({
             "message": {
@@ -308,7 +315,7 @@ mod tests {
         let path = std::env::var("FCM_SERVICE_ACCOUNT").expect("FCM_SERVICE_ACCOUNT");
         let token = std::env::var("PPIPAC_TEST_PUSH_TOKEN").expect("PPIPAC_TEST_PUSH_TOKEN");
         let fcm = Fcm::from_file(Path::new(&path)).expect("service account");
-        fcm.send(&token, "ppipac", "Test notification", None, None)
+        fcm.send(&token, "ppipac", "Test notification", None, None, None)
             .await
             .expect("FCM accepted the message");
     }

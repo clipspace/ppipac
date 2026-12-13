@@ -104,7 +104,12 @@ export default function AccountsScreen() {
     [selected, sources],
   );
 
-  const fields = selectedInfo ? credentialFields(selectedInfo.credential_fields) : [];
+  const fields = selectedInfo
+    ? credentialFields(
+        selectedInfo.credential_fields,
+        selected ? signInModeFor(selected) : undefined,
+      )
+    : [];
   const needsRisk = selected !== null && requiresRiskAcknowledgement(selected);
 
   function resetLogin() {
@@ -175,11 +180,13 @@ export default function AccountsScreen() {
         supportsInteractiveLogin(selected) &&
         account.status === "connecting"
       ) {
-        // Telegram sends a code before the account can connect.
+        // The account exists but still needs a code (Telegram) or the 2FA code
+        // Instagram asks for. Ask for it right away instead of making the
+        // person press a second button.
         setLoginAccount(account);
-        setLogin(EMPTY_LOGIN_FLOW);
         setLoginPhone(phone);
         refetch();
+        await beginLogin(account);
         return;
       }
       clearForm();
@@ -209,13 +216,12 @@ export default function AccountsScreen() {
     refetch();
   }
 
-  async function startLogin() {
-    if (!loginAccount || loginBusy) return;
+  async function beginLogin(account: BridgeAccount) {
     setLoginBusy(true);
     setLoginError(null);
     try {
-      const result = await api.startAccountLogin(loginAccount.id);
-      const next = applyLoginResult(login, result);
+      const result = await api.startAccountLogin(account.id);
+      const next = applyLoginResult(EMPTY_LOGIN_FLOW, result);
       setLogin(next);
       if (next.phase === "connected") {
         finishLogin();
@@ -229,6 +235,11 @@ export default function AccountsScreen() {
     } finally {
       setLoginBusy(false);
     }
+  }
+
+  async function startLogin() {
+    if (!loginAccount || loginBusy) return;
+    await beginLogin(loginAccount);
   }
 
   async function verifyLogin() {
@@ -350,10 +361,12 @@ export default function AccountsScreen() {
         <Section title="WhatsApp">
           <AppText variant="body">
             {whatsappOn
-              ? `Connected${whatsapp?.phone_number ? ` · ${formatPhone(whatsapp.phone_number)}` : ""}`
+              ? whatsapp?.phone_number
+                ? formatPhone(whatsapp.phone_number)
+                : "Linked"
               : whatsapp?.state === "pairing"
-                ? "Pairing"
-                : "Off"}
+                ? "Waiting for the scan…"
+                : "Not linked"}
           </AppText>
           <Button variant="signal" onPress={() => router.push("/(app)/connect")}>
             {whatsappOn ? "Manage WhatsApp" : "Pair WhatsApp"}
@@ -362,9 +375,9 @@ export default function AccountsScreen() {
 
         <Rule />
 
-        <Section title="Connected">
+        <Section title="Apps">
           {accounts.length === 0 ? (
-            <AppText variant="meta">No apps connected.</AppText>
+            <AppText variant="meta">Nothing connected yet.</AppText>
           ) : (
             accounts.map((account, index) => {
               const working = busy?.startsWith(account.id) ?? false;
@@ -385,7 +398,8 @@ export default function AccountsScreen() {
                         {account.display_name}
                       </AppText>
                       <AppText variant="micro">
-                        {sourceLabel(account.source)} · {accountStatusLabel(account.status)}
+                        {sourceLabel(account.source)}
+                        {connected ? "" : ` · ${accountStatusLabel(account.status)}`}
                       </AppText>
                     </View>
                   </View>

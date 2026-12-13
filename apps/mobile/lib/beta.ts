@@ -285,18 +285,31 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
       mentions: true,
     }),
     credential_fields: [
+      // The app signs in as the person, like the Instagram app itself. 2FA is
+      // the expected path, not an edge case.
+      field("username", "Instagram username", "text", {
+        when: "user",
+        placeholder: "yourname",
+        help: "The account you are signed in to in the Instagram app.",
+      }),
+      field("password", "Password", "password", {
+        when: "user",
+        help: "Used once to sign in; the session is kept encrypted instead.",
+      }),
       field("ig_user_id", "Instagram user id", "text", {
+        when: "bot",
         placeholder: "1784…",
         help: "Meta app → Instagram API → your professional account id.",
       }),
       field("access_token", "Access token", "password", {
+        when: "bot",
         placeholder: "EAAG…",
         help: "Token with instagram_manage_messages.",
       }),
     ],
     docs_url: null,
-    limit: "Needs a professional account and a Meta app.",
-    partial: ["reactions", "replies", "deletes", "attachments", "voice", "mentions"],
+    limit: "Signs in as you. Instagram asks for your 6-digit 2FA code.",
+    partial: ["reactions", "replies", "edits", "typing", "polls"],
   },
   facebook: {
     id: "facebook",
@@ -355,27 +368,39 @@ export const DEFAULT_SOURCES: SourceInfo[] = SOURCE_IDS.map((id) => {
  * internally while the UI shows a single form.
  */
 export function signInModeFor(source: Source): SignInMode {
-  return source === "instagram" || source === "facebook" ? "bot" : "user";
+  // Instagram defaults to the person's own account (username, password, 2FA);
+  // Facebook has no vetted password client, so it stays on the Graph token.
+  return source === "facebook" ? "bot" : "user";
 }
 
 /** Sources that sign in as the person's own account through an unofficial API. */
 const UNOFFICIAL_SOURCES: ReadonlySet<Source> = new Set<Source>([
   "slack",
   "discord",
+  "instagram",
 ]);
 
 /** Sources whose sign-in finishes with a code or password conversation. */
 const INTERACTIVE_LOGIN_SOURCES: ReadonlySet<Source> = new Set<Source>([
   "telegram",
+  "instagram",
 ]);
 
 export function supportsInteractiveLogin(source: Source): boolean {
   return INTERACTIVE_LOGIN_SOURCES.has(source);
 }
 
-/** Credential fields to show; the legacy `mode` field is never rendered. */
-export function credentialFields(fields: CredentialField[]): CredentialField[] {
-  return fields.filter((field) => field.name !== "mode");
+/** Credential fields to show; the legacy `mode` field is never rendered, and
+ * fields tagged with `when` only appear for that sign-in mode. */
+export function credentialFields(
+  fields: CredentialField[],
+  mode?: SignInMode,
+): CredentialField[] {
+  return fields.filter(
+    (field) =>
+      field.name !== "mode" &&
+      (mode === undefined || !field.when || field.when === mode),
+  );
 }
 
 /** Trimmed, non-empty credential values plus the sign-in mode tag. */
@@ -385,7 +410,7 @@ export function buildAccountCredentials(
   mode: SignInMode,
 ): Record<string, string> {
   const credentials: Record<string, string> = {};
-  for (const field of credentialFields(fields)) {
+  for (const field of credentialFields(fields, mode)) {
     const value = (values[field.name] ?? "").trim();
     if (value) credentials[field.name] = value;
   }

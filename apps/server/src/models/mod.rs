@@ -835,7 +835,28 @@ const MATRIX_CREDENTIALS: [CredentialField; 3] = [
 /// Instagram's private mobile API no longer answers (`i.instagram.com` returns
 /// 404 for this client), so the only working sign-in is Meta's official
 /// Instagram Messaging API. It needs a professional account linked to a Page.
-const INSTAGRAM_CREDENTIALS: [CredentialField; 2] = [
+const INSTAGRAM_CREDENTIALS: [CredentialField; 4] = [
+    // The path most people take: their own account, like the phone app. 2FA is
+    // expected, so the login asks for the code Instagram sends.
+    CredentialField {
+        name: "username",
+        label: "Instagram username",
+        kind: "string",
+        required: true,
+        secret: false,
+        help: Some("The account you are signed in to in the Instagram app."),
+        when: Some("user"),
+    },
+    CredentialField {
+        name: "password",
+        label: "Password",
+        kind: "secret",
+        required: true,
+        secret: true,
+        help: Some("Used once to sign in; the session is stored encrypted instead."),
+        when: Some("user"),
+    },
+    // The official Graph path for a professional account.
     CredentialField {
         name: "ig_user_id",
         label: "Instagram user id",
@@ -843,7 +864,7 @@ const INSTAGRAM_CREDENTIALS: [CredentialField; 2] = [
         required: true,
         secret: false,
         help: Some("Meta app → Instagram API → your professional account id."),
-        when: None,
+        when: Some("bot"),
     },
     CredentialField {
         name: "access_token",
@@ -852,7 +873,7 @@ const INSTAGRAM_CREDENTIALS: [CredentialField; 2] = [
         required: true,
         secret: true,
         help: Some("Token with instagram_manage_messages."),
-        when: None,
+        when: Some("bot"),
     },
 ];
 
@@ -1116,13 +1137,20 @@ mod tests {
     }
 
     #[test]
-    fn instagram_uses_the_official_meta_fields_only() {
-        let names: Vec<&str> = Source::Instagram
-            .credential_fields()
-            .iter()
-            .map(|field| field.name)
-            .collect();
-        assert_eq!(names, vec!["ig_user_id", "access_token"]);
+    fn instagram_offers_the_personal_and_the_official_paths() {
+        let fields = Source::Instagram.credential_fields();
+        let names: Vec<&str> = fields.iter().map(|field| field.name).collect();
+        assert_eq!(
+            names,
+            vec!["username", "password", "ig_user_id", "access_token"]
+        );
+        // Each field belongs to exactly one sign-in mode, so a form can show
+        // the personal login (username, password, 2FA) and the Graph token
+        // without mixing them.
+        assert_eq!(fields[0].when, Some("user"));
+        assert_eq!(fields[1].when, Some("user"));
+        assert_eq!(fields[2].when, Some("bot"));
+        assert_eq!(fields[3].when, Some("bot"));
 
         // No source advertises the old bot/user switch any more.
         for source in [

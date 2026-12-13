@@ -20,8 +20,11 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use chrono::{DateTime, SecondsFormat, Utc};
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use sha2::Sha256;
+use subtle::ConstantTimeEq;
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::trace::TraceLayer;
@@ -81,6 +84,10 @@ pub fn router(state: Arc<AppState>) -> Router {
 
     let public = Router::new()
         .route("/health", get(health))
+        .route(
+            "/notify/avatar/{user_id}/{chat_id}/{token}",
+            get(notify_chat_avatar),
+        )
         .route("/ws", get(ws::handler))
         .merge(media_routes)
         .route("/instance", get(get_instance).patch(patch_instance))
@@ -873,6 +880,7 @@ pub(crate) async fn notify_incoming(
     has_media: bool,
 ) {
     let (title, body) = notification_text(chat_title, sender_name, text, has_media);
+    let image = notification_avatar_url(state, user, chat_id);
     deliver_push(
         state,
         user,
@@ -881,6 +889,7 @@ pub(crate) async fn notify_incoming(
         title,
         body,
         text,
+        image,
     )
     .await;
 }
@@ -928,7 +937,7 @@ async fn queue_locked_event(
             text.as_deref(),
             has_media,
         );
-        deliver_push(state, user, None, None, title, body, text.as_deref()).await;
+        deliver_push(state, user, None, None, title, body, text.as_deref(), None).await;
     }
     let _ = state
         .db
@@ -985,6 +994,7 @@ async fn deliver_push(
     title: String,
     body: String,
     text: Option<&str>,
+    image: Option<String>,
 ) {
     let ntfy = state.config.ntfy_topic.is_some();
     let fcm = state.fcm.as_ref();
@@ -1035,9 +1045,17 @@ async fn deliver_push(
     let message = message_id.map(|id| id.to_string());
     tokio::spawn(async move {
         let mut dead = Vec::new();
+        let image = image.as_deref();
         for token in tokens {
             match fcm
-                .send(&token, &title, &body, chat.as_deref(), message.as_deref())
+                .send(
+                    &token,
+                    &title,
+                    &body,
+                    chat.as_deref(),
+                    message.as_deref(),
+                    image,
+                )
                 .await
             {
                 Ok(()) => {}
@@ -2195,7 +2213,13 @@ fn validate_credentials(source: Source, credentials: &Value) -> Result<(), AppEr
     let object = credentials
         .as_object()
         .ok_or_else(|| AppError::bad_request("credentials must be a JSON object"))?;
+    // Instagram carries one field set per sign-in mode; only the fields for the
+    // chosen mode are required.
+    let mode = credential_mode(credentials)?;
     for field in source.credential_fields() {
+        if field.when.is_some_and(|when| when != mode) {
+            continue;
+        }
         if field.required
             && object
                 .get(field.name)
@@ -4491,10 +4515,22 @@ async fn chat_avatar(
         .get_chat(id)
         .await?
         .ok_or_else(|| AppError::not_found("chat not found"))?;
-    if let Some(bytes) = storage.cached_avatar(id) {
-        return Ok(avatar_response(bytes));
+    Ok(avatar_response(
+        resolve_chat_avatar(&state, &session.user, &storage, &chat).await?,
+    ))
+}
+
+/// The bytes behind [`chat_avatar`], cached on disk for a week.
+async fn resolve_chat_avatar(
+    state: &Arc<AppState>,
+    user: &User,
+    storage: &UserStorage,
+    chat: &Chat,
+) -> Result<Vec<u8>, AppError> {
+    if let Some(bytes) = storage.cached_avatar(chat.id) {
+        return Ok(bytes);
     }
-    if storage.avatar_known_missing(id) {
+    if storage.avatar_known_missing(chat.id) {
         return Err(AppError::not_found("avatar not available"));
     }
     let Some(remote_id) = chat.remote_id.clone() else {
@@ -4507,7 +4543,7 @@ async fn chat_avatar(
     let mut bridge_answered = false;
     match state
         .bridge_for(chat.source)
-        .profile_picture(session.user.id, &remote_id)
+        .profile_picture(user.id, &remote_id)
         .await
     {
         Ok(url) => {
@@ -4525,14 +4561,74 @@ async fn chat_avatar(
         // A bridge error is not "no photo"; retry instead of hiding the photo
         // for half an hour after a restart or reconnect.
         if bridge_answered {
-            storage.mark_avatar_missing(id);
+            storage.mark_avatar_missing(chat.id);
         }
         return Err(AppError::not_found("avatar not available"));
     };
-    if let Err(error) = storage.store_avatar(id, &bytes) {
+    if let Err(error) = storage.store_avatar(chat.id, &bytes) {
         tracing::debug!(%error, "could not cache the chat avatar");
     }
-    Ok(avatar_response(bytes.to_vec()))
+    Ok(bytes.to_vec())
+}
+
+/// The chat photo behind a notification banner.
+///
+/// FCM fetches the `android.notification.image` itself, without a session, so
+/// the URL carries an HMAC of the user and chat ids. The token only ever mints
+/// a photo this account can already see; guessing it is a 96-bit search.
+async fn notify_chat_avatar(
+    State(state): State<Arc<AppState>>,
+    Path((user_id, chat_id, token)): Path<(Uuid, Uuid, String)>,
+) -> Result<Response, AppError> {
+    let expected = notification_avatar_token(&state.config.bridge_token, user_id, chat_id);
+    if token.len() != expected.len() || !bool::from(token.as_bytes().ct_eq(expected.as_bytes())) {
+        return Err(AppError::not_found("avatar not available"));
+    }
+    let user = state
+        .db
+        .find_user_by_id(user_id)
+        .await?
+        .ok_or_else(|| AppError::not_found("avatar not available"))?;
+    // A locked vault has no readable chats; the banner simply shows no photo.
+    let storage = state.storage_for(&user).await?;
+    let chat = storage
+        .get_chat(chat_id)
+        .await?
+        .ok_or_else(|| AppError::not_found("avatar not available"))?;
+    Ok(avatar_response(
+        resolve_chat_avatar(&state, &user, &storage, &chat).await?,
+    ))
+}
+
+/// 96 hex characters of an HMAC over both ids: long enough that a stranger
+/// cannot walk the space, short enough to keep the notification small.
+fn notification_avatar_token(secret: &str, user_id: Uuid, chat_id: Uuid) -> String {
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(secret.as_bytes())
+        .expect("HMAC accepts a key of any length");
+    mac.update(b"ppipac-notify-avatar-v1");
+    mac.update(user_id.as_bytes());
+    mac.update(chat_id.as_bytes());
+    let digest = mac.finalize().into_bytes();
+    let mut token = String::with_capacity(24);
+    for byte in &digest[..12] {
+        use std::fmt::Write as _;
+        let _ = write!(token, "{byte:02x}");
+    }
+    token
+}
+
+/// The image a push banner can show for this chat, when that is safe to serve
+/// without a session. `None` disables the image and keeps the plain banner.
+fn notification_avatar_url(state: &AppState, user: &User, chat_id: Uuid) -> Option<String> {
+    let base = state.config.public_url.trim_end_matches('/');
+    if base.is_empty() {
+        return None;
+    }
+    let token = notification_avatar_token(&state.config.bridge_token, user.id, chat_id);
+    Some(format!(
+        "{base}/api/v1/notify/avatar/{}/{chat_id}/{token}",
+        user.id
+    ))
 }
 
 /// A group participant's photo, shown next to their messages.
@@ -4779,10 +4875,23 @@ async fn parse_upload(mut multipart: Multipart) -> Result<UploadParts, AppError>
 fn resolve_kind(parts: &mut UploadParts) -> Result<MediaKind, AppError> {
     let mime = parts.mime_type.trim().to_ascii_lowercase();
     let (kind, mime) = match mime.as_str() {
-        "image/jpeg" | "image/png" | "image/gif" | "image/webp" => {
+        "image/jpeg" | "image/png" | "image/gif" => {
             let sniffed = crate::storage::sniff_image_mime(&parts.bytes)
                 .ok_or_else(|| AppError::bad_request("image bytes do not match the MIME type"))?;
             (MediaKind::Image, sniffed.to_owned())
+        }
+        // WhatsApp sends stickers as webp. The bridge tags them `sticker` so
+        // the client can show them without a photo frame and forward them as
+        // stickers; an untagged webp is still an ordinary image.
+        "image/webp" => {
+            let sniffed = crate::storage::sniff_image_mime(&parts.bytes)
+                .ok_or_else(|| AppError::bad_request("image bytes do not match the MIME type"))?;
+            let kind = if parts.kind.as_deref().map(str::trim) == Some("sticker") {
+                MediaKind::Sticker
+            } else {
+                MediaKind::Image
+            };
+            (kind, sniffed.to_owned())
         }
         "video/mp4" | "video/webm" | "video/quicktime" => (MediaKind::Video, mime),
         "audio/mpeg" | "audio/ogg" | "audio/opus" | "audio/wav" | "audio/webm"
@@ -6551,6 +6660,143 @@ mod tests {
             .write_image(&[255, 0, 0, 255], 1, 1, image::ExtendedColorType::Rgba8)
             .expect("png");
         bytes
+    }
+
+    /// A 1x1 lossy webp, the shape WhatsApp stickers arrive in.
+    fn tiny_webp() -> Vec<u8> {
+        BASE64
+            .decode("UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAwA0JaQAA3AA/vuUAAA=")
+            .expect("webp")
+    }
+
+    fn upload_form(
+        uri: &str,
+        token: &str,
+        bytes: &[u8],
+        mime: &str,
+        kind: Option<&str>,
+    ) -> Request<Body> {
+        let boundary = "ppipac-sticker-boundary";
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"sticker.webp\"\r\nContent-Type: {mime}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(b"\r\n");
+        if let Some(kind) = kind {
+            body.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"kind\"\r\n\r\n{kind}\r\n"
+                )
+                .as_bytes(),
+            );
+        }
+        body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+        Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(
+                CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::from(body))
+            .expect("request")
+    }
+
+    #[tokio::test]
+    async fn bridge_upload_accepts_a_webp_sticker() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "stickerer").await;
+        let bridge_token = &server.state.config.bridge_token;
+        let uri = format!("/internal/users/{}/media", user.id);
+
+        let (status, body) = server
+            .json(upload_form(
+                &uri,
+                bridge_token,
+                &tiny_webp(),
+                "image/webp",
+                Some("sticker"),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["media"]["kind"], "sticker");
+        assert_eq!(body["media"]["mime_type"], "image/webp");
+
+        // An untagged webp is still an ordinary image.
+        let (status, body) = server
+            .json(upload_form(
+                &uri,
+                bridge_token,
+                &tiny_webp(),
+                "image/webp",
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["media"]["kind"], "image");
+
+        // A jpeg cannot claim to be a sticker.
+        let (status, _body) = server
+            .json(upload_form(
+                &uri,
+                bridge_token,
+                &tiny_png(),
+                "image/png",
+                Some("sticker"),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn a_notification_avatar_is_served_without_a_session() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "notified").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Team").await;
+        storage.store_avatar(chat.id, &tiny_png()).expect("avatar");
+
+        // FCM downloads the image itself, with no Authorization header, so the
+        // URL has to stand on its own.
+        let sig = notification_avatar_token(&server.state.config.bridge_token, user.id, chat.id);
+        let uri = format!("/api/v1/notify/avatar/{}/{}/{sig}", user.id, chat.id);
+        let (status, headers, bytes) = server
+            .raw(
+                Request::builder()
+                    .uri(&uri)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get(CONTENT_TYPE).expect("content type"),
+            "image/jpeg"
+        );
+        assert_eq!(bytes, tiny_png());
+
+        // The token is bound to one chat.
+        let other = seed_chat(&storage, "Other").await;
+        let wrong = format!("/api/v1/notify/avatar/{}/{}/{sig}", user.id, other.id);
+        let (status, _, _) = server
+            .raw(
+                Request::builder()
+                    .uri(&wrong)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // The banner URL the push carries points at that same route.
+        let url = notification_avatar_url(&server.state, &user, chat.id).expect("url");
+        assert!(url.starts_with(&server.state.config.public_url), "{url}");
+        assert!(url.contains(&sig), "{url}");
     }
 
     async fn seed_chat(storage: &UserStorage, title: &str) -> Chat {

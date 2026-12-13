@@ -50,6 +50,8 @@ function kindIcon(kind: BetaMessage["kind"]): IconName {
       return "audio";
     case "document":
       return "document";
+    case "sticker":
+      return "sticker";
     default:
       return "image";
   }
@@ -142,9 +144,13 @@ export function MediaView({
       media.kind === "sticker" ||
       media.kind === "video");
   const posterIsVideo = media?.kind === "video";
+  const isSticker = media?.kind === "sticker";
   const useThumb = Boolean(media?.thumbnail_available) && !waitingToOpen;
   /** A broken thumbnail falls back to the full file before giving up. */
   const thumbMode = useThumb && !preferFull;
+  // Stickers get no JPEG thumbnail (that would flatten their transparency),
+  // so the webp itself is the preview.
+  const canPreview = Boolean(thumbSource) && (useThumb || isSticker);
 
   useEffect(() => {
     if (Platform.OS !== "web" || !media || !thumbSource || waitingToOpen) return;
@@ -217,6 +223,10 @@ export function MediaView({
       ? media.width / media.height
       : 1;
   const height = Math.max(120, Math.min(340, Math.round(width / ratio)));
+  // A sticker is square and should not take a photo's place in the thread.
+  const stickerSize = Math.min(148, Math.round(screenWidth * 0.34));
+  const boxWidth = media.kind === "sticker" ? stickerSize : width;
+  const boxHeight = media.kind === "sticker" ? stickerSize : height;
 
   function markOpened() {
     if (message.view_once && !alreadyViewed && !opened) {
@@ -316,7 +326,7 @@ export function MediaView({
           </AppText>
           <AppText variant="micro">Archived on your server</AppText>
         </View>
-      ) : thumbSource && useThumb ? (
+      ) : thumbSource && canPreview ? (
         imageState === "error" ? (
           <Pressable
             onPress={retryImage}
@@ -324,7 +334,7 @@ export function MediaView({
             accessibilityLabel={`${label} could not be loaded. Retry.`}
             style={({ pressed }) => [
               styles.unavailable,
-              { width, height },
+              { width: boxWidth, height: boxHeight },
               pressed ? { opacity: 0.8 } : null,
             ]}
           >
@@ -356,8 +366,12 @@ export function MediaView({
                       reveal: message.deleted,
                     })
               }
-              style={[styles.image, { width, height }]}
-              contentFit="cover"
+              style={[
+                styles.image,
+                isSticker ? styles.stickerImage : null,
+                { width: boxWidth, height: boxHeight },
+              ]}
+              contentFit={isSticker ? "contain" : "cover"}
               transition={120}
               cachePolicy={imageRetry > 0 ? "none" : "memory-disk"}
               onLoadStart={() =>
@@ -531,6 +545,8 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     backgroundColor: colors.raised,
   },
+  // A sticker keeps its own transparency and corners, like WhatsApp.
+  stickerImage: { borderRadius: 0, backgroundColor: "transparent" },
   loading: {
     position: "absolute",
     top: 0,

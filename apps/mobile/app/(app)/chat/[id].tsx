@@ -1236,7 +1236,12 @@ export default function ConversationScreen() {
       <DetailsSheet
         open={detailsOpen}
         chat={chat}
+        participants={participantsQuery.data ?? []}
         onClose={() => setDetailsOpen(false)}
+        onSearch={() => {
+          setDetailsOpen(false);
+          router.push("/(app)/search");
+        }}
         onMarkRead={sendRead}
         onExport={() => void exportConversation()}
       />
