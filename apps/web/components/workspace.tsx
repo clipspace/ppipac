@@ -39,6 +39,10 @@ import {
   upsertMessage,
 } from "@/lib/message-store";
 import { shouldShowInAppNotification } from "@/lib/preferences";
+import {
+  playNotificationSound,
+  shouldPlayNotificationSound,
+} from "@/lib/notification-sound";
 import { usePreferences } from "@/lib/use-preferences";
 import { formatRelativeTime, messageSnippet } from "@/lib/format";
 import { formatDueTime } from "@/lib/scheduling";
@@ -1013,24 +1017,40 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           // In-app notification for another conversation, while the app is open.
           if (!isActive && message.direction === "incoming") {
             const chat = chatsRef.current.find((entry) => entry.id === message.chat_id);
-            if (
-              chat &&
-              !chat.muted &&
-              document.visibilityState === "visible" &&
-              shouldShowInAppNotification(
-                preferences,
-                message.text,
-                user?.username,
-              )
-            ) {
-              pushToast({
-                message: `${chat.title}: ${messageSnippet(message)}`,
-                tone: "info",
-                action: {
-                  label: "Open conversation",
-                  onClick: () => router.push(`/app/chat/${message.chat_id}`),
-                },
-              });
+            if (chat) {
+              if (
+                !chat.muted &&
+                document.visibilityState === "visible" &&
+                shouldShowInAppNotification(
+                  preferences,
+                  message.text,
+                  user?.username,
+                )
+              ) {
+                pushToast({
+                  message: `${chat.title}: ${messageSnippet(message)}`,
+                  tone: "info",
+                  action: {
+                    label: "Open conversation",
+                    onClick: () => router.push(`/app/chat/${message.chat_id}`),
+                  },
+                });
+              }
+
+              // A short blip for the same event, also when the tab is in the
+              // background (that is when a sound earns its place). The gate is
+              // pure and covers mute, mentions-only and the sound preference.
+              if (
+                shouldPlayNotificationSound({
+                  preferences,
+                  activeChatId: chatId,
+                  message,
+                  chat,
+                  username: user?.username ?? null,
+                })
+              ) {
+                playNotificationSound();
+              }
             }
           }
           break;

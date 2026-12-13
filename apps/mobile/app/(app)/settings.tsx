@@ -1,4 +1,10 @@
-import { useEffect, useState, type ReactNode } from "react";
+import {
+  Children,
+  Fragment,
+  useEffect,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   Alert,
   Linking,
@@ -20,7 +26,6 @@ import {
   type PreferencePatch,
   type PreferenceValue,
   type UserPreferences,
-  type WhatsAppStatus,
 } from "@ppipac/contracts";
 
 import { AppText } from "@/components/ui/app-text";
@@ -34,11 +39,16 @@ import { Sheet } from "@/components/ui/sheet";
 import { api, isMissingEndpoint } from "@/lib/api";
 import { currentBuildNumber } from "@/lib/app-update";
 import { useAuth } from "@/lib/auth";
-import { accountStatusLabel } from "@/lib/beta";
 import { formatFullTimestamp, formatPhone } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { applyJsUpdate, downloadJsUpdate, otaFacts } from "@/lib/ota";
 import { otaStateLine } from "@/lib/ota-state";
+import { AppearancePickerSheet } from "@/components/appearance-picker";
+import {
+  appearanceById,
+  appearanceOverridesPalette,
+  readAppearanceMode,
+} from "@/lib/appearance";
 import {
   applyPalette,
   paletteById,
@@ -53,6 +63,7 @@ import {
   PREFERENCE_OPTIONS,
   preferenceControl,
   preferenceDisabledByIncognito,
+  type PreferenceGroupId,
   type PreferenceOptionValue,
 } from "@/lib/preferences";
 import { useRealtime } from "@/lib/realtime";
@@ -65,13 +76,72 @@ import {
 import { readLastSyncedAt } from "@/lib/settings";
 import { useAccounts } from "@/lib/use-beta";
 import { useKeyboardInset } from "@/lib/use-keyboard";
-import { colors, fonts } from "@/lib/theme";
+import { colors, fonts, layout, rules } from "@/lib/theme";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <View style={styles.section}>
       <AppText variant="label">{title}</AppText>
       <View style={styles.sectionBody}>{children}</View>
+    </View>
+  );
+}
+
+/**
+ * One destination inside a cluster: the label on the left, the current value
+ * (or just a chevron when there is nothing worth summarising) on the right.
+ */
+function SettingsRow({
+  label,
+  value,
+  onPress,
+  danger = false,
+}: {
+  label: string;
+  value?: string;
+  onPress: () => void;
+  danger?: boolean;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={value ? `${label}, ${value}` : label}
+      onPress={onPress}
+      style={({ pressed }) => [styles.row, pressed ? styles.pressed : null]}
+    >
+      <AppText variant="body" color={danger ? colors.danger : undefined}>
+        {label}
+      </AppText>
+      <View style={styles.rowAside}>
+        {value ? (
+          <AppText variant="meta" numberOfLines={1} style={styles.rowValue}>
+            {value}
+          </AppText>
+        ) : null}
+        <AppText
+          variant="meta"
+          color={danger ? colors.danger : colors.moss}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+        >
+          ›
+        </AppText>
+      </View>
+    </Pressable>
+  );
+}
+
+/** Rows with a hairline between them and none after the last one. */
+function RowList({ children }: { children: ReactNode }) {
+  const rows = Children.toArray(children);
+  return (
+    <View>
+      {rows.map((row, index) => (
+        <Fragment key={index}>
+          {index > 0 ? <Rule color={colors.rule} style={styles.hairline} /> : null}
+          {row}
+        </Fragment>
+      ))}
     </View>
   );
 }
@@ -149,28 +219,15 @@ function AutoLockStepper({
   );
 }
 
-function whatsappWord(status: WhatsAppStatus | null): string {
-  if (!status) return "Unknown";
-  switch (status.state) {
-    case "connected":
-      return "Connected";
-    case "pairing":
-      return "Pairing";
-    case "error":
-      return "Bridge error";
-    default:
-      return "Disconnected";
-  }
-}
-
+/** Short words only: the row value is one line on the right. */
 function syncWord(phase: string): string {
   switch (phase) {
     case "live":
-      return "Live over the WebSocket";
+      return "Live";
     case "syncing":
       return "Catching up";
     case "offline":
-      return "Offline — using the local cache";
+      return "Offline";
     default:
       return "Idle";
   }
@@ -207,6 +264,7 @@ export default function SettingsScreen() {
   >(null);
   const [paletteId, setPaletteId] = useState<PaletteId>(() => readPaletteId());
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -278,7 +336,7 @@ export default function SettingsScreen() {
   }
 
   async function toggleAutomaticUnlock() {
-    if (quickBusy) return;
+    if (quickBusy || quick === null) return;
     setQuickBusy("device");
     setQuickError(null);
     try {
@@ -373,6 +431,16 @@ export default function SettingsScreen() {
   }
   const plain = auth.storageMode === "plain";
 
+  /** One line under the quick-unlock rows; only says what is not obvious. */
+  const quickStatus =
+    quick === null
+      ? "Checking this device…"
+      : quick.auto
+        ? quick.device
+          ? "The vault key is saved on this device."
+          : "The vault key is saved after your next unlock."
+        : "The account password is needed after every lock.";
+
   function confirmSignOut() {
     Alert.alert(
       t("settings.logoutTitle"),
@@ -392,6 +460,7 @@ export default function SettingsScreen() {
   }
 
   async function lockNow() {
+    if (busy) return;
     setBusy(true);
     try {
       await auth.lock();
@@ -560,6 +629,23 @@ export default function SettingsScreen() {
     );
   }
 
+  /**
+   * A whole preference group. `labelled` is off when the cluster title already
+   * names the group, so "Notifications" is not printed twice.
+   */
+  function renderPreferenceGroup(id: PreferenceGroupId, labelled = true) {
+    const group = PREFERENCE_GROUPS.find((entry) => entry.id === id);
+    if (!group || !preferences) return null;
+    return (
+      <View key={id} style={styles.preferenceGroup}>
+        {labelled ? (
+          <AppText variant="label">{t(`prefs.group.${group.id}`)}</AppText>
+        ) : null}
+        {group.keys.map(renderPreference)}
+      </View>
+    );
+  }
+
   return (
     <Screen edges={["top"]}>
       <View style={styles.header}>
@@ -587,16 +673,196 @@ export default function SettingsScreen() {
         ]}
         showsVerticalScrollIndicator={false}
       >
+        <Section title={t("settings.account")}>
+          <AppText variant="body" style={styles.username}>
+            {auth.user?.username ?? "—"}
+          </AppText>
+          <AppText variant="meta">
+            {auth.user?.created_at
+              ? `Created ${formatFullTimestamp(auth.user.created_at)}`
+              : "Account details are not available."}
+          </AppText>
+
+          <View style={styles.preferenceGroup}>
+            <AppText variant="label">{t("auth.storageHeading")}</AppText>
+            {plain ? (
+              <>
+                <AppText variant="body">Plain storage</AppText>
+                <AppText variant="meta">
+                  Anyone who can read the server files can read your messages.
+                </AppText>
+                <Notice tone="warn">
+                  Plain mode is a deliberate choice. Moving to encrypted storage is
+                  not offered in this build.
+                </Notice>
+              </>
+            ) : auth.status === "unlocked" ? (
+              <RowList>
+                <SettingsRow label="Lock now" onPress={() => void lockNow()} />
+              </RowList>
+            ) : (
+              <AppText variant="body">
+                Locked. The PIN never leaves this device.
+              </AppText>
+            )}
+          </View>
+
+          {auth.storageMode === "encrypted" ? (
+            <View style={styles.preferenceGroup}>
+              <AppText variant="label">Quick unlock</AppText>
+              <AppText variant="micro" color={colors.moss}>
+                {quickStatus}
+              </AppText>
+              <RowList>
+                <SettingsRow
+                  label="Automatic unlock"
+                  value={
+                    quickBusy === "device"
+                      ? "Saving…"
+                      : quick === null
+                        ? undefined
+                        : quick.auto
+                          ? "On"
+                          : "Off"
+                  }
+                  onPress={() => void toggleAutomaticUnlock()}
+                />
+                <SettingsRow
+                  label="Quick PIN"
+                  value={quick?.pin ? "On" : "Off"}
+                  onPress={openQuickPinSheet}
+                />
+                {quick?.pin ? (
+                  <SettingsRow
+                    label="Turn off quick PIN"
+                    danger
+                    onPress={() => {
+                      if (quickBusy) return;
+                      setQuickError(null);
+                      void auth.disableQuickUnlock("pin").catch((cause: unknown) => {
+                        setQuickError(
+                          cause instanceof Error
+                            ? cause.message
+                            : "Could not remove the PIN.",
+                        );
+                      });
+                    }}
+                  />
+                ) : null}
+                {deviceUnlock.available ? (
+                  <SettingsRow
+                    label={deviceUnlock.label}
+                    value={
+                      quickBusy === "bio" ? "Waiting…" : quick?.bio ? "On" : "Off"
+                    }
+                    onPress={() => void toggleDeviceUnlock()}
+                  />
+                ) : null}
+              </RowList>
+              {deviceUnlock.available ? null : (
+                <AppText variant="micro" color={colors.moss}>
+                  Set a screen lock (PIN, pattern, fingerprint or face) to use device
+                  unlock. The quick PIN works without one.
+                </AppText>
+              )}
+              {quickError && !quickSheetOpen ? (
+                <AppText
+                  variant="micro"
+                  color={colors.danger}
+                  accessibilityLiveRegion="polite"
+                >
+                  {quickError}
+                </AppText>
+              ) : null}
+            </View>
+          ) : null}
+        </Section>
+
+        <Rule />
+
+        <Section title="Chats">
+          <RowList>
+            <SettingsRow
+              label="WhatsApp"
+              value={
+                realtime.whatsapp?.phone_number
+                  ? formatPhone(realtime.whatsapp.phone_number)
+                  : "Not linked"
+              }
+              onPress={() => router.push("/(app)/connect")}
+            />
+            <SettingsRow
+              label={t("chat.allAccounts")}
+              value={accounts.length === 0 ? "None" : `${accounts.length} linked`}
+              onPress={() => router.push("/(app)/accounts")}
+            />
+            <SettingsRow
+              label="Sync"
+              value={syncWord(realtime.phase)}
+              onPress={() => void realtime.syncNow()}
+            />
+          </RowList>
+          <AppText variant="meta">
+            {lastSynced
+              ? `Last sync ${formatFullTimestamp(lastSynced)}`
+              : "No sync recorded on this device yet."}
+          </AppText>
+          {accounts
+            .filter((account) => account.last_error)
+            .map((account) => (
+              <AppText key={account.id} variant="micro" color={colors.danger}>
+                {account.display_name}: {account.last_error}
+              </AppText>
+            ))}
+        </Section>
+
+        <Rule />
+
+        <Section title="Appearance">
+          <RowList>
+            <SettingsRow
+              label="Appearance mode"
+              value={appearanceById(readAppearanceMode()).name}
+              onPress={() => setAppearanceOpen(true)}
+            />
+            {appearanceOverridesPalette(readAppearanceMode()) ? null : (
+              <SettingsRow
+                label="Colour palette"
+                value={paletteById(paletteId).name}
+                onPress={() => setPaletteOpen(true)}
+              />
+            )}
+          </RowList>
+          {appearanceOverridesPalette(readAppearanceMode()) ? (
+            <AppText variant="micro" color={colors.moss}>
+              This mode brings its own colours. Switch to ppipac to pick a
+              palette.
+            </AppText>
+          ) : null}
+        </Section>
+
         {preferencesUnavailable ? null : (
           <>
+            <Rule />
+
+            <Section title={t("prefs.group.notifications")}>
+              {preferences ? (
+                renderPreferenceGroup("notifications", false)
+              ) : (
+                <AppText variant="meta">…</AppText>
+              )}
+            </Section>
+
+            <Rule />
+
             <Section title={t("settings.preferences.title")}>
               {preferences ? (
-                PREFERENCE_GROUPS.map((group) => (
-                  <View key={group.id} style={styles.preferenceGroup}>
-                    <AppText variant="label">{t(`prefs.group.${group.id}`)}</AppText>
-                    {group.keys.map(renderPreference)}
-                  </View>
-                ))
+                <>
+                  {renderPreferenceGroup("privacy")}
+                  {renderPreferenceGroup("archive")}
+                  {renderPreferenceGroup("media")}
+                  {renderPreferenceGroup("messaging")}
+                </>
               ) : (
                 <AppText variant="meta">…</AppText>
               )}
@@ -611,85 +877,27 @@ export default function SettingsScreen() {
                 </AppText>
               ) : null}
             </Section>
-
-            <Rule />
           </>
         )}
 
-        <Section title="Appearance">
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Colour palette: ${paletteById(paletteId).name}. Change`}
-            onPress={() => setPaletteOpen(true)}
-            style={({ pressed }) => [styles.paletteRow, pressed ? styles.pressed : null]}
-          >
-            <View style={styles.paletteSwatches} accessibilityElementsHidden>
-              {[
-                paletteById(paletteId).colors.ground,
-                paletteById(paletteId).colors.raised,
-                paletteById(paletteId).colors.accent,
-                paletteById(paletteId).colors.text,
-              ].map((swatch) => (
-                <View
-                  key={swatch}
-                  style={[styles.paletteSwatch, { backgroundColor: swatch }]}
-                />
-              ))}
-            </View>
-            <View style={styles.preferenceCopy}>
-              <AppText variant="body">{paletteById(paletteId).name}</AppText>
-              <AppText variant="micro" color={colors.moss}>
-                {paletteById(paletteId).note}
-              </AppText>
-            </View>
-            <TextButton color={colors.moss} onPress={() => setPaletteOpen(true)}>
-              Change
-            </TextButton>
-          </Pressable>
-        </Section>
-
         <Rule />
 
-        <Section title={t("settings.account")}>
-          <AppText variant="body" style={styles.username}>
-            {auth.user?.username ?? "—"}
-          </AppText>
-          <AppText variant="meta">
-            {auth.user?.created_at
-              ? `Created ${formatFullTimestamp(auth.user.created_at)}`
-              : "Account details are not available."}
-          </AppText>
-        </Section>
-
-        <Rule />
-
-        <Section title={t("auth.storageHeading")}>
-          <AppText variant="body">
-            {plain ? "Plain storage" : "Encrypted at rest"}
-          </AppText>
-          {plain ? (
-            <AppText variant="meta">
-              Anyone who can read the server files can read your messages.
-            </AppText>
-          ) : null}
-          {plain ? (
-            <Notice tone="warn">
-              Plain mode is a deliberate choice. Moving to encrypted storage is not
-              offered in this build.
-            </Notice>
-          ) : (
-            <>
-              <AppText variant="meta">
-                Vault: {auth.status === "unlocked" ? "unlocked" : "locked"} · the PIN
-                never leaves this device.
-              </AppText>
-              {auth.status === "unlocked" ? (
-                <Button variant="outline" onPress={() => void lockNow()} loading={busy}>
-                  Lock now
-                </Button>
-              ) : null}
-            </>
-          )}
+        <Section title="Automation">
+          <RowList>
+            <SettingsRow label="Rules" onPress={() => router.push("/(app)/rules")} />
+            <SettingsRow
+              label="Saved messages"
+              onPress={() => router.push("/(app)/saved")}
+            />
+            <SettingsRow
+              label="Scheduled messages"
+              onPress={() => router.push("/(app)/scheduled")}
+            />
+            <SettingsRow
+              label="Reminders"
+              onPress={() => router.push("/(app)/reminders")}
+            />
+          </RowList>
         </Section>
 
         <Rule />
@@ -719,188 +927,46 @@ export default function SettingsScreen() {
 
         <Rule />
 
-        <Section title={t("settings.language")}>
-          <LanguagePicker />
-        </Section>
+        <Section title="This device">
+          <View style={styles.preferenceGroup}>
+            <AppText variant="label">{t("settings.language")}</AppText>
+            <LanguagePicker />
+          </View>
 
-        <Rule />
-
-        <Section title={t("auth.serverSection")}>
-          <AppText variant="body" style={styles.server} selectable>
-            {auth.serverUrl ?? "No server configured"}
-          </AppText>
-          <TextButton onPress={() => router.push("/setup")}>Change server</TextButton>
-        </Section>
-
-        <Rule />
-
-        <Section title="WhatsApp">
-          <AppText variant="body">
-            {whatsappWord(realtime.whatsapp)}
-            {realtime.whatsapp?.phone_number
-              ? ` · ${formatPhone(realtime.whatsapp.phone_number)}`
-              : ""}
-          </AppText>
-          <TextButton onPress={() => router.push("/(app)/connect")}>
-            {realtime.whatsapp?.state === "connected"
-              ? "Manage WhatsApp"
-              : "Connect WhatsApp"}
-          </TextButton>
-        </Section>
-
-        <Rule />
-
-        <Section title={t("chat.allAccounts")}>
-          <AppText variant="body">
-            {accounts.length === 0
-              ? "No bridge accounts"
-              : `${accounts.filter((account) => account.status === "connected").length} of ${accounts.length} connected`}
-          </AppText>
-          {accounts.map((account) => (
-            <AppText key={account.id} variant="meta">
-              {account.display_name} · {accountStatusLabel(account.status)}
-              {account.last_error ? ` · ${account.last_error}` : ""}
+          <View style={styles.preferenceGroup}>
+            <RowList>
+              <SettingsRow label="Server" onPress={() => router.push("/setup")} />
+            </RowList>
+            <AppText variant="meta" selectable>
+              {auth.serverUrl ?? "No server configured"}
             </AppText>
-          ))}
-          <TextButton onPress={() => router.push("/(app)/accounts")}>
-            Manage accounts
-          </TextButton>
-        </Section>
+          </View>
 
-        <Rule />
-
-        <Section title="Automation">
-          <TextButton onPress={() => router.push("/(app)/rules")}>
-            Rules
-          </TextButton>
-          <TextButton onPress={() => router.push("/(app)/saved")}>
-            Saved messages
-          </TextButton>
-        </Section>
-
-        <Section title={t("nav.later")}>
-          <TextButton onPress={() => router.push("/(app)/scheduled")}>
-            Scheduled messages
-          </TextButton>
-          <TextButton onPress={() => router.push("/(app)/reminders")}>
-            Reminders
-          </TextButton>
-        </Section>
-
-        <Rule />
-
-        <Section title="Sync">
-          <AppText variant="body">{syncWord(realtime.phase)}</AppText>
-          <AppText variant="meta">
-            {lastSynced
-              ? `Last sync ${formatFullTimestamp(lastSynced)}`
-              : "No sync recorded on this device yet."}
-          </AppText>
-          <TextButton onPress={() => void realtime.syncNow()}>Sync now</TextButton>
-        </Section>
-
-        {auth.storageMode === "encrypted" ? (
-          <>
-            <Rule />
-
-            <Section title="Quick unlock">
-              <AppText variant="body">
-                {quick === null
-                  ? "Checking this device…"
-                  : quick.auto
-                    ? quick.device
-                      ? "Opens without asking — the vault key is saved on this device."
-                      : "Saves the vault key on this device after your next unlock."
-                    : "Off — the account password is needed after every lock."}
+          <View style={styles.preferenceGroup}>
+            <AppText variant="label">Updates</AppText>
+            <RowList>
+              <SettingsRow
+                label="Check for updates"
+                value={checkingUpdate ? "Checking…" : undefined}
+                onPress={() => void checkUpdates()}
+              />
+              <SettingsRow
+                label="Download page"
+                onPress={() => void openDownloads()}
+              />
+            </RowList>
+            <AppText variant="meta">
+              {build > 0 ? `ppipac ${version} (build ${build})` : `ppipac ${version}`}
+            </AppText>
+            <AppText variant="meta">{otaStateLine(otaFacts())}</AppText>
+            {updateError ? (
+              <AppText variant="micro" color={colors.danger}>
+                {updateError}
               </AppText>
+            ) : null}
+          </View>
 
-              <TextButton
-                onPress={() => void toggleAutomaticUnlock()}
-                disabled={quick === null || quickBusy !== null}
-                color={quick?.auto ? colors.danger : colors.signal}
-              >
-                {quickBusy === "device"
-                  ? "Saving…"
-                  : quick?.auto
-                    ? "Ask for the password on launch"
-                    : "Unlock automatically on this device"}
-              </TextButton>
-
-              {quick?.pin ? (
-                <>
-                  <TextButton onPress={openQuickPinSheet}>Change quick PIN</TextButton>
-                  <TextButton
-                    color={colors.danger}
-                    disabled={quickBusy !== null}
-                    onPress={() => {
-                      setQuickError(null);
-                      void auth.disableQuickUnlock("pin").catch((cause: unknown) => {
-                        setQuickError(
-                          cause instanceof Error ? cause.message : "Could not remove the PIN.",
-                        );
-                      });
-                    }}
-                  >
-                    Turn off quick PIN
-                  </TextButton>
-                </>
-              ) : (
-                <TextButton onPress={openQuickPinSheet}>Set up quick PIN</TextButton>
-              )}
-
-              {deviceUnlock.available ? (
-                <TextButton
-                  onPress={() => void toggleDeviceUnlock()}
-                  disabled={quickBusy !== null}
-                >
-                  {quickBusy === "bio"
-                    ? "Waiting for the device…"
-                    : quick?.bio
-                      ? `Turn off ${deviceUnlock.label.toLowerCase()}`
-                      : `Enable ${deviceUnlock.label.toLowerCase()}`}
-                </TextButton>
-              ) : (
-                <AppText variant="micro" color={colors.moss}>
-                  Set a screen lock (PIN, pattern, fingerprint or face) to use device
-                  unlock. The quick PIN works without one.
-                </AppText>
-              )}
-
-              {quickError && !quickSheetOpen ? (
-                <AppText
-                  variant="micro"
-                  color={colors.danger}
-                  accessibilityLiveRegion="polite"
-                >
-                  {quickError}
-                </AppText>
-              ) : null}
-            </Section>
-          </>
-        ) : null}
-
-        <Rule />
-
-        <Section title="Updates">
-          <AppText variant="body">
-            {build > 0 ? `ppipac ${version} (build ${build})` : `ppipac ${version}`}
-          </AppText>
-          <AppText variant="meta">{otaStateLine(otaFacts())}</AppText>
-
-          {updateError ? (
-            <AppText variant="micro" color={colors.danger}>
-              {updateError}
-            </AppText>
-          ) : null}
-          <TextButton
-            onPress={() => void checkUpdates()}
-            disabled={checkingUpdate}
-          >
-            {checkingUpdate ? "Checking…" : "Check for updates"}
-          </TextButton>
-          <TextButton onPress={() => void openDownloads()}>
-            Open the download page
-          </TextButton>
+          {preferencesUnavailable ? null : renderPreferenceGroup("system")}
         </Section>
 
         <Rule />
@@ -973,6 +1039,11 @@ export default function SettingsScreen() {
           Cancel
         </TextButton>
       </Sheet>
+
+      <AppearancePickerSheet
+        visible={appearanceOpen}
+        onClose={() => setAppearanceOpen(false)}
+      />
 
       <Sheet visible={paletteOpen} onClose={() => setPaletteOpen(false)}>
         <AppText variant="section">Colour palette</AppText>
@@ -1050,7 +1121,23 @@ const styles = StyleSheet.create({
   sectionBody: { gap: 7 },
   preferenceGroup: { gap: 10, paddingTop: 4 },
   preference: { gap: 6 },
-  paletteRow: { flexDirection: "row", alignItems: "center", gap: 12 },
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+    minHeight: layout.touch,
+    paddingVertical: 4,
+  },
+  rowAside: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    gap: 8,
+    flexShrink: 1,
+  },
+  rowValue: { color: colors.moss, textAlign: "right", flexShrink: 1 },
+  hairline: { height: rules.line },
   paletteList: { gap: 6, paddingTop: 6 },
   paletteOption: {
     flexDirection: "row",
@@ -1098,6 +1185,5 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.7 },
   dimmed: { opacity: 0.4 },
   username: { fontFamily: fonts.uiSemibold, fontSize: 18, lineHeight: 24 },
-  server: { fontFamily: fonts.uiMedium },
   footer: { gap: 4, paddingTop: 6 },
 });

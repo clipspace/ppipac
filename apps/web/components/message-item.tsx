@@ -28,7 +28,7 @@ import {
 import type { Capabilities, ChatSource } from "@/lib/beta";
 import { messagePoll, messageThreadId } from "@/lib/beta";
 import { SOURCE_LABELS } from "@/lib/capabilities";
-import { formatFullTimestamp, formatTime, linkify, messageSnippet } from "@/lib/format";
+import { formatFullTimestamp, formatTime, linkify, messageSnippet, splitMentions } from "@/lib/format";
 import { isOptimisticId } from "@/lib/message-store";
 import { usePreferences } from "@/lib/use-preferences";
 
@@ -206,7 +206,7 @@ export function MessageItem({
       }`}
     >
       {message.reply_to ? (
-        <div className="mb-1 border-l-2 border-rule pl-2.5 text-2xs leading-5 text-moss">
+        <div className="msg-quote mb-1 border-l-2 border-rule pl-2.5 text-2xs leading-5 text-moss">
           <span className="font-medium text-ink">
             {replyMessage
               ? replyMessage.direction === "outgoing"
@@ -261,6 +261,7 @@ export function MessageItem({
               poll={poll}
               message={message}
               source={source}
+              capabilities={capabilities}
               currentUserId={currentUserId}
               canClose={outgoing}
               disabled={message.status === "pending"}
@@ -288,7 +289,20 @@ export function MessageItem({
                     {part.value}
                   </a>
                 ) : (
-                  <span key={`text-${index}`}>{part.value}</span>
+                  splitMentions(part.value).map((piece, pieceIndex) =>
+                    piece.type === "mention" ? (
+                      <span
+                        key={`mention-${index}-${pieceIndex}`}
+                        className="mention"
+                      >
+                        {piece.value}
+                      </span>
+                    ) : (
+                      <span key={`text-${index}-${pieceIndex}`}>
+                        {piece.value}
+                      </span>
+                    ),
+                  )
                 ),
               )}
             </div>
@@ -310,7 +324,7 @@ export function MessageItem({
             );
             const canToggle =
               Boolean(onReact) && capabilities.reactions && !message.deleted;
-            const className = `inline-flex items-center gap-1 border px-1.5 py-0.5 text-xs ${
+            const className = `reaction-chip inline-flex items-center gap-1 border px-1.5 py-0.5 text-xs ${
               mine ? "border-edge bg-paper-sunk" : "border-rule bg-paper"
             }${canToggle ? " hover:border-edge hover:bg-paper-sunk" : ""}`;
             const label = `${count} ${count === 1 ? "reaction" : "reactions"}${mine ? ", including you" : ""}`;
@@ -355,7 +369,7 @@ export function MessageItem({
         </div>
       ) : null}
 
-      <div className="mt-1 flex min-h-6 items-center gap-2 text-2xs text-moss">
+      <div className="msg-foot mt-1 flex min-h-6 items-center gap-2 text-2xs text-moss">
         {message.deleted && !hidden ? (
           <span className="text-danger">Deleted · revealed</span>
         ) : null}
@@ -405,7 +419,7 @@ export function MessageItem({
           <button
             type="button"
             onClick={() => onOpenThread(message)}
-            className="inline-flex min-h-6 items-center gap-1 text-ink underline decoration-rule underline-offset-2 hover:decoration-signal"
+            className="msg-inline-link inline-flex min-h-6 items-center gap-1 text-ink underline decoration-rule underline-offset-2 hover:decoration-signal"
           >
             <ThreadIcon className="h-3.5 w-3.5" />
             {threadReplies} {threadReplies === 1 ? "reply" : "replies"}

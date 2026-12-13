@@ -116,6 +116,6 @@ const styles = StyleSheet.create({
   },
   sheen: {
     height: "100%",
-    backgroundColor: "rgba(255,255,255,0.55)",
+    backgroundColor: colors.sheen,
   },
 });

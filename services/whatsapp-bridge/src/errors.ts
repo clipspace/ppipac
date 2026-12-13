@@ -47,6 +47,19 @@ export class UnsupportedCapabilityError extends BridgeError {
   }
 }
 
+/**
+ * The bridge no longer holds this poll's creation message and secret, so it
+ * cannot encrypt a ballot. `PollState` is a bounded in-memory cache; a poll
+ * that predates the session or fell out of it can only be voted on in
+ * WhatsApp itself.
+ */
+export class PollTooOldError extends BridgeError {
+  constructor(message = "This poll is too old to vote from here.") {
+    super("poll_too_old", message, 410);
+    this.name = "PollTooOldError";
+  }
+}
+
 export class BridgeUnavailableError extends BridgeError {
   constructor(message = "bridge is unavailable", statusCode = 502) {
     super("bridge_unavailable", message, statusCode);

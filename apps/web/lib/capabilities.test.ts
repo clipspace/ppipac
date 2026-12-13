@@ -10,6 +10,7 @@ import {
   resolveCapabilities,
   resolveChatCapabilities,
   supports,
+  supportsNativePollVoting,
   supportsPolls,
 } from "@/lib/capabilities";
 
@@ -135,10 +136,25 @@ describe("capability copy", () => {
   it("describes native and local poll behaviour honestly", () => {
     const native = pollKindCopy(FALLBACK_CAPABILITIES.discord, "discord");
     expect(native.native).toBe(true);
-    expect(native.detail).toMatch(/cannot vote on your behalf/i);
+    expect(native.detail).toMatch(/lives on Discord/i);
+    expect(native.detail).not.toMatch(/cannot vote/i);
 
     const local = pollKindCopy(FALLBACK_CAPABILITIES.instagram, "instagram");
     expect(local.native).toBe(false);
     expect(local.detail).toMatch(/no poll API/i);
+  });
+});
+
+describe("poll voting capability", () => {
+  it("only lets WhatsApp cast a native ballot as the account", () => {
+    expect(supportsNativePollVoting("whatsapp")).toBe(true);
+    expect(supportsNativePollVoting("telegram")).toBe(false);
+    expect(supportsNativePollVoting("discord")).toBe(false);
+    expect(supportsNativePollVoting("slack")).toBe(false);
+    expect(supportsNativePollVoting("matrix")).toBe(false);
+    expect(supportsNativePollVoting("instagram")).toBe(false);
+    expect(supportsNativePollVoting("facebook")).toBe(false);
+    expect(supportsNativePollVoting("local")).toBe(false);
+    expect(supportsNativePollVoting(null)).toBe(false);
   });
 });

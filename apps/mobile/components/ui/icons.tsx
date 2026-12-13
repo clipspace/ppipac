@@ -45,6 +45,7 @@ export type IconName =
   | "thread"
   | "clock"
   | "bell"
+  | "bellOff"
   | "pin"
   | "star"
   | "fingerprint";
@@ -299,6 +300,13 @@ export function Icon({
         <>
           <Path d="M6.5 10a5.5 5.5 0 0 1 11 0v4.5l1.5 2h-14l1.5-2Z" {...stroke} />
           <Path d="M10 20a2 2 0 0 0 4 0" {...stroke} />
+        </>
+      ) : null}
+      {name === "bellOff" ? (
+        <>
+          <Path d="M6.5 10a5.5 5.5 0 0 1 11 0v4.5l1.5 2h-14l1.5-2Z" {...stroke} />
+          <Path d="M10 20a2 2 0 0 0 4 0" {...stroke} />
+          <Line x1="4" y1="4" x2="20" y2="20" {...stroke} />
         </>
       ) : null}
       {name === "pin" ? (

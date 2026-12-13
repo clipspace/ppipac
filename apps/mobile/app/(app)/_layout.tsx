@@ -1,6 +1,7 @@
 import { Redirect, Stack } from "expo-router";
 import { View } from "react-native";
 
+import { AvatarViewerProvider } from "@/components/avatar-viewer";
 import { BootScreen } from "@/components/boot-screen";
 import { InAppNotice } from "@/components/in-app-notice";
 import { useAuth } from "@/lib/auth";
@@ -16,34 +17,36 @@ export default function WorkspaceLayout() {
   if (status === "locked") return <Redirect href="/(auth)/unlock" />;
 
   return (
-    <View style={{ flex: 1 }}>
-      <Stack
-        screenOptions={{
-          headerShown: false,
-          contentStyle: { backgroundColor: colors.paper },
-          animation: "slide_from_right",
-          animationDuration: 220,
-        }}
-      >
-        <Stack.Screen name="index" options={{ animation: "fade" }} />
-        <Stack.Screen name="chat/[id]" />
-        <Stack.Screen name="settings" />
-        <Stack.Screen name="accounts" />
-        <Stack.Screen name="saved" />
-        <Stack.Screen name="rules" />
-        <Stack.Screen name="search" />
-        <Stack.Screen name="scheduled" />
-        <Stack.Screen name="reminders" />
-        <Stack.Screen
-          name="assistant"
-          options={{ presentation: "modal", animation: "slide_from_bottom" }}
-        />
-        <Stack.Screen
-          name="connect"
-          options={{ presentation: "modal", animation: "slide_from_bottom" }}
-        />
-      </Stack>
-      <InAppNotice />
-    </View>
+    <AvatarViewerProvider>
+      <View style={{ flex: 1 }}>
+        <Stack
+          screenOptions={{
+            headerShown: false,
+            contentStyle: { backgroundColor: colors.paper },
+            animation: "slide_from_right",
+            animationDuration: 220,
+          }}
+        >
+          <Stack.Screen name="index" options={{ animation: "fade" }} />
+          <Stack.Screen name="chat/[id]" />
+          <Stack.Screen name="settings" />
+          <Stack.Screen name="accounts" />
+          <Stack.Screen name="saved" />
+          <Stack.Screen name="rules" />
+          <Stack.Screen name="search" />
+          <Stack.Screen name="scheduled" />
+          <Stack.Screen name="reminders" />
+          <Stack.Screen
+            name="assistant"
+            options={{ presentation: "modal", animation: "slide_from_bottom" }}
+          />
+          <Stack.Screen
+            name="connect"
+            options={{ presentation: "modal", animation: "slide_from_bottom" }}
+          />
+        </Stack>
+        <InAppNotice />
+      </View>
+    </AvatarViewerProvider>
   );
 }

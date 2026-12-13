@@ -1,0 +1,480 @@
+//Co-created by ai DeepSeek V4.1 Flash 1017
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+/**
+ * `palettes.ts` and `appearance.ts` touch the native file system, so both
+ * modules are imported with a fake document directory. The store is shared
+ * through `vi.hoisted` because the factory is hoisted above the imports.
+ */
+const store = vi.hoisted(() => ({
+  files: new Map<string, string>(),
+  unreadable: false,
+}));
+const reloadAsync = vi.hoisted(() => vi.fn(() => Promise.resolve()));
+
+vi.mock("expo-file-system", () => ({
+  Paths: { document: "/documents" },
+  File: class {
+    readonly name: string;
+    constructor(_directory: string, name: string) {
+      this.name = name;
+    }
+    get exists() {
+      return store.files.has(this.name);
+    }
+    textSync() {
+      if (store.unreadable) throw new Error(`unreadable ${this.name}`);
+      const value = store.files.get(this.name);
+      if (value === undefined) throw new Error(`missing ${this.name}`);
+      return value;
+    }
+    writeSync(text: string) {
+      store.files.set(this.name, text);
+    }
+  },
+}));
+
+vi.mock("expo-updates", () => ({ reloadAsync }));
+
+import {
+  APPEARANCES,
+  APPEARANCE_MODES,
+  appearanceById,
+  appearanceOverridesPalette,
+  applyAppearanceMode,
+  bubbleTokensFor,
+  chromeTokensFor,
+  isAppearanceMode,
+  parseAppearanceMode,
+  readAppearanceMode,
+  writeAppearanceMode,
+  type AppearanceMode,
+  type BubbleTokens,
+} from "./appearance";
+import {
+  isPaletteId,
+  PALETTES,
+  paletteById,
+  readPaletteId,
+  senderNameColor,
+  SENDER_NAME_COLORS,
+  writePaletteId,
+  type PaletteId,
+} from "./palettes";
+
+const APPEARANCE_FILE = "ppipac-appearance.txt";
+const PALETTE_FILE = "ppipac-palette.txt";
+
+function luminance(hex: string): number {
+  const value = hex.replace("#", "");
+  const channels = [0, 2, 4].map((index) => {
+    const channel = Number.parseInt(value.slice(index, index + 2), 16) / 255;
+    return channel <= 0.03928
+      ? channel / 12.92
+      : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return (
+    0.2126 * (channels[0] as number) +
+    0.7152 * (channels[1] as number) +
+    0.0722 * (channels[2] as number)
+  );
+}
+
+/** WCAG 2.1 contrast; every shipped text/fill pair must clear 4.5:1. */
+function contrast(a: string, b: string): number {
+  const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return ((high as number) + 0.05) / ((low as number) + 0.05);
+}
+
+function expectReadable(label: string, ink: string, fill: string): void {
+  expect(contrast(ink, fill), `${label}: ${ink} on ${fill}`).toBeGreaterThanOrEqual(4.5);
+}
+
+beforeEach(() => {
+  store.files.clear();
+  store.unreadable = false;
+  reloadAsync.mockClear();
+});
+
+describe("appearance mode registry", () => {
+  it("offers the four documented modes in order", () => {
+    expect(APPEARANCE_MODES).toEqual([
+      "ppipac",
+      "beeper",
+      "whatsapp",
+      "instagram",
+    ]);
+    expect(APPEARANCES.map((mode) => mode.name)).toEqual([
+      "ppipac",
+      "Beeper",
+      "WhatsApp",
+      "Instagram",
+    ]);
+  });
+
+  it("carries an honest note for every mode", () => {
+    for (const mode of APPEARANCES) {
+      expect(mode.note.length, mode.id).toBeGreaterThan(12);
+      expect(mode.note, mode.id).not.toMatch(/clone|exact copy/i);
+    }
+    // The notes name the app they approximate; nothing is copied from it.
+    expect(appearanceById("whatsapp").note).toContain("WhatsApp");
+    expect(appearanceById("instagram").note).toContain("DM");
+  });
+
+  it("falls back to ppipac for an unknown id", () => {
+    expect(appearanceById("myspace").id).toBe("ppipac");
+    expect(appearanceById("").id).toBe("ppipac");
+    expect(isAppearanceMode("myspace")).toBe(false);
+    expect(isAppearanceMode("whatsapp")).toBe(true);
+    expect(parseAppearanceMode(null)).toBe("ppipac");
+    expect(parseAppearanceMode(42)).toBe("ppipac");
+  });
+
+  it("trims stored values and rejects anything unknown", () => {
+    expect(parseAppearanceMode(" whatsapp\n")).toBe("whatsapp");
+    expect(parseAppearanceMode("WHATSAPP")).toBe("ppipac");
+    expect(parseAppearanceMode("telegram")).toBe("ppipac");
+  });
+
+  it("pins a palette that exists and matches the mode scheme", () => {
+    for (const mode of APPEARANCES) {
+      expect(isPaletteId(mode.paletteId), mode.id).toBe(true);
+      expect(paletteById(mode.paletteId).scheme, mode.id).toBe(mode.scheme);
+    }
+    expect(appearanceById("whatsapp").paletteId).toBe("whatsapp-night");
+    expect(appearanceById("instagram").paletteId).toBe("instagram-night");
+  });
+
+  it("only lets ppipac keep the user's palette", () => {
+    expect(appearanceOverridesPalette("ppipac")).toBe(false);
+    for (const mode of APPEARANCES.filter((entry) => entry.id !== "ppipac")) {
+      expect(appearanceOverridesPalette(mode.id), mode.id).toBe(true);
+    }
+  });
+});
+
+describe("appearance persistence", () => {
+  it("defaults to ppipac when the file is missing", () => {
+    expect(readAppearanceMode()).toBe("ppipac");
+  });
+
+  it("keeps a known id and rejects an unknown one", () => {
+    store.files.set(APPEARANCE_FILE, "beeper");
+    expect(readAppearanceMode()).toBe("beeper");
+
+    store.files.set(APPEARANCE_FILE, "myspace");
+    expect(readAppearanceMode()).toBe("ppipac");
+
+    store.files.set(APPEARANCE_FILE, "  instagram  \n");
+    expect(readAppearanceMode()).toBe("instagram");
+  });
+
+  it("defaults when the file cannot be read", () => {
+    store.files.set(APPEARANCE_FILE, "beeper");
+    store.unreadable = true;
+    expect(readAppearanceMode()).toBe("ppipac");
+    store.unreadable = false;
+  });
+
+  it("never writes the palette file, and vice versa", () => {
+    writeAppearanceMode("whatsapp");
+    expect(store.files.get(APPEARANCE_FILE)).toBe("whatsapp");
+    expect(store.files.has(PALETTE_FILE)).toBe(false);
+
+    writePaletteId("moss");
+    writeAppearanceMode("instagram");
+    expect(store.files.get(APPEARANCE_FILE)).toBe("instagram");
+    expect(store.files.get(PALETTE_FILE)).toBe("moss");
+    expect(readPaletteId()).toBe("moss");
+  });
+
+  it("writes the mode's palette for an imitation mode", async () => {
+    writePaletteId("moss");
+    applyAppearanceMode("whatsapp");
+    expect(store.files.get(APPEARANCE_FILE)).toBe("whatsapp");
+    expect(store.files.get(PALETTE_FILE)).toBe("whatsapp-night");
+    await vi.waitFor(() => expect(reloadAsync).toHaveBeenCalledTimes(1));
+  });
+
+  it("leaves the user's palette alone when switching back to ppipac", async () => {
+    store.files.set(PALETTE_FILE, "clay");
+    applyAppearanceMode("ppipac");
+    expect(store.files.get(APPEARANCE_FILE)).toBe("ppipac");
+    expect(store.files.get(PALETTE_FILE)).toBe("clay");
+    await vi.waitFor(() => expect(reloadAsync).toHaveBeenCalledTimes(1));
+  });
+
+  it("does not reload when the write did not take", () => {
+    const write = vi.spyOn(store.files, "set").mockImplementation(() => {
+      throw new Error("read-only");
+    });
+    applyAppearanceMode("beeper");
+    expect(reloadAsync).not.toHaveBeenCalled();
+    write.mockRestore();
+  });
+});
+
+describe("bubble geometry", () => {
+  function geometry(): string[] {
+    return APPEARANCES.map(
+      (mode) =>
+        `${mode.bubble.bubbleRadius}/${mode.bubble.tailRadius}/${mode.bubble.padX}/${mode.bubble.padY}`,
+    );
+  }
+
+  it("matches the measured radii", () => {
+    expect(appearanceById("whatsapp").bubble).toMatchObject({
+      bubbleRadius: 7.5,
+      tailRadius: 0,
+      padX: 9,
+      padY: 6,
+    });
+    expect(appearanceById("beeper").bubble).toMatchObject({
+      bubbleRadius: 18,
+      tailRadius: 0,
+      padX: 14,
+      padY: 9,
+    });
+    expect(appearanceById("instagram").bubble).toMatchObject({
+      bubbleRadius: 18,
+      tailRadius: 0,
+      padX: 14,
+      padY: 8,
+    });
+    expect(appearanceById("ppipac").bubble).toMatchObject({
+      bubbleRadius: 16,
+      tailRadius: 4,
+      padX: 12,
+      padY: 7,
+    });
+  });
+
+  it("keeps the four geometries distinct and the tail honest", () => {
+    const shapes = geometry();
+    expect(new Set(shapes).size).toBe(shapes.length);
+    // Only ppipac draws a tail corner; the imitation modes square it off.
+    expect(APPEARANCES.filter((mode) => mode.bubble.tailRadius > 0)).toHaveLength(1);
+    expect(appearanceById("ppipac").bubble.tailRadius).toBe(4);
+  });
+
+  it("floats timestamps only in the imitation modes", () => {
+    expect(appearanceById("ppipac").bubble.timestamp).toBe("stacked");
+    for (const mode of APPEARANCES.filter((entry) => entry.id !== "ppipac")) {
+      expect(mode.bubble.timestamp, mode.id).toBe("inline");
+    }
+  });
+});
+
+describe("bubble ink", () => {
+  function expectBubbleReadable(label: string, tokens: BubbleTokens): void {
+    expect(tokens.incomingText, label).not.toBe(tokens.incomingColor);
+    expect(tokens.outgoingText, label).not.toBe(tokens.outgoingColor);
+    expect(tokens.incomingColor, label).not.toBe(tokens.outgoingColor);
+    expectReadable(`${label} body in`, tokens.incomingText, tokens.incomingColor);
+    expectReadable(`${label} body out`, tokens.outgoingText, tokens.outgoingColor);
+    expectReadable(`${label} link in`, tokens.incomingLink, tokens.incomingColor);
+    expectReadable(`${label} link out`, tokens.outgoingLink, tokens.outgoingColor);
+    expectReadable(`${label} meta in`, tokens.incomingMeta, tokens.incomingColor);
+    expectReadable(`${label} meta out`, tokens.outgoingMeta, tokens.outgoingColor);
+    expectReadable(`${label} chip`, tokens.chipText, tokens.chipColor);
+  }
+
+  it("is readable in every mode over its pinned palette", () => {
+    for (const mode of APPEARANCES) {
+      const palette = paletteById(mode.paletteId);
+      expectBubbleReadable(mode.id, bubbleTokensFor(mode.id, palette));
+    }
+  });
+
+  it("survives every palette in ppipac mode", () => {
+    for (const palette of PALETTES) {
+      const tokens = bubbleTokensFor("ppipac", palette);
+      expectBubbleReadable(`ppipac/${palette.id}`, tokens);
+      expect(tokens.wallColor, palette.id).toBe(palette.colors.wall);
+    }
+  });
+
+  it("keeps sender names legible on the wall", () => {
+    for (const mode of APPEARANCES.filter((entry) => !entry.inkFromPalette)) {
+      expectReadable(`${mode.id} sender`, mode.bubble.senderNameColor, mode.bubble.wallColor);
+    }
+    for (const scheme of ["dark", "light"] as const) {
+      for (const colour of SENDER_NAME_COLORS[scheme]) {
+        expectReadable(`${scheme} sender`, colour, scheme === "dark" ? "#141312" : "#EFEAE2");
+      }
+    }
+    // Stable per-key pick, identical to `colorForKey`'s hash.
+    expect(senderNameColor("abc", "dark")).toBe(senderNameColor("abc", "dark"));
+    expect(senderNameColor("abc", "light")).not.toBe(senderNameColor("abc", "dark"));
+  });
+
+  it("gives ppipac the palette ink and the imitations their own", () => {
+    const moss = paletteById("moss").colors;
+    const derived = bubbleTokensFor("ppipac", paletteById("moss"));
+    expect(derived.incomingColor).toBe(moss.bubbleIn);
+    expect(derived.outgoingColor).toBe(moss.bubbleOut);
+    expect(derived.incomingText).toBe(moss.bubbleInText);
+    expect(derived.chipColor).toBe(moss.raised);
+
+    const whatsapp = paletteById("whatsapp-night").colors;
+    expect(bubbleTokensFor("whatsapp", paletteById("whatsapp-night")).outgoingColor).toBe("#005C4B");
+    expect(bubbleTokensFor("whatsapp", paletteById("moss")).outgoingColor).toBe("#005C4B");
+
+    // Nothing is hardcoded to the old brass palette any more.
+    expect(bubbleTokensFor("ppipac", paletteById("moss")).chipColor).not.toBe("#D9A44114");
+  });
+
+  it("does not reuse the accent as bubble ink", () => {
+    const whatsapp = appearanceById("whatsapp");
+    expect(whatsapp.bubble.incomingText).not.toBe(whatsapp.bubble.senderNameColor);
+    expect(whatsapp.bubble.incomingLink).not.toBe(whatsapp.bubble.senderNameColor);
+    expect(whatsapp.bubble.chipColor).not.toBe(paletteById("whatsapp-night").colors.ground);
+  });
+});
+
+describe("chrome tokens", () => {
+  it("keeps badges readable in every mode", () => {
+    for (const mode of APPEARANCES) {
+      const chrome = chromeTokensFor(mode.id, paletteById(mode.paletteId));
+      expectReadable(`${mode.id} badge`, chrome.unreadBadgeText, chrome.unreadBadge);
+      expect(chrome.listColor, mode.id).toBeTruthy();
+    }
+  });
+
+  it("keeps the light inbox badge dark enough", () => {
+    const light = PALETTES.filter((palette) => palette.scheme === "light");
+    expect(light.length).toBeGreaterThan(0);
+    for (const palette of light) {
+      const chrome = chromeTokensFor("ppipac", palette);
+      expectReadable(`${palette.id} badge`, chrome.unreadBadgeText, chrome.unreadBadge);
+      expect(chrome.scheme).toBe("light");
+    }
+  });
+
+  it("uses the mode's composer radius", () => {
+    expect(chromeTokensFor("whatsapp", paletteById("whatsapp-night")).composerRadius).toBe(24);
+    expect(chromeTokensFor("beeper", paletteById("beeper")).composerRadius).toBe(22);
+  });
+});
+
+describe("palettes the modes need", () => {
+  const ids = PALETTES.map((palette) => palette.id);
+
+  it("keeps the five original ids and adds the mode palettes", () => {
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const id of [
+      "graphite",
+      "moss",
+      "cobalt",
+      "violet",
+      "clay",
+      "whatsapp-day",
+      "whatsapp-night",
+      "beeper",
+      "instagram-day",
+      "instagram-night",
+    ]) {
+      expect(ids, id).toContain(id as PaletteId);
+    }
+    expect(paletteById("graphite").colors.accent).toBe("#D9A441");
+  });
+
+  it("ships the measured WhatsApp and Beeper values", () => {
+    const day = paletteById("whatsapp-day").colors;
+    const night = paletteById("whatsapp-night").colors;
+    expect(day.wall).toBe("#EFEAE2");
+    expect(day.bubbleIn).toBe("#FFFFFF");
+    expect(day.bubbleOut).toBe("#D9FDD3");
+    expect(day.accent).toBe("#25D366");
+    expect(night.wall).toBe("#0B141A");
+    expect(night.bubbleIn).toBe("#202C33");
+    expect(night.bubbleOut).toBe("#005C4B");
+    expect(night.accent).toBe("#00A884");
+
+    const beeper = paletteById("beeper").colors;
+    expect(beeper.ground).toBe("#1F1F1F");
+    expect(beeper.bubbleIn).toBe("#2E2E2E");
+    expect(beeper.accent).toBe("#1E88E5");
+
+    expect(paletteById("instagram-day").colors.bubbleIn).toBe("#EFEFEF");
+    expect(paletteById("instagram-night").colors.bubbleIn).toBe("#262626");
+    expect(paletteById("instagram-night").colors.bubbleOut).toBe("#3797F0");
+  });
+
+  it("gives light schemes a visible rule and a skeleton fill", () => {
+    for (const palette of PALETTES.filter((entry) => entry.scheme === "light")) {
+      expect(palette.colors.rule, palette.id).toMatch(/^#000000/);
+      expect(palette.colors.ruleStrong, palette.id).toMatch(/^#000000/);
+      expect(palette.colors.skeleton, palette.id).toMatch(/^#000000/);
+      expect(contrast(palette.colors.rule.slice(0, 7), palette.colors.wall)).toBeGreaterThan(1.15);
+    }
+    for (const palette of PALETTES.filter((entry) => entry.scheme === "dark")) {
+      expect(palette.colors.rule, palette.id).toMatch(/^#FFFFFF/);
+      expect(palette.colors.skeleton, palette.id).toMatch(/^#FFFFFF/);
+    }
+  });
+
+  it("separates the chat wall from the inbox list", () => {
+    for (const palette of PALETTES) {
+      expect(palette.colors.wall, palette.id).toBeTruthy();
+      expect(palette.colors.list, palette.id).toBeTruthy();
+    }
+    expect(paletteById("whatsapp-day").colors.list).not.toBe(
+      paletteById("whatsapp-day").colors.wall,
+    );
+    expect(paletteById("whatsapp-night").colors.list).not.toBe(
+      paletteById("whatsapp-night").colors.wall,
+    );
+  });
+
+  it("keeps every palette's bubble ink readable", () => {
+    for (const palette of PALETTES) {
+      const colors = palette.colors;
+      expectReadable(`${palette.id} in`, colors.bubbleInText, colors.bubbleIn);
+      expectReadable(`${palette.id} out`, colors.bubbleOutText, colors.bubbleOut);
+      expectReadable(`${palette.id} link in`, colors.link, colors.bubbleIn);
+      expectReadable(`${palette.id} link out`, colors.linkOut ?? colors.link, colors.bubbleOut);
+      expectReadable(`${palette.id} meta in`, colors.meta, colors.bubbleIn);
+      expectReadable(`${palette.id} meta out`, colors.metaOut ?? colors.meta, colors.bubbleOut);
+      expectReadable(`${palette.id} badge`, colors.accentInk, colors.accent);
+    }
+  });
+
+  it("keeps the original palettes' bubble ink equal to their text", () => {
+    for (const id of ["graphite", "moss", "cobalt", "violet", "clay"] as const) {
+      const colors = paletteById(id).colors;
+      expect(colors.bubbleInText).toBe(colors.text);
+      expect(colors.bubbleOutText).toBe(colors.text);
+    }
+  });
+});
+
+describe("mode ink matches its palette", () => {
+  it("mirrors the pinned palette so the look cannot drift", () => {
+    for (const mode of APPEARANCES.filter((entry) => !entry.inkFromPalette)) {
+      const colors = paletteById(mode.paletteId).colors;
+      expect(mode.bubble.incomingColor, mode.id).toBe(colors.bubbleIn);
+      expect(mode.bubble.outgoingColor, mode.id).toBe(colors.bubbleOut);
+      expect(mode.bubble.incomingText, mode.id).toBe(colors.bubbleInText);
+      expect(mode.bubble.outgoingText, mode.id).toBe(colors.bubbleOutText);
+      expect(mode.bubble.wallColor, mode.id).toBe(colors.wall);
+    }
+  });
+
+  it("mirrors graphite for ppipac's fallback tokens", () => {
+    const graphite = paletteById("graphite").colors;
+    const tokens = bubbleTokensFor("ppipac", paletteById("graphite"));
+    expect(tokens.incomingColor).toBe(appearanceById("ppipac").bubble.incomingColor);
+    expect(tokens.outgoingColor).toBe(appearanceById("ppipac").bubble.outgoingColor);
+    expect(tokens.wallColor).toBe(graphite.wall);
+  });
+});
+
+/** Guard against a mode id that loses its palette on rename. */
+it("resolves the palette id for every mode without throwing", () => {
+  for (const id of APPEARANCE_MODES as AppearanceMode[]) {
+    const palette = paletteById(appearanceById(id).paletteId);
+    expect(palette.id).toBe(appearanceById(id).paletteId);
+  }
+});

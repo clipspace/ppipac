@@ -44,6 +44,7 @@ import { translate, useI18n, type TranslationKey } from "@/lib/i18n";
 import { resetPreferencesCache } from "@/lib/use-preferences";
 import { ToastProvider, useToast } from "@/components/ui/toast";
 import { InstanceProvider } from "@/components/instance-provider";
+import { NotificationSoundPrimer } from "@/components/notification-sound-primer";
 import { RealtimeProvider } from "@/components/realtime-provider";
 import { ConnectionsProvider } from "@/components/connections-provider";
 
@@ -116,7 +117,10 @@ export function Providers({ children }: { children: React.ReactNode }) {
       <InstanceProvider>
         <AuthProvider>
           <RealtimeProvider>
-            <ConnectionsProvider>{children}</ConnectionsProvider>
+            <ConnectionsProvider>
+              <NotificationSoundPrimer />
+              {children}
+            </ConnectionsProvider>
           </RealtimeProvider>
         </AuthProvider>
       </InstanceProvider>

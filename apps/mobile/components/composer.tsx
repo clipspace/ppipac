@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import {
   Pressable,
   ScrollView,
@@ -74,7 +74,13 @@ interface Staged {
 /** The same ceiling WhatsApp uses for one photo message. */
 const MAX_PHOTOS = 10;
 
-export function Composer({
+/**
+ * Memoised because it is a sibling of the message list: every re-render of the
+ * conversation screen (the "Latest" pill appearing, an IME inset, a typing
+ * event) used to rebuild this whole subtree on the JS thread. Its own state
+ * still re-renders it; only identical props bail out.
+ */
+export const Composer = memo(function Composer({
   replyTo,
   editing,
   chatTitle,
@@ -819,7 +825,7 @@ export function Composer({
       />
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   root: {

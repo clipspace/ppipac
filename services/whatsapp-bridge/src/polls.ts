@@ -82,7 +82,12 @@ export function normalizePollInput(
 
 export function emptyPoll(
   input: NormalizedPollInput,
-  options: { id?: string; native: boolean } = { native: true },
+  options: {
+    id?: string;
+    native: boolean;
+    /** Only set when the tally is known to be a lower bound. */
+    countsPartial?: boolean;
+  } = { native: true },
 ): BridgePoll {
   return {
     // The server deserializes `Poll.id` as a UUID, so never forward a raw
@@ -95,6 +100,7 @@ export function emptyPoll(
     expires_at: input.expires_at,
     closed: false,
     native: options.native,
+    ...(options.countsPartial === true ? { counts_partial: true } : {}),
     votes: [],
     totals: zeroTotals(input.options),
   };
@@ -139,8 +145,45 @@ export function applyVote(
   return { ...poll, votes, totals: computeTotals(poll.options, votes) };
 }
 
+/** WhatsApp identifies an option by the first 16 bytes of its SHA-256. */
+export const POLL_OPTION_HASH_BYTES = 16;
+
+/**
+ * Raw `sha256(option text)[0..16]` — the exact bytes a `PollVoteMessage`
+ * carries. WhatsApp truncates here; keeping the full digest would never match
+ * a decrypted ballot.
+ */
+export function optionHashBytes(text: string): Uint8Array {
+  const digest = createHash("sha256").update(Buffer.from(text, "utf8")).digest();
+  return new Uint8Array(digest.subarray(0, POLL_OPTION_HASH_BYTES));
+}
+
+/** Hex form of `optionHashBytes`, matching `extractPollVoteHashes`. */
 export function optionHash(text: string): string {
-  return createHash("sha256").update(Buffer.from(text)).digest("hex");
+  return Buffer.from(optionHashBytes(text)).toString("hex");
+}
+
+/**
+ * Reuse option ids already known for the same labels.
+ *
+ * WhatsApp echoes a poll this account created as an ordinary incoming message,
+ * and `extractPoll` ids options by position (`opt-1`, …) while the server may
+ * have sent its own ids (UUIDs) at creation. Remapping by label keeps a later
+ * vote from ppipac resolvable instead of reporting an unknown option.
+ */
+export function withKnownOptionIds(
+  poll: BridgePoll,
+  known: PollOption[] | undefined,
+): BridgePoll {
+  if (known === undefined || known.length === 0) return poll;
+  const byText = new Map(known.map((option) => [option.text, option.id]));
+  return {
+    ...poll,
+    options: poll.options.map((option) => {
+      const id = byText.get(option.text);
+      return id === undefined ? option : { ...option, id };
+    }),
+  };
 }
 
 /** Map SHA-256 option hash (hex) → stable option id. */
@@ -190,4 +233,16 @@ export function pollWithTotals(
   totals: PollTotal[],
 ): BridgePoll {
   return { ...poll, totals };
+}
+
+/**
+ * Mark (or clear) the "this tally is a lower bound" flag on a native poll.
+ * The field is only serialized when true, so a complete tally stays unchanged.
+ */
+export function withCountsPartial(
+  poll: BridgePoll,
+  countsPartial: boolean,
+): BridgePoll {
+  const { counts_partial: _previous, ...rest } = poll;
+  return countsPartial ? { ...rest, counts_partial: true } : rest;
 }

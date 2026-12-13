@@ -490,3 +490,13 @@ export function parseLoginVerifyRequest(body: unknown): ParsedLoginRequest {
   if (password !== null) request.password = password;
   return request;
 }
+
+/**
+ * Starting a QR sign-in only needs the source: the bridge mints the code and
+ * the person's phone confirms it. An absent body is allowed so a running
+ * account can restart the handshake without any payload.
+ */
+export function parseLoginQrStartRequest(body: unknown): { source: Source | null } {
+  if (body === undefined || body === null) return { source: null };
+  return { source: parseLoginSource(requireRecord(body)) };
+}

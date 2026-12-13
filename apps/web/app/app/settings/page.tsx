@@ -5,12 +5,14 @@ import { useState } from "react";
 import Link from "next/link";
 
 import { RequireAuth } from "@/components/auth/require-auth";
+import { AppearancePicker } from "@/components/appearance-picker";
 import { ConnectionsPanel } from "@/components/connections-panel";
 import { ControlRoom } from "@/components/control-room";
 import { ExportBackup } from "@/components/export-backup";
 import { InstanceSettings } from "@/components/instance-settings";
 import { LegalLinks } from "@/components/legal/legal-links";
 import { LanguageSwitcher } from "@/components/language-switcher";
+import { NotificationSoundToggle } from "@/components/notification-sound-toggle";
 import { PreferencesPanel } from "@/components/preferences-panel";
 import { useAuth } from "@/components/providers";
 import { TranslationFeedback } from "@/components/translation-feedback";
@@ -93,6 +95,32 @@ function SettingsBody() {
               {t("settings.preferences.lede")}
             </p>
             <PreferencesPanel />
+          </section>
+
+          <section className="py-6" aria-labelledby="appearance-settings-title">
+            <h2
+              id="appearance-settings-title"
+              className="text-md font-semibold text-ink"
+            >
+              {t("settings.appearance.title")}
+            </h2>
+            <p className="mt-2 text-sm leading-6 text-moss">
+              {t("settings.appearance.lede")}
+            </p>
+            <AppearancePicker />
+          </section>
+
+          <section className="py-6" aria-labelledby="sound-settings-title">
+            <h2
+              id="sound-settings-title"
+              className="text-md font-semibold text-ink"
+            >
+              {t("settings.sound.title")}
+            </h2>
+            <p className="mt-2 text-sm leading-6 text-moss">
+              {t("settings.sound.lede")}
+            </p>
+            <NotificationSoundToggle />
           </section>
 
           <InstanceSettings />

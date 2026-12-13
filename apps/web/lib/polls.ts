@@ -1,5 +1,14 @@
-import type { ChatSource, Poll, PollCreateRequest, PollVote } from "@/lib/beta";
-import { SOURCE_LABELS } from "@/lib/capabilities";
+import type {
+  Capabilities,
+  ChatSource,
+  Poll,
+  PollCreateRequest,
+  PollVote,
+} from "@/lib/beta";
+import {
+  SOURCE_LABELS,
+  supportsNativePollVoting,
+} from "@/lib/capabilities";
 
 export const MIN_POLL_OPTIONS = 2;
 export const MAX_POLL_OPTIONS = 10;
@@ -176,6 +185,60 @@ export function isPollClosed(poll: Poll, now: Date = new Date()): boolean {
   return poll.closed === true || isPollExpired(poll, now);
 }
 
+export interface PollVoteGateOptions {
+  now?: Date;
+  voted?: boolean;
+  disabled?: boolean;
+}
+
+/**
+ * Whether this device may cast a ballot right now. A native poll needs the
+ * source to advertise `native_polls` *and* to be able to vote as the paired
+ * account (see `supportsNativePollVoting`, i.e. WhatsApp). A local poll needs
+ * `local_polls`. Closed, already-voted and disabled polls accept nothing.
+ */
+export function canVoteInPoll(
+  poll: Poll,
+  capabilities: Capabilities | null | undefined,
+  source: ChatSource | null,
+  options: PollVoteGateOptions = {},
+): boolean {
+  if (options.disabled || options.voted) return false;
+  if (isPollClosed(poll, options.now)) return false;
+  if (poll.native) {
+    return (
+      capabilities?.native_polls === true && supportsNativePollVoting(source)
+    );
+  }
+  return capabilities?.local_polls === true;
+}
+
+export type PollVoteDisplayState = "open" | "voted" | "readonly";
+
+/**
+ * The visual state of the vote affordance. A closed/expired poll is always
+ * results-only, even for someone who voted before it closed. An open poll this
+ * viewer already voted in is settled; otherwise the capability gate decides
+ * between an interactive ballot and read-only results.
+ */
+export function pollVoteDisplayState(
+  poll: Poll,
+  options: { canVote: boolean; voted: boolean; now?: Date },
+): PollVoteDisplayState {
+  if (isPollClosed(poll, options.now)) return "readonly";
+  if (options.voted) return "voted";
+  return options.canVote ? "open" : "readonly";
+}
+
+/**
+ * True when a native poll's tallies only cover ballots this instance received.
+ * The server sets it when the bridge reconnected or the poll came from
+ * history, because votes cast while offline cannot be recovered.
+ */
+export function pollCountsArePartial(poll: Poll): boolean {
+  return poll.counts_partial === true;
+}
+
 export function pollStatusLabel(poll: Poll, now: Date = new Date()): string {
   if (poll.closed) return "Closed";
   if (isPollExpired(poll, now)) return "Expired";
@@ -193,7 +256,10 @@ export function pollVoteHint(poll: Poll, source: ChatSource | null): string {
   }
   if (poll.native) {
     const label = source ? SOURCE_LABELS[source] : "the source";
-    return `Votes arrive from ${label}. A bot cannot vote as a person, so ppipac only records votes the network reports.`;
+    if (!supportsNativePollVoting(source)) {
+      return `${label} owns the poll. Voting happens there; ppipac shows the totals it receives.`;
+    }
+    return `${label} owns the poll. Votes cast here are sent as your paired account; the network reports the totals.`;
   }
   return "This is a local poll. ppipac counts the votes on your server and posts the result to the chat.";
 }

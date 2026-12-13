@@ -307,8 +307,11 @@ export function isProtocolOnly(content: unknown): boolean {
  * wrapper) into the generic poll shape.
  *
  * `pollId` is the poll creation message id so vote updates can reference it.
- * WhatsApp polls are anonymous: `votes` stays empty and only `totals` are
- * exposed.
+ * WhatsApp ballots always arrive as encrypted per-voter messages, so `votes`
+ * stays empty; `totals` carries the only tally the wire exposes. `anonymous`
+ * mirrors the poll's `hideParticipantName` flag — a plain WhatsApp poll shows
+ * who voted, an anonymous one does not, but either way this bridge never
+ * learns a voter's name from the ballot.
  */
 export function extractPoll(content: unknown, pollId: string): BridgePoll | null {
   const normalized = normalizeContent(content);
@@ -338,11 +341,34 @@ export function extractPoll(content: unknown, pollId: string): BridgePoll | null
         options: normalizePollOptions(texts),
         // 0 means "any number of options"; 1 is single choice.
         multiple: selectable !== 1,
-        anonymous: true,
+        anonymous: inner["hideParticipantName"] === true,
         expires_at: null,
       },
       { native: true },
     );
+  }
+  return null;
+}
+
+/**
+ * The 32-byte secret WhatsApp seals every ballot of this poll with.
+ *
+ * WA puts it in `messageContextInfo.messageSecret` and repeats it in the poll
+ * creation body's `encKey`. Without it neither a received vote decrypts nor an
+ * outgoing one can be sealed, so a poll carried over from an older session that
+ * lacks both is vote-less from here.
+ */
+export function extractPollSecret(content: unknown): Uint8Array | null {
+  const normalized = normalizeContent(content);
+  if (normalized === undefined) return null;
+  const context = normalized["messageContextInfo"];
+  const fromContext = isRecord(context) ? toBytes(context["messageSecret"]) : null;
+  if (fromContext !== null && fromContext.length > 0) return fromContext;
+  for (const type of POLL_CREATION_TYPES) {
+    const inner = normalized[type];
+    if (!isRecord(inner)) continue;
+    const encKey = toBytes(inner["encKey"]);
+    if (encKey !== null && encKey.length > 0) return encKey;
   }
   return null;
 }

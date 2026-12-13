@@ -2,6 +2,7 @@
 
 mod app;
 mod qr;
+mod sound;
 mod theme;
 
 use iced::{window, Font, Size};

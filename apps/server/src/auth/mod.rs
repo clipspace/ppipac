@@ -447,6 +447,7 @@ impl AuthService {
         }
         validate_username(&input.username)?;
         validate_password(&input.password)?;
+        refuse_reserved_username(&input.username)?;
 
         let _registration = self.registration.lock().await;
         let mut instance = self.instance.read().await.clone();
@@ -498,6 +499,7 @@ impl AuthService {
 
         validate_username(&input.username)?;
         validate_password(&input.password)?;
+        refuse_reserved_username(&input.username)?;
         let public_url = validate_public_url(&input.public_url)?;
         validate_max_users(input.max_users)?;
 
@@ -567,11 +569,14 @@ impl AuthService {
 
         let instance = self.instance.read().await.clone();
         let user_count = self.db.count_users().await?;
-        let taken = self
-            .db
-            .find_user_by_username(&input.username)
-            .await?
-            .is_some();
+        // The assistant seat is never available, taken or not, so the register
+        // form cannot promise a name the server would refuse.
+        let taken = crate::assistant::is_reserved(&input.username)
+            || self
+                .db
+                .find_user_by_username(&input.username)
+                .await?
+                .is_some();
 
         Ok(UsernameCheckResponse {
             available: !taken,
@@ -731,9 +736,7 @@ impl AuthService {
             ));
         };
         if next_verifier != stored_verifier {
-            return Err(AppError::bad_request(
-                "the new vault wraps a different key",
-            ));
+            return Err(AppError::bad_request("the new vault wraps a different key"));
         }
         if next_kdf.kek_source != stored_kdf.kek_source {
             return Err(AppError::bad_request(
@@ -851,6 +854,20 @@ pub fn validate_username(username: &str) -> Result<(), AppError> {
     storage::validate_username(username).map_err(|_| {
         AppError::bad_request("username must be 3-32 characters: lowercase letters, digits, _ or -")
     })
+}
+
+/// Refuse the names the instance keeps for its own accounts.
+///
+/// The check runs after validation so the error reads as a decision, not as a
+/// malformed name. Without it somebody could register as clip pal and receive
+/// the instance's assistant mail.
+fn refuse_reserved_username(username: &str) -> Result<(), AppError> {
+    if crate::assistant::is_reserved(username) {
+        return Err(AppError::conflict(
+            "that username is reserved for the instance assistant",
+        ));
+    }
+    Ok(())
 }
 
 pub fn validate_password(password: &str) -> Result<(), AppError> {

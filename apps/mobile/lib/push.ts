@@ -6,7 +6,17 @@ import * as SecureStore from "expo-secure-store";
 import { api } from "./api";
 
 const TOKEN_KEY = "ppipac.push.token";
-const CHANNEL_ID = "messages";
+
+/**
+ * Versioned because Android never lets a channel's sound change once it
+ * exists: `messages` (0.5.0) played the system sound, `messages-v2` plays
+ * `blub`. The native builder in `plugins/android/MessageNotificationService.kt`
+ * posts to the same id.
+ */
+const CHANNEL_ID = "messages-v2";
+const RETIRED_CHANNEL_ID = "messages";
+/** `res/raw/blub`, copied at prebuild by `plugins/with-message-notifications`. */
+const SOUND = "blub";
 
 let currentToken: string | null = null;
 let activeChatId: string | null = null;
@@ -62,9 +72,15 @@ export async function registerPushToken(): Promise<void> {
     await Notifications.setNotificationChannelAsync(CHANNEL_ID, {
       name: "Messages",
       importance: Notifications.AndroidImportance.HIGH,
+      sound: SOUND,
       vibrationPattern: [0, 180, 120, 180],
       lightColor: "#C9A227",
     });
+    // The 0.5.0 channel cannot be changed in place; drop it so Settings shows
+    // one message channel with the new sound.
+    await Notifications.deleteNotificationChannelAsync(RETIRED_CHANNEL_ID).catch(
+      () => {},
+    );
 
     const token = await Notifications.getDevicePushTokenAsync();
     const value = typeof token.data === "string" ? token.data : null;

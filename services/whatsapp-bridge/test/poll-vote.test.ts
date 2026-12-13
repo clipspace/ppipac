@@ -1,0 +1,488 @@
+//Co-created by ai DeepSeek V4.1 Flash 1017
+import { createHash } from "node:crypto";
+
+import { decryptPollVote, proto, type WAMessage, type WAMessageKey } from "baileys";
+import { describe, expect, it } from "vitest";
+
+import type { LoggerLike } from "../src/events.js";
+import {
+  emptyPoll,
+  normalizePollInput,
+  optionHash,
+  optionHashBytes,
+  withCountsPartial,
+} from "../src/polls.js";
+import type { ServerClient } from "../src/server-client.js";
+import type { BridgePoll, EventEnvelope } from "../src/types.js";
+import type { SessionContext } from "../src/whatsapp/adapter.js";
+import { BaileysWhatsAppAdapter } from "../src/whatsapp/baileys.js";
+import {
+  POLL_VOTE_IV_BYTES,
+  decryptHistoryVotes,
+  encryptPollBallot,
+} from "../src/whatsapp/poll-vote.js";
+import { testConfig } from "./helpers.js";
+
+const USER_ID = "2f1c0000-0000-4000-8000-000000000050";
+const ME = "15551234567@s.whatsapp.net";
+const CREATOR = "15550001111@s.whatsapp.net";
+const GROUP = "1203630@g.us";
+const POLL_ID = "wa-poll-1";
+
+const logger: LoggerLike = {
+  debug: () => {},
+  info: () => {},
+  warn: () => {},
+  error: () => {},
+  child: () => logger,
+};
+
+const server: ServerClient = {
+  getCreds: async () => null,
+  saveCreds: async () => {},
+  deleteCreds: async () => {},
+  fetchMedia: async () => {
+    throw new Error("the vote path never fetches media");
+  },
+  uploadMedia: async () => {
+    throw new Error("the vote path never uploads media");
+  },
+};
+
+function makeSession() {
+  const events: EventEnvelope[] = [];
+  const context: SessionContext = {
+    userId: USER_ID,
+    internalBaseUrl: "http://127.0.0.1:9/internal",
+    config: testConfig(),
+    logger,
+    server,
+    callbacks: {
+      onQr: () => {},
+      onPairingCode: () => {},
+      onStatus: () => {},
+      onEvent: (event) => {
+        events.push(event as EventEnvelope);
+      },
+      onDisconnect: () => {},
+    },
+  };
+  return { session: new BaileysWhatsAppAdapter().createSession(context), events };
+}
+
+interface RelayCall {
+  jid: string;
+  message: proto.IMessage;
+  options: unknown;
+}
+
+interface FakeSocket {
+  user: { id: string };
+  relayMessage(
+    jid: string,
+    message: proto.IMessage,
+    options: unknown,
+  ): Promise<string>;
+  groupMetadata(jid: string): Promise<{ subject: string }>;
+  calls: RelayCall[];
+}
+
+function fakeSocket(): FakeSocket {
+  const calls: RelayCall[] = [];
+  return {
+    // Baileys normalizes the device suffix away when it derives our JID.
+    user: { id: "15551234567:12@s.whatsapp.net" },
+    calls,
+    relayMessage: async (jid, message, options) => {
+      calls.push({ jid, message, options });
+      return `relay-${calls.length}`;
+    },
+    groupMetadata: async () => ({ subject: "Lunch club" }),
+  };
+}
+
+function fixturePoll(): BridgePoll {
+  return emptyPoll(
+    normalizePollInput({ question: "Lunch?", options: ["Pizza", "Sushi"] }, POLL_ID),
+    { id: POLL_ID, native: true },
+  );
+}
+
+interface PollStateForTest {
+  poll: BridgePoll;
+  messageId: string;
+  chatId: string;
+  creatorJid: string;
+  key: WAMessageKey;
+  encKey: Uint8Array | null;
+  partial: boolean;
+  ballots: Map<string, string[]>;
+}
+
+interface SessionInternals {
+  sock: FakeSocket | null;
+  polls: Map<string, PollStateForTest>;
+  handleHistory(history: {
+    chats: never[];
+    contacts: never[];
+    messages: WAMessage[];
+  }): Promise<void>;
+}
+
+/** Install a fake socket and a poll whose creation message the bridge cached. */
+function seedPoll(
+  session: unknown,
+  options: { encKey?: Uint8Array | null; partial?: boolean } = {},
+) {
+  const internals = session as SessionInternals;
+  const sock = fakeSocket();
+  internals.sock = sock;
+  const partial = options.partial === true;
+  const state: PollStateForTest = {
+    poll: withCountsPartial(fixturePoll(), partial),
+    messageId: POLL_ID,
+    chatId: GROUP,
+    creatorJid: CREATOR,
+    key: {
+      remoteJid: GROUP,
+      fromMe: false,
+      id: POLL_ID,
+      participant: CREATOR,
+    },
+    encKey:
+      options.encKey === undefined
+        ? new Uint8Array(createHash("sha256").update("secret").digest())
+        : options.encKey,
+    partial,
+    ballots: new Map(),
+  };
+  internals.polls.set(POLL_ID, state);
+  return { state, sock };
+}
+
+describe("poll ballot wire shape", () => {
+  it("hashes options with the first 16 bytes of SHA-256", () => {
+    const full = createHash("sha256").update("Pizza").digest();
+    expect(optionHashBytes("Pizza")).toEqual(new Uint8Array(full.subarray(0, 16)));
+    expect(optionHash("Pizza")).toBe(full.subarray(0, 16).toString("hex"));
+    expect(optionHash("Pizza")).toHaveLength(32);
+  });
+
+  it("encrypts a ballot the Baileys decryptor accepts", () => {
+    const secret = new Uint8Array(createHash("sha256").update("round-trip").digest());
+    const iv = new Uint8Array(POLL_VOTE_IV_BYTES).fill(7);
+    const ballot = encryptPollBallot({
+      optionTexts: ["Pizza", "Sushi"],
+      pollMessageId: POLL_ID,
+      pollCreatorJid: CREATOR,
+      voterJid: ME,
+      messageSecret: secret,
+      iv,
+    });
+    expect(ballot.encIv).toEqual(iv);
+    expect(ballot.encPayload.length).toBeGreaterThan(16);
+
+    const decrypted = decryptPollVote(ballot, {
+      pollEncKey: secret,
+      pollCreatorJid: CREATOR,
+      pollMsgId: POLL_ID,
+      voterJid: ME,
+    });
+    expect(decrypted.selectedOptions).toHaveLength(2);
+    expect(Buffer.from(decrypted.selectedOptions[0]!)).toHaveLength(16);
+    expect(Buffer.from(decrypted.selectedOptions[0]!).toString("hex")).toBe(
+      optionHash("Pizza"),
+    );
+    expect(Buffer.from(decrypted.selectedOptions[1]!).toString("hex")).toBe(
+      optionHash("Sushi"),
+    );
+  });
+});
+
+describe("native poll voting", () => {
+  it("relays an encrypted pollUpdateMessage and records one ballot", async () => {
+    const { session, events } = makeSession();
+    const { state, sock } = seedPoll(session);
+
+    await session.vote({
+      remote_id: GROUP,
+      message_remote_id: POLL_ID,
+      option_ids: ["opt-2"],
+    });
+
+    expect(sock.calls).toHaveLength(1);
+    const call = sock.calls[0]!;
+    expect(call.jid).toBe(GROUP);
+    expect(call.options).toEqual({});
+
+    const update = call.message.pollUpdateMessage;
+    expect(update).toBeDefined();
+    expect(update?.pollCreationMessageKey).toEqual(state.key);
+    expect(update?.vote?.encIv).toBeInstanceOf(Uint8Array);
+    expect(update?.vote?.encIv).toHaveLength(POLL_VOTE_IV_BYTES);
+    expect(update?.vote?.encPayload).toBeInstanceOf(Uint8Array);
+    expect(call.message.messageContextInfo?.messageSecret).toEqual(state.encKey);
+
+    const decrypted = decryptPollVote(update!.vote!, {
+      pollEncKey: state.encKey!,
+      pollCreatorJid: CREATOR,
+      pollMsgId: POLL_ID,
+      voterJid: ME,
+    });
+    expect(decrypted.selectedOptions).toHaveLength(1);
+    expect(Buffer.from(decrypted.selectedOptions[0]!).toString("hex")).toBe(
+      optionHash("Sushi"),
+    );
+
+    // One ballot per voter, mirrored into the published totals.
+    expect(state.ballots.size).toBe(1);
+    expect(state.ballots.get(ME)).toEqual(["opt-2"]);
+    expect(state.poll.totals).toEqual([
+      { option_id: "opt-1", count: 0 },
+      { option_id: "opt-2", count: 1 },
+    ]);
+
+    const updates = events.filter(
+      (
+        event,
+      ): event is EventEnvelope<"poll_update"> =>
+        event.type === "poll_update",
+    );
+    expect(updates).toHaveLength(1);
+    expect(updates[0]!.data.poll.totals).toEqual([
+      { option_id: "opt-1", count: 0 },
+      { option_id: "opt-2", count: 1 },
+    ]);
+  });
+
+  it("replaces the account's previous ballot instead of adding a second vote", async () => {
+    const { session } = makeSession();
+    const { state, sock } = seedPoll(session);
+
+    await session.vote({
+      remote_id: GROUP,
+      message_remote_id: POLL_ID,
+      option_ids: ["opt-1"],
+    });
+    await session.vote({
+      remote_id: GROUP,
+      message_remote_id: POLL_ID,
+      option_ids: ["opt-2"],
+    });
+
+    expect(sock.calls).toHaveLength(2);
+    expect(state.ballots.size).toBe(1);
+    expect(state.ballots.get(ME)).toEqual(["opt-2"]);
+    expect(state.poll.totals).toEqual([
+      { option_id: "opt-1", count: 0 },
+      { option_id: "opt-2", count: 1 },
+    ]);
+  });
+
+  it("reports an evicted poll instead of sending a ballot it cannot seal", async () => {
+    const { session } = makeSession();
+    const sock = fakeSocket();
+    (session as unknown as SessionInternals).sock = sock;
+
+    await expect(
+      session.vote({
+        remote_id: GROUP,
+        message_remote_id: "unknown-poll",
+        option_ids: ["opt-1"],
+      }),
+    ).rejects.toMatchObject({
+      name: "PollTooOldError",
+      code: "poll_too_old",
+      statusCode: 410,
+      message: "This poll is too old to vote from here.",
+    });
+    expect(sock.calls).toHaveLength(0);
+  });
+
+  it("refuses a poll whose message secret WhatsApp never shared", async () => {
+    const { session } = makeSession();
+    seedPoll(session, { encKey: null });
+
+    await expect(
+      session.vote({
+        remote_id: GROUP,
+        message_remote_id: POLL_ID,
+        option_ids: ["opt-1"],
+      }),
+    ).rejects.toMatchObject({ code: "unsupported_capability", statusCode: 409 });
+  });
+
+  it("rejects unknown options and multi-select on a single-choice poll", async () => {
+    const { session } = makeSession();
+    seedPoll(session);
+
+    await expect(
+      session.vote({
+        remote_id: GROUP,
+        message_remote_id: POLL_ID,
+        option_ids: ["opt-9"],
+      }),
+    ).rejects.toMatchObject({ code: "bad_request" });
+
+    await expect(
+      session.vote({
+        remote_id: GROUP,
+        message_remote_id: POLL_ID,
+        option_ids: ["opt-1", "opt-2"],
+      }),
+    ).rejects.toMatchObject({ code: "bad_request" });
+  });
+
+  it("keeps saying the tally is a lower bound after an own vote", async () => {
+    const { session, events } = makeSession();
+    seedPoll(session, { partial: true });
+
+    await session.vote({
+      remote_id: GROUP,
+      message_remote_id: POLL_ID,
+      option_ids: ["opt-2"],
+    });
+
+    const update = events.find(
+      (event): event is EventEnvelope<"poll_update"> =>
+        event.type === "poll_update",
+    );
+    expect(update?.data.poll.counts_partial).toBe(true);
+    expect(update?.data.poll.totals).toEqual([
+      { option_id: "opt-1", count: 0 },
+      { option_id: "opt-2", count: 1 },
+    ]);
+  });
+
+  it("applies a ballot that arrives over the socket", async () => {
+    // Baileys decrypts a live vote and emits it as `messages.update` against
+    // the poll message; this is the path every incoming WhatsApp vote takes.
+    const { session, events } = makeSession();
+    const { state } = seedPoll(session);
+    const voter = "15550002222@s.whatsapp.net";
+    const internals = session as unknown as {
+      handleMessagesUpdate(updates: unknown[]): Promise<void>;
+    };
+
+    await internals.handleMessagesUpdate([
+      {
+        key: { ...state.key },
+        update: {
+          pollUpdates: [
+            {
+              pollUpdateMessageKey: {
+                remoteJid: GROUP,
+                fromMe: false,
+                id: "wa-vote-1",
+                participant: voter,
+              },
+              vote: { selectedOptions: [optionHashBytes("Sushi")] },
+              senderTimestampMs: 1_700_000_100_000,
+            },
+          ],
+        },
+      },
+    ]);
+
+    expect(state.ballots.get(voter)).toEqual(["opt-2"]);
+    const update = events.find(
+      (event): event is EventEnvelope<"poll_update"> =>
+        event.type === "poll_update",
+    );
+    expect(update?.data.message_remote_id).toBe(POLL_ID);
+    expect(update?.data.poll.totals).toEqual([
+      { option_id: "opt-1", count: 0 },
+      { option_id: "opt-2", count: 1 },
+    ]);
+  });
+
+  it("counts ballots that are still sealed inside a history batch", async () => {
+    // History arrives as raw messages: the vote is still an encrypted
+    // `pollUpdateMessage`, and nothing else will ever deliver it again.
+    const secret = new Uint8Array(createHash("sha256").update("history").digest());
+    const voter = "15550003333@s.whatsapp.net";
+    const ballots = decryptHistoryVotes(
+      [historyPoll(secret), historyVote(secret, voter)],
+      ME,
+    );
+    expect(ballots.undecrypted).toBe(0);
+    expect(ballots.ballots.get(POLL_ID)?.get(voter)).toEqual([
+      optionHash("Sushi"),
+    ]);
+
+    // The whole import path: the poll message event must carry the recovered
+    // count, not a confident zero.
+    const { session, events } = makeSession();
+    (session as unknown as SessionInternals).sock = fakeSocket();
+    await (session as unknown as SessionInternals).handleHistory({
+      chats: [],
+      contacts: [],
+      messages: [historyPoll(secret), historyVote(secret, voter)],
+    });
+
+    const pollEvent = events.find(
+      (
+        event,
+      ): event is EventEnvelope<"message"> & {
+        data: { message: { poll?: BridgePoll } };
+      } => event.type === "message",
+    );
+    expect(pollEvent?.data.message.poll?.totals).toEqual([
+      { option_id: "opt-1", count: 0 },
+      { option_id: "opt-2", count: 1 },
+    ]);
+    expect(pollEvent?.data.message.poll?.counts_partial).toBe(true);
+    expect(pollEvent?.data.message.poll?.anonymous).toBe(true);
+  });
+});
+
+function historyPoll(messageSecret: Uint8Array): WAMessage {
+  return {
+    key: {
+      remoteJid: GROUP,
+      fromMe: false,
+      id: POLL_ID,
+      participant: CREATOR,
+    },
+    message: {
+      pollCreationMessage: {
+        name: "Lunch?",
+        options: [{ optionName: "Pizza" }, { optionName: "Sushi" }],
+        selectableOptionsCount: 1,
+        hideParticipantName: true,
+      },
+      messageContextInfo: { messageSecret },
+    },
+    messageTimestamp: 1_700_000_000,
+  };
+}
+
+function historyVote(messageSecret: Uint8Array, voterJid: string): WAMessage {
+  const ballot = encryptPollBallot({
+    optionTexts: ["Sushi"],
+    pollMessageId: POLL_ID,
+    pollCreatorJid: CREATOR,
+    voterJid,
+    messageSecret,
+  });
+  return {
+    key: {
+      remoteJid: GROUP,
+      fromMe: false,
+      id: "wa-vote-history-1",
+      participant: voterJid,
+    },
+    message: {
+      pollUpdateMessage: {
+        pollCreationMessageKey: {
+          remoteJid: GROUP,
+          fromMe: false,
+          id: POLL_ID,
+          participant: CREATOR,
+        },
+        vote: { encPayload: ballot.encPayload, encIv: ballot.encIv },
+      },
+    },
+    messageTimestamp: 1_700_000_100,
+  };
+}

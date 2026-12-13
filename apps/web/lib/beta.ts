@@ -130,6 +130,30 @@ export interface AccountLoginVerifyRequest {
   password?: string;
 }
 
+/** State of a QR sign-in from `POST|GET /accounts/{id}/login/qr`. */
+export const ACCOUNT_LOGIN_QR_STATES = [
+  "pending",
+  "connected",
+  "expired",
+  "error",
+] as const;
+
+export type AccountLoginQrState = (typeof ACCOUNT_LOGIN_QR_STATES)[number];
+
+/** `POST .../login/qr` response: the ticket URL the platform's app can scan. */
+export interface AccountLoginQrStart {
+  state: AccountLoginQrState;
+  qr: string | null;
+  /** Seconds the ticket stays valid; `null` when the server omits it. */
+  expires_in: number | null;
+}
+
+/** `GET .../login/qr` response: poll this until it stops being `pending`. */
+export interface AccountLoginQrStatus {
+  state: AccountLoginQrState;
+  detail: string | null;
+}
+
 export interface CreateAccountRequest {
   source: SourceId;
   display_name: string;
@@ -166,6 +190,12 @@ export interface Poll {
   expires_at: string | null;
   closed: boolean;
   native: boolean;
+  /**
+   * Native polls only: true when the tallies only cover ballots this instance
+   * saw. Votes that arrived while the bridge was offline cannot be recovered,
+   * so the counts are a lower bound, not the network's current total.
+   */
+  counts_partial?: boolean;
   votes?: PollVote[];
   totals?: PollTotal[];
 }

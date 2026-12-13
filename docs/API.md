@@ -832,6 +832,7 @@ Every request: `x-bridge-token: $BRIDGE_TOKEN`. JSON bodies. The server uses a
 | POST | `/sessions/:userId/messages/delete` | `DeleteRequest` | any 2xx |
 | POST | `/sessions/:userId/messages/read` | `ReadRequest` | any 2xx |
 | POST | `/sessions/:userId/typing` | `TypingRequest` | any 2xx |
+| POST | `/sessions/:userId/chats/mute` | `MuteRequest` | any 2xx |
 | POST | `/sessions/:userId/logout` | `{}` | any 2xx |
 | POST | `/accounts/:accountId/start` | `AccountStartRequest` | `BridgeStatus` |
 | POST | `/accounts/:accountId/stop` | `{}` | any 2xx |
@@ -894,6 +895,11 @@ routes with their own token group (`BRIDGE_TOKEN_CHAT` / `BRIDGE_TOKEN_META`).
 
 // TypingRequest
 { "remote_id": "…", "is_typing": true }
+
+// MuteRequest — `chat_id` is the remote JID. `seconds` is the duration; omit it
+// for an indefinite mute (WhatsApp has no "forever" flag, so the bridge sends a
+// far-future instant). `muted: false` unmutes and rejects `seconds`.
+{ "chat_id": "1203…@g.us", "muted": true, "seconds": 28800 }
 
 // BridgeStatus (WhatsApp and account bridges)
 {

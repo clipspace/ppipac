@@ -1,22 +1,25 @@
 //! Native iced views for every ppipac desktop screen.
 
+use std::time::Duration;
+
 use chrono::{Local, Utc};
 use iced::widget::{
-    button, canvas, column, container, image, progress_bar, row, rule, scrollable, space, text,
-    text_editor, text_input, toggler,
+    button, canvas, column, container, image, progress_bar, row, rule, scrollable, space, svg,
+    text, text_editor, text_input, toggler, tooltip,
 };
 use iced::{Alignment, Color, ContentFit, Element, Font, Length, Padding};
 
 use ppipac_desktop_core::models::{
-    preference_is_pending, source_label, source_short, Capabilities, Capability, MediaRef,
-    Message as WireMessage, Poll, SourceInfo, StorageMode,
+    fields_for_mode, preference_is_pending, shows_mode_selector, source_label, source_short,
+    supports_native_poll_voting, supports_qr_login, Capabilities, Capability, LoginPhase,
+    LoginQrPhase, MediaRef, Message as WireMessage, Poll, SourceInfo, StorageMode, SIGN_IN_MODES,
 };
 use ppipac_desktop_core::sync;
 
 use super::{
-    day_key, format_day, format_size, format_time, initials, storage_label, AccountAction, App,
-    ChatMetaAction, Confirm, Filter, MediaState, Message, Screen, SyncState, TestState, ToastTone,
-    WorkspaceView,
+    day_key, format_day, format_size, format_time, initials, storage_label, AccountAction,
+    AccountLoginState, App, ChatMetaAction, Confirm, Filter, MediaState, Message, Screen,
+    SyncState, TestState, ToastTone, WorkspaceView,
 };
 use crate::qr::{QrCanvas, TypingDots, Waveform};
 use crate::theme;
@@ -93,7 +96,7 @@ fn chip(value: impl Into<String>, color: Color, background: Color) -> Element<'s
 }
 
 fn quiet_action(value: &'static str, message: Message) -> Element<'static, Message> {
-    button(label(value, 11, theme::MOSS))
+    button(label(value, 11, theme::moss()))
         .padding(Padding::from([2, 4]))
         .style(theme::ghost)
         .on_press(message)
@@ -102,6 +105,18 @@ fn quiet_action(value: &'static str, message: Message) -> Element<'static, Messa
 
 fn glyph(symbol: &'static str, color: Color) -> Element<'static, Message> {
     text(symbol).size(11.0).font(ui_font()).color(color).into()
+}
+
+/// The muted mark. The UI font has no bell, so this is the one inline vector
+/// glyph in the app: a hairline bell with a slash, tinted like the typographic
+/// marks it sits next to. Kept inline so it needs no asset bundle.
+fn bell_off(color: Color) -> Element<'static, Message> {
+    const ICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000000" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.1c-1.9 0-3.4 1.5-3.4 3.4v3.1L3.2 11h9.6l-1.4-2.4V5.5c0-1.9-1.5-3.4-3.4-3.4Z"/><path d="M6.5 13.1a1.6 1.6 0 0 0 3 0"/><path d="M2.4 2.4l11.2 11.2"/></svg>"##;
+    svg::Svg::new(svg::Handle::from_memory(ICON))
+        .width(Length::Fixed(12.0))
+        .height(Length::Fixed(12.0))
+        .style(move |_theme, _status| svg::Style { color: Some(color) })
+        .into()
 }
 
 /* ------------------------------------------------------------------------- */
@@ -140,16 +155,16 @@ impl App {
     fn loading_view(&self) -> Element<'_, Message> {
         container(
             column![
-                label("ppipac", 30, theme::INK),
+                label("ppipac", 30, theme::ink()),
                 space().height(Length::Fixed(10.0)),
                 reading(
                     "Connecting to your server. The vault stays locked until you enter your PIN.",
                     17,
-                    theme::MOSS,
+                    theme::moss(),
                 )
                 .width(Length::Fill),
                 space().height(Length::Fixed(14.0)),
-                label(&self.config.server_url, 12, theme::MOSS),
+                label(&self.config.server_url, 12, theme::moss()),
             ]
             .spacing(0)
             .max_width(460.0),
@@ -165,22 +180,22 @@ impl App {
 
     fn setup_view(&self) -> Element<'_, Message> {
         let form = column![
-            label("Server", 22, theme::INK),
+            label("Server", 22, theme::ink()),
             space().height(Length::Fixed(6.0)),
             reading(
                 "ppipac runs on a machine you control. Enter the origin of your server.",
                 16,
-                theme::MOSS,
+                theme::moss(),
             )
             .width(Length::Fill),
             space().height(6),
             label(
                 "Use https:// for any server that is not on this machine.",
                 11,
-                theme::MOSS,
+                theme::moss(),
             ),
             space().height(Length::Fixed(22.0)),
-            label("Server URL", 12, theme::MOSS),
+            label("Server URL", 12, theme::moss()),
             space().height(Length::Fixed(6.0)),
             text_input("http://127.0.0.1:8080", &self.server_input)
                 .on_input(Message::ServerUrlChanged)
@@ -192,22 +207,23 @@ impl App {
                 .width(Length::Fill),
             space().height(Length::Fixed(10.0)),
             row![
-                button(label("Test connection", 13, theme::INK))
+                button(label("Test connection", 13, theme::ink()))
                     .padding(Padding::from([8, 12]))
                     .style(theme::secondary)
                     .on_press(Message::TestConnection),
                 gap(8),
-                button(label("Save and continue", 13, theme::PAPER))
+                button(label("Save and continue", 13, theme::signal_ink()))
                     .padding(Padding::from([8, 12]))
                     .style(theme::primary)
                     .on_press(Message::SaveServer),
             ],
             space().height(Length::Fixed(12.0)),
             match &self.test_state {
-                TestState::Idle => label("The server URL is kept locally.", 11, theme::MOSS),
-                TestState::Testing => label("Testing…", 11, theme::MOSS),
-                TestState::Ok(version) => medium(format!("Connected · {version}"), 11, theme::MOSS),
-                TestState::Failed(error) => label(error, 11, theme::DANGER),
+                TestState::Idle => label("The server URL is kept locally.", 11, theme::moss()),
+                TestState::Testing => label("Testing…", 11, theme::moss()),
+                TestState::Ok(version) =>
+                    medium(format!("Connected · {version}"), 11, theme::moss()),
+                TestState::Failed(error) => label(error, 11, theme::danger_color()),
             },
         ]
         .spacing(0);
@@ -216,9 +232,9 @@ impl App {
             "A control room for conversations that live on your machine.",
             form,
             Some(column![
-                label("No cloud account.", 12, theme::MOSS),
-                label("No telemetry.", 12, theme::MOSS),
-                label("Your server.", 12, theme::MOSS),
+                label("No cloud account.", 12, theme::moss()),
+                label("No telemetry.", 12, theme::moss()),
+                label("Your server.", 12, theme::moss()),
             ]),
         )
     }
@@ -242,9 +258,9 @@ impl App {
         footer: Option<impl Into<Element<'static, Message>>>,
     ) -> Element<'static, Message> {
         let mut left = column![
-            label("ppipac", 46, theme::INK),
+            label("ppipac", 46, theme::ink()),
             space().height(Length::Fixed(22.0)),
-            reading(statement, 27, theme::INK)
+            reading(statement, 27, theme::ink())
                 .width(Length::Fill)
                 .line_height(1.35),
             space().height(Length::Fixed(28.0)),
@@ -285,16 +301,16 @@ impl App {
     fn login_view(&self) -> Element<'_, Message> {
         let form =
             column![
-            label("Sign in", 22, theme::INK),
+            label("Sign in", 22, theme::ink()),
             space().height(Length::Fixed(6.0)),
             reading(
                 "Your messages are on your server. Sign in to this session, then unlock the vault.",
                 16,
-                theme::MOSS,
+                theme::moss(),
             )
             .width(Length::Fill),
             space().height(Length::Fixed(22.0)),
-            label("Username", 12, theme::MOSS),
+            label("Username", 12, theme::moss()),
             space().height(Length::Fixed(6.0)),
             text_input("alice", &self.login_username)
                 .on_input(Message::LoginUsername)
@@ -305,7 +321,7 @@ impl App {
                 .style(theme::field)
                 .width(Length::Fill),
             space().height(Length::Fixed(14.0)),
-            label("Password", 12, theme::MOSS),
+            label("Password", 12, theme::moss()),
             space().height(Length::Fixed(6.0)),
             text_input("", &self.login_password)
                 .secure(true)
@@ -324,9 +340,9 @@ impl App {
             ),
             space().height(Length::Fixed(12.0)),
             row![
-                label("New here?", 12, theme::MOSS),
+                label("New here?", 12, theme::moss()),
                 gap(6),
-                button(label("Create an account", 12, theme::SIGNAL))
+                button(label("Create an account", 12, theme::signal_text()))
                     .padding(Padding::from([2, 2]))
                     .style(theme::ghost)
                     .on_press(Message::ShowRegister),
@@ -343,10 +359,10 @@ impl App {
                     label(
                         "No cloud account. No telemetry. Your server.",
                         12,
-                        theme::MOSS
+                        theme::moss()
                     ),
                     space().height(Length::Fixed(10.0)),
-                    button(label("Use a different server", 11, theme::MOSS))
+                    button(label("Use a different server", 11, theme::moss()))
                         .padding(Padding::from([2, 2]))
                         .style(theme::ghost)
                         .on_press(Message::ShowSetup),
@@ -359,16 +375,16 @@ impl App {
     fn register_view(&self) -> Element<'_, Message> {
         let encrypted = self.register_mode == StorageMode::Encrypted;
         let form = column![
-            label("Create an account", 22, theme::INK),
+            label("Create an account", 22, theme::ink()),
             space().height(Length::Fixed(6.0)),
             reading(
                 "Choose how this server stores your messages. The choice is visible from now on.",
                 16,
-                theme::MOSS,
+                theme::moss(),
             )
             .width(Length::Fill),
             space().height(Length::Fixed(20.0)),
-            label("Username", 12, theme::MOSS),
+            label("Username", 12, theme::moss()),
             space().height(Length::Fixed(6.0)),
             text_input("alice", &self.register_username)
                 .on_input(Message::RegisterUsername)
@@ -378,7 +394,7 @@ impl App {
                 .style(theme::field)
                 .width(Length::Fill),
             space().height(Length::Fixed(12.0)),
-            label("Password", 12, theme::MOSS),
+            label("Password", 12, theme::moss()),
             space().height(Length::Fixed(6.0)),
             text_input("", &self.register_password)
                 .secure(true)
@@ -389,7 +405,7 @@ impl App {
                 .style(theme::field)
                 .width(Length::Fill),
             space().height(Length::Fixed(20.0)),
-            label("Storage", 12, theme::MOSS),
+            label("Storage", 12, theme::moss()),
             space().height(Length::Fixed(8.0)),
             storage_choice(
                 true,
@@ -410,7 +426,7 @@ impl App {
                 Element::from(
                     column![
                         space().height(Length::Fixed(18.0)),
-                        label("Vault PIN", 12, theme::MOSS),
+                        label("Vault PIN", 12, theme::moss()),
                         space().height(Length::Fixed(6.0)),
                         text_input("At least six characters", &self.register_pin)
                             .secure(true)
@@ -421,7 +437,7 @@ impl App {
                             .style(theme::field)
                             .width(Length::Fill),
                         space().height(Length::Fixed(10.0)),
-                        label("Confirm vault PIN", 12, theme::MOSS),
+                        label("Confirm vault PIN", 12, theme::moss()),
                         space().height(Length::Fixed(6.0)),
                         text_input("", &self.register_pin_confirm)
                             .secure(true)
@@ -436,7 +452,7 @@ impl App {
                         label(
                             "The PIN never leaves this device. There is no recovery if you forget it.",
                             11,
-                            theme::MOSS,
+                            theme::moss(),
                         ),
                     ]
                     .spacing(0),
@@ -445,7 +461,7 @@ impl App {
                 Element::from(
                     column![
                         space().height(Length::Fixed(16.0)),
-                        label("Plain mode is a deliberate choice, not a failure.", 11, theme::MOSS),
+                        label("Plain mode is a deliberate choice, not a failure.", 11, theme::moss()),
                     ]
                     .spacing(0),
                 )
@@ -462,9 +478,9 @@ impl App {
             ),
             space().height(Length::Fixed(12.0)),
             row![
-                label("Already have an account?", 12, theme::MOSS),
+                label("Already have an account?", 12, theme::moss()),
                 gap(6),
-                button(label("Sign in", 12, theme::SIGNAL))
+                button(label("Sign in", 12, theme::signal_text()))
                     .padding(Padding::from([2, 2]))
                     .style(theme::ghost)
                     .on_press(Message::ShowLogin),
@@ -488,8 +504,8 @@ impl App {
         } else {
             self.screen_fade.interpolate_with(|value| value, self.now)
         };
-        let title_color = theme::blend(theme::PAPER, theme::INK, fade);
-        let body_color = theme::blend(theme::PAPER, theme::MOSS, fade);
+        let title_color = theme::blend(theme::paper_color(), theme::ink(), fade);
+        let body_color = theme::blend(theme::paper_color(), theme::moss(), fade);
         let username = self
             .user
             .as_ref()
@@ -498,10 +514,10 @@ impl App {
             .unwrap_or_else(|| "this account".to_owned());
 
         let body = column![
-            container(label("Vault", 11, theme::SPINE_INK))
+            container(label("Vault", 11, theme::spine_ink()))
                 .padding(Padding::from([2, 7]))
                 .style(|_theme| iced::widget::container::Style {
-                    background: Some(theme::SPINE.into()),
+                    background: Some(theme::spine_bg().into()),
                     ..iced::widget::container::Style::default()
                 }),
             space().height(Length::Fixed(20.0)),
@@ -514,7 +530,7 @@ impl App {
             )
             .width(Length::Fill),
             space().height(Length::Fixed(24.0)),
-            label("Vault PIN", 12, theme::MOSS),
+            label("Vault PIN", 12, theme::moss()),
             space().height(Length::Fixed(6.0)),
             text_input("Your PIN", &self.pin_input)
                 .secure(true)
@@ -540,7 +556,7 @@ impl App {
             .width(Length::Fill),
             error_line(self.auth_error.as_deref()),
             space().height(Length::Fixed(24.0)),
-            button(label("Sign out", 12, theme::MOSS))
+            button(label("Sign out", 12, theme::moss()))
                 .padding(Padding::from([4, 6]))
                 .style(theme::ghost)
                 .on_press(Message::Logout),
@@ -554,7 +570,9 @@ impl App {
                 .max_width(430.0)
                 .padding(Padding::from([36, 38]))
                 .style(move |_theme| iced::widget::container::Style {
-                    background: Some(theme::blend(theme::PAPER, theme::PAPER_RAISED, fade).into()),
+                    background: Some(
+                        theme::blend(theme::paper_color(), theme::raised_color(), fade).into(),
+                    ),
                     ..iced::widget::container::Style::default()
                 }),
         )
@@ -614,9 +632,9 @@ impl App {
         let width = 72.0 + 148.0 * t;
 
         let wordmark = if expanded {
-            medium("ppipac", 20, theme::SPINE_INK)
+            medium("ppipac", 20, theme::spine_ink())
         } else {
-            medium("pp", 18, theme::SPINE_INK)
+            medium("pp", 18, theme::spine_ink())
         };
         let wordmark = button(wordmark)
             .width(Length::Fill)
@@ -631,7 +649,7 @@ impl App {
                         * ((self.now.duration_since(self.anim_origin).as_secs_f32() * 2.6).sin()));
         let pulse_signal = Color {
             a: pulse,
-            ..theme::SPINE_SIGNAL
+            ..theme::spine_signal()
         };
         let vault_state = if self
             .user
@@ -650,9 +668,9 @@ impl App {
                 .as_ref()
                 .is_some_and(|user| user.storage_mode == StorageMode::Plain)
         {
-            glyph("■", theme::SPINE_INK)
+            glyph("■", theme::spine_ink())
         } else {
-            glyph("□", theme::SPINE_SOFT)
+            glyph("□", theme::spine_soft())
         };
         let vault_action = if self.dek.is_some() {
             Message::RequestConfirm(Confirm::Lock)
@@ -661,10 +679,10 @@ impl App {
         };
 
         let (wa_state, wa_glyph) = match self.whatsapp.state.as_str() {
-            "connected" => ("Connected", glyph("■", theme::SPINE_INK)),
+            "connected" => ("Connected", glyph("■", theme::spine_ink())),
             "pairing" => ("Pairing", glyph("◧", pulse_signal)),
             "error" => ("Error", glyph("✕", pulse_signal)),
-            _ => ("Off", glyph("□", theme::SPINE_SOFT)),
+            _ => ("Off", glyph("□", theme::spine_soft())),
         };
         let sources_state = if self.accounts.is_empty() {
             "None"
@@ -674,29 +692,29 @@ impl App {
             "Idle"
         };
         let sources_glyph = if self.accounts.iter().any(|account| account.is_connected()) {
-            glyph("■", theme::SPINE_INK)
+            glyph("■", theme::spine_ink())
         } else {
-            glyph("□", theme::SPINE_SOFT)
+            glyph("□", theme::spine_soft())
         };
 
         let (sync_state, sync_glyph, sync_color) = match self.sync_state {
-            SyncState::Live => ("Live", glyph("■", theme::SPINE_INK), theme::SPINE_INK),
+            SyncState::Live => ("Live", glyph("■", theme::spine_ink()), theme::spine_ink()),
             SyncState::Syncing => (
                 "Syncing",
-                glyph("◧", theme::SPINE_SIGNAL),
-                theme::SPINE_SIGNAL,
+                glyph("◧", theme::spine_signal()),
+                theme::spine_signal(),
             ),
             SyncState::Reconnecting => (
                 "Retrying",
-                glyph("◧", theme::SPINE_SIGNAL),
-                theme::SPINE_SIGNAL,
+                glyph("◧", theme::spine_signal()),
+                theme::spine_signal(),
             ),
             SyncState::Offline => (
                 "Offline",
-                glyph("✕", theme::SPINE_SIGNAL),
-                theme::SPINE_SIGNAL,
+                glyph("✕", theme::spine_signal()),
+                theme::spine_signal(),
             ),
-            SyncState::Idle => ("Idle", glyph("□", theme::SPINE_SOFT), theme::SPINE_SOFT),
+            SyncState::Idle => ("Idle", glyph("□", theme::spine_soft()), theme::spine_soft()),
         };
         let _ = sync_color;
 
@@ -735,13 +753,13 @@ impl App {
             .unwrap_or_else(|| "Account".to_owned());
         let account = button(
             column![
-                container(label(initials(&account_name), 11, theme::SPINE_INK))
+                container(label(initials(&account_name), 11, theme::spine_ink()))
                     .width(Length::Fixed(28.0))
                     .height(Length::Fixed(28.0))
                     .center_x(Length::Fill)
                     .center_y(Length::Fill)
                     .style(|_theme| iced::widget::container::Style {
-                        background: Some(Color::from_rgba8(255, 255, 255, 0.08).into()),
+                        background: Some(theme::with_alpha(theme::spine_ink(), 0.10).into()),
                         border: iced::Border::default().rounded(2),
                         ..iced::widget::container::Style::default()
                     }),
@@ -749,8 +767,8 @@ impl App {
                     Element::from(
                         column![
                             space().height(Length::Fixed(6.0)),
-                            label(&account_name, 11, theme::SPINE_INK),
-                            label("Settings", 10, theme::SPINE_SOFT),
+                            label(&account_name, 11, theme::spine_ink()),
+                            label("Settings", 10, theme::spine_soft()),
                         ]
                         .spacing(1),
                     )
@@ -794,7 +812,7 @@ impl App {
         }
 
         let mut rail = column![
-            label("Lines", 9, theme::MOSS),
+            label("Lines", 9, theme::moss()),
             space().height(Length::Fixed(6.0)),
             source_rail_button(
                 "All",
@@ -869,10 +887,14 @@ impl App {
 
         let header = column![
             row![
-                label("Conversations", 21, theme::INK),
+                label("Conversations", 21, theme::ink()),
                 space().width(Length::Fill),
                 if unread_total > 0 {
-                    Element::from(chip(format!("{unread_total}"), theme::PAPER, theme::SIGNAL))
+                    Element::from(chip(
+                        format!("{unread_total}"),
+                        theme::signal_ink(),
+                        theme::signal(),
+                    ))
                 } else {
                     Element::from(space().width(Length::Fixed(0.0)))
                 }
@@ -898,9 +920,13 @@ impl App {
                     .width(Length::Fill),
                 gap(6),
                 button(label(
-                    if self.direct_busy { "Opening…" } else { "Open" },
+                    if self.direct_busy {
+                        "Opening…"
+                    } else {
+                        "Open"
+                    },
                     11,
-                    theme::SIGNAL,
+                    theme::signal_text(),
                 ))
                 .padding(Padding::from([6, 10]))
                 .style(theme::ghost)
@@ -908,12 +934,12 @@ impl App {
             ]
             .align_y(Alignment::Center),
             if let Some(error) = &self.direct_error {
-                Element::from(label(error.clone(), 10, theme::DANGER))
+                Element::from(label(error.clone(), 10, theme::danger_color()))
             } else {
                 Element::from(label(
                     "Stays on this instance; text only.",
                     9,
-                    theme::MOSS,
+                    theme::moss(),
                 ))
             },
             space().height(Length::Fixed(10.0)),
@@ -935,20 +961,20 @@ impl App {
                         SyncState::Idle => "Idle",
                     },
                     10,
-                    theme::MOSS,
+                    theme::moss(),
                 ),
             ],
             row![
                 button(label(
                     format!("Saved messages · {}", self.starred.len()),
                     10,
-                    theme::SIGNAL
+                    theme::signal_text()
                 ))
                 .padding(Padding::from([3, 4]))
                 .style(theme::ghost)
                 .on_press(Message::OpenSaved),
                 space().width(Length::Fill),
-                label("Ctrl+Shift+S", 9, theme::MOSS),
+                label("Ctrl+Shift+S", 9, theme::moss()),
             ]
             .align_y(Alignment::Center)
             .padding(Padding::from([2, 0])),
@@ -956,14 +982,14 @@ impl App {
             if let Some(source) = &self.source_filter {
                 Element::from(
                     row![
-                        chip(source_label(source), theme::INK, theme::WASH),
+                        chip(source_label(source), theme::ink(), theme::wash()),
                         gap(4),
-                        button(label("Clear line", 9, theme::MOSS))
+                        button(label("Clear line", 9, theme::moss()))
                             .padding(Padding::from([2, 4]))
                             .style(theme::ghost)
                             .on_press(Message::SetSourceFilter(None)),
                         gap(8),
-                        button(label("Sources & accounts", 9, theme::SIGNAL))
+                        button(label("Sources & accounts", 9, theme::signal_text()))
                             .padding(Padding::from([2, 4]))
                             .style(theme::ghost)
                             .on_press(Message::OpenAccounts),
@@ -974,9 +1000,9 @@ impl App {
             } else {
                 Element::from(
                     row![
-                        label("All lines", 9, theme::MOSS),
+                        label("All lines", 9, theme::moss()),
                         space().width(Length::Fill),
-                        button(label("Sources & accounts", 9, theme::SIGNAL))
+                        button(label("Sources & accounts", 9, theme::signal_text()))
                             .padding(Padding::from([2, 4]))
                             .style(theme::ghost)
                             .on_press(Message::OpenAccounts),
@@ -1005,7 +1031,11 @@ impl App {
                                     account.display_name.clone()
                                 },
                                 9,
-                                if active { theme::SIGNAL } else { theme::MOSS },
+                                if active {
+                                    theme::signal_text()
+                                } else {
+                                    theme::moss()
+                                },
                             ))
                             .padding(Padding::from([2, 5]))
                             .style(theme::ghost)
@@ -1034,7 +1064,7 @@ impl App {
                     label(
                         format!("{} message matches", self.search_results.len()),
                         9,
-                        theme::MOSS
+                        theme::moss()
                     ),
                     space().height(Length::Fixed(4.0)),
                 ])
@@ -1051,14 +1081,14 @@ impl App {
                     button(
                         column![
                             row![
-                                medium(truncate(&chat_title, 22), 11, theme::INK),
+                                medium(truncate(&chat_title, 22), 11, theme::ink()),
                                 space().width(Length::Fill),
-                                label(format_time(&message.timestamp), 9, theme::MOSS),
+                                label(format_time(&message.timestamp), 9, theme::moss()),
                             ],
                             label(
                                 truncate(message.text.as_deref().unwrap_or("Attachment"), 46),
                                 10,
-                                theme::MOSS,
+                                theme::moss(),
                             ),
                         ]
                         .spacing(1)
@@ -1076,7 +1106,7 @@ impl App {
         let body: Element<'_, Message> = if self.chats.is_empty() {
             container(
                 column![
-                    reading("No conversations yet.", 18, theme::INK),
+                    reading("No conversations yet.", 18, theme::ink()),
                     space().height(Length::Fixed(6.0)),
                     label(
                         if self.accounts.is_empty() {
@@ -1085,16 +1115,16 @@ impl App {
                             "Accounts are connected. Chats will arrive as the bridges sync."
                         },
                         12,
-                        theme::MOSS
+                        theme::moss()
                     ),
                     space().height(Length::Fixed(14.0)),
                     row![
-                        button(label("Sources & accounts", 12, theme::PAPER))
+                        button(label("Sources & accounts", 12, theme::signal_ink()))
                             .padding(Padding::from([7, 11]))
                             .style(theme::primary)
                             .on_press(Message::OpenAccounts),
                         gap(6),
-                        button(label("WhatsApp pairing", 12, theme::INK))
+                        button(label("WhatsApp pairing", 12, theme::ink()))
                             .padding(Padding::from([7, 11]))
                             .style(theme::secondary)
                             .on_press(Message::OpenWhatsApp),
@@ -1106,9 +1136,9 @@ impl App {
             .into()
         } else if filtered_empty {
             container(column![
-                label("No chats match this view.", 12, theme::MOSS),
+                label("No chats match this view.", 12, theme::moss()),
                 space().height(Length::Fixed(6.0)),
-                button(label("Show all chats", 11, theme::SIGNAL))
+                button(label("Show all chats", 11, theme::signal_text()))
                     .padding(Padding::from([3, 4]))
                     .style(theme::ghost)
                     .on_press(Message::SetFilter(Filter::All)),
@@ -1152,7 +1182,7 @@ impl App {
 
         let mut title_bits = row![
             if meta.pinned {
-                Element::from(glyph("◆", theme::SIGNAL))
+                Element::from(glyph("◆", theme::signal()))
             } else {
                 Element::from(space().width(Length::Fixed(0.0)))
             },
@@ -1163,21 +1193,21 @@ impl App {
                 } else {
                     ui_medium()
                 })
-                .color(theme::INK)
+                .color(theme::ink())
                 .width(Length::Fill)
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-            text(time).size(10.0).font(ui_font()).color(theme::MOSS),
         ]
         .align_y(Alignment::Center)
         .spacing(5);
-        if starred {
-            title_bits = title_bits.push(glyph("★", theme::SIGNAL));
-        }
         if meta.muted || entry.chat.muted {
-            title_bits = title_bits.push(glyph("–", theme::MOSS));
+            title_bits = title_bits.push(bell_off(theme::moss()));
+        }
+        title_bits = title_bits.push(text(time).size(10.0).font(ui_font()).color(theme::moss()));
+        if starred {
+            title_bits = title_bits.push(glyph("★", theme::signal()));
         }
         if meta.archived || entry.chat.archived {
-            title_bits = title_bits.push(glyph("▣", theme::MOSS));
+            title_bits = title_bits.push(glyph("▣", theme::moss()));
         }
 
         let preview_text = draft
@@ -1188,14 +1218,14 @@ impl App {
         let mut chips = row![].spacing(4).align_y(Alignment::Center);
         chips = chips.push(chip(
             source_short(&entry.chat.source),
-            theme::MOSS,
-            theme::PAPER,
+            theme::moss(),
+            theme::paper_color(),
         ));
         if let Some(account) = account {
-            chips = chips.push(label(truncate(&account.display_name, 14), 9, theme::MOSS));
+            chips = chips.push(label(truncate(&account.display_name, 14), 9, theme::moss()));
         }
         for label_value in meta.labels.iter().take(2) {
-            chips = chips.push(chip(truncate(label_value, 12), theme::INK, theme::WASH));
+            chips = chips.push(chip(truncate(label_value, 12), theme::ink(), theme::wash()));
         }
 
         let lower = row![
@@ -1203,15 +1233,19 @@ impl App {
                 .size(12.0)
                 .font(ui_font())
                 .color(if draft.is_some() {
-                    theme::SIGNAL
+                    theme::signal_text()
                 } else {
-                    theme::MOSS
+                    theme::moss()
                 })
                 .width(Length::Fill)
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
             chips,
             if unread > 0 {
-                Element::from(chip(format!("{unread}"), theme::PAPER, theme::SIGNAL))
+                Element::from(chip(
+                    format!("{unread}"),
+                    theme::signal_ink(),
+                    theme::signal(),
+                ))
             } else {
                 Element::from(space().width(Length::Fixed(0.0)))
             },
@@ -1239,12 +1273,12 @@ impl App {
         let Some(chat) = self.selected_chat() else {
             return container(
                 column![
-                    reading("Choose a conversation.", 22, theme::INK),
+                    reading("Choose a conversation.", 22, theme::ink()),
                     space().height(Length::Fixed(6.0)),
                     label(
                         "The list on the left keeps your correspondence in one place.",
                         13,
-                        theme::MOSS
+                        theme::moss()
                     ),
                 ]
                 .spacing(0),
@@ -1266,35 +1300,42 @@ impl App {
             row![
                 canvas(TypingDots {
                     phase: current_typing_phase(self.now, self.anim_origin),
-                    color: theme::MOSS,
+                    color: theme::moss(),
                 })
                 .width(Length::Fixed(30.0))
                 .height(Length::Fixed(14.0)),
-                label("typing…", 11, theme::MOSS),
+                label("typing…", 11, theme::moss()),
             ]
             .spacing(2)
             .align_y(Alignment::Center)
             .into()
         } else {
             let mut parts: Vec<Element<'_, Message>> =
-                vec![label(source_label(&chat.source), 11, theme::MOSS).into()];
+                vec![label(source_label(&chat.source), 11, theme::moss()).into()];
             if let Some(account) = account {
                 parts.push(gap(6));
-                parts.push(label(account.display_name.clone(), 11, theme::MOSS).into());
+                parts.push(label(account.display_name.clone(), 11, theme::moss()).into());
             }
             if let Some(seconds) = chat.disappearing_seconds {
                 parts.push(gap(6));
-                parts.push(label(disappearing_label(seconds), 11, theme::SIGNAL).into());
+                parts.push(label(disappearing_label(seconds), 11, theme::signal_text()).into());
             }
             if let Some(online) = presence {
                 parts.push(gap(6));
-                parts
-                    .push(label(if online { "online" } else { "offline" }, 11, theme::MOSS).into());
+                parts.push(
+                    label(if online { "online" } else { "offline" }, 11, theme::moss()).into(),
+                );
             }
             if chat.unread_count > 0 {
                 parts.push(gap(6));
-                parts
-                    .push(label(format!("{} unread", chat.unread_count), 11, theme::SIGNAL).into());
+                parts.push(
+                    label(
+                        format!("{} unread", chat.unread_count),
+                        11,
+                        theme::signal_text(),
+                    )
+                    .into(),
+                );
             }
             row(parts).align_y(Alignment::Center).into()
         };
@@ -1304,6 +1345,42 @@ impl App {
         } else {
             "Details"
         };
+        let muted = chat.muted || self.chat_meta_for(&chat.id).muted;
+        let mute_busy = self.mute_busy.as_deref() == Some(chat.id.as_str());
+        let mute_control = tooltip(
+            button(
+                if muted {
+                    row![
+                        bell_off(theme::moss()),
+                        label("Unmute", 11, theme::signal_text())
+                    ]
+                } else {
+                    row![label("Mute", 11, theme::moss())]
+                }
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([5, 7]))
+            .style(theme::ghost)
+            .on_press_maybe((!mute_busy).then(|| Message::ToggleChatMeta {
+                chat_id: chat.id.clone(),
+                action: ChatMetaAction::Mute,
+            })),
+            label(
+                if muted {
+                    "Unmute notifications everywhere · Ctrl+M"
+                } else {
+                    "Mute notifications everywhere · Ctrl+M"
+                },
+                10,
+                theme::paper_color(),
+            ),
+            tooltip::Position::Bottom,
+        )
+        .padding(7.0)
+        .gap(4.0)
+        .delay(Duration::from_millis(400))
+        .style(theme::tooltip);
         let thread_badge = if let Some(root) = &self.thread_root {
             let replies = self
                 .messages
@@ -1312,11 +1389,11 @@ impl App {
                 .count();
             Element::from(
                 row![
-                    chip("Thread", theme::PAPER, theme::SIGNAL),
+                    chip("Thread", theme::signal_ink(), theme::signal()),
                     gap(5),
-                    label(format!("{replies} replies"), 10, theme::MOSS),
+                    label(format!("{replies} replies"), 10, theme::moss()),
                     gap(6),
-                    button(label("Back to channel", 10, theme::MOSS))
+                    button(label("Back to channel", 10, theme::moss()))
                         .padding(Padding::from([2, 5]))
                         .style(theme::ghost)
                         .on_press(Message::CloseThread),
@@ -1328,34 +1405,42 @@ impl App {
         };
         let _ = caps;
 
-        let header = container(
-            row![
-                column![
-                    text(chat.title.clone())
-                        .size(18.0)
-                        .font(ui_semibold())
-                        .color(theme::INK),
-                    space().height(Length::Fixed(3.0)),
-                    subtitle,
-                ]
-                .spacing(0)
-                .width(Length::Fill),
-                thread_badge,
-                button(label(details_label, 11, theme::MOSS))
-                    .padding(Padding::from([5, 7]))
-                    .style(theme::ghost)
-                    .on_press(Message::ToggleDetails),
+        let mut header_column = column![row![
+            column![
+                text(chat.title.clone())
+                    .size(18.0)
+                    .font(ui_semibold())
+                    .color(theme::ink()),
+                space().height(Length::Fixed(3.0)),
+                subtitle,
             ]
-            .align_y(Alignment::Center)
-            .spacing(8),
-        )
-        .width(Length::Fill)
-        .padding(Padding::from([10, 22]))
-        .style(|_theme| iced::widget::container::Style {
-            background: Some(theme::PAPER.into()),
-            border: iced::Border::default().color(theme::RULE).width(0.0),
-            ..iced::widget::container::Style::default()
-        });
+            .spacing(0)
+            .width(Length::Fill),
+            thread_badge,
+            mute_control,
+            button(label(details_label, 11, theme::moss()))
+                .padding(Padding::from([5, 7]))
+                .style(theme::ghost)
+                .on_press(Message::ToggleDetails),
+        ]
+        .align_y(Alignment::Center)
+        .spacing(8)]
+        .spacing(0)
+        .width(Length::Fill);
+        if let Some(error) = &self.mute_error {
+            header_column = header_column
+                .push(space().height(Length::Fixed(4.0)))
+                .push(label(error.clone(), 10, theme::danger_color()));
+        }
+
+        let header = container(header_column)
+            .width(Length::Fill)
+            .padding(Padding::from([10, 22]))
+            .style(|_theme| iced::widget::container::Style {
+                background: Some(theme::paper_color().into()),
+                border: iced::Border::default().color(theme::rule()).width(0.0),
+                ..iced::widget::container::Style::default()
+            });
 
         let body = self.message_list();
         let composer = self.composer_view();
@@ -1372,19 +1457,19 @@ impl App {
             return container(
                 column![
                     if self.loading_messages {
-                        Element::from(label("Loading messages…", 12, theme::MOSS))
+                        Element::from(label("Loading messages…", 12, theme::moss()))
                     } else {
                         Element::from(reading(
                             "No messages in this conversation yet.",
                             18,
-                            theme::INK,
+                            theme::ink(),
                         ))
                     },
                     space().height(Length::Fixed(6.0)),
                     label(
                         "Enter sends; Shift+Enter starts a new line.",
                         11,
-                        theme::MOSS
+                        theme::moss()
                     ),
                 ]
                 .spacing(0),
@@ -1402,7 +1487,7 @@ impl App {
         if self.has_more {
             content = content.push(
                 container(
-                    button(label("Load older messages", 11, theme::MOSS))
+                    button(label("Load older messages", 11, theme::moss()))
                         .padding(Padding::from([4, 8]))
                         .style(theme::ghost)
                         .on_press(Message::LoadOlder),
@@ -1498,7 +1583,7 @@ impl App {
                     row![
                         rule::vertical(2.0).style(theme::rule_line),
                         gap(6),
-                        label(reply, 11, theme::MOSS),
+                        label(reply, 11, theme::moss()),
                     ]
                     .align_y(Alignment::Center),
                 )
@@ -1509,9 +1594,9 @@ impl App {
         if let Some(thread_id) = &message.thread_id {
             body = body.push(
                 row![
-                    chip("Thread reply", theme::MOSS, theme::PAPER),
+                    chip("Thread reply", theme::moss(), theme::paper_color()),
                     gap(5),
-                    button(label("Open thread", 10, theme::MOSS))
+                    button(label("Open thread", 10, theme::moss()))
                         .padding(Padding::from([2, 5]))
                         .style(theme::ghost)
                         .on_press(Message::OpenThread(thread_id.clone())),
@@ -1529,7 +1614,7 @@ impl App {
                     button(label(
                         format!("Thread · {replies} replies"),
                         10,
-                        theme::SIGNAL,
+                        theme::signal_text(),
                     ))
                     .padding(Padding::from([2, 5]))
                     .style(theme::ghost)
@@ -1559,13 +1644,13 @@ impl App {
             let starred = if starred { " · starred" } else { "" };
             body = body.push(
                 row![
-                    medium(name, 12, theme::INK),
+                    medium(name, 12, theme::ink()),
                     label(
                         format!("  {}", format_time(&message.timestamp)),
                         11,
-                        theme::MOSS
+                        theme::moss()
                     ),
-                    label(format!("{status}{edited}{starred}"), 11, theme::MOSS),
+                    label(format!("{status}{edited}{starred}"), 11, theme::moss()),
                 ]
                 .align_y(Alignment::Center),
             );
@@ -1575,7 +1660,7 @@ impl App {
                 body = body.push(label(
                     format!("Disappears · {}", expiry_label(expires_at)),
                     10,
-                    theme::SIGNAL,
+                    theme::signal_text(),
                 ));
             }
         }
@@ -1597,33 +1682,33 @@ impl App {
                 if message.view_once && self.view_once_open.contains(&message.id) {
                     body = body.push(
                         row![
-                            button(label("Close once", 10, theme::MOSS))
+                            button(label("Close once", 10, theme::moss()))
                                 .padding(Padding::from([2, 5]))
                                 .style(theme::ghost)
                                 .on_press(Message::CloseOnce(message.id.clone())),
                             gap(6),
-                            label("Closing hides the one-time render.", 10, theme::MOSS),
+                            label("Closing hides the one-time render.", 10, theme::moss()),
                         ]
                         .align_y(Alignment::Center),
                     );
                 }
             }
             if let Some(poll) = &message.poll {
-                body = body.push(self.poll_view(message, poll));
+                body = body.push(self.poll_view(message, poll, &caps));
             }
             if let Some(value) = &message.text {
                 body = body.push(
                     text(value.clone())
                         .size(17.0)
                         .font(reading_font())
-                        .color(theme::INK)
+                        .color(theme::ink())
                         .line_height(1.55)
                         .width(Length::Fill)
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                 );
             }
             if message.deleted && revealed {
-                body = body.push(label("Revealed from the archived copy.", 10, theme::MOSS));
+                body = body.push(label("Revealed from the archived copy.", 10, theme::moss()));
             }
         }
 
@@ -1647,8 +1732,8 @@ impl App {
                     } else {
                         emoji
                     },
-                    theme::INK,
-                    theme::PAPER,
+                    theme::ink(),
+                    theme::paper_color(),
                 ));
             }
             body = body.push(reaction_row);
@@ -1714,7 +1799,7 @@ impl App {
             let mut picker = row![].spacing(3).align_y(Alignment::Center);
             for emoji in ["👍", "❤", "😂", "🎉", "👀", "🙏"] {
                 picker = picker.push(
-                    button(label(emoji, 13, theme::INK))
+                    button(label(emoji, 13, theme::ink()))
                         .padding(Padding::from([2, 5]))
                         .style(theme::ghost)
                         .on_press(Message::React {
@@ -1723,12 +1808,25 @@ impl App {
                         }),
                 );
             }
-            picker = picker.push(label("Reactions need a server endpoint.", 9, theme::MOSS));
+            picker = picker.push(label("Reactions need a server endpoint.", 9, theme::moss()));
             body = body.push(picker);
         }
 
-        let background = if outgoing { Some(theme::WASH) } else { None };
-        let text_color = theme::INK;
+        let background = if outgoing {
+            Some(theme::bubble_out())
+        } else {
+            Some(theme::bubble_in())
+        };
+        let text_color = theme::ink();
+        let mentions_me = !outgoing && self.message_mentions_me(message);
+        let bubble_border = if mentions_me {
+            iced::Border::default()
+                .color(theme::signal())
+                .width(1)
+                .rounded(2)
+        } else {
+            iced::Border::default().rounded(2)
+        };
 
         container(body)
             .width(Length::Fill)
@@ -1750,7 +1848,7 @@ impl App {
                     a: text_color.a * arrival,
                     ..text_color
                 }),
-                border: iced::Border::default().rounded(2),
+                border: bubble_border,
                 ..iced::widget::container::Style::default()
             })
             .into()
@@ -1798,7 +1896,7 @@ impl App {
                         "Receiving image…"
                     },
                     11,
-                    theme::MOSS
+                    theme::moss()
                 ),]
                 .spacing(0),
             )
@@ -1807,25 +1905,25 @@ impl App {
             .center_x(Length::Fill)
             .center_y(Length::Fill)
             .style(|_theme| iced::widget::container::Style {
-                background: Some(theme::RULE.into()),
+                background: Some(theme::rule().into()),
                 border: iced::Border::default().rounded(2),
                 ..iced::widget::container::Style::default()
             })
             .into(),
             Some(MediaState::Gone(text)) | Some(MediaState::Failed(text)) => container(
                 column![
-                    label("Media unavailable", 12, theme::INK),
+                    label("Media unavailable", 12, theme::ink()),
                     space().height(Length::Fixed(4.0)),
-                    label(truncate(text, 120), 10, theme::MOSS),
+                    label(truncate(text, 120), 10, theme::moss()),
                 ]
                 .spacing(0),
             )
             .width(Length::Fixed(width))
             .padding(12.0)
             .style(|_theme| iced::widget::container::Style {
-                background: Some(theme::PAPER.into()),
+                background: Some(theme::paper_color().into()),
                 border: iced::Border::default()
-                    .color(theme::RULE)
+                    .color(theme::rule())
                     .width(1.0)
                     .rounded(2),
                 ..iced::widget::container::Style::default()
@@ -1834,7 +1932,12 @@ impl App {
         }
     }
 
-    fn poll_view(&self, message: &WireMessage, poll: &Poll) -> Element<'static, Message> {
+    fn poll_view(
+        &self,
+        message: &WireMessage,
+        poll: &Poll,
+        caps: &Capabilities,
+    ) -> Element<'static, Message> {
         let now = Utc::now();
         let me = self
             .user
@@ -1843,28 +1946,57 @@ impl App {
             .unwrap_or("you");
         let my_votes = poll.voted_option_ids(me);
         let selected = self.poll_selections.get(&message.id);
-        let can_vote = poll.can_vote_at(now) && !poll.has_voted(me);
+        // Native polls ride the ordinary vote endpoint now, but only a bridge
+        // that is the account owner's own client can cast a real ballot. Local
+        // polls are a plain message and depend on the local-poll capability.
+        let chat = self
+            .chats
+            .iter()
+            .find(|entry| entry.chat.id == message.chat_id)
+            .map(|entry| &entry.chat);
+        let chat_source = chat
+            .map(|chat| chat.source.as_str())
+            .unwrap_or(message.source.as_str());
+        // A native ballot is only real when a paired account owns the chat:
+        // the bridge then votes as that account. Everything else is read-only.
+        let account_backed = chat
+            .and_then(|chat| chat.account_id.as_deref())
+            .or(message.account_id.as_deref())
+            .is_some();
+        let voting_enabled = if poll.native {
+            caps.native_polls && account_backed && supports_native_poll_voting(chat_source)
+        } else {
+            caps.local_polls
+        };
+        let can_vote = voting_enabled && poll.can_vote_at(now) && !poll.has_voted(me);
         let total = poll.total_votes();
+        let tally = if poll.counts_partial {
+            if total == 0 {
+                "No votes seen on this device".to_owned()
+            } else {
+                format!(
+                    "{total} {} · counts from this device",
+                    if total == 1 { "vote" } else { "votes" }
+                )
+            }
+        } else if total == 0 {
+            "No votes yet".to_owned()
+        } else {
+            format!("{total} {}", if total == 1 { "vote" } else { "votes" })
+        };
 
         let mut card = column![
             row![
-                medium(truncate(&poll.question, 72), 15, theme::INK),
+                medium(truncate(&poll.question, 72), 15, theme::ink()),
                 space().width(Length::Fill),
-                chip(
-                    if poll.native { "Native" } else { "Local" },
-                    theme::MOSS,
-                    theme::PAPER
-                ),
-                gap(4),
-                chip(poll.state_label(now), theme::MOSS, theme::WASH),
+                chip(poll.state_label(now), theme::moss(), theme::wash()),
             ]
             .align_y(Alignment::Center)
             .spacing(4),
             space().height(Length::Fixed(6.0)),
             label(
                 format!(
-                    "{total} {} · {}{}",
-                    if total == 1 { "vote" } else { "votes" },
+                    "{tally} · {}{}",
                     if poll.multiple {
                         "choose several"
                     } else {
@@ -1873,11 +2005,16 @@ impl App {
                     if poll.anonymous { " · anonymous" } else { "" }
                 ),
                 10,
-                theme::MOSS
+                theme::moss()
             ),
         ]
         .spacing(0)
         .width(Length::Fill);
+
+        // Three looks, so the card never implies a tap that cannot happen:
+        // selectable rows are accented buttons, a cast ballot is a neutral
+        // settled mark, and a poll nobody can vote on any more is plain text.
+        let voted = poll.has_voted(me);
 
         for option in &poll.options {
             let count = poll
@@ -1889,6 +2026,11 @@ impl App {
             let mine = my_votes.contains(&option.id)
                 || selected.is_some_and(|set| set.contains(&option.id));
             let fraction = poll.fraction_for(&option.id);
+            let count_label = if total == 0 {
+                format!("{count}")
+            } else {
+                format!("{count} · {}%", (fraction * 100.0).round())
+            };
             let voters = if poll.anonymous {
                 String::new()
             } else {
@@ -1899,16 +2041,22 @@ impl App {
                     .collect::<Vec<_>>()
                     .join(", ")
             };
+            // Accent rings while a vote is possible; neutral fills once the
+            // ballot is in; hollow neutral marks when only results remain.
+            let (marker, marker_color) = if can_vote {
+                (if mine { "●" } else { "○" }, theme::signal_text())
+            } else if voted && mine {
+                ("●", theme::moss())
+            } else {
+                ("○", theme::moss())
+            };
             let content = column![
                 row![
-                    glyph(
-                        if mine { "■" } else { "□" },
-                        if mine { theme::SIGNAL } else { theme::MOSS }
-                    ),
+                    glyph(marker, marker_color),
                     gap(6),
-                    label(option.text.clone(), 13, theme::INK),
+                    label(option.text.clone(), 13, theme::ink()),
                     space().width(Length::Fill),
-                    label(format!("{count}"), 11, theme::MOSS),
+                    label(count_label, 11, theme::moss()),
                 ]
                 .align_y(Alignment::Center),
                 space().height(Length::Fixed(4.0)),
@@ -1918,7 +2066,7 @@ impl App {
                 if voters.is_empty() {
                     Element::from(space().height(Length::Fixed(0.0)))
                 } else {
-                    Element::from(label(voters, 9, theme::MOSS))
+                    Element::from(label(voters, 9, theme::moss()))
                 },
             ]
             .spacing(0)
@@ -1935,34 +2083,43 @@ impl App {
                             option_id: option.id.clone(),
                         }),
                 );
-            } else {
+            } else if voted {
+                // The ballot is settled: keep the row visible, drop the input
+                // affordances (no hover, no press).
                 card = card.push(
                     container(content)
                         .width(Length::Fill)
                         .padding(Padding::from([7, 8]))
                         .style(theme::paper_raised),
                 );
+            } else {
+                // Results only: a plain row, deliberately not a button, so it
+                // cannot read as tappable.
+                card = card.push(
+                    container(content)
+                        .width(Length::Fill)
+                        .padding(Padding::from([7, 8])),
+                );
             }
             card = card.push(space().height(Length::Fixed(4.0)));
         }
 
-        if poll.native {
+        if voted {
+            card = card.push(label("You voted in this poll.", 10, theme::moss()));
+        } else if !voting_enabled && poll.is_open_at(now) {
             card = card.push(label(
-                format!(
-                    "Votes are managed on {}. The bridge cannot vote as a person.",
-                    source_label(&message.source)
-                ),
+                "Votes from the desktop are not available for this chat.",
                 10,
-                theme::MOSS,
+                theme::moss(),
             ));
-        } else if !can_vote && !poll.has_voted(me) && poll.is_open_at(now) {
+        } else if can_vote && poll.multiple {
             card = card.push(label(
                 "Select one or more options, then vote.",
                 10,
-                theme::MOSS,
+                theme::moss(),
             ));
-        } else if poll.has_voted(me) {
-            card = card.push(label("You voted in this poll.", 10, theme::MOSS));
+        } else if can_vote {
+            card = card.push(label("Click an option to vote.", 10, theme::moss()));
         }
         if poll.multiple && can_vote {
             card = card.push(
@@ -1973,7 +2130,7 @@ impl App {
                         "Vote"
                     },
                     11,
-                    theme::PAPER,
+                    theme::paper_color(),
                 ))
                 .padding(Padding::from([5, 9]))
                 .style(theme::primary)
@@ -1984,7 +2141,7 @@ impl App {
             card = card.push(label(
                 format!("Closes {}", expiry_label(expires_at)),
                 9,
-                theme::MOSS,
+                theme::moss(),
             ));
         }
 
@@ -1992,9 +2149,9 @@ impl App {
             .width(Length::Fill)
             .padding(Padding::from([10, 12]))
             .style(|_theme| iced::widget::container::Style {
-                background: Some(theme::PAPER_RAISED.into()),
+                background: Some(theme::raised_color().into()),
                 border: iced::Border::default()
-                    .color(theme::RULE)
+                    .color(theme::rule())
                     .width(1.0)
                     .rounded(2),
                 ..iced::widget::container::Style::default()
@@ -2014,11 +2171,11 @@ impl App {
 
         let mut card = column![
             row![
-                medium("Voice note", 12, theme::INK),
+                medium("Voice note", 12, theme::ink()),
                 space().width(Length::Fill),
-                label(duration, 11, theme::MOSS),
+                label(duration, 11, theme::moss()),
                 if message.view_once {
-                    Element::from(chip("View once", theme::SIGNAL, theme::WASH))
+                    Element::from(chip("View once", theme::signal_text(), theme::wash()))
                 } else {
                     Element::from(space().width(Length::Fixed(0.0)))
                 },
@@ -2030,14 +2187,14 @@ impl App {
                 Element::from(label(
                     "Waveform unavailable: this build does not decode audio.",
                     9,
-                    theme::MOSS,
+                    theme::moss(),
                 ))
             } else {
                 Element::from(
                     canvas(Waveform {
                         peaks,
                         progress: 0.0,
-                        color: theme::SIGNAL,
+                        color: theme::signal(),
                     })
                     .width(Length::Fill)
                     .height(Length::Fixed(34.0)),
@@ -2048,14 +2205,14 @@ impl App {
                 label(
                     "Audio playback is not bundled; download to play.",
                     9,
-                    theme::MOSS
+                    theme::moss()
                 ),
                 space().width(Length::Fill),
                 if let Some(path) = downloaded {
-                    Element::from(label(truncate(&path, 28), 9, theme::MOSS))
+                    Element::from(label(truncate(&path, 28), 9, theme::moss()))
                 } else {
                     Element::from(
-                        button(label("Download", 10, theme::MOSS))
+                        button(label("Download", 10, theme::moss()))
                             .padding(Padding::from([2, 5]))
                             .style(theme::ghost)
                             .on_press(Message::DownloadVoice(media.id.clone())),
@@ -2076,7 +2233,7 @@ impl App {
                         "Show transcript"
                     },
                     10,
-                    theme::MOSS,
+                    theme::moss(),
                 ))
                 .padding(Padding::from([2, 5]))
                 .style(theme::ghost)
@@ -2088,11 +2245,11 @@ impl App {
                 container(label(
                     transcript.unwrap_or_else(|| "No transcript was provided.".to_owned()),
                     12,
-                    theme::INK,
+                    theme::ink(),
                 ))
                 .padding(Padding::from([5, 7]))
                 .style(|_theme| iced::widget::container::Style {
-                    background: Some(theme::PAPER.into()),
+                    background: Some(theme::paper_color().into()),
                     border: iced::Border::default().rounded(2),
                     ..iced::widget::container::Style::default()
                 }),
@@ -2103,9 +2260,9 @@ impl App {
             .width(Length::Fixed(360.0))
             .padding(Padding::from([9, 10]))
             .style(|_theme| iced::widget::container::Style {
-                background: Some(theme::PAPER_RAISED.into()),
+                background: Some(theme::raised_color().into()),
                 border: iced::Border::default()
-                    .color(theme::RULE)
+                    .color(theme::rule())
                     .width(1.0)
                     .rounded(2),
                 ..iced::widget::container::Style::default()
@@ -2125,11 +2282,11 @@ impl App {
             content = content.push(
                 container(
                     row![
-                        chip("Thread", theme::PAPER, theme::SIGNAL),
+                        chip("Thread", theme::signal_ink(), theme::signal()),
                         gap(6),
-                        label("Your message will be a thread reply.", 10, theme::MOSS),
+                        label("Your message will be a thread reply.", 10, theme::moss()),
                         space().width(Length::Fill),
-                        button(label("Back to channel", 10, theme::MOSS))
+                        button(label("Back to channel", 10, theme::moss()))
                             .padding(Padding::from([2, 5]))
                             .style(theme::ghost)
                             .on_press(Message::CloseThread),
@@ -2149,16 +2306,16 @@ impl App {
                         rule::vertical(2.0).style(theme::rule_line),
                         gap(8),
                         column![
-                            label("Replying to", 10, theme::MOSS),
+                            label("Replying to", 10, theme::moss()),
                             label(
                                 truncate(reply.text.as_deref().unwrap_or("Attachment"), 90),
                                 11,
-                                theme::INK
+                                theme::ink()
                             ),
                         ]
                         .spacing(1)
                         .width(Length::Fill),
-                        button(label("Cancel", 10, theme::MOSS))
+                        button(label("Cancel", 10, theme::moss()))
                             .padding(Padding::from([2, 5]))
                             .style(theme::ghost)
                             .on_press(Message::CancelReply),
@@ -2168,7 +2325,7 @@ impl App {
                 )
                 .padding(Padding::from([5, 8]))
                 .style(|_theme| iced::widget::container::Style {
-                    background: Some(theme::WASH.into()),
+                    background: Some(theme::wash().into()),
                     border: iced::Border::default().rounded(2),
                     ..iced::widget::container::Style::default()
                 }),
@@ -2179,9 +2336,9 @@ impl App {
             content = content.push(
                 container(
                     row![
-                        label("Editing a message", 11, theme::INK),
+                        label("Editing a message", 11, theme::ink()),
                         space().width(Length::Fill),
-                        button(label("Cancel", 10, theme::MOSS))
+                        button(label("Cancel", 10, theme::moss()))
                             .padding(Padding::from([2, 5]))
                             .style(theme::ghost)
                             .on_press(Message::CancelEdit),
@@ -2190,7 +2347,7 @@ impl App {
                 )
                 .padding(Padding::from([5, 8]))
                 .style(|_theme| iced::widget::container::Style {
-                    background: Some(theme::WASH.into()),
+                    background: Some(theme::wash().into()),
                     border: iced::Border::default().rounded(2),
                     ..iced::widget::container::Style::default()
                 }),
@@ -2202,12 +2359,12 @@ impl App {
             content = content.push(
                 column![
                     row![
-                        label(format!("Uploading {file_name}"), 11, theme::INK),
+                        label(format!("Uploading {file_name}"), 11, theme::ink()),
                         space().width(Length::Fill),
                         label(
                             format!("{}%", (progress * 100.0).round() as u32),
                             10,
-                            theme::MOSS
+                            theme::moss()
                         ),
                     ],
                     space().height(Length::Fixed(4.0)),
@@ -2227,10 +2384,10 @@ impl App {
                                 media.file_name.as_deref().unwrap_or("file")
                             ),
                             11,
-                            theme::INK
+                            theme::ink()
                         ),
                         space().width(Length::Fill),
-                        button(label("Remove", 10, theme::MOSS))
+                        button(label("Remove", 10, theme::moss()))
                             .padding(Padding::from([2, 5]))
                             .style(theme::ghost)
                             .on_press(Message::ClearAttachment),
@@ -2239,9 +2396,9 @@ impl App {
                 )
                 .padding(Padding::from([5, 8]))
                 .style(|_theme| iced::widget::container::Style {
-                    background: Some(theme::PAPER.into()),
+                    background: Some(theme::paper_color().into()),
                     border: iced::Border::default()
-                        .color(theme::RULE)
+                        .color(theme::rule())
                         .width(1.0)
                         .rounded(2),
                     ..iced::widget::container::Style::default()
@@ -2273,12 +2430,12 @@ impl App {
                         .style(theme::field)
                         .width(Length::Fill),
                     gap(6),
-                    button(label("Attach file", 11, theme::PAPER))
+                    button(label("Attach file", 11, theme::signal_ink()))
                         .padding(Padding::from([6, 9]))
                         .style(theme::primary)
                         .on_press(Message::AddAttachment),
                     gap(4),
-                    button(label("Cancel", 11, theme::MOSS))
+                    button(label("Cancel", 11, theme::moss()))
                         .padding(Padding::from([6, 8]))
                         .style(theme::ghost)
                         .on_press(Message::ToggleAttach),
@@ -2290,7 +2447,7 @@ impl App {
         let mut footer_bits = row![].spacing(2).align_y(Alignment::Center);
         if caps.can_send_media() {
             footer_bits = footer_bits.push(
-                button(label("Attach", 11, theme::MOSS))
+                button(label("Attach", 11, theme::moss()))
                     .padding(Padding::from([4, 7]))
                     .style(theme::ghost)
                     .on_press(Message::ToggleAttach),
@@ -2298,7 +2455,7 @@ impl App {
         }
         if caps.voice {
             footer_bits = footer_bits.push(
-                button(label("Voice file", 11, theme::MOSS))
+                button(label("Voice file", 11, theme::moss()))
                     .padding(Padding::from([4, 7]))
                     .style(theme::ghost)
                     .on_press(Message::ToggleAttach),
@@ -2314,9 +2471,9 @@ impl App {
                     },
                     11,
                     if self.view_once {
-                        theme::SIGNAL
+                        theme::signal_text()
                     } else {
-                        theme::MOSS
+                        theme::moss()
                     },
                 ))
                 .padding(Padding::from([4, 7]))
@@ -2334,9 +2491,9 @@ impl App {
                     },
                     11,
                     if self.poll_form.is_some() {
-                        theme::SIGNAL
+                        theme::signal_text()
                     } else {
-                        theme::MOSS
+                        theme::moss()
                     },
                 ))
                 .padding(Padding::from([4, 7]))
@@ -2358,7 +2515,7 @@ impl App {
                     }
                 ),
                 10,
-                theme::MOSS
+                theme::moss()
             ),
             gap(10),
             button(label(
@@ -2368,7 +2525,7 @@ impl App {
                     "Send"
                 },
                 12,
-                theme::PAPER
+                theme::signal_ink()
             ))
             .padding(Padding::from([6, 14]))
             .style(theme::primary)
@@ -2387,8 +2544,8 @@ impl App {
             .width(Length::Fill)
             .padding(Padding::from([10, 22]))
             .style(|_theme| iced::widget::container::Style {
-                background: Some(theme::PAPER.into()),
-                border: iced::Border::default().color(theme::RULE).width(1.0),
+                background: Some(theme::paper_color().into()),
+                border: iced::Border::default().color(theme::rule()).width(1.0),
                 ..iced::widget::container::Style::default()
             })
             .into()
@@ -2406,17 +2563,17 @@ impl App {
             .and_then(|chat| chat.account_id.as_deref())
             .is_some();
         let mode = if caps.native_polls && account_backed {
-            "Native poll · votes are read from the network"
+            "Native poll · votes sync with the chat app"
         } else {
             "Local poll · votes stay in ppipac and the bridge posts a summary"
         };
         let mut fields = column![
             row![
-                chip("New poll", theme::PAPER, theme::SIGNAL),
+                chip("New poll", theme::signal_ink(), theme::signal()),
                 gap(6),
-                label(mode, 10, theme::MOSS),
+                label(mode, 10, theme::moss()),
                 space().width(Length::Fill),
-                button(label("Cancel", 10, theme::MOSS))
+                button(label("Cancel", 10, theme::moss()))
                     .padding(Padding::from([2, 5]))
                     .style(theme::ghost)
                     .on_press(Message::TogglePollForm),
@@ -2438,7 +2595,7 @@ impl App {
         for (index, option) in form.options.iter().enumerate() {
             fields = fields.push(
                 row![
-                    label(format!("{}", index + 1), 10, theme::MOSS),
+                    label(format!("{}", index + 1), 10, theme::moss()),
                     gap(5),
                     text_input("Option", option)
                         .on_input(move |value| Message::PollOptionChanged { index, value })
@@ -2450,7 +2607,7 @@ impl App {
                     gap(4),
                     if form.options.len() > 2 {
                         Element::from(
-                            button(label("Remove", 9, theme::MOSS))
+                            button(label("Remove", 9, theme::moss()))
                                 .padding(Padding::from([2, 4]))
                                 .style(theme::ghost)
                                 .on_press(Message::RemovePollOption(index)),
@@ -2466,7 +2623,7 @@ impl App {
 
         fields = fields.push(
             row![
-                button(label("Add option", 10, theme::MOSS))
+                button(label("Add option", 10, theme::moss()))
                     .padding(Padding::from([2, 5]))
                     .style(theme::ghost)
                     .on_press(Message::AddPollOption),
@@ -2496,7 +2653,7 @@ impl App {
                         "Create poll"
                     },
                     11,
-                    theme::PAPER
+                    theme::paper_color()
                 ))
                 .padding(Padding::from([5, 9]))
                 .style(theme::primary)
@@ -2506,16 +2663,16 @@ impl App {
             .spacing(0),
         );
         if let Some(error) = &self.poll_error {
-            fields = fields.push(label(error.clone(), 10, theme::DANGER));
+            fields = fields.push(label(error.clone(), 10, theme::danger_color()));
         }
 
         container(fields)
             .width(Length::Fill)
             .padding(Padding::from([8, 10]))
             .style(|_theme| iced::widget::container::Style {
-                background: Some(theme::WASH.into()),
+                background: Some(theme::wash().into()),
                 border: iced::Border::default()
-                    .color(theme::RULE)
+                    .color(theme::rule())
                     .width(1.0)
                     .rounded(2),
                 ..iced::widget::container::Style::default()
@@ -2537,37 +2694,37 @@ impl App {
         };
 
         let mut body = column![
-            button(label("← Conversation", 10, theme::MOSS))
+            button(label("← Conversation", 10, theme::moss()))
                 .padding(Padding::from([2, 4]))
                 .style(theme::ghost)
                 .on_press(Message::OpenConversation),
             space().height(10),
-            label("WhatsApp", 24, theme::INK),
+            label("WhatsApp", 24, theme::ink()),
             space().height(Length::Fixed(5.0)),
             label(
                 "The bridge is the only line in phase 1. Chats arrive here.",
                 13,
-                theme::MOSS
+                theme::moss()
             ),
             space().height(Length::Fixed(18.0)),
             hr(),
             space().height(Length::Fixed(16.0)),
             row![
                 column![
-                    label("Connection", 11, theme::MOSS),
+                    label("Connection", 11, theme::moss()),
                     space().height(Length::Fixed(3.0)),
-                    medium(state_word, 18, theme::INK),
+                    medium(state_word, 18, theme::ink()),
                     space().height(Length::Fixed(5.0)),
                     if let Some(phone) = &self.whatsapp.phone_number {
-                        Element::from(label(phone, 12, theme::MOSS))
+                        Element::from(label(phone, 12, theme::moss()))
                     } else {
-                        Element::from(label("No phone paired.", 12, theme::MOSS))
+                        Element::from(label("No phone paired.", 12, theme::moss()))
                     },
                 ]
                 .spacing(0)
                 .width(Length::Fill),
                 if connected {
-                    button(label("Disconnect", 11, theme::DANGER))
+                    button(label("Disconnect", 11, theme::danger_color()))
                         .padding(Padding::from([6, 9]))
                         .style(theme::danger_outline)
                         .on_press(Message::RequestConfirm(Confirm::WhatsAppLogout))
@@ -2579,7 +2736,7 @@ impl App {
                             "Connect WhatsApp"
                         },
                         12,
-                        theme::PAPER,
+                        theme::paper_color(),
                     ))
                     .padding(Padding::from([7, 11]))
                     .style(theme::primary)
@@ -2597,13 +2754,13 @@ impl App {
                     reading(
                         "Messages will sync while the bridge is connected. Disconnecting unlinks the phone but keeps conversations on this server.",
                         14,
-                        theme::MOSS
+                        theme::moss()
                     )
                     .width(Length::Fill),
                 )
                 .padding(14.0)
                 .style(|_theme| iced::widget::container::Style {
-                    background: Some(theme::WASH.into()),
+                    background: Some(theme::wash().into()),
                     border: iced::Border::default().rounded(2),
                     ..iced::widget::container::Style::default()
                 }),
@@ -2635,17 +2792,17 @@ impl App {
                     )
                     .padding(14.0)
                     .style(|_theme| iced::widget::container::Style {
-                        background: Some(theme::PAPER_RAISED.into()),
+                        background: Some(theme::raised_color().into()),
                         border: iced::Border::default()
-                            .color(theme::RULE)
+                            .color(theme::rule())
                             .width(1.0)
                             .rounded(2),
                         ..iced::widget::container::Style::default()
                     }),
                     space().height(Length::Fixed(12.0)),
-                    label(countdown, 12, theme::MOSS),
+                    label(countdown, 12, theme::moss()),
                     space().height(Length::Fixed(10.0)),
-                    button(label("New code", 11, theme::MOSS))
+                    button(label("New code", 11, theme::moss()))
                         .padding(Padding::from([5, 8]))
                         .style(theme::ghost)
                         .on_press(Message::WhatsAppConnect),
@@ -2658,14 +2815,14 @@ impl App {
                     reading(
                         "WhatsApp is disconnected. Messages will sync when it reconnects.",
                         16,
-                        theme::MOSS
+                        theme::moss()
                     )
                     .width(Length::Fill),
                     space().height(Length::Fixed(10.0)),
                     label(
                         "Click Connect to ask the bridge for a pairing code. The QR arrives over the live connection.",
                         12,
-                        theme::MOSS
+                        theme::moss()
                     ),
                 ]
                 .spacing(0),
@@ -2680,20 +2837,20 @@ impl App {
                     disappearing_label(seconds)
                 ),
                 11,
-                theme::SIGNAL,
+                theme::signal_text(),
             ));
         }
 
         body = body.push(space().height(Length::Fixed(18.0)));
         body = body.push(hr());
         body = body.push(space().height(Length::Fixed(14.0)));
-        body = body.push(label("Status updates", 11, theme::MOSS));
+        body = body.push(label("Status updates", 11, theme::moss()));
         body = body.push(space().height(Length::Fixed(6.0)));
         if self.whatsapp.statuses.is_empty() {
             body = body.push(label(
                 "No status updates reported. Viewing and publishing are read-only in beta.",
                 11,
-                theme::MOSS,
+                theme::moss(),
             ));
         } else {
             for status in &self.whatsapp.statuses {
@@ -2702,11 +2859,11 @@ impl App {
                         chip(
                             if status.seen { "Seen" } else { "New" },
                             if status.seen {
-                                theme::MOSS
+                                theme::moss()
                             } else {
-                                theme::SIGNAL
+                                theme::signal_text()
                             },
-                            theme::PAPER
+                            theme::paper_color()
                         ),
                         gap(6),
                         label(
@@ -2715,16 +2872,16 @@ impl App {
                                 .clone()
                                 .unwrap_or_else(|| "Contact".to_owned()),
                             11,
-                            theme::INK
+                            theme::ink()
                         ),
                         gap(6),
                         label(
                             truncate(status.text.as_deref().unwrap_or("Media status"), 54),
                             11,
-                            theme::MOSS
+                            theme::moss()
                         ),
                         space().width(Length::Fill),
-                        label(format_time(&status.timestamp), 9, theme::MOSS),
+                        label(format_time(&status.timestamp), 9, theme::moss()),
                     ]
                     .align_y(Alignment::Center),
                 );
@@ -2733,31 +2890,31 @@ impl App {
         }
 
         body = body.push(space().height(Length::Fixed(12.0)));
-        body = body.push(label("Channels", 11, theme::MOSS));
+        body = body.push(label("Channels", 11, theme::moss()));
         body = body.push(space().height(Length::Fixed(6.0)));
         if self.whatsapp.channels.is_empty() {
             body = body.push(label(
                 "No followed channels reported. Channel reading is read-only in beta.",
                 11,
-                theme::MOSS,
+                theme::moss(),
             ));
         } else {
             for channel in &self.whatsapp.channels {
                 body = body.push(
                     row![
-                        medium(channel.name.clone(), 12, theme::INK),
+                        medium(channel.name.clone(), 12, theme::ink()),
                         gap(6),
                         label(
                             channel.description.clone().unwrap_or_default(),
                             10,
-                            theme::MOSS
+                            theme::moss()
                         ),
                         space().width(Length::Fill),
                         if channel.unread_count > 0 {
                             Element::from(chip(
                                 format!("{}", channel.unread_count),
-                                theme::PAPER,
-                                theme::SIGNAL,
+                                theme::paper_color(),
+                                theme::signal_text(),
                             ))
                         } else {
                             Element::from(space().width(Length::Fixed(0.0)))
@@ -2770,26 +2927,26 @@ impl App {
         }
 
         body = body.push(space().height(Length::Fixed(12.0)));
-        body = body.push(label("Call log", 11, theme::MOSS));
+        body = body.push(label("Call log", 11, theme::moss()));
         body = body.push(space().height(Length::Fixed(6.0)));
         body = body.push(label(
             "Log only. The desktop client does not place, answer, or record calls.",
             10,
-            theme::MOSS,
+            theme::moss(),
         ));
         body = body.push(space().height(Length::Fixed(4.0)));
         if self.whatsapp.calls.is_empty() {
-            body = body.push(label("No calls reported.", 11, theme::MOSS));
+            body = body.push(label("No calls reported.", 11, theme::moss()));
         } else {
             for call in &self.whatsapp.calls {
                 body = body.push(
                     row![
-                        glyph(if call.missed { "✕" } else { "↗" }, theme::MOSS),
+                        glyph(if call.missed { "✕" } else { "↗" }, theme::moss()),
                         gap(6),
                         label(
                             call.contact.clone().unwrap_or_else(|| "Unknown".to_owned()),
                             11,
-                            theme::INK
+                            theme::ink()
                         ),
                         gap(6),
                         label(
@@ -2803,10 +2960,10 @@ impl App {
                                 call.duration_seconds
                             ),
                             10,
-                            theme::MOSS
+                            theme::moss()
                         ),
                         space().width(Length::Fill),
-                        label(format_time(&call.timestamp), 9, theme::MOSS),
+                        label(format_time(&call.timestamp), 9, theme::moss()),
                     ]
                     .align_y(Alignment::Center),
                 );
@@ -2818,7 +2975,7 @@ impl App {
             body = body.push(
                 column![
                     space().height(Length::Fixed(14.0)),
-                    label(error, 11, theme::DANGER),
+                    label(error, 11, theme::danger_color()),
                 ]
                 .spacing(0),
             );
@@ -2845,17 +3002,17 @@ impl App {
 
     fn accounts_view(&self) -> Element<'_, Message> {
         let mut body = column![
-            button(label("← Conversation", 10, theme::MOSS))
+            button(label("← Conversation", 10, theme::moss()))
                 .padding(Padding::from([2, 4]))
                 .style(theme::ghost)
                 .on_press(Message::OpenConversation),
             space().height(10),
-            label("Sources & accounts", 24, theme::INK),
+            label("Sources & accounts", 24, theme::ink()),
             space().height(Length::Fixed(5.0)),
             reading(
                 "Connect bridge accounts here. Each source advertises what it can do; the workspace only offers those actions.",
                 14,
-                theme::MOSS,
+                theme::moss(),
             )
             .width(Length::Fill),
             space().height(Length::Fixed(14.0)),
@@ -2866,7 +3023,7 @@ impl App {
 
         if let Some(note) = &self.sources_error {
             body = body.push(
-                container(label(note.clone(), 11, theme::SIGNAL))
+                container(label(note.clone(), 11, theme::signal_text()))
                     .padding(10.0)
                     .style(theme::paper_raised),
             );
@@ -2881,23 +3038,62 @@ impl App {
             let caps = source
                 .map(|source| source.effective_capabilities())
                 .unwrap_or_else(|| Capabilities::for_source(&form.source));
+            let fields = self.credential_fields(&form.source);
+            let can_qr = supports_qr_login(&form.source);
             let mut form_column = column![
                 row![
-                    chip("Connect", theme::PAPER, theme::SIGNAL),
+                    chip("Connect", theme::signal_ink(), theme::signal()),
                     gap(6),
-                    medium(label_text.clone(), 16, theme::INK),
+                    medium(label_text.clone(), 16, theme::ink()),
                     space().width(Length::Fill),
-                    button(label("Cancel", 10, theme::MOSS))
+                    button(label("Cancel", 10, theme::moss()))
                         .padding(Padding::from([2, 5]))
                         .style(theme::ghost)
                         .on_press(Message::CancelConnect),
                 ]
                 .align_y(Alignment::Center),
                 space().height(Length::Fixed(5.0)),
-                label(capability_summary(&caps), 10, theme::MOSS),
+                label(capability_summary(&caps), 10, theme::moss()),
                 space().height(Length::Fixed(12.0)),
-                label("Account name", 11, theme::MOSS),
-                space().height(Length::Fixed(4.0)),
+            ]
+            .spacing(0)
+            .width(Length::Fill);
+
+            if shows_mode_selector(&fields) {
+                let mut modes = row![].spacing(6);
+                for mode in SIGN_IN_MODES {
+                    let active = form.mode == mode;
+                    let mode_label = if mode == "bot" {
+                        "Bot / integration"
+                    } else {
+                        "Your own account"
+                    };
+                    modes = modes.push(
+                        button(label(mode_label, 11, theme::ink()))
+                            .padding(Padding::from([5, 9]))
+                            .style(theme::choice(active))
+                            .on_press(Message::AccountModeChanged(mode.to_owned())),
+                    );
+                }
+                form_column = form_column.push(label("Sign-in mode", 11, theme::moss()));
+                form_column = form_column.push(space().height(Length::Fixed(4.0)));
+                form_column = form_column.push(modes);
+                form_column = form_column.push(space().height(Length::Fixed(4.0)));
+                form_column = form_column.push(label(
+                    if form.mode == "user" {
+                        "Acts as you and sees what your account sees, like Beeper."
+                    } else {
+                        "Acts as a bot. Only chats it is added to are visible."
+                    },
+                    10,
+                    theme::moss(),
+                ));
+                form_column = form_column.push(space().height(Length::Fixed(10.0)));
+            }
+
+            form_column = form_column.push(label("Account name", 11, theme::moss()));
+            form_column = form_column.push(space().height(Length::Fixed(4.0)));
+            form_column = form_column.push(
                 text_input("Studio", &form.display_name)
                     .on_input(Message::AccountNameChanged)
                     .padding(8.0)
@@ -2905,63 +3101,87 @@ impl App {
                     .font(ui_font())
                     .style(theme::field)
                     .width(Length::Fill),
-                space().height(Length::Fixed(10.0)),
-            ]
-            .spacing(0)
-            .width(Length::Fill);
+            );
+            form_column = form_column.push(space().height(Length::Fixed(12.0)));
 
-            if let Some(source) = source {
-                for field in &source.credential_fields {
-                    let value = form.values.get(&field.name).map_or("", String::as_str);
-                    form_column = form_column.push(label(
-                        format!(
-                            "{}{}",
-                            field.display_label(),
-                            if field.required { " · required" } else { "" }
-                        ),
-                        11,
-                        theme::MOSS,
-                    ));
-                    form_column = form_column.push(space().height(Length::Fixed(4.0)));
-                    let input = text_input(field.placeholder.as_deref().unwrap_or(""), value)
-                        .on_input({
-                            let name = field.name.clone();
-                            move |value| Message::AccountFieldChanged {
-                                name: name.clone(),
-                                value,
-                            }
-                        })
-                        .padding(8.0)
-                        .size(13.0)
-                        .font(ui_font())
-                        .style(theme::field)
-                        .width(Length::Fill);
-                    form_column = form_column.push(if field.is_secret() {
-                        Element::from(input.secure(true))
-                    } else {
-                        Element::from(input)
-                    });
-                    if let Some(help) = &field.help {
-                        form_column = form_column.push(space().height(Length::Fixed(3.0)));
-                        form_column = form_column.push(label(help.clone(), 10, theme::MOSS));
-                    }
-                    form_column = form_column.push(space().height(Length::Fixed(8.0)));
-                }
-            } else {
+            // The QR path needs no typed credentials at all, so it sits above
+            // the fields and creates the account in user mode.
+            if can_qr && form.mode == "user" {
+                form_column = form_column.push(
+                    container(
+                        column![
+                            button(label("Connect with a QR code", 12, theme::ink()))
+                                .padding(Padding::from([6, 10]))
+                                .style(theme::secondary)
+                                .on_press(Message::StartQrLogin),
+                            space().height(Length::Fixed(5.0)),
+                            label(
+                                "Scan it with the Discord app on your phone. Nothing is typed here; the fields below are the alternative.",
+                                10,
+                                theme::moss()
+                            ),
+                        ]
+                        .spacing(0),
+                    )
+                    .padding(10.0)
+                    .width(Length::Fill)
+                    .style(theme::paper_raised),
+                );
+                form_column = form_column.push(space().height(Length::Fixed(12.0)));
+            }
+
+            if fields.is_empty() && source.is_some() {
                 form_column = form_column.push(label(
-                    "This source was not listed by the server. Refresh sources before connecting.",
+                    "This server did not describe the fields for this source. Refresh sources before connecting.",
                     11,
-                    theme::SIGNAL,
+                    theme::signal_text(),
                 ));
                 form_column = form_column.push(space().height(Length::Fixed(8.0)));
             }
 
+            for field in fields_for_mode(&fields, &form.mode) {
+                let value = form.values.get(&field.name).map_or("", String::as_str);
+                form_column = form_column.push(label(
+                    format!(
+                        "{}{}",
+                        field.display_label(),
+                        if field.required { " · required" } else { "" }
+                    ),
+                    11,
+                    theme::moss(),
+                ));
+                form_column = form_column.push(space().height(Length::Fixed(4.0)));
+                let input = text_input(field.placeholder.as_deref().unwrap_or(""), value)
+                    .on_input({
+                        let name = field.name.clone();
+                        move |value| Message::AccountFieldChanged {
+                            name: name.clone(),
+                            value,
+                        }
+                    })
+                    .padding(8.0)
+                    .size(13.0)
+                    .font(ui_font())
+                    .style(theme::field)
+                    .width(Length::Fill);
+                form_column = form_column.push(if field.is_secret() {
+                    Element::from(input.secure(true))
+                } else {
+                    Element::from(input)
+                });
+                if let Some(help) = &field.help {
+                    form_column = form_column.push(space().height(Length::Fixed(3.0)));
+                    form_column = form_column.push(label(help.clone(), 10, theme::moss()));
+                }
+                form_column = form_column.push(space().height(Length::Fixed(8.0)));
+            }
+
             if let Some(error) = &self.account_error {
-                form_column = form_column.push(label(error.clone(), 11, theme::DANGER));
+                form_column = form_column.push(label(error.clone(), 11, theme::danger_color()));
                 form_column = form_column.push(space().height(Length::Fixed(6.0)));
             }
             form_column = form_column.push(
-                button(label("Create account", 12, theme::PAPER))
+                button(label("Create account", 12, theme::signal_ink()))
                     .padding(Padding::from([7, 11]))
                     .style(theme::primary)
                     .on_press(Message::SubmitAccount),
@@ -2976,19 +3196,19 @@ impl App {
             body = body.push(space().height(Length::Fixed(18.0)));
         }
 
-        body = body.push(label("Bridge accounts", 11, theme::MOSS));
+        body = body.push(label("Bridge accounts", 11, theme::moss()));
         body = body.push(space().height(Length::Fixed(8.0)));
 
         if self.accounts.is_empty() {
             body = body.push(
                 container(
                     column![
-                        reading("No bridge accounts connected.", 16, theme::INK),
+                        reading("No bridge accounts connected.", 16, theme::ink()),
                         space().height(Length::Fixed(4.0)),
                         label(
                             "Connect a source below. WhatsApp can also be paired from its own screen.",
                             11,
-                            theme::MOSS
+                            theme::moss()
                         ),
                     ]
                     .spacing(0),
@@ -3002,19 +3222,23 @@ impl App {
                 let busy = self.accounts_busy.contains(&account.id);
                 let mut row_content = column![
                     row![
-                        chip(source_short(&account.source), theme::PAPER, theme::SIGNAL),
+                        chip(
+                            source_short(&account.source),
+                            theme::signal_ink(),
+                            theme::signal()
+                        ),
                         gap(6),
-                        medium(account.display_name.clone(), 14, theme::INK),
+                        medium(account.display_name.clone(), 14, theme::ink()),
                         gap(6),
                         label(
                             account.status_label(),
                             11,
                             if account.status == "error" {
-                                theme::DANGER
+                                theme::danger_color()
                             } else if account.is_connected() {
-                                theme::MOSS
+                                theme::moss()
                             } else {
-                                theme::SIGNAL
+                                theme::signal_text()
                             }
                         ),
                         space().width(Length::Fill),
@@ -3025,7 +3249,7 @@ impl App {
                                 .map(|remote| truncate(remote, 18))
                                 .unwrap_or_default(),
                             9,
-                            theme::MOSS
+                            theme::moss()
                         ),
                     ]
                     .align_y(Alignment::Center),
@@ -3033,7 +3257,7 @@ impl App {
                     label(
                         capability_summary(&account.effective_capabilities()),
                         9,
-                        theme::MOSS
+                        theme::moss()
                     ),
                 ]
                 .spacing(0)
@@ -3041,13 +3265,13 @@ impl App {
 
                 if let Some(error) = &account.last_error {
                     row_content = row_content.push(space().height(Length::Fixed(4.0)));
-                    row_content = row_content.push(label(error.clone(), 10, theme::DANGER));
+                    row_content = row_content.push(label(error.clone(), 10, theme::danger_color()));
                 }
 
                 let mut actions = row![].spacing(4).align_y(Alignment::Center);
                 if account.is_connected() {
                     actions = actions.push(
-                        button(label("Stop", 10, theme::MOSS))
+                        button(label("Stop", 10, theme::moss()))
                             .padding(Padding::from([2, 5]))
                             .style(theme::ghost)
                             .on_press(Message::AccountAction {
@@ -3056,7 +3280,7 @@ impl App {
                             }),
                     );
                     actions = actions.push(
-                        button(label("Log out", 10, theme::DANGER))
+                        button(label("Log out", 10, theme::danger_color()))
                             .padding(Padding::from([2, 5]))
                             .style(theme::danger_outline)
                             .on_press(Message::RequestAccountLogout(account.id.clone())),
@@ -3066,7 +3290,7 @@ impl App {
                         button(label(
                             if busy { "Starting…" } else { "Start" },
                             10,
-                            theme::MOSS,
+                            theme::moss(),
                         ))
                         .padding(Padding::from([2, 5]))
                         .style(theme::ghost)
@@ -3077,19 +3301,19 @@ impl App {
                     );
                 }
                 actions = actions.push(
-                    button(label("Rename", 10, theme::MOSS))
+                    button(label("Rename", 10, theme::moss()))
                         .padding(Padding::from([2, 5]))
                         .style(theme::ghost)
                         .on_press(Message::BeginRenameAccount(account.id.clone())),
                 );
                 actions = actions.push(
-                    button(label("View chats", 10, theme::MOSS))
+                    button(label("View chats", 10, theme::moss()))
                         .padding(Padding::from([2, 5]))
                         .style(theme::ghost)
                         .on_press(Message::ViewAccountChats(account.id.clone())),
                 );
                 actions = actions.push(
-                    button(label("Delete", 10, theme::DANGER))
+                    button(label("Delete", 10, theme::danger_color()))
                         .padding(Padding::from([2, 5]))
                         .style(theme::danger_outline)
                         .on_press(Message::RequestAccountDelete(account.id.clone())),
@@ -3118,7 +3342,7 @@ impl App {
                                 .style(theme::field)
                                 .width(Length::Fill),
                             gap(5),
-                            button(label("Save", 10, theme::PAPER))
+                            button(label("Save", 10, theme::signal_ink()))
                                 .padding(Padding::from([4, 7]))
                                 .style(theme::primary)
                                 .on_press(Message::SubmitAccountRename),
@@ -3140,7 +3364,7 @@ impl App {
         body = body.push(space().height(Length::Fixed(10.0)));
         body = body.push(hr());
         body = body.push(space().height(Length::Fixed(16.0)));
-        body = body.push(label("Available sources", 11, theme::MOSS));
+        body = body.push(label("Available sources", 11, theme::moss()));
         body = body.push(space().height(Length::Fixed(8.0)));
 
         for source in &self.sources {
@@ -3151,11 +3375,15 @@ impl App {
                 .filter(|account| account.source == source.id)
                 .count();
             let mut row = row![
-                chip(source_short(&source.id), theme::MOSS, theme::PAPER),
+                chip(
+                    source_short(&source.id),
+                    theme::moss(),
+                    theme::paper_color()
+                ),
                 gap(8),
                 column![
-                    medium(source.display_label(), 14, theme::INK),
-                    label(capability_summary(&caps), 9, theme::MOSS),
+                    medium(source.display_label(), 14, theme::ink()),
+                    label(capability_summary(&caps), 9, theme::moss()),
                 ]
                 .spacing(1)
                 .width(Length::Fill),
@@ -3166,23 +3394,23 @@ impl App {
                         format!("{account_count} account(s)")
                     },
                     9,
-                    theme::MOSS
+                    theme::moss()
                 ),
                 gap(6),
             ]
             .align_y(Alignment::Center);
             if source.id == "whatsapp" {
                 row = row.push(
-                    button(label("Pair WhatsApp", 10, theme::MOSS))
+                    button(label("Pair WhatsApp", 10, theme::moss()))
                         .padding(Padding::from([3, 6]))
                         .style(theme::ghost)
                         .on_press(Message::OpenWhatsApp),
                 );
             } else if source.credential_fields.is_empty() {
-                row = row.push(label("No fields published", 9, theme::MOSS));
+                row = row.push(label("No fields published", 9, theme::moss()));
             } else {
                 row = row.push(
-                    button(label("Connect", 10, theme::PAPER))
+                    button(label("Connect", 10, theme::signal_ink()))
                         .padding(Padding::from([3, 7]))
                         .style(theme::primary)
                         .on_press(Message::BeginConnect(source.id.clone())),
@@ -3195,6 +3423,11 @@ impl App {
                     .style(theme::paper_raised),
             );
             body = body.push(space().height(Length::Fixed(6.0)));
+        }
+
+        if let Some(login) = &self.account_login {
+            body = body.push(space().height(Length::Fixed(12.0)));
+            body = body.push(self.account_login_panel(login));
         }
 
         container(
@@ -3210,6 +3443,184 @@ impl App {
         .height(Length::Fill)
         .style(theme::paper)
         .into()
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Interactive sign-in                                                   */
+    /* --------------------------------------------------------------------- */
+
+    fn account_login_panel(&self, login: &AccountLoginState) -> Element<'static, Message> {
+        let mut panel = column![
+            row![
+                chip("Sign in", theme::signal_ink(), theme::signal()),
+                gap(6),
+                medium(login.display_name.clone(), 16, theme::ink()),
+                gap(6),
+                label(source_label(&login.source), 11, theme::moss()),
+                space().width(Length::Fill),
+                button(label("Cancel", 10, theme::moss()))
+                    .padding(Padding::from([2, 5]))
+                    .style(theme::ghost)
+                    .on_press(Message::CancelLogin),
+            ]
+            .align_y(Alignment::Center),
+            space().height(Length::Fixed(5.0)),
+            label(
+                "The account is saved. Finish sign-in now, or cancel and reconnect later.",
+                10,
+                theme::moss()
+            ),
+            space().height(Length::Fixed(12.0)),
+        ]
+        .spacing(0)
+        .width(Length::Fill);
+
+        if let Some(qr) = &login.qr {
+            let expired = qr.phase == LoginQrPhase::Expired
+                || (qr.phase == LoginQrPhase::Pending && qr.seconds_left() == 0);
+            if qr.phase == LoginQrPhase::Pending && !expired {
+                panel = panel.push(label(
+                    "Scan this with Discord → you → Scan QR code.",
+                    12,
+                    theme::ink(),
+                ));
+                panel = panel.push(space().height(Length::Fixed(8.0)));
+                panel = panel.push(
+                    container(
+                        canvas(QrCanvas {
+                            modules: qr.modules.clone(),
+                            side: qr.side,
+                            reveal: 1.0,
+                        })
+                        .width(Length::Fixed(236.0))
+                        .height(Length::Fixed(236.0)),
+                    )
+                    .padding(12.0)
+                    .style(theme::paper_raised),
+                );
+                panel = panel.push(space().height(Length::Fixed(8.0)));
+                panel = panel.push(label(
+                    format!(
+                        "The code expires in {}s. It is a credential: do not screenshot it.",
+                        qr.seconds_left()
+                    ),
+                    11,
+                    theme::moss(),
+                ));
+                panel = panel.push(space().height(Length::Fixed(4.0)));
+                panel = panel.push(label(format!("Ticket: {}", qr.payload), 9, theme::moss()));
+            }
+            if expired {
+                panel = panel.push(label(
+                    "The code expired before it was scanned.",
+                    12,
+                    theme::ink(),
+                ));
+                panel = panel.push(space().height(Length::Fixed(8.0)));
+                panel = panel.push(
+                    button(label("Get a new code", 12, theme::signal_ink()))
+                        .padding(Padding::from([6, 10]))
+                        .style(theme::primary)
+                        .on_press(Message::QrRefresh),
+                );
+            }
+            if qr.phase == LoginQrPhase::Error {
+                panel = panel.push(label(
+                    qr.detail
+                        .clone()
+                        .unwrap_or_else(|| "The QR sign-in failed.".to_owned()),
+                    11,
+                    theme::danger_color(),
+                ));
+                panel = panel.push(space().height(Length::Fixed(8.0)));
+                panel = panel.push(
+                    button(label("Try again", 12, theme::ink()))
+                        .padding(Padding::from([6, 10]))
+                        .style(theme::secondary)
+                        .on_press(Message::QrRefresh),
+                );
+            }
+        } else {
+            if let Some(detail) = &login.detail {
+                panel = panel.push(label(detail.clone(), 11, theme::ink()));
+                panel = panel.push(space().height(Length::Fixed(6.0)));
+            }
+            if let Some(error) = &login.error {
+                panel = panel.push(label(error.clone(), 11, theme::danger_color()));
+                panel = panel.push(space().height(Length::Fixed(8.0)));
+            }
+
+            match login.phase {
+                LoginPhase::Start | LoginPhase::Error => {
+                    let verb = if login.phase == LoginPhase::Error {
+                        "Try again"
+                    } else {
+                        "Sign in"
+                    };
+                    panel = panel.push(
+                        button(label(verb, 12, theme::signal_ink()))
+                            .padding(Padding::from([7, 11]))
+                            .style(theme::primary)
+                            .on_press(Message::StartLogin),
+                    );
+                }
+                LoginPhase::Code => {
+                    panel = panel.push(label("6-digit login code", 11, theme::moss()));
+                    panel = panel.push(space().height(Length::Fixed(4.0)));
+                    panel = panel.push(
+                        text_input("123456", &login.code)
+                            .on_input(Message::LoginCodeChanged)
+                            .padding(8.0)
+                            .size(13.0)
+                            .font(ui_font())
+                            .style(theme::field)
+                            .width(Length::Fill),
+                    );
+                    panel = panel.push(space().height(Length::Fixed(8.0)));
+                    panel = panel.push(
+                        button(label("Verify code", 12, theme::signal_ink()))
+                            .padding(Padding::from([7, 11]))
+                            .style(theme::primary)
+                            .on_press(Message::SubmitLoginVerify),
+                    );
+                }
+                LoginPhase::Password => {
+                    panel = panel.push(label("Account password", 11, theme::moss()));
+                    panel = panel.push(space().height(Length::Fixed(4.0)));
+                    panel = panel.push(
+                        text_input("", &login.password)
+                            .on_input(Message::LoginPasswordChanged)
+                            .secure(true)
+                            .padding(8.0)
+                            .size(13.0)
+                            .font(ui_font())
+                            .style(theme::field)
+                            .width(Length::Fill),
+                    );
+                    panel = panel.push(space().height(Length::Fixed(8.0)));
+                    panel = panel.push(
+                        button(label("Verify password", 12, theme::signal_ink()))
+                            .padding(Padding::from([7, 11]))
+                            .style(theme::primary)
+                            .on_press(Message::SubmitLoginVerify),
+                    );
+                }
+                LoginPhase::Connected => {
+                    panel = panel.push(label("Sign-in accepted.", 12, theme::ink()));
+                }
+            }
+        }
+
+        if login.busy {
+            panel = panel.push(space().height(Length::Fixed(6.0)));
+            panel = panel.push(label("Working…", 10, theme::moss()));
+        }
+
+        container(panel)
+            .width(Length::Fill)
+            .padding(14.0)
+            .style(theme::paper_raised)
+            .into()
     }
 
     /* --------------------------------------------------------------------- */
@@ -3232,7 +3643,7 @@ impl App {
                        content: Element<'static, Message>|
          -> Element<'static, Message> {
             column![
-                label(title, 11, theme::MOSS),
+                label(title, 11, theme::moss()),
                 space().height(Length::Fixed(8.0)),
                 content,
                 space().height(Length::Fixed(18.0)),
@@ -3244,14 +3655,18 @@ impl App {
         };
 
         let account = column![
-            medium(user.username.clone(), 18, theme::INK),
+            medium(user.username.clone(), 18, theme::ink()),
             space().height(Length::Fixed(4.0)),
-            label(format!("User id · {}", user.id), 10, theme::MOSS),
+            label(format!("User id · {}", user.id), 10, theme::moss()),
             space().height(Length::Fixed(4.0)),
             label(
                 storage_label(user.storage_mode),
                 12,
-                if encrypted { theme::INK } else { theme::SIGNAL }
+                if encrypted {
+                    theme::ink()
+                } else {
+                    theme::signal_text()
+                }
             ),
         ]
         .spacing(0);
@@ -3264,26 +3679,26 @@ impl App {
                     "This account stores messages without encryption. Anyone with access to the server files can read them."
                 },
                 13,
-                theme::INK
+                theme::ink()
             )
             .width(Length::Fill),
             space().height(Length::Fixed(8.0)),
             reading(
                 "This is encryption at rest, not end-to-end encryption. The server holds the key in memory while the vault is unlocked so it can sync with WhatsApp. Locking drops that key.",
                 12,
-                theme::MOSS
+                theme::moss()
             )
             .width(Length::Fill),
             space().height(Length::Fixed(10.0)),
             if encrypted {
                 Element::from(
                     row![
-                        button(label("Lock now", 11, theme::INK))
+                        button(label("Lock now", 11, theme::ink()))
                             .padding(Padding::from([5, 8]))
                             .style(theme::secondary)
                             .on_press(Message::RequestConfirm(Confirm::Lock)),
                         gap(8),
-                        label("The server zeroizes the key immediately.", 11, theme::MOSS),
+                        label("The server zeroizes the key immediately.", 11, theme::moss()),
                     ]
                     .align_y(Alignment::Center),
                 )
@@ -3291,7 +3706,7 @@ impl App {
                 Element::from(label(
                     "Plain mode has no vault key to lock.",
                     11,
-                    theme::MOSS
+                    theme::moss()
                 ))
             },
         ]
@@ -3299,12 +3714,12 @@ impl App {
 
         let motion = row![
             column![
-                medium("Reduce motion", 14, theme::INK),
+                medium("Reduce motion", 14, theme::ink()),
                 space().height(Length::Fixed(3.0)),
                 label(
                     "Arrival fades, drawer slides, and the rail expansion are skipped.",
                     11,
-                    theme::MOSS
+                    theme::moss()
                 ),
             ]
             .spacing(0)
@@ -3316,7 +3731,7 @@ impl App {
         .align_y(Alignment::Center);
 
         let server = column![
-            label("Server URL", 12, theme::MOSS),
+            label("Server URL", 12, theme::moss()),
             space().height(Length::Fixed(6.0)),
             row![
                 text_input("http://127.0.0.1:8080", &self.server_input)
@@ -3327,7 +3742,7 @@ impl App {
                     .style(theme::field)
                     .width(Length::Fill),
                 gap(8),
-                button(label("Use this server", 11, theme::INK))
+                button(label("Use this server", 11, theme::ink()))
                     .padding(Padding::from([7, 10]))
                     .style(theme::secondary)
                     .on_press(Message::SaveSettingsServer),
@@ -3337,7 +3752,7 @@ impl App {
             label(
                 "Changing servers signs you out locally. The cache for this account is kept until you log out.",
                 11,
-                theme::MOSS
+                theme::moss()
             ),
         ]
         .spacing(0);
@@ -3346,11 +3761,11 @@ impl App {
             label(
                 "Logging out clears the local cache and the saved session token. The server keeps your messages according to its own retention rules.",
                 12,
-                theme::MOSS
+                theme::moss()
             )
             .width(Length::Fill),
             space().height(Length::Fixed(10.0)),
-            button(label("Log out", 11, theme::PAPER))
+            button(label("Log out", 11, theme::paper_color()))
                 .padding(Padding::from([7, 11]))
                 .style(theme::danger)
                 .on_press(Message::RequestConfirm(Confirm::Logout)),
@@ -3358,21 +3773,22 @@ impl App {
         .spacing(0);
 
         let body = column![
-            button(label("← Conversation", 10, theme::MOSS))
+            button(label("← Conversation", 10, theme::moss()))
                 .padding(Padding::from([2, 4]))
                 .style(theme::ghost)
                 .on_press(Message::OpenConversation),
             space().height(10),
-            label("Settings", 24, theme::INK),
+            label("Settings", 24, theme::ink()),
             space().height(Length::Fixed(6.0)),
             reading(
-                "Account, storage, preferences, motion, and the machine this client talks to.",
+                "Account, storage, appearance, preferences, motion, and the machine this client talks to.",
                 15,
-                theme::MOSS
+                theme::moss()
             ),
             space().height(Length::Fixed(22.0)),
             section("Account", account.into()),
             section("Storage mode", storage.into()),
+            section("Appearance", self.appearance_section()),
             section("Preferences", self.preferences_section()),
             section("Motion", motion.into()),
             section("Server", server.into()),
@@ -3380,7 +3796,7 @@ impl App {
             label(
                 "Account deletion is not part of phase 1 and is not offered here.",
                 11,
-                theme::MOSS
+                theme::moss()
             ),
         ]
         .spacing(0)
@@ -3394,6 +3810,105 @@ impl App {
         .width(Length::Fill)
         .height(Length::Fill)
         .style(theme::paper)
+        .into()
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Appearance                                                            */
+    /* --------------------------------------------------------------------- */
+
+    fn appearance_section(&self) -> Element<'static, Message> {
+        let dark = self.config.appearance_dark;
+
+        let swatch = |color: Color| -> Element<'static, Message> {
+            container(space())
+                .width(Length::Fixed(14.0))
+                .height(Length::Fixed(14.0))
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(color.into()),
+                    border: iced::Border::default()
+                        .color(theme::rule_strong())
+                        .width(1)
+                        .rounded(3),
+                    ..iced::widget::container::Style::default()
+                })
+                .into()
+        };
+
+        let mut modes = column![].spacing(8);
+        for mode in theme::AppearanceMode::ALL {
+            let selected = self.config.appearance == mode;
+            let palette = theme::palette_for(mode, dark);
+            let preview = row![
+                swatch(palette.paper),
+                swatch(palette.signal),
+                swatch(palette.bubble_in),
+                swatch(palette.bubble_out),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center);
+
+            modes = modes.push(
+                button(
+                    row![
+                        column![
+                            medium(theme::mode_label(mode), 14, theme::ink()),
+                            space().height(Length::Fixed(3.0)),
+                            label(theme::mode_note(mode), 10, theme::moss())
+                                .width(Length::Fill)
+                                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                        ]
+                        .spacing(0)
+                        .width(Length::Fill),
+                        preview,
+                        gap(8),
+                        if selected {
+                            Element::from(label("Selected", 10, theme::signal_text()))
+                        } else {
+                            Element::from(label("Choose", 10, theme::moss()))
+                        },
+                    ]
+                    .align_y(Alignment::Center)
+                    .spacing(8),
+                )
+                .width(Length::Fill)
+                .padding(Padding::from([8, 10]))
+                .style(theme::choice(selected))
+                .on_press(Message::SetAppearance(mode)),
+            );
+        }
+
+        let variant = row![
+            column![
+                medium("Dark palette", 14, theme::ink()),
+                space().height(Length::Fixed(3.0)),
+                label(
+                    "Off uses the light desktop theme of the same app.",
+                    11,
+                    theme::moss()
+                ),
+            ]
+            .spacing(0)
+            .width(Length::Fill),
+            toggler(dark)
+                .on_toggle(Message::SetAppearanceDark)
+                .style(theme::toggler_style),
+        ]
+        .align_y(Alignment::Center);
+
+        column![
+            reading(
+                "The shell borrows the palette of the desktop client you already use. Only colours and contrast are mirrored — no logos, wordmarks or artwork.",
+                12,
+                theme::moss()
+            )
+            .width(Length::Fill),
+            space().height(Length::Fixed(10.0)),
+            modes,
+            space().height(Length::Fixed(10.0)),
+            variant,
+        ]
+        .spacing(0)
         .into()
     }
 
@@ -3426,7 +3941,7 @@ impl App {
                      rows: Vec<Element<'static, Message>>|
          -> Element<'static, Message> {
             column![
-                label(title, 10, theme::MOSS),
+                label(title, 10, theme::moss()),
                 space().height(Length::Fixed(7.0)),
                 column(rows).spacing(12),
                 space().height(Length::Fixed(16.0)),
@@ -3576,7 +4091,12 @@ impl App {
                 ),
                 pref_toggle(
                     "Sound",
-                    "Play a quiet tone for new messages.".to_owned(),
+                    if crate::sound::AVAILABLE {
+                        "Play a short chime when a message arrives in another conversation."
+                    } else {
+                        "This build has no audio backend, so nothing will play. Rebuild with --features sound to enable the chime."
+                    }
+                    .to_owned(),
                     "notifications.sound",
                     boolean("notifications.sound"),
                     true,
@@ -3623,25 +4143,25 @@ impl App {
             reading(
                 "Preferences are stored on your account, so they follow you to another machine.",
                 13,
-                theme::MOSS
+                theme::moss()
             )
             .width(Length::Fill),
             space().height(Length::Fixed(6.0)),
             label(
                 "Rows marked 0.5.0 are saved now; this build does not apply them yet.",
                 11,
-                theme::MOSS
+                theme::moss()
             ),
             space().height(Length::Fixed(12.0)),
         ]
         .spacing(0);
 
         if self.preferences_loading {
-            body = body.push(label("Reading preferences…", 11, theme::MOSS));
+            body = body.push(label("Reading preferences…", 11, theme::moss()));
             body = body.push(space().height(Length::Fixed(8.0)));
         }
         if let Some(error) = &self.preferences_error {
-            body = body.push(label(error.clone(), 11, theme::DANGER));
+            body = body.push(label(error.clone(), 11, theme::danger_color()));
             body = body.push(space().height(Length::Fixed(8.0)));
         }
 
@@ -3660,17 +4180,17 @@ impl App {
 
     fn saved_view(&self) -> Element<'_, Message> {
         let mut body = column![
-            button(label("← Conversation", 10, theme::MOSS))
+            button(label("← Conversation", 10, theme::moss()))
                 .padding(Padding::from([2, 4]))
                 .style(theme::ghost)
                 .on_press(Message::OpenConversation),
             space().height(10),
-            label("Saved", 24, theme::INK),
+            label("Saved", 24, theme::ink()),
             space().height(Length::Fixed(6.0)),
             reading(
                 "Messages you keep for later, across every source. Saving is local to your ppipac server and never tells the other network.",
                 15,
-                theme::MOSS
+                theme::moss()
             )
             .width(Length::Fill),
             space().height(Length::Fixed(10.0)),
@@ -3689,7 +4209,7 @@ impl App {
                     )
                 },
                 11,
-                theme::MOSS
+                theme::moss()
             ),
             space().height(Length::Fixed(16.0)),
             hr(),
@@ -3701,11 +4221,11 @@ impl App {
         if let Some(error) = &self.saved_error {
             body = body.push(
                 column![
-                    medium("Saved messages could not load.", 16, theme::INK),
+                    medium("Saved messages could not load.", 16, theme::ink()),
                     space().height(Length::Fixed(4.0)),
-                    label(error.clone(), 11, theme::MOSS),
+                    label(error.clone(), 11, theme::moss()),
                     space().height(Length::Fixed(10.0)),
-                    button(label("Try again", 11, theme::INK))
+                    button(label("Try again", 11, theme::ink()))
                         .padding(Padding::from([5, 9]))
                         .style(theme::secondary)
                         .on_press(Message::OpenSaved),
@@ -3713,20 +4233,20 @@ impl App {
                 .spacing(0),
             );
         } else if self.saved_loading && self.saved_messages.is_empty() {
-            body = body.push(label("Reading saved messages…", 12, theme::MOSS));
+            body = body.push(label("Reading saved messages…", 12, theme::moss()));
         } else if self.saved_messages.is_empty() {
             body = body.push(
                 column![
-                    reading("Nothing saved yet.", 18, theme::INK),
+                    reading("Nothing saved yet.", 18, theme::ink()),
                     space().height(Length::Fixed(6.0)),
                     label(
                         "Open a conversation, use the message menu, and choose Star. Saved items then appear here with a jump back to their conversation.",
                         12,
-                        theme::MOSS
+                        theme::moss()
                     )
                     .width(Length::Fill),
                     space().height(Length::Fixed(12.0)),
-                    button(label("Refresh", 11, theme::INK))
+                    button(label("Refresh", 11, theme::ink()))
                         .padding(Padding::from([5, 9]))
                         .style(theme::secondary)
                         .on_press(Message::OpenSaved),
@@ -3766,23 +4286,23 @@ impl App {
                 let removing = self.saved_removing.as_deref() == Some(message.id.as_str());
 
                 let mut header = row![
-                    chip(source_short(&source), theme::MOSS, theme::PAPER),
-                    button(label(truncate(&title, 48), 13, theme::INK))
+                    chip(source_short(&source), theme::moss(), theme::paper_color()),
+                    button(label(truncate(&title, 48), 13, theme::ink()))
                         .padding(Padding::from([2, 3]))
                         .style(theme::ghost)
                         .on_press(Message::SelectChat(message.chat_id.clone())),
-                    label(format!("· {sender}"), 10, theme::MOSS),
+                    label(format!("· {sender}"), 10, theme::moss()),
                     space().width(Length::Fill),
-                    label(time, 10, theme::MOSS),
+                    label(time, 10, theme::moss()),
                 ]
                 .align_y(Alignment::Center)
                 .spacing(6);
 
                 header = if removing {
-                    header.push(label("Removing…", 10, theme::MOSS))
+                    header.push(label("Removing…", 10, theme::moss()))
                 } else {
                     header.push(
-                        button(label("★ Saved", 10, theme::SIGNAL))
+                        button(label("★ Saved", 10, theme::signal_text()))
                             .padding(Padding::from([2, 4]))
                             .style(theme::ghost)
                             .on_press(Message::RemoveSaved(message.id.clone())),
@@ -3795,7 +4315,7 @@ impl App {
                     text(snippet)
                         .size(13.0)
                         .font(ui_font())
-                        .color(theme::INK)
+                        .color(theme::ink())
                         .width(Length::Fill)
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                 ]
@@ -3803,14 +4323,18 @@ impl App {
                 .width(Length::Fill);
 
                 if let Some(poll) = &message.poll {
-                    entry = entry.push(label(format!("Poll · {}", poll.question), 10, theme::MOSS));
+                    entry = entry.push(label(
+                        format!("Poll · {}", poll.question),
+                        10,
+                        theme::moss(),
+                    ));
                 }
                 if let Some(media) = &message.media {
                     if !message.deleted {
                         entry = entry.push(label(
                             format!("{} attachment", media.kind),
                             10,
-                            theme::MOSS,
+                            theme::moss(),
                         ));
                     }
                 }
@@ -3837,7 +4361,7 @@ impl App {
                                 "Load older saved messages"
                             },
                             11,
-                            theme::INK
+                            theme::ink()
                         ))
                         .padding(Padding::from([5, 9]))
                         .style(theme::secondary)
@@ -3887,32 +4411,32 @@ impl App {
             .is_none_or(|user| user.storage_mode == StorageMode::Encrypted);
 
         let identity = column![
-            container(label(initials(&name), 16, theme::PAPER))
+            container(label(initials(&name), 16, theme::spine_ink()))
                 .width(Length::Fixed(44.0))
                 .height(Length::Fixed(44.0))
                 .center_x(Length::Fill)
                 .center_y(Length::Fill)
                 .style(|_theme| iced::widget::container::Style {
-                    background: Some(theme::SPINE.into()),
+                    background: Some(theme::spine_bg().into()),
                     border: iced::Border::default().rounded(2),
                     ..iced::widget::container::Style::default()
                 }),
             space().height(Length::Fixed(10.0)),
-            medium(name.clone(), 17, theme::INK),
+            medium(name.clone(), 17, theme::ink()),
             if phone.is_empty() {
                 Element::from(space().height(Length::Fixed(0.0)))
             } else {
-                Element::from(label(phone, 11, theme::MOSS))
+                Element::from(label(phone, 11, theme::moss()))
             },
             space().height(Length::Fixed(5.0)),
-            label(source_label(&chat.source), 11, theme::MOSS),
+            label(source_label(&chat.source), 11, theme::moss()),
             if let Some(account) = self.account_for(chat.account_id.as_deref()) {
-                Element::from(label(account.display_name.clone(), 11, theme::MOSS))
+                Element::from(label(account.display_name.clone(), 11, theme::moss()))
             } else {
                 Element::from(space().height(Length::Fixed(0.0)))
             },
             if let Some(seconds) = chat.disappearing_seconds {
-                Element::from(label(disappearing_label(seconds), 11, theme::SIGNAL))
+                Element::from(label(disappearing_label(seconds), 11, theme::signal_text()))
             } else {
                 Element::from(space().height(Length::Fixed(0.0)))
             },
@@ -3920,13 +4444,13 @@ impl App {
             label(
                 capability_summary(&self.capabilities_for_chat(chat)),
                 9,
-                theme::MOSS
+                theme::moss()
             ),
         ]
         .spacing(0);
 
         let vault = column![
-            label("Vault", 11, theme::MOSS),
+            label("Vault", 11, theme::moss()),
             space().height(Length::Fixed(4.0)),
             medium(
                 if !encrypted {
@@ -3937,7 +4461,7 @@ impl App {
                     "Encrypted · locked"
                 },
                 14,
-                theme::INK
+                theme::ink()
             ),
             space().height(Length::Fixed(4.0)),
             label(
@@ -3947,13 +4471,13 @@ impl App {
                     "Messages are stored without encryption on this server."
                 },
                 11,
-                theme::MOSS
+                theme::moss()
             ),
         ]
         .spacing(0);
 
         let mut body = column![
-            label("Conversation", 11, theme::MOSS),
+            label("Conversation", 11, theme::moss()),
             space().height(Length::Fixed(14.0)),
             identity,
             space().height(Length::Fixed(20.0)),
@@ -3963,16 +4487,16 @@ impl App {
             space().height(Length::Fixed(16.0)),
             hr(),
             space().height(Length::Fixed(16.0)),
-            label(format!("{} unread", chat.unread_count), 11, theme::MOSS),
+            label(format!("{} unread", chat.unread_count), 11, theme::moss()),
             space().height(Length::Fixed(8.0)),
-            button(label("Copy chat title", 11, theme::MOSS))
+            button(label("Copy chat title", 11, theme::moss()))
                 .padding(Padding::from([3, 5]))
                 .style(theme::ghost)
                 .on_press(Message::CopyText(chat.title.clone())),
             space().height(Length::Fixed(14.0)),
             hr(),
             space().height(Length::Fixed(14.0)),
-            label("Local organisation", 11, theme::MOSS),
+            label("Local organisation", 11, theme::moss()),
             space().height(Length::Fixed(6.0)),
             {
                 let meta = self.chat_meta_for(&chat.id);
@@ -3996,19 +4520,10 @@ impl App {
                                 },
                                 meta.archived,
                             ),
-                            gap(4),
-                            toggle_action(
-                                if meta.muted { "Muted" } else { "Mute" },
-                                Message::ToggleChatMeta {
-                                    chat_id: chat.id.clone(),
-                                    action: ChatMetaAction::Mute,
-                                },
-                                meta.muted,
-                            ),
                         ]
                         .align_y(Alignment::Center),
                         space().height(Length::Fixed(6.0)),
-                        label("Labels (comma separated, local only)", 10, theme::MOSS),
+                        label("Labels (comma separated, local only)", 10, theme::moss()),
                         space().height(Length::Fixed(4.0)),
                         row![
                             text_input("family, work", &self.labels_input)
@@ -4020,14 +4535,14 @@ impl App {
                                 .style(theme::field)
                                 .width(Length::Fill),
                             gap(4),
-                            button(label("Save", 10, theme::PAPER))
+                            button(label("Save", 10, theme::signal_ink()))
                                 .padding(Padding::from([4, 7]))
                                 .style(theme::primary)
                                 .on_press(Message::SaveLabels),
                         ]
                         .align_y(Alignment::Center),
                         space().height(Length::Fixed(8.0)),
-                        button(label("Export conversation JSON", 10, theme::MOSS))
+                        button(label("Export conversation JSON", 10, theme::moss()))
                             .padding(Padding::from([3, 5]))
                             .style(theme::ghost)
                             .on_press(Message::ExportConversation),
@@ -4038,23 +4553,23 @@ impl App {
             space().height(Length::Fixed(22.0)),
             hr(),
             space().height(Length::Fixed(16.0)),
-            label("Danger zone", 11, theme::DANGER),
+            label("Danger zone", 11, theme::danger_color()),
             space().height(Length::Fixed(6.0)),
             label(
                 "Logging out clears this device’s cache and session.",
                 11,
-                theme::MOSS
+                theme::moss()
             ),
             space().height(Length::Fixed(10.0)),
             if encrypted {
                 Element::from(
                     row![
-                        button(label("Lock now", 11, theme::INK))
+                        button(label("Lock now", 11, theme::ink()))
                             .padding(Padding::from([5, 8]))
                             .style(theme::secondary)
                             .on_press(Message::RequestConfirm(Confirm::Lock)),
                         gap(6),
-                        button(label("Log out", 11, theme::DANGER))
+                        button(label("Log out", 11, theme::danger_color()))
                             .padding(Padding::from([5, 8]))
                             .style(theme::danger_outline)
                             .on_press(Message::RequestConfirm(Confirm::Logout)),
@@ -4063,7 +4578,7 @@ impl App {
                 )
             } else {
                 Element::from(
-                    button(label("Log out", 11, theme::DANGER))
+                    button(label("Log out", 11, theme::danger_color()))
                         .padding(Padding::from([5, 8]))
                         .style(theme::danger_outline)
                         .on_press(Message::RequestConfirm(Confirm::Logout)),
@@ -4074,7 +4589,7 @@ impl App {
 
         body = body.push(space().height(Length::Fill));
         body = body.push(
-            button(label("Close details", 10, theme::MOSS))
+            button(label("Close details", 10, theme::moss()))
                 .padding(Padding::from([3, 5]))
                 .style(theme::ghost)
                 .on_press(Message::ToggleDetails),
@@ -4088,8 +4603,8 @@ impl App {
         .width(Length::Fixed(width))
         .height(Length::Fill)
         .style(|_theme| iced::widget::container::Style {
-            background: Some(theme::PAPER_RAISED.into()),
-            border: iced::Border::default().color(theme::RULE).width(1.0),
+            background: Some(theme::raised_color().into()),
+            border: iced::Border::default().color(theme::rule()).width(1.0),
             ..iced::widget::container::Style::default()
         })
         .into()
@@ -4104,9 +4619,9 @@ impl App {
             return space().into();
         };
         let (background, foreground) = match toast.tone {
-            ToastTone::Info => (theme::INK, theme::PAPER),
-            ToastTone::Success => (theme::SPINE, theme::SPINE_INK),
-            ToastTone::Error => (theme::DANGER, theme::PAPER),
+            ToastTone::Info => (theme::ink(), theme::paper_color()),
+            ToastTone::Success => (theme::spine_bg(), theme::spine_ink()),
+            ToastTone::Error => (theme::danger_color(), theme::paper_color()),
         };
         container(
             container(
@@ -4199,7 +4714,7 @@ impl App {
         match confirm {
             Confirm::Reveal { .. } => {
                 actions = actions.push(
-                    button(label("Reveal", 12, theme::PAPER))
+                    button(label("Reveal", 12, theme::signal_ink()))
                         .padding(Padding::from([7, 11]))
                         .style(theme::primary)
                         .on_press(Message::ConfirmAction),
@@ -4207,7 +4722,7 @@ impl App {
             }
             Confirm::DeleteMessage { message_id, .. } => {
                 actions = actions.push(
-                    button(label("Delete for me", 11, theme::INK))
+                    button(label("Delete for me", 11, theme::ink()))
                         .padding(Padding::from([7, 10]))
                         .style(theme::secondary)
                         .on_press(Message::DeleteMessage {
@@ -4216,7 +4731,7 @@ impl App {
                         }),
                 );
                 actions = actions.push(
-                    button(label("Delete for everyone", 11, theme::PAPER))
+                    button(label("Delete for everyone", 11, theme::paper_color()))
                         .padding(Padding::from([7, 10]))
                         .style(theme::danger)
                         .on_press(Message::DeleteMessage {
@@ -4227,7 +4742,7 @@ impl App {
             }
             _ => {
                 actions = actions.push(
-                    button(label("Confirm", 12, theme::PAPER))
+                    button(label("Confirm", 12, theme::signal_ink()))
                         .padding(Padding::from([7, 11]))
                         .style(theme::primary)
                         .on_press(Message::ConfirmAction),
@@ -4236,7 +4751,7 @@ impl App {
         }
 
         actions = actions.push(
-            button(label("Cancel", 12, theme::MOSS))
+            button(label("Cancel", 12, theme::moss()))
                 .padding(Padding::from([7, 10]))
                 .style(theme::ghost)
                 .on_press(Message::CancelConfirm),
@@ -4244,9 +4759,9 @@ impl App {
 
         let dialog = container(
             column![
-                label(title, 19, theme::INK),
+                label(title, 19, theme::ink()),
                 space().height(Length::Fixed(8.0)),
-                reading(body, 13, theme::MOSS)
+                reading(body, 13, theme::moss())
                     .width(Length::Fill)
                     .line_height(1.5),
                 space().height(Length::Fixed(18.0)),
@@ -4257,13 +4772,13 @@ impl App {
         .width(Length::Fixed(430.0))
         .padding(Padding::from([22, 24]))
         .style(|_theme| iced::widget::container::Style {
-            background: Some(theme::PAPER_RAISED.into()),
+            background: Some(theme::raised_color().into()),
             border: iced::Border::default()
-                .color(theme::EDGE)
+                .color(theme::edge())
                 .width(1.0)
                 .rounded(2),
             shadow: iced::Shadow {
-                color: Color::from_rgba8(0x16, 0x24, 0x1B, 0.18),
+                color: Color::from_rgba8(0, 0, 0, 0.18),
                 offset: iced::Vector::new(0.0, 8.0),
                 blur_radius: 24.0,
             },
@@ -4277,7 +4792,7 @@ impl App {
                 .center_x(Length::Fill)
                 .center_y(Length::Fill)
                 .style(|_theme| iced::widget::container::Style {
-                    background: Some(Color::from_rgba8(0x16, 0x24, 0x1B, 0.34).into()),
+                    background: Some(Color::from_rgba8(0, 0, 0, 0.34).into()),
                     ..iced::widget::container::Style::default()
                 }),
         )
@@ -4296,13 +4811,17 @@ fn source_rail_button(
     connected: bool,
     message: Message,
 ) -> Element<'static, Message> {
-    let color = if active { theme::SIGNAL } else { theme::MOSS };
+    let color = if active {
+        theme::signal_text()
+    } else {
+        theme::moss()
+    };
     let mut content = column![
         medium(short, 10, color),
         space().height(Length::Fixed(2.0)),
         label(label_text, 8, color),
         if unread > 0 {
-            Element::from(label(format!("{unread}"), 8, theme::SIGNAL))
+            Element::from(label(format!("{unread}"), 8, theme::signal_text()))
         } else {
             Element::from(space().height(Length::Fixed(0.0)))
         },
@@ -4311,9 +4830,9 @@ fn source_rail_button(
     .width(Length::Fill)
     .align_x(Alignment::Center);
     content = content.push(if connected {
-        glyph("●", theme::MOSS)
+        glyph("●", theme::moss())
     } else {
-        glyph("○", theme::SPINE_SOFT)
+        glyph("○", theme::spine_soft())
     });
     button(content)
         .width(Length::Fill)
@@ -4331,7 +4850,11 @@ fn toggle_action(
     button(label(
         label_text,
         10,
-        if active { theme::SIGNAL } else { theme::MOSS },
+        if active {
+            theme::signal_text()
+        } else {
+            theme::moss()
+        },
     ))
     .padding(Padding::from([3, 6]))
     .style(theme::choice(active))
@@ -4443,7 +4966,7 @@ fn primary_action(
     message: Message,
     enabled: bool,
 ) -> Element<'static, Message> {
-    button(label(label_text, 13, theme::PAPER))
+    button(label(label_text, 13, theme::signal_ink()))
         .padding(Padding::from([9, 14]))
         .style(theme::primary)
         .on_press_maybe(if enabled { Some(message) } else { None })
@@ -4454,7 +4977,7 @@ fn error_line(error: Option<&str>) -> Element<'static, Message> {
     if let Some(error) = error {
         column![
             space().height(Length::Fixed(12.0)),
-            label(error.to_owned(), 11, theme::DANGER)
+            label(error.to_owned(), 11, theme::danger_color())
         ]
         .into()
     } else {
@@ -4497,9 +5020,9 @@ fn pref_toggle(
     }
     row![
         column![
-            medium(title, 14, theme::INK),
+            medium(title, 14, theme::ink()),
             space().height(Length::Fixed(3.0)),
-            label(note, 11, theme::MOSS),
+            label(note, 11, theme::moss()),
         ]
         .spacing(0)
         .width(Length::Fill),
@@ -4515,9 +5038,9 @@ fn pref_segmented(
     buttons: Vec<Element<'static, Message>>,
 ) -> Element<'static, Message> {
     column![
-        medium(title, 14, theme::INK),
+        medium(title, 14, theme::ink()),
         space().height(Length::Fixed(3.0)),
-        label(note, 11, theme::MOSS),
+        label(note, 11, theme::moss()),
         space().height(Length::Fixed(8.0)),
         row(buttons).spacing(6),
     ]
@@ -4550,7 +5073,11 @@ fn pref_choices(
             let control = button(label(
                 *text,
                 11,
-                if active { theme::PAPER } else { theme::MOSS },
+                if active {
+                    theme::paper_color()
+                } else {
+                    theme::moss()
+                },
             ))
             .padding(Padding::from([4, 9]))
             .style(segmented_style(active));
@@ -4600,7 +5127,11 @@ fn pref_minutes(
             let control = button(label(
                 *text,
                 11,
-                if active { theme::PAPER } else { theme::MOSS },
+                if active {
+                    theme::paper_color()
+                } else {
+                    theme::moss()
+                },
             ))
             .padding(Padding::from([4, 9]))
             .style(segmented_style(active));
@@ -4630,23 +5161,30 @@ fn storage_choice(
     button(
         row![column![
             row![
-                glyph(mark, if selected { theme::SIGNAL } else { theme::MOSS }),
+                glyph(
+                    mark,
+                    if selected {
+                        theme::signal_text()
+                    } else {
+                        theme::moss()
+                    }
+                ),
                 gap(7),
-                medium(title, 13, theme::INK),
+                medium(title, 13, theme::ink()),
                 if encrypted {
                     Element::from(gap(6))
                 } else {
                     Element::from(space().width(Length::Fixed(0.0)))
                 },
                 if encrypted {
-                    Element::from(label("recommended", 9, theme::MOSS))
+                    Element::from(label("recommended", 9, theme::moss()))
                 } else {
                     Element::from(space().width(Length::Fixed(0.0)))
                 },
             ]
             .align_y(Alignment::Center),
             space().height(Length::Fixed(5.0)),
-            label(description, 11, theme::MOSS).width(Length::Fill),
+            label(description, 11, theme::moss()).width(Length::Fill),
         ]
         .spacing(0)
         .width(Length::Fill),]
@@ -4665,7 +5203,11 @@ fn filter_button(
     current: Filter,
 ) -> Element<'static, Message> {
     let active = filter == current;
-    let color = if active { theme::SIGNAL } else { theme::MOSS };
+    let color = if active {
+        theme::signal_text()
+    } else {
+        theme::moss()
+    };
     button(label(value, 11, color))
         .padding(Padding::from([3, 6]))
         .style(theme::ghost)
@@ -4682,10 +5224,10 @@ fn circuit(
 ) -> Element<'static, Message> {
     let content: Element<'static, Message> = if expanded {
         column![
-            row![glyph_element, gap(7), label(state, 11, theme::SPINE_INK),]
+            row![glyph_element, gap(7), label(state, 11, theme::spine_ink()),]
                 .align_y(Alignment::Center),
             space().height(Length::Fixed(2.0)),
-            label(label_text, 9, theme::SPINE_SOFT),
+            label(label_text, 9, theme::spine_soft()),
         ]
         .spacing(0)
         .into()
@@ -4695,7 +5237,7 @@ fn circuit(
                 .width(Length::Fill)
                 .center_x(Length::Fill),
             space().height(Length::Fixed(2.0)),
-            container(label(state, 8, theme::SPINE_SOFT))
+            container(label(state, 8, theme::spine_soft()))
                 .width(Length::Fill)
                 .center_x(Length::Fill),
         ]
@@ -4715,7 +5257,7 @@ fn day_separator(value: &str) -> Element<'static, Message> {
     container(
         row![
             rule::horizontal(1).style(theme::rule_line),
-            container(label(format_day(value), 10, theme::MOSS)).padding(Padding::from([0, 10])),
+            container(label(format_day(value), 10, theme::moss())).padding(Padding::from([0, 10])),
             rule::horizontal(1).style(theme::rule_line),
         ]
         .align_y(Alignment::Center),
@@ -4729,17 +5271,17 @@ fn deleted_placeholder(message_id: &str) -> Element<'static, Message> {
     container(
         row![
             column![
-                medium("Message deleted", 12, theme::INK),
+                medium("Message deleted", 12, theme::ink()),
                 space().height(Length::Fixed(3.0)),
                 label(
                     "The content is hidden. The owner can reveal the archived copy.",
                     11,
-                    theme::MOSS
+                    theme::moss()
                 ),
             ]
             .spacing(0)
             .width(Length::Fill),
-            button(label("Reveal", 11, theme::INK))
+            button(label("Reveal", 11, theme::ink()))
                 .padding(Padding::from([4, 8]))
                 .style(theme::secondary)
                 .on_press(Message::RequestConfirm(Confirm::Reveal {
@@ -4753,9 +5295,9 @@ fn deleted_placeholder(message_id: &str) -> Element<'static, Message> {
     .padding(10.0)
     .width(Length::Fill)
     .style(|_theme| iced::widget::container::Style {
-        background: Some(theme::PAPER.into()),
+        background: Some(theme::paper_color().into()),
         border: iced::Border::default()
-            .color(theme::RULE)
+            .color(theme::rule())
             .width(1.0)
             .rounded(2),
         ..iced::widget::container::Style::default()
@@ -4771,17 +5313,17 @@ fn view_once_placeholder(message_id: &str, media: Option<&MediaRef>) -> Element<
     container(
         row![
             column![
-                medium(format!("View once · {kind}"), 12, theme::INK),
+                medium(format!("View once · {kind}"), 12, theme::ink()),
                 space().height(Length::Fixed(3.0)),
                 label(
                     "Opening records the view. The media is then served once; after that it becomes an archived copy you can reveal.",
                     11,
-                    theme::MOSS
+                    theme::moss()
                 ),
             ]
             .spacing(0)
             .width(Length::Fill),
-            button(label("Open once", 11, theme::INK))
+            button(label("Open once", 11, theme::ink()))
                 .padding(Padding::from([5, 9]))
                 .style(theme::secondary)
                 .on_press(Message::OpenOnce {
@@ -4795,8 +5337,8 @@ fn view_once_placeholder(message_id: &str, media: Option<&MediaRef>) -> Element<
     .padding(10.0)
     .width(Length::Fill)
     .style(|_theme| iced::widget::container::Style {
-        background: Some(theme::PAPER.into()),
-        border: iced::Border::default().color(theme::RULE).width(1.0).rounded(2),
+        background: Some(theme::paper_color().into()),
+        border: iced::Border::default().color(theme::rule()).width(1.0).rounded(2),
         ..iced::widget::container::Style::default()
     })
     .into()
@@ -4806,17 +5348,17 @@ fn opened_placeholder(message_id: &str) -> Element<'static, Message> {
     container(
         row![
             column![
-                medium("Opened once", 12, theme::INK),
+                medium("Opened once", 12, theme::ink()),
                 space().height(Length::Fixed(3.0)),
                 label(
                     "This view-once media was already opened. Revealing keeps the archived copy in your history.",
                     11,
-                    theme::MOSS
+                    theme::moss()
                 ),
             ]
             .spacing(0)
             .width(Length::Fill),
-            button(label("Reveal archive", 11, theme::INK))
+            button(label("Reveal archive", 11, theme::ink()))
                 .padding(Padding::from([4, 8]))
                 .style(theme::secondary)
                 .on_press(Message::RequestConfirm(Confirm::Reveal {
@@ -4830,8 +5372,8 @@ fn opened_placeholder(message_id: &str) -> Element<'static, Message> {
     .padding(10.0)
     .width(Length::Fill)
     .style(|_theme| iced::widget::container::Style {
-        background: Some(theme::PAPER.into()),
-        border: iced::Border::default().color(theme::RULE).width(1.0).rounded(2),
+        background: Some(theme::paper_color().into()),
+        border: iced::Border::default().color(theme::rule()).width(1.0).rounded(2),
         ..iced::widget::container::Style::default()
     })
     .into()
@@ -4853,15 +5395,15 @@ fn media_placeholder(media: &MediaRef) -> Element<'static, Message> {
             medium(
                 format!("{kind} · {}", format_size(media.size_bytes)),
                 12,
-                theme::INK
+                theme::ink()
             ),
             space().height(Length::Fixed(4.0)),
-            label(name, 11, theme::MOSS),
+            label(name, 11, theme::moss()),
             space().height(Length::Fixed(6.0)),
             label(
                 "Saved encrypted on the server. This client shows a placeholder.",
                 10,
-                theme::MOSS
+                theme::moss()
             ),
         ]
         .spacing(0),
@@ -4869,9 +5411,9 @@ fn media_placeholder(media: &MediaRef) -> Element<'static, Message> {
     .padding(12.0)
     .width(Length::Fixed(380.0))
     .style(|_theme| iced::widget::container::Style {
-        background: Some(theme::PAPER.into()),
+        background: Some(theme::paper_color().into()),
         border: iced::Border::default()
-            .color(theme::RULE)
+            .color(theme::rule())
             .width(1.0)
             .rounded(2),
         ..iced::widget::container::Style::default()

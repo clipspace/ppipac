@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import QRCode from "react-qr-code";
 
 import { ConnectionState } from "@/components/connection-state";
 import { SourceBadge } from "@/components/source-badge";
@@ -20,14 +21,28 @@ import {
   accountNeedsStart,
   accountSecondaryLabel,
   credentialFieldId,
+  defaultSignInMode,
   fieldsForMode,
   initialCredentialValues,
+  qrLoginCredentials,
   requiresRiskAcknowledgement,
+  showsModeSelector,
   supportsInteractiveLogin,
+  supportsQrLogin,
   supportsUserMode,
+  validateAccountDisplayName,
   validateAccountForm,
   type AccountFormErrors,
 } from "@/lib/account-form";
+import {
+  applyQrStart,
+  applyQrStatus,
+  EMPTY_QR_FLOW,
+  qrCountdown,
+  qrKeepsPolling,
+  qrSecondsLeft,
+  type AccountQrFlow,
+} from "@/lib/account-qr";
 import {
   applyLoginResult,
   EMPTY_LOGIN_FLOW,
@@ -505,12 +520,18 @@ function ConnectDialog({
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [loginPhone, setLoginPhone] = useState("");
+  const [qrAccount, setQrAccount] = useState<BridgeAccount | null>(null);
+  const [qrFlow, setQrFlow] = useState<AccountQrFlow>(EMPTY_QR_FLOW);
+  const [qrBusy, setQrBusy] = useState(false);
+  const [qrError, setQrError] = useState<string | null>(null);
+  const [qrNow, setQrNow] = useState(() => Date.now());
+  const qrCompleted = useRef(false);
 
   useEffect(() => {
     if (!source) return;
     setDisplayName(source.label);
     setValues(initialCredentialValues(source));
-    setMode("bot");
+    setMode(defaultSignInMode(source));
     setRiskAccepted(false);
     setErrors({});
     setFormError(null);
@@ -522,14 +543,66 @@ function ConnectDialog({
     setLoginBusy(false);
     setLoginError(null);
     setLoginPhone("");
+    setQrAccount(null);
+    setQrFlow(EMPTY_QR_FLOW);
+    setQrBusy(false);
+    setQrError(null);
+    qrCompleted.current = false;
   }, [source]);
+
+  const qrAccountId = qrAccount?.id ?? null;
+  const qrPhase = qrFlow.phase;
+
+  // Poll the ticket every couple of seconds; the server owns the session.
+  useEffect(() => {
+    if (!qrAccountId || !qrKeepsPolling(qrFlow)) return;
+    let cancelled = false;
+    const tick = async () => {
+      try {
+        const status = await api.accountLoginQr(qrAccountId);
+        if (cancelled) return;
+        setQrFlow((flow) => applyQrStatus(flow, status));
+      } catch (cause) {
+        if (cancelled) return;
+        setQrFlow((flow) => ({
+          ...flow,
+          phase: "error",
+          error: errorMessage(cause),
+        }));
+      }
+    };
+    const timer = window.setInterval(() => void tick(), 2500);
+    void tick();
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [qrAccountId, qrPhase]);
+
+  // The ticket stops being useful when the countdown runs out; keep the clock
+  // honest without waiting for the next poll.
+  useEffect(() => {
+    if (qrPhase !== "pending" || qrFlow.expiresAt === null) return;
+    setQrNow(Date.now());
+    const timer = window.setInterval(() => setQrNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [qrPhase, qrFlow.expiresAt]);
+
+  useEffect(() => {
+    if (qrPhase !== "connected" || qrCompleted.current) return;
+    qrCompleted.current = true;
+    onLoginComplete();
+  }, [qrPhase, onLoginComplete]);
 
   if (!source) return null;
 
   const canUseOwnAccount = supportsUserMode(source);
+  const modeSelector = showsModeSelector(source);
   const visibleFields = fieldsForMode(source, mode);
   const needsRiskAcknowledgement = requiresRiskAcknowledgement(source, mode);
   const loginBlocked = needsRiskAcknowledgement && !riskAccepted;
+  const canUseQr = supportsQrLogin(source.id);
+  const showQr = qrAccount !== null;
 
   function reset() {
     setValues({});
@@ -543,6 +616,11 @@ function ConnectDialog({
     setLoginBusy(false);
     setLoginError(null);
     setLoginPhone("");
+    setQrAccount(null);
+    setQrFlow(EMPTY_QR_FLOW);
+    setQrBusy(false);
+    setQrError(null);
+    qrCompleted.current = false;
   }
 
   function close() {
@@ -553,6 +631,49 @@ function ConnectDialog({
   function abandon() {
     reset();
     onLoginAbandoned();
+  }
+
+  async function startQrLogin() {
+    if (qrBusy || pending) return;
+    const { name, error } = validateAccountDisplayName(source!, displayName);
+    if (error) {
+      setErrors({ display_name: error });
+      return;
+    }
+    setQrBusy(true);
+    setQrError(null);
+    setErrors({});
+    setFormError(null);
+    try {
+      const account = await api.createAccount({
+        source: source!.id,
+        display_name: name,
+        credentials: qrLoginCredentials(),
+      });
+      qrCompleted.current = false;
+      setQrAccount(account);
+      onPending(account);
+      const start = await api.startAccountLoginQr(account.id);
+      setQrFlow(applyQrStart(start));
+    } catch (cause) {
+      setQrError(errorMessage(cause));
+    } finally {
+      setQrBusy(false);
+    }
+  }
+
+  async function requestNewQr() {
+    if (!qrAccount || qrBusy) return;
+    setQrBusy(true);
+    setQrError(null);
+    try {
+      qrCompleted.current = false;
+      setQrFlow(applyQrStart(await api.startAccountLoginQr(qrAccount.id)));
+    } catch (cause) {
+      setQrError(errorMessage(cause));
+    } finally {
+      setQrBusy(false);
+    }
   }
 
   function chooseMode(next: SignInMode) {
@@ -679,24 +800,35 @@ function ConnectDialog({
 
   const loginMessage = loginError ?? login.error;
   const showLogin = pendingAccount !== null;
+  const qrLeft = qrSecondsLeft(qrFlow.expiresAt, qrNow);
 
   return (
     <Modal
       open={Boolean(source)}
       onClose={
-        showLogin
-          ? loginBusy
+        showQr
+          ? qrBusy
             ? () => undefined
             : abandon
-          : pending
-            ? () => undefined
-            : close
+          : showLogin
+            ? loginBusy
+              ? () => undefined
+              : abandon
+            : pending
+              ? () => undefined
+              : close
       }
       title={`Connect ${source.label}`}
       description={source.description}
       width="md"
       footer={
-        showLogin ? (
+        showQr ? (
+          <>
+            <Button variant="quiet" onClick={abandon} disabled={qrBusy}>
+              Cancel
+            </Button>
+          </>
+        ) : showLogin ? (
           <>
             <Button variant="quiet" onClick={abandon} disabled={loginBusy}>
               {t("connections.login.cancel")}
@@ -719,7 +851,89 @@ function ConnectDialog({
         )
       }
     >
-      {showLogin ? (
+      {showQr ? (
+        <div className="space-y-4">
+          <div className="space-y-1 border-l-2 border-signal pl-3">
+            <p className="text-sm font-medium text-ink">
+              Scan this code with the {source.label} app
+            </p>
+            <p className="text-xs leading-5 text-moss">
+              Open Discord on your phone, tap your avatar, then Scan QR code. No
+              password or token is typed here.
+            </p>
+          </div>
+
+          {qrFlow.phase === "pending" && qrFlow.qr && qrLeft > 0 ? (
+            <div className="space-y-3">
+              <div className="flex justify-center">
+                <div className="qr-frame w-full max-w-[17rem]">
+                  <QRCode
+                    value={qrFlow.qr}
+                    size={256}
+                    bgColor="#f2ede0"
+                    fgColor="#131f1a"
+                    style={{ width: "100%", height: "auto" }}
+                    aria-label="Discord sign-in QR code"
+                  />
+                </div>
+              </div>
+              <p className="text-center text-sm text-moss" aria-live="polite">
+                Code expires in{" "}
+                <span className="tabular-nums text-ink">{qrCountdown(qrLeft)}</span>.
+              </p>
+              <p className="text-center text-2xs leading-5 text-moss">
+                This code is a credential. Do not share a screenshot.
+              </p>
+            </div>
+          ) : null}
+
+          {qrFlow.phase === "expired" ||
+          (qrFlow.phase === "pending" && qrLeft === 0) ? (
+            <div className="border border-rule bg-paper px-4 py-4 text-center">
+              <p className="text-sm font-medium text-ink">The code expired</p>
+              <p className="mt-1 text-xs leading-5 text-moss">
+                Sign-in codes are short-lived. Get a fresh one to continue.
+              </p>
+              <Button
+                variant="primary"
+                size="sm"
+                className="mt-3"
+                onClick={() => void requestNewQr()}
+                disabled={qrBusy}
+              >
+                {qrBusy ? "Requesting…" : "Get a new code"}
+              </Button>
+            </div>
+          ) : null}
+
+          {qrFlow.phase === "error" ? (
+            <div className="space-y-3">
+              <p role="alert" className="border-l-2 border-danger pl-3 text-sm leading-6 text-danger">
+                {qrFlow.error ?? "The QR sign-in failed."}
+              </p>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void requestNewQr()}
+                disabled={qrBusy}
+              >
+                {qrBusy ? "Requesting…" : "Try again"}
+              </Button>
+            </div>
+          ) : null}
+
+          {qrError ? (
+            <p role="alert" className="border-l-2 border-danger pl-3 text-sm leading-6 text-danger">
+              {qrError}
+            </p>
+          ) : null}
+
+          <p className="border-t border-rule pt-4 text-2xs leading-5 text-moss">
+            The code links this server to your account the same way the phone app
+            links a device. Cancelling leaves the saved account disconnected.
+          </p>
+        </div>
+      ) : showLogin ? (
         <div className="space-y-4">
           <div className="space-y-1 border-l-2 border-signal pl-3">
             <p className="text-sm font-medium text-ink">
@@ -816,58 +1030,60 @@ function ConnectDialog({
           className="space-y-4"
           autoComplete="off"
         >
-          <fieldset>
-            <legend className="text-xs font-semibold text-ink">
-              {t("connections.mode")}
-            </legend>
-            <div
-              className="mt-1.5 grid gap-2 sm:grid-cols-2"
-              role="radiogroup"
-              aria-label={t("connections.mode")}
-            >
-              {SIGN_IN_MODES.map((option) => {
-                const active = mode === option;
-                const disabled = option === "user" && !canUseOwnAccount;
-                return (
-                  <button
-                    key={option}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    disabled={disabled || pending}
-                    onClick={() => chooseMode(option)}
-                    className={[
-                      "rounded-control border px-3 py-2 text-left transition-colors",
-                      active
-                        ? "border-ink bg-ink text-paper"
-                        : "border-edge text-ink hover:border-signal",
-                      disabled ? "cursor-not-allowed opacity-50" : "",
-                    ].join(" ")}
-                  >
-                    <span className="block text-xs font-semibold">
-                      {option === "bot"
-                        ? t("connections.modeBot")
-                        : t("connections.modeUser")}
-                    </span>
-                    <span
-                      className={`mt-0.5 block text-2xs ${
-                        active ? "text-paper/75" : "text-moss"
-                      }`}
+          {modeSelector ? (
+            <fieldset>
+              <legend className="text-xs font-semibold text-ink">
+                {t("connections.mode")}
+              </legend>
+              <div
+                className="mt-1.5 grid gap-2 sm:grid-cols-2"
+                role="radiogroup"
+                aria-label={t("connections.mode")}
+              >
+                {SIGN_IN_MODES.map((option) => {
+                  const active = mode === option;
+                  const disabled = option === "user" && !canUseOwnAccount;
+                  return (
+                    <button
+                      key={option}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={disabled || pending}
+                      onClick={() => chooseMode(option)}
+                      className={[
+                        "rounded-control border px-3 py-2 text-left transition-colors",
+                        active
+                          ? "border-ink bg-ink text-paper"
+                          : "border-edge text-ink hover:border-signal",
+                        disabled ? "cursor-not-allowed opacity-50" : "",
+                      ].join(" ")}
                     >
-                      {option === "bot"
-                        ? t("connections.modeBotHint")
-                        : t("connections.modeUserHint")}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-            {!canUseOwnAccount ? (
-              <p className="mt-1.5 text-xs leading-5 text-moss">
-                {t("connections.modeUnavailable")}
-              </p>
-            ) : null}
-          </fieldset>
+                      <span className="block text-xs font-semibold">
+                        {option === "bot"
+                          ? t("connections.modeBot")
+                          : t("connections.modeUser")}
+                      </span>
+                      <span
+                        className={`mt-0.5 block text-2xs ${
+                          active ? "text-paper/75" : "text-moss"
+                        }`}
+                      >
+                        {option === "bot"
+                          ? t("connections.modeBotHint")
+                          : t("connections.modeUserHint")}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              {!canUseOwnAccount ? (
+                <p className="mt-1.5 text-xs leading-5 text-moss">
+                  {t("connections.modeUnavailable")}
+                </p>
+              ) : null}
+            </fieldset>
+          ) : null}
 
           <Field
             label="Account name"
@@ -883,6 +1099,24 @@ function ConnectDialog({
               maxLength={80}
             />
           </Field>
+
+          {canUseQr && mode === "user" ? (
+            <div className="space-y-2 border-y border-rule py-3">
+              <Button
+                variant="secondary"
+                type="button"
+                onClick={() => void startQrLogin()}
+                disabled={pending || qrBusy}
+                className="w-full sm:w-auto"
+              >
+                {qrBusy ? "Starting the QR sign-in…" : "Connect with a QR code"}
+              </Button>
+              <p className="text-2xs leading-5 text-moss">
+                Scan it with the {source.label} app on your phone. Nothing is
+                typed here. Otherwise sign in with the details below.
+              </p>
+            </div>
+          ) : null}
 
           {visibleFields.map((field) => {
             const id = credentialFieldId(source.id, field.name);

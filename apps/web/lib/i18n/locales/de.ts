@@ -369,4 +369,101 @@ export const de: Record<TranslationKey, string> = {
   "connections.login.retry": "Neuen Code senden",
   "connections.login.cancel": "Anmeldung abbrechen",
   "connections.login.abandoned": "Konto gespeichert. Die Anmeldung wurde nicht abgeschlossen; verbinden Sie sich, wenn Sie bereit sind.",
+
+  "appearance.modeLabel": "Farbmodus",
+  "appearance.scheme": "Hell oder dunkel",
+  "appearance.dark": "Dunkel",
+  "appearance.light": "Hell",
+  "appearance.disclaimer":
+    "Farbstudien anderer Desktop-Apps. ppipac steht in keiner Verbindung zu ihnen und verwendet weder Logo noch Icon oder Wortmarke.",
+  "appearance.note.ppipac": "Racinggrün, Creme und Messing. Der eigene Look.",
+  "appearance.note.whatsapp":
+    "Tiefes Türkis, grüne Blasen. Nach WhatsApp Desktop.",
+  "appearance.note.beeper":
+    "Neutrale Grautöne, ein blauer Akzent, kompakte Zeilen. Nach Beeper Desktop.",
+  "appearance.note.instagram":
+    "Weiß oder Schwarz, graue und blaue Blasen. Nach Instagrams Desktop-DMs.",
+
+  "settings.appearance.title": "Darstellung",
+  "settings.appearance.lede":
+    "Ein Farbmodus für die ganze Oberfläche — Seitenleiste, Listen, Blasen, Eingabe. Wird in diesem Browser vor dem ersten Rendern gespeichert, also ohne Aufblitzen.",
+  "settings.sound.title": "Ton",
+  "settings.sound.lede":
+    "ppipac kann kurz piepen, wenn eine Nachricht in einer anderen Unterhaltung eintrifft, während die App offen ist.",
+  "settings.sound.toggle": "Ton bei Benachrichtigungen abspielen",
+  "settings.sound.hint":
+    "Stummgeschaltete Chats und „Benachrichtigen bei“ gelten weiterhin. Eigene Nachrichten und die offene Unterhaltung bleiben still.",
+  "settings.sound.preview": "Anhören",
+
+  "poll.multipleChoice": "Mehrere Antworten",
+  "poll.singleChoice": "Eine Antwort",
+  "poll.votesOne": "{count} Stimme",
+  "poll.votesMany": "{count} Stimmen",
+  "poll.anonymous": "Anonym",
+  "poll.closes": "Schließt {time}",
+  "poll.soon": "bald",
+  "poll.statusClosed": "Geschlossen",
+  "poll.statusExpired": "Abgelaufen",
+  "poll.statusNative": "Native Umfrage",
+  "poll.statusLocal": "Lokale Umfrage",
+  "poll.options": "Umfrageoptionen",
+  "poll.anonymousVotes": "Anonyme Stimmen",
+  "poll.andMore": "und {count} weitere",
+  "poll.voted": "Du hast abgestimmt. Eine zweite Stimme wird nicht angenommen.",
+  "poll.yourVote": "Deine Stimme",
+  "poll.resultsOnly": "Nur Ergebnisse",
+  "poll.vote": "Abstimmen",
+  "poll.recording": "Stimme wird erfasst…",
+  "poll.close": "Umfrage schließen",
+  "poll.closing": "Wird geschlossen…",
+  "poll.closed": "Die Abstimmung ist geschlossen.",
+  "poll.countsPartial": "Stimmen von diesem Gerät",
+  "poll.hintClosed":
+    "Diese Umfrage ist geschlossen. Die Ergebnisse bleiben in der Unterhaltung.",
+  "poll.hintExpired":
+    "Diese Umfrage ist abgelaufen. Die Ergebnisse bleiben in der Unterhaltung.",
+  "poll.hintNative":
+    "Diese Umfrage liegt auf {source}. Abstimmen funktioniert von hier und wird als dein verknüpftes Konto gesendet.",
+  "poll.hintNativeReadOnly":
+    "Diese Umfrage liegt auf {source}. Dort wird abgestimmt; ppipac zeigt die empfangenen Ergebnisse.",
+  "poll.hintLocal":
+    "Dies ist eine lokale Umfrage. ppipac zählt die Stimmen auf deinem Server und postet das Ergebnis in die Unterhaltung.",
+  "poll.voteFailed": "Die Stimme wurde nicht erfasst. Versuche es erneut.",
+  "poll.closeFailed": "Die Umfrage wurde nicht geschlossen. Versuche es erneut.",
+  "poll.closeTitle": "Diese Umfrage schließen?",
+  "poll.closeDescription":
+    "Es werden keine weiteren Stimmen angenommen. Die Ergebnisse bleiben in der Unterhaltung.",
+  "poll.closeNativeNote":
+    "ppipac bittet {source}, die Umfrage zu schließen, wo die API es erlaubt. Wenn das Netzwerk ablehnt, bleibt die Umfrage offen.",
+  "poll.closeLocalNote":
+    "Die lokale Umfrage wird geschlossen und ihr Ergebnis als normale Nachricht in die Unterhaltung gepostet.",
+
+  "pollComposer.title": "Umfrage erstellen",
+  "pollComposer.create": "Umfrage erstellen",
+  "pollComposer.creating": "Umfrage wird erstellt…",
+  "pollComposer.question": "Frage",
+  "pollComposer.questionHint": "Ein Satz. Alle in der Unterhaltung sehen ihn.",
+  "pollComposer.questionPlaceholder": "Wo sollen wir uns treffen?",
+  "pollComposer.options": "Optionen ({count}/{max})",
+  "pollComposer.option": "Option {number}",
+  "pollComposer.removeOption": "Option {number} entfernen",
+  "pollComposer.addOption": "Option hinzufügen",
+  "pollComposer.limits":
+    "Mindestens {min}, höchstens {max}. Doppelte Optionen werden abgelehnt.",
+  "pollComposer.multiple": "Mehr als eine Antwort erlauben",
+  "pollComposer.multipleHint": "Jeder Wähler kann mehrere Optionen auswählen.",
+  "pollComposer.anonymous": "Anonyme Stimmen",
+  "pollComposer.anonymousHint": "Ergebnisse werden gezeigt; Wählernamen nicht.",
+  "pollComposer.closes": "Schließt",
+  "pollComposer.closesHint":
+    "Leer lassen, damit die Umfrage offen bleibt, bis jemand sie schließt.",
+  "pollComposer.nativeKindDetail":
+    "Die Umfrage liegt auf {source}. Stimmen werden über das Netzwerk abgegeben und dort gezählt.",
+  "pollComposer.localKindDetail":
+    "Diese Quelle hat keine Umfrage-API. ppipac speichert die Umfrage auf deinem Server und zählt dort die Stimmen.",
+  "pollComposer.nativeNote":
+    "Diese Umfrage wird auf {source} erstellt. Abstimmen funktioniert von hier, auch nach dem Senden.",
+  "pollComposer.localNote":
+    "ppipac behält die Umfrage auf deinem Server und postet eine lesbare Zusammenfassung in die Unterhaltung.",
+  "pollComposer.createFailed": "Die Umfrage wurde nicht erstellt.",
 };

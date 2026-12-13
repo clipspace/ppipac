@@ -5,37 +5,95 @@
  *
  * The `paper`/`ink`/`moss` names are aliases kept while the remaining screens
  * migrate to the semantic tokens; new code should use the semantic names.
+ *
+ * Appearance modes sit on top of the palette: a mode can pin a palette and add
+ * bubble/chrome tokens measured from the real client. Both files are read
+ * exactly once here, before `colors` is built, so the bundle stays consistent.
  */
 
 import { StyleSheet } from "react-native";
 
-import { paletteById, readPaletteId } from "./palettes";
+import {
+  appearanceById,
+  bubbleTokensFor,
+  chromeTokensFor,
+  readAppearanceMode,
+} from "./appearance";
+import {
+  paletteById,
+  readPaletteId,
+  senderNameColor as senderNameFor,
+  type PaletteScheme,
+} from "./palettes";
 
-const palette = paletteById(readPaletteId()).colors;
+const mode = appearanceById(readAppearanceMode());
+/**
+ * An imitation mode pins its palette; `ppipac` keeps whatever the user picked.
+ * This is the single place that resolves the two, so no screen has to.
+ */
+const palette = paletteById(
+  mode.inkFromPalette ? readPaletteId() : mode.paletteId,
+);
+const paletteColors = palette.colors;
 
 export const colors = {
-  ...palette,
+  ...paletteColors,
 
   /* Migration aliases: screens not yet rewritten keep working unchanged. */
-  paper: palette.ground,
-  paperRaised: palette.raised,
-  paperSunk: palette.sunk,
-  ink: palette.text,
-  moss: palette.muted,
-  signal: palette.accent,
-  wash: palette.raised,
-  spine: palette.sunk,
-  spineInk: palette.text,
-  spineSoft: palette.muted,
-  spineSignal: palette.accent,
+  paper: paletteColors.ground,
+  paperRaised: paletteColors.raised,
+  paperSunk: paletteColors.sunk,
+  ink: paletteColors.text,
+  moss: paletteColors.muted,
+  signal: paletteColors.accent,
+  wash: paletteColors.raised,
+  spine: paletteColors.sunk,
+  spineInk: paletteColors.text,
+  spineSoft: paletteColors.muted,
+  spineSignal: paletteColors.accent,
   transparent: "transparent",
 } as const;
 
-/** Bubbles are 18 pt with one 4 pt tail corner on the last message. */
-export const bubble = {
-  radius: 18,
-  tail: 4,
+/** The active appearance mode, resolved at bundle load. */
+export const appearanceMode = {
+  id: mode.id,
+  name: mode.name,
+  note: mode.note,
+  scheme: mode.scheme,
 } as const;
+
+export const scheme: PaletteScheme = palette.scheme;
+
+/**
+ * Ink on a light brand fill. The #25D366 network tag in `chat-row.tsx` used
+ * `colors.text` (cream on green = 1.70:1); this is 9.38:1.
+ */
+export const brandInk = "#0B141A";
+
+/** Bubbles: geometry and ink for the active mode. */
+export const bubbleTokens = bubbleTokensFor(mode.id, palette);
+
+/** Inbox row, unread badge and composer pill for the active mode. */
+export const chromeTokens = chromeTokensFor(mode.id, palette);
+
+/** Bubbles are 16 pt in ppipac and 7.5–18 pt in the imitation modes. */
+export const bubble = {
+  radius: bubbleTokens.bubbleRadius,
+  tail: bubbleTokens.tailRadius,
+} as const;
+
+/** Outgoing bubble fill; `message-row.tsx` imports it as `bubbleTint`. */
+export const bubbleTint = bubbleTokens.outgoingColor;
+
+/**
+ * Sender-name ink: imitations pin one colour, ppipac keeps the stable
+ * per-contact colour of the active scheme (light walls need the dark array).
+ */
+export function senderNameInk(key: string): string {
+  return mode.inkFromPalette
+    ? senderNameFor(key, palette.scheme)
+    : bubbleTokens.senderNameColor;
+}
 
 /** Bricolage Grotesque for display, Instrument Sans for UI and reading. */
 export const fonts = {

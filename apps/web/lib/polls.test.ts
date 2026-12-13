@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vitest";
 
 import type { Poll } from "@/lib/beta";
+import { FALLBACK_CAPABILITIES } from "@/lib/capabilities";
 import {
   MAX_POLL_OPTIONS,
+  canVoteInPoll,
   hasVoted,
   isPollClosed,
+  pollCountsArePartial,
   pollOptionCounts,
   pollPercent,
   pollStatusLabel,
   pollTotalVotes,
+  pollVoteDisplayState,
   pollVoteHint,
   voterNamesForOption,
   selectedOptionIds,
@@ -185,14 +189,150 @@ describe("poll state copy", () => {
   });
 
   it("does not imply a bot can vote on a native poll", () => {
+    const hint = pollVoteHint(poll({ native: true }), "whatsapp");
+    expect(hint).toMatch(/WhatsApp/);
+    expect(hint).toMatch(/cast here|paired account/i);
+    expect(hint).not.toMatch(/cannot vote/i);
+  });
+
+  it("points read-only native polls at the network", () => {
     const hint = pollVoteHint(poll({ native: true }), "discord");
     expect(hint).toMatch(/Discord/);
-    expect(hint).toMatch(/bot cannot vote/i);
+    expect(hint).toMatch(/voting happens there/i);
   });
 
   it("says where local votes are counted", () => {
     expect(pollVoteHint(poll({ native: false }), "instagram")).toMatch(
       /local poll/i,
     );
+  });
+});
+
+describe("poll vote gate", () => {
+  const wa = FALLBACK_CAPABILITIES.whatsapp;
+
+  it("lets a native WhatsApp poll accept a vote from this device", () => {
+    expect(canVoteInPoll(poll({ native: true }), wa, "whatsapp")).toBe(true);
+  });
+
+  it("needs the native_polls capability even on WhatsApp", () => {
+    expect(
+      canVoteInPoll(
+        poll({ native: true }),
+        { ...wa, native_polls: false },
+        "whatsapp",
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps native polls on sources without a vote API read-only", () => {
+    for (const source of ["telegram", "discord", "slack", "matrix"] as const) {
+      expect(
+        canVoteInPoll(
+          poll({ native: true }),
+          FALLBACK_CAPABILITIES[source],
+          source,
+        ),
+        source,
+      ).toBe(false);
+    }
+  });
+
+  it("lets local polls accept a vote where local_polls is advertised", () => {
+    expect(
+      canVoteInPoll(poll({ native: false }), FALLBACK_CAPABILITIES.instagram, "instagram"),
+    ).toBe(true);
+    expect(
+      canVoteInPoll(poll({ native: false }), { ...wa, local_polls: false }, "whatsapp"),
+    ).toBe(false);
+  });
+
+  it("closes the gate for closed, expired, already-voted and disabled polls", () => {
+    expect(canVoteInPoll(poll({ closed: true }), wa, "whatsapp")).toBe(false);
+    expect(
+      canVoteInPoll(
+        poll({ expires_at: "2026-06-01T11:00:00Z" }),
+        wa,
+        "whatsapp",
+        { now: NOW },
+      ),
+    ).toBe(false);
+    expect(
+      canVoteInPoll(
+        poll({
+          votes: [{ option_id: "a", voter_id: "me", at: "2026-06-01T10:00:00Z" }],
+        }),
+        wa,
+        "whatsapp",
+        { voted: true },
+      ),
+    ).toBe(false);
+    expect(
+      canVoteInPoll(poll({}), wa, "whatsapp", { disabled: true }),
+    ).toBe(false);
+  });
+});
+
+describe("poll vote display state", () => {
+  it("shows an interactive ballot when voting is open", () => {
+    expect(
+      pollVoteDisplayState(poll({}), { canVote: true, voted: false }),
+    ).toBe("open");
+  });
+
+  it("settles after a vote while the poll is still open", () => {
+    expect(
+      pollVoteDisplayState(poll({}), { canVote: false, voted: true }),
+    ).toBe("voted");
+  });
+
+  it("shows results only when the source cannot vote", () => {
+    expect(
+      pollVoteDisplayState(poll({}), { canVote: false, voted: false }),
+    ).toBe("readonly");
+  });
+
+  it("lets closure win over an earlier vote", () => {
+    expect(
+      pollVoteDisplayState(poll({ closed: true }), {
+        canVote: false,
+        voted: true,
+      }),
+    ).toBe("readonly");
+    expect(
+      pollVoteDisplayState(poll({ expires_at: "2026-06-01T11:00:00Z" }), {
+        canVote: false,
+        voted: true,
+        now: NOW,
+      }),
+    ).toBe("readonly");
+  });
+});
+
+describe("partial native tallies", () => {
+  it("labels only flagged polls as partial", () => {
+    expect(pollCountsArePartial(poll({ native: true }))).toBe(false);
+    expect(
+      pollCountsArePartial(poll({ native: true, counts_partial: true })),
+    ).toBe(true);
+  });
+
+  it("shows per-option counts and percentages for an anonymous native poll", () => {
+    const value = poll({
+      native: true,
+      anonymous: true,
+      counts_partial: true,
+      totals: [
+        { option_id: "a", count: 7 },
+        { option_id: "b", count: 3 },
+      ],
+    });
+    const counts = pollOptionCounts(value);
+    expect(counts).toEqual({ a: 7, b: 3 });
+    expect(pollTotalVotes(value)).toBe(10);
+    expect(pollPercent(counts.a ?? 0, 10)).toBe(70);
+    expect(pollPercent(counts.b ?? 0, 10)).toBe(30);
+    expect(voterNamesForOption(value, "a")).toEqual([]);
+    expect(pollCountsArePartial(value)).toBe(true);
   });
 });

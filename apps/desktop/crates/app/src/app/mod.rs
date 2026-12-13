@@ -15,21 +15,27 @@ use iced::widget::{image, text_editor};
 use iced::{window, Animation, Subscription, Task};
 use ppipac_desktop_core::api::ApiClient;
 use ppipac_desktop_core::cache::Cache;
-use ppipac_desktop_core::config::{ConfigStore, DesktopConfig};
+use ppipac_desktop_core::config::{AppearanceMode, ConfigStore, DesktopConfig};
 use ppipac_desktop_core::models::{
-    build_credentials, default_preferences, default_sources, poll_expiry, poll_options,
-    poll_question, source_label, validate_display_name, AccountCreateRequest, AccountUpdateRequest,
-    AccountsResponse, AuthResponse, BootstrapResponse, BridgeAccount, Capabilities, Chat, ChatMeta,
-    ChatWithLastMessage, Contact, Health, LoginResponse, MediaRef, MediaResponse,
-    Message as WireMessage, MessageCreate, MessagePage, Poll, PollActionResult, PollCreateRequest,
-    SavedMessages, SessionResponse, SourceInfo, SourcesResponse, StorageMode, SyncResponse, User,
-    UserPreferences, Vault, WhatsAppStatus, WsEvent,
+    build_credentials_for_mode, default_credential_fields, default_preferences,
+    default_sign_in_mode, default_sources, poll_expiry, poll_options, poll_question,
+    qr_credentials, source_label, supports_interactive_login, supports_qr_login,
+    supports_user_mode, validate_display_name, AccountCreateRequest, AccountLoginResult,
+    AccountLoginVerifyRequest, AccountUpdateRequest, AccountsResponse, AuthResponse,
+    BootstrapResponse, BridgeAccount, Capabilities, Chat, ChatMeta, ChatUpdateRequest,
+    ChatWithLastMessage, Contact, CredentialField, Health, LoginPhase, LoginQrPhase, LoginQrStart,
+    LoginQrStatus, LoginResponse, MediaRef, MediaResponse, Message as WireMessage, MessageCreate,
+    MessagePage, Poll, PollActionResult, PollCreateRequest, SavedMessages, SessionResponse,
+    SourceInfo, SourcesResponse, StorageMode, SyncResponse, User, UserPreferences, Vault,
+    WhatsAppStatus, WsEvent,
 };
 use ppipac_desktop_core::realtime::{RealtimeEvent, RealtimeHandle};
 use ppipac_desktop_core::sync;
 use ppipac_desktop_core::vault::{self, SecretDek, VaultError};
 
 use crate::qr::QrCanvas;
+use crate::sound::Chime;
+use crate::theme;
 
 const TYPING_DEBOUNCE: Duration = Duration::from_millis(1500);
 const TYPING_TTL: Duration = Duration::from_secs(4);
@@ -102,16 +108,113 @@ pub struct AccountFormState {
     pub source: String,
     pub display_name: String,
     pub values: BTreeMap<String, String>,
+    /// `bot` or `user`; the form filters credential fields by this.
+    pub mode: String,
 }
 
 impl AccountFormState {
     #[must_use]
-    pub fn new(source: &str) -> Self {
+    pub fn new(source: &str, mode: &str) -> Self {
         Self {
             source: source.to_owned(),
             display_name: source_label(source).to_owned(),
             values: BTreeMap::new(),
+            mode: mode.to_owned(),
         }
+    }
+}
+
+/// The step of an interactive sign-in for one account.
+#[derive(Debug, Clone)]
+pub struct AccountLoginState {
+    pub account_id: String,
+    pub display_name: String,
+    pub source: String,
+    pub phase: LoginPhase,
+    pub detail: Option<String>,
+    pub error: Option<String>,
+    pub code: String,
+    pub password: String,
+    pub busy: bool,
+    /// Present while a QR ticket is on screen.
+    pub qr: Option<LoginQrState>,
+}
+
+impl AccountLoginState {
+    #[must_use]
+    pub fn new(account: &BridgeAccount) -> Self {
+        Self {
+            account_id: account.id.clone(),
+            display_name: account.display_name.clone(),
+            source: account.source.clone(),
+            phase: LoginPhase::Start,
+            detail: None,
+            error: None,
+            code: String::new(),
+            password: String::new(),
+            busy: false,
+            qr: None,
+        }
+    }
+
+    /// Fold a `login/start` or `login/verify` response into the step machine.
+    pub fn apply_result(&mut self, result: AccountLoginResult) {
+        let detail = result.detail.filter(|detail| !detail.trim().is_empty());
+        self.detail = detail.clone();
+        self.busy = false;
+        self.phase = LoginPhase::from_state(&result.state);
+        self.error = match result.state.as_str() {
+            "code_invalid" => Some(
+                detail
+                    .clone()
+                    .unwrap_or_else(|| "That code was not accepted. Try again.".to_owned()),
+            ),
+            "error" => Some(
+                detail
+                    .clone()
+                    .unwrap_or_else(|| "Sign-in failed. Check the details.".to_owned()),
+            ),
+            _ => None,
+        };
+        if self.phase == LoginPhase::Password {
+            self.code.clear();
+            self.password.clear();
+        }
+    }
+}
+
+/// A QR ticket rendered locally from the URL string the server returned.
+#[derive(Debug, Clone)]
+pub struct LoginQrState {
+    pub payload: String,
+    pub phase: LoginQrPhase,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub detail: Option<String>,
+    pub modules: Vec<bool>,
+    pub side: usize,
+}
+
+impl LoginQrState {
+    #[must_use]
+    pub fn new(payload: &str, expires_in: Option<i64>) -> Option<Self> {
+        let canvas = QrCanvas::new(payload)?;
+        Some(Self {
+            payload: payload.to_owned(),
+            phase: LoginQrPhase::Pending,
+            expires_at: expires_in
+                .filter(|seconds| *seconds > 0)
+                .map(|seconds| Utc::now() + chrono::Duration::seconds(seconds)),
+            detail: None,
+            modules: canvas.modules,
+            side: canvas.side,
+        })
+    }
+
+    #[must_use]
+    pub fn seconds_left(&self) -> i64 {
+        self.expires_at
+            .map(|expires| (expires - Utc::now()).num_seconds().max(0))
+            .unwrap_or(0)
     }
 }
 
@@ -357,6 +460,21 @@ pub enum Message {
     },
     SubmitAccount,
     AccountCreated(Result<BridgeAccount, String>),
+    AccountModeChanged(String),
+    // Interactive sign-in and QR linking
+    StartQrLogin,
+    QrLoginStarted(Result<(BridgeAccount, LoginQrStart), String>),
+    QrRefresh,
+    QrRefreshed(Result<LoginQrStart, String>),
+    QrPoll,
+    QrPolled(Result<LoginQrStatus, String>),
+    StartLogin,
+    LoginStarted(Result<AccountLoginResult, String>),
+    LoginCodeChanged(String),
+    LoginPasswordChanged(String),
+    SubmitLoginVerify,
+    LoginVerified(Result<AccountLoginResult, String>),
+    CancelLogin,
     AccountAction {
         account_id: String,
         action: AccountAction,
@@ -380,6 +498,12 @@ pub enum Message {
     ToggleChatMeta {
         chat_id: String,
         action: ChatMetaAction,
+    },
+    /// The server answered a mute toggle. `muted` is what the UI already shows.
+    ChatMuteDone {
+        chat_id: String,
+        muted: bool,
+        result: Result<Chat, String>,
     },
     LabelsChanged(String),
     SaveLabels,
@@ -431,6 +555,8 @@ pub enum Message {
     },
     ToggleTranscript(String),
     SetReduceMotion(bool),
+    SetAppearance(AppearanceMode),
+    SetAppearanceDark(bool),
     PreferencesLoaded(Result<UserPreferences, String>),
     SetPreference {
         key: String,
@@ -540,11 +666,16 @@ pub struct App {
     pub accounts: Vec<BridgeAccount>,
     pub accounts_busy: HashSet<String>,
     pub account_form: Option<AccountFormState>,
+    pub account_login: Option<AccountLoginState>,
     pub account_error: Option<String>,
     pub rename_account: Option<(String, String)>,
     pub source_filter: Option<String>,
     pub account_filter: Option<String>,
     pub chat_meta: HashMap<String, ChatMeta>,
+    /// Chat whose mute request is on the wire, if any.
+    pub mute_busy: Option<String>,
+    /// Failure from the last mute toggle, shown under the conversation header.
+    pub mute_error: Option<String>,
     pub labels_input: String,
     pub starred: HashSet<String>,
     pub starred_chats: HashSet<String>,
@@ -612,6 +743,9 @@ pub struct App {
     pub screen_fade: Animation<f32>,
     pub qr_anim: Animation<f32>,
     pub arrivals: HashMap<String, Animation<f32>>,
+
+    // Notifications
+    pub chime: Chime,
 }
 
 impl App {
@@ -620,6 +754,9 @@ impl App {
             ConfigStore::default_path().unwrap_or_else(|_| PathBuf::from("ppipac-desktop.json"));
         let store = ConfigStore::new(store_path.clone());
         let config = store.load().unwrap_or_default();
+        // The palette is process-global so widget styles can read it without
+        // threading a theme through every helper.
+        theme::set_appearance(config.appearance, config.appearance_dark);
 
         let cache = ConfigStore::default_cache_path()
             .and_then(Cache::open)
@@ -687,11 +824,14 @@ impl App {
             accounts: Vec::new(),
             accounts_busy: HashSet::new(),
             account_form: None,
+            account_login: None,
             account_error: None,
             rename_account: None,
             source_filter: None,
             account_filter: None,
             chat_meta: HashMap::new(),
+            mute_busy: None,
+            mute_error: None,
             labels_input: String::new(),
             starred: HashSet::new(),
             starred_chats: HashSet::new(),
@@ -753,6 +893,7 @@ impl App {
                 .easing(Easing::EaseOutCubic)
                 .duration(Duration::from_millis(320)),
             arrivals: HashMap::new(),
+            chime: Chime::new(),
         };
         app.reduce_motion = app.config.reduce_motion;
         app.user = app.config.user.clone();
@@ -1819,7 +1960,10 @@ impl App {
                 Task::none()
             }
             Message::BeginConnect(source) => {
-                self.account_form = Some(AccountFormState::new(&source));
+                let fields = self.credential_fields(&source);
+                let mode = default_sign_in_mode(&fields, &source);
+                self.account_form = Some(AccountFormState::new(&source, mode));
+                self.account_login = None;
                 self.account_error = None;
                 Task::none()
             }
@@ -1840,6 +1984,13 @@ impl App {
                 }
                 Task::none()
             }
+            Message::AccountModeChanged(mode) => {
+                if let Some(form) = &mut self.account_form {
+                    form.mode = mode;
+                }
+                self.account_error = None;
+                Task::none()
+            }
             Message::SubmitAccount => self.submit_account(),
             Message::AccountCreated(result) => match result {
                 Ok(account) => {
@@ -1848,13 +1999,20 @@ impl App {
                     self.accounts.push(account.clone());
                     self.account_form = None;
                     self.account_error = None;
-                    self.toast(
-                        format!(
-                            "{} account created. The bridge is connecting.",
-                            source_label(&account.source)
-                        ),
-                        ToastTone::Success,
-                    );
+                    // Discord and the other interactive sources need one more
+                    // step before the bridge can connect; show it instead of
+                    // claiming the account is connecting.
+                    if supports_interactive_login(&account.source) && account.is_busy() {
+                        self.account_login = Some(AccountLoginState::new(&account));
+                    } else {
+                        self.toast(
+                            format!(
+                                "{} account created. The bridge is connecting.",
+                                source_label(&account.source)
+                            ),
+                            ToastTone::Success,
+                        );
+                    }
                     self.refresh_accounts()
                 }
                 Err(error) => {
@@ -1862,6 +2020,198 @@ impl App {
                     Task::none()
                 }
             },
+            Message::StartQrLogin => self.start_qr_login(),
+            Message::QrLoginStarted(result) => match result {
+                Ok((account, start)) => {
+                    let _ = self.cache.upsert_account(&account);
+                    self.accounts.retain(|existing| existing.id != account.id);
+                    self.accounts.push(account.clone());
+                    self.account_form = None;
+                    self.account_error = None;
+                    let mut login = AccountLoginState::new(&account);
+                    let qr = start
+                        .qr
+                        .as_deref()
+                        .and_then(|payload| LoginQrState::new(payload, start.expires_in));
+                    match qr {
+                        Some(qr) => {
+                            login.qr = Some(qr);
+                            self.account_login = Some(login);
+                            return self.schedule_qr_poll();
+                        }
+                        None => {
+                            login.phase = LoginPhase::Error;
+                            login.error =
+                                Some("The server did not return a QR code. Try again.".to_owned());
+                            self.account_login = Some(login);
+                        }
+                    }
+                    self.refresh_accounts()
+                }
+                Err(error) => {
+                    self.account_error = Some(error);
+                    Task::none()
+                }
+            },
+            Message::QrRefresh => {
+                let Some(login) = &mut self.account_login else {
+                    return Task::none();
+                };
+                let Some(api) = self.api.clone() else {
+                    return Task::none();
+                };
+                let account_id = login.account_id.clone();
+                login.error = None;
+                login.phase = LoginPhase::Start;
+                Task::perform(
+                    async move {
+                        api.start_login_qr(&account_id)
+                            .await
+                            .map_err(|error| error.user_message())
+                    },
+                    Message::QrRefreshed,
+                )
+            }
+            Message::QrRefreshed(result) => {
+                let Some(login) = &mut self.account_login else {
+                    return Task::none();
+                };
+                match result {
+                    Ok(start) => {
+                        login.qr = start
+                            .qr
+                            .as_deref()
+                            .and_then(|payload| LoginQrState::new(payload, start.expires_in));
+                        if login.qr.is_none() {
+                            login.phase = LoginPhase::Error;
+                            login.error =
+                                Some("The server did not return a QR code. Try again.".to_owned());
+                            return Task::none();
+                        }
+                        login.phase = LoginPhase::Start;
+                        self.schedule_qr_poll()
+                    }
+                    Err(error) => {
+                        login.phase = LoginPhase::Error;
+                        login.error = Some(error);
+                        Task::none()
+                    }
+                }
+            }
+            Message::QrPoll => {
+                let Some(login) = &self.account_login else {
+                    return Task::none();
+                };
+                let Some(api) = self.api.clone() else {
+                    return Task::none();
+                };
+                let account_id = login.account_id.clone();
+                Task::perform(
+                    async move {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        api.login_qr_status(&account_id)
+                            .await
+                            .map_err(|error| error.user_message())
+                    },
+                    Message::QrPolled,
+                )
+            }
+            Message::QrPolled(result) => match result {
+                Ok(status) => {
+                    let source = self
+                        .account_login
+                        .as_ref()
+                        .map(|login| login.source.clone())
+                        .unwrap_or_default();
+                    let Some(login) = &mut self.account_login else {
+                        return Task::none();
+                    };
+                    let phase = LoginQrPhase::from_state(&status.state);
+                    let detail = status.detail.filter(|detail| !detail.trim().is_empty());
+                    if let Some(qr) = &mut login.qr {
+                        qr.phase = phase;
+                        qr.detail = detail.clone();
+                    }
+                    login.phase = match phase {
+                        LoginQrPhase::Connected => LoginPhase::Connected,
+                        LoginQrPhase::Expired | LoginQrPhase::Error => LoginPhase::Error,
+                        LoginQrPhase::Pending => LoginPhase::Start,
+                    };
+                    login.error = match phase {
+                        LoginQrPhase::Expired => Some(
+                            detail.unwrap_or_else(|| "The code expired. Get a new one.".to_owned()),
+                        ),
+                        LoginQrPhase::Error => {
+                            Some(detail.unwrap_or_else(|| "The QR sign-in failed.".to_owned()))
+                        }
+                        _ => None,
+                    };
+                    if phase == LoginQrPhase::Connected {
+                        self.account_login = None;
+                        self.toast(
+                            format!("{} connected.", source_label(&source)),
+                            ToastTone::Success,
+                        );
+                        return self.refresh_accounts();
+                    }
+                    if phase.keeps_polling() {
+                        return self.schedule_qr_poll();
+                    }
+                    Task::none()
+                }
+                Err(error) => {
+                    if let Some(login) = &mut self.account_login {
+                        login.phase = LoginPhase::Error;
+                        login.error = Some(error);
+                    }
+                    Task::none()
+                }
+            },
+            Message::StartLogin => self.start_account_login(),
+            Message::LoginStarted(result) | Message::LoginVerified(result) => match result {
+                Ok(result) => {
+                    let Some(login) = &mut self.account_login else {
+                        return Task::none();
+                    };
+                    login.apply_result(result);
+                    if login.phase == LoginPhase::Connected {
+                        let name = login.display_name.clone();
+                        self.account_login = None;
+                        self.toast(format!("{name} connected."), ToastTone::Success);
+                        return self.refresh_accounts();
+                    }
+                    Task::none()
+                }
+                Err(error) => {
+                    if let Some(login) = &mut self.account_login {
+                        login.busy = false;
+                        login.error = Some(error);
+                    }
+                    Task::none()
+                }
+            },
+            Message::LoginCodeChanged(value) => {
+                if let Some(login) = &mut self.account_login {
+                    login.code = value;
+                }
+                Task::none()
+            }
+            Message::LoginPasswordChanged(value) => {
+                if let Some(login) = &mut self.account_login {
+                    login.password = value;
+                }
+                Task::none()
+            }
+            Message::SubmitLoginVerify => self.verify_account_login(),
+            Message::CancelLogin => {
+                self.account_login = None;
+                self.account_error = None;
+                self.toast(
+                    "Account saved. Sign-in was not finished; connect again when you are ready.",
+                    ToastTone::Info,
+                );
+                self.refresh_accounts()
+            }
             Message::AccountAction { account_id, action } => {
                 let Some(api) = self.api.clone() else {
                     return Task::none();
@@ -2042,16 +2392,56 @@ impl App {
                 );
                 Task::none()
             }
-            Message::ToggleChatMeta { chat_id, action } => {
-                let mut meta = self.chat_meta_for(&chat_id);
-                match action {
-                    ChatMetaAction::Pin => meta.pinned = !meta.pinned,
-                    ChatMetaAction::Archive => meta.archived = !meta.archived,
-                    ChatMetaAction::Mute => meta.muted = !meta.muted,
+            Message::ToggleChatMeta { chat_id, action } => match action {
+                ChatMetaAction::Mute => self.toggle_chat_mute(chat_id),
+                ChatMetaAction::Pin | ChatMetaAction::Archive => {
+                    let mut meta = self.chat_meta_for(&chat_id);
+                    match action {
+                        ChatMetaAction::Pin => meta.pinned = !meta.pinned,
+                        _ => meta.archived = !meta.archived,
+                    }
+                    let _ = self.cache.upsert_chat_meta(&meta);
+                    self.chat_meta.insert(chat_id, meta);
+                    self.reload_chats();
+                    Task::none()
                 }
-                let _ = self.cache.upsert_chat_meta(&meta);
-                self.chat_meta.insert(chat_id, meta);
-                self.reload_chats();
+            },
+            Message::ChatMuteDone {
+                chat_id,
+                muted,
+                result,
+            } => {
+                if self.mute_busy.as_deref() == Some(chat_id.as_str()) {
+                    self.mute_busy = None;
+                }
+                match result {
+                    Ok(chat) => {
+                        // The server answer is authoritative: keep the cache,
+                        // the list row and the older local mirror in step.
+                        let _ = self.cache.upsert_chat(&chat);
+                        self.reload_chats();
+                        self.set_local_mute(&chat_id, chat.muted);
+                        self.mute_error = None;
+                        self.toast(
+                            if chat.muted {
+                                "Notifications muted for this chat."
+                            } else {
+                                "Notifications back on for this chat."
+                            },
+                            ToastTone::Success,
+                        );
+                    }
+                    Err(error) => {
+                        // Optimism did not survive the round trip: put the
+                        // previous state back so the header and list agree.
+                        self.set_local_mute(&chat_id, !muted);
+                        if self.selected_chat.as_deref() == Some(chat_id.as_str()) {
+                            self.mute_error = Some(error);
+                        } else {
+                            self.toast(error, ToastTone::Error);
+                        }
+                    }
+                }
                 Task::none()
             }
             Message::LabelsChanged(value) => {
@@ -2356,8 +2746,17 @@ impl App {
                 let Some(poll) = self.poll_for(&message_id) else {
                     return Task::none();
                 };
-                if poll.native || !poll.is_open_at(Utc::now()) {
+                if !poll.is_open_at(Utc::now()) {
                     self.toast("This poll is not open for votes.", ToastTone::Info);
+                    return Task::none();
+                }
+                let me = self
+                    .user
+                    .as_ref()
+                    .map(|user| user.id.as_str())
+                    .unwrap_or("you");
+                if poll.has_voted(me) {
+                    self.toast("You already voted in this poll.", ToastTone::Info);
                     return Task::none();
                 }
                 if poll.multiple {
@@ -2366,6 +2765,8 @@ impl App {
                         selected.insert(option_id);
                     }
                 } else {
+                    // Single choice: one click is the whole vote, native polls
+                    // included.
                     return self.submit_vote(message_id, vec![option_id]);
                 }
                 Task::none()
@@ -2484,6 +2885,18 @@ impl App {
                     self.arrivals.clear();
                     self.view_once_reveal.clear();
                 }
+                Task::none()
+            }
+            Message::SetAppearance(mode) => {
+                self.config.appearance = mode;
+                theme::set_appearance(mode, self.config.appearance_dark);
+                let _ = self.store.save(&self.config);
+                Task::none()
+            }
+            Message::SetAppearanceDark(dark) => {
+                self.config.appearance_dark = dark;
+                theme::set_appearance(self.config.appearance, dark);
+                let _ = self.store.save(&self.config);
                 Task::none()
             }
             Message::SetPreference { key, value } => {
@@ -2928,6 +3341,40 @@ fn animate(animation: &mut Animation<f32>, target: f32, reduce_motion: bool, now
     }
 }
 
+/// Case-insensitive `@username` match for the readable mention form. The match
+/// must end at a word boundary so `@anna` does not fire for `@annabelle`.
+fn text_mentions(text: &str, username: &str) -> bool {
+    let username = username.trim();
+    if username.is_empty() {
+        return false;
+    }
+    let needle = format!("@{}", username.to_lowercase());
+    let lower = text.to_lowercase();
+    let mut from = 0;
+    while let Some(index) = lower[from..].find(&needle) {
+        let end = from + index + needle.len();
+        let boundary = lower[end..]
+            .chars()
+            .next()
+            .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
+        if boundary {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
+
+/// `notifications.mode`: "all" rings for any new message, "mentions" only for a
+/// mention, "none" never. Unknown values behave like the contract default.
+fn notification_mode_allows(mode: &str, mentioned: bool) -> bool {
+    match mode {
+        "none" => false,
+        "mentions" => mentioned,
+        _ => true,
+    }
+}
+
 /* ------------------------------------------------------------------------- */
 /* Helpers                                                                   */
 /* ------------------------------------------------------------------------- */
@@ -3037,6 +3484,8 @@ impl App {
         self.search_results.clear();
         self.thread_root = None;
         self.poll_form = None;
+        self.mute_busy = None;
+        self.mute_error = None;
         self.account_form = None;
         self.selected_chat = None;
         self.qr = None;
@@ -3259,6 +3708,58 @@ impl App {
             .unwrap_or_else(|| ChatMeta::new(chat_id))
     }
 
+    /// Flip the server-side mute flag. The row changes immediately; a failed
+    /// request is rolled back and explained under the conversation header.
+    fn toggle_chat_mute(&mut self, chat_id: String) -> Task<Message> {
+        if self.mute_busy.as_deref() == Some(chat_id.as_str()) {
+            return Task::none();
+        }
+        let Some(muted) = self
+            .chats
+            .iter()
+            .find(|entry| entry.chat.id == chat_id)
+            .map(|entry| !entry.chat.muted)
+        else {
+            return Task::none();
+        };
+        let Some(api) = self.api.clone() else {
+            self.mute_error =
+                Some("Connect to the server to change notifications for this chat.".to_owned());
+            return Task::none();
+        };
+        self.set_local_mute(&chat_id, muted);
+        self.mute_busy = Some(chat_id.clone());
+        self.mute_error = None;
+        let call_chat = chat_id.clone();
+        Task::perform(
+            async move {
+                let patch = ChatUpdateRequest { muted: Some(muted) };
+                api.update_chat(&call_chat, &patch)
+                    .await
+                    .map_err(|error| error.user_message())
+            },
+            move |result| Message::ChatMuteDone {
+                chat_id,
+                muted,
+                result,
+            },
+        )
+    }
+
+    /// Reflect a mute state in the list row and in the older local mirror that
+    /// the chime check still consults.
+    fn set_local_mute(&mut self, chat_id: &str, muted: bool) {
+        if let Some(entry) = self.chats.iter_mut().find(|entry| entry.chat.id == chat_id) {
+            entry.chat.muted = muted;
+        }
+        let mut meta = self.chat_meta_for(chat_id);
+        if meta.muted != muted {
+            meta.muted = muted;
+            let _ = self.cache.upsert_chat_meta(&meta);
+            self.chat_meta.insert(chat_id.to_owned(), meta);
+        }
+    }
+
     pub fn account_for(&self, account_id: Option<&str>) -> Option<&BridgeAccount> {
         let account_id = account_id?;
         self.accounts
@@ -3334,12 +3835,7 @@ impl App {
         let Some(api) = self.api.clone() else {
             return Task::none();
         };
-        let fields = self
-            .sources
-            .iter()
-            .find(|source| source.id == form.source)
-            .map(|source| source.credential_fields.as_slice())
-            .unwrap_or_default();
+        let fields = self.credential_fields(&form.source);
         let display_name = match validate_display_name(&form.display_name) {
             Ok(name) => name,
             Err(error) => {
@@ -3347,7 +3843,12 @@ impl App {
                 return Task::none();
             }
         };
-        let credentials = match build_credentials(fields, &form.values) {
+        if form.mode == "user" && !supports_user_mode(&fields) {
+            self.account_error =
+                Some("This source can only sign in with a bot or API token.".to_owned());
+            return Task::none();
+        }
+        let credentials = match build_credentials_for_mode(&fields, &form.values, &form.mode) {
             Ok(credentials) => credentials,
             Err(missing) => {
                 self.account_error = Some(format!(
@@ -3375,6 +3876,143 @@ impl App {
                 .map_err(|error| error.user_message())
             },
             Message::AccountCreated,
+        )
+    }
+
+    /// Credential fields for a source: the server's shape, or the local
+    /// Discord fallback when `/sources` was not available.
+    fn credential_fields(&self, source: &str) -> Vec<CredentialField> {
+        let remote = self
+            .sources
+            .iter()
+            .find(|info| info.id == source)
+            .map(|info| info.credential_fields.clone())
+            .unwrap_or_default();
+        if remote.is_empty() {
+            default_credential_fields(source)
+        } else {
+            remote
+        }
+    }
+
+    /// Link a Discord account by QR code: create the user-mode account first,
+    /// then ask the server for a ticket the phone app can scan.
+    fn start_qr_login(&mut self) -> Task<Message> {
+        let Some(form) = self.account_form.clone() else {
+            return Task::none();
+        };
+        let Some(api) = self.api.clone() else {
+            return Task::none();
+        };
+        if !supports_qr_login(&form.source) {
+            self.account_error = Some("This source does not offer a QR sign-in.".to_owned());
+            return Task::none();
+        }
+        let display_name = match validate_display_name(&form.display_name) {
+            Ok(name) => name,
+            Err(error) => {
+                self.account_error = Some(error);
+                return Task::none();
+            }
+        };
+        self.account_error = None;
+        let source = form.source.clone();
+        Task::perform(
+            async move {
+                let account = api
+                    .create_account(&AccountCreateRequest {
+                        source,
+                        display_name,
+                        credentials: qr_credentials(),
+                    })
+                    .await
+                    .map_err(|error| error.user_message())?;
+                let start = api
+                    .start_login_qr(&account.id)
+                    .await
+                    .map_err(|error| error.user_message())?;
+                Ok((account, start))
+            },
+            Message::QrLoginStarted,
+        )
+    }
+
+    fn schedule_qr_poll(&mut self) -> Task<Message> {
+        if self.account_login.is_none() {
+            return Task::none();
+        }
+        Task::perform(async {}, |()| Message::QrPoll)
+    }
+
+    fn start_account_login(&mut self) -> Task<Message> {
+        let Some(login) = &mut self.account_login else {
+            return Task::none();
+        };
+        if login.busy {
+            return Task::none();
+        }
+        login.busy = true;
+        login.error = None;
+        let account_id = login.account_id.clone();
+        let Some(api) = self.api.clone() else {
+            return Task::none();
+        };
+        Task::perform(
+            async move {
+                api.start_account_login(&account_id)
+                    .await
+                    .map_err(|error| error.user_message())
+            },
+            Message::LoginStarted,
+        )
+    }
+
+    fn verify_account_login(&mut self) -> Task<Message> {
+        let Some(login) = &mut self.account_login else {
+            return Task::none();
+        };
+        if login.busy {
+            return Task::none();
+        }
+        let body = match login.phase {
+            LoginPhase::Code => {
+                let code = login.code.trim();
+                if code.is_empty() {
+                    login.error = Some("Enter the code first.".to_owned());
+                    return Task::none();
+                }
+                AccountLoginVerifyRequest {
+                    code: Some(code.to_owned()),
+                    password: None,
+                }
+            }
+            LoginPhase::Password => {
+                if login.password.is_empty() {
+                    login.error = Some("Enter the password first.".to_owned());
+                    return Task::none();
+                }
+                AccountLoginVerifyRequest {
+                    code: None,
+                    password: Some(login.password.clone()),
+                }
+            }
+            LoginPhase::Start | LoginPhase::Connected | LoginPhase::Error => {
+                return Task::none();
+            }
+        };
+        login.busy = true;
+        login.error = None;
+        let account_id = login.account_id.clone();
+        let Some(api) = self.api.clone() else {
+            return Task::none();
+        };
+        Task::perform(
+            async move {
+                api.verify_account_login(&account_id, &body)
+                    .await
+                    .map_err(|error| error.user_message())
+            },
+            Message::LoginVerified,
         )
     }
 
@@ -3596,6 +4234,7 @@ impl App {
         self.thread_root = None;
         self.poll_form = None;
         self.poll_error = None;
+        self.mute_error = None;
         self.reaction_picker = None;
         self.composer = self
             .cache
@@ -4061,6 +4700,10 @@ impl App {
         match event {
             WsEvent::MessageNew(message) => {
                 let selected = self.selected_chat.as_deref() == Some(message.chat_id.as_str());
+                let chime = self.should_chime(&message);
+                if chime {
+                    self.chime.play();
+                }
                 if selected {
                     self.reload_selected_messages();
                     if !sync::is_optimistic(&message) {
@@ -4098,7 +4741,17 @@ impl App {
                 self.reload_chats();
                 self.ensure_media()
             }
-            WsEvent::ChatUpdated(_) => {
+            WsEvent::ChatUpdated(chat) => {
+                // Mute is server-owned, so a toggle from another client wins.
+                // Keep the local mirror aligned or the chime check would stay
+                // quiet after an unmute elsewhere.
+                if self
+                    .chat_meta
+                    .get(&chat.id)
+                    .is_some_and(|meta| meta.muted != chat.muted)
+                {
+                    self.set_local_mute(&chat.id, chat.muted);
+                }
                 self.reload_chats();
                 self.reload_selected_messages();
                 Task::none()
@@ -4190,6 +4843,60 @@ impl App {
         }
     }
 
+    /// Does the plain text mention the signed-in user? The server rewrites some
+    /// group mentions to ids; this client has no mention tokeniser yet, so it
+    /// matches the readable `@username` form only.
+    #[must_use]
+    pub fn message_mentions_me(&self, message: &WireMessage) -> bool {
+        let (Some(text), Some(user)) = (message.text.as_deref(), self.user.as_ref()) else {
+            return false;
+        };
+        text_mentions(text, &user.username)
+    }
+
+    /// The notification sound decision, in one place: own messages never ring,
+    /// the account preference gates it, muted chats stay quiet, and a message
+    /// in the conversation already on screen is not an interruption.
+    fn should_chime(&self, message: &WireMessage) -> bool {
+        if message.is_outgoing() || sync::is_optimistic(message) {
+            return false;
+        }
+        if let Some(user) = &self.user {
+            if !user.id.is_empty() && message.sender_id == user.id {
+                return false;
+            }
+        }
+        if !self
+            .preferences
+            .get("notifications.sound")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true)
+        {
+            return false;
+        }
+        let mentioned = self.message_mentions_me(message);
+        let mode = self
+            .preferences
+            .get("notifications.mode")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("all");
+        if !notification_mode_allows(mode, mentioned) {
+            return false;
+        }
+        if self.chats.iter().any(|entry| {
+            entry.chat.id == message.chat_id
+                && (entry.chat.muted
+                    || self
+                        .chat_meta
+                        .get(&entry.chat.id)
+                        .is_some_and(|meta| meta.muted))
+        }) {
+            return false;
+        }
+        !(self.workspace_view == WorkspaceView::Conversation
+            && self.selected_chat.as_deref() == Some(message.chat_id.as_str()))
+    }
+
     fn handle_key(
         &mut self,
         key: iced::keyboard::Key,
@@ -4236,6 +4943,16 @@ impl App {
                     match text.to_lowercase().as_str() {
                         "l" => return self.update(Message::LockNow),
                         "s" if modifiers.shift() => return self.update(Message::OpenSaved),
+                        "m" if !modifiers.shift()
+                            && self.workspace_view == WorkspaceView::Conversation =>
+                        {
+                            if let Some(chat_id) = self.selected_chat.clone() {
+                                return self.update(Message::ToggleChatMeta {
+                                    chat_id,
+                                    action: ChatMetaAction::Mute,
+                                });
+                            }
+                        }
                         "k" => {
                             self.search_focused = true;
                             return Task::none();
@@ -4544,9 +5261,31 @@ mod tests {
     fn preference_flags_fall_back_to_the_contract_default() {
         let mut prefs = UserPreferences::new();
         assert!(preference_flag(&prefs, "archive.confirm_reveal", true));
-        prefs.insert("archive.confirm_reveal".to_owned(), serde_json::json!(false));
+        prefs.insert(
+            "archive.confirm_reveal".to_owned(),
+            serde_json::json!(false),
+        );
         assert!(!preference_flag(&prefs, "archive.confirm_reveal", true));
         prefs.insert("archive.confirm_reveal".to_owned(), serde_json::json!("no"));
         assert!(preference_flag(&prefs, "archive.confirm_reveal", true));
+    }
+
+    #[test]
+    fn mentions_match_the_readable_username_form() {
+        assert!(text_mentions("hey @Anna can you look?", "anna"));
+        assert!(text_mentions("@anna", "Anna"));
+        assert!(!text_mentions("email me at anna@example.com", "anna"));
+        assert!(!text_mentions("hey @annabelle", "anna"));
+        assert!(!text_mentions("@anna", ""));
+    }
+
+    #[test]
+    fn notification_mode_gates_the_sound() {
+        assert!(notification_mode_allows("all", false));
+        assert!(notification_mode_allows("mentions", true));
+        assert!(!notification_mode_allows("mentions", false));
+        assert!(!notification_mode_allows("none", true));
+        // Unknown values follow the contract default ("all").
+        assert!(notification_mode_allows("loud", false));
     }
 }

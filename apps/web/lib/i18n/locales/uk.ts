@@ -370,4 +370,101 @@ export const uk: Record<TranslationKey, string> = {
   "connections.login.retry": "Надіслати новий код",
   "connections.login.cancel": "Скасувати вхід",
   "connections.login.abandoned": "Обліковий запис збережено. Вхід не завершено; підключіться, коли будете готові.",
+
+  "appearance.modeLabel": "Колірний режим",
+  "appearance.scheme": "Світлий або темний",
+  "appearance.dark": "Темний",
+  "appearance.light": "Світлий",
+  "appearance.disclaimer":
+    "Колірні етюди інших десктопних застосунків. ppipac не пов'язаний із ними й не використовує їхні логотипи, значки чи назви.",
+  "appearance.note.ppipac": "Гоночний зелений, крем і латунь. Домашній вигляд.",
+  "appearance.note.whatsapp":
+    "Глибокий бірюзовий фон, зелені бульбашки. За WhatsApp Desktop.",
+  "appearance.note.beeper":
+    "Нейтральні сірі, один синій акцент, щільні рядки. За Beeper Desktop.",
+  "appearance.note.instagram":
+    "Білий або чорний, сірі та сині бульбашки. За особистими повідомленнями Instagram у десктопній версії.",
+
+  "settings.appearance.title": "Вигляд",
+  "settings.appearance.lede":
+    "Колірний режим для всієї оболонки: бічна панель, списки, бульбашки, поле введення. Зберігається в цьому браузері до першого малювання, тож без спалаху.",
+  "settings.sound.title": "Звук",
+  "settings.sound.lede":
+    "ppipac може коротко пискнути, коли повідомлення надходить в іншу розмову, а застосунок відкритий.",
+  "settings.sound.toggle": "Відтворювати звук сповіщень",
+  "settings.sound.hint":
+    "Вимкнені чати й «Сповіщати про» діють і далі. Ваші власні повідомлення та відкрита розмова залишаються без звуку.",
+  "settings.sound.preview": "Прослухати",
+
+  "poll.multipleChoice": "Кілька варіантів",
+  "poll.singleChoice": "Один варіант",
+  "poll.votesOne": "{count} голос",
+  "poll.votesMany": "{count} голосів",
+  "poll.anonymous": "Анонімний",
+  "poll.closes": "Закривається {time}",
+  "poll.soon": "скоро",
+  "poll.statusClosed": "Закрито",
+  "poll.statusExpired": "Термін минув",
+  "poll.statusNative": "Нативне опитування",
+  "poll.statusLocal": "Локальне опитування",
+  "poll.options": "Варіанти опитування",
+  "poll.anonymousVotes": "Анонімні голоси",
+  "poll.andMore": "і ще {count}",
+  "poll.voted": "Ви проголосували. Другий голос не приймається.",
+  "poll.yourVote": "Ваш голос",
+  "poll.resultsOnly": "Лише підсумки",
+  "poll.vote": "Голосувати",
+  "poll.recording": "Записую голос…",
+  "poll.close": "Закрити опитування",
+  "poll.closing": "Закриваю…",
+  "poll.closed": "Голосування закрито.",
+  "poll.countsPartial": "голоси з цього пристрою",
+  "poll.hintClosed": "Це опитування закрито. Підсумки залишаються в розмові.",
+  "poll.hintExpired": "Термін цього опитування минув. Підсумки залишаються в розмові.",
+  "poll.hintNative":
+    "Це опитування живе на {source}. Голосувати можна звідси; голос надсилається як ваш прив'язаний акаунт.",
+  "poll.hintNativeReadOnly":
+    "Це опитування живе на {source}. Голосують там; ppipac показує отримані підсумки.",
+  "poll.hintLocal":
+    "Це локальне опитування. ppipac рахує голоси на вашому сервері й публікує результат у розмові.",
+  "poll.voteFailed": "Голос не записано. Спробуйте ще раз.",
+  "poll.closeFailed": "Опитування не вдалося закрити. Спробуйте ще раз.",
+  "poll.closeTitle": "Закрити це опитування?",
+  "poll.closeDescription":
+    "Нові голоси більше не приймаються. Підсумки залишаються в розмові.",
+  "poll.closeNativeNote":
+    "ppipac просить {source} закрити опитування, де це дозволяє API. Якщо мережа відмовить, опитування залишиться відкритим.",
+  "poll.closeLocalNote":
+    "Локальне опитування закривається, а його результат публікується в розмові як звичайне повідомлення.",
+
+  "pollComposer.title": "Створити опитування",
+  "pollComposer.create": "Створити опитування",
+  "pollComposer.creating": "Створюю опитування…",
+  "pollComposer.question": "Питання",
+  "pollComposer.questionHint":
+    "Одне речення. Його побачать усі в розмові.",
+  "pollComposer.questionPlaceholder": "Де зустрінемося?",
+  "pollComposer.options": "Варіанти ({count}/{max})",
+  "pollComposer.option": "Варіант {number}",
+  "pollComposer.removeOption": "Видалити варіант {number}",
+  "pollComposer.addOption": "Додати варіант",
+  "pollComposer.limits":
+    "Щонайменше {min}, щонайбільше {max}. Повторювані варіанти відхиляються.",
+  "pollComposer.multiple": "Дозволити кілька варіантів",
+  "pollComposer.multipleHint":
+    "Кожен учасник може вибрати кілька варіантів.",
+  "pollComposer.anonymous": "Анонімні голоси",
+  "pollComposer.anonymousHint": "Підсумки видно, імена — ні.",
+  "pollComposer.closes": "Закривається",
+  "pollComposer.closesHint":
+    "Залиште порожнім, щоб опитування залишалося відкритим, доки хтось його не закриє.",
+  "pollComposer.nativeKindDetail":
+    "Опитування живе на {source}. Голоси проходять через мережу й рахуються там.",
+  "pollComposer.localKindDetail":
+    "Це джерело не має API опитувань. ppipac зберігає опитування на вашому сервері й рахує голоси там.",
+  "pollComposer.nativeNote":
+    "Це опитування створюється на {source}. Голосувати можна звідси, зокрема після надсилання.",
+  "pollComposer.localNote":
+    "ppipac зберігає опитування на вашому сервері й публікує читабельний підсумок у розмові.",
+  "pollComposer.createFailed": "Опитування не створено.",
 };

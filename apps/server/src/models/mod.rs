@@ -236,7 +236,15 @@ pub struct Chat {
     pub last_message_at: Option<DateTime<Utc>>,
     pub unread_count: u32,
     pub archived: bool,
+    /// The user's own ppipac mute. Bridge metadata never writes this column:
+    /// a mute set on the phone lives in `muted_until` so the two cannot
+    /// clobber each other.
     pub muted: bool,
+    /// The network's mute, as the instant it expires. `None` means the network
+    /// has no mute in force. Kept apart from `muted` on purpose: unmuting on
+    /// the phone must not resurrect a chat the user muted in ppipac, and a
+    /// mute set here must not be cleared by a stale sync.
+    pub muted_until: Option<DateTime<Utc>>,
     /// Bridge-native id (for example a `WhatsApp` JID). Never exposed on the
     /// wire; used to match incoming bridge events to a local chat.
     #[serde(skip)]
@@ -258,6 +266,30 @@ pub struct Chat {
     /// chats changed since a client cursor.
     #[serde(skip)]
     pub updated_at: DateTime<Utc>,
+}
+
+impl Chat {
+    /// The mute the user actually experiences: ppipac's own flag, or a network
+    /// mute whose end instant is still in the future. Everything that decides
+    /// whether to notify or which button to show must use this, never `muted`
+    /// alone.
+    #[must_use]
+    pub fn is_muted_at(&self, now: DateTime<Utc>) -> bool {
+        muted_at(self.muted, self.muted_until, now)
+    }
+
+    /// [`Self::is_muted_at`] against the wall clock.
+    #[must_use]
+    pub fn is_muted(&self) -> bool {
+        self.is_muted_at(Utc::now())
+    }
+}
+
+/// The effective-mute rule, kept as a free function so the push gate and the
+/// DTO can be tested without building a whole `Chat`.
+#[must_use]
+pub fn muted_at(muted: bool, muted_until: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    muted || muted_until.is_some_and(|until| until > now)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -684,10 +716,15 @@ impl Source {
         }
     }
 
-    /// No beta bridge can vote as a human on a native poll.
+    /// Whether a bridge can cast a ballot on a native poll as the account.
+    ///
+    /// Only WhatsApp: the linked device *is* the account owner's own client, so
+    /// its ballot is a real vote from them. Every other source is a bot with no
+    /// vote endpoint. Even on WhatsApp the poll must belong to a paired account;
+    /// `vote_message` checks that before trusting this flag.
     #[must_use]
     pub const fn supports_bot_voting(self) -> bool {
-        false
+        matches!(self, Self::Whatsapp)
     }
 
     #[must_use]
@@ -771,15 +808,38 @@ const TELEGRAM_CREDENTIALS: [CredentialField; 3] = [
     },
 ];
 
-const DISCORD_CREDENTIALS: [CredentialField; 1] = [CredentialField {
-    name: "user_token",
-    label: "Account token",
-    kind: "secret",
-    required: true,
-    secret: true,
-    help: Some("Your own Discord token. Unofficial, can get the account banned."),
-    when: None,
-}];
+// Discord's own sign-in (password or QR) produces a user session token, so the
+// fields are optional: a client may create an empty account and finish it
+// through `POST /accounts/{id}/login/*`.
+const DISCORD_CREDENTIALS: [CredentialField; 3] = [
+    CredentialField {
+        name: "username",
+        label: "Discord username or email",
+        kind: "string",
+        required: false,
+        secret: false,
+        help: Some("Used once to sign in; only the session token is kept."),
+        when: Some("user"),
+    },
+    CredentialField {
+        name: "password",
+        label: "Password",
+        kind: "secret",
+        required: false,
+        secret: true,
+        help: Some("Used once to sign in; never stored."),
+        when: Some("user"),
+    },
+    CredentialField {
+        name: "user_token",
+        label: "Account token",
+        kind: "secret",
+        required: false,
+        secret: true,
+        help: Some("Only needed when you already have a token from a sign-in."),
+        when: Some("user"),
+    },
+];
 
 const SLACK_CREDENTIALS: [CredentialField; 2] = [
     CredentialField {
@@ -958,14 +1018,33 @@ pub struct Poll {
     /// True when the network owns the poll object; false for ppipac-owned
     /// local polls rendered as a normal message.
     pub native: bool,
+    /// Native polls only: true when this instance counts just the vote messages
+    /// it received itself (the poll came from history or the bridge reconnected
+    /// since), so `totals` is a lower bound. WhatsApp has no API that returns a
+    /// poll's current tally; a client can only add up the ballots it saw.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub counts_partial: bool,
     pub votes: Vec<PollVote>,
     pub totals: Vec<PollTotal>,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 impl Poll {
-    /// Recompute `totals` from `votes`. Totals are always derived, never
-    /// trusted from storage or a bridge payload.
+    /// Settle `totals` before storing or serving a poll.
+    ///
+    /// Local polls derive their counts from `votes`. Native polls cannot: the
+    /// bridge counts the encrypted ballots WhatsApp delivered to it, while
+    /// `votes` only ever holds this instance's *own* ballot (WhatsApp polls are
+    /// anonymous on the wire). Recomputing a native poll from `votes` would
+    /// replace the network tally with zero.
     pub fn recompute_totals(&mut self) {
+        if self.native {
+            self.settle_network_totals();
+            return;
+        }
         self.totals = self
             .options
             .iter()
@@ -978,6 +1057,24 @@ impl Poll {
                         .count(),
                 )
                 .unwrap_or(u32::MAX),
+            })
+            .collect();
+    }
+
+    /// Keep the bridge's aggregate, but settle it onto the poll's own options:
+    /// a ballot can outlive an option id (or arrive before one), and every
+    /// option needs a row so the UI can render a zero bar.
+    fn settle_network_totals(&mut self) {
+        let reported = std::mem::take(&mut self.totals);
+        self.totals = self
+            .options
+            .iter()
+            .map(|option| PollTotal {
+                option_id: option.id.clone(),
+                count: reported
+                    .iter()
+                    .find(|total| total.option_id == option.id)
+                    .map_or(0, |total| total.count),
             })
             .collect();
     }
@@ -1137,6 +1234,22 @@ mod tests {
     }
 
     #[test]
+    fn effective_mute_combines_the_local_flag_and_the_network_deadline() {
+        let now = Utc::now();
+        let future = now + chrono::Duration::hours(8);
+        let past = now - chrono::Duration::hours(8);
+        // ppipac's own mute stands on its own.
+        assert!(muted_at(true, None, now));
+        // A network mute in the future silences too.
+        assert!(muted_at(false, Some(future), now));
+        // ... and stops doing so once it has expired.
+        assert!(!muted_at(false, Some(past), now));
+        assert!(!muted_at(false, None, now));
+        // An expired network mute never overrides the local flag.
+        assert!(muted_at(true, Some(past), now));
+    }
+
+    #[test]
     fn instagram_offers_the_personal_and_the_official_paths() {
         let fields = Source::Instagram.credential_fields();
         let names: Vec<&str> = fields.iter().map(|field| field.name).collect();
@@ -1248,7 +1361,14 @@ mod tests {
                 !matches!(source, Source::Slack | Source::Instagram | Source::Facebook),
                 "native poll matrix for {source:?}"
             );
-            assert!(!source.supports_bot_voting());
+            // Voting as the account is a WhatsApp-only capability: the linked
+            // device is the owner's own client, not a bot. Native polls on the
+            // other sources stay read-only for the bridge.
+            assert_eq!(
+                source.supports_bot_voting(),
+                matches!(source, Source::Whatsapp),
+                "bot voting matrix for {source:?}"
+            );
             assert_eq!(Source::parse(source.as_str()), Some(source));
             assert!(!source.label().is_empty());
             assert!(!source.metadata().credential_fields.iter().any(|field| {
@@ -1281,6 +1401,7 @@ mod tests {
             expires_at: None,
             closed: false,
             native: false,
+            counts_partial: false,
             votes: vec![
                 PollVote {
                     option_id: "a".to_owned(),
@@ -1307,5 +1428,70 @@ mod tests {
         assert_eq!(poll.totals[0].count, 2);
         assert_eq!(poll.totals[1].count, 1);
         assert!(!poll.is_expired(now()));
+    }
+
+    #[test]
+    fn native_poll_totals_are_never_recomputed_from_local_votes() {
+        let mut poll = Poll {
+            id: Uuid::new_v4(),
+            question: "Lunch?".to_owned(),
+            options: vec![
+                PollOption {
+                    id: "a".to_owned(),
+                    text: "Yes".to_owned(),
+                },
+                PollOption {
+                    id: "b".to_owned(),
+                    text: "No".to_owned(),
+                },
+            ],
+            multiple: false,
+            anonymous: true,
+            expires_at: None,
+            closed: false,
+            native: true,
+            counts_partial: false,
+            // Only this instance's own ballot; the other 7 votes happened on
+            // WhatsApp and never carry a voter id here.
+            votes: vec![PollVote {
+                option_id: "a".to_owned(),
+                voter_id: "u1".to_owned(),
+                voter_name: None,
+                at: now(),
+            }],
+            totals: vec![
+                PollTotal {
+                    option_id: "a".to_owned(),
+                    count: 5,
+                },
+                // Unknown option: dropped instead of leaking into the payload.
+                PollTotal {
+                    option_id: "gone".to_owned(),
+                    count: 9,
+                },
+            ],
+        };
+        poll.recompute_totals();
+        assert_eq!(poll.totals.len(), 2);
+        assert_eq!(poll.totals[0].count, 5, "{:?}", poll.totals);
+        assert_eq!(poll.totals[1].count, 0, "missing options get a zero row");
+
+        // A native poll always keeps one row per option, even before any
+        // bridge update arrived.
+        poll.totals.clear();
+        poll.recompute_totals();
+        assert_eq!(
+            poll.totals,
+            vec![
+                PollTotal {
+                    option_id: "a".to_owned(),
+                    count: 0
+                },
+                PollTotal {
+                    option_id: "b".to_owned(),
+                    count: 0
+                },
+            ]
+        );
     }
 }

@@ -17,6 +17,7 @@ import {
   type DeleteRequest,
   type EditRequest,
   type MediaKind,
+  type MuteRequest,
   type PollCloseRequest,
   type PollInputOption,
   type ReactRequest,
@@ -224,6 +225,20 @@ export function buildServer(
       const userId = requireUuid(request.params.userId, "userId");
       const body = parseTypingRequest(request.body);
       await manager.typing(userId, body);
+      await reply.send({ status: "ok" });
+    },
+  );
+
+  app.post<{ Params: SessionParams }>(
+    "/sessions/:userId/chats/mute",
+    async (request, reply) => {
+      const userId = requireUuid(request.params.userId, "userId");
+      const body = parseMuteRequest(request.body);
+      await manager.mute(userId, body);
+      request.log.info(
+        { userId, muted: body.muted, seconds: body.seconds ?? null },
+        "chat mute",
+      );
       await reply.send({ status: "ok" });
     },
   );
@@ -504,6 +519,36 @@ function parseTypingRequest(body: unknown): TypingRequest {
   return {
     remote_id: requireString(record, "remote_id", 256),
     is_typing: requireBoolean(record, "is_typing"),
+  };
+}
+
+/**
+ * `chat_id` is the remote JID. `seconds` is optional: with `muted: true` it
+ * bounds the mute, without it the adapter picks the indefinite default; it is
+ * meaningless (and rejected) when unmuting.
+ */
+function parseMuteRequest(body: unknown): MuteRequest {
+  const record = requireRecord(body);
+  const muted = requireBoolean(record, "muted");
+  const rawSeconds = record["seconds"];
+  let seconds: number | undefined;
+  if (rawSeconds !== undefined && rawSeconds !== null) {
+    if (
+      typeof rawSeconds !== "number" ||
+      !Number.isFinite(rawSeconds) ||
+      rawSeconds <= 0
+    ) {
+      throw new BadRequestError("seconds must be a positive number");
+    }
+    seconds = Math.round(rawSeconds);
+  }
+  if (!muted && seconds !== undefined) {
+    throw new BadRequestError("seconds is only valid when muting");
+  }
+  return {
+    chat_id: requireString(record, "chat_id", 256),
+    muted,
+    ...(seconds === undefined ? {} : { seconds }),
   };
 }
 

@@ -108,7 +108,7 @@ export const ChatRowItem = memo(function ChatRowItem({
         accessibilityRole="button"
         accessibilityLabel={`${chat.title}.${context ? ` ${context}.` : ""} ${preview}.${time ? ` ${time}.` : ""}${
           unread ? ` ${chat.unread_count} unread.` : ""
-        }${starred ? " Starred." : ""}`}
+        }${starred ? " Starred." : ""}${chat.muted ? " Muted." : ""}`}
         accessibilityHint={onLongPress ? "Opens this conversation. Long press for actions." : "Opens this conversation"}
         containerStyle={styles.rowWrap}
         style={({ pressed }) => [styles.row, pressed ? styles.pressed : null]}
@@ -148,6 +148,9 @@ export const ChatRowItem = memo(function ChatRowItem({
             >
               {chat.title}
             </AppText>
+            {chat.muted ? (
+              <Icon name="bellOff" size={12} color={colors.muted} />
+            ) : null}
             {pinned ? <Icon name="pin" size={12} color={colors.muted} /> : null}
             {snoozed ? <Icon name="clock" size={12} color={colors.accent} /> : null}
             {starred ? <Icon name="star" size={12} color={colors.accent} /> : null}

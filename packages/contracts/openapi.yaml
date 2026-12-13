@@ -878,6 +878,29 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /api/v1/assistant/chat:
+    post:
+      tags: [chats]
+      operationId: openAssistantChat
+      summary: Open the caller's conversation with clip pal
+      description: |
+        clip pal is a reserved account on this instance, so this returns an
+        ordinary 1:1 local room and the inbox lists it beside people. The
+        account is created on first use and cannot be registered or signed
+        into. No reply is generated: a message is stored in clip pal's own
+        mailbox and nothing answers it.
+      responses:
+        "200":
+          description: The existing or newly created direct chat
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Chat"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
   /api/v1/chats/{id}:
     get:
       tags: [chats]
@@ -2618,6 +2641,9 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/PollTotal"
+        counts_partial:
+          type: boolean
+          description: True when totals only cover votes this device has seen (native WhatsApp); votes cast while the bridge was offline are unrecoverable. False or absent means the tally is complete.
 
     PollCreateRequest:
       type: object
@@ -3082,6 +3108,19 @@ components:
           type: boolean
         muted:
           type: boolean
+          description: |
+            Effective mute: true when the user muted the chat in ppipac **or**
+            the network (WhatsApp) still has a mute in force. Always derive the
+            Mute/Unmute button from this, never from `muted_until` alone.
+        muted_until:
+          type: [string, "null"]
+          format: date-time
+          description: |
+            The network's mute instant, or null when the network has no mute.
+            The two sources are separate: ppipac's own mute is the `muted` flag
+            and the bridge only ever writes `muted_until`, so a sync from the
+            phone cannot clear a mute set here. `PATCH {muted: false}` clears
+            both.
         snoozed_until:
           type: [string, "null"]
           format: date-time

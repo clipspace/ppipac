@@ -32,8 +32,8 @@ use uuid::Uuid;
 
 use crate::auth::{self, ValidSession};
 use crate::bridge::{
-    AccountLoginStartRequest, AccountLoginVerifyRequest, AccountSendRequest, AccountStartRequest,
-    BridgeMedia, BridgeStatus, SendMessageRequest,
+    AccountLoginQrStartRequest, AccountLoginStartRequest, AccountLoginVerifyRequest,
+    AccountSendRequest, AccountStartRequest, BridgeMedia, BridgeStatus, SendMessageRequest,
 };
 use crate::crypto;
 use crate::db::{BridgeAccountUpdate, NewReminder, NewScheduled};
@@ -43,8 +43,8 @@ use crate::models::{
     now, AccountStatus, BridgeAccount, Capabilities, Chat, ChatKind, ChatParticipant,
     ChatWithLastMessage, Contact, DeliveryStatus, Direction, InstanceSettings, Media, MediaKind,
     MediaRef, Message, MessageKind, NewChat, NewContact, NewMedia, NewMessage, NewPoll, Poll,
-    PollOption, Reminder, ScheduledMessage, ScheduledStatus, Source, StorageMode, User, UserRole,
-    Vault, WhatsAppConnectionState, WhatsAppStatus,
+    PollOption, PollVote, Reminder, ScheduledMessage, ScheduledStatus, Source, StorageMode, User,
+    UserRole, Vault, WhatsAppConnectionState, WhatsAppStatus,
 };
 use crate::rules::{self, ActionSet, ConditionSet, Rule, RuleDraft, RulePatch, RuleRun};
 use crate::search::{SearchDocument, SearchFilters};
@@ -88,6 +88,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/notify/avatar/{user_id}/{chat_id}/{token}",
             get(notify_chat_avatar),
         )
+        .route(
+            "/notify/media/{user_id}/{media_id}/{token}",
+            get(notify_message_picture),
+        )
         .route("/ws", get(ws::handler))
         .merge(media_routes)
         .route("/instance", get(get_instance).patch(patch_instance))
@@ -116,9 +120,14 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/accounts/{id}/stop", post(stop_account))
         .route("/accounts/{id}/login/start", post(account_login_start))
         .route("/accounts/{id}/login/verify", post(account_login_verify))
+        .route(
+            "/accounts/{id}/login/qr",
+            post(account_login_qr_start).get(account_login_qr_status),
+        )
         .route("/accounts/{id}/logout", post(logout_account))
         .route("/chats", get(list_chats))
         .route("/chats/direct", post(open_direct_chat))
+        .route("/assistant/chat", post(open_assistant_chat))
         .route("/chats/{id}", get(get_chat).patch(patch_chat))
         .route("/chats/{id}/avatar", get(chat_avatar))
         .route("/chats/{id}/senders/{sender}/avatar", get(sender_avatar))
@@ -268,6 +277,12 @@ struct ChatDto {
 
 impl ChatDto {
     fn new(chat: Chat, last_message: Option<&Message>) -> Self {
+        // Clients only get one boolean to render the mute button with, so it
+        // has to be the mute the user experiences: ppipac's flag OR a network
+        // mute that has not expired yet. `muted_until` is exposed alongside so
+        // a client can tell the two apart.
+        let mut chat = chat;
+        chat.muted = chat.is_muted();
         // Preserve the pre-beta `local` label for chats created before the
         // multi-bridge model (no remote id, no account).
         let source = if chat.account_id.is_none()
@@ -489,6 +504,9 @@ fn build_poll(draft: NewPoll, native: bool) -> Poll {
         expires_at: draft.expires_at,
         closed: false,
         native,
+        // A poll created through this instance starts with a complete tally:
+        // WhatsApp emits every later ballot to this connected device.
+        counts_partial: false,
         votes: Vec::new(),
         totals: Vec::new(),
     };
@@ -844,25 +862,45 @@ async fn unregister_push_token(
     Ok(Json(json!({"ok": true})))
 }
 
+/// What the shade says for a message that carries no text.
+fn media_body(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Image => "Photo",
+        MediaKind::Sticker => "Sticker",
+        MediaKind::Audio => "Voice message",
+        MediaKind::Video => "Video",
+        MediaKind::Document => "Document",
+    }
+}
+
 /// Title/body shared by live and locked-vault notifications.
+///
+/// Beeper-shaped: the conversation name is the title and the sender lives in
+/// the body, so a group name is never printed twice and a direct chat (whose
+/// title is already the sender) is not prefixed with its own name.
 fn notification_text(
     chat_title: &str,
     sender_name: Option<&str>,
     text: Option<&str>,
-    has_media: bool,
+    media: Option<&MediaRef>,
 ) -> (String, String) {
-    let title = match sender_name.map(str::trim).filter(|name| !name.is_empty()) {
-        Some(name) if chat_title.is_empty() => name.to_owned(),
-        Some(name) => format!("{name} · {chat_title}"),
-        None if chat_title.is_empty() => "ppipac".to_owned(),
-        None => chat_title.to_owned(),
+    let sender = sender_name.map(str::trim).filter(|name| !name.is_empty());
+    let conversation = chat_title.trim();
+    let title = if conversation.is_empty() {
+        sender.unwrap_or("ppipac").to_owned()
+    } else {
+        conversation.to_owned()
     };
-    let body = if let Some(value) = text.filter(|value| !value.trim().is_empty()) {
+    let content = if let Some(value) = text.filter(|value| !value.trim().is_empty()) {
         crate::notify::preview(Some(value))
-    } else if has_media {
-        "Sent an attachment".to_owned()
+    } else if let Some(media) = media {
+        media_body(media.kind).to_owned()
     } else {
         "New message".to_owned()
+    };
+    let body = match sender {
+        Some(name) if !name.eq_ignore_ascii_case(&title) => format!("{name}: {content}"),
+        _ => content,
     };
     (title, body)
 }
@@ -877,10 +915,29 @@ pub(crate) async fn notify_incoming(
     chat_title: &str,
     sender_name: Option<&str>,
     text: Option<&str>,
-    has_media: bool,
+    media: Option<&MediaRef>,
 ) {
-    let (title, body) = notification_text(chat_title, sender_name, text, has_media);
-    let image = notification_avatar_url(state, user, chat_id);
+    // Muted chats stay silent, and this happens before either transport is
+    // touched so ntfy and FCM are suppressed together. `notifications.mode` is
+    // a separate account-wide switch and is still honoured in `deliver_push`.
+    match state.storage_for(user).await {
+        Ok(storage) => match storage.get_chat(chat_id).await {
+            Ok(Some(chat)) if chat.is_muted() => {
+                tracing::debug!(%chat_id, "muted chat: notification suppressed");
+                return;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::debug!(code = error.code(), "could not read chat to check mute");
+            }
+        },
+        Err(error) => {
+            tracing::debug!(code = error.code(), "could not open storage to check mute");
+        }
+    }
+    let (title, body) = notification_text(chat_title, sender_name, text, media);
+    let avatar = notification_avatar_url(state, user, chat_id);
+    let picture = media.and_then(|media| notification_picture_url(state, user, media));
     deliver_push(
         state,
         user,
@@ -889,7 +946,8 @@ pub(crate) async fn notify_incoming(
         title,
         body,
         text,
-        image,
+        avatar,
+        picture,
     )
     .await;
 }
@@ -917,7 +975,7 @@ async fn queue_locked_event(
     let chat_title = event.chat.title.clone();
     let sender_name = event.message.sender_name.clone();
     let text = event.message.text.clone();
-    let has_media = event.message.media.is_some();
+    let media = event.message.media.clone();
     let incoming = event.message.direction == Direction::Incoming;
     state
         .local
@@ -931,13 +989,30 @@ async fn queue_locked_event(
         )
         .await;
     if incoming {
+        // Honest limitation: while the vault is locked the chat table is
+        // inaccessible, so this path cannot check the mute and will still wake
+        // the phone for a muted chat. The queued copy is replayed with
+        // `notify` off after unlock, so nothing double-notifies.
         let (title, body) = notification_text(
             &chat_title,
             sender_name.as_deref(),
             text.as_deref(),
-            has_media,
+            media.as_ref(),
         );
-        deliver_push(state, user, None, None, title, body, text.as_deref(), None).await;
+        // No chat or message ids while the vault is locked, and no picture:
+        // the signed media route resolves through storage that is not open.
+        deliver_push(
+            state,
+            user,
+            None,
+            None,
+            title,
+            body,
+            text.as_deref(),
+            None,
+            None,
+        )
+        .await;
     }
     let _ = state
         .db
@@ -994,7 +1069,8 @@ async fn deliver_push(
     title: String,
     body: String,
     text: Option<&str>,
-    image: Option<String>,
+    avatar: Option<String>,
+    picture: Option<String>,
 ) {
     let ntfy = state.config.ntfy_topic.is_some();
     let fcm = state.fcm.as_ref();
@@ -1045,19 +1121,18 @@ async fn deliver_push(
     let message = message_id.map(|id| id.to_string());
     tokio::spawn(async move {
         let mut dead = Vec::new();
-        let image = image.as_deref();
+        // Every phone builds the same banner from these fields; the two URLs
+        // are the only pictures FCM is not allowed to paint itself.
+        let banner = crate::push::Banner {
+            title: &title,
+            body: &body,
+            chat_id: chat.as_deref(),
+            message_id: message.as_deref(),
+            avatar: avatar.as_deref(),
+            picture: picture.as_deref(),
+        };
         for token in tokens {
-            match fcm
-                .send(
-                    &token,
-                    &title,
-                    &body,
-                    chat.as_deref(),
-                    message.as_deref(),
-                    image,
-                )
-                .await
-            {
+            match fcm.send(&token, &banner).await {
                 Ok(()) => {}
                 Err(crate::push::PushError::InvalidToken) => dead.push(token),
                 Err(error) => {
@@ -1423,12 +1498,42 @@ async fn open_direct_chat(
             "you cannot start a conversation with yourself",
         ));
     }
-    let chat = crate::local::ensure_dm(&state, &session.user, &peer).await?;
+    let chat = crate::local::ensure_dm(&state, &session.user, &peer, &peer.username).await?;
     let storage = state.storage_for(&session.user).await?;
     if let Err(error) =
         crate::api::broadcast_chat_update(&state, &storage, session.user.id, chat.clone()).await
     {
         tracing::debug!(code = error.code(), "could not broadcast a new direct chat");
+    }
+    Ok(Json(chat_dto(&storage, chat).await?))
+}
+
+/// Open the caller's conversation with clip pal.
+///
+/// clip pal is a reserved account on this instance, so this is an ordinary 1:1
+/// local room: the inbox lists it like any ppipac contact and the messages are
+/// stored in clip pal's own vault. The endpoint only guarantees the seat exists
+/// and returns the room; it never invents a reply.
+async fn open_assistant_chat(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+) -> Result<Json<ChatDto>, AppError> {
+    let assistant = crate::assistant::ensure_user(&state).await?;
+    if assistant.id == session.user.id {
+        return Err(AppError::bad_request(
+            "you cannot start a conversation with yourself",
+        ));
+    }
+    let chat =
+        crate::local::ensure_dm(&state, &session.user, &assistant, crate::assistant::TITLE).await?;
+    let storage = state.storage_for(&session.user).await?;
+    if let Err(error) =
+        crate::api::broadcast_chat_update(&state, &storage, session.user.id, chat.clone()).await
+    {
+        tracing::debug!(
+            code = error.code(),
+            "could not broadcast the assistant chat"
+        );
     }
     Ok(Json(chat_dto(&storage, chat).await?))
 }
@@ -1460,7 +1565,7 @@ async fn patch_chat(
             return Err(AppError::bad_request("too many or too-long labels"));
         }
     }
-    let chat = storage
+    let mut chat = storage
         .update_chat_meta(
             id,
             input.title.as_deref().map(str::trim),
@@ -1472,9 +1577,45 @@ async fn patch_chat(
             input.draft,
         )
         .await?;
+    if input.muted == Some(false) && chat.muted_until.is_some() {
+        // "Unmute" must clear the network's mute too, otherwise the effective
+        // mute stays true and the button bounces straight back to "Muted".
+        chat = storage.set_chat_muted_until(id, None).await?;
+    }
+    if let Some(muted) = input.muted {
+        push_chat_mute(&state, &session.user, &chat, muted).await;
+    }
     Ok(Json(
         broadcast_chat(&state, &storage, session.user.id, chat).await?,
     ))
+}
+
+/// Tell the network about a mute changed in ppipac. Best effort: the local flag
+/// is already stored, so a failed call only means the phone keeps notifying —
+/// it must never roll the mute back.
+async fn push_chat_mute(state: &AppState, user: &User, chat: &Chat, muted: bool) {
+    if chat.source != Source::Whatsapp {
+        return;
+    }
+    let Some(remote_id) = chat.remote_id.as_deref() else {
+        return;
+    };
+    // Same routing as `typing`/`read`: account chats go through the account
+    // route, legacy session chats through the user session. WhatsApp accounts
+    // are not served by the bridge yet, so an account chat logs a 404 here and
+    // keeps its local mute.
+    let result = if let Some(account_id) = chat.account_id {
+        state
+            .bridge_for(Source::Whatsapp)
+            .mute_account(account_id, remote_id, muted, None)
+            .await
+    } else {
+        state.bridge.mute(user.id, remote_id, muted, None).await
+    };
+    if let Err(error) = result {
+        let error: AppError = error.into();
+        tracing::debug!(code = error.code(), "bridge chat mute failed");
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -2209,6 +2350,15 @@ fn credential_mode(credentials: &Value) -> Result<&'static str, AppError> {
     }
 }
 
+/// Discord's human sign-in flows end in a user session, so a bot token would
+/// silently turn into one; those accounts are refused instead.
+fn has_bot_token(credentials: &Value) -> bool {
+    matches!(
+        credentials.get("bot_token").and_then(Value::as_str),
+        Some(token) if !token.trim().is_empty()
+    )
+}
+
 fn validate_credentials(source: Source, credentials: &Value) -> Result<(), AppError> {
     let object = credentials
         .as_object()
@@ -2480,8 +2630,8 @@ async fn account_login_verify(
     run_account_login(&state, &session.user, id, Some(&input)).await
 }
 
-/// Shared implementation for the two-step Telegram login. Only the bridge ever
-/// sees a login code or 2FA password; the server just relays them and stores
+/// Shared implementation for the two-step code/password login. Only the bridge
+/// ever sees a login code or password; the server just relays them and stores
 /// the resulting session blob after `connected`.
 async fn run_account_login(
     state: &AppState,
@@ -2494,7 +2644,10 @@ async fn run_account_login(
         .get_bridge_account(user.id, id)
         .await?
         .ok_or_else(|| AppError::account_not_found("account not found"))?;
-    if !matches!(account.source, Source::Telegram | Source::Instagram) {
+    if !matches!(
+        account.source,
+        Source::Telegram | Source::Instagram | Source::Discord
+    ) {
         return Err(AppError::conflict_code(
             "login_not_supported",
             "this source has no interactive login",
@@ -2505,7 +2658,16 @@ async fn run_account_login(
     // credential is read or written.
     let storage = state.storage_for(user).await?;
     let credentials = storage.read_account_credentials(account.id, account.source)?;
-    if credential_mode(&credentials)? != "user" {
+    if account.source == Source::Discord {
+        // A Discord sign-in always ends in a user session, so an account
+        // created empty (in either mode) may start one; a bot token may not.
+        if has_bot_token(&credentials) {
+            return Err(AppError::conflict_code(
+                "login_not_supported",
+                "a Discord bot account cannot sign in as a person",
+            ));
+        }
+    } else if credential_mode(&credentials)? != "user" {
         // Works for bots and token/password sources; only `user` mode has a
         // code/password conversation.
         return Err(AppError::conflict_code(
@@ -2551,6 +2713,107 @@ async fn run_account_login(
     }
 
     Ok(Json(AccountLoginResponse {
+        state: result.state,
+        detail: result.detail,
+    }))
+}
+
+#[derive(Debug, Serialize)]
+struct AccountLoginQrResponse {
+    state: String,
+    /// Exact string to draw as a QR code; present while `state == "pending"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    qr: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires_in: Option<u64>,
+    /// Present only when the handshake could not start, so the UI can say why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct AccountLoginQrStatusResponse {
+    state: String,
+    detail: String,
+}
+
+/// Only Discord signs in out of band, with a code the phone app scans. A bot
+/// token cannot become a user session, so such an account is refused instead of
+/// being silently converted.
+async fn discord_login_account(
+    state: &AppState,
+    user: &crate::models::User,
+    id: Uuid,
+) -> Result<(BridgeAccount, Arc<UserStorage>), AppError> {
+    let account = state
+        .db
+        .get_bridge_account(user.id, id)
+        .await?
+        .ok_or_else(|| AppError::account_not_found("account not found"))?;
+    if account.source != Source::Discord {
+        return Err(AppError::conflict_code(
+            "login_not_supported",
+            "QR sign-in is only available for Discord",
+        ));
+    }
+    // The scan itself is useless if the token cannot be stored afterwards, so
+    // the vault must be open before the code is minted.
+    let storage = state.storage_for(user).await?;
+    let credentials = storage.read_account_credentials(account.id, account.source)?;
+    if has_bot_token(&credentials) {
+        return Err(AppError::conflict_code(
+            "login_not_supported",
+            "a Discord bot account cannot sign in as a person",
+        ));
+    }
+    Ok((account, storage))
+}
+
+async fn account_login_qr_start(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<AccountLoginQrResponse>, AppError> {
+    let (account, _storage) = discord_login_account(&state, &session.user, id).await?;
+    let result = state
+        .bridge_for(account.source)
+        .login_qr_start_account(
+            account.id,
+            &AccountLoginQrStartRequest {
+                source: account.source.as_str().to_owned(),
+            },
+        )
+        .await
+        .map_err(login_bridge_error)?;
+    let detail = result.detail.trim().to_owned();
+    Ok(Json(AccountLoginQrResponse {
+        state: result.state,
+        qr: result.qr,
+        expires_in: result.expires_in,
+        detail: (!detail.is_empty()).then_some(detail),
+    }))
+}
+
+/// Poll the QR handshake. `connected` is the only state that carries a token,
+/// and it is persisted exactly like the code/password login before the account
+/// is restarted with it.
+async fn account_login_qr_status(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<AccountLoginQrStatusResponse>, AppError> {
+    let (account, storage) = discord_login_account(&state, &session.user, id).await?;
+    let result = state
+        .bridge_for(account.source)
+        .login_qr_status_account(account.id)
+        .await
+        .map_err(login_bridge_error)?;
+    if result.state == "connected" {
+        persist_login_credentials(&storage, &account, result.credentials.as_ref())?;
+        let updated = start_account_bridge(&state, &session.user, &account).await?;
+        broadcast_account(&state, session.user.id, &updated);
+    }
+    Ok(Json(AccountLoginQrStatusResponse {
         state: result.state,
         detail: result.detail,
     }))
@@ -3311,7 +3574,11 @@ async fn vote_message(
     let chat = load_chat(&storage, message.chat_id).await?;
     let (source, account, _capabilities) =
         chat_capabilities(&state, session.user.id, &chat).await?;
-    let native_vote_supported = source.supports_bot_voting();
+    // A native poll only ever gets a network vote when a bridge can vote as the
+    // account that owns the poll. That is WhatsApp with a paired account; every
+    // other source keeps its local-only ballots (409 on a native poll).
+    let native_poll = message.poll.as_ref().is_some_and(|poll| poll.native);
+    let native_vote_supported = native_poll && source.supports_bot_voting() && account.is_some();
     let (message, poll) = storage
         .vote_poll(
             id,
@@ -3323,17 +3590,29 @@ async fn vote_message(
         .await?;
 
     if native_vote_supported {
-        if let (Some(account), Some(remote_id), Some(message_remote_id)) = (
+        match (
             account.as_ref(),
             chat.remote_id.as_deref(),
             storage.get_remote_id(id).await?,
         ) {
-            if let Err(error) = state
-                .bridge_for(source)
-                .vote_account(account.id, remote_id, &message_remote_id, &input.option_ids)
-                .await
-            {
-                tracing::debug!(kind = ?error, "bridge vote failed");
+            (Some(account), Some(remote_id), Some(message_remote_id)) => {
+                if let Err(error) = state
+                    .bridge_for(source)
+                    .vote_account(account.id, remote_id, &message_remote_id, &input.option_ids)
+                    .await
+                {
+                    // The local ballot is already stored, so the request still
+                    // succeeds; the bridge is what could not reach the network.
+                    // Log it by code (the sidecar text can echo request data)
+                    // instead of dropping it silently.
+                    let error: AppError = error.into();
+                    tracing::warn!(code = error.code(), "bridge poll vote failed");
+                }
+            }
+            _ => {
+                // A native poll without a remote id was never delivered (the
+                // send failed), so there is no ballot to cast on the network.
+                tracing::warn!(poll = %id, "native poll vote has no bridge target");
             }
         }
     }
@@ -4600,14 +4879,24 @@ async fn notify_chat_avatar(
     ))
 }
 
-/// 96 hex characters of an HMAC over both ids: long enough that a stranger
-/// cannot walk the space, short enough to keep the notification small.
+/// 24 hex characters (96 bits) of an HMAC over both ids: long enough that a
+/// stranger cannot walk the space, short enough to keep the notification small.
 fn notification_avatar_token(secret: &str, user_id: Uuid, chat_id: Uuid) -> String {
+    notification_token(secret, b"ppipac-notify-avatar-v1", user_id, chat_id)
+}
+
+/// The same scheme for one message image, domain-separated from the chat
+/// photo so a token for one can never be replayed for the other.
+fn notification_media_token(secret: &str, user_id: Uuid, media_id: Uuid) -> String {
+    notification_token(secret, b"ppipac-notify-media-v1", user_id, media_id)
+}
+
+fn notification_token(secret: &str, domain: &[u8], user_id: Uuid, target_id: Uuid) -> String {
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(secret.as_bytes())
         .expect("HMAC accepts a key of any length");
-    mac.update(b"ppipac-notify-avatar-v1");
+    mac.update(domain);
     mac.update(user_id.as_bytes());
-    mac.update(chat_id.as_bytes());
+    mac.update(target_id.as_bytes());
     let digest = mac.finalize().into_bytes();
     let mut token = String::with_capacity(24);
     for byte in &digest[..12] {
@@ -4629,6 +4918,81 @@ fn notification_avatar_url(state: &AppState, user: &User, chat_id: Uuid) -> Opti
         "{base}/api/v1/notify/avatar/{}/{chat_id}/{token}",
         user.id
     ))
+}
+
+/// The thumbnail a push banner can show for this message, when that is safe to
+/// serve without a session.
+///
+/// Only an ordinary image with a cached thumbnail qualifies: a view-once or
+/// disappearing photo must never end up in the notification shade, and a
+/// sticker/voice note/document has no picture worth previewing.
+fn notification_picture_url(state: &AppState, user: &User, media: &MediaRef) -> Option<String> {
+    if media.kind != MediaKind::Image
+        || media.view_once
+        || media.ephemeral
+        || media.expires_at.is_some()
+        || !media.thumbnail_available
+    {
+        return None;
+    }
+    let base = state.config.public_url.trim_end_matches('/');
+    if base.is_empty() {
+        return None;
+    }
+    let token = notification_media_token(&state.config.bridge_token, user.id, media.id);
+    Some(format!(
+        "{base}/api/v1/notify/media/{}/{}/{token}",
+        user.id, media.id
+    ))
+}
+
+/// The message image behind a notification banner's right-hand thumbnail.
+///
+/// Same rules as the chat photo: FCM/the phone fetches it without a session, so
+/// the URL carries an HMAC of the user and media ids and resolves through the
+/// user's own storage. A locked vault or a missing thumbnail answers 404 and
+/// the banner simply keeps the plain layout.
+async fn notify_message_picture(
+    State(state): State<Arc<AppState>>,
+    Path((user_id, media_id, token)): Path<(Uuid, Uuid, String)>,
+) -> Result<Response, AppError> {
+    let expected = notification_media_token(&state.config.bridge_token, user_id, media_id);
+    if token.len() != expected.len() || !bool::from(token.as_bytes().ct_eq(expected.as_bytes())) {
+        return Err(AppError::not_found("image not available"));
+    }
+    let user = state
+        .db
+        .find_user_by_id(user_id)
+        .await?
+        .ok_or_else(|| AppError::not_found("image not available"))?;
+    let storage = state
+        .storage_for(&user)
+        .await
+        .map_err(|_| AppError::not_found("image not available"))?;
+    let media = storage
+        .get_media(media_id)
+        .await?
+        .ok_or_else(|| AppError::not_found("image not available"))?;
+    // Defence in depth: even a leaked token must not reveal an ephemeral photo.
+    if media.view_once || media.ephemeral || media.expires_at.is_some() {
+        return Err(AppError::not_found("image not available"));
+    }
+    let Some((mime_type, bytes)) = storage.read_media_thumbnail(media_id).await? else {
+        return Err(AppError::not_found("image not available"));
+    };
+    let content_type = HeaderValue::from_str(&mime_type)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+    Ok((
+        [
+            (CONTENT_TYPE, content_type),
+            (
+                CACHE_CONTROL,
+                HeaderValue::from_static("private, max-age=86400"),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 /// A group participant's photo, shown next to their messages.
@@ -5240,6 +5604,31 @@ struct ChatEvent {
     /// same conversations on top without pinning them again in ppipac.
     #[serde(default)]
     pinned: Option<bool>,
+    /// WhatsApp's own mute, as the instant it expires. The bridge states it on
+    /// every chat event: `null` means "not muted" (a statement, not silence),
+    /// while an absent key means the bridge has no opinion — older bridges
+    /// never sent it, and clearing a mute on a guess would be wrong.
+    #[serde(default, deserialize_with = "optional_stated")]
+    muted_until: Option<Option<String>>,
+}
+
+/// Deserialize a field that is either absent, `null`, or a string.
+///
+/// Plain `Option<Option<T>>` collapses absent and `null` into `None`; chat mute
+/// needs the three-way distinction, because "the phone says not muted" and "no
+/// information" lead to different writes.
+fn optional_stated<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    match value {
+        Value::Null => Ok(Some(None)),
+        Value::String(text) => Ok(Some(Some(text))),
+        other => Err(serde::de::Error::custom(format_args!(
+            "expected an RFC 3339 timestamp or null, got {other}"
+        ))),
+    }
 }
 
 /// Group metadata. The bridge sends it on connect and whenever membership
@@ -5416,7 +5805,7 @@ async fn upsert_chat_event(
     event: &ChatEvent,
     context: EventContext,
 ) -> Result<Chat, AppError> {
-    let chat = storage
+    let mut chat = storage
         .upsert_chat(NewChat {
             id: None,
             remote_id: Some(event.remote_id.clone()),
@@ -5427,14 +5816,23 @@ async fn upsert_chat_event(
             account_id: context.account_id,
         })
         .await?;
-    match event.pinned {
-        Some(pinned) if pinned != chat.pinned => {
-            storage
+    if let Some(pinned) = event.pinned {
+        if pinned != chat.pinned {
+            chat = storage
                 .update_chat_meta(chat.id, None, None, None, None, Some(pinned), None, None)
-                .await
+                .await?;
         }
-        _ => Ok(chat),
     }
+    // The network's mute lands in `muted_until` only. `muted` is the user's
+    // ppipac-side flag and must survive a sync that says "not muted on the
+    // phone", otherwise a mute set here would vanish on the next reconnect.
+    if let Some(stated) = event.muted_until.as_ref() {
+        let until = stated.as_deref().map(parse_timestamp);
+        if chat.muted_until != until {
+            chat = storage.set_chat_muted_until(chat.id, until).await?;
+        }
+    }
+    Ok(chat)
 }
 
 async fn upsert_contacts_event(
@@ -5905,6 +6303,27 @@ async fn handle_bridge_message(
                 broadcast_message(state, user_id, "message.updated", &updated);
             }
         }
+        // History replays and reconnect echoes carry the poll creation message
+        // again, with whatever tally the bridge could reconstruct from the
+        // ballots it received. The row already exists, so without this the
+        // poll would keep a stale count forever.
+        if let (Some(stored), Some(incoming)) =
+            (existing.poll.as_ref(), event.message.poll.as_ref())
+        {
+            if stored.native
+                && incoming.native
+                && stored.id == incoming.id
+                && (stored.totals != incoming.totals
+                    || stored.counts_partial != incoming.counts_partial)
+            {
+                let merged = merge_native_poll(Some(stored), incoming.clone());
+                let updated = storage.set_poll(existing.id, &merged).await?;
+                if let Some(poll) = updated.poll.clone() {
+                    broadcast_message(state, user_id, "message.updated", &updated);
+                    broadcast_poll(state, user_id, &updated, &poll);
+                }
+            }
+        }
         return Ok(());
     }
 
@@ -6028,7 +6447,7 @@ async fn handle_bridge_message(
             &chat.title,
             sender_name,
             message.text.as_deref(),
-            message.media.is_some(),
+            message.media.as_ref(),
         )
         .await;
     }
@@ -6268,7 +6687,8 @@ async fn handle_poll_event(
         .find_message_by_remote_id(chat.id, &event.message_remote_id)
         .await?
         .ok_or_else(|| AppError::not_found("message not found"))?;
-    let message = storage.set_poll(message.id, &event.poll).await?;
+    let poll = merge_native_poll(message.poll.as_ref(), event.poll);
+    let message = storage.set_poll(message.id, &poll).await?;
     let poll = message
         .poll
         .clone()
@@ -6276,6 +6696,23 @@ async fn handle_poll_event(
     broadcast_message(state, user_id, "message.updated", &message);
     broadcast_poll(state, user_id, &message, &poll);
     Ok(())
+}
+
+/// Fold a bridge update into the poll stored here.
+///
+/// A native tally is anonymous on the wire: the bridge counts encrypted
+/// ballots and reports totals only, so the incoming payload never carries this
+/// instance's own vote. Keep the locally recorded ballot (the UI shows the
+/// choice and refuses a second vote) while taking whatever the network knows
+/// about the counts and the poll body.
+fn merge_native_poll(existing: Option<&Poll>, incoming: Poll) -> Poll {
+    match existing {
+        Some(existing) if existing.native && incoming.native => Poll {
+            votes: existing.votes.clone(),
+            ..incoming
+        },
+        _ => incoming,
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -6799,6 +7236,143 @@ mod tests {
         assert!(url.contains(&sig), "{url}");
     }
 
+    fn plain_image() -> MediaRef {
+        MediaRef {
+            id: Uuid::nil(),
+            kind: MediaKind::Image,
+            mime_type: "image/jpeg".to_owned(),
+            file_name: None,
+            size_bytes: 3,
+            width: None,
+            height: None,
+            duration_ms: None,
+            thumbnail_available: true,
+            expires_at: None,
+            view_once: false,
+            viewed_at: None,
+            revealed_at: None,
+            ephemeral: false,
+            waveform: None,
+            transcription: None,
+            transcription_status: None,
+        }
+    }
+
+    #[test]
+    fn a_banner_names_the_conversation_once_and_puts_the_sender_in_the_body() {
+        // A group: the conversation is the title, the sender prefixes the text.
+        let (title, body) = notification_text("Team", Some("Anna"), Some("see you at six"), None);
+        assert_eq!(title, "Team");
+        assert_eq!(body, "Anna: see you at six");
+
+        // A direct chat is already named after the sender, so the name is not
+        // printed twice.
+        let (title, body) = notification_text("Anna", Some("Anna"), Some("hi"), None);
+        assert_eq!(title, "Anna");
+        assert_eq!(body, "hi");
+
+        // A local direct room passes an empty title: the sender becomes it.
+        let (title, body) = notification_text("", Some("Anna"), Some("hi"), None);
+        assert_eq!(title, "Anna");
+        assert_eq!(body, "hi");
+
+        let image = plain_image();
+        let (title, body) = notification_text("Team", Some("Anna"), None, Some(&image));
+        assert_eq!(title, "Team");
+        assert_eq!(body, "Anna: Photo");
+
+        let mut voice = plain_image();
+        voice.kind = MediaKind::Audio;
+        let (_, body) = notification_text("Anna", Some("Anna"), None, Some(&voice));
+        assert_eq!(body, "Voice message");
+
+        // The locked-vault envelope carries neither a chat nor a sender.
+        let (title, body) = notification_text("", None, None, None);
+        assert_eq!(title, "ppipac");
+        assert_eq!(body, "New message");
+    }
+
+    #[tokio::test]
+    async fn a_notification_picture_is_served_without_a_session() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "pictured").await;
+        let bridge_token = server.state.config.bridge_token.clone();
+        let uri = format!("/internal/users/{}/media", user.id);
+        let (status, body) = server
+            .json(upload_form(
+                &uri,
+                &bridge_token,
+                &tiny_png(),
+                "image/png",
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let media_id: Uuid = body["media"]["id"]
+            .as_str()
+            .expect("media id")
+            .parse()
+            .expect("uuid");
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let picture = storage
+            .get_media(media_id)
+            .await
+            .expect("media query")
+            .expect("media")
+            .to_ref();
+        assert!(picture.thumbnail_available, "the upload gets a thumbnail");
+
+        // The phone downloads this itself, with no Authorization header.
+        let url = notification_picture_url(&server.state, &user, &picture).expect("url");
+        let path = url
+            .strip_prefix(&server.state.config.public_url)
+            .expect("public url");
+        let (status, headers, bytes) = server
+            .raw(
+                Request::builder()
+                    .uri(path)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers
+                .get(CONTENT_TYPE)
+                .expect("content type")
+                .to_str()
+                .expect("ascii"),
+            "image/jpeg"
+        );
+        assert!(!bytes.is_empty());
+
+        // The token is bound to one media row.
+        let sig = notification_media_token(&server.state.config.bridge_token, user.id, media_id);
+        let wrong = format!("/api/v1/notify/media/{}/{}/{sig}", user.id, Uuid::new_v4());
+        let (status, _, _) = server
+            .raw(
+                Request::builder()
+                    .uri(&wrong)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // A view-once, disappearing, or non-image attachment never becomes a
+        // banner picture, whatever the token says.
+        let mut ephemeral = picture.clone();
+        ephemeral.view_once = true;
+        assert!(notification_picture_url(&server.state, &user, &ephemeral).is_none());
+        let mut gone = picture.clone();
+        gone.expires_at = Some(Utc::now());
+        assert!(notification_picture_url(&server.state, &user, &gone).is_none());
+        let mut voice = picture.clone();
+        voice.kind = MediaKind::Audio;
+        assert!(notification_picture_url(&server.state, &user, &voice).is_none());
+    }
+
     async fn seed_chat(storage: &UserStorage, title: &str) -> Chat {
         storage
             .upsert_chat(NewChat {
@@ -7036,6 +7610,53 @@ mod tests {
         format!("http://{addr}")
     }
 
+    /// Bridge stub that records mute requests, so the test can assert on the
+    /// exact body ppipac sends.
+    async fn mock_bridge_capturing_mute() -> (String, Arc<std::sync::Mutex<Vec<Value>>>) {
+        let captured: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(Default::default());
+        let sink = Arc::clone(&captured);
+        let app = Router::new().route(
+            "/sessions/{user}/chats/mute",
+            post(move |Json(body): Json<Value>| {
+                let sink = Arc::clone(&sink);
+                async move {
+                    sink.lock().expect("capture lock").push(body);
+                    StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), captured)
+    }
+
+    /// Counting stand-in for ntfy: every POST is one notification.
+    async fn mock_ntfy(hits: Arc<std::sync::atomic::AtomicUsize>) -> String {
+        let app = Router::new().route(
+            "/",
+            post(move || {
+                let hits = Arc::clone(&hits);
+                async move {
+                    hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{addr}/")
+    }
+
     async fn mock_bridge_capturing_start() -> (String, Arc<std::sync::Mutex<Option<Value>>>) {
         let captured: Arc<std::sync::Mutex<Option<Value>>> = Arc::new(std::sync::Mutex::new(None));
         let sink = Arc::clone(&captured);
@@ -7067,14 +7688,66 @@ mod tests {
     }
 
     #[derive(Debug, Default)]
+    struct PollBridgeCapture {
+        sends: Vec<Value>,
+        votes: Vec<Value>,
+    }
+
+    /// Fake WhatsApp bridge for account-scoped sends and native poll ballots.
+    async fn mock_whatsapp_poll_bridge() -> (String, Arc<std::sync::Mutex<PollBridgeCapture>>) {
+        let captured = Arc::new(std::sync::Mutex::new(PollBridgeCapture::default()));
+
+        let send_sink = Arc::clone(&captured);
+        let send = post(move |Json(body): Json<Value>| {
+            let sink = Arc::clone(&send_sink);
+            async move {
+                sink.lock().expect("capture send").sends.push(body);
+                Json(json!({
+                    "remote_message_id": "wa-poll-1",
+                    "timestamp": "2026-12-02T18:00:00Z",
+                }))
+            }
+        });
+
+        let vote_sink = Arc::clone(&captured);
+        let vote = post(move |Json(body): Json<Value>| {
+            let sink = Arc::clone(&vote_sink);
+            async move {
+                sink.lock().expect("capture vote").votes.push(body);
+                StatusCode::OK
+            }
+        });
+
+        let app = Router::new()
+            .route("/accounts/{account}/send", send)
+            .route("/accounts/{account}/vote", vote)
+            .route(
+                "/accounts/{account}/poll/close",
+                post(|| async { StatusCode::OK }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), captured)
+    }
+
+    #[derive(Debug, Default)]
     struct LoginCapture {
         start: Option<Value>,
         verify: Vec<Value>,
+        qr_start: Option<Value>,
+        qr_polls: usize,
     }
 
-    /// Fake bridge-chat for the Telegram interactive login contract. `start`
-    /// reports connected only when the stored credentials already contain a
-    /// session, matching the real bridge's `connecting`/login-required state.
+    /// Fake bridge-chat for the interactive login contract. `start` reports
+    /// connected only when the stored credentials already contain a session (or,
+    /// for Discord, a user token), matching the real bridge's
+    /// `connecting`/login-required state.
     async fn mock_account_bridge() -> (String, Arc<std::sync::Mutex<LoginCapture>>) {
         let captured = Arc::new(std::sync::Mutex::new(LoginCapture::default()));
 
@@ -7083,27 +7756,35 @@ mod tests {
             let sink = Arc::clone(&start_sink);
             async move {
                 sink.lock().expect("capture start").start = Some(body.clone());
-                let has_session = body
-                    .get("credentials")
-                    .and_then(|credentials| credentials.get("session"))
-                    .and_then(Value::as_str)
-                    .is_some_and(|session| !session.is_empty());
-                if has_session {
-                    Json(json!({
+                let credentials = body.get("credentials");
+                let non_empty = |key: &str| {
+                    credentials
+                        .and_then(|values| values.get(key))
+                        .and_then(Value::as_str)
+                        .is_some_and(|value| !value.is_empty())
+                };
+                let remote = if non_empty("session") {
+                    Some("tg-user")
+                } else if non_empty("user_token") {
+                    Some("discord-user")
+                } else {
+                    None
+                };
+                match remote {
+                    Some(remote_account_id) => Json(json!({
                         "state": "connected",
                         "connected": true,
-                        "remote_account_id": "tg-user",
+                        "remote_account_id": remote_account_id,
                         "display_name": "Test User",
                         "last_error": null,
                         "updated_at": "2026-12-02T18:00:00Z",
-                    }))
-                } else {
-                    Json(json!({
+                    })),
+                    None => Json(json!({
                         "state": "connecting",
                         "connected": false,
                         "last_error": "login required",
                         "updated_at": "2026-12-02T18:00:00Z",
-                    }))
+                    })),
                 }
             }
         });
@@ -7116,6 +7797,20 @@ mod tests {
                     .expect("capture verify")
                     .verify
                     .push(body.clone());
+                let discord = body.get("source").and_then(Value::as_str) == Some("discord");
+                if discord {
+                    return match body.get("code").and_then(Value::as_str) {
+                        Some("123456") => Json(json!({
+                            "state": "connected",
+                            "detail": "Signed in to Discord",
+                            "credentials": {"mode": "user", "user_token": "discord-user-token"},
+                        })),
+                        _ => Json(json!({
+                            "state": "code_invalid",
+                            "detail": "Discord rejected that 2FA code",
+                        })),
+                    };
+                }
                 if body.get("password").and_then(Value::as_str) == Some("correct horse") {
                     Json(json!({
                         "state": "connected",
@@ -7142,20 +7837,68 @@ mod tests {
             }
         });
 
+        let qr_start_sink = Arc::clone(&captured);
+        let qr_start_handler = move |Json(body): Json<Value>| {
+            let sink = Arc::clone(&qr_start_sink);
+            async move {
+                sink.lock().expect("capture qr start").qr_start = Some(body);
+                Json(json!({
+                    "state": "pending",
+                    "qr": "https://discord.com/ra/qr-ticket",
+                    "expires_in": 120,
+                }))
+            }
+        };
+
+        let qr_status_sink = Arc::clone(&captured);
+        let qr_status_handler = move || {
+            let sink = Arc::clone(&qr_status_sink);
+            async move {
+                let polls = {
+                    let mut capture = sink.lock().expect("capture qr poll");
+                    capture.qr_polls += 1;
+                    capture.qr_polls
+                };
+                if polls >= 2 {
+                    Json(json!({
+                        "state": "connected",
+                        "detail": "Signed in to Discord",
+                        "credentials": {"mode": "user", "user_token": "discord-qr-token"},
+                    }))
+                } else {
+                    Json(json!({
+                        "state": "pending",
+                        "detail": "open the QR code in the Discord phone app to confirm",
+                    }))
+                }
+            }
+        };
+
         let app = Router::new()
             .route("/accounts/{id}/start", start_route)
             .route("/accounts/{id}/stop", post(|| async { StatusCode::OK }))
             .route("/accounts/{id}/logout", post(|| async { StatusCode::OK }))
             .route(
                 "/accounts/{id}/login/start",
-                post(|| async {
-                    Json(json!({
-                        "state": "code_sent",
-                        "detail": "Telegram sent a code to +42…89",
-                    }))
+                post(|Json(body): Json<Value>| async move {
+                    if body.get("source").and_then(Value::as_str) == Some("discord") {
+                        Json(json!({
+                            "state": "code_sent",
+                            "detail": "Discord wants your 6-digit 2FA code.",
+                        }))
+                    } else {
+                        Json(json!({
+                            "state": "code_sent",
+                            "detail": "Telegram sent a code to +42…89",
+                        }))
+                    }
                 }),
             )
-            .route("/accounts/{id}/login/verify", verify_route);
+            .route("/accounts/{id}/login/verify", verify_route)
+            .route(
+                "/accounts/{id}/login/qr",
+                post(qr_start_handler).get(qr_status_handler),
+            );
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -7819,6 +8562,297 @@ mod tests {
         assert_eq!(body["deleted"], true);
         assert!(body["text"].is_null());
         assert!(body["media"].is_null());
+    }
+
+    /// The bridge states the mute on every chat event. A future instant is a
+    /// mute, a past one is not, and the timestamp is stored either way so the
+    /// client can show when it lapses.
+    #[tokio::test]
+    async fn bridge_chat_mute_is_effective_and_expires() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "mute1").await;
+        let chat_remote = "120363-mute@g.us";
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-chat-muted",
+                json!({
+                    "remote_id": chat_remote,
+                    "title": "Quiet group",
+                    "kind": "group",
+                    "muted_until": "2999-01-01T00:00:00Z",
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["chats"][0]["muted"], true);
+        assert_eq!(body["chats"][0]["muted_until"], "2999-01-01T00:00:00Z");
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+
+        // The phone cleared the mute: an expired instant is not a mute, but the
+        // timestamp itself still round-trips.
+        let (status, _body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-chat-expired",
+                json!({
+                    "remote_id": chat_remote,
+                    "title": "Quiet group",
+                    "kind": "group",
+                    "muted_until": "2020-01-01T00:00:00Z",
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body) = server
+            .json(get_request(&format!("/api/v1/chats/{chat_id}"), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["muted"], false);
+        assert_eq!(body["muted_until"], "2020-01-01T00:00:00Z");
+    }
+
+    /// An explicit `PATCH {muted: false}` must clear the network's deadline as
+    /// well as the local flag, or the effective mute would win and the button
+    /// would bounce back to "Muted".
+    #[tokio::test]
+    async fn patch_unmute_clears_the_network_mute() {
+        let bridge_url = mock_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "mute2").await;
+        let chat_remote = "120363-mute2@g.us";
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-chat-muted2",
+                json!({
+                    "remote_id": chat_remote,
+                    "title": "Quiet again",
+                    "kind": "group",
+                    "muted_until": "2999-01-01T00:00:00Z",
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/chats/{chat_id}"),
+                &json!({"muted": false}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["muted"], false);
+        assert!(body["muted_until"].is_null());
+
+        // Stored, not just echoed: a fresh read agrees.
+        let (status, body) = server
+            .json(get_request(&format!("/api/v1/chats/{chat_id}"), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["muted"], false);
+        assert!(body["muted_until"].is_null());
+    }
+
+    /// Muting from ppipac reaches the network, and a failing bridge call leaves
+    /// the local mute in place.
+    #[tokio::test]
+    async fn patch_mute_pushes_to_the_bridge_and_survives_a_failure() {
+        let (bridge_url, captured) = mock_bridge_capturing_mute().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "mute3").await;
+        let chat_remote = "120363-mute3@g.us";
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-chat-mute3",
+                json!({"remote_id": chat_remote, "title": "Office", "kind": "group"}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/chats/{chat_id}"),
+                &json!({"muted": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["muted"], true);
+        let sent = captured.lock().expect("capture lock").clone();
+        assert_eq!(sent.len(), 1, "one mute should reach the bridge");
+        assert_eq!(sent[0]["chat_id"], chat_remote);
+        assert_eq!(sent[0]["muted"], true);
+        // ppipac mutes indefinitely and leaves the duration to the bridge.
+        assert!(sent[0].get("seconds").is_none());
+
+        // Bridge gone: the local flag must still be stored.
+        drop(server);
+        let broken = TestServer::with_config(|config| {
+            config.bridge_url = "http://127.0.0.1:1".to_owned();
+        })
+        .await;
+        let (token, user) = register_plain(&broken, "mute4").await;
+        let remote = "120363-mute4@g.us";
+        let (status, _body) = broken
+            .json(bridge_event(
+                &broken,
+                "chat",
+                user.id,
+                "evt-chat-mute4",
+                json!({"remote_id": remote, "title": "Offline", "kind": "group"}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, body) = broken.json(get_request("/api/v1/chats", &token)).await;
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+        let (status, body) = broken
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/chats/{chat_id}"),
+                &json!({"muted": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["muted"], true);
+    }
+
+    /// The push gate: a muted chat must reach neither ntfy nor FCM. The
+    /// unmuted control proves the harness would have seen a push.
+    #[tokio::test]
+    async fn muted_chat_suppresses_push() {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ntfy_url = mock_ntfy(Arc::clone(&hits)).await;
+        let server = TestServer::with_config(|config| {
+            config.ntfy_url = Some(ntfy_url);
+            config.ntfy_topic = Some("ppipac-test".to_owned());
+        })
+        .await;
+        let (token, user) = register_plain(&server, "mute5").await;
+        let chat_remote = "120363-mute5@g.us";
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-push-chat",
+                json!({
+                    "remote_id": chat_remote,
+                    "title": "Quiet",
+                    "kind": "group",
+                    "muted_until": "2999-01-01T00:00:00Z",
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-push-muted",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Quiet", "kind": "group"},
+                    "message": {
+                        "remote_id": "remote-muted-1",
+                        "sender_remote_id": "bob@s.whatsapp.net",
+                        "sender_name": "Bob",
+                        "timestamp": "2026-12-02T18:01:00Z",
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "should stay silent",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a muted chat must not push"
+        );
+
+        // Control: the bridge says unmuted, and the same chat now pushes.
+        let (status, _body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-push-unmuted",
+                json!({
+                    "remote_id": chat_remote,
+                    "title": "Quiet",
+                    "kind": "group",
+                    "muted_until": null,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-push-open",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Quiet", "kind": "group"},
+                    "message": {
+                        "remote_id": "remote-open-1",
+                        "sender_remote_id": "bob@s.whatsapp.net",
+                        "sender_name": "Bob",
+                        "timestamp": "2026-12-02T18:02:00Z",
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "now allowed",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        for _ in 0..80 {
+            if hits.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            hits.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            "an unmuted chat still pushes"
+        );
+        // And the ppipac-side flag is untouched by the mute that came from the
+        // phone: the chat is still unmuted locally.
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(body["chats"][0]["muted"], false);
+        assert!(body["chats"][0]["muted_until"].is_null());
     }
 
     #[tokio::test]
@@ -9280,27 +10314,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn account_login_is_not_supported_for_non_interactive_sources() {
-        let (bridge_url, _captured) = mock_account_bridge().await;
+    async fn discord_password_login_start_verify_persists_token_and_reconnects() {
+        let (bridge_url, captured) = mock_account_bridge().await;
         let server = TestServer::with_config(|config| {
             config.bridge_chat_url = bridge_url;
         })
         .await;
-        let (token, _user) = register_encrypted_unlocked(&server, "opal").await;
+        let (token, user) = register_encrypted_unlocked(&server, "dana").await;
 
+        // Discord's user fields are optional, so the account is created empty
+        // and finished through the login callbacks.
         let (status, created) = server
             .json(json_request(
                 Method::POST,
                 "/api/v1/accounts",
-                &json!({
-                    "source": "discord",
-                    "credentials": {"user_token": "discord-user-token"},
-                }),
+                &json!({"source": "discord", "credentials": {"mode": "user"}}),
                 Some(&token),
             ))
             .await;
         assert_eq!(status, StatusCode::CREATED, "{created}");
-        let account_id = created["id"].as_str().expect("id");
+        let account_id = Uuid::parse_str(created["id"].as_str().expect("id")).expect("uuid");
 
         let (status, body) = server
             .json(json_request(
@@ -9310,8 +10343,239 @@ mod tests {
                 Some(&token),
             ))
             .await;
-        assert_eq!(status, StatusCode::CONFLICT, "{body}");
-        assert_eq!(body["error"]["code"], "login_not_supported");
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "code_sent", "{body}");
+        assert_eq!(body["detail"], "Discord wants your 6-digit 2FA code.");
+
+        // A wrong code keeps the interactive step open and stores nothing.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/verify"),
+                &json!({"code": "000000"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "code_invalid", "{body}");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/verify"),
+                &json!({"code": "123456"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "connected", "{body}");
+        assert_eq!(body["detail"], "Signed in to Discord");
+        assert!(
+            body.get("credentials").is_none(),
+            "never leak the user token to the client"
+        );
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let stored = storage
+            .read_account_credentials(account_id, Source::Discord)
+            .expect("stored credentials");
+        assert_eq!(stored["mode"], "user");
+        assert_eq!(stored["user_token"], "discord-user-token");
+
+        // The account was restarted with the token, so it now reports connected.
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/accounts/{account_id}"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "connected", "{body}");
+        assert_eq!(body["remote_account_id"], "discord-user", "{body}");
+
+        let captured = captured.lock().expect("capture");
+        assert_eq!(captured.verify.len(), 2);
+        assert_eq!(captured.verify[0]["source"], "discord");
+        // The restart after the login carries the freshly stored token.
+        let start = captured.start.as_ref().expect("bridge start body");
+        assert_eq!(start["credentials"]["mode"], "user");
+        assert_eq!(start["credentials"]["user_token"], "discord-user-token");
+    }
+
+    #[tokio::test]
+    async fn discord_qr_login_polls_until_connected_and_persists_token() {
+        let (bridge_url, captured) = mock_account_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_chat_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_encrypted_unlocked(&server, "nina").await;
+
+        let (status, created) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({"source": "discord", "credentials": {"mode": "user"}}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let account_id = Uuid::parse_str(created["id"].as_str().expect("id")).expect("uuid");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/qr"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body,
+            json!({
+                "state": "pending",
+                "qr": "https://discord.com/ra/qr-ticket",
+                "expires_in": 120,
+            })
+        );
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/accounts/{account_id}/login/qr"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "pending", "{body}");
+        assert!(
+            body.get("credentials").is_none(),
+            "the token never leaves the server"
+        );
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/accounts/{account_id}/login/qr"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "connected", "{body}");
+        assert_eq!(body["detail"], "Signed in to Discord");
+        assert!(body.get("credentials").is_none(), "{body}");
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let stored = storage
+            .read_account_credentials(account_id, Source::Discord)
+            .expect("stored credentials");
+        assert_eq!(stored["mode"], "user");
+        assert_eq!(stored["user_token"], "discord-qr-token");
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/accounts/{account_id}"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "connected", "{body}");
+        assert_eq!(body["remote_account_id"], "discord-user", "{body}");
+
+        let captured = captured.lock().expect("capture");
+        assert_eq!(
+            captured.qr_start.as_ref().expect("qr start body")["source"],
+            "discord"
+        );
+    }
+
+    #[tokio::test]
+    async fn discord_qr_login_requires_an_unlocked_vault() {
+        let (bridge_url, captured) = mock_account_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_chat_url = bridge_url;
+        })
+        .await;
+        let (token, _user) = register_encrypted_unlocked(&server, "norah").await;
+
+        let (status, created) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({"source": "discord", "credentials": {"mode": "user"}}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let account_id = created["id"].as_str().expect("id");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/lock",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/qr"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::LOCKED, "{body}");
+        assert_eq!(body["error"]["code"], "locked");
+        assert!(
+            captured.lock().expect("capture").qr_start.is_none(),
+            "a locked vault must not mint a QR code"
+        );
+    }
+
+    #[tokio::test]
+    async fn account_login_is_not_supported_for_non_interactive_sources() {
+        let (bridge_url, _captured) = mock_account_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_chat_url = bridge_url;
+        })
+        .await;
+        let (token, _user) = register_encrypted_unlocked(&server, "opal").await;
+
+        // A Discord bot token is an application credential, not a person; the
+        // interactive flows would silently replace it, so they refuse it.
+        let (status, created) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({
+                    "source": "discord",
+                    "credentials": {"mode": "bot", "bot_token": "discord-bot-token"},
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let account_id = created["id"].as_str().expect("id");
+
+        for path in ["login/start", "login/qr"] {
+            let method = if path == "login/qr" {
+                Method::GET
+            } else {
+                Method::POST
+            };
+            let (status, body) = server
+                .json(json_request(
+                    method,
+                    &format!("/api/v1/accounts/{account_id}/{path}"),
+                    &json!({}),
+                    Some(&token),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            assert_eq!(body["error"]["code"], "login_not_supported");
+        }
 
         // Slack stores a session cookie pair, not a phone number, so there is
         // nothing to verify interactively either.
@@ -11218,10 +12482,370 @@ mod tests {
         assert_eq!(body["error"]["code"], "unsupported_capability");
     }
 
+    #[tokio::test]
+    async fn whatsapp_native_poll_vote_is_cast_by_the_bridge() {
+        let (bridge_url, captured) = mock_whatsapp_poll_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "wa-voter").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("1203630@g.us".to_owned()),
+                title: "Lunch".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/polls", chat.id),
+                &json!({"question": "Lunch?", "options": ["Pizza", "Sushi"]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["poll"]["native"], true, "{body}");
+        let message_id: Uuid = body["id"].as_str().expect("id").parse().expect("uuid");
+        let option = body["poll"]["options"][1]["id"]
+            .as_str()
+            .expect("opt")
+            .to_owned();
+        {
+            let sent = captured.lock().expect("capture").sends.clone();
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert_eq!(sent[0]["kind"], "poll");
+            assert_eq!(sent[0]["remote_id"], "1203630@g.us");
+            assert_eq!(sent[0]["poll"]["native"], true);
+        }
+
+        let mut rx = server.state.ws.subscribe();
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{message_id}/vote"),
+                &json!({"option_ids": [option]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // The ballot reaches the bridge as the paired account, pointing at the
+        // WhatsApp message id and the trusted option ids.
+        let votes = captured.lock().expect("capture").votes.clone();
+        assert_eq!(votes.len(), 1, "{votes:?}");
+        assert_eq!(votes[0]["remote_id"], "1203630@g.us");
+        assert_eq!(votes[0]["message_remote_id"], "wa-poll-1");
+        assert_eq!(votes[0]["option_ids"], json!([option]));
+
+        // The local ballot is stored so the UI can show the choice and refuse
+        // a second vote, without inventing a voter on an anonymous poll.
+        let poll = storage
+            .get_poll(message_id)
+            .await
+            .expect("poll")
+            .expect("row");
+        assert_eq!(poll.votes.len(), 1, "{poll:?}");
+        assert_eq!(poll.votes[0].voter_id, user.id.to_string());
+        assert_eq!(poll.votes[0].option_id, option);
+        // The count itself is the network's: the local vote is not added on
+        // top, the bridge reports the tally that already includes it.
+        assert_eq!(poll.totals.len(), 2, "{poll:?}");
+        assert_eq!(poll.totals[1].count, 0, "{poll:?}");
+
+        // The vote is published without a refetch.
+        let poll_update = {
+            let mut found = None;
+            while let Ok(event) = rx.try_recv() {
+                let payload: Value = serde_json::from_str(&event.payload).expect("json");
+                if payload["type"] == "poll.updated" {
+                    found = Some(payload);
+                }
+            }
+            found
+        };
+        assert!(poll_update.is_some(), "vote must broadcast poll.updated");
+    }
+
+    #[tokio::test]
+    async fn native_poll_tally_from_the_bridge_is_stored_and_broadcast() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "wa-tally").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("1203630@g.us".to_owned()),
+                title: "Lunch".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+
+        let poll = Poll {
+            id: Uuid::new_v4(),
+            question: "Lunch?".to_owned(),
+            options: vec![
+                PollOption {
+                    id: "a".to_owned(),
+                    text: "Pizza".to_owned(),
+                },
+                PollOption {
+                    id: "b".to_owned(),
+                    text: "Sushi".to_owned(),
+                },
+            ],
+            multiple: false,
+            anonymous: true,
+            expires_at: None,
+            closed: false,
+            native: true,
+            counts_partial: false,
+            votes: Vec::new(),
+            totals: Vec::new(),
+        };
+        let message = storage
+            .insert_message(NewMessage {
+                id: None,
+                chat_id: chat.id,
+                remote_id: Some("wa-poll-1".to_owned()),
+                sender_id: Some("15550001111@s.whatsapp.net".to_owned()),
+                sender_name: Some("Anna".to_owned()),
+                direction: Direction::Incoming,
+                kind: MessageKind::Poll,
+                text: Some("Lunch?".to_owned()),
+                media_id: None,
+                timestamp: now(),
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Delivered,
+                raw_metadata: None,
+                poll: Some(poll.clone()),
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("message");
+
+        let mut rx = server.state.ws.subscribe();
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "poll_update",
+                user.id,
+                "evt-poll-tally",
+                json!({
+                    "chat_remote_id": "1203630@g.us",
+                    "message_remote_id": "wa-poll-1",
+                    "poll": {
+                        "id": poll.id,
+                        "question": "Lunch?",
+                        "options": [
+                            {"id": "a", "text": "Pizza"},
+                            {"id": "b", "text": "Sushi"},
+                        ],
+                        "multiple": false,
+                        "anonymous": true,
+                        "expires_at": null,
+                        "closed": false,
+                        "native": true,
+                        "counts_partial": true,
+                        "votes": [],
+                        "totals": [
+                            {"option_id": "a", "count": 4},
+                            {"option_id": "b", "count": 2},
+                        ],
+                    },
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // The aggregate must survive storage: `recompute_totals` may not
+        // rebuild it from the empty local vote list.
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/messages/{}/poll", message.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["totals"][0]["count"], 4, "{body}");
+        assert_eq!(body["totals"][1]["count"], 2, "{body}");
+        assert_eq!(body["counts_partial"], true, "{body}");
+
+        let mut broadcast = None;
+        while let Ok(event) = rx.try_recv() {
+            let payload: Value = serde_json::from_str(&event.payload).expect("json");
+            if payload["type"] == "poll.updated" {
+                broadcast = Some(payload);
+            }
+        }
+        let broadcast = broadcast.expect("poll.updated broadcast");
+        assert_eq!(broadcast["data"]["poll"]["totals"][0]["count"], 4);
+        assert_eq!(broadcast["data"]["poll"]["totals"][1]["count"], 2);
+    }
+
+    #[tokio::test]
+    async fn replayed_poll_message_refreshes_the_tally_without_dropping_own_vote() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "wa-replay").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("1203630@g.us".to_owned()),
+                title: "Lunch".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+
+        let poll = Poll {
+            id: Uuid::new_v4(),
+            question: "Lunch?".to_owned(),
+            options: vec![
+                PollOption {
+                    id: "a".to_owned(),
+                    text: "Pizza".to_owned(),
+                },
+                PollOption {
+                    id: "b".to_owned(),
+                    text: "Sushi".to_owned(),
+                },
+            ],
+            multiple: false,
+            anonymous: true,
+            expires_at: None,
+            closed: false,
+            native: true,
+            counts_partial: false,
+            votes: vec![PollVote {
+                option_id: "a".to_owned(),
+                voter_id: user.id.to_string(),
+                voter_name: Some(user.username.clone()),
+                at: now(),
+            }],
+            totals: Vec::new(),
+        };
+        let message = storage
+            .insert_message(NewMessage {
+                id: None,
+                chat_id: chat.id,
+                remote_id: Some("wa-poll-replay".to_owned()),
+                sender_id: Some("me".to_owned()),
+                sender_name: Some(user.username.clone()),
+                direction: Direction::Outgoing,
+                kind: MessageKind::Poll,
+                text: Some("Lunch?".to_owned()),
+                media_id: None,
+                timestamp: now(),
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Sent,
+                raw_metadata: None,
+                poll: Some(poll.clone()),
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("message");
+
+        // A reconnect replays the poll creation message with the ballots the
+        // bridge could recover from history.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-poll-replay",
+                json!({
+                    "chat": {
+                        "remote_id": "1203630@g.us",
+                        "title": "Lunch",
+                        "kind": "group",
+                    },
+                    "message": {
+                        "remote_id": "wa-poll-replay",
+                        "sender_remote_id": "me",
+                        "timestamp": "2026-12-02T18:00:00Z",
+                        "direction": "outgoing",
+                        "kind": "poll",
+                        "view_once": false,
+                        "historical": true,
+                        "poll": {
+                            "id": poll.id,
+                            "question": "Lunch?",
+                            "options": [
+                                {"id": "a", "text": "Pizza"},
+                                {"id": "b", "text": "Sushi"},
+                            ],
+                            "multiple": false,
+                            "anonymous": true,
+                            "expires_at": null,
+                            "closed": false,
+                            "native": true,
+                            "counts_partial": true,
+                            "votes": [],
+                            "totals": [
+                                {"option_id": "a", "count": 3},
+                                {"option_id": "b", "count": 2},
+                            ],
+                        },
+                    },
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let stored = storage
+            .get_poll(message.id)
+            .await
+            .expect("poll")
+            .expect("row");
+        assert_eq!(stored.totals[0].count, 3, "{stored:?}");
+        assert_eq!(stored.totals[1].count, 2, "{stored:?}");
+        assert!(stored.counts_partial, "{stored:?}");
+        // The recovered tally never erases the ballot cast from ppipac.
+        assert_eq!(stored.votes.len(), 1, "{stored:?}");
+        assert_eq!(stored.votes[0].option_id, "a");
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/messages/{}/poll", message.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["totals"][0]["count"], 3, "{body}");
+    }
+
     /* ----------------------------------------------------------------- */
     /* Account-scoped bridge media                                       */
     /* ----------------------------------------------------------------- */
-
     #[tokio::test]
     async fn account_scoped_bridge_media_cross_account_read_denied() {
         let server = TestServer::new().await;
@@ -14078,6 +15702,130 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK, "{single}");
         assert_eq!(single["messages"].as_array().expect("messages").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_assistant_seat_is_a_real_account_with_a_normal_chat() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (alice_token, alice) = register_plain(&server, "alice").await;
+
+        // The register form must not promise the seat, and a direct attempt is
+        // refused before it can take the name.
+        let (status, check) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/username",
+                &json!({"username": "clippal"}),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{check}");
+        assert_eq!(check["available"], false);
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/register",
+                &json!({
+                    "username": "clippal",
+                    "password": "correct horse battery",
+                    "storage_mode": "plain"
+                }),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+        let (status, first) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/assistant/chat",
+                &json!({}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        assert_eq!(first["title"], crate::assistant::TITLE);
+        assert_eq!(first["kind"], "direct");
+        assert_eq!(first["source"], "local");
+        let chat_id = first["id"].as_str().expect("chat id").to_owned();
+
+        // It is an account, not a pseudo peer: the row exists and counts.
+        let assistant = server
+            .state
+            .db
+            .find_user_by_username(crate::assistant::USERNAME)
+            .await
+            .expect("lookup")
+            .expect("assistant account");
+        assert_ne!(assistant.id, alice.id);
+        assert_eq!(server.state.db.count_users().await.expect("count"), 2);
+
+        // Opening it twice reuses one room instead of stacking rows.
+        let (status, again) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/assistant/chat",
+                &json!({}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(again["id"], chat_id);
+
+        // The inbox lists it like any ppipac conversation.
+        let (status, chats) = server
+            .json(get_request("/api/v1/chats", &alice_token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{chats}");
+        let listed = chats["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|chat| chat["id"] == chat_id)
+            .expect("assistant chat listed");
+        assert_eq!(listed["title"], crate::assistant::TITLE);
+
+        // A message is stored, not answered: exactly one outgoing row and no
+        // invented reply.
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "hello clip pal"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &alice_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let messages = page["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["direction"], "outgoing");
+
+        // The copy lands in clip pal's own plain mailbox, which is the point of
+        // giving the assistant a real account instead of a fake peer.
+        let assistant_storage = server
+            .state
+            .storage_for(&assistant)
+            .await
+            .expect("assistant storage");
+        let assistant_chat = assistant_storage
+            .get_chat_by_remote_id(&crate::local::dm_room(alice.id, assistant.id))
+            .await
+            .expect("remote lookup")
+            .expect("assistant copy");
+        let copy = assistant_storage
+            .last_message(assistant_chat.id)
+            .await
+            .expect("last message")
+            .expect("delivered copy");
+        assert_eq!(copy.text.as_deref(), Some("hello clip pal"));
+        assert_eq!(copy.direction, Direction::Incoming);
     }
 
     #[tokio::test]

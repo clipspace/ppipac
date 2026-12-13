@@ -8,6 +8,15 @@
 //!
 //! Nothing here talks to Expo's push service. The request goes straight to
 //! `fcm.googleapis.com` with an OAuth token minted from the service account.
+//!
+//! Messages are **data-only**. FCM's declarative `notification.image` is a
+//! single picture: the Firebase SDK paints it as both the large icon and the
+//! expanded big picture (`DisplayNotification.waitForAndApplyImageDownload`
+//! calls `setLargeIcon` *and* `BigPictureStyle.bigPicture` with the same
+//! bitmap), and `expo-notifications` only ever uses it as the large icon. A
+//! Beeper-style banner needs two different pictures — the chat photo on the
+//! left and the attachment on the right — so the phone builds the notification
+//! itself from the data keys below.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -190,52 +199,11 @@ impl Fcm {
         Ok(value)
     }
 
-    /// Send one notification to one device token. `chat_id`/`message_id` are
-    /// absent for messages that arrived while the vault was locked, when the
-    /// server has no stored chat to point at. `image` is a session-free URL to
-    /// the chat photo, which FCM downloads and shows in the expanded banner.
-    pub async fn send(
-        &self,
-        token: &str,
-        title: &str,
-        body: &str,
-        chat_id: Option<&str>,
-        message_id: Option<&str>,
-        image: Option<&str>,
-    ) -> Result<(), PushError> {
+    /// Send one banner to one device token. The phone reads the data payload
+    /// and builds the notification; see [`Banner`] for the fields.
+    pub async fn send(&self, token: &str, banner: &Banner<'_>) -> Result<(), PushError> {
         let access = self.access_token().await?;
-        let mut data = serde_json::Map::new();
-        if let Some(id) = chat_id {
-            data.insert("chat_id".to_owned(), Value::String(id.to_owned()));
-        }
-        if let Some(id) = message_id {
-            data.insert("message_id".to_owned(), Value::String(id.to_owned()));
-        }
-        let mut android_notification = json!({
-            "channel_id": "messages",
-            "sound": "default",
-        });
-        if let Some(id) = chat_id {
-            // One tag per chat: a new message replaces the previous banner
-            // from the same conversation instead of stacking.
-            android_notification["tag"] = Value::String(id.to_owned());
-        }
-        if let Some(url) = image {
-            // Android downloads this itself and paints it into the expanded
-            // notification; a failed fetch just leaves the plain banner.
-            android_notification["image"] = Value::String(url.to_owned());
-        }
-        let message = json!({
-            "message": {
-                "token": token,
-                "notification": { "title": title, "body": body },
-                "data": data,
-                "android": {
-                    "priority": "high",
-                    "notification": android_notification,
-                },
-            }
-        });
+        let message = payload(token, banner);
         let response = self
             .http
             .post(format!("{FCM_BASE}/{}/messages:send", self.project_id))
@@ -257,6 +225,56 @@ impl Fcm {
             truncate(&text)
         )))
     }
+}
+
+/// The content of one message banner.
+///
+/// `title`/`body` are already human-readable the way the shade should show
+/// them. `avatar` and `picture` are session-free signed URLs (see
+/// `api::notification_avatar_url` / `notification_picture_url`); `chat_id` and
+/// `message_id` are absent for messages that arrived while the vault was
+/// locked, when the server has no stored chat to point at.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Banner<'a> {
+    pub title: &'a str,
+    pub body: &'a str,
+    pub chat_id: Option<&'a str>,
+    pub message_id: Option<&'a str>,
+    /// The conversation photo, drawn as the notification's large icon (left).
+    pub avatar: Option<&'a str>,
+    /// A message image, drawn as the promoted big picture (right thumbnail).
+    pub picture: Option<&'a str>,
+}
+
+/// Build the FCM HTTP v1 body.
+///
+/// Deliberately data-only: a `notification` block would be displayed by the
+/// Firebase SDK itself (one picture, no attachment/avatar split) before the
+/// app's own service ever sees it.
+fn payload(token: &str, banner: &Banner<'_>) -> Value {
+    let text = |value: &str| Value::String(value.to_owned());
+    let mut data = serde_json::Map::new();
+    data.insert("title".to_owned(), text(banner.title));
+    data.insert("body".to_owned(), text(banner.body));
+    for (key, value) in [
+        ("chat_id", banner.chat_id),
+        ("message_id", banner.message_id),
+        ("avatar", banner.avatar),
+        ("picture", banner.picture),
+    ] {
+        if let Some(value) = value {
+            data.insert(key.to_owned(), text(value));
+        }
+    }
+    json!({
+        "message": {
+            "token": token,
+            "data": data,
+            // Data messages are low priority by default, which Doze can hold
+            // back for minutes; a message banner has to wake the phone.
+            "android": { "priority": "high", "ttl": "3600s" },
+        },
+    })
 }
 
 /// FCM reports a dead registration as `UNREGISTERED`/`NOT_FOUND`, or as
@@ -305,6 +323,48 @@ mod tests {
         assert!(matches!(error, PushError::Config(_)));
     }
 
+    #[test]
+    fn a_banner_is_data_only_and_carries_both_pictures() {
+        let banner = Banner {
+            title: "Team",
+            body: "Anna: see you at six",
+            chat_id: Some("chat-1"),
+            message_id: Some("message-1"),
+            avatar: Some("https://ppipac.test/api/v1/notify/avatar/u/c/t"),
+            picture: Some("https://ppipac.test/api/v1/notify/media/u/m/t"),
+        };
+        let message = payload("device-token", &banner);
+        let body = &message["message"];
+
+        // A `notification` block would be painted by the Firebase SDK with one
+        // picture and never reach the app's own service, so it must not exist.
+        assert!(body.get("notification").is_none(), "{message}");
+        assert_eq!(body["android"]["priority"], "high");
+
+        let data = &body["data"];
+        assert_eq!(data["title"], "Team");
+        assert_eq!(data["body"], "Anna: see you at six");
+        assert_eq!(data["chat_id"], "chat-1");
+        assert_eq!(data["message_id"], "message-1");
+        assert_eq!(data["avatar"], banner.avatar.unwrap());
+        assert_eq!(data["picture"], banner.picture.unwrap());
+        // Every value FCM receives must be a string.
+        for value in data.as_object().unwrap().values() {
+            assert!(value.is_string(), "{value}");
+        }
+
+        // A locked-vault banner points at no chat or message.
+        let bare = Banner {
+            title: "ppipac",
+            body: "New message",
+            ..Banner::default()
+        };
+        let message = payload("device-token", &bare);
+        assert_eq!(message["message"]["data"]["title"], "ppipac");
+        assert!(message["message"]["data"].get("chat_id").is_none());
+        assert!(message["message"]["data"].get("picture").is_none());
+    }
+
     /// Run by hand once a real phone has registered:
     /// `FCM_SERVICE_ACCOUNT=deploy/firebase/service-account.json \
     ///  PPIPAC_TEST_PUSH_TOKEN=<token from push_tokens> \
@@ -315,7 +375,12 @@ mod tests {
         let path = std::env::var("FCM_SERVICE_ACCOUNT").expect("FCM_SERVICE_ACCOUNT");
         let token = std::env::var("PPIPAC_TEST_PUSH_TOKEN").expect("PPIPAC_TEST_PUSH_TOKEN");
         let fcm = Fcm::from_file(Path::new(&path)).expect("service account");
-        fcm.send(&token, "ppipac", "Test notification", None, None, None)
+        let banner = Banner {
+            title: "ppipac",
+            body: "Anna: Photo",
+            ..Banner::default()
+        };
+        fcm.send(&token, &banner)
             .await
             .expect("FCM accepted the message");
     }

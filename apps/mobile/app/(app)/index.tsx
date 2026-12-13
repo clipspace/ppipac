@@ -20,6 +20,7 @@ import Animated, {
 
 import { ChatRowItem } from "@/components/chat-row";
 import { AddApps } from "@/components/add-apps";
+import { DirectSheet } from "@/components/direct-sheet";
 import { FabMenu } from "@/components/fab-menu";
 import { ScheduleSheet } from "@/components/schedule-sheet";
 import { SourceRail } from "@/components/source-rail";
@@ -33,6 +34,7 @@ import { Screen } from "@/components/ui/screen";
 import { Sheet } from "@/components/ui/sheet";
 import { SkeletonBlock } from "@/components/ui/skeleton";
 import { api, describeError } from "@/lib/api";
+import { openAssistantChat } from "@/lib/assistant";
 import { chatMatchesFilters, normalizeChat, SOURCE_IDS } from "@/lib/beta";
 import { useChatPrefs, useDrafts } from "@/lib/local-prefs";
 import { compareChatRows, normalizeChatRows } from "@/lib/message-cache";
@@ -91,6 +93,16 @@ function Separator() {
   return <View style={styles.separator} />;
 }
 
+/** Stable props for `FlashList`: a new identity per render re-renders every row. */
+const rowKey = (item: ChatRow) => item.chat.id;
+
+/**
+ * Shared empty label list. `prefs[id]?.labels ?? []` built a new array on every
+ * render, which defeats `ChatRowItem`'s `memo` for every pinned or unlabelled
+ * chat at once.
+ */
+const NO_LABELS: string[] = [];
+
 export default function ChatListScreen() {
   const router = useRouter();
   const { t } = useI18n();
@@ -115,6 +127,8 @@ export default function ChatListScreen() {
   const [snoozeBusy, setSnoozeBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [addAppsOpen, setAddAppsOpen] = useState(false);
+  const [directOpen, setDirectOpen] = useState(false);
+  const [assistantError, setAssistantError] = useState<string | null>(null);
   const [fabOpen, setFabOpen] = useState(false);
 
   const reducedMotion = useReducedMotion();
@@ -282,12 +296,74 @@ export default function ChatListScreen() {
     [router],
   );
 
+  /**
+   * Memoised `renderItem`. It used to be an inline arrow, so every re-render of
+   * the inbox (a 30 s snooze tick, a typing event, the Android keyboard inset,
+   * a draft keystroke) made FlashList re-render every mounted row, and each row
+   * carries an avatar, a staggered animated style and an SVG glyph. That is what
+   * turned a flick into a freeze.
+   */
+  const renderRow = useCallback(
+    ({ item, index }: { item: ChatRow; index: number }) => {
+      const local = prefs[item.chat.id] ?? {};
+      return (
+        <ChatRowItem
+          row={item}
+          onOpen={openChat}
+          onLongPress={setActionRow}
+          accountName={
+            item.chat.account_id ? (accountNames.get(item.chat.account_id) ?? null) : null
+          }
+          starred={Boolean(local.starred)}
+          pinned={Boolean(local.pinned || item.chat.pinned)}
+          draft={drafts[item.chat.id] ?? ""}
+          labels={local.labels ?? NO_LABELS}
+          showSource={availableSources.length > 1}
+          entrance={entrance}
+          entranceIndex={index}
+        />
+      );
+    },
+    [accountNames, availableSources.length, drafts, entrance, openChat, prefs],
+  );
+
+  /** The bottom padding follows the insets and the IME; keep one object per value. */
+  const listContentStyle = useMemo(
+    () => ({ paddingBottom: insets.bottom + keyboardInset + 128 }),
+    [insets.bottom, keyboardInset],
+  );
+
   const openSource = useCallback(
     (source: Source) => {
       router.push(source === "whatsapp" ? "/(app)/connect" : "/(app)/accounts");
     },
     [router],
   );
+
+  const openDirect = useCallback(
+    async (username: string) => {
+      const chat = normalizeChat(await api.openDirectChat(username));
+      if (!chat) throw new Error("The server returned an unreadable chat.");
+      await queryClient.invalidateQueries({ queryKey: queryKeys.chats });
+      router.push({ pathname: "/(app)/chat/[id]", params: { id: chat.id } });
+    },
+    [router],
+  );
+
+  /**
+   * clip pal is a reserved account, not a screen: opening it means opening a
+   * normal 1:1 room. A failure is one line here instead of a page that
+   * pretends to be the assistant.
+   */
+  const openAssistant = useCallback(async () => {
+    setAssistantError(null);
+    try {
+      const id = await openAssistantChat();
+      router.push({ pathname: "/(app)/chat/[id]", params: { id } });
+    } catch (cause) {
+      setAssistantError(describeError(cause));
+    }
+  }, [router]);
 
   /**
    * Pin in both places: local prefs keep the row on top even offline, and the
@@ -580,6 +656,20 @@ export default function ChatListScreen() {
   return (
     <Screen edges={["top"]}>
       {header}
+      {assistantError ? (
+        <View style={styles.inlineError}>
+          <Notice
+            tone="danger"
+            action={
+              <TextButton onPress={() => setAssistantError(null)} color={colors.ink}>
+                Dismiss
+              </TextButton>
+            }
+          >
+            {assistantError}
+          </Notice>
+        </View>
+      ) : null}
       {refreshError && rows !== undefined ? (
         <View style={styles.inlineError}>
           <Notice tone="danger">{refreshError}</Notice>
@@ -588,30 +678,11 @@ export default function ChatListScreen() {
       <View style={styles.listArea}>
         <FlashList
           data={visible}
-          keyExtractor={(item) => item.chat.id}
-          renderItem={({ item, index }) => {
-            const local = prefs[item.chat.id] ?? {};
-            return (
-              <ChatRowItem
-                row={item}
-                onOpen={openChat}
-                onLongPress={setActionRow}
-                accountName={
-                  item.chat.account_id ? (accountNames.get(item.chat.account_id) ?? null) : null
-                }
-                starred={Boolean(local.starred)}
-                pinned={Boolean(local.pinned || item.chat.pinned)}
-                draft={drafts[item.chat.id] ?? ""}
-                labels={local.labels ?? []}
-                showSource={availableSources.length > 1}
-                entrance={entrance}
-                entranceIndex={index}
-              />
-            );
-          }}
+          keyExtractor={rowKey}
+          renderItem={renderRow}
           ItemSeparatorComponent={Separator}
           ListEmptyComponent={empty}
-          contentContainerStyle={{ paddingBottom: insets.bottom + keyboardInset + 128 }}
+          contentContainerStyle={listContentStyle}
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
@@ -758,6 +829,11 @@ export default function ChatListScreen() {
           }}
         />
       </Sheet>
+      <DirectSheet
+        visible={directOpen}
+        onClose={() => setDirectOpen(false)}
+        onOpen={openDirect}
+      />
       <ScheduleSheet
         visible={Boolean(snoozeRow)}
         onClose={() => setSnoozeRow(null)}
@@ -788,7 +864,16 @@ export default function ChatListScreen() {
               icon: "attach",
               onPress: () => {
                 setFabOpen(false);
-                router.push("/(app)/assistant");
+                void openAssistant();
+              },
+            },
+            {
+              key: "direct",
+              label: t("chat.newDirect"),
+              icon: "chat",
+              onPress: () => {
+                setFabOpen(false);
+                setDirectOpen(true);
               },
             },
             {

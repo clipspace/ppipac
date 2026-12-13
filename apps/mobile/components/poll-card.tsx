@@ -1,21 +1,23 @@
+//Co-created by ai DeepSeek V4.1 Flash 1017
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
 import type { Capabilities, ChatSource, Poll } from "@/lib/types";
 import {
-  canCastPollVote,
   canClosePoll,
-  canVoteInPoll,
-  pollExpiryLabel,
-  pollExpired,
   pollPercent,
   pollTotals,
   pollVoteCount,
   selectedPollOptions,
-  sourceLabel,
   votersForOption,
 } from "@/lib/beta";
-import { colors, fonts, layout } from "@/lib/theme";
+import {
+  pollFooter,
+  pollHint,
+  pollPrompt,
+  pollVoteAffordance,
+} from "@/lib/poll-text";
+import { colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
 import { Icon } from "./ui/icons";
@@ -27,8 +29,15 @@ interface PollCardProps {
   source: ChatSource;
   isMine: boolean;
   busy?: boolean;
-  onVote: (optionIds: string[]) => void;
+  /** Awaited so the card can show progress and roll back a failed tap. */
+  onVote: (optionIds: string[]) => void | Promise<void>;
   onClose: () => void;
+}
+
+/** A short line inside the card; the caller throws the human-readable reason. */
+function voteErrorText(cause: unknown): string {
+  const message = cause instanceof Error ? cause.message.trim() : "";
+  return message || "Your vote was not saved.";
 }
 
 export function PollCard({
@@ -43,6 +52,8 @@ export function PollCard({
 }: PollCardProps) {
   const mine = useMemo(() => selectedPollOptions(poll, userId), [poll, userId]);
   const [selected, setSelected] = useState<string[]>(mine);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setSelected(mine);
@@ -50,39 +61,58 @@ export function PollCard({
 
   const totals = pollTotals(poll);
   const totalVotes = pollVoteCount(poll);
-  const voted = mine.length > 0;
-  // canVoteInPoll still describes the source; canCastPollVote also respects the
-  // one-vote-per-user rule enforced by the beta server.
-  const acceptingVotes = canCastPollVote(poll, capabilities, userId);
-  const sourceCanVote = canVoteInPoll(poll, capabilities);
+  // One of three looks: an offer to vote, a settled ballot, or results only.
+  const affordance = pollVoteAffordance(poll, capabilities, userId, source);
+  const acceptingVotes = affordance === "vote";
+  const settled = affordance === "settled";
   const canClose = canClosePoll(poll, capabilities, isMine);
-  const closed = poll.closed || pollExpired(poll);
+  const hint = pollHint(poll, affordance);
+  const submitting = pending || busy;
+  // A native single-choice poll is one tap, like the network's own app. The
+  // others keep an explicit submit so a multi-select can be finished.
+  const instant = acceptingVotes && poll.native && !poll.multiple;
 
-  function toggle(optionId: string) {
-    if (!acceptingVotes || busy) return;
-    setSelected((current) => {
-      if (!poll.multiple) return current.includes(optionId) ? [] : [optionId];
-      return current.includes(optionId)
-        ? current.filter((id) => id !== optionId)
-        : [...current, optionId];
-    });
+  async function cast(optionIds: string[], previous: string[]) {
+    if (!acceptingVotes || submitting || optionIds.length === 0) return;
+    setError(null);
+    setPending(true);
+    try {
+      await onVote(optionIds);
+    } catch (cause) {
+      setSelected(previous);
+      setError(voteErrorText(cause));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  function press(optionId: string) {
+    if (!acceptingVotes || submitting) return;
+    if (!instant) {
+      setSelected((current) => {
+        if (!poll.multiple) return current.includes(optionId) ? [] : [optionId];
+        return current.includes(optionId)
+          ? current.filter((id) => id !== optionId)
+          : [...current, optionId];
+      });
+      return;
+    }
+    const previous = selected;
+    setSelected([optionId]);
+    void cast([optionId], previous);
   }
 
   return (
-    <View style={styles.card}>
-      <View style={styles.kicker}>
-        <AppText variant="micro" color={colors.ink} style={styles.kickerText}>
-          {poll.native ? "Native poll" : "ppipac poll"}
-        </AppText>
-        <AppText variant="micro">
-          {poll.multiple ? "Multiple choice" : "One choice"}
-          {poll.anonymous ? " · anonymous" : ""}
-        </AppText>
-      </View>
-
-      <AppText variant="reading" style={styles.question}>
+    <View style={styles.poll}>
+      <AppText variant="body" color={colors.ink} style={styles.question}>
         {poll.question}
       </AppText>
+
+      {acceptingVotes ? (
+        <AppText variant="micro" color={colors.muted}>
+          {pollPrompt(poll)}
+        </AppText>
+      ) : null}
 
       <View style={styles.options}>
         {poll.options.map((option) => {
@@ -93,14 +123,15 @@ export function PollCard({
           return (
             <Pressable
               key={option.id}
-              onPress={() => toggle(option.id)}
-              disabled={!acceptingVotes || busy}
+              onPress={() => press(option.id)}
+              disabled={!acceptingVotes || submitting}
               accessibilityRole={poll.multiple ? "checkbox" : "radio"}
-              accessibilityState={{ checked, disabled: !acceptingVotes || busy }}
-              accessibilityLabel={`${option.text}. ${count} votes.${checked ? " Selected." : ""}`}
+              accessibilityState={{ checked, disabled: !acceptingVotes || submitting }}
+              accessibilityLabel={`${option.text}. ${count} votes.${
+                checked ? (settled ? " Your vote." : " Selected.") : ""
+              }`}
               style={({ pressed }) => [
                 styles.option,
-                checked ? styles.optionChecked : null,
                 pressed && acceptingVotes ? { opacity: 0.75 } : null,
               ]}
             >
@@ -112,10 +143,26 @@ export function PollCard({
                   style={[
                     styles.check,
                     poll.multiple ? styles.checkSquare : styles.checkRound,
-                    checked ? styles.checkOn : null,
+                    affordance === "vote" ? styles.checkActive : null,
+                    settled ? styles.checkSettled : null,
+                    affordance === "read_only" ? styles.checkReadOnly : null,
+                    checked && acceptingVotes ? styles.checkOnActive : null,
+                    checked && settled ? styles.checkOnSettled : null,
                   ]}
                 >
-                  {checked ? <Icon name="check" size={10} color={colors.paper} /> : null}
+                  {checked ? (
+                    <Icon
+                      name="check"
+                      size={10}
+                      color={
+                        acceptingVotes
+                          ? colors.accentInk
+                          : settled
+                            ? colors.ground
+                            : colors.muted
+                      }
+                    />
+                  ) : null}
                 </View>
                 <AppText
                   variant="body"
@@ -125,11 +172,16 @@ export function PollCard({
                 >
                   {option.text}
                 </AppText>
-                <AppText variant="micro" color={colors.ink}>
+                <AppText variant="micro" color={colors.muted}>
                   {count}
                   {totalVotes > 0 ? ` · ${percent}%` : ""}
                 </AppText>
               </View>
+              {settled && checked ? (
+                <AppText variant="micro" color={colors.mutedStrong} style={styles.yourVote}>
+                  Your vote
+                </AppText>
+              ) : null}
               {voters.length > 0 ? (
                 <AppText variant="micro" numberOfLines={1} style={styles.voters}>
                   {voters
@@ -145,39 +197,37 @@ export function PollCard({
         })}
       </View>
 
-      <View style={styles.metaRow}>
-        <AppText variant="micro">
-          {totalVotes} {totalVotes === 1 ? "vote" : "votes"} · {pollExpiryLabel(poll)}
+      <View style={styles.footer}>
+        <AppText variant="micro" color={colors.muted}>
+          {pollFooter(poll, totalVotes)}
         </AppText>
-        {poll.native ? (
-          <AppText variant="micro" color={colors.moss}>
-            Vote in {sourceLabel(source)}
+        {submitting ? (
+          <AppText variant="micro" color={colors.muted}>
+            Saving…
+          </AppText>
+        ) : hint ? (
+          <AppText variant="micro" color={colors.muted}>
+            {hint}
           </AppText>
         ) : null}
       </View>
 
-      {acceptingVotes && selected.length > 0 ? (
+      {error ? (
+        <AppText variant="micro" color={colors.danger}>
+          {error}
+        </AppText>
+      ) : null}
+
+      {acceptingVotes && !instant && selected.length > 0 ? (
         <TextButton
           color={colors.ink}
-          disabled={busy}
-          onPress={() => onVote(selected)}
+          disabled={submitting}
+          style={styles.action}
+          onPress={() => void cast(selected, selected)}
           accessibilityLabel="Vote"
         >
-          {busy ? "Saving…" : "Vote"}
+          {submitting ? "Saving…" : "Vote"}
         </TextButton>
-      ) : null}
-
-      {voted && !poll.native ? (
-        <AppText variant="micro" color={colors.moss}>
-          Your vote is recorded. This beta stores one vote per person, so it cannot
-          be changed here.
-        </AppText>
-      ) : null}
-
-      {!sourceCanVote && !closed && !poll.native && !voted ? (
-        <AppText variant="micro">
-          This source can show the poll but not cast a vote from ppipac.
-        </AppText>
       ) : null}
 
       {canClose ? (
@@ -185,48 +235,29 @@ export function PollCard({
           onPress={onClose}
           disabled={busy}
           color={colors.moss}
+          style={styles.action}
           accessibilityLabel="Close poll"
         >
           {busy ? "Closing…" : "Close poll"}
         </TextButton>
       ) : null}
-
-      {poll.native ? (
-        <AppText variant="micro" color={colors.moss}>
-          Native polls collect votes on {sourceLabel(source)}. A bot cannot vote as
-          you, so ppipac only shows the result here.
-        </AppText>
-      ) : (
-        <AppText variant="micro" color={colors.moss}>
-          Local poll: votes are stored in ppipac and the bridge posts a readable
-          summary to the chat.
-        </AppText>
-      )}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  card: {
-    gap: 8,
-    paddingVertical: 4,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.rule,
-    marginTop: 4,
-  },
-  kicker: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
-  kickerText: { fontFamily: fonts.uiMedium, letterSpacing: 0.2 },
-  question: { fontSize: 16, lineHeight: 24 },
-  options: { gap: 2 },
+  poll: { gap: 5, paddingTop: 1 },
+  question: { fontFamily: fonts.uiMedium, fontSize: 16, lineHeight: 21 },
+  options: { gap: 2, marginTop: 1 },
+  // Options are rows on the bubble, not boxes: the result bar is the only fill,
+  // so a poll never reads as a form inside the message.
   option: {
-    paddingVertical: 7,
-    paddingHorizontal: 8,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.rule,
+    paddingVertical: 6,
+    paddingHorizontal: 7,
+    borderRadius: 8,
     overflow: "hidden",
     gap: 2,
   },
-  optionChecked: { borderColor: colors.edge },
   barTrack: {
     position: "absolute",
     left: 0,
@@ -234,13 +265,15 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
   },
-  barFill: { height: "100%", backgroundColor: colors.wash },
+  // A white wash has to read on the raised incoming bubble and the tinted
+  // outgoing one, so it cannot be a palette surface colour.
+  barFill: { height: "100%", backgroundColor: colors.rule },
   optionTop: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
   },
-  optionText: { flex: 1, fontSize: 14, lineHeight: 20 },
+  optionText: { flex: 1, fontSize: 14, lineHeight: 19 },
   optionTextChecked: { fontFamily: fonts.uiMedium },
   check: {
     width: 15,
@@ -250,16 +283,28 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  checkSquare: { borderRadius: 1 },
+  checkSquare: { borderRadius: 3 },
   checkRound: { borderRadius: 8 },
-  checkOn: { backgroundColor: colors.ink, borderColor: colors.ink },
+  // Open: the accent ring is the invitation, and the fill is the tick.
+  checkActive: { borderWidth: 1.5, borderColor: colors.accent },
+  checkOnActive: { backgroundColor: colors.accent, borderColor: colors.accent },
+  // Settled: the same tick in neutral ink — history, not a control.
+  checkSettled: { borderColor: colors.muted },
+  checkOnSettled: {
+    backgroundColor: colors.mutedStrong,
+    borderColor: colors.mutedStrong,
+  },
+  // Results only: hollow and muted, never an empty accent ring.
+  checkReadOnly: { borderColor: colors.ruleStrong },
+  yourVote: { paddingLeft: 23 },
   voters: { paddingLeft: 23 },
-  metaRow: {
+  footer: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 8,
     flexWrap: "wrap",
-    minHeight: layout.touch,
+    minHeight: 18,
   },
+  action: { alignSelf: "flex-start" },
 });

@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::{CoreError, Result};
 use crate::models::{User, Vault};
@@ -17,6 +17,67 @@ use crate::models::{User, Vault};
 pub const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:8080";
 pub const CONFIG_FILE: &str = "desktop.json";
 pub const CACHE_FILE: &str = "cache.sqlite3";
+
+/// Which desktop client the shell borrows its palette from.
+///
+/// The mode ids and names mirror `apps/mobile/lib/appearance.ts`: `ppipac`,
+/// `whatsapp`, `beeper`, `instagram`. Unknown ids fall back to `ppipac` instead
+/// of failing the whole config load — a config written by a newer build must
+/// never cost the user their session token.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppearanceMode {
+    #[default]
+    Ppipac,
+    WhatsApp,
+    Beeper,
+    Instagram,
+}
+
+impl AppearanceMode {
+    /// Same order as `APPEARANCES` in `apps/mobile/lib/appearance.ts`, so the
+    /// two clients list the modes identically.
+    pub const ALL: [Self; 4] = [Self::Ppipac, Self::Beeper, Self::WhatsApp, Self::Instagram];
+
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Ppipac => "ppipac",
+            Self::WhatsApp => "whatsapp",
+            Self::Beeper => "beeper",
+            Self::Instagram => "instagram",
+        }
+    }
+
+    #[must_use]
+    pub fn from_id(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "whatsapp" => Self::WhatsApp,
+            "beeper" => Self::Beeper,
+            "instagram" => Self::Instagram,
+            _ => Self::Ppipac,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for AppearanceMode {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        // Tolerate both a plain id and an object left by a future release.
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let id = match value {
+            serde_json::Value::String(id) => id,
+            serde_json::Value::Object(mut object) => object
+                .remove("id")
+                .and_then(|id| id.as_str().map(str::to_owned))
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        Ok(Self::from_id(&id))
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DesktopConfig {
@@ -36,6 +97,15 @@ pub struct DesktopConfig {
     pub user: Option<User>,
     #[serde(default)]
     pub reduce_motion: bool,
+    /// Local appearance: which desktop client's palette the shell mirrors.
+    /// Theme choice is per machine, so it stays beside `reduce_motion` instead
+    /// of travelling with the account preferences.
+    #[serde(default)]
+    pub appearance: AppearanceMode,
+    /// Dark or light variant of the selected appearance. Dark keeps the
+    /// pre-appearance look, so it is the default for existing configs.
+    #[serde(default = "default_true")]
+    pub appearance_dark: bool,
 }
 
 impl std::fmt::Debug for DesktopConfig {
@@ -47,6 +117,8 @@ impl std::fmt::Debug for DesktopConfig {
             .field("vault", &self.vault.as_ref().map(|_| "<wrapped key only>"))
             .field("user", &self.user.as_ref().map(|user| &user.username))
             .field("reduce_motion", &self.reduce_motion)
+            .field("appearance", &self.appearance)
+            .field("appearance_dark", &self.appearance_dark)
             .finish()
     }
 }
@@ -60,8 +132,14 @@ impl Default for DesktopConfig {
             vault: None,
             user: None,
             reduce_motion: false,
+            appearance: AppearanceMode::default(),
+            appearance_dark: true,
         }
     }
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 fn default_server_url() -> String {
@@ -198,6 +276,8 @@ mod tests {
             token: Some("pp_secret".to_owned()),
             username: Some("alice".to_owned()),
             reduce_motion: true,
+            appearance: AppearanceMode::Beeper,
+            appearance_dark: false,
             ..DesktopConfig::default()
         };
 
@@ -207,6 +287,8 @@ mod tests {
         assert_eq!(loaded.token.as_deref(), Some("pp_secret"));
         assert_eq!(loaded.username.as_deref(), Some("alice"));
         assert!(loaded.reduce_motion);
+        assert_eq!(loaded.appearance, AppearanceMode::Beeper);
+        assert!(!loaded.appearance_dark);
 
         store.clear().expect("clear");
         assert!(!store.path().exists());
@@ -247,5 +329,52 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = ConfigStore::new(dir.path().join("absent.json"));
         assert_eq!(store.load().expect("load").server_url, DEFAULT_SERVER_URL);
+    }
+
+    #[test]
+    fn appearance_ids_round_trip() {
+        for mode in AppearanceMode::ALL {
+            assert_eq!(AppearanceMode::from_id(mode.id()), mode);
+        }
+        assert_eq!(
+            AppearanceMode::from_id(" WhatsApp "),
+            AppearanceMode::WhatsApp
+        );
+        assert_eq!(AppearanceMode::from_id("nope"), AppearanceMode::Ppipac);
+        assert_eq!(
+            serde_json::to_string(&AppearanceMode::Instagram).expect("serialize"),
+            "\"instagram\""
+        );
+    }
+
+    #[test]
+    fn legacy_config_keeps_default_appearance() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("desktop.json");
+        // A config written before appearances existed must still load its token.
+        std::fs::write(
+            &path,
+            r#"{"server_url":"https://pp.example","token":"pp_secret","reduce_motion":true}"#,
+        )
+        .expect("write");
+        let loaded = ConfigStore::new(&path).load().expect("load");
+        assert_eq!(loaded.token.as_deref(), Some("pp_secret"));
+        assert_eq!(loaded.appearance, AppearanceMode::Ppipac);
+        assert!(loaded.appearance_dark);
+    }
+
+    #[test]
+    fn unknown_appearance_falls_back_without_losing_the_token() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("desktop.json");
+        std::fs::write(
+            &path,
+            r#"{"token":"pp_secret","appearance":"telegram","appearance_dark":false}"#,
+        )
+        .expect("write");
+        let loaded = ConfigStore::new(&path).load().expect("load");
+        assert_eq!(loaded.token.as_deref(), Some("pp_secret"));
+        assert_eq!(loaded.appearance, AppearanceMode::Ppipac);
+        assert!(!loaded.appearance_dark);
     }
 }

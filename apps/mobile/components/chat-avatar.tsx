@@ -1,12 +1,13 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { memo, useEffect, useState } from "react";
-import { StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 import { Image } from "expo-image";
 
 import { api } from "@/lib/api";
 import { colorForKey, initials } from "@/lib/format";
 import { colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
+import { useAvatarViewer } from "./avatar-viewer";
 
 // A source without profile-photo support would otherwise retry on every mount.
 const knownMissing = new Set<string>();
@@ -23,6 +24,7 @@ function Avatar({
   title,
   size,
   enabled,
+  enlarge = false,
 }: {
   cacheKey: string;
   colorKey: string;
@@ -30,7 +32,9 @@ function Avatar({
   title: string;
   size: number;
   enabled: boolean;
+  enlarge?: boolean;
 }) {
+  const viewer = useAvatarViewer();
   const [failed, setFailed] = useState(
     () => !enabled || knownMissing.has(cacheKey),
   );
@@ -42,8 +46,9 @@ function Avatar({
   }, [cacheKey, enabled]);
 
   const backgroundColor = failed ? colorForKey(colorKey) : colors.raised;
+  const canEnlarge = enlarge && !failed && viewer !== null;
 
-  return (
+  const photo = (
     <View
       style={[
         styles.wrap,
@@ -76,6 +81,21 @@ function Avatar({
       )}
     </View>
   );
+
+  // Initials are drawn from a colour, not a photo, so there is nothing to
+  // enlarge and the avatar stays as quiet as before.
+  if (!canEnlarge) return photo;
+  return (
+    <Pressable
+      accessibilityRole="imagebutton"
+      accessibilityLabel={`${title}. Profile photo`}
+      accessibilityHint="Opens the photo full screen"
+      onPress={() => viewer?.show({ uri, title })}
+      hitSlop={4}
+    >
+      {photo}
+    </Pressable>
+  );
 }
 
 /** A chat's photo, used by the inbox and the open conversation header. */
@@ -84,12 +104,15 @@ export const ChatAvatar = memo(function ChatAvatar({
   title,
   size = 44,
   enabled = true,
+  enlarge = false,
 }: {
   chatId: string;
   title: string;
   size?: number;
   /** Sources without photo support draw initials without a request. */
   enabled?: boolean;
+  /** Tapping the photo opens it full screen. */
+  enlarge?: boolean;
 }) {
   return (
     <Avatar
@@ -99,6 +122,7 @@ export const ChatAvatar = memo(function ChatAvatar({
       title={title}
       size={size}
       enabled={enabled}
+      enlarge={enlarge}
     />
   );
 });
@@ -110,12 +134,15 @@ export const SenderAvatar = memo(function SenderAvatar({
   title,
   size = 28,
   enabled = true,
+  enlarge = true,
 }: {
   chatId: string;
   senderId: string;
   title: string;
   size?: number;
   enabled?: boolean;
+  /** A group sender's photo opens full screen, like WhatsApp. */
+  enlarge?: boolean;
 }) {
   return (
     <Avatar
@@ -125,6 +152,7 @@ export const SenderAvatar = memo(function SenderAvatar({
       title={title}
       size={size}
       enabled={enabled && senderId.includes("@")}
+      enlarge={enlarge}
     />
   );
 });

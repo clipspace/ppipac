@@ -370,6 +370,101 @@ export const en = {
   "connections.login.retry": "Send a new code",
   "connections.login.cancel": "Cancel sign-in",
   "connections.login.abandoned": "Account saved. Sign-in was not finished; reconnect when you are ready.",
+  "appearance.modeLabel": "Colour mode",
+  "appearance.scheme": "Light or dark",
+  "appearance.dark": "Dark",
+  "appearance.light": "Light",
+  "appearance.disclaimer":
+    "Colour studies of other desktop apps. ppipac is not affiliated with them and uses no logo, icon or wordmark of theirs.",
+  "appearance.note.ppipac": "Racing green, cream and brass. The house look.",
+  "appearance.note.whatsapp":
+    "Deep teal canvas, green bubbles. From WhatsApp Desktop.",
+  "appearance.note.beeper":
+    "Neutral greys, one blue accent, compact rows. From Beeper Desktop.",
+  "appearance.note.instagram":
+    "White or black, grey and blue bubbles. From Instagram's desktop DMs.",
+
+  "settings.appearance.title": "Appearance",
+  "settings.appearance.lede":
+    "A colour mode for the whole shell — sidebar, lists, bubbles, composer. Saved in this browser before the first paint, so there is no flash.",
+  "settings.sound.title": "Sound",
+  "settings.sound.lede":
+    "ppipac can play a short blip when a message arrives in another conversation while the app is open.",
+  "settings.sound.toggle": "Play a sound for notifications",
+  "settings.sound.hint":
+    "Muted chats and “Notify me about” in Notifications still apply. Your own messages and the open conversation stay silent.",
+  "settings.sound.preview": "Preview",
+
+  "poll.multipleChoice": "Multiple choice",
+  "poll.singleChoice": "One choice",
+  "poll.votesOne": "{count} vote",
+  "poll.votesMany": "{count} votes",
+  "poll.anonymous": "Anonymous",
+  "poll.closes": "Closes {time}",
+  "poll.soon": "soon",
+  "poll.statusClosed": "Closed",
+  "poll.statusExpired": "Expired",
+  "poll.statusNative": "Native poll",
+  "poll.statusLocal": "Local poll",
+  "poll.options": "Poll options",
+  "poll.anonymousVotes": "Anonymous votes",
+  "poll.andMore": "and {count} more",
+  "poll.voted": "You voted. A second vote is not accepted.",
+  "poll.yourVote": "Your vote",
+  "poll.resultsOnly": "Results only",
+  "poll.vote": "Vote",
+  "poll.recording": "Recording vote…",
+  "poll.close": "Close poll",
+  "poll.closing": "Closing…",
+  "poll.closed": "Voting is closed.",
+  "poll.countsPartial": "counts from this device",
+  "poll.hintClosed": "This poll is closed. Totals are kept in the conversation.",
+  "poll.hintExpired": "This poll has expired. Totals are kept in the conversation.",
+  "poll.hintNative":
+    "This poll lives on {source}. Voting works from here and is sent as your paired account.",
+  "poll.hintNativeReadOnly":
+    "This poll lives on {source}. Voting happens there; ppipac shows the totals it receives.",
+  "poll.hintLocal":
+    "This is a local poll. ppipac counts the votes on your server and posts the result to the chat.",
+  "poll.voteFailed": "The vote was not recorded. Try again.",
+  "poll.closeFailed": "The poll was not closed. Try again.",
+  "poll.closeTitle": "Close this poll?",
+  "poll.closeDescription":
+    "No further votes are accepted. Totals stay in the conversation.",
+  "poll.closeNativeNote":
+    "ppipac asks {source} to close the poll where the API allows it. If the network refuses, the poll stays open.",
+  "poll.closeLocalNote":
+    "The local poll closes and its result is posted to the chat as a normal message.",
+
+  "pollComposer.title": "Create a poll",
+  "pollComposer.create": "Create poll",
+  "pollComposer.creating": "Creating poll…",
+  "pollComposer.question": "Question",
+  "pollComposer.questionHint":
+    "One sentence. Everyone in the conversation sees it.",
+  "pollComposer.questionPlaceholder": "Where should we meet?",
+  "pollComposer.options": "Options ({count}/{max})",
+  "pollComposer.option": "Option {number}",
+  "pollComposer.removeOption": "Remove option {number}",
+  "pollComposer.addOption": "Add option",
+  "pollComposer.limits":
+    "At least {min}, at most {max}. Duplicate options are rejected.",
+  "pollComposer.multiple": "Allow more than one choice",
+  "pollComposer.multipleHint": "Each voter can pick several options.",
+  "pollComposer.anonymous": "Anonymous votes",
+  "pollComposer.anonymousHint": "Totals are shown; voter names are not.",
+  "pollComposer.closes": "Closes",
+  "pollComposer.closesHint":
+    "Leave blank to keep the poll open until someone closes it.",
+  "pollComposer.nativeKindDetail":
+    "The poll lives on {source}. Votes are cast through the network and counted there.",
+  "pollComposer.localKindDetail":
+    "This source has no poll API. ppipac stores the poll on your server and counts votes there.",
+  "pollComposer.nativeNote":
+    "This poll is created on {source}. Voting works from here, including after it is sent.",
+  "pollComposer.localNote":
+    "ppipac keeps the poll on your server and posts a readable summary to the chat.",
+  "pollComposer.createFailed": "The poll was not created.",
 } as const;
 
 export type TranslationKey = keyof typeof en;

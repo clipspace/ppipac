@@ -573,7 +573,7 @@ const styles = StyleSheet.create({
     width: 34,
     height: 34,
     borderRadius: 17,
-    backgroundColor: "rgba(255,255,255,0.92)",
+    backgroundColor: colors.tintSolid,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -614,7 +614,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "rgba(255,255,255,0.06)",
+    backgroundColor: colors.tintSoft,
   },
   fileBody: { flex: 1, minWidth: 0, gap: 1 },
   fileProgress: {

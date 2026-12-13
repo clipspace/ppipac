@@ -4,6 +4,7 @@ import {
   accountForChat,
   applyLoginResult,
   applyPollVote,
+  applyQrResult,
   buildAccountCredentials,
   canCastPollVote,
   canClosePoll,
@@ -12,9 +13,11 @@ import {
   canVoteInPoll,
   capabilitiesForChat,
   chatMatchesFilters,
+  credentialFields,
   DEFAULT_SOURCES,
   EMPTY_LOGIN_FLOW,
   expiryIso,
+  firstMissingCredential,
   groupReactions,
   loginAcceptsInput,
   loginErrorText,
@@ -31,16 +34,24 @@ import {
   pollPercent,
   pollTotals,
   pollVoteCount,
+  qrAcceptsScan,
+  qrPhaseFor,
+  qrSecondsLeft,
   requiresRiskAcknowledgement,
   signInModeFor,
+  startedQrFlow,
   selectedPollOptions,
   SOURCE_META,
   sourceLabel,
   supportsInteractiveLogin,
+  supportsNativePollVoting,
+  supportsQrLogin,
   threadReplies,
   toggleReaction,
   validatePollDraft,
+  votersForOption,
   waveformBars,
+  type AccountQrFlow,
 } from "./beta";
 import type { BetaChat, BetaMessage, Poll } from "./types";
 
@@ -310,7 +321,7 @@ describe("poll helpers", () => {
 
   it("lets a local poll be voted, replaced and closed", () => {
     const p = poll();
-    expect(canVoteInPoll(p, CAPS)).toBe(true);
+    expect(canVoteInPoll(p, CAPS, "telegram")).toBe(true);
     const voted = applyPollVote(p, ["a"], { id: "u1", name: "Ada" });
     expect(selectedPollOptions(voted, "u1")).toEqual(["a"]);
     const changed = applyPollVote(voted, ["b"], { id: "u1", name: "Ada" });
@@ -325,27 +336,90 @@ describe("poll helpers", () => {
     expect(selectedPollOptions(voted, "u1")).toHaveLength(1);
   });
 
-  it("never offers voting on a native poll", () => {
+  it("votes a native WhatsApp poll through the bridge", () => {
     const p = poll({ native: true });
-    expect(canVoteInPoll(p, CAPS)).toBe(false);
-    expect(canCastPollVote(p, CAPS, "u1")).toBe(false);
+    const whatsapp = SOURCE_META.whatsapp.capabilities;
+    expect(supportsNativePollVoting("whatsapp")).toBe(true);
+    expect(canVoteInPoll(p, whatsapp, "whatsapp")).toBe(true);
+    expect(canCastPollVote(p, whatsapp, "u1", "whatsapp")).toBe(true);
+    // One vote per user still holds on a native poll.
+    const voted = applyPollVote(p, ["a"], { id: "u1", name: "Ada" });
+    expect(canCastPollVote(voted, whatsapp, "u1", "whatsapp")).toBe(false);
+    expect(canCastPollVote(voted, whatsapp, "u2", "whatsapp")).toBe(true);
+  });
+
+  it("keeps a native poll read-only where the bridge cannot vote", () => {
+    const p = poll({ native: true });
+    // Telegram advertises native polls, but only WhatsApp's linked device may
+    // cast a ballot as the account; the server answers 409 for the rest.
+    expect(SOURCE_META.telegram.capabilities.native_polls).toBe(true);
+    expect(supportsNativePollVoting("telegram")).toBe(false);
+    expect(canVoteInPoll(p, CAPS, "telegram")).toBe(false);
+    expect(canCastPollVote(p, CAPS, "u1", "telegram")).toBe(false);
+    // A native poll on a source without the capability is closed too.
+    expect(
+      canVoteInPoll(
+        p,
+        { ...SOURCE_META.whatsapp.capabilities, native_polls: false },
+        "whatsapp",
+      ),
+    ).toBe(false);
   });
 
   it("does not offer a second vote after the server has recorded one", () => {
     const p = poll();
-    expect(canCastPollVote(p, CAPS, "u1")).toBe(true);
+    expect(canCastPollVote(p, CAPS, "u1", "telegram")).toBe(true);
     const voted = applyPollVote(p, ["a"], { id: "u1", name: "Ada" });
-    expect(canCastPollVote(voted, CAPS, "u1")).toBe(false);
-    expect(canCastPollVote(voted, CAPS, "u2")).toBe(true);
+    expect(canCastPollVote(voted, CAPS, "u1", "telegram")).toBe(false);
+    expect(canCastPollVote(voted, CAPS, "u2", "telegram")).toBe(true);
   });
 
   it("honours expiry and closed flags", () => {
     const now = Date.parse("2026-01-01T12:00:00Z");
     const expired = poll({ expires_at: "2026-01-01T11:00:00Z" });
     expect(pollIsOpen(expired, now)).toBe(false);
-    expect(canVoteInPoll(expired, CAPS, now)).toBe(false);
+    expect(canVoteInPoll(expired, CAPS, "telegram", now)).toBe(false);
     expect(pollExpiryLabel(expired, now)).toBe("Expired");
     expect(pollIsOpen(poll({ closed: true }), now)).toBe(false);
+  });
+
+  it("carries the partial-tally flag and treats an absent flag as complete", () => {
+    const partial = normalizePoll({
+      id: "p1",
+      question: "Lunch?",
+      options: [{ id: "a", text: "Pizza" }, { id: "b", text: "Soup" }],
+      native: true,
+      counts_partial: true,
+      totals: [{ option_id: "a", count: 2 }],
+    });
+    expect(partial?.counts_partial).toBe(true);
+    expect(normalizePoll({
+      id: "p1",
+      question: "Lunch?",
+      options: [{ id: "a", text: "Pizza" }, { id: "b", text: "Soup" }],
+      native: true,
+    })?.counts_partial).toBe(false);
+  });
+
+  it("shows anonymous totals while hiding who voted", () => {
+    const p = poll({
+      anonymous: true,
+      native: true,
+      votes: [],
+      totals: [
+        { option_id: "a", count: 3 },
+        { option_id: "b", count: 1 },
+      ],
+    });
+    expect(pollTotals(p).map((total) => total.count)).toEqual([3, 1]);
+    expect(pollVoteCount(p)).toBe(4);
+    expect(votersForOption(p, "a")).toEqual([]);
+    // The same poll with names still yields totals for everybody.
+    expect(pollTotals(poll({
+      votes: [
+        { option_id: "a", voter_id: "u1", voter_name: "Ada", at: "2026-01-01T10:00:00Z" },
+      ],
+    })).map((total) => total.count)).toEqual([1, 0]);
   });
 
   it("builds an ISO expiry from a preset", () => {
@@ -479,7 +553,7 @@ describe("connections", () => {
         (field) => field.name,
       );
     expect(names("telegram")).toEqual(["phone", "api_id", "api_hash"]);
-    expect(names("discord")).toEqual(["user_token"]);
+    expect(names("discord")).toEqual(["username", "password", "user_token"]);
     expect(names("slack")).toEqual(["user_token", "cookie"]);
     expect(names("matrix")).toEqual(["homeserver_url", "username", "password"]);
     expect(names("instagram")).toEqual([
@@ -518,14 +592,75 @@ describe("connections", () => {
     });
   });
 
-  it("flags the unofficial self-bot sources only", () => {
-    expect(requiresRiskAcknowledgement("discord")).toBe(true);
+  it("asks for a login code where the network sends one", () => {
+    expect(requiresRiskAcknowledgement("discord")).toBe(false);
     expect(requiresRiskAcknowledgement("slack")).toBe(true);
     expect(requiresRiskAcknowledgement("telegram")).toBe(false);
     expect(requiresRiskAcknowledgement("instagram")).toBe(true);
     expect(supportsInteractiveLogin("telegram")).toBe(true);
     expect(supportsInteractiveLogin("instagram")).toBe(true);
+    expect(supportsInteractiveLogin("discord")).toBe(true);
     expect(supportsInteractiveLogin("facebook")).toBe(false);
+  });
+
+  it("offers a QR sign-in only where the app approves the scan", () => {
+    expect(supportsQrLogin("discord")).toBe(true);
+    expect(supportsQrLogin("telegram")).toBe(false);
+    expect(supportsQrLogin("slack")).toBe(false);
+    expect(supportsQrLogin("whatsapp")).toBe(false);
+  });
+
+  it("shows Discord's username and password, with a token as the alternative", () => {
+    const fields = SOURCE_META.discord.credential_fields;
+    const visible = credentialFields(fields, signInModeFor("discord"));
+    expect(visible.map((field) => field.name)).toEqual([
+      "username",
+      "password",
+      "user_token",
+    ]);
+    expect(visible.every((field) => field.when === "user")).toBe(true);
+    expect(visible.find((field) => field.name === "password")?.type).toBe("password");
+    // A token is an alternative, never a requirement, and the sign-in form is
+    // a username/password one so no mode switch appears.
+    expect(visible.find((field) => field.name === "user_token")?.required).toBe(false);
+    expect(visible.find((field) => field.name === "user_token")?.help).toMatch(
+      /paste a token/i,
+    );
+    expect(credentialFields(fields, "bot")).toEqual([]);
+  });
+
+  it("sends Discord a mode-only account when only the token is given", () => {
+    const fields = SOURCE_META.discord.credential_fields;
+    expect(
+      buildAccountCredentials(fields, { user_token: " abc " }, "user"),
+    ).toEqual({ user_token: "abc", mode: "user" });
+    expect(buildAccountCredentials(fields, {}, "user")).toEqual({ mode: "user" });
+  });
+
+  it("accepts a Discord token in place of username and password", () => {
+    const fields = credentialFields(
+      SOURCE_META.discord.credential_fields,
+      "user",
+    );
+    expect(firstMissingCredential(fields, {})?.name).toBe("username");
+    expect(
+      firstMissingCredential(fields, { username: "me" })?.name,
+    ).toBe("password");
+    expect(
+      firstMissingCredential(fields, { username: "me", password: "hunter2" }),
+    ).toBeNull();
+    // A pasted token replaces the pair it stands in for.
+    expect(firstMissingCredential(fields, { user_token: "abc" })).toBeNull();
+    // Every other source keeps its required fields.
+    const matrix = credentialFields(SOURCE_META.matrix.credential_fields, "user");
+    expect(firstMissingCredential(matrix, {})?.name).toBe("homeserver_url");
+    expect(
+      firstMissingCredential(matrix, {
+        homeserver_url: "https://matrix.org",
+        username: "@me:matrix.org",
+        password: "hunter2",
+      }),
+    ).toBeNull();
   });
 
   it("keeps the server's when tag when normalizing fields", () => {
@@ -592,5 +727,102 @@ describe("interactive login", () => {
     expect(message).not.toContain("login_not_supported");
     expect(loginErrorText("other", 409, "conflict")).toBe("conflict");
     expect(loginErrorText("other", 500, "boom")).toBeNull();
+  });
+});
+
+describe("QR login", () => {
+  const start = () =>
+    startedQrFlow(
+      {
+        state: "pending",
+        qr: "https://discord.com/ra/ticket",
+        expires_in: 120,
+        detail: null,
+      },
+      1_000,
+    );
+
+  it("starts pending with the ticket and its expiry", () => {
+    const flow = start();
+    expect(flow.phase).toBe("pending");
+    expect(flow.qr).toBe("https://discord.com/ra/ticket");
+    expect(flow.expires_at).toBe(1_000 + 120_000);
+  });
+
+  it("shows the server's reason when no code came back", () => {
+    const refused = startedQrFlow({
+      state: "error",
+      qr: null,
+      expires_in: 0,
+      detail: "Discord refused the QR sign-in request",
+    });
+    expect(refused.phase).toBe("error");
+    expect(refused.qr).toBeNull();
+    expect(refused.detail).toMatch(/refused/i);
+    const empty = startedQrFlow({
+      state: "error",
+      qr: null,
+      expires_in: 0,
+      detail: null,
+    });
+    expect(empty.detail).toMatch(/did not return a QR code/i);
+  });
+
+  it("treats a missing expiry as a code without a countdown", () => {
+    const flow = startedQrFlow(
+      { state: "pending", qr: "qr", expires_in: 0, detail: null },
+      1_000,
+    );
+    expect(flow.expires_at).toBeNull();
+    expect(qrAcceptsScan(flow, 10_000_000)).toBe(true);
+    expect(qrSecondsLeft(flow, 1_000)).toBe(0);
+  });
+
+  it("maps the four poll states onto a UI phase", () => {
+    expect(qrPhaseFor("pending")).toBe("pending");
+    expect(qrPhaseFor("connected")).toBe("connected");
+    expect(qrPhaseFor("expired")).toBe("expired");
+    expect(qrPhaseFor("error")).toBe("error");
+    // An unknown word is a broken answer, not a scan still waiting.
+    expect(qrPhaseFor("approved")).toBe("error");
+  });
+
+  it("keeps the code while pending and drops it once it cannot be scanned", () => {
+    const pending = start();
+    const stillPending = applyQrResult(pending, { state: "pending", detail: null });
+    expect(stillPending.phase).toBe("pending");
+    expect(stillPending.qr).toBe(pending.qr);
+
+    const connected = applyQrResult(stillPending, {
+      state: "connected",
+      detail: "Signed in as you.",
+    });
+    expect(connected.phase).toBe("connected");
+    expect(connected.qr).toBeNull();
+    expect(connected.detail).toBe("Signed in as you.");
+
+    const expired = applyQrResult(start(), { state: "expired", detail: null });
+    expect(expired.phase).toBe("expired");
+    expect(expired.qr).toBeNull();
+
+    const failed = applyQrResult(start(), {
+      state: "error",
+      detail: "  Could not reach Discord.  ",
+    });
+    expect(failed.phase).toBe("error");
+    expect(failed.detail).toBe("Could not reach Discord.");
+  });
+
+  it("stops showing a code after its ticket runs out", () => {
+    const flow = start();
+    expect(qrAcceptsScan(flow, 1_000)).toBe(true);
+    expect(qrSecondsLeft(flow, 1_000)).toBe(120);
+    expect(qrSecondsLeft(flow, 61_000)).toBe(60);
+    expect(qrAcceptsScan(flow, 121_000)).toBe(false);
+    expect(qrSecondsLeft(flow, 121_000)).toBe(0);
+    expect(qrAcceptsScan(null, 1_000)).toBe(false);
+    // A ticket whose scan already landed is never offered again.
+    const done: AccountQrFlow = { ...flow, phase: "connected", qr: null };
+    expect(qrAcceptsScan(done, 2_000)).toBe(false);
   });
 });

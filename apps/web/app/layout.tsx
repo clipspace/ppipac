@@ -1,7 +1,9 @@
 import type { Metadata, Viewport } from "next";
 import { Bricolage_Grotesque, Instrument_Sans } from "next/font/google";
 
+import { AppearanceProvider } from "@/components/appearance-provider";
 import { Providers } from "@/components/providers";
+import { appearanceBootScript } from "@/lib/appearance";
 import { I18nProvider } from "@/lib/i18n/provider";
 
 import "./globals.css";
@@ -96,14 +98,25 @@ export default function RootLayout({
   return (
     <html
       lang="en"
+      data-appearance="ppipac"
+      data-appearance-scheme="dark"
       className={`${instrument.variable} ${bricolage.variable}`}
     >
       <body className="min-h-dvh bg-paper font-sans text-ink antialiased">
+        {/* Runs before the rest of the body is painted, so the stored
+            appearance is already on <html> and there is no flash of the house
+            theme. Keep in sync with lib/appearance.ts. */}
+        <script
+          id="appearance-boot"
+          dangerouslySetInnerHTML={{ __html: appearanceBootScript() }}
+        />
         <a className="skip-link" href="#main">
           Skip to content
         </a>
         <I18nProvider>
-          <Providers>{children}</Providers>
+          <AppearanceProvider>
+            <Providers>{children}</Providers>
+          </AppearanceProvider>
         </I18nProvider>
       </body>
     </html>

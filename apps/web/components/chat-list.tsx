@@ -475,7 +475,7 @@ export function ChatList({
                   <Link
                     href={`/app/chat/${chat.id}`}
                     aria-current={activeId === chat.id ? "page" : undefined}
-                    className={`flex gap-3 px-4 py-3 transition-colors ${
+                    className={`chat-row flex gap-3 px-4 py-3 transition-colors ${
                       activeId === chat.id
                         ? "bg-paper"
                         : "hover:bg-[color-mix(in_srgb,var(--color-paper)_55%,transparent)]"

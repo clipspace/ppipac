@@ -56,6 +56,9 @@ import {
   unwrapMessage,
   unwrapPoll,
   unwrapSources,
+  type AccountLoginQrStart,
+  type AccountLoginQrState,
+  type AccountLoginQrStatus,
   type AccountLoginResult,
   type AccountLoginState,
   type AccountLoginVerifyRequest,
@@ -372,6 +375,59 @@ export async function verifyAccountLogin(
   return requireLoginResult(response);
 }
 
+const LOGIN_QR_STATES: readonly AccountLoginQrState[] = [
+  "pending",
+  "connected",
+  "expired",
+  "error",
+];
+
+function loginQrState(value: unknown): AccountLoginQrState {
+  return typeof value === "string" &&
+    (LOGIN_QR_STATES as readonly string[]).includes(value)
+    ? (value as AccountLoginQrState)
+    : "error";
+}
+
+function optionalDetail(record: Record<string, unknown>): string | null {
+  return typeof record.detail === "string" && record.detail.trim()
+    ? record.detail
+    : null;
+}
+
+/** Ask the server for a QR ticket the platform's own app can scan. */
+export async function startAccountLoginQr(
+  id: string,
+): Promise<AccountLoginQrStart> {
+  const response = await request<unknown>(
+    `/accounts/${encodeURIComponent(id)}/login/qr`,
+    { method: "POST", body: {} },
+  );
+  if (!response || typeof response !== "object") {
+    throw new ApiError(500, "invalid_response", "The QR response was empty.");
+  }
+  const record = response as Record<string, unknown>;
+  const qr = typeof record.qr === "string" && record.qr.trim() ? record.qr : null;
+  const expiresIn =
+    typeof record.expires_in === "number" && record.expires_in > 0
+      ? record.expires_in
+      : null;
+  return { state: loginQrState(record.state), qr, expires_in: expiresIn };
+}
+
+/** Poll a QR ticket until the server reports it is no longer pending. */
+export async function accountLoginQr(id: string): Promise<AccountLoginQrStatus> {
+  const response = await request<unknown>(
+    `/accounts/${encodeURIComponent(id)}/login/qr`,
+    { method: "GET" },
+  );
+  if (!response || typeof response !== "object") {
+    throw new ApiError(500, "invalid_response", "The QR response was empty.");
+  }
+  const record = response as Record<string, unknown>;
+  return { state: loginQrState(record.state), detail: optionalDetail(record) };
+}
+
 function requireMessage(value: unknown, message: string): BetaMessage {
   const parsed = unwrapMessage(value);
   if (!parsed) throw new ApiError(500, "invalid_response", message);
@@ -677,6 +733,8 @@ export const api = {
 
   startAccountLogin,
   verifyAccountLogin,
+  startAccountLoginQr,
+  accountLoginQr,
 
   async updateAccount(
     id: string,

@@ -1,7 +1,13 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { describe, expect, it } from "vitest";
 
-import { chatPreview, colorForKey, isReactionOnlyText, linkify } from "./format";
+import {
+  chatPreview,
+  colorForKey,
+  isReactionOnlyText,
+  linkify,
+  mentionToken,
+} from "./format";
 
 describe("isReactionOnlyText", () => {
   it("recognises the loose emoji rows old bridges stored", () => {
@@ -31,6 +37,23 @@ describe("linkify", () => {
     ]);
     expect(parts[1]?.value).toBe("@Anna");
     expect(parts[3]?.href).toBe("https://example.com/photo");
+  });
+
+  it("replaces a raw JID token with the person's name", () => {
+    const names = new Map([["420776123456", "Anna"]]);
+    const parts = linkify("hey @420776123456 thanks", names);
+    expect(parts.map((part) => part.value)).toEqual([
+      "hey ",
+      "@Anna",
+      " thanks",
+    ]);
+    expect(parts[1]?.type).toBe("mention");
+  });
+
+  it("reads the token from a JID or a lid", () => {
+    expect(mentionToken("@420776123456@s.whatsapp.net")).toBe("420776123456");
+    expect(mentionToken("420776123456:4@lid")).toBe("420776123456");
+    expect(mentionToken("@Anna")).toBe("Anna");
   });
 
   it("does not turn an address or a word into a mention", () => {

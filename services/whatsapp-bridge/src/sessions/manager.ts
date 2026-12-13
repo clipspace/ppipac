@@ -11,6 +11,7 @@ import type {
   ConnectionEventData,
   DeleteRequest,
   EditRequest,
+  MuteRequest,
   PollCloseRequest,
   PairingCodeEventData,
   QrEventData,
@@ -247,6 +248,10 @@ export class SessionManager {
 
   async typing(userId: string, request: TypingRequest): Promise<void> {
     await this.requireActive(userId).session.typing(request);
+  }
+
+  async mute(userId: string, request: MuteRequest): Promise<void> {
+    await this.requireActive(userId).session.mute(request);
   }
 
   async react(userId: string, request: ReactRequest): Promise<void> {

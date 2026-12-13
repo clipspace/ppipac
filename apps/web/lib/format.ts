@@ -340,6 +340,40 @@ export function linkify(text: string): LinkPart[] {
   return parts.length > 0 ? parts : [{ type: "text", value: text }];
 }
 
+export interface MentionPart {
+  type: "text" | "mention";
+  value: string;
+}
+
+/**
+ * `@username` runs for mention highlighting. The name may contain `.` and `-`
+ * between word characters, so `@jan.novak` stays whole while the sentence
+ * period after it does not. An email address is not a mention because the `@`
+ * must start a word.
+ */
+const MENTION_PATTERN = /(^|[^\w@])@([A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)*)/g;
+
+export function splitMentions(text: string): MentionPart[] {
+  const parts: MentionPart[] = [];
+  let cursor = 0;
+  for (const match of text.matchAll(MENTION_PATTERN)) {
+    const index = match.index ?? 0;
+    const prefix = match[1] ?? "";
+    const name = match[2] ?? "";
+    if (!name) continue;
+    const mentionStart = index + prefix.length;
+    if (mentionStart > cursor) {
+      parts.push({ type: "text", value: text.slice(cursor, mentionStart) });
+    }
+    parts.push({ type: "mention", value: `@${name}` });
+    cursor = mentionStart + 1 + name.length;
+  }
+  if (cursor < text.length) {
+    parts.push({ type: "text", value: text.slice(cursor) });
+  }
+  return parts.length > 0 ? parts : [{ type: "text", value: text }];
+}
+
 export function pluralize(
   count: number,
   singular: string,

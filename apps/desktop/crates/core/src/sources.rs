@@ -248,10 +248,90 @@ pub struct CredentialField {
     pub placeholder: Option<String>,
     #[serde(default)]
     pub help: Option<String>,
+    /// `bot` or `user`; `None` (or a missing tag) applies to both sign-in modes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
 }
 
 fn default_field_type() -> String {
     "text".to_owned()
+}
+
+/// Sign-in modes the connect form can offer. A source that advertises no
+/// `when: "user"` field is bot-only.
+pub const SIGN_IN_MODES: [&str; 2] = ["bot", "user"];
+
+/// Sources whose user mode finishes with a code/password conversation.
+pub const INTERACTIVE_LOGIN_SOURCES: [&str; 3] = ["telegram", "instagram", "discord"];
+
+/// Sources that can link an account by showing a QR code to the platform app.
+pub const QR_LOGIN_SOURCES: [&str; 1] = ["discord"];
+
+/// Sources whose bridge can cast a native-poll ballot as the account holder.
+///
+/// Only WhatsApp: the linked device *is* the owner's own client, so its ballot
+/// is a real vote. Every other source is a bot with no vote endpoint, and its
+/// native polls stay read-only. Mirrors `Source::supports_bot_voting` on the
+/// server.
+pub const NATIVE_POLL_VOTING_SOURCES: [&str; 1] = ["whatsapp"];
+
+#[must_use]
+pub fn supports_interactive_login(source: &str) -> bool {
+    INTERACTIVE_LOGIN_SOURCES.contains(&source)
+}
+
+#[must_use]
+pub fn supports_native_poll_voting(source: &str) -> bool {
+    NATIVE_POLL_VOTING_SOURCES.contains(&source)
+}
+
+#[must_use]
+pub fn supports_qr_login(source: &str) -> bool {
+    QR_LOGIN_SOURCES.contains(&source)
+}
+
+/// True when the form should offer a mode selector: the source has user-mode
+/// fields and at least one field that can be used in bot mode. Discord is
+/// user-only, so it opens straight in `user` mode without the selector.
+#[must_use]
+pub fn shows_mode_selector(fields: &[CredentialField]) -> bool {
+    supports_user_mode(fields)
+        && fields
+            .iter()
+            .any(|field| field.when.as_deref() != Some("user"))
+}
+
+/// The mode the form should open in: `user` for a user-only or QR source,
+/// `bot` when both modes exist (matching the web client).
+#[must_use]
+pub fn default_sign_in_mode(fields: &[CredentialField], source: &str) -> &'static str {
+    if supports_user_mode(fields) && (!shows_mode_selector(fields) || supports_qr_login(source)) {
+        "user"
+    } else {
+        "bot"
+    }
+}
+
+/// True when the source advertises at least one user-mode credential.
+#[must_use]
+pub fn supports_user_mode(fields: &[CredentialField]) -> bool {
+    fields
+        .iter()
+        .any(|field| field.when.as_deref() == Some("user"))
+}
+
+/// Fields for one sign-in mode. Untagged fields apply to both; the synthetic
+/// `mode` field is never rendered.
+#[must_use]
+pub fn fields_for_mode<'a>(fields: &'a [CredentialField], mode: &str) -> Vec<&'a CredentialField> {
+    fields
+        .iter()
+        .filter(|field| field.name != "mode")
+        .filter(|field| match field.when.as_deref() {
+            None => true,
+            Some(when) => when == mode,
+        })
+        .collect()
 }
 
 impl CredentialField {
@@ -447,6 +527,40 @@ pub fn build_credentials(
     }
 }
 
+/// Build the credential blob for one sign-in mode: fields tagged for the other
+/// mode are dropped and `mode` is added. Returns missing-field labels on
+/// failure; every Discord user field is optional, so an empty account is valid
+/// and finished through the `login/*` callbacks.
+pub fn build_credentials_for_mode(
+    fields: &[CredentialField],
+    values: &BTreeMap<String, String>,
+    mode: &str,
+) -> Result<BTreeMap<String, String>, Vec<String>> {
+    let mut credentials = BTreeMap::new();
+    let mut missing = Vec::new();
+    for field in fields_for_mode(fields, mode) {
+        let value = values.get(&field.name).map_or("", String::as_str).trim();
+        if value.is_empty() {
+            if field.required {
+                missing.push(field.display_label());
+            }
+            continue;
+        }
+        credentials.insert(field.name.clone(), value.to_owned());
+    }
+    if !missing.is_empty() {
+        return Err(missing);
+    }
+    credentials.insert("mode".to_owned(), mode.to_owned());
+    Ok(credentials)
+}
+
+/// Credentials for a QR sign-in: a user-mode account with nothing typed yet.
+#[must_use]
+pub fn qr_credentials() -> BTreeMap<String, String> {
+    BTreeMap::from([("mode".to_owned(), "user".to_owned())])
+}
+
 /// Trim and validate a display name for a new account.
 pub fn validate_display_name(value: &str) -> Result<String, String> {
     let name = value.trim();
@@ -469,11 +583,66 @@ pub fn default_sources() -> Vec<SourceInfo> {
             id: (*id).to_owned(),
             label: source_label(id).to_owned(),
             capabilities: Capabilities::for_source(id),
-            credential_fields: Vec::new(),
+            credential_fields: default_credential_fields(id),
             docs_url: None,
             help: None,
         })
         .collect()
+}
+
+fn credential(
+    name: &str,
+    label: &str,
+    kind: &str,
+    required: bool,
+    when: Option<&str>,
+    help: &str,
+) -> CredentialField {
+    CredentialField {
+        name: name.to_owned(),
+        label: label.to_owned(),
+        kind: kind.to_owned(),
+        required,
+        placeholder: None,
+        help: Some(help.to_owned()),
+        when: when.map(str::to_owned),
+    }
+}
+
+/// Field shapes the client can supply locally, mirroring `GET /sources` for
+/// Discord: user-only, all optional, because the account is finished through
+/// `login/*`. Other sources wait for the server's field list.
+#[must_use]
+pub fn default_credential_fields(source: &str) -> Vec<CredentialField> {
+    if source != "discord" {
+        return Vec::new();
+    }
+    vec![
+        credential(
+            "username",
+            "Username or email",
+            "text",
+            false,
+            Some("user"),
+            "Used once to sign in. Only the session token is kept.",
+        ),
+        credential(
+            "password",
+            "Password",
+            "password",
+            false,
+            Some("user"),
+            "Used once to sign in and never stored. Discord may ask for a two-factor code.",
+        ),
+        credential(
+            "user_token",
+            "Account token (optional)",
+            "password",
+            false,
+            Some("user"),
+            "Only if you already have one from a sign-in.",
+        ),
+    ]
 }
 
 #[must_use]
@@ -584,7 +753,34 @@ mod tests {
             required,
             placeholder: None,
             help: None,
+            when: None,
         }
+    }
+
+    fn tagged(name: &str, required: bool, when: &str) -> CredentialField {
+        CredentialField {
+            when: Some(when.to_owned()),
+            ..field(name, required)
+        }
+    }
+
+    #[test]
+    fn fields_filter_by_mode_and_untagged_fields_apply_to_both() {
+        let fields = vec![
+            field("homeserver_url", true),
+            tagged("access_token", true, "bot"),
+            tagged("username", true, "user"),
+        ];
+        let bot: Vec<&str> = fields_for_mode(&fields, "bot")
+            .into_iter()
+            .map(|field| field.name.as_str())
+            .collect();
+        assert_eq!(bot, vec!["homeserver_url", "access_token"]);
+        let user: Vec<&str> = fields_for_mode(&fields, "user")
+            .into_iter()
+            .map(|field| field.name.as_str())
+            .collect();
+        assert_eq!(user, vec!["homeserver_url", "username"]);
     }
 
     #[test]
@@ -600,6 +796,24 @@ mod tests {
         assert!(!Capabilities::for_source("instagram").native_polls);
         assert!(!Capabilities::for_source("facebook").edits);
         assert!(Capabilities::for_source("facebook").deletes);
+    }
+
+    #[test]
+    fn only_whatsapp_bridges_cast_native_votes() {
+        assert!(supports_native_poll_voting("whatsapp"));
+        for source in [
+            "telegram",
+            "discord",
+            "slack",
+            "matrix",
+            "instagram",
+            "facebook",
+        ] {
+            assert!(!supports_native_poll_voting(source), "{source}");
+        }
+        // Native poll messages can exist on sources that cannot vote on them.
+        assert!(Capabilities::for_source("telegram").native_polls);
+        assert!(!supports_native_poll_voting("telegram"));
     }
 
     #[test]
@@ -651,6 +865,108 @@ mod tests {
         assert_eq!(validate_display_name("  Work  ").as_deref(), Ok("Work"));
         assert!(validate_display_name("   ").is_err());
         assert!(validate_display_name(&"x".repeat(81)).is_err());
+    }
+
+    #[test]
+    fn discord_fallback_form_asks_for_an_account_not_only_a_token() {
+        let fields = default_credential_fields("discord");
+        let names: Vec<&str> = fields_for_mode(&fields, "user")
+            .into_iter()
+            .map(|field| field.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["username", "password", "user_token"]);
+        assert!(fields.iter().all(|field| !field.required));
+        assert!(supports_user_mode(&fields));
+        assert!(!shows_mode_selector(&fields));
+        assert_eq!(default_sign_in_mode(&fields, "discord"), "user");
+
+        // Discord is user-only: there is no bot form to switch to.
+        assert!(fields_for_mode(&fields, "bot").is_empty());
+
+        // Sources with both field sets keep opening in bot mode, like the web.
+        let matrix = vec![
+            tagged("username", true, "user"),
+            tagged("access_token", true, "bot"),
+        ];
+        assert!(shows_mode_selector(&matrix));
+        assert_eq!(default_sign_in_mode(&matrix, "matrix"), "bot");
+        assert_eq!(default_sign_in_mode(&[], "telegram"), "bot");
+    }
+
+    #[test]
+    fn discord_does_not_need_a_risk_checkbox_and_offers_a_qr_login() {
+        assert!(supports_qr_login("discord"));
+        assert!(!supports_qr_login("slack"));
+        assert!(supports_interactive_login("discord"));
+        assert!(!supports_interactive_login("facebook"));
+        // The fallback catalog describes Discord; other sources wait for /sources.
+        assert!(default_credential_fields("slack").is_empty());
+    }
+
+    #[test]
+    fn user_mode_credentials_drop_the_other_modes_fields() {
+        let fields = default_credential_fields("discord");
+        let mut values = BTreeMap::new();
+        values.insert("username".to_owned(), "  yourname ".to_owned());
+        values.insert("password".to_owned(), " hunter2 ".to_owned());
+        values.insert("bot_token".to_owned(), "ignored".to_owned());
+        let credentials =
+            build_credentials_for_mode(&fields, &values, "user").expect("credentials");
+        assert_eq!(
+            credentials.get("username").map(String::as_str),
+            Some("yourname")
+        );
+        assert_eq!(
+            credentials.get("password").map(String::as_str),
+            Some("hunter2")
+        );
+        assert_eq!(credentials.get("mode").map(String::as_str), Some("user"));
+        assert!(!credentials.contains_key("bot_token"));
+    }
+
+    #[test]
+    fn an_empty_discord_account_is_finished_by_the_login_callbacks() {
+        let fields = default_credential_fields("discord");
+        let empty = build_credentials_for_mode(&fields, &BTreeMap::new(), "user")
+            .expect("the fields are optional");
+        assert_eq!(empty.get("mode").map(String::as_str), Some("user"));
+        assert_eq!(empty.len(), 1);
+
+        let mut token = BTreeMap::new();
+        token.insert("user_token".to_owned(), " tok ".to_owned());
+        let credentials = build_credentials_for_mode(&fields, &token, "user").expect("credentials");
+        assert_eq!(
+            credentials.get("user_token").map(String::as_str),
+            Some("tok")
+        );
+        assert!(!credentials.contains_key("password"));
+    }
+
+    #[test]
+    fn a_qr_sign_in_sends_only_the_mode_tag() {
+        let credentials = qr_credentials();
+        assert_eq!(credentials.get("mode").map(String::as_str), Some("user"));
+        assert_eq!(credentials.len(), 1);
+    }
+
+    #[test]
+    fn credential_when_tags_round_trip_through_the_wire() {
+        let fields = default_credential_fields("discord");
+        let json = serde_json::to_value(&fields).expect("json");
+        let parsed: Vec<CredentialField> = serde_json::from_value(json).expect("fields");
+        assert_eq!(parsed, fields);
+        assert_eq!(
+            parsed
+                .iter()
+                .find(|field| field.name == "password")
+                .and_then(|field| field.when.as_deref()),
+            Some("user")
+        );
+        // An older server that omits `when` still parses: the field is shared.
+        let legacy: CredentialField =
+            serde_json::from_value(serde_json::json!({"name": "bot_token", "type": "password"}))
+                .expect("legacy field");
+        assert_eq!(legacy.when, None);
     }
 
     #[test]
