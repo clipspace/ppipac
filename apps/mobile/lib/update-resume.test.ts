@@ -1,0 +1,248 @@
+import { describe, expect, it } from "vitest";
+
+import { downloadProgress } from "./update-progress";
+import {
+  decideResume,
+  looksLikeNetworkError,
+  parsePartialRecord,
+  partialKey,
+  partialProgress,
+  pausedCopy,
+  pausedLine,
+  samePartialKey,
+  serializePartialRecord,
+  type PartialRecord,
+  type ResumeInput,
+} from "./update-resume";
+
+const UPDATE = {
+  apk_url: "https://ppipac.example/downloads/app.apk",
+  versionCode: 12,
+  sha256: "  ABCDEF0123  ",
+};
+
+function record(overrides: Partial<PartialRecord> = {}): PartialRecord {
+  return {
+    key: partialKey(UPDATE),
+    written: 18 * 1024 * 1024,
+    total: 40 * 1024 * 1024,
+    fileUri: "file:///cache/ppipac-0.5.0.apk",
+    at: 1_700_000_000_000,
+    ...overrides,
+  };
+}
+
+function input(overrides: Partial<ResumeInput> = {}): ResumeInput {
+  return {
+    record: record(),
+    key: partialKey(UPDATE),
+    fileSize: 18 * 1024 * 1024,
+    ranges: "advertised",
+    ...overrides,
+  };
+}
+
+describe("the partial key", () => {
+  it("normalises the URL and the sha256", () => {
+    expect(partialKey(UPDATE)).toEqual({
+      url: UPDATE.apk_url,
+      versionCode: 12,
+      sha256: "abcdef0123",
+    });
+    expect(partialKey({ apk_url: "  x.apk  ", versionCode: 3 }).sha256).toBe(
+      null,
+    );
+    expect(partialKey({ apk_url: "x.apk", versionCode: 3 }).sha256).toBeNull();
+  });
+
+  it("separates builds, URLs and signatures", () => {
+    const base = partialKey(UPDATE);
+    expect(samePartialKey(base, partialKey(UPDATE))).toBe(true);
+    expect(samePartialKey(base, partialKey({ ...UPDATE, versionCode: 13 }))).toBe(
+      false,
+    );
+    expect(
+      samePartialKey(base, partialKey({ ...UPDATE, apk_url: "https://other/x.apk" })),
+    ).toBe(false);
+    expect(
+      samePartialKey(base, partialKey({ ...UPDATE, sha256: "111111" })),
+    ).toBe(false);
+  });
+});
+
+describe("the stored record", () => {
+  it("round-trips and tolerates a missing sha", () => {
+    const original = record();
+    expect(parsePartialRecord(serializePartialRecord(original))).toEqual(original);
+    const unsigned = record({ key: partialKey({ ...UPDATE, sha256: undefined }) });
+    expect(parsePartialRecord(serializePartialRecord(unsigned))).toEqual(unsigned);
+  });
+
+  it("rejects anything it cannot trust", () => {
+    for (const raw of [
+      null,
+      undefined,
+      "",
+      "not json",
+      "[]",
+      "{}",
+      '{"key":{"url":"","versionCode":1,"sha256":null},"written":1,"total":2,"fileUri":"x","at":1}',
+      '{"key":{"url":"x","versionCode":1,"sha256":null},"written":-1,"total":2,"fileUri":"x","at":1}',
+      '{"key":{"url":"x","versionCode":1,"sha256":null},"written":1,"total":2,"at":1}',
+    ]) {
+      expect(parsePartialRecord(raw)).toBeNull();
+    }
+  });
+});
+
+describe("deciding whether a partial may be resumed", () => {
+  it("resumes from the offset when ranges are advertised and the key matches", () => {
+    expect(decideResume(input())).toEqual({
+      kind: "resume",
+      offset: 18 * 1024 * 1024,
+      total: 40 * 1024 * 1024,
+    });
+  });
+
+  it("resumes even when the total is unknown", () => {
+    expect(
+      decideResume(input({ record: record({ total: 0 }) })),
+    ).toEqual({ kind: "resume", offset: 18 * 1024 * 1024, total: 0 });
+  });
+
+  it("does not resume into a different build", () => {
+    const decision = decideResume(
+      input({ key: partialKey({ ...UPDATE, versionCode: 13 }) }),
+    );
+    expect(decision).toEqual({ kind: "clean", reason: "new-build" });
+  });
+
+  it("does not resume without Accept-Ranges", () => {
+    expect(decideResume(input({ ranges: "missing" }))).toEqual({
+      kind: "clean",
+      reason: "no-ranges",
+    });
+  });
+
+  it("keeps the bytes when the server cannot be asked", () => {
+    expect(decideResume(input({ ranges: "unreachable" }))).toEqual({
+      kind: "offline",
+    });
+  });
+
+  it("starts clean when there is no record or no file", () => {
+    expect(decideResume(input({ record: null, fileSize: null }))).toEqual({
+      kind: "clean",
+      reason: "no-partial",
+    });
+    expect(decideResume(input({ fileSize: null }))).toEqual({
+      kind: "clean",
+      reason: "missing-file",
+    });
+    expect(decideResume(input({ fileSize: 0 }))).toEqual({
+      kind: "clean",
+      reason: "missing-file",
+    });
+  });
+
+  it("throws away a file larger than the release", () => {
+    expect(decideResume(input({ fileSize: 41 * 1024 * 1024 }))).toEqual({
+      kind: "clean",
+      reason: "wrong-size",
+    });
+  });
+
+  it("goes straight to verification when every byte is present", () => {
+    expect(decideResume(input({ fileSize: 40 * 1024 * 1024 }))).toEqual({
+      kind: "complete",
+      written: 40 * 1024 * 1024,
+      total: 40 * 1024 * 1024,
+    });
+  });
+});
+
+describe("paused progress", () => {
+  it("maps partial bytes to the whole-file fraction", () => {
+    const progress = partialProgress(15.4 * 1024 * 1024, 48 * 1024 * 1024);
+    expect(progress.measurable).toBe(true);
+    expect(progress.percent).toBe(32);
+    expect(progress.fraction).toBeCloseTo(15.4 / 48, 6);
+    expect(pausedLine(progress)).toBe("15.4 / 48.0 MB · paused");
+  });
+
+  it("prints bytes only when the total is unknown", () => {
+    const progress = partialProgress(3 * 1024 * 1024, 0);
+    expect(progress.measurable).toBe(false);
+    expect(progress.fraction).toBe(0);
+    expect(pausedLine(progress)).toBe("3.0 MB · paused");
+  });
+
+  it("never claims more than the whole file", () => {
+    const progress = partialProgress(60 * 1024 * 1024, 48 * 1024 * 1024);
+    expect(progress.fraction).toBe(1);
+    expect(progress.percent).toBe(100);
+    expect(partialProgress(-4, 48 * 1024 * 1024).written).toBe(0);
+  });
+
+  it("reuses the same arithmetic as a live download", () => {
+    const live = downloadProgress(8 * 1024 * 1024, 40 * 1024 * 1024);
+    expect(partialProgress(8 * 1024 * 1024, 40 * 1024 * 1024)).toEqual(live);
+  });
+});
+
+describe("the paused and offline copy", () => {
+  it("explains a dropped connection in the offline tone", () => {
+    expect(pausedCopy("offline")).toBe(
+      "You're offline. Resume when you're back.",
+    );
+  });
+
+  it("has a short, distinct sentence for every reason", () => {
+    const lines = (
+      [
+        "offline",
+        "background",
+        "stalled",
+        "restart",
+        "manual",
+        "unknown",
+      ] as const
+    ).map(pausedCopy);
+    expect(new Set(lines).size).toBe(lines.length);
+    for (const line of lines) {
+      expect(line.length).toBeLessThanOrEqual(80);
+      expect(line.endsWith(".")).toBe(true);
+    }
+  });
+});
+
+describe("recognising a connection failure", () => {
+  it("accepts the shared transport codes", () => {
+    expect(looksLikeNetworkError({ status: 0, code: "network_error" })).toBe(true);
+    expect(looksLikeNetworkError({ status: 0, code: "timeout" })).toBe(true);
+  });
+
+  it("accepts the messages OkHttp throws when the route goes away", () => {
+    for (const message of [
+      "Unable to resolve host \"ppipac.solta.tech\": No address associated with hostname",
+      "Failed to connect to /100.64.0.1:8080",
+      "Connection reset",
+      "java.net.SocketTimeoutException: timeout",
+      "Software caused connection abort",
+      "unexpected end of stream",
+    ]) {
+      expect(looksLikeNetworkError(new Error(message))).toBe(true);
+    }
+  });
+
+  it("does not call a server answer a network failure", () => {
+    expect(looksLikeNetworkError({ status: 500, code: "internal" })).toBe(false);
+    expect(looksLikeNetworkError({ status: 404, code: "not_found" })).toBe(false);
+    expect(looksLikeNetworkError(new Error("The update server answered 404."))).toBe(
+      false,
+    );
+    expect(looksLikeNetworkError(new Error("Update canceled."))).toBe(false);
+    expect(looksLikeNetworkError(null)).toBe(false);
+    expect(looksLikeNetworkError(undefined)).toBe(false);
+  });
+});

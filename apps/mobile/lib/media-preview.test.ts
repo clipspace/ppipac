@@ -1,0 +1,81 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  mediaPreview,
+  needsReveal,
+  shouldBlurPreview,
+  type MediaPreviewInput,
+} from "./media-preview";
+
+const unopened: MediaPreviewInput = {
+  viewOnce: true,
+  viewed: false,
+  opened: false,
+  revealed: false,
+  keepViewOnce: false,
+  thumbnailAvailable: true,
+};
+
+describe("mediaPreview", () => {
+  it("blurs an unopened view-once photo that has a thumbnail", () => {
+    expect(mediaPreview(unopened)).toBe("blurred");
+    expect(shouldBlurPreview(unopened)).toBe(true);
+  });
+
+  it("falls back to the plain placeholder when there is no thumbnail", () => {
+    // A sticker, a corrupt poster or a failed generation: better the old card
+    // than an empty blur over nothing.
+    expect(mediaPreview({ ...unopened, thumbnailAvailable: false })).toBe(
+      "placeholder",
+    );
+    expect(
+      shouldBlurPreview({ ...unopened, thumbnailAvailable: false }),
+    ).toBe(false);
+  });
+
+  it("stops blurring once the view is spent but not kept", () => {
+    expect(mediaPreview({ ...unopened, opened: true })).toBe("consumed");
+    expect(mediaPreview({ ...unopened, viewed: true })).toBe("consumed");
+    expect(
+      shouldBlurPreview({ ...unopened, viewed: true, opened: true }),
+    ).toBe(false);
+  });
+
+  it("keeps the media viewable when the keep preference is on", () => {
+    expect(
+      mediaPreview({ ...unopened, viewed: true, keepViewOnce: true }),
+    ).toBe("normal");
+    expect(
+      mediaPreview({ ...unopened, opened: true, keepViewOnce: true }),
+    ).toBe("normal");
+  });
+
+  it("shows the revealed archived copy as media, not as a blur", () => {
+    expect(mediaPreview({ ...unopened, revealed: true })).toBe("normal");
+    expect(
+      shouldBlurPreview({ ...unopened, revealed: true, keepViewOnce: true }),
+    ).toBe(false);
+  });
+
+  it("leaves ordinary media exactly as it was", () => {
+    expect(mediaPreview({ ...unopened, viewOnce: false })).toBe("normal");
+    expect(
+      mediaPreview({ ...unopened, viewOnce: false, thumbnailAvailable: false }),
+    ).toBe("placeholder");
+  });
+});
+
+describe("needsReveal", () => {
+  it("asks for the archived copy only after the view or an explicit reveal", () => {
+    expect(needsReveal(unopened)).toBe(false);
+    expect(needsReveal({ ...unopened, revealed: true })).toBe(true);
+    expect(needsReveal({ ...unopened, viewed: true })).toBe(false);
+    expect(needsReveal({ ...unopened, viewed: true, keepViewOnce: true })).toBe(
+      true,
+    );
+    expect(needsReveal({ ...unopened, opened: true, keepViewOnce: true })).toBe(
+      true,
+    );
+    expect(needsReveal({ ...unopened, viewOnce: false })).toBe(false);
+  });
+});

@@ -883,7 +883,9 @@ export default function ConversationScreen() {
         // back and show the reason inline instead of a chat-wide error.
         const fresh = await api.poll(message.id).catch(() => null);
         if (fresh) patchInCache({ ...message, poll: fresh });
-        throw new Error(describeError(cause));
+        // The card maps the code itself (`voteErrorMessage`) so a raw server
+        // string never becomes the line printed inside the poll.
+        throw cause;
       } finally {
         setPollBusyId(null);
       }

@@ -100,10 +100,12 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
     setError(null);
     setStatus("loading");
     try {
-      await api.markViewed(message.id);
-      const blob = await api.mediaBlob(media.id);
+      // `open=1` is the commit: the server serves the bytes once and records
+      // the view itself, so marking it locally first would make this 410.
+      const blob = await api.mediaBlob(media.id, { open: true });
       setBlob(blob);
       setOpened(true);
+      await api.markViewed(message.id);
       onUpdated({ ...message, viewed_at: new Date().toISOString() });
     } catch (cause) {
       handleFailure(cause);

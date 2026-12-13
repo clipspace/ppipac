@@ -1425,14 +1425,19 @@ impl UserStorage {
         Ok(())
     }
 
+    /// The network id of a delivered message, or `None` when it never reached
+    /// the source (a queued or failed send stores NULL). An empty id is treated
+    /// as "not delivered" so a caller never addresses a remote message as `""`.
     pub async fn get_remote_id(&self, id: Uuid) -> Result<Option<String>, AppError> {
         let row = sqlx::query("SELECT remote_id FROM messages WHERE id = ?")
             .bind(id.to_string())
             .fetch_optional(&self.pool)
             .await?;
-        row.map(|row| row.try_get("remote_id"))
-            .transpose()
-            .map_err(Into::into)
+        let remote_id: Option<String> = match row {
+            Some(row) => row.try_get("remote_id")?,
+            None => None,
+        };
+        Ok(remote_id.filter(|remote_id| !remote_id.is_empty()))
     }
 
     /// Remote ids for recent messages in one direction. Used to acknowledge

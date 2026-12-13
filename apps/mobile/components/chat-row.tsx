@@ -113,14 +113,21 @@ export const ChatRowItem = memo(function ChatRowItem({
         containerStyle={styles.rowWrap}
         style={({ pressed }) => [styles.row, pressed ? styles.pressed : null]}
       >
-        <View style={styles.avatarWrap} accessibilityElementsHidden importantForAccessibility="no">
+        {/* Not `accessibilityElementsHidden`: the photo is its own button now. */}
+        <View style={styles.avatarWrap}>
           <ChatAvatar
             chatId={chat.id}
             title={chat.title}
             enabled={chat.source === "whatsapp"}
+            enlarge
           />
           {showSource ? (
             <View
+              // The badge sits on the photo; without this it would swallow the
+              // tap instead of opening the photo.
+              pointerEvents="none"
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
               style={[
                 styles.sourceTag,
                 chat.source === "whatsapp" ? styles.sourceTagWhatsapp : null,

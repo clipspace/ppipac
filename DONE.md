@@ -6,6 +6,90 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.5.1d: votes that reach WhatsApp, tight bubbles, view-once previews, settings index (2026-12-14, in the tree)
+
+Verified on `beta` with the full matrix green: server 227 passed + 1 ignored,
+mobile 345 across 28 files, WhatsApp bridge 90, chat bridge 112, web 209,
+desktop 110. JavaScript and Rust only — no native module, permission or asset —
+so the shipped APK keeps working and only the OTA bundle changes. **One
+ordering rule:** the view-once gate needs server and bundle together (below).
+
+- **A ballot now reaches WhatsApp, not just ppipac's database.** The session
+  path in `vote_message` accepts WhatsApp when the source advertises
+  `supports_bot_voting()`, the chat has a `remote_id` and the message has a
+  `message_remote_id` — all three, no fallback. It calls the new
+  `BridgeClient::vote` (`POST /sessions/:userId/messages/vote`), which the
+  WhatsApp bridge forwards to Baileys' `pollUpdateMessage` under the poll's
+  original message secret. `storage.get_remote_id` no longer errors on a SQL
+  `NULL`: the row decodes to `None` and an empty string is treated the same,
+  so a local-only message simply skips the network branch. On the phone,
+  `lib/poll-error.ts` turns every rejection into one short sentence —
+  `unsupported_capability`, `poll_closed`, `already_voted`, `bad_request`,
+  `bridge_unavailable`, `account_not_found`, 401/423/502, offline and timeout —
+  and the card never prints the server's own message (5 tests). Two caveats
+  are real: polls **created** from ppipac are still local, not WhatsApp-native;
+  and a vote can still silently not leave the server when the bridge no longer
+  holds the message secret (reconnected session, poll from history). The
+  server keeps the ballot either way and marks a partial tally as before.
+- **The timestamp hugs the text.** `lib/bubble-meta.ts` decides, from the
+  measured last line (`onTextLayout`) and the measured meta row, whether the
+  time can sit at the right edge with `META_GAP = 4` px of air; three
+  placements cover the outcomes — `row` (single line, time on it), `float`
+  (multi-line, time in the empty bottom-right corner) and `stacked` (its own
+  line, the safe default). Everything unmeasured, empty or non-finite answers
+  `stacked`, so a bubble settles once from safe to tight and never overlaps;
+  RTL/centred last lines disqualify the float. 12 geometry tests; React Native
+  has no CSS float, so the row is absolutely positioned rather than flowed.
+- **View-once media previews before it is spent.** A new message can show a
+  blurred thumbnail (`expo-image`'s `blurRadius`, no new native dependency)
+  without spending the view; the full file is fetched only on the deliberate
+  tap. `lib/media-preview.ts` is the pure state machine behind that bubble
+  (`blurred` / `normal` / `consumed` / `placeholder`, 7 tests), and an opened
+  view that was kept renders as the archived copy. The server allows the
+  bounded thumbnail for an unopened incoming view-once, but `download_media`
+  answers **403** without `?open=1`; with it, the response marks the media and
+  message viewed, broadcasts `message.updated` and serves the bytes, and a
+  second attempt is **410**. Push banners still refuse view-once entirely
+  (`notify_message_picture`), and `apps/web` now passes `open=1`. Caveats: this
+  gate is server + app **together** — a phone on the old bundle gets 403 when
+  it opens a view-once message; and `archive.keep_view_once` defaults to `true`
+  in `prefs.rs`, so an opened view-once photo stays visible as the archived
+  copy unless the user turns that preference off.
+- **Settings is an index, not a 1 200-line screen.** `app/(app)/settings.tsx`
+  is now nine rows in three groups (Personal / App / Advanced), each opening
+  `app/(app)/settings/[section].tsx`; the mapping lives in
+  `lib/settings-sections.ts` (11 tests) so a row's summary cannot disagree with
+  the screen it opens, and `lib/use-settings-preferences.ts` holds the shared
+  preference state. The section components moved under
+  `components/settings/`. New titles are English literals where no translation
+  key existed; that is deliberate and listed as follow-up, not hidden.
+- **Group members are real rows.** New `components/member-sheet.tsx`, opened
+  from tappable rows in `details-sheet.tsx`, with **Copy number** and
+  **Copy handle** actions. There is deliberately **no "Message" action**: the
+  current stack cannot open a WhatsApp 1:1 from a member row, and a button that
+  pretends it can is worse than no button.
+- **The inbox avatar zooms.** `components/avatar-viewer.tsx` now does a
+  shared-element zoom with an optional source `rect`; `chat-avatar.tsx`
+  measures itself and the inbox passes `enlarge`. Chats that never pass a rect
+  still open the viewer, just without the shared transition.
+- **The APK download resumes instead of restarting.** `downloads.rs` answers
+  single byte ranges: `206` with `Content-Range`/`Content-Length`, `416` with
+  `Content-Range: bytes */<len>`, a 64 KiB streamed body that only seeks and
+  caps the read, and `Accept-Ranges: bytes` on every answer (multi-range is
+  ignored and served whole, per RFC 9110). On the phone
+  `lib/update-resume.ts` (21 tests) keys a partial by URL + `versionCode` +
+  `sha256`, stores the offset and file URI in SQLite, and `lib/app-update.ts`
+  adds a `paused` phase with a Resume button. Before continuing it sends a
+  `HEAD` and requires `Accept-Ranges: bytes`, distinguishing `missing` from
+  `unreachable`; a server that ignores `Range` would otherwise append the whole
+  file to the partial and produce a corrupt APK. No APK rebuild and no
+  `latest.json` bump were needed for this batch.
+- **Docs.** `docs/APPEARANCE-V2.md` audits what a mode actually reaches — 23 of
+  26 tokens are still dead in "Beeper" mode — and `docs/BEEPER-REFERENCE.md`
+  records Beeper Android 4.69.0 / versionCode 1744168596 measurements
+  (screens 1080×1920, split APKs) as the reference for closing that gap. No app
+  code changed for either.
+
 ### 0.5.1c: a Material 3 ring, a thumb-sized menu, chat that stays put, and an app that opens offline (2026-12-13, in the tree)
 
 Verified on `beta` with the full matrix green: server 216 passed + 1 ignored,

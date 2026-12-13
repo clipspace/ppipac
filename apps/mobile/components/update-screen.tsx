@@ -9,6 +9,7 @@ import { colors, fonts } from "@/lib/theme";
 export type UpdateScreenPhase =
   | "prompt"
   | "downloading"
+  | "paused"
   | "done"
   | "error"
   | "ready";
@@ -16,6 +17,7 @@ export type UpdateScreenPhase =
 const TITLES: Record<UpdateScreenPhase, string> = {
   prompt: "Update available",
   downloading: "Downloading update…",
+  paused: "Download paused",
   done: "Ready to install",
   error: "Update interrupted",
   ready: "Update ready",

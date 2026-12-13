@@ -23,10 +23,8 @@ License: AGPL-3.0. Public repo: <https://github.com/clipspace/ppipac>.
 
 ### Requested next (open)
 
-The 2026-12-13 batches shipped: appearance modes, native poll voting, effective
-mute, Beeper-shaped notifications, the Material 3 progress ring, the rebuilt
-FAB, pinned send-scroll, the corrected keyboard inset and offline entry — see
-[DONE.md](DONE.md) §"0.5.1c" and §"0.5.1b". What is still open, messaging only:
+The 2026-12-13 batches shipped through 0.5.1d — see [DONE.md](DONE.md). What
+is still open:
 
 1. **Chat parity — implementation pass.** The research is done in
    `docs/CHAT-PARITY.md` (WhatsApp) and
@@ -37,13 +35,16 @@ FAB, pinned send-scroll, the corrected keyboard inset and offline entry — see
    picker; Discord's DM list at startup, history paging, rate-limit queue,
    own-message echo and multi-attachment; Instagram's MQTT realtime, modern
    attachment items, pending inbox, thread history and spam-block handling.
-2. **Migrate from Beeper.** `docs/BEEPER-MIGRATION.md` explains why "scan one
-   QR and adopt the setup" does not exist on either side (Beeper has no QR
-   login) and what a per-network reconnect wizard would have to do instead.
-   No code yet.
-3. Anything else `docs/CHAT-PARITY*.md` lists as **P0** and is not named
+2. **Beeper visual 1:1.** `docs/APPEARANCE-V2.md` audits how far the modes
+   reach (23 of 26 tokens are still dead in "Beeper" mode);
+   `docs/BEEPER-REFERENCE.md` has the measured Android reference to build
+   against. No widget work started.
+3. **Migrate from Beeper.** `docs/BEEPER-MIGRATION.md` explains why "scan one
+   QR and adopt the setup" does not exist on either side and what a
+   per-network reconnect wizard would have to do instead. No code yet.
+4. Anything else `docs/CHAT-PARITY*.md` lists as **P0** and is not named
    above.
-4. **Kotlin vs. React Native** for mobile is an open decision — the
+5. **Kotlin vs. React Native** for mobile is an open decision — the
    `kotlin-spike` worktree is an experiment, not a plan; do not build on it
    until it is chosen.
 
