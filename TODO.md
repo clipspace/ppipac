@@ -23,9 +23,10 @@ License: AGPL-3.0. Public repo: <https://github.com/clipspace/ppipac>.
 
 ### Requested next (open)
 
-The 2026-12-13 batch shipped: appearance modes, native poll voting, effective
-mute, Beeper-shaped notifications and the chat polish are in
-[DONE.md](DONE.md) §"0.5.1b". What is still open, messaging only:
+The 2026-12-13 batches shipped: appearance modes, native poll voting, effective
+mute, Beeper-shaped notifications, the Material 3 progress ring, the rebuilt
+FAB, pinned send-scroll, the corrected keyboard inset and offline entry — see
+[DONE.md](DONE.md) §"0.5.1c" and §"0.5.1b". What is still open, messaging only:
 
 1. **Chat parity — implementation pass.** The research is done in
    `docs/CHAT-PARITY.md` (WhatsApp) and
@@ -42,6 +43,9 @@ mute, Beeper-shaped notifications and the chat polish are in
    No code yet.
 3. Anything else `docs/CHAT-PARITY*.md` lists as **P0** and is not named
    above.
+4. **Kotlin vs. React Native** for mobile is an open decision — the
+   `kotlin-spike` worktree is an experiment, not a plan; do not build on it
+   until it is chosen.
 
 ## What is already done
 

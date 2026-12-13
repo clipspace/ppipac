@@ -4,7 +4,9 @@ import { File } from "expo-file-system";
 import * as FileSystem from "expo-file-system/legacy";
 import * as IntentLauncher from "expo-intent-launcher";
 import { Platform } from "react-native";
+import { ApiError } from "@ppipac/client-core";
 
+import { reportNetworkContact, reportNetworkFailure } from "./api";
 import {
   parseUpdateManifest,
   resolveApkUrl,
@@ -54,10 +56,27 @@ export async function checkForMobileUpdate(
   if (!isStandaloneAndroid()) return null;
 
   const base = serverUrl.replace(/\/+$/, "");
-  const response = await fetch(`${base}/downloads/latest.json`, {
-    headers: { accept: "application/json" },
-    cache: "no-store",
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${base}/downloads/latest.json`, {
+      headers: { accept: "application/json" },
+      cache: "no-store",
+    });
+  } catch (error) {
+    /*
+     * This path uses the platform fetch instead of the shared client, so it
+     * has to translate its own rejection into the transport code the
+     * connectivity rules understand. Aborts do not reach here.
+     */
+    reportNetworkFailure(
+      error instanceof ApiError
+        ? error
+        : new ApiError(0, "network_error", "The update server could not be reached."),
+    );
+    throw error;
+  }
+  // Any answer proves the route to the server works, even a 404 feed.
+  reportNetworkContact();
   if (!response.ok) return null;
 
   const manifest = parseUpdateManifest(await response.json());

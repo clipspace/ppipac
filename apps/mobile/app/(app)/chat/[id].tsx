@@ -19,6 +19,7 @@ import {
   useLocalSearchParams,
   useRouter,
 } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import Animated, {
   FadeInDown,
@@ -37,6 +38,7 @@ import { MessageRow } from "@/components/message-row";
 import { PollComposer } from "@/components/poll-composer";
 import { ScheduleSheet } from "@/components/schedule-sheet";
 import { ThreadSheet } from "@/components/thread-sheet";
+import { OfflineBanner } from "@/components/offline-banner";
 import { TypingDots } from "@/components/typing-indicator";
 import { Icon } from "@/components/ui/icons";
 import { AppText } from "@/components/ui/app-text";
@@ -83,9 +85,11 @@ import {
 } from "@/lib/query";
 import { setActiveChatForNotifications } from "@/lib/push";
 import { useAccounts, useSources } from "@/lib/use-beta";
+import { useOffline } from "@/lib/use-offline";
+import { offlineCopy, isOfflineNotice } from "@/lib/offline";
 import { useRealtime, useTyping } from "@/lib/realtime";
 import { updateChat } from "@/lib/sync";
-import { useKeyboardInset } from "@/lib/use-keyboard";
+import { useKeyboardCoveredInset } from "@/lib/use-keyboard";
 import { colors, fonts } from "@/lib/theme";
 import type {
   BetaChat,
@@ -164,6 +168,31 @@ function MessageSkeleton() {
 const LIST_CONTENT_STYLE = { paddingTop: 8 };
 
 /**
+ * Points from the newest message that still count as "sitting at the bottom".
+ * About one bubble: a reader who nudged up a little is still following the chat,
+ * a reader up the history is not.
+ */
+const PIN_SLACK = 48;
+
+/**
+ * `inverted` puts the newest message at offset 0, so FlashList's default anchor
+ * — "keep the previously visible row where it was" — is wrong for the one case
+ * that matters: a reader sitting at the newest message. Sending then anchors the
+ * *previous* row and scrolls the new bubble off-screen below the fold, which is
+ * the "it jumps up after I send" report.
+ *
+ * `autoscrollToTopThreshold` is React Native's switch for exactly this: FlashList
+ * forwards it to the native scroll view, which keeps the anchor while the reader
+ * is up the history but snaps back to the top of the list (the newest message)
+ * when they are within `PIN_SLACK` of it. Declarative, so there is no frame to
+ * race against the layout of the new row.
+ *
+ * A module constant, not a literal in JSX: a fresh object would re-configure the
+ * native anchor on every render and drop it mid-fling.
+ */
+const LIST_ANCHOR = { autoscrollToTopThreshold: PIN_SLACK };
+
+/**
  * Stable identities for `FlashList`. A fresh arrow (or a fresh object) on every
  * render makes the library treat the cell props as changed and re-render every
  * mounted row, which lands in the middle of a fling.
@@ -184,6 +213,7 @@ export default function ConversationScreen() {
   const router = useRouter();
   const auth = useAuth();
   const realtime = useRealtime();
+  const { offline } = useOffline();
   const { accounts } = useAccounts();
   const { sources } = useSources();
   const { draft, setDraft } = useDraft(chatId);
@@ -195,8 +225,18 @@ export default function ConversationScreen() {
   const [showJump, setShowJump] = useState(false);
   const jumpShown = useRef(false);
   const reducedMotion = useReducedMotion();
-  /** Android needs the IME height by hand; see `useKeyboardInset`. */
-  const keyboardInset = useKeyboardInset();
+  // Android needs the IME covered height by hand; see `useKeyboardCoveredInset`.
+  const insets = useSafeAreaInsets();
+  const keyboardInset = useKeyboardCoveredInset(insets.bottom);
+  /**
+   * A send from the bottom arms this, and the list consumes it the moment its
+   * content actually grows — the first moment a scroll to the new bubble can
+   * land (a `requestAnimationFrame` after the cache update fires before the row
+   * has been laid out, so it scrolled to a stale offset and lost the race with
+   * FlashList's anchor correction).
+   */
+  const pinOnContentGrow = useRef(false);
+
   const [replyTo, setReplyTo] = useState<BetaMessage | null>(null);
   const [editing, setEditing] = useState<BetaMessage | null>(null);
   const [actionMessage, setActionMessage] = useState<BetaMessage | null>(null);
@@ -434,6 +474,12 @@ export default function ConversationScreen() {
 
   const sendRead = useCallback(() => {
     if (!capabilities.read_receipts) return;
+    /*
+     * Mark-read fails quietly on purpose: it is a background nicety, not an
+     * action anyone pressed. The offline banner already explains why the
+     * unread badge is not clearing, and `offlineCopy("mark-read")` is empty so
+     * there is no per-action sentence to print.
+     */
     void api
       .markRead(chatId)
       .then(() => {
@@ -525,6 +571,12 @@ export default function ConversationScreen() {
 
   const send = useCallback(
     (body: BetaMessageCreate) => {
+      // The composer keeps the text and says why; this guard only stops a
+      // caller that skipped it from inserting a bubble that can never send.
+      if (offline) {
+        setError(offlineCopy("send-message"));
+        return;
+      }
       setError(null);
       setScheduledFor(null);
       const temp = optimisticMessage(chatId, body, auth.user?.id ?? "", chat);
@@ -539,18 +591,18 @@ export default function ConversationScreen() {
       }
       rememberChatMessage(temp);
       tapLight();
-      requestAnimationFrame(() => {
-        // Offset 0 is the visual bottom of the inverted list (newest first),
-        // but FlashList v2 keeps an anchor to the previous first row by default
-        // and scrolls the just-inserted bubble off-screen. `scrollToIndex`
-        // pauses that offset correction. Animate only if we are not already
-        // sitting at the bottom, so a pinned chat does not jitter.
-        const atBottom = listRef.current?.getAbsoluteLastScrollOffset() === 0;
-        void listRef.current?.scrollToIndex({
-          index: 0,
-          animated: !atBottom,
-        });
-      });
+      if (listMetrics.current.offset > PIN_SLACK) {
+        // Sending from up the history: the new bubble is out of view, so go to
+        // it the way every chat app does. `scrollToIndex` pauses FlashList's
+        // anchor correction for the duration of the jump; a bare offset would
+        // be corrected back a frame later. A pinned reader needs neither — the
+        // list's `autoscrollToTopThreshold` (LIST_ANCHOR) keeps them at the
+        // newest, and `onContentGrow` re-pins if that ever misses.
+        pinOnContentGrow.current = false;
+        void listRef.current?.scrollToIndex({ index: 0, animated: true });
+      } else {
+        pinOnContentGrow.current = true;
+      }
 
       // The composer awaits each body of a photo batch, so returning the
       // request keeps a multi-photo send in the order it was picked.
@@ -581,11 +633,15 @@ export default function ConversationScreen() {
           setError(describeError(cause));
         });
     },
-    [auth.user?.id, chat, chatId, rememberChatMessage],
+    [auth.user?.id, chat, chatId, offline, rememberChatMessage],
   );
 
   const schedule = useCallback(
     (body: BetaMessageCreate, at: Date) => {
+      if (offline) {
+        setError(offlineCopy("send-message"));
+        return;
+      }
       setError(null);
       setScheduledFor(null);
       // A photo batch is queued one row per photo, so return the request and
@@ -616,7 +672,7 @@ export default function ConversationScreen() {
           );
         });
     },
-    [chatId],
+    [chatId, offline],
   );
 
   const remindMessageFor = useCallback(
@@ -638,6 +694,12 @@ export default function ConversationScreen() {
   const retry = useCallback(
     (message: BetaMessage) => {
       if (!message.id.startsWith("local:")) return;
+      if (offline) {
+        // Keep the failed bubble as it is; the text is still there to retry
+        // once the connection is back.
+        setError(offlineCopy("send-message"));
+        return;
+      }
       setError(null);
       const data = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
       if (data) {
@@ -681,7 +743,7 @@ export default function ConversationScreen() {
           setError(describeError(cause));
         });
     },
-    [chatId, rememberChatMessage],
+    [chatId, offline, rememberChatMessage],
   );
 
   const submitEdit = useCallback(
@@ -710,6 +772,8 @@ export default function ConversationScreen() {
 
   const deleteMessage = useCallback(
     async (message: BetaMessage, forEveryone: boolean) => {
+      // The action sheet catches this and shows it beside the delete buttons.
+      if (offline) throw new Error(offlineCopy("delete"));
       const saved = await api.deleteMessage(message.id, forEveryone);
       const data = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
       if (data) {
@@ -720,7 +784,7 @@ export default function ConversationScreen() {
       }
       rememberChatMessage(saved);
     },
-    [chatId, rememberChatMessage],
+    [chatId, offline, rememberChatMessage],
   );
 
   const revealMessage = useCallback(
@@ -740,6 +804,12 @@ export default function ConversationScreen() {
 
   const markViewed = useCallback(
     (message: BetaMessage) => {
+      /*
+       * A view-once receipt is a background nicety like mark-read: offline it
+       * is simply not sent. The local `viewed_at` still hides the bubble, and
+       * the banner explains the missing receipt instead of a danger notice.
+       */
+      if (offline) return;
       const stamp = new Date().toISOString();
       const data = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
       if (data) {
@@ -752,7 +822,7 @@ export default function ConversationScreen() {
         setError(describeError(cause));
       });
     },
-    [chatId],
+    [chatId, offline],
   );
 
   const openChatDetails = useCallback(() => setDetailsOpen(true), []);
@@ -796,6 +866,9 @@ export default function ConversationScreen() {
   const voteOnPoll = useCallback(
     async (message: BetaMessage, optionIds: string[]) => {
       if (!message.poll || !auth.user) return;
+      // Thrown before the optimistic ballot, so the card rolls back cleanly and
+      // prints the reason inline where the vote was tapped.
+      if (offline) throw new Error(offlineCopy("vote"));
       setPollBusyId(message.id);
       const optimistic = applyPollVote(message.poll, optionIds, {
         id: auth.user.id,
@@ -815,7 +888,7 @@ export default function ConversationScreen() {
         setPollBusyId(null);
       }
     },
-    [auth.user, patchInCache],
+    [auth.user, offline, patchInCache],
   );
 
   const closePoll = useCallback(
@@ -877,6 +950,10 @@ export default function ConversationScreen() {
         if (!threadId) setThreadError(null);
         return;
       }
+      if (offline) {
+        setThreadError(offlineCopy("send-message"));
+        return;
+      }
       setThreadSending(true);
       setThreadError(null);
       const body: BetaMessageCreate = {
@@ -931,7 +1008,7 @@ export default function ConversationScreen() {
         })
         .finally(() => setThreadSending(false));
     },
-    [auth.user?.id, capabilities, chat, chatId, rememberChatMessage, threadRoot],
+    [auth.user?.id, capabilities, chat, chatId, offline, rememberChatMessage, threadRoot],
   );
 
   const toggleReactionFor = useCallback(
@@ -939,6 +1016,12 @@ export default function ConversationScreen() {
       if (!auth.user) return;
       if (!capabilities.reactions) {
         setError("Reactions are not available for this source.");
+        return;
+      }
+      // Before the optimistic chip: a reaction that visibly lands and then
+      // rolls back is worse than one line saying it needs a connection.
+      if (offline) {
+        setError(offlineCopy("react"));
         return;
       }
       const mine = message.reactions.some(
@@ -964,7 +1047,7 @@ export default function ConversationScreen() {
         );
       }
     },
-    [auth.user, patchInCache],
+    [auth.user, offline, patchInCache],
   );
 
   const starMessageFor = useCallback(
@@ -1092,6 +1175,10 @@ export default function ConversationScreen() {
       listMetrics.current.contentHeight = contentSize.height;
       listMetrics.current.visibleLength = layoutMeasurement.height;
       const next = contentOffset.y > 480;
+      // A reader who scrolled away from the newest message must not be pulled
+      // back by a pin armed for an earlier send (its content growth can coalesce
+      // with an older page's). Disarm it here, before paging can run.
+      if (contentOffset.y > PIN_SLACK) pinOnContentGrow.current = false;
       // Only touch React state when the pill actually has to appear or go; a
       // setState per scroll frame is what makes a reversal stutter.
       if (next !== jumpShown.current) {
@@ -1101,6 +1188,20 @@ export default function ConversationScreen() {
     },
     [],
   );
+
+  /**
+   * Pins the list to the newest message once a send has actually added a row.
+   *
+   * `LIST_ANCHOR` normally does this by itself; this is the belt for a build
+   * where the native anchor does not re-evaluate (and for the frame where the
+   * anchor correction and this scroll overlap, both target offset 0, so they
+   * cannot fight).
+   */
+  const onContentGrow = useCallback(() => {
+    if (!pinOnContentGrow.current) return;
+    pinOnContentGrow.current = false;
+    void listRef.current?.scrollToOffset({ offset: 0, animated: false });
+  }, []);
 
   const jumpToLatest = useCallback(() => {
     jumpShown.current = false;
@@ -1275,6 +1376,8 @@ export default function ConversationScreen() {
       </View>
       <Rule />
 
+      {offline ? <OfflineBanner style={styles.errorWrap} /> : null}
+
       {chat?.source === "local" ? (
         <View style={styles.localBanner}>
           <AppText variant="micro">
@@ -1335,16 +1438,20 @@ export default function ConversationScreen() {
 
       {error ? (
         <View style={styles.errorWrap}>
-          <Notice tone="danger">{error}</Notice>
+          <Notice tone={isOfflineNotice(error) ? "offline" : "danger"}>{error}</Notice>
         </View>
       ) : null}
 
       <KeyboardAvoidingView
         style={[
           styles.flex,
-          // Edge-to-edge Android no longer resizes the window for the keyboard
-          // and `height` behavior is unreliable there, so pad by the real IME
-          // height. Without this the just-sent bubble sits under the keys.
+          // Android edge-to-edge no longer resizes the window for the keyboard,
+          // so this screen is the single owner of the inset: it pads the whole
+          // column (list *and* composer) by everything the IME covers, and
+          // `behavior` stays undefined so KeyboardAvoidingView does not add a
+          // second copy. The composer then only keeps its own 8pt tail, so
+          // there is no double gap and nothing left under the IME toolbar.
+          // iOS keeps `behavior="padding"` and never receives a padding here.
           Platform.OS === "android" && keyboardInset > 0
             ? { paddingBottom: keyboardInset }
             : null,
@@ -1365,7 +1472,11 @@ export default function ConversationScreen() {
             onEndReached={loadOlder}
             onEndReachedThreshold={0.5}
             onScroll={onListScroll}
+            onContentSizeChange={onContentGrow}
             scrollEventThrottle={32}
+            // Keep the reader's place while they are up the history, snap to the
+            // newest when they are at it; see LIST_ANCHOR.
+            maintainVisibleContentPosition={LIST_ANCHOR}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
             showsVerticalScrollIndicator={false}

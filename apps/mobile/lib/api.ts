@@ -54,6 +54,11 @@ import type {
 
 import { getCachedServerUrl } from "./settings";
 import {
+  applyOutcome,
+  isNetworkFailure,
+  type ConnectivitySnapshot,
+} from "./offline";
+import {
   loginErrorText,
   normalizeAccounts,
   normalizeChat,
@@ -125,6 +130,110 @@ export function setApiStatusHandlers(handlers: {
   if ("onLocked" in handlers) onLocked = handlers.onLocked ?? null;
 }
 
+/* --------------------------------------------------------- connectivity */
+
+/**
+ * Whether the last thing we heard from the server went through.
+ *
+ * The app has no NetInfo (a new native module would mean a new APK and split
+ * the OTA path), so this is derived from what requests actually did: any
+ * response marks contact, only a network-class failure (no route, DNS,
+ * timeout) means offline. A 401 or a 5xx leaves it untouched — it says
+ * nothing about the connection. The rules themselves live in ./offline so they
+ * can be tested without React.
+ */
+let connectivity: ConnectivitySnapshot = {
+  state: "online",
+  lastContactAt: null,
+};
+
+const connectivityListeners = new Set<() => void>();
+
+export function getConnectivity(): ConnectivitySnapshot {
+  return connectivity;
+}
+
+export function subscribeConnectivity(listener: () => void): () => void {
+  connectivityListeners.add(listener);
+  return () => {
+    connectivityListeners.delete(listener);
+  };
+}
+
+/**
+ * Publish only what a surface can see. The banner prints whole minutes, so a
+ * success inside the same minute must not re-render every subscriber; keeping
+ * the previous object also keeps `useSyncExternalStore` stable between
+ * notifications.
+ */
+function publishConnectivity(next: ConnectivitySnapshot): void {
+  if (next === connectivity) return;
+  const visible =
+    next.state !== connectivity.state ||
+    (next.lastContactAt === null) !== (connectivity.lastContactAt === null) ||
+    (next.lastContactAt !== null &&
+      connectivity.lastContactAt !== null &&
+      Math.abs(next.lastContactAt - connectivity.lastContactAt) >= 60_000);
+  if (!visible) return;
+  connectivity = next;
+  for (const listener of connectivityListeners) listener();
+}
+
+function noteContact(): void {
+  publishConnectivity(
+    applyOutcome(connectivity, { kind: "contact", at: Date.now() }),
+  );
+}
+
+function noteFailure(error: unknown): void {
+  publishConnectivity(
+    applyOutcome(connectivity, {
+      kind: "failure",
+      at: Date.now(),
+      error,
+    }),
+  );
+}
+
+/** Report contact made outside the shared client (the upload XHR, the update fetch). */
+export function reportNetworkContact(): void {
+  noteContact();
+}
+
+export function reportNetworkFailure(error: unknown): void {
+  noteFailure(error);
+}
+
+/**
+ * Seed the banner with the last sync the cache recorded. Only fills a hole: a
+ * live request is always a better answer than a stored hint.
+ */
+export function noteCachedLastContact(at: number | null): void {
+  if (at === null || !Number.isFinite(at) || connectivity.lastContactAt !== null) {
+    return;
+  }
+  publishConnectivity({ ...connectivity, lastContactAt: at });
+}
+
+/** An explicit reachability check, used by the banner's retry. */
+export async function probeConnectivity(): Promise<boolean> {
+  const origin = getApiBaseUrl();
+  if (!origin) return false;
+  try {
+    await api.health(origin, { timeoutMs: 6_000, retries: 0 });
+    noteContact();
+    return true;
+  } catch (error) {
+    if (isNetworkFailure(error)) {
+      noteFailure(error);
+      return false;
+    }
+    // The server answered, even if it answered with an error: the route works.
+    noteContact();
+    return true;
+  }
+}
+
 function requireClient(): ApiClient {
   if (!client) throw new ApiError(0, "not_configured", "No server is configured.");
   return client;
@@ -133,8 +242,11 @@ function requireClient(): ApiClient {
 /** Watch authenticated failures for session expiry and auto-lock. */
 async function guarded<T>(run: () => Promise<T>): Promise<T> {
   try {
-    return await run();
+    const result = await run();
+    noteContact();
+    return result;
   } catch (error) {
+    noteFailure(error);
     if (isApiError(error)) {
       if (error.status === 401) onUnauthorized?.();
       if (error.status === 423) onLocked?.();
@@ -303,8 +415,16 @@ export function describeError(error: unknown): string {
 export const api = {
   /* ---------------------------------------------------------------- system */
 
-  health: (url: string): Promise<Health> =>
-    clientFor(url).get<Health>(`${API}/health`),
+  health: (
+    url: string,
+    options: { timeoutMs?: number; retries?: number } = {},
+  ): Promise<Health> =>
+    new ApiClient({
+      baseUrl: url.replace(/\/+$/, ""),
+      getToken: () => null,
+      timeoutMs: options.timeoutMs ?? 12_000,
+      retries: options.retries ?? 1,
+    }).get<Health>(`${API}/health`),
 
   /* ------------------------------------------------------------------ auth */
 
@@ -791,6 +911,7 @@ export const api = {
           data = null;
         }
         if (xhr.status >= 200 && xhr.status < 300) {
+          noteContact();
           const response = data as MediaResponse | null;
           if (!response?.media) {
             reject(new ApiError(500, "invalid_response", "Upload response was empty"));
@@ -800,6 +921,8 @@ export const api = {
           resolve(response.media);
           return;
         }
+        // A refusal is still an answer: the route to the server works.
+        noteContact();
         if (xhr.status === 401) onUnauthorized?.();
         if (xhr.status === 423) onLocked?.();
         const envelope = data as { error?: { code?: string; message?: string } } | null;
@@ -813,11 +936,14 @@ export const api = {
       });
 
       xhr.addEventListener("error", () => {
+        noteFailure(new ApiError(0, "network_error", "Could not reach the ppipac server."));
         reject(new ApiError(0, "network_error", "Could not reach the ppipac server."));
       });
       xhr.addEventListener("timeout", () => {
+        noteFailure(new ApiError(0, "timeout", "The upload timed out."));
         reject(new ApiError(0, "timeout", "The upload timed out."));
       });
+      // An abort is not evidence either way, so it does not touch connectivity.
       xhr.addEventListener("abort", () => {
         reject(new ApiError(0, "aborted", "Upload cancelled."));
       });

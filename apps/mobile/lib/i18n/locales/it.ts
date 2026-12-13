@@ -193,6 +193,8 @@ export const it: Record<TranslationKey, string> = {
 
   "composer.writeMessage": "Scrivi un messaggio",
   "composer.caption": "Aggiungi didascalia",
+  "compose.open": "Apri il menu delle azioni",
+  "compose.close": "Chiudi il menu delle azioni",
   "composer.editMessage": "Modifica il messaggio",
   "composer.messageText": "Testo del messaggio",
   "composer.editMessageText": "Modifica il testo del messaggio",

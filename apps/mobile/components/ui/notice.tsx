@@ -4,13 +4,18 @@ import { StyleSheet, View } from "react-native";
 import { colors } from "@/lib/theme";
 import { AppText } from "./app-text";
 
-export type NoticeTone = "plain" | "warn" | "danger" | "signal";
+export type NoticeTone = "plain" | "warn" | "danger" | "signal" | "offline";
 
 const tones: Record<NoticeTone, { rule: string; text: string }> = {
   plain: { rule: colors.rule, text: colors.moss },
   warn: { rule: colors.signal, text: colors.ink },
   danger: { rule: colors.danger, text: colors.danger },
   signal: { rule: colors.signal, text: colors.ink },
+  /**
+   * Not an error: the app is working, it just cannot reach the server. Moss
+   * keeps it quiet beside the danger notices for a broken bridge or account.
+   */
+  offline: { rule: colors.moss, text: colors.moss },
 };
 
 export function Notice({

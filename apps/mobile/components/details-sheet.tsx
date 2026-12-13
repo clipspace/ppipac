@@ -17,11 +17,14 @@ import { useCachedAccounts } from "@/lib/use-beta";
 import { useRealtime } from "@/lib/realtime";
 import { useChatPrefs } from "@/lib/local-prefs";
 import { api } from "@/lib/api";
+import { offlineCopy } from "@/lib/offline";
+import { useOffline } from "@/lib/use-offline";
 import { colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { IconButton, TextButton } from "./ui/button";
 import { ChatAvatar, SenderAvatar } from "./chat-avatar";
 import { Icon, type IconName } from "./ui/icons";
+import { Notice } from "./ui/notice";
 import { Rule } from "./ui/rule";
 import { Sheet } from "./ui/sheet";
 
@@ -85,10 +88,13 @@ export function DetailsSheet({
   const pinned = Boolean(local.pinned || chat?.pinned);
   const [labelDraft, setLabelDraft] = useState<string | null>(null);
   const [tab, setTab] = useState<DetailsTab>("members");
+  const [actionError, setActionError] = useState<string | null>(null);
+  const { offline } = useOffline();
 
   useEffect(() => {
     setLabelDraft(null);
     setTab("members");
+    setActionError(null);
   }, [chat?.id, open]);
 
   const contact = chat
@@ -145,6 +151,13 @@ export function DetailsSheet({
 
   function toggleMute() {
     if (!chat) return;
+    // The server owns the mute flag; the line appears under the actions, in
+    // this sheet, instead of a silent no-op.
+    if (offline) {
+      setActionError(offlineCopy("mute"));
+      return;
+    }
+    setActionError(null);
     void api.updateChat(chat.id, { muted: !chat.muted }).catch(() => {
       // The sheet stays usable offline; the next sync corrects the flag.
     });
@@ -190,6 +203,12 @@ export function DetailsSheet({
             <ProfileAction icon="download" label="Export" onPress={onExport} />
           ) : null}
         </View>
+
+        {actionError ? (
+          <View style={styles.actionNotice}>
+            <Notice tone="offline">{actionError}</Notice>
+          </View>
+        ) : null}
 
         {showMembers ? (
           <View style={styles.tabs}>
@@ -509,6 +528,7 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   action: { alignItems: "center", gap: 6, width: 74 },
+  actionNotice: { paddingHorizontal: 18, paddingTop: 10 },
   actionCircle: {
     width: 52,
     height: 52,
