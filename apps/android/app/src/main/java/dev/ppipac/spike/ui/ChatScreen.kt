@@ -1,0 +1,462 @@
+//Co-created by ai DeepSeek V4.1 Flash 1017
+package dev.ppipac.spike.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.ppipac.spike.data.Message
+import dev.ppipac.spike.data.Realtime
+import dev.ppipac.spike.data.dayKey
+import dev.ppipac.spike.data.dayLabel
+import dev.ppipac.spike.data.messageTime
+import dev.ppipac.spike.data.parseInstant
+
+private enum class Tick { Single, Double }
+
+/** Screen 3: one conversation, newest at the bottom, composer glued to the IME. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChatScreen(
+    route: Route.Chat,
+    state: UiState,
+    onBack: () -> Unit,
+    onDraft: (String) -> Unit,
+    onSend: () -> Unit,
+    onLoadOlder: () -> Unit,
+    onRetry: () -> Unit,
+    onToggleHud: () -> Unit,
+    showHud: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val insets by rememberInsets()
+    // This one expression is the whole keyboard story: the composer's bottom
+    // padding is the larger of the IME and the navigation bar, measured by the
+    // platform. No didShow/didHide events, no keyboard-height arithmetic.
+    val bottomInset = WindowInsets.ime.union(WindowInsets.navigationBars)
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        containerColor = Ppipac.ground,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ppipac.text)
+                    }
+                },
+                title = {
+                    Column(
+                        modifier = Modifier.clickable(
+                            interactionSource = null,
+                            indication = null,
+                            onClick = { onToggleHud() },
+                        ),
+                    ) {
+                        Text(
+                            text = route.title,
+                            style = MaterialTheme.typography.headlineSmall.copy(fontSize = 20.sp),
+                            color = Ppipac.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = when {
+                                state.typing -> "typing…"
+                                state.connection == Realtime.State.Open -> "live"
+                                else -> "offline · retrying"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (state.typing) Ppipac.accent else Ppipac.muted,
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Ppipac.ground,
+                    titleContentColor = Ppipac.text,
+                ),
+            )
+        },
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            Column(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f)) {
+                    when {
+                        state.loadingMessages && state.messages.isEmpty() ->
+                            LoadingBlock("Loading messages…")
+                        state.messages.isEmpty() ->
+                            Text(
+                                text = "No messages yet",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Ppipac.muted,
+                                modifier = Modifier.align(Alignment.Center),
+                            )
+                        else -> MessageList(
+                            messages = state.messages,
+                            hasOlder = state.hasOlder,
+                            loadingOlder = state.loadingOlder,
+                            onLoadOlder = onLoadOlder,
+                            onRetry = onRetry,
+                            imeOpen = insets.ime > 0.dp,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+                Composer(
+                    draft = state.draft,
+                    onDraft = onDraft,
+                    onSend = onSend,
+                    bottomInset = bottomInset,
+                )
+            }
+            if (showHud) {
+                InsetsHud(
+                    snapshot = insets,
+                    composerBottom = maxOf(insets.ime, insets.navigationBar),
+                    modifier = Modifier.align(Alignment.TopEnd),
+                )
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------- message list */
+
+private sealed interface Row {
+    data class Day(val key: String, val label: String) : Row
+    data class Msg(val message: Message, val lastOfGroup: Boolean, val showSender: Boolean) : Row
+    data object Older : Row
+}
+
+/**
+ * Chronological input, newest-first rows for a `reverseLayout` list: index 0
+ * sits at the bottom, so a new message is pinned to the composer for free and
+ * `imePadding` never has to move it.
+ */
+private fun buildRows(messages: List<Message>, hasOlder: Boolean): List<Row> {
+    val rows = ArrayList<Row>(messages.size + 4)
+    var lastDay: String? = null
+    messages.forEachIndexed { index, message ->
+        val day = dayKey(message.timestamp)
+        if (day != lastDay) {
+            rows += Row.Day(day, dayLabel(message.timestamp))
+            lastDay = day
+        }
+        val next = messages.getOrNull(index + 1)
+        val gap = next?.let {
+            val a = parseInstant(message.timestamp)?.toEpochMilli() ?: 0
+            val b = parseInstant(it.timestamp)?.toEpochMilli() ?: 0
+            kotlin.math.abs(a - b)
+        } ?: 0L
+        val last = next == null ||
+            next.senderId != message.senderId ||
+            next.direction != message.direction ||
+            gap > 5 * 60_000L
+        rows += Row.Msg(message, last, showSender = message.direction == "incoming" && last)
+    }
+    rows.reverse()
+    if (hasOlder) rows += Row.Older
+    return rows
+}
+
+@Composable
+private fun MessageList(
+    messages: List<Message>,
+    hasOlder: Boolean,
+    loadingOlder: Boolean,
+    onLoadOlder: () -> Unit,
+    onRetry: () -> Unit,
+    imeOpen: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val listState = rememberLazyListState()
+    val rows = remember(messages, hasOlder) { buildRows(messages, hasOlder) }
+
+    LaunchedEffect(messages.lastOrNull()?.id) {
+        if (listState.firstVisibleItemIndex <= 1) listState.animateScrollToItem(0)
+    }
+    LaunchedEffect(imeOpen) {
+        if (imeOpen) listState.animateScrollToItem(0)
+    }
+
+    LazyColumn(
+        state = listState,
+        reverseLayout = true,
+        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        items(rows, key = { row ->
+            when (row) {
+                is Row.Day -> "day-${row.key}"
+                is Row.Msg -> row.message.id
+                Row.Older -> "older"
+            }
+        }) { row ->
+            when (row) {
+                is Row.Day -> DaySeparator(row.label)
+                is Row.Msg -> Bubble(row.message, row.lastOfGroup, row.showSender, onRetry)
+                Row.Older -> if (loadingOlder) {
+                    LoadingBlock("Loading older messages…")
+                } else {
+                    Text(
+                        text = "Load older messages",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Ppipac.accent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onLoadOlder)
+                            .padding(vertical = 12.dp),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DaySeparator(label: String) {
+    Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+        Surface(color = Ppipac.raised, shape = RoundedCornerShape(50)) {
+            Text(
+                text = label.uppercase(),
+                style = MaterialTheme.typography.labelSmall,
+                color = Ppipac.mutedStrong,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun Bubble(message: Message, lastOfGroup: Boolean, showSender: Boolean, onRetry: () -> Unit) {
+    val outgoing = message.direction == "outgoing"
+    val shape = if (!lastOfGroup) bubbleCorner else if (outgoing) {
+        RoundedCornerShape(
+            topStart = Ppipac.bubbleRadius,
+            topEnd = Ppipac.bubbleRadius,
+            bottomEnd = Ppipac.bubbleTail,
+            bottomStart = Ppipac.bubbleRadius,
+        )
+    } else {
+        RoundedCornerShape(
+            topStart = Ppipac.bubbleRadius,
+            topEnd = Ppipac.bubbleRadius,
+            bottomEnd = Ppipac.bubbleRadius,
+            bottomStart = Ppipac.bubbleTail,
+        )
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start,
+    ) {
+        Surface(
+            color = if (outgoing) Ppipac.bubbleOut else Ppipac.bubbleIn,
+            shape = shape,
+            modifier = Modifier.widthIn(max = 296.dp),
+        ) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
+                if (showSender && !message.senderName.isNullOrBlank()) {
+                    Text(
+                        text = message.senderName.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Ppipac.accent,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Text(
+                    text = message.text ?: if (message.deleted) "Message deleted" else "",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (message.deleted) Ppipac.muted else Ppipac.text,
+                )
+                Row(
+                    modifier = Modifier.align(Alignment.End),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RowTokens(message)
+                    Text(
+                        text = messageTime(message.timestamp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Ppipac.mutedStrong,
+                    )
+                }
+            }
+        }
+    }
+
+    if (message.failed) {
+        Text(
+            text = "Not sent · tap to retry",
+            style = MaterialTheme.typography.labelSmall,
+            color = Ppipac.danger,
+            modifier = Modifier
+                .padding(top = 2.dp, bottom = 4.dp, start = 4.dp)
+                .clickable(onClick = onRetry),
+        )
+    }
+}
+
+/** Delivery ticks, one per state, exactly as `message-row.tsx` draws them. */
+@Composable
+private fun RowTokens(message: Message) {
+    if (message.direction != "outgoing") return
+    val icon = when (message.status) {
+        "read", "delivered" -> Tick.Double
+        "sent" -> Tick.Single
+        else -> null
+    }
+    if (message.pending) {
+        Box(Modifier.size(8.dp).background(Ppipac.mutedStrong.copy(alpha = 0.6f), RoundedCornerShape(50)))
+        return
+    }
+    if (message.failed) {
+        Text("!", style = MaterialTheme.typography.labelSmall, color = Ppipac.danger)
+        return
+    }
+    if (icon != null) {
+        val tint = if (message.status == "read") Ppipac.accent else Ppipac.muted
+        if (icon == Tick.Double) {
+            // material-icons-core has no DoneAll; two ticks read the same.
+            Row {
+                Icon(Icons.Filled.Done, contentDescription = message.status, tint = tint, modifier = Modifier.size(12.dp))
+                Icon(
+                    Icons.Filled.Done,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier
+                        .size(12.dp)
+                        .offset(x = (-4).dp),
+                )
+            }
+        } else {
+            Icon(Icons.Filled.Done, contentDescription = message.status, tint = tint, modifier = Modifier.size(12.dp))
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- composer */
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Composer(
+    draft: String,
+    onDraft: (String) -> Unit,
+    onSend: () -> Unit,
+    bottomInset: WindowInsets,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Ppipac.ground)
+            .windowInsetsPadding(bottomInset)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Surface(
+                color = Ppipac.bubbleIn,
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Box(
+                    Modifier
+                        .heightIn(min = 44.dp)
+                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (draft.isEmpty()) {
+                        Text(
+                            text = "Message",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = Ppipac.edge,
+                        )
+                    }
+                    BasicTextField(
+                        value = draft,
+                        onValueChange = onDraft,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ppipac.text),
+                        cursorBrush = SolidColor(Ppipac.accent),
+                        maxLines = 5,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Sentences,
+                            imeAction = ImeAction.Default,
+                        ),
+                        keyboardActions = KeyboardActions(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            FilledIconButton(
+                onClick = onSend,
+                enabled = draft.isNotBlank(),
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = Ppipac.accent,
+                    contentColor = Ppipac.accentInk,
+                    disabledContainerColor = Ppipac.raised,
+                    disabledContentColor = Ppipac.muted,
+                ),
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(Icons.Filled.Send, contentDescription = "Send", modifier = Modifier.size(19.dp))
+            }
+        }
+    }
+}

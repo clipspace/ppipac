@@ -1,0 +1,306 @@
+//Co-created by ai DeepSeek V4.1 Flash 1017
+package dev.ppipac.spike.ui
+
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.ppipac.spike.data.Chat
+import dev.ppipac.spike.data.Realtime
+import dev.ppipac.spike.data.inboxTime
+
+/** Screen 2: the inbox, one row per chat, newest activity first. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun InboxScreen(
+    state: UiState,
+    onOpenChat: (Chat) -> Unit,
+    onRefresh: () -> Unit,
+    onToggleHud: () -> Unit,
+    showHud: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val insets by rememberInsets()
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        containerColor = Ppipac.ground,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column(
+                        modifier = Modifier.pointerInput(Unit) {
+                            detectTapGestures(onLongPress = { onToggleHud() })
+                        },
+                    ) {
+                        Text("ppipac", style = MaterialTheme.typography.headlineSmall, color = Ppipac.text)
+                        Text(
+                            text = when (state.connection) {
+                                Realtime.State.Open -> "live"
+                                Realtime.State.Connecting -> "connecting…"
+                                Realtime.State.Closed -> "offline · retrying"
+                                Realtime.State.Idle -> ""
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (state.connection == Realtime.State.Open) Ppipac.success else Ppipac.muted,
+                        )
+                    }
+                },
+                actions = {
+                    ConnectionDot(state.connection)
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Ppipac.ground,
+                    titleContentColor = Ppipac.text,
+                ),
+            )
+        },
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            when {
+                state.loadingChats && state.chats.isEmpty() -> LoadingBlock("Loading chats…")
+                state.chats.isEmpty() -> EmptyInbox(state.failure, onRefresh)
+                else -> LazyColumn(Modifier.fillMaxSize()) {
+                    items(state.chats, key = { it.id }) { chat ->
+                        ChatRow(chat, onClick = { onOpenChat(chat) })
+                    }
+                }
+            }
+            if (showHud) {
+                InsetsHud(insets, 0.dp, Modifier.align(Alignment.TopEnd))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConnectionDot(state: Realtime.State) {
+    val transition = rememberInfiniteTransition(label = "dot")
+    val pulse by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+        label = "pulse",
+    )
+    val color = when (state) {
+        Realtime.State.Open -> Ppipac.success
+        Realtime.State.Connecting -> Ppipac.accent
+        else -> Ppipac.edge
+    }
+    Box(
+        Modifier
+            .padding(end = 20.dp)
+            .size(8.dp)
+            .alpha(if (state == Realtime.State.Connecting) pulse else 1f)
+            .background(color, CircleShape),
+    )
+}
+
+@Composable
+private fun ChatRow(chat: Chat, onClick: () -> Unit) {
+    Column {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Avatar(chat.title)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = chat.title,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Ppipac.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (chat.muted) {
+                        Spacer(Modifier.width(6.dp))
+                        MutedBell()
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = inboxTime(chat.lastMessageAt),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (chat.unreadCount > 0) Ppipac.accent else Ppipac.muted,
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = chat.preview.orEmpty(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Ppipac.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (chat.unreadCount > 0 && !chat.muted) {
+                        Spacer(Modifier.width(10.dp))
+                        UnreadBadge(chat.unreadCount)
+                    }
+                }
+            }
+        }
+        HorizontalDivider(
+            modifier = Modifier.padding(start = 74.dp, end = 20.dp),
+            thickness = 0.5.dp,
+            color = Ppipac.rule,
+        )
+    }
+}
+
+@Composable
+private fun Avatar(title: String) {
+    val initial = title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+    Box(
+        Modifier
+            .size(44.dp)
+            .background(Ppipac.raised, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = initial,
+            style = MaterialTheme.typography.headlineSmall.copy(fontSize = 18.sp),
+            color = Ppipac.mutedStrong,
+        )
+    }
+}
+
+@Composable
+private fun UnreadBadge(count: Int) {
+    Surface(shape = CircleShape, color = Ppipac.accent) {
+        Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+            Text(
+                text = if (count > 99) "99" else count.toString(),
+                style = MaterialTheme.typography.labelSmall,
+                color = Ppipac.accentInk,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+/** A bell with a diagonal cut: no icon-extended dependency for one glyph. */
+@Composable
+private fun MutedBell() {
+    Box(Modifier.size(13.dp)) {
+        Icon(
+            imageVector = Icons.Filled.Notifications,
+            contentDescription = "Muted",
+            tint = Ppipac.muted,
+            modifier = Modifier.fillMaxSize(),
+        )
+        Canvas(Modifier.fillMaxSize()) {
+            drawLine(
+                color = Ppipac.ground,
+                start = Offset(size.width * 0.12f, size.height * 0.88f),
+                end = Offset(size.width * 0.88f, size.height * 0.12f),
+                strokeWidth = size.width * 0.16f,
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                color = Ppipac.muted,
+                start = Offset(size.width * 0.12f, size.height * 0.88f),
+                end = Offset(size.width * 0.88f, size.height * 0.12f),
+                strokeWidth = size.width * 0.08f,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyInbox(failure: String?, onRefresh: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = failure ?: "No chats yet",
+            style = MaterialTheme.typography.bodyLarge,
+            color = if (failure != null) Ppipac.danger else Ppipac.muted,
+        )
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = "Tap to reload",
+            style = MaterialTheme.typography.labelLarge,
+            color = Ppipac.accent,
+            modifier = Modifier.clickable(onClick = onRefresh),
+        )
+    }
+}
+
+@Composable
+fun LoadingBlock(label: String) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        WavyIndicator(color = Ppipac.accent, track = Ppipac.raised)
+        Spacer(Modifier.height(14.dp))
+        Text(label, style = MaterialTheme.typography.bodySmall, color = Ppipac.muted)
+    }
+}
+
+@Composable
+fun WavyIndicator(color: Color, track: Color) {
+    androidx.compose.material3.CircularProgressIndicator(
+        modifier = Modifier.size(32.dp),
+        color = color,
+        trackColor = track,
+        strokeWidth = 3.dp,
+    )
+}
