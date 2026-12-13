@@ -41,6 +41,7 @@ import { currentBuildNumber } from "@/lib/app-update";
 import { useAuth } from "@/lib/auth";
 import { formatFullTimestamp, formatPhone } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
+import { offlineCopy, isOfflineNotice } from "@/lib/offline";
 import { applyJsUpdate, downloadJsUpdate, otaFacts } from "@/lib/ota";
 import { otaStateLine } from "@/lib/ota-state";
 import { AppearancePickerSheet } from "@/components/appearance-picker";
@@ -76,6 +77,7 @@ import {
 import { readLastSyncedAt } from "@/lib/settings";
 import { useAccounts } from "@/lib/use-beta";
 import { useKeyboardInset } from "@/lib/use-keyboard";
+import { useOffline } from "@/lib/use-offline";
 import { colors, fonts, layout, rules } from "@/lib/theme";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -237,6 +239,7 @@ export default function SettingsScreen() {
   const auth = useAuth();
   const realtime = useRealtime();
   const { t } = useI18n();
+  const { offline } = useOffline();
   const router = useRouter();
   const { accounts } = useAccounts();
   /** Android needs the IME height by hand; see `useKeyboardInset`. */
@@ -389,6 +392,13 @@ export default function SettingsScreen() {
   async function checkUpdates() {
     setCheckingUpdate(true);
     setUpdateError(null);
+    if (offline) {
+      // Inline under the row, not an Alert: the check never started, and this
+      // is a statement about the connection rather than a failure.
+      setUpdateError(offlineCopy("update-check"));
+      setCheckingUpdate(false);
+      return;
+    }
     try {
       const result = await downloadJsUpdate();
       if (result === "downloaded") {
@@ -960,7 +970,10 @@ export default function SettingsScreen() {
             </AppText>
             <AppText variant="meta">{otaStateLine(otaFacts())}</AppText>
             {updateError ? (
-              <AppText variant="micro" color={colors.danger}>
+              <AppText
+                variant="micro"
+                color={isOfflineNotice(updateError) ? colors.moss : colors.danger}
+              >
                 {updateError}
               </AppText>
             ) : null}

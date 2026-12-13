@@ -13,6 +13,7 @@ import { supports } from "@/lib/beta";
 import { colors, fonts } from "@/lib/theme";
 import { tapLight } from "@/lib/haptics";
 import { messageSnippet } from "@/lib/format";
+import { isOfflineNotice } from "@/lib/offline";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
 import { Icon, type IconName } from "./ui/icons";
@@ -376,7 +377,7 @@ export function MessageActionsSheet({
 
         {error ? (
           <View style={{ paddingTop: 10 }}>
-            <Notice tone="danger">{error}</Notice>
+            <Notice tone={isOfflineNotice(error) ? "offline" : "danger"}>{error}</Notice>
           </View>
         ) : null}
       </View>

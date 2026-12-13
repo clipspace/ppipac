@@ -184,6 +184,8 @@ export const en = {
 
   "composer.writeMessage": "Write a message",
   "composer.caption": "Add a caption",
+  "compose.open": "Open the action menu",
+  "compose.close": "Close the action menu",
   "composer.editMessage": "Edit the message",
   "composer.messageText": "Message text",
   "composer.editMessageText": "Edit message text",

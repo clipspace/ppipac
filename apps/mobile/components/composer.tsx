@@ -29,6 +29,7 @@ import {
 } from "@/lib/media";
 import { formatBytes, formatDuration, messageSnippet } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
+import { offlineCopy, isOfflineNotice } from "@/lib/offline";
 import { colors, fonts, layout } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { Icon, type IconName } from "./ui/icons";
@@ -38,7 +39,8 @@ import { ProgressBar } from "./ui/progress-bar";
 import { ScheduleSheet } from "./schedule-sheet";
 import { MediaPicker } from "./media-picker";
 import type { BetaMessage, BetaMessageCreate } from "@/lib/types";
-import { useKeyboardInset } from "@/lib/use-keyboard";
+import { useKeyboardCoveredInset } from "@/lib/use-keyboard";
+import { useOffline } from "@/lib/use-offline";
 import { usePreferences } from "@/lib/use-preferences";
 
 interface ComposerProps {
@@ -74,6 +76,9 @@ interface Staged {
 /** The same ceiling WhatsApp uses for one photo message. */
 const MAX_PHOTOS = 10;
 
+/** Air under the input row while the IME covers the screen (it is not a gap). */
+const KEYBOARD_TAIL = 8;
+
 /**
  * Memoised because it is a sibling of the message list: every re-render of the
  * conversation screen (the "Latest" pill appearing, an IME inset, a typing
@@ -99,9 +104,14 @@ export const Composer = memo(function Composer({
   onTextChange,
 }: ComposerProps) {
   const insets = useSafeAreaInsets();
-  /** Non-zero while Android's keyboard is up; the screen already pads for it. */
-  const keyboardInset = useKeyboardInset();
+  /**
+   * Non-zero while Android's keyboard is up. The chat screen pads the whole
+   * column (list and composer) by this, so the composer must not add it again —
+   * it only swaps its own navigation-bar padding for a small tail above the IME.
+   */
+  const keyboardInset = useKeyboardCoveredInset(insets.bottom);
   const { t } = useI18n();
+  const { offline } = useOffline();
   const preferences = usePreferences();
   const voiceNotesAllowed = preferences["messaging.send_voice_notes"] !== false;
   const [text, setText] = useState("");
@@ -212,6 +222,10 @@ export const Composer = memo(function Composer({
   /** Upload photos one by one so the bar reports real, per-file progress. */
   async function uploadPhotos(assets: UploadAsset[]) {
     if (assets.length === 0) return;
+    if (offline) {
+      setError(offlineCopy("send-media"));
+      return;
+    }
     setError(null);
     setUploading(true);
     setUploadTotal(assets.length);
@@ -258,6 +272,12 @@ export const Composer = memo(function Composer({
       setPickerOpen(true);
       return;
     }
+    if (offline) {
+      // A file or a voice note has to be uploaded before it can be sent, so
+      // say it here rather than after the picker has already cost a detour.
+      setError(offlineCopy("send-media"));
+      return;
+    }
     setUploading(true);
     setProgress(0);
     try {
@@ -287,6 +307,10 @@ export const Composer = memo(function Composer({
     setPickerOpen(false);
     setError(null);
     if (photoRoom <= 0) return;
+    if (offline) {
+      setError(offlineCopy("send-media"));
+      return;
+    }
     try {
       const assets = await pickImages(photoRoom);
       await uploadPhotos(assets);
@@ -300,6 +324,10 @@ export const Composer = memo(function Composer({
     setPickerOpen(false);
     setError(null);
     if (photoRoom <= 0) return;
+    if (offline) {
+      setError(offlineCopy("send-media"));
+      return;
+    }
     try {
       const asset = await pickCameraImage();
       if (!asset) return;
@@ -332,6 +360,12 @@ export const Composer = memo(function Composer({
   async function startRecording() {
     setAttachMenu(false);
     setError(null);
+    if (offline) {
+      // Recording is local, but the note cannot leave the phone; better to say
+      // so now than to discard a take that cannot be sent.
+      setError(offlineCopy("send-media"));
+      return;
+    }
     try {
       const permission = await requestRecordingPermissionsAsync();
       if (!permission.granted) {
@@ -420,6 +454,16 @@ export const Composer = memo(function Composer({
 
   async function submit() {
     if (!canSend) return;
+    /*
+     * Keeping the draft is the point: nothing is cleared and nothing is queued
+     * for later. A queued send would need conflict handling (the message may
+     * be edited or deleted before it ever leaves), which is deliberately out of
+     * scope — the text simply stays in the composer where it was typed.
+     */
+    if (offline) {
+      setError(offlineCopy(editing ? "edit-message" : "send-message"));
+      return;
+    }
     const trimmed = text.trim();
     if (editing) {
       if (!trimmed) return;
@@ -438,6 +482,10 @@ export const Composer = memo(function Composer({
 
   async function schedule(at: Date) {
     if (!canSend || !onSchedule) return;
+    if (offline) {
+      setError(offlineCopy("send-message"));
+      return;
+    }
     const bodies = buildBodies();
     clearDraft();
     for (const body of bodies) {
@@ -451,9 +499,14 @@ export const Composer = memo(function Composer({
     <View
       style={[
         styles.root,
-        // While the keyboard is up the screen pads by its height, so the nav
-        // bar inset would just be a gap between the field and the keys.
-        { paddingBottom: keyboardInset > 0 ? 8 : Math.max(insets.bottom, 8) },
+        // While the keyboard is up the screen pads by everything the IME covers
+        // (system bars included), so the nav-bar inset here would double it: the
+        // field keeps just a tail of air above the keys. Closed, the bar clears
+        // the navigation bar/gesture area itself.
+        {
+          paddingBottom:
+            keyboardInset > 0 ? KEYBOARD_TAIL : Math.max(insets.bottom, KEYBOARD_TAIL),
+        },
       ]}
     >
       <View style={styles.rule} />
@@ -803,7 +856,7 @@ export const Composer = memo(function Composer({
 
       {error ? (
         <View style={styles.error}>
-          <Notice tone="danger">{error}</Notice>
+          <Notice tone={isOfflineNotice(error) ? "offline" : "danger"}>{error}</Notice>
         </View>
       ) : null}
 

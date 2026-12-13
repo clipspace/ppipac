@@ -6,6 +6,70 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.5.1c: a Material 3 ring, a thumb-sized menu, chat that stays put, and an app that opens offline (2026-12-13, in the tree)
+
+Verified on `beta` with the full matrix green: server 216 passed + 1 ignored,
+mobile 289 across 23 files, WhatsApp bridge 88, chat bridge 112, web 209,
+desktop 110. JavaScript only — no native module, permission or asset — so the
+shipped APK (versionCode 35) already carries it and only the OTA bundle changes.
+
+- **The progress ring is a real Material 3 wavy indicator now.** The updater's
+  ring draws a plain circular track cut back around the active arc, and a wavy
+  arc that travels one wavelength per second. The number of crests is quantised
+  to a whole number around the circumference (Material's
+  `max(5, round(2πr/λ))`), so they never crowd at the seam; the wavelength is
+  15/48 of the container and the amplitude 0.4× the stroke, both quoted from
+  `androidx`. Determinate progress eases in over 300 ms; indeterminate uses
+  Material's 6 s cycle — sweep 10 %→87 %, four eased 90° steps on top of three
+  turns — and lies still when the system asks for reduced motion. The path is
+  rebuilt inside `useAnimatedProps` from shared values, so it stays on the UI
+  thread at a capped 30 fps with no React render per frame.
+  - **Two honest deviations from M3:** the wave is a sampled sine, not a
+    `RoundedPolygon` star pushed through `Morph`; and the amplitude is tapered
+    to zero at both ends of the arc (ours) so the wave leaves and rejoins the
+    track tangentially, where Material keeps it uniform. The borrowed constants,
+    upstream URLs and the deviation list are in
+    [`docs/OSS-BORROW-PROVENANCE.md`](docs/OSS-BORROW-PROVENANCE.md), the file
+    the audit asked for.
+- **The FAB speed-dial is built to actual thumb sizes.** A 60 dp button in the
+  signal colour opens a stack of 48 dp action pills with 20 px icons and a body
+  label, a tinted shadow and a staggered spring that rises from the bottom,
+  nearest pill first; the paperclip crossfades and rotates into a cross as the
+  stack unfolds, and closing gets out of the way with a quick timing curve.
+  Reduced motion jumps straight to the end state. The two new strings
+  (`compose.open`, `compose.close`) exist in all 10 locales.
+- **Chat stops jumping away after a send.** Root cause was FlashList v2's
+  `applyOffsetCorrection`: in an inverted list it honours only
+  `maintainVisibleContentPosition.disabled`, so the default anchor kept the
+  *previous* first row in place and pushed the new bubble below the fold. The fix
+  is declarative — `autoscrollToTopThreshold: 48`, which keeps the anchor while
+  a reader is up the history but snaps to the newest message when they are
+  within about one bubble of it — plus an `onContentSizeChange` belt that
+  re-pins when the list actually grows. The old `requestAnimationFrame` →
+  `scrollToIndex` race is gone; sending from up the history still jumps to the
+  new bubble on purpose.
+- **The composer no longer hides under the keyboard.** React Native's
+  `checkForKeyboardEvents` reports `imeInsets.bottom - barInsets.bottom`, i.e. it
+  subtracts the navigation bar, so the app was short by exactly the bar under
+  edge-to-edge. `keyboardCoveredHeight()` recovers the true covered area from
+  `endCoordinates.screenY` (bounded so a stale value cannot pad a whole screen),
+  and `useKeyboardCoveredInset()` feeds it to the chat screen and composer. The
+  old `useKeyboardInset` remains for containers that already exclude the bars.
+- **The app opens offline instead of dead-ending.** A failed restore now offers
+  **Continue offline** (only when a stored session exists) and opens the cached
+  chats; the inbox and every open chat carry a calm
+  `Offline · last synced 14:32` banner with a Retry that probes first. Actions
+  that need the server say so where they were attempted ("You're offline.
+  Sending needs a connection."), the draft is preserved and nothing is queued for
+  later. Classification is an allowlist — only `network_error` / `timeout` mean
+  offline, never a 401 or a 503 — and there is no NetInfo dependency, so the
+  honest blind spot is that an idle app learns it is offline on the next request.
+- **Docs.** `docs/OSS-BORROW.md` records the audit behind all of this: what is
+  portable (tokens, geometry, HCT maths), what is a trap (any Compose library,
+  GPL/AGPL app source, whole design systems) and a gain ÷ effort shortlist.
+  `AGENTS.md` now says watermarks are for files outside `~/ai_slop` only; inside
+  the sandbox, new files carry none.
+
 ### 0.5.1b: appearance, polls that work, mute that works, and a Beeper-shaped banner (2026-12-13, in the tree)
 
 Verified on `beta` with the full matrix green: server 216 passed + 1 ignored,

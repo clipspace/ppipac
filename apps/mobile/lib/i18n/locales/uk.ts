@@ -191,6 +191,8 @@ export const uk: Record<TranslationKey, string> = {
 
   "composer.writeMessage": "Напишіть повідомлення",
   "composer.caption": "Додати підпис",
+  "compose.open": "Відкрити меню дій",
+  "compose.close": "Закрити меню дій",
   "composer.editMessage": "Редагувати повідомлення",
   "composer.messageText": "Текст повідомлення",
   "composer.editMessageText": "Редагувати текст повідомлення",

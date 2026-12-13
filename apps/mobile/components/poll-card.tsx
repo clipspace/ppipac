@@ -17,6 +17,7 @@ import {
   pollPrompt,
   pollVoteAffordance,
 } from "@/lib/poll-text";
+import { isOfflineNotice } from "@/lib/offline";
 import { colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
@@ -213,7 +214,10 @@ export function PollCard({
       </View>
 
       {error ? (
-        <AppText variant="micro" color={colors.danger}>
+        <AppText
+          variant="micro"
+          color={isOfflineNotice(error) ? colors.moss : colors.danger}
+        >
           {error}
         </AppText>
       ) : null}

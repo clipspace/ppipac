@@ -179,6 +179,8 @@ export const cs: Record<TranslationKey, string> = {
 
   "composer.writeMessage": "Napište zprávu",
   "composer.caption": "Přidat popisek",
+  "compose.open": "Otevřít nabídku akcí",
+  "compose.close": "Zavřít nabídku akcí",
   "composer.editMessage": "Upravit zprávu",
   "composer.messageText": "Text zprávy",
   "composer.editMessageText": "Upravit text zprávy",

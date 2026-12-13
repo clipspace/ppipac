@@ -22,6 +22,7 @@ import { ChatRowItem } from "@/components/chat-row";
 import { AddApps } from "@/components/add-apps";
 import { DirectSheet } from "@/components/direct-sheet";
 import { FabMenu } from "@/components/fab-menu";
+import { OfflineBanner } from "@/components/offline-banner";
 import { ScheduleSheet } from "@/components/schedule-sheet";
 import { SourceRail } from "@/components/source-rail";
 import { AppText } from "@/components/ui/app-text";
@@ -38,10 +39,12 @@ import { openAssistantChat } from "@/lib/assistant";
 import { chatMatchesFilters, normalizeChat, SOURCE_IDS } from "@/lib/beta";
 import { useChatPrefs, useDrafts } from "@/lib/local-prefs";
 import { compareChatRows, normalizeChatRows } from "@/lib/message-cache";
+import { offlineCopy, offlineEmptyCopy } from "@/lib/offline";
 import { queryClient, queryKeys, useCachedData } from "@/lib/query";
 import { useRealtime } from "@/lib/realtime";
 import { updateChat } from "@/lib/sync";
 import { useAccounts } from "@/lib/use-beta";
+import { useOffline } from "@/lib/use-offline";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 import { colors, fonts } from "@/lib/theme";
@@ -110,6 +113,7 @@ export default function ChatListScreen() {
   /** Android keeps the IME out of the window when edge-to-edge; 0 on iOS. */
   const keyboardInset = useKeyboardInset();
   const realtime = useRealtime();
+  const { offline, retry: probeConnection } = useOffline();
   const rows = useCachedData<ChatRow[]>(queryKeys.chats);
   const { accounts, refetch: refetchAccounts } = useAccounts();
   const { prefs, setPin } = useChatPrefs();
@@ -342,12 +346,15 @@ export default function ChatListScreen() {
 
   const openDirect = useCallback(
     async (username: string) => {
+      // Starting a conversation is a server write; the direct sheet shows the
+      // reason where the username was typed.
+      if (offline) throw new Error(offlineCopy("create-chat"));
       const chat = normalizeChat(await api.openDirectChat(username));
       if (!chat) throw new Error("The server returned an unreadable chat.");
       await queryClient.invalidateQueries({ queryKey: queryKeys.chats });
       router.push({ pathname: "/(app)/chat/[id]", params: { id: chat.id } });
     },
-    [router],
+    [offline, router],
   );
 
   /**
@@ -357,13 +364,17 @@ export default function ChatListScreen() {
    */
   const openAssistant = useCallback(async () => {
     setAssistantError(null);
+    if (offline) {
+      setAssistantError(offlineCopy("create-chat"));
+      return;
+    }
     try {
       const id = await openAssistantChat();
       router.push({ pathname: "/(app)/chat/[id]", params: { id } });
     } catch (cause) {
       setAssistantError(describeError(cause));
     }
-  }, [router]);
+  }, [offline, router]);
 
   /**
    * Pin in both places: local prefs keep the row on top even offline, and the
@@ -434,6 +445,15 @@ export default function ChatListScreen() {
     }
   }, [refetchAccounts]);
 
+  /**
+   * Probe first, so a tap on "Try again" while the phone is still offline does
+   * not throw a second scary failure at the person; the banner's state is the
+   * answer to "is it back?".
+   */
+  const reconnect = useCallback(async () => {
+    if (await probeConnection()) await refresh();
+  }, [probeConnection, refresh]);
+
   const whatsapp = realtime.whatsapp;
   const bridgeDown = whatsapp !== null && whatsapp.state !== "connected";
   const accountError = accounts.find((account) => account.status === "error");
@@ -482,6 +502,8 @@ export default function ChatListScreen() {
           style={styles.searchButton}
         />
       </View>
+
+      {offline ? <OfflineBanner style={styles.offlineBanner} /> : null}
 
       <ScrollView
         horizontal
@@ -576,7 +598,28 @@ export default function ChatListScreen() {
   );
 
   const empty = () => {
+    /*
+     * Offline, an empty list is only a statement about the cache. It must not
+     * borrow "No conversations yet." from the online empty state: the account
+     * may be full and this device simply has not stored anything from it.
+     */
+    const offlineEmpty = offlineEmptyCopy();
+    const offlineBlank = () => (
+      <View style={styles.emptyWrap}>
+        <EmptyState
+          title={offlineEmpty.title}
+          body={offlineEmpty.body}
+          action={
+            <Button variant="outline" onPress={() => void reconnect()} loading={refreshing}>
+              {t("common.tryAgain")}
+            </Button>
+          }
+        />
+      </View>
+    );
+
     if (rows === undefined) {
+      if (offline) return offlineBlank();
       if (realtime.phase === "offline" || reloadToken > 0) {
         return (
           <View style={styles.emptyWrap}>
@@ -599,6 +642,7 @@ export default function ChatListScreen() {
     }
 
     if (rows.length === 0) {
+      if (offline) return offlineBlank();
       return (
         <EmptyState
           title={t("chat.noChatsTitle")}
@@ -670,7 +714,7 @@ export default function ChatListScreen() {
           </Notice>
         </View>
       ) : null}
-      {refreshError && rows !== undefined ? (
+      {refreshError && rows !== undefined && !offline ? (
         <View style={styles.inlineError}>
           <Notice tone="danger">{refreshError}</Notice>
         </View>
@@ -926,6 +970,7 @@ const styles = StyleSheet.create({
   },
   searchButton: { width: 36, height: 36 },
   bridgeNotice: { paddingHorizontal: 16, paddingTop: 8 },
+  offlineBanner: { paddingHorizontal: 16, paddingTop: 8 },
   filters: {
     flexDirection: "row",
     gap: 8,
@@ -952,19 +997,6 @@ const styles = StyleSheet.create({
   },
   filterLabel: { fontSize: 14, lineHeight: 18 },
   filterActive: { backgroundColor: colors.signal },
-  fab: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: colors.signal,
-    alignItems: "center",
-    justifyContent: "center",
-    elevation: 4,
-    shadowColor: "#000",
-    shadowOpacity: 0.35,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 4 },
-  },
   separator: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: colors.rule,
