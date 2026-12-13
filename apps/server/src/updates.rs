@@ -14,10 +14,7 @@
 //! Files live under `DOWNLOAD_DIR/ota/<runtime>/<platform>/`: `manifest.json`
 //! plus the exported bundle and assets. `scripts/publish-ota.mjs` writes them.
 
-use std::{
-    io,
-    path::Path,
-};
+use std::{io, path::Path};
 
 use axum::{
     body::Body,

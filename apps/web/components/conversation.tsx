@@ -465,12 +465,12 @@ export function Conversation({
                         key={group.key}
                         className={
                           outgoing
-                            ? "my-2 border-l-2 border-edge bg-wash px-3 py-1.5"
-                            : "my-2 px-0.5 py-1.5"
+                            ? "msg-group msg-group-out my-2 border-l-2 border-edge bg-wash px-3 py-1.5"
+                            : "msg-group msg-group-in my-2 px-0.5 py-1.5"
                         }
                       >
-                        <div className="mb-0.5 flex items-baseline gap-2 text-2xs text-moss">
-                          <span className="font-medium text-ink">
+                        <div className="msg-meta mb-0.5 flex items-baseline gap-2 text-2xs text-moss">
+                          <span className="msg-sender font-medium text-ink">
                             {senderName(group.messages[0] ?? group.messages[lastIndex]!, chat)}
                           </span>
                           <time dateTime={group.timestamp}>

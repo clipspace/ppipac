@@ -68,6 +68,8 @@ import type {
   AccountLoginResult,
   AccountLoginVerifyRequest,
   AccountPatch,
+  AccountQrStart,
+  AccountQrStatus,
   AccountsResponse,
   BootstrapPayload,
   BetaChat,
@@ -179,6 +181,53 @@ function normalizeLoginResult(raw: unknown): AccountLoginResult {
   const state = typeof record?.state === "string" ? record.state : "";
   if (!state) {
     throw new ApiError(500, "invalid_response", "Login response was invalid");
+  }
+  const detail =
+    typeof record?.detail === "string" && record.detail.trim()
+      ? record.detail
+      : null;
+  return { state, detail };
+}
+
+/**
+ * Parse `POST /login/qr`. The bridge may answer with `state: "error"` and a
+ * `detail` instead of a code (Discord refused, bridge shutting down), so a
+ * missing QR is reported to the sheet rather than thrown: the person sees the
+ * reason instead of a generic failure. `expires_in` is optional; 0 means the
+ * screen shows the code without a countdown.
+ */
+function normalizeQrStart(raw: unknown): AccountQrStart {
+  const record =
+    raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+  const qr = typeof record?.qr === "string" && record.qr.trim() ? record.qr.trim() : null;
+  const seconds = record?.expires_in ?? record?.expiresIn;
+  const state =
+    typeof record?.state === "string" && record.state
+      ? record.state
+      : qr
+        ? "pending"
+        : "error";
+  return {
+    state,
+    qr,
+    expires_in:
+      typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0
+        ? seconds
+        : 0,
+    detail:
+      typeof record?.detail === "string" && record.detail.trim()
+        ? record.detail
+        : null,
+  };
+}
+
+/** Parse `GET /login/qr`; beta.ts turns the state into a UI phase. */
+function normalizeQrStatus(raw: unknown): AccountQrStatus {
+  const record =
+    raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+  const state = typeof record?.state === "string" ? record.state : "";
+  if (!state) {
+    throw new ApiError(500, "invalid_response", "The QR status was empty");
   }
   const detail =
     typeof record?.detail === "string" && record.detail.trim()
@@ -357,6 +406,15 @@ export const api = {
 
   openDirectChat: (username: string): Promise<Chat> =>
     guarded(() => requireClient().post<Chat>(`${API}/chats/direct`, { username })),
+
+  /**
+   * Open the caller's 1:1 room with clip pal.
+   *
+   * The server owns the assistant account, so this is a normal direct chat:
+   * the inbox shows it beside people and the id is pushed like any other.
+   */
+  openAssistantChat: (): Promise<Chat> =>
+    guarded(() => requireClient().post<Chat>(`${API}/assistant/chat`)),
 
   updateChat: (
     chatId: string,
@@ -844,6 +902,31 @@ export const api = {
       ),
     );
     return normalizeLoginResult(raw);
+  },
+
+  /**
+   * Start a QR sign-in (Discord's remote auth). The account must exist first;
+   * the QR is created for that account, not for a person. Sources without a QR
+   * flow answer 409 instead of a code.
+   */
+  startAccountLoginQr: async (id: string): Promise<AccountQrStart> => {
+    const raw = await guarded(() =>
+      requireClient().post<unknown>(
+        `${API}/accounts/${encodeURIComponent(id)}/login/qr`,
+        {},
+      ),
+    );
+    return normalizeQrStart(raw);
+  },
+
+  /** Poll a pending QR sign-in. Cheap by design; the sheet calls it every 2 s. */
+  accountLoginQr: async (id: string): Promise<AccountQrStatus> => {
+    const raw = await guarded(() =>
+      requireClient().get<unknown>(
+        `${API}/accounts/${encodeURIComponent(id)}/login/qr`,
+      ),
+    );
+    return normalizeQrStatus(raw);
   },
 
   /* ------------------------------------------------------- polls/threads */

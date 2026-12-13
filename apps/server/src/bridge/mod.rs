@@ -115,6 +115,26 @@ pub struct AccountLoginResult {
     pub credentials: Option<Value>,
 }
 
+/// `POST /accounts/{id}/login/qr` body. The bridge only mints a code for the
+/// source it is told; the server has already checked the account is Discord.
+#[derive(Debug, Clone, Serialize)]
+pub struct AccountLoginQrStartRequest {
+    pub source: String,
+}
+
+/// Bridge response for the first QR call: the exact `https://discord.com/ra/…`
+/// string to render plus the lifetime of the code.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AccountLoginQrStartResult {
+    pub state: String,
+    #[serde(default)]
+    pub qr: Option<String>,
+    #[serde(default)]
+    pub expires_in: Option<u64>,
+    #[serde(default)]
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AccountSendRequest {
     pub remote_id: String,
@@ -205,6 +225,16 @@ struct ReadRequest<'a> {
 struct TypingRequest<'a> {
     remote_id: &'a str,
     is_typing: bool,
+}
+
+/// The mute route names the conversation `chat_id` because that is the shared
+/// bridge contract; for WhatsApp it is the remote JID.
+#[derive(Debug, Serialize)]
+struct MuteRequest<'a> {
+    chat_id: &'a str,
+    muted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seconds: Option<u64>,
 }
 
 /// Shared-secret HTTP client. The bridge binds loopback only and expects
@@ -400,6 +430,26 @@ impl BridgeClient {
         .await
     }
 
+    /// Mute or unmute a chat on the network. `seconds` is the duration; `None`
+    /// leaves the bridge's own default for "until I say otherwise".
+    pub async fn mute(
+        &self,
+        user_id: Uuid,
+        remote_id: &str,
+        muted: bool,
+        seconds: Option<u64>,
+    ) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.session_path(user_id, "chats/mute"),
+            &MuteRequest {
+                chat_id: remote_id,
+                muted,
+                seconds,
+            },
+        )
+        .await
+    }
+
     /* --------------------------------------------------------------------- */
     /* Multi-account routes (`/accounts/:accountId/...`)                     */
     /* --------------------------------------------------------------------- */
@@ -497,6 +547,25 @@ impl BridgeClient {
             &TypingRequest {
                 remote_id,
                 is_typing,
+            },
+        )
+        .await
+    }
+
+    /// Account-scoped mute, mirroring the other `/accounts/:id/...` commands.
+    pub async fn mute_account(
+        &self,
+        account_id: Uuid,
+        remote_id: &str,
+        muted: bool,
+        seconds: Option<u64>,
+    ) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.account_path(account_id, "chats/mute"),
+            &MuteRequest {
+                chat_id: remote_id,
+                muted,
+                seconds,
             },
         )
         .await
@@ -603,6 +672,24 @@ impl BridgeClient {
     ) -> Result<AccountLoginResult, BridgeError> {
         self.post_structured(&self.account_path(account_id, "login/verify"), request)
             .await
+    }
+
+    pub async fn login_qr_start_account(
+        &self,
+        account_id: Uuid,
+        request: &AccountLoginQrStartRequest,
+    ) -> Result<AccountLoginQrStartResult, BridgeError> {
+        self.post_structured(&self.account_path(account_id, "login/qr"), request)
+            .await
+    }
+
+    /// Poll the QR handshake. The bridge answers 200 in every state, so a
+    /// failure to sign in is reported in the payload rather than as an error.
+    pub async fn login_qr_status_account(
+        &self,
+        account_id: Uuid,
+    ) -> Result<AccountLoginResult, BridgeError> {
+        self.get(&self.account_path(account_id, "login/qr")).await
     }
 
     fn session_path(&self, user_id: Uuid, action: &str) -> String {

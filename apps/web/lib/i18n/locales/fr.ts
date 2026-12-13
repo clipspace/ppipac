@@ -373,4 +373,102 @@ export const fr: Record<TranslationKey, string> = {
   "connections.login.retry": "Envoyer un nouveau code",
   "connections.login.cancel": "Annuler la connexion",
   "connections.login.abandoned": "Compte enregistré. La connexion n'a pas été terminée ; reconnectez-vous quand vous voulez.",
+
+  "appearance.modeLabel": "Mode de couleur",
+  "appearance.scheme": "Clair ou sombre",
+  "appearance.dark": "Sombre",
+  "appearance.light": "Clair",
+  "appearance.disclaimer":
+    "Des études de couleur d'autres applications de bureau. ppipac n'est affilié à aucune d'elles et n'utilise ni leur logo, ni leurs icônes, ni leur marque.",
+  "appearance.note.ppipac": "Vert course, crème et laiton. Le style maison.",
+  "appearance.note.whatsapp":
+    "Fond bleu-vert profond, bulles vertes. D'après WhatsApp Desktop.",
+  "appearance.note.beeper":
+    "Gris neutres, un accent bleu, lignes compactes. D'après Beeper Desktop.",
+  "appearance.note.instagram":
+    "Blanc ou noir, bulles grises et bleues. D'après les messages privés d'Instagram sur ordinateur.",
+
+  "settings.appearance.title": "Apparence",
+  "settings.appearance.lede":
+    "Un mode de couleur pour toute l'interface : barre latérale, listes, bulles, saisie. Enregistré dans ce navigateur avant le premier rendu, donc sans clignotement.",
+  "settings.sound.title": "Son",
+  "settings.sound.lede":
+    "ppipac peut jouer un bref bip lorsqu'un message arrive dans une autre conversation alors que l'application est ouverte.",
+  "settings.sound.toggle": "Jouer un son pour les notifications",
+  "settings.sound.hint":
+    "Les conversations en sourdine et « Me notifier pour » s'appliquent toujours. Vos propres messages et la conversation ouverte restent silencieux.",
+  "settings.sound.preview": "Écouter",
+
+  "poll.multipleChoice": "Plusieurs réponses",
+  "poll.singleChoice": "Une réponse",
+  "poll.votesOne": "{count} voix",
+  "poll.votesMany": "{count} voix",
+  "poll.anonymous": "Anonyme",
+  "poll.closes": "Ferme {time}",
+  "poll.soon": "bientôt",
+  "poll.statusClosed": "Fermé",
+  "poll.statusExpired": "Expiré",
+  "poll.statusNative": "Sondage natif",
+  "poll.statusLocal": "Sondage local",
+  "poll.options": "Options du sondage",
+  "poll.anonymousVotes": "Votes anonymes",
+  "poll.andMore": "et {count} de plus",
+  "poll.voted": "Vous avez voté. Un second vote n'est pas accepté.",
+  "poll.yourVote": "Votre vote",
+  "poll.resultsOnly": "Résultats uniquement",
+  "poll.vote": "Voter",
+  "poll.recording": "Enregistrement du vote…",
+  "poll.close": "Fermer le sondage",
+  "poll.closing": "Fermeture…",
+  "poll.closed": "Le vote est fermé.",
+  "poll.countsPartial": "votes de cet appareil",
+  "poll.hintClosed":
+    "Ce sondage est fermé. Les totaux restent dans la conversation.",
+  "poll.hintExpired":
+    "Ce sondage a expiré. Les totaux restent dans la conversation.",
+  "poll.hintNative":
+    "Ce sondage vit sur {source}. Le vote fonctionne d'ici et est envoyé comme votre compte associé.",
+  "poll.hintNativeReadOnly":
+    "Ce sondage vit sur {source}. Le vote se fait là-bas ; ppipac affiche les totaux reçus.",
+  "poll.hintLocal":
+    "Ceci est un sondage local. ppipac compte les votes sur votre serveur et publie le résultat dans la conversation.",
+  "poll.voteFailed": "Le vote n'a pas été enregistré. Réessayez.",
+  "poll.closeFailed": "Le sondage n'a pas été fermé. Réessayez.",
+  "poll.closeTitle": "Fermer ce sondage ?",
+  "poll.closeDescription":
+    "Aucun autre vote n'est accepté. Les totaux restent dans la conversation.",
+  "poll.closeNativeNote":
+    "ppipac demande à {source} de fermer le sondage lorsque l'API le permet. Si le réseau refuse, le sondage reste ouvert.",
+  "poll.closeLocalNote":
+    "Le sondage local se ferme et son résultat est publié dans la conversation comme un message normal.",
+
+  "pollComposer.title": "Créer un sondage",
+  "pollComposer.create": "Créer le sondage",
+  "pollComposer.creating": "Création du sondage…",
+  "pollComposer.question": "Question",
+  "pollComposer.questionHint":
+    "Une phrase. Tout le monde dans la conversation la voit.",
+  "pollComposer.questionPlaceholder": "Où se retrouve-t-on ?",
+  "pollComposer.options": "Options ({count}/{max})",
+  "pollComposer.option": "Option {number}",
+  "pollComposer.removeOption": "Supprimer l'option {number}",
+  "pollComposer.addOption": "Ajouter une option",
+  "pollComposer.limits":
+    "Au moins {min}, au plus {max}. Les options en double sont refusées.",
+  "pollComposer.multiple": "Autoriser plusieurs choix",
+  "pollComposer.multipleHint": "Chaque votant peut choisir plusieurs options.",
+  "pollComposer.anonymous": "Votes anonymes",
+  "pollComposer.anonymousHint": "Les totaux sont affichés ; pas les noms.",
+  "pollComposer.closes": "Ferme",
+  "pollComposer.closesHint":
+    "Laissez vide pour que le sondage reste ouvert jusqu'à ce que quelqu'un le ferme.",
+  "pollComposer.nativeKindDetail":
+    "Le sondage vit sur {source}. Les votes passent par le réseau et y sont comptés.",
+  "pollComposer.localKindDetail":
+    "Cette source n'a pas d'API de sondage. ppipac stocke le sondage sur votre serveur et y compte les votes.",
+  "pollComposer.nativeNote":
+    "Ce sondage est créé sur {source}. Le vote fonctionne d'ici, même après l'envoi.",
+  "pollComposer.localNote":
+    "ppipac conserve le sondage sur votre serveur et publie un résumé lisible dans la conversation.",
+  "pollComposer.createFailed": "Le sondage n'a pas été créé.",
 };

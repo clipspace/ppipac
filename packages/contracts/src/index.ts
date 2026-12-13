@@ -602,6 +602,13 @@ export interface Chat {
   unread_count: number;
   archived: boolean;
   muted: boolean;
+  /**
+   * The network's (WhatsApp) mute instant, or null when it has none. Separate
+   * from `muted` on purpose: ppipac's own mute is the boolean above and the
+   * bridge only ever writes this, so a sync from the phone cannot clear a mute
+   * set here. `muted` is the effective mute of the two.
+   */
+  muted_until?: string | null;
   /** Where the chat originated; `local` is a server-local room. */
   source: ChatSource;
   /** Bridge account that owns the chat; null for legacy and local chats. */
@@ -865,6 +872,12 @@ export interface Poll {
   native: boolean;
   votes: PollVote[];
   totals: PollTotal[];
+  /**
+   * True when `totals` only cover votes this device has seen (native WhatsApp):
+   * votes cast while the bridge was offline are unrecoverable. False or absent
+   * means the tally is complete; local polls are always complete.
+   */
+  counts_partial?: boolean;
 }
 
 export interface PollCreateRequest {

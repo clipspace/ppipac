@@ -24,7 +24,7 @@ import {
   messageSnippet,
 } from "@/lib/format";
 import { tapLight } from "@/lib/haptics";
-import { bubble, colors, fonts } from "@/lib/theme";
+import { bubble, bubbleTint, colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { Icon } from "./ui/icons";
 import { TextButton } from "./ui/button";
@@ -41,6 +41,8 @@ interface MessageRowProps {
   showTime: boolean;
   /** 1:1 chats never repeat a name; only groups label the sender. */
   direct?: boolean;
+  /** Token (`880…`) to display name, so group mentions read `@Anna`. */
+  mentionNames?: ReadonlyMap<string, string>;
   replyMessage: BetaMessage | null;
   capabilities: Capabilities;
   source: ChatSource;
@@ -55,12 +57,18 @@ interface MessageRowProps {
   onViewed: (message: BetaMessage) => void;
   onReveal: (message: BetaMessage) => void;
   onOpenThread?: (message: BetaMessage) => void;
-  onVotePoll?: (message: BetaMessage, optionIds: string[]) => void;
+  onVotePoll?: (
+    message: BetaMessage,
+    optionIds: string[],
+  ) => void | Promise<void>;
   onClosePoll?: (message: BetaMessage) => void;
   onToggleReaction?: (message: BetaMessage, emoji: string) => void;
 }
 
 const QUICK_REACTION_EMOJI = "❤️";
+
+/** One builder for every fresh bubble: a new one per render is a new prop identity. */
+const FRESH_BUBBLE_ENTRANCE = FadeIn.duration(180);
 
 function ReplyAction({ progress }: { progress: SharedValue<number> }) {
   const style = useAnimatedStyle(() => ({
@@ -87,6 +95,7 @@ export const MessageRow = memo(function MessageRow({
   showMeta,
   showTime,
   direct = false,
+  mentionNames,
   replyMessage,
   capabilities,
   source,
@@ -192,6 +201,11 @@ export const MessageRow = memo(function MessageRow({
   // so a stack reads as one block.
   const tail = showTime;
   const timeInside = showTime || message.status === "failed";
+  // Reaction chips hang over the bubble's bottom edge. A text bubble reserves a
+  // band for them so the last line and the time keep their distance; media and
+  // stickers without a time row let the chip sit on their own art instead.
+  const reserveChipBand =
+    message.reactions.length > 0 && (!hasMedia || timeInside);
 
   const body = (
     <Pressable
@@ -300,6 +314,9 @@ export const MessageRow = memo(function MessageRow({
               tail ? (outgoing ? styles.tailOut : styles.tailIn) : null,
               hasMedia ? styles.bubbleMedia : null,
               bareSticker ? styles.bubbleSticker : null,
+              // Chips hang over the bottom edge, so the time needs breathing
+              // room above them to never share that band.
+              reserveChipBand ? styles.bubbleWithReactions : null,
             ]}
           >
           {message.reply_to ? (
@@ -388,7 +405,7 @@ export const MessageRow = memo(function MessageRow({
             </AppText>
           ) : message.text && !showPoll ? (
             <AppText variant="reading" style={styles.text}>
-              {linkify(message.text).map((part, index) =>
+              {linkify(message.text, mentionNames).map((part, index) =>
                 part.type === "link" ? (
                   <AppText
                     key={`${part.value}-${index}`}
@@ -431,39 +448,6 @@ export const MessageRow = memo(function MessageRow({
               onVote={(optionIds) => onVotePoll?.(message, optionIds)}
               onClose={() => onClosePoll?.(message)}
             />
-          ) : null}
-
-          {message.reactions.length > 0 ? (
-            <View style={styles.reactions}>
-              {groupReactions(message.reactions, userId).map((group) => {
-                const interactive =
-                  supports(capabilities, "reactions") && Boolean(onToggleReaction);
-                return (
-                  <Pressable
-                    key={group.emoji}
-                    disabled={!interactive}
-                    onPress={() => onToggleReaction?.(message, group.emoji)}
-                    accessibilityRole={interactive ? "button" : "text"}
-                    accessibilityLabel={`${group.emoji} ${group.count}${
-                      group.names.length > 0 ? ` from ${group.names.join(", ")}` : ""
-                    }`}
-                    accessibilityHint={
-                      interactive ? "Adds or removes your reaction" : undefined
-                    }
-                    style={({ pressed }) => [
-                      styles.reaction,
-                      group.mine ? styles.reactionMine : null,
-                      pressed && interactive ? { opacity: 0.7 } : null,
-                    ]}
-                  >
-                    <AppText style={styles.reactionEmoji}>{group.emoji}</AppText>
-                    <AppText variant="micro" color={colors.mutedStrong}>
-                      {group.count}
-                    </AppText>
-                  </Pressable>
-                );
-              })}
-            </View>
           ) : null}
 
           {!supports(capabilities, "reactions") ? (
@@ -547,6 +531,39 @@ export const MessageRow = memo(function MessageRow({
           ) : null}
         </View>
         </Pressable>
+
+        {message.reactions.length > 0 ? (
+          <View style={styles.reactions}>
+            {groupReactions(message.reactions, userId).map((group) => {
+              const interactive =
+                supports(capabilities, "reactions") && Boolean(onToggleReaction);
+              return (
+                <Pressable
+                  key={group.emoji}
+                  disabled={!interactive}
+                  onPress={() => onToggleReaction?.(message, group.emoji)}
+                  accessibilityRole={interactive ? "button" : "text"}
+                  accessibilityLabel={`${group.emoji} ${group.count}${
+                    group.names.length > 0 ? ` from ${group.names.join(", ")}` : ""
+                  }`}
+                  accessibilityHint={
+                    interactive ? "Adds or removes your reaction" : undefined
+                  }
+                  style={({ pressed }) => [
+                    styles.reaction,
+                    group.mine ? styles.reactionMine : null,
+                    pressed && interactive ? { opacity: 0.7 } : null,
+                  ]}
+                >
+                  <AppText style={styles.reactionEmoji}>{group.emoji}</AppText>
+                  <AppText variant="micro" color={colors.mutedStrong}>
+                    {group.count}
+                  </AppText>
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
         </View>
       </View>
     </Pressable>
@@ -554,7 +571,7 @@ export const MessageRow = memo(function MessageRow({
 
   return (
     <Animated.View
-      entering={fresh && !reduced ? FadeIn.duration(180) : undefined}
+      entering={fresh && !reduced ? FRESH_BUBBLE_ENTRANCE : undefined}
     >
       <Animated.View style={appearStyle}>
         <ReanimatedSwipeable
@@ -608,17 +625,20 @@ const styles = StyleSheet.create({
   columnIn: { alignItems: "flex-start" },
   highlighted: {
     backgroundColor: colors.highlight,
-    borderRadius: 12,
+    borderRadius: bubble.radius,
   },
   bubble: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
     borderRadius: bubble.radius,
     minWidth: 56,
     gap: 3,
   },
-  bubbleIn: { backgroundColor: colors.bubbleIn },
-  bubbleOut: { backgroundColor: colors.bubbleOut },
+  bubbleIn: { backgroundColor: colors.raised },
+  bubbleOut: { backgroundColor: bubbleTint },
+  // A chip hangs 12 pt over the bottom edge; lifting the time out of that band
+  // keeps the two from ever touching, however narrow the bubble is.
+  bubbleWithReactions: { paddingBottom: 16 },
   bubbleMedia: { padding: 4, overflow: "hidden" },
   // Stickers sit directly on the chat background, like WhatsApp.
   bubbleSticker: {
@@ -649,12 +669,13 @@ const styles = StyleSheet.create({
   tailOut: { borderBottomRightRadius: bubble.tail },
   sender: {
     fontFamily: fonts.uiSemibold,
-    marginLeft: 12,
-    marginBottom: 3,
+    marginLeft: 11,
+    marginBottom: 2,
   },
-  text: { color: colors.text, paddingHorizontal: 0 },
-  link: { textDecorationLine: "underline" },
-  mention: { fontFamily: fonts.readingMedium },
+  /** Message body reads on a tighter line box than the default reading style. */
+  text: { color: colors.text, lineHeight: 22 },
+  link: { textDecorationLine: "underline", lineHeight: 22 },
+  mention: { fontFamily: fonts.readingMedium, lineHeight: 22 },
   timeRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -681,11 +702,14 @@ const styles = StyleSheet.create({
   },
   replyAuthor: { fontFamily: fonts.uiSemibold },
   deleted: { gap: 6, paddingVertical: 2 },
+  // The chip hangs below the bubble, over its bottom edge like WhatsApp, so it
+  // lands in the same place for incoming and outgoing rows (the column already
+  // aligns its children to the bubble's leading edge).
   reactions: {
     flexDirection: "row",
     flexWrap: "wrap",
     gap: 4,
-    marginTop: 3,
+    marginTop: -12,
   },
   reaction: {
     flexDirection: "row",

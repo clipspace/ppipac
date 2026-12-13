@@ -1,7 +1,12 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { describe, expect, it } from "vitest";
 
-import { buildConversationItems } from "./conversation";
+import {
+  buildConversationItems,
+  isNearInvertedTop,
+  OLDER_LOAD_GAP_MS,
+  planOlderPageLoad,
+} from "./conversation";
 import type { BetaMessage } from "./types";
 
 function message(
@@ -110,5 +115,75 @@ describe("buildConversationItems", () => {
     );
     expect(new Set(after.map((item) => item.key)).size).toBe(after.length);
     expect(after.filter((item) => item.kind === "day")).toHaveLength(1);
+  });
+});
+
+describe("isNearInvertedTop", () => {
+  /** An inverted list: offset 0 is the newest message, max offset is the top. */
+  const metrics = { offset: 0, contentHeight: 6_000, visibleLength: 800 };
+
+  it("is true only near the maximum offset", () => {
+    // 6000 - 0.5 * 800 = 5600, so the reader has to be past offset 4800.
+    expect(isNearInvertedTop({ ...metrics, offset: 4_800 })).toBe(true);
+    expect(isNearInvertedTop({ ...metrics, offset: 4_799 })).toBe(false);
+    expect(isNearInvertedTop({ ...metrics, offset: 0 })).toBe(false);
+  });
+
+  it("trusts the list when the geometry is not measured yet", () => {
+    expect(isNearInvertedTop({ offset: 0, contentHeight: 0, visibleLength: 800 })).toBe(true);
+    expect(isNearInvertedTop({ offset: 0, contentHeight: 6_000, visibleLength: 0 })).toBe(true);
+  });
+});
+
+describe("planOlderPageLoad", () => {
+  const ready = {
+    hasMore: true,
+    fetching: false,
+    nearTop: true,
+    lastCallAt: 0,
+    now: 10_000,
+  };
+
+  it("loads when the reader is at the top and no page is in flight", () => {
+    expect(planOlderPageLoad(ready)).toEqual({ load: true, retryInMs: 0 });
+  });
+
+  it("never loads twice for one page", () => {
+    expect(planOlderPageLoad({ ...ready, fetching: true })).toEqual({
+      load: false,
+      retryInMs: 0,
+    });
+  });
+
+  it("does not load when the reader is away from the top of an inverted list", () => {
+    // This is the reversal case: FlashList re-arms onEndReached whenever the data
+    // array is replaced, and a flick back down must not start a page load.
+    expect(planOlderPageLoad({ ...ready, nearTop: false })).toEqual({
+      load: false,
+      retryInMs: 0,
+    });
+  });
+
+  it("does nothing at the start of the history", () => {
+    expect(planOlderPageLoad({ ...ready, hasMore: false })).toEqual({
+      load: false,
+      retryInMs: 0,
+    });
+  });
+
+  it("asks for one retry, not a dropped page, inside the cooldown", () => {
+    const plan = planOlderPageLoad({
+      ...ready,
+      lastCallAt: ready.now - 100,
+    });
+    expect(plan).toEqual({ load: false, retryInMs: OLDER_LOAD_GAP_MS - 100 });
+    expect(plan.retryInMs).toBeGreaterThan(0);
+    expect(plan.retryInMs).toBeLessThanOrEqual(OLDER_LOAD_GAP_MS);
+  });
+
+  it("loads again once the cooldown has passed", () => {
+    expect(
+      planOlderPageLoad({ ...ready, lastCallAt: ready.now - OLDER_LOAD_GAP_MS }),
+    ).toEqual({ load: true, retryInMs: 0 });
   });
 });

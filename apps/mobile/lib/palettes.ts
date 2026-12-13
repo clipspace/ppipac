@@ -6,11 +6,35 @@
  * cannot be swapped under a running JS bundle without stale styles. The chosen
  * id is stored synchronously and the app reloads once; that keeps every screen
  * consistent instead of half-recoloured.
+ *
+ * A palette carries two kinds of token:
+ *
+ * - the original semantic set (`ground`, `surface`, `accent`, …), unchanged;
+ * - the surface/ink set the light schemes need (`wall`, `list`, `scheme`,
+ *   `bubbleInText`, `bubbleOutText`, `tintSoft`, …). Those exist because the
+ *   first five palettes were dark-only and white-alpha rules disappear on a
+ *   light wall.
+ *
+ * Values are approximations of real clients, checked for contrast; the
+ * appearance modes in `appearance.ts` pin the palette they need.
  */
 
 import { File, Paths } from "expo-file-system";
 
-export type PaletteId = "graphite" | "moss" | "cobalt" | "violet" | "clay";
+export type PaletteId =
+  | "graphite"
+  | "moss"
+  | "cobalt"
+  | "violet"
+  | "clay"
+  /* Palettes the appearance modes pin (see `appearance.ts`). */
+  | "whatsapp-day"
+  | "whatsapp-night"
+  | "beeper"
+  | "instagram-day"
+  | "instagram-night";
+
+export type PaletteScheme = "light" | "dark";
 
 export interface PaletteColors {
   ground: string;
@@ -32,13 +56,83 @@ export interface PaletteColors {
   success: string;
   scrim: string;
   highlight: string;
+  /** Bubble ink: body text is not always `text` (e.g. dark ink on #3797F0). */
+  bubbleInText: string;
+  bubbleOutText: string;
+  /** Chat wall and inbox list are different surfaces; `ground` cannot be both. */
+  wall: string;
+  list: string;
+  /** Skeleton bars; `rule` is a hairline, not a fill. */
+  skeleton: string;
+  /** Readable link ink inside a bubble. */
+  link: string;
+  /** Timestamp and meta ink inside a bubble. */
+  meta: string;
+  /**
+   * Outgoing-bubble variants. Only palettes whose outgoing bubble is a
+   * saturated fill (Instagram's #3797F0) need them; the rest reuse `link`.
+   */
+  linkOut?: string;
+  metaOut?: string;
+  /** 6 % pressed/placeholder fill; white on dark, black on light. */
+  tintSoft: string;
+  /** 92 % disc behind controls drawn on top of media. */
+  tintSolid: string;
+  /** Progress-bar sheen. */
+  sheen: string;
+  /** Accent wash, stronger step (the "mine" reaction chip). */
+  highlightStrong: string;
 }
 
 export interface Palette {
   id: PaletteId;
   name: string;
   note: string;
+  scheme: PaletteScheme;
   colors: PaletteColors;
+}
+
+/**
+ * Stable sender colours, as in WhatsApp: the key is the remote id, so renaming
+ * a contact does not change the colour. The dark set doubles as avatar fills;
+ * the light set is a second, darker array because a pastel used as *text* on a
+ * light wall is 1.6–2.0:1. Measured 4.3–6.2:1 on #EFEAE2.
+ */
+export const SENDER_NAME_COLORS: Record<PaletteScheme, readonly string[]> = {
+  dark: [
+    "#E4B363",
+    "#8FBF9F",
+    "#88AEDB",
+    "#C29AD6",
+    "#DF9A9A",
+    "#76C7BE",
+    "#CBB07A",
+    "#A3A0DE",
+  ],
+  light: [
+    "#0B6E51",
+    "#9C3D8F",
+    "#0E5E9B",
+    "#7A4E2D",
+    "#A03D3D",
+    "#2F6B4F",
+    "#5C4B8A",
+    "#8A5A16",
+  ],
+};
+
+/**
+ * The same FNV-1a hash `colorForKey` uses in `format.ts`, but scheme-aware.
+ * Kept here so a light wall gets dark sender ink without touching that file.
+ */
+export function senderNameColor(key: string, scheme: PaletteScheme): string {
+  const palette = SENDER_NAME_COLORS[scheme];
+  let hash = 2_166_136_261;
+  for (let index = 0; index < key.length; index += 1) {
+    hash ^= key.charCodeAt(index);
+    hash = Math.imul(hash, 16_777_619);
+  }
+  return palette[(hash >>> 0) % palette.length] ?? (palette[0] as string);
 }
 
 export const PALETTES: Palette[] = [
@@ -46,6 +140,7 @@ export const PALETTES: Palette[] = [
     id: "graphite",
     name: "Graphite",
     note: "Warm black and brass",
+    scheme: "dark",
     colors: {
       ground: "#141312",
       sunk: "#0E0D0C",
@@ -66,12 +161,24 @@ export const PALETTES: Palette[] = [
       success: "#93C0A3",
       scrim: "rgba(11,10,9,0.72)",
       highlight: "#D9A44114",
+      bubbleInText: "#F2EDE4",
+      bubbleOutText: "#F2EDE4",
+      wall: "#141312",
+      list: "#141312",
+      skeleton: "#FFFFFF12",
+      link: "#D9A441",
+      meta: "#BDB6AA",
+      tintSoft: "#FFFFFF0F",
+      tintSolid: "#FFFFFFEB",
+      sheen: "#FFFFFF8C",
+      highlightStrong: "#D9A44166",
     },
   },
   {
     id: "moss",
     name: "Moss",
     note: "Deep green and sage",
+    scheme: "dark",
     colors: {
       ground: "#101512",
       sunk: "#0A0F0C",
@@ -92,12 +199,24 @@ export const PALETTES: Palette[] = [
       success: "#A7D6B4",
       scrim: "rgba(8,12,9,0.74)",
       highlight: "#93C7A114",
+      bubbleInText: "#ECF2E9",
+      bubbleOutText: "#ECF2E9",
+      wall: "#101512",
+      list: "#101512",
+      skeleton: "#FFFFFF12",
+      link: "#93C7A1",
+      meta: "#B8C5BB",
+      tintSoft: "#FFFFFF0F",
+      tintSolid: "#FFFFFFEB",
+      sheen: "#FFFFFF8C",
+      highlightStrong: "#93C7A166",
     },
   },
   {
     id: "cobalt",
     name: "Cobalt",
     note: "Cool slate and blue",
+    scheme: "dark",
     colors: {
       ground: "#0F1218",
       sunk: "#090C11",
@@ -118,12 +237,24 @@ export const PALETTES: Palette[] = [
       success: "#8FC0A8",
       scrim: "rgba(8,10,14,0.74)",
       highlight: "#7FA9E814",
+      bubbleInText: "#E9EDF5",
+      bubbleOutText: "#E9EDF5",
+      wall: "#0F1218",
+      list: "#0F1218",
+      skeleton: "#FFFFFF12",
+      link: "#7FA9E8",
+      meta: "#B8C1CE",
+      tintSoft: "#FFFFFF0F",
+      tintSolid: "#FFFFFFEB",
+      sheen: "#FFFFFF8C",
+      highlightStrong: "#7FA9E866",
     },
   },
   {
     id: "violet",
     name: "Violet",
     note: "Plum and lilac",
+    scheme: "dark",
     colors: {
       ground: "#141019",
       sunk: "#0C0911",
@@ -144,12 +275,24 @@ export const PALETTES: Palette[] = [
       success: "#9DC7AE",
       scrim: "rgba(10,8,13,0.74)",
       highlight: "#B79BE814",
+      bubbleInText: "#EFEAF5",
+      bubbleOutText: "#EFEAF5",
+      wall: "#141019",
+      list: "#141019",
+      skeleton: "#FFFFFF12",
+      link: "#B79BE8",
+      meta: "#C3B9CE",
+      tintSoft: "#FFFFFF0F",
+      tintSolid: "#FFFFFFEB",
+      sheen: "#FFFFFF8C",
+      highlightStrong: "#B79BE866",
     },
   },
   {
     id: "clay",
     name: "Clay",
     note: "Terracotta and ember",
+    scheme: "dark",
     colors: {
       ground: "#17110F",
       sunk: "#0F0B09",
@@ -170,6 +313,221 @@ export const PALETTES: Palette[] = [
       success: "#A6C4A6",
       scrim: "rgba(14,10,8,0.74)",
       highlight: "#E08C6A14",
+      bubbleInText: "#F2EAE4",
+      bubbleOutText: "#F2EAE4",
+      wall: "#17110F",
+      list: "#17110F",
+      skeleton: "#FFFFFF12",
+      link: "#E08C6A",
+      meta: "#C8B7AD",
+      tintSoft: "#FFFFFF0F",
+      tintSolid: "#FFFFFFEB",
+      sheen: "#FFFFFF8C",
+      highlightStrong: "#E08C6A66",
+    },
+  },
+  /**
+   * WhatsApp-like light. Wall #EFEAE2, white incoming, #D9FDD3 outgoing and
+   * the #25D366 / #128C7E greens are the values WhatsApp Web ships. The link
+   * is #00745C rather than the shipped #008069 so one token stays readable on
+   * both the white and the green bubble (5.75:1 / 5.19:1).
+   */
+  {
+    id: "whatsapp-day",
+    name: "WhatsApp Day",
+    note: "Warm wall, white bubbles, green accent",
+    scheme: "light",
+    colors: {
+      ground: "#EFEAE2",
+      sunk: "#E3DCD2",
+      surface: "#FFFFFF",
+      raised: "#F6F3EE",
+      bubbleIn: "#FFFFFF",
+      bubbleOut: "#D9FDD3",
+      text: "#111B21",
+      muted: "#667781",
+      mutedStrong: "#3B4A54",
+      rule: "#0000001F",
+      ruleStrong: "#00000033",
+      edge: "#C8C0B4",
+      accent: "#25D366",
+      accentInk: "#0B141A",
+      accentDim: "#128C7E",
+      danger: "#C0392B",
+      success: "#128C7E",
+      scrim: "rgba(11,20,26,0.45)",
+      highlight: "#25D36614",
+      bubbleInText: "#111B21",
+      bubbleOutText: "#111B21",
+      wall: "#EFEAE2",
+      list: "#FFFFFF",
+      skeleton: "#00000012",
+      link: "#00745C",
+      meta: "#5E6C74",
+      linkOut: "#006E56",
+      tintSoft: "#0000000F",
+      tintSolid: "#FFFFFFEB",
+      sheen: "#FFFFFF8C",
+      highlightStrong: "#25D36666",
+    },
+  },
+  {
+    id: "whatsapp-night",
+    name: "WhatsApp Night",
+    note: "Dark wall, green accent — the WhatsApp look",
+    scheme: "dark",
+    colors: {
+      ground: "#0B141A",
+      sunk: "#060D12",
+      surface: "#111B21",
+      raised: "#202C33",
+      bubbleIn: "#202C33",
+      bubbleOut: "#005C4B",
+      text: "#E9EDEF",
+      muted: "#8696A0",
+      mutedStrong: "#AEBAC1",
+      rule: "#FFFFFF14",
+      ruleStrong: "#FFFFFF29",
+      edge: "#2F3B43",
+      accent: "#00A884",
+      accentInk: "#0B141A",
+      accentDim: "#008069",
+      danger: "#F15C6D",
+      success: "#06CF9C",
+      scrim: "rgba(4,9,12,0.72)",
+      highlight: "#00A8841F",
+      bubbleInText: "#E9EDEF",
+      bubbleOutText: "#E9EDEF",
+      wall: "#0B141A",
+      list: "#111B21",
+      skeleton: "#FFFFFF12",
+      link: "#8FD3F4",
+      meta: "#C6D2D6",
+      tintSoft: "#FFFFFF0F",
+      tintSolid: "#FFFFFFEB",
+      sheen: "#FFFFFF8C",
+      highlightStrong: "#00A88466",
+    },
+  },
+  {
+    id: "beeper",
+    name: "Beeper",
+    note: "Near-black ground, neutral grey bubbles, blue accent",
+    scheme: "dark",
+    colors: {
+      ground: "#1F1F1F",
+      sunk: "#171717",
+      surface: "#262626",
+      raised: "#2E2E2E",
+      bubbleIn: "#2E2E2E",
+      bubbleOut: "#1B6FC0",
+      text: "#E7E7E7",
+      muted: "#9A9A9A",
+      mutedStrong: "#BDBDBD",
+      rule: "#FFFFFF14",
+      ruleStrong: "#FFFFFF29",
+      edge: "#3D3D3D",
+      accent: "#1E88E5",
+      accentInk: "#08131F",
+      accentDim: "#155F9E",
+      danger: "#F0685E",
+      success: "#4CC38A",
+      scrim: "rgba(12,12,12,0.72)",
+      highlight: "#1E88E514",
+      bubbleInText: "#E7E7E7",
+      bubbleOutText: "#FFFFFF",
+      wall: "#1F1F1F",
+      list: "#1F1F1F",
+      skeleton: "#FFFFFF12",
+      link: "#7FB6F2",
+      meta: "#A9A9A9",
+      linkOut: "#E8F1FF",
+      metaOut: "#F0F6FF",
+      tintSoft: "#FFFFFF0F",
+      tintSolid: "#FFFFFFEB",
+      sheen: "#FFFFFF8C",
+      highlightStrong: "#1E88E566",
+    },
+  },
+  {
+    id: "instagram-day",
+    name: "Instagram Day",
+    note: "White ground, grey bubbles, blue replies",
+    scheme: "light",
+    colors: {
+      ground: "#FFFFFF",
+      sunk: "#FAFAFA",
+      surface: "#FFFFFF",
+      raised: "#F5F5F5",
+      bubbleIn: "#EFEFEF",
+      bubbleOut: "#3797F0",
+      text: "#262626",
+      muted: "#8E8E8E",
+      mutedStrong: "#6B6B6B",
+      rule: "#0000001F",
+      ruleStrong: "#00000033",
+      edge: "#DBDBDB",
+      accent: "#D81B60",
+      accentInk: "#FFFFFF",
+      accentDim: "#C13584",
+      danger: "#ED4956",
+      success: "#3FA37A",
+      scrim: "rgba(0,0,0,0.45)",
+      highlight: "#D81B6014",
+      bubbleInText: "#262626",
+      /* The real DM bubble is #3797F0; white on it is 3.07:1. */
+      bubbleOutText: "#0B2540",
+      wall: "#FFFFFF",
+      list: "#FFFFFF",
+      skeleton: "#00000012",
+      link: "#0064B0",
+      meta: "#6B6B6B",
+      linkOut: "#062A4D",
+      metaOut: "#0E2B4A",
+      tintSoft: "#0000000F",
+      tintSolid: "#FFFFFFEB",
+      sheen: "#FFFFFF8C",
+      highlightStrong: "#D81B6066",
+    },
+  },
+  {
+    id: "instagram-night",
+    name: "Instagram Night",
+    note: "Black ground, grey bubbles, blue replies",
+    scheme: "dark",
+    colors: {
+      ground: "#000000",
+      sunk: "#000000",
+      surface: "#121212",
+      raised: "#1A1A1A",
+      bubbleIn: "#262626",
+      bubbleOut: "#3797F0",
+      text: "#F5F5F5",
+      muted: "#A8A8A8",
+      mutedStrong: "#C7C7C7",
+      rule: "#FFFFFF14",
+      ruleStrong: "#FFFFFF29",
+      edge: "#363636",
+      accent: "#D81B60",
+      accentInk: "#FFFFFF",
+      accentDim: "#C13584",
+      danger: "#ED4956",
+      success: "#3FA37A",
+      scrim: "rgba(0,0,0,0.72)",
+      highlight: "#D81B601F",
+      bubbleInText: "#F5F5F5",
+      bubbleOutText: "#0B2540",
+      wall: "#000000",
+      list: "#000000",
+      skeleton: "#FFFFFF12",
+      link: "#7BB8F5",
+      meta: "#A8A8A8",
+      linkOut: "#062A4D",
+      metaOut: "#0E2B4A",
+      tintSoft: "#FFFFFF0F",
+      tintSolid: "#FFFFFFEB",
+      sheen: "#FFFFFF8C",
+      highlightStrong: "#D81B6066",
     },
   },
 ];
@@ -217,11 +575,10 @@ export function paletteById(id: PaletteId): Palette {
 }
 
 /**
- * Persist the choice and restart the JS bundle. Styles are created once per
- * module, so a reload is the only way to repaint every screen consistently.
+ * Restart the JS bundle so baked styles pick up a stored choice.
+ * `expo-updates` works in a release build; the dev client reloads instead.
  */
-export function applyPalette(id: PaletteId): void {
-  writePaletteId(id);
+export function reloadBundle(): void {
   void import("expo-updates")
     .then((Updates) => Updates.reloadAsync())
     .catch(() => {
@@ -231,4 +588,13 @@ export function applyPalette(id: PaletteId): void {
         })
         .catch(() => {});
     });
+}
+
+/**
+ * Persist the choice and restart the JS bundle. Styles are created once per
+ * module, so a reload is the only way to repaint every screen consistently.
+ */
+export function applyPalette(id: PaletteId): void {
+  writePaletteId(id);
+  reloadBundle();
 }

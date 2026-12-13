@@ -1,57 +1,48 @@
-import { useCallback, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ActivityIndicator, StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
 
-import { AddApps } from "@/components/add-apps";
-import { DirectSheet } from "@/components/direct-sheet";
 import { AppText } from "@/components/ui/app-text";
-import { IconButton, TextButton } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icons";
+import { Button, IconButton } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
-import { PressableScale } from "@/components/ui/pressable-scale";
-import { Reveal } from "@/components/ui/reveal";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
-import { Sheet } from "@/components/ui/sheet";
-import { api } from "@/lib/api";
-import { normalizeChat } from "@/lib/beta";
-import { queryClient, queryKeys, useCachedData } from "@/lib/query";
+import { describeError } from "@/lib/api";
+import { openAssistantChat } from "@/lib/assistant";
 import { colors } from "@/lib/theme";
-import type { Source } from "@/lib/types";
-import type { WhatsAppStatus } from "@ppipac/contracts";
-import { useAccounts } from "@/lib/use-beta";
 
 /**
- * clip pal lives here.
+ * clip pal is not a feature page any more, it is a ppipac account.
  *
- * The slot is real, the actions are real (message someone, add an app), and
- * the thinking part is deliberately not faked: until the server has an
- * assistant model configured, this screen says so instead of pretending to
- * answer.
+ * Opening it means opening a normal 1:1 chat, and the inbox is where people
+ * start conversations, so the assistant bubble in the inbox goes straight to
+ * the room. This route survives for deep links (and older builds that still
+ * point at it): it opens the conversation and replaces itself, so there is no
+ * extra screen between the user and clip pal.
  */
 export default function AssistantScreen() {
   const router = useRouter();
-  const { accounts } = useAccounts();
-  const whatsapp = useCachedData<WhatsAppStatus>(queryKeys.whatsapp);
-  const [directOpen, setDirectOpen] = useState(false);
-  const [addAppsOpen, setAddAppsOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(true);
+  const started = useRef(false);
 
-  const openDirect = useCallback(
-    async (username: string) => {
-      const chat = normalizeChat(await api.openDirectChat(username));
-      if (!chat) throw new Error("The server returned an unreadable chat.");
-      await queryClient.invalidateQueries({ queryKey: queryKeys.chats });
-      router.push({ pathname: "/(app)/chat/[id]", params: { id: chat.id } });
-    },
-    [router],
-  );
+  const open = useCallback(async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const id = await openAssistantChat();
+      router.replace({ pathname: "/(app)/chat/[id]", params: { id } });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : describeError(cause));
+      setBusy(false);
+    }
+  }, [router]);
 
-  const openSource = useCallback(
-    (source: Source) => {
-      router.push(source === "whatsapp" ? "/(app)/connect" : "/(app)/accounts");
-    },
-    [router],
-  );
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    void open();
+  }, [open]);
 
   return (
     <Screen edges={["top"]}>
@@ -60,88 +51,23 @@ export default function AssistantScreen() {
         <View style={styles.headerCopy}>
           <AppText variant="section">clip pal</AppText>
           <AppText variant="micro" color={colors.moss}>
-            Your ppipac assistant
+            {error ? "The conversation did not open." : "Opening the conversation…"}
           </AppText>
         </View>
       </View>
       <Rule />
 
-      <ScrollView contentContainerStyle={styles.content}>
-        <Reveal style={styles.palCard} distance={6}>
-          <View style={styles.palMark}>
-            <Icon name="attach" size={26} color={colors.signal} />
-          </View>
-          <View style={styles.palCopy}>
-            <AppText variant="body">
-              I can start a message and add an app. Thinking through a longer
-              request needs a model on the server.
-            </AppText>
-            <AppText variant="micro" color={colors.moss}>
-              Not set up yet — no assistant model is configured.
-            </AppText>
-          </View>
-        </Reveal>
-
-        <AppText variant="label">What works now</AppText>
-        <PressableScale
-          accessibilityRole="button"
-          onPress={() => setDirectOpen(true)}
-          containerStyle={styles.actionWrap}
-          style={({ pressed }) => [styles.action, pressed ? { opacity: 0.7 } : null]}
-        >
-          <Icon name="chat" size={18} color={colors.ink} />
-          <View style={styles.actionCopy}>
-            <AppText variant="body">New message</AppText>
-            <AppText variant="micro" color={colors.moss}>
-              Open a 1:1 ppipac room by username.
-            </AppText>
-          </View>
-          <Icon name="chevronRight" size={16} color={colors.moss} />
-        </PressableScale>
-        <PressableScale
-          accessibilityRole="button"
-          onPress={() => setAddAppsOpen(true)}
-          containerStyle={styles.actionWrap}
-          style={({ pressed }) => [styles.action, pressed ? { opacity: 0.7 } : null]}
-        >
-          <Icon name="server" size={18} color={colors.ink} />
-          <View style={styles.actionCopy}>
-            <AppText variant="body">Add apps</AppText>
-            <AppText variant="micro" color={colors.moss}>
-              WhatsApp, Telegram, Discord, Slack, Matrix, Instagram.
-            </AppText>
-          </View>
-          <Icon name="chevronRight" size={16} color={colors.moss} />
-        </PressableScale>
-
-        <Notice tone="warn">
-          The assistant needs ASSISTANT_BASE_URL, ASSISTANT_API_KEY and
-          ASSISTANT_MODEL on the server. Until then it stays quiet instead of
-          guessing.
-        </Notice>
-
-        <TextButton onPress={() => router.back()} color={colors.moss}>
-          Close
-        </TextButton>
-      </ScrollView>
-
-      <DirectSheet
-        visible={directOpen}
-        onClose={() => setDirectOpen(false)}
-        onOpen={openDirect}
-      />
-
-      <Sheet visible={addAppsOpen} onClose={() => setAddAppsOpen(false)} maxHeightRatio={0.72}>
-        <AppText variant="section">Add apps</AppText>
-        <AddApps
-          accounts={accounts}
-          whatsappConnected={whatsapp?.state === "connected"}
-          onOpen={(source) => {
-            setAddAppsOpen(false);
-            openSource(source);
-          }}
-        />
-      </Sheet>
+      <View style={styles.content}>
+        {busy ? <ActivityIndicator size="small" color={colors.moss} /> : null}
+        {error ? (
+          <>
+            <Notice tone="danger">{error}</Notice>
+            <Button variant="signal" onPress={() => void open()}>
+              Try again
+            </Button>
+          </>
+        ) : null}
+      </View>
     </Screen>
   );
 }
@@ -156,26 +82,5 @@ const styles = StyleSheet.create({
     minHeight: 54,
   },
   headerCopy: { flex: 1, gap: 1 },
-  content: { paddingHorizontal: 20, paddingTop: 20, paddingBottom: 40, gap: 14 },
-  palCard: { flexDirection: "row", gap: 14, alignItems: "flex-start" },
-  palMark: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: colors.paperSunk,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  palCopy: { flex: 1, gap: 6 },
-  actionWrap: { alignSelf: "stretch" },
-  action: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-    minHeight: 56,
-    paddingVertical: 6,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.rule,
-  },
-  actionCopy: { flex: 1, gap: 2 },
+  content: { paddingHorizontal: 20, paddingTop: 24, gap: 14 },
 });

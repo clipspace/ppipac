@@ -369,4 +369,99 @@ export const pl: Record<TranslationKey, string> = {
   "connections.login.retry": "Wyślij nowy kod",
   "connections.login.cancel": "Anuluj logowanie",
   "connections.login.abandoned": "Konto zapisane. Logowanie nie zostało dokończone; połącz się, gdy chcesz.",
+
+  "appearance.modeLabel": "Tryb kolorów",
+  "appearance.scheme": "Jasny lub ciemny",
+  "appearance.dark": "Ciemny",
+  "appearance.light": "Jasny",
+  "appearance.disclaimer":
+    "Studia kolorów innych aplikacji desktopowych. ppipac nie jest z nimi powiązany i nie używa ich logo, ikon ani znaków słownych.",
+  "appearance.note.ppipac": "Wyścigowa zieleń, krem i mosiądz. Rodzimy wygląd.",
+  "appearance.note.whatsapp":
+    "Głęboka morska zieleń tła, zielone dymki. Według WhatsApp Desktop.",
+  "appearance.note.beeper":
+    "Neutralne szarości, jeden niebieski akcent, zwarte wiersze. Według Beeper Desktop.",
+  "appearance.note.instagram":
+    "Biel lub czerń, szare i niebieskie dymki. Według wiadomości prywatnych Instagrama na komputerze.",
+
+  "settings.appearance.title": "Wygląd",
+  "settings.appearance.lede":
+    "Tryb kolorów dla całej powłoki: panel boczny, listy, dymki, pole pisania. Zapisany w tej przeglądarce przed pierwszym renderowaniem, więc nic nie miga.",
+  "settings.sound.title": "Dźwięk",
+  "settings.sound.lede":
+    "ppipac może odegrać krótki sygnał, gdy wiadomość trafi do innej rozmowy, a aplikacja jest otwarta.",
+  "settings.sound.toggle": "Odtwarzaj dźwięk powiadomień",
+  "settings.sound.hint":
+    "Wyciszone czaty i „Powiadamiaj o” nadal obowiązują. Twoje własne wiadomości i otwarta rozmowa pozostają ciche.",
+  "settings.sound.preview": "Posłuchaj",
+
+  "poll.multipleChoice": "Wiele odpowiedzi",
+  "poll.singleChoice": "Jedna odpowiedź",
+  "poll.votesOne": "{count} głos",
+  "poll.votesMany": "{count} głosów",
+  "poll.anonymous": "Anonimowa",
+  "poll.closes": "Zamyka {time}",
+  "poll.soon": "wkrótce",
+  "poll.statusClosed": "Zamknięta",
+  "poll.statusExpired": "Wygasła",
+  "poll.statusNative": "Natywna ankieta",
+  "poll.statusLocal": "Lokalna ankieta",
+  "poll.options": "Opcje ankiety",
+  "poll.anonymousVotes": "Anonimowe głosy",
+  "poll.andMore": "i {count} więcej",
+  "poll.voted": "Oddałeś głos. Drugi głos nie jest przyjmowany.",
+  "poll.yourVote": "Twój głos",
+  "poll.resultsOnly": "Tylko wyniki",
+  "poll.vote": "Głosuj",
+  "poll.recording": "Zapisywanie głosu…",
+  "poll.close": "Zamknij ankietę",
+  "poll.closing": "Zamykanie…",
+  "poll.closed": "Głosowanie jest zamknięte.",
+  "poll.countsPartial": "głosy z tego urządzenia",
+  "poll.hintClosed": "Ta ankieta jest zamknięta. Sumy pozostają w rozmowie.",
+  "poll.hintExpired": "Ta ankieta wygasła. Sumy pozostają w rozmowie.",
+  "poll.hintNative":
+    "Ta ankieta żyje na {source}. Głosować można stąd, a głos jest wysyłany jako Twoje połączone konto.",
+  "poll.hintNativeReadOnly":
+    "Ta ankieta żyje na {source}. Głosuje się tam; ppipac pokazuje otrzymane sumy.",
+  "poll.hintLocal":
+    "To jest lokalna ankieta. ppipac liczy głosy na Twoim serwerze i publikuje wynik w rozmowie.",
+  "poll.voteFailed": "Głos nie został zapisany. Spróbuj ponownie.",
+  "poll.closeFailed": "Ankieta nie została zamknięta. Spróbuj ponownie.",
+  "poll.closeTitle": "Zamknąć tę ankietę?",
+  "poll.closeDescription":
+    "Nie są przyjmowane kolejne głosy. Sumy pozostają w rozmowie.",
+  "poll.closeNativeNote":
+    "ppipac prosi {source} o zamknięcie ankiety, gdzie API na to pozwala. Jeśli sieć odmówi, ankieta pozostaje otwarta.",
+  "poll.closeLocalNote":
+    "Lokalna ankieta zostaje zamknięta, a jej wynik trafia do rozmowy jako zwykła wiadomość.",
+
+  "pollComposer.title": "Utwórz ankietę",
+  "pollComposer.create": "Utwórz ankietę",
+  "pollComposer.creating": "Tworzenie ankiety…",
+  "pollComposer.question": "Pytanie",
+  "pollComposer.questionHint": "Jedno zdanie. Widzą je wszyscy w rozmowie.",
+  "pollComposer.questionPlaceholder": "Gdzie się spotkamy?",
+  "pollComposer.options": "Opcje ({count}/{max})",
+  "pollComposer.option": "Opcja {number}",
+  "pollComposer.removeOption": "Usuń opcję {number}",
+  "pollComposer.addOption": "Dodaj opcję",
+  "pollComposer.limits":
+    "Co najmniej {min}, co najwyżej {max}. Zduplikowane opcje są odrzucane.",
+  "pollComposer.multiple": "Zezwól na więcej niż jedną odpowiedź",
+  "pollComposer.multipleHint": "Każdy głosujący może wybrać kilka opcji.",
+  "pollComposer.anonymous": "Anonimowe głosy",
+  "pollComposer.anonymousHint": "Pokazywane są sumy, nie nazwiska.",
+  "pollComposer.closes": "Zamyka",
+  "pollComposer.closesHint":
+    "Pozostaw puste, aby ankieta była otwarta, dopóki ktoś jej nie zamknie.",
+  "pollComposer.nativeKindDetail":
+    "Ankieta żyje na {source}. Głosy przechodzą przez sieć i są tam liczone.",
+  "pollComposer.localKindDetail":
+    "To źródło nie ma API ankiet. ppipac przechowuje ankietę na Twoim serwerze i liczy tam głosy.",
+  "pollComposer.nativeNote":
+    "Ta ankieta powstaje na {source}. Głosować można stąd, także po jej wysłaniu.",
+  "pollComposer.localNote":
+    "ppipac przechowuje ankietę na Twoim serwerze i publikuje czytelne podsumowanie w rozmowie.",
+  "pollComposer.createFailed": "Ankieta nie została utworzona.",
 };

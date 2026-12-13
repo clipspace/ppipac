@@ -368,4 +368,101 @@ export const ru: Record<TranslationKey, string> = {
   "connections.login.retry": "Отправить новый код",
   "connections.login.cancel": "Отменить вход",
   "connections.login.abandoned": "Аккаунт сохранён. Вход не завершён; подключитесь, когда будете готовы.",
+
+  "appearance.modeLabel": "Цветовой режим",
+  "appearance.scheme": "Светлый или тёмный",
+  "appearance.dark": "Тёмный",
+  "appearance.light": "Светлый",
+  "appearance.disclaimer":
+    "Цветовые этюды других десктопных приложений. ppipac не связан с ними и не использует их логотипы, значки или названия.",
+  "appearance.note.ppipac": "Гоночный зелёный, крем и латунь. Домашний вид.",
+  "appearance.note.whatsapp":
+    "Глубокий бирюзовый фон, зелёные пузыри. По WhatsApp Desktop.",
+  "appearance.note.beeper":
+    "Нейтральные серые, один синий акцент, плотные строки. По Beeper Desktop.",
+  "appearance.note.instagram":
+    "Белый или чёрный, серые и синие пузыри. По личным сообщениям Instagram в десктопной версии.",
+
+  "settings.appearance.title": "Оформление",
+  "settings.appearance.lede":
+    "Цветовой режим для всей оболочки: боковая панель, списки, пузыри, поле ввода. Сохраняется в этом браузере до первой отрисовки, поэтому без вспышки.",
+  "settings.sound.title": "Звук",
+  "settings.sound.lede":
+    "ppipac может коротко пискнуть, когда сообщение приходит в другую беседу, а приложение открыто.",
+  "settings.sound.toggle": "Проигрывать звук уведомлений",
+  "settings.sound.hint":
+    "Беззвучные чаты и «Уведомлять о» по-прежнему действуют. Свои сообщения и открытая беседа остаются без звука.",
+  "settings.sound.preview": "Прослушать",
+
+  "poll.multipleChoice": "Несколько вариантов",
+  "poll.singleChoice": "Один вариант",
+  "poll.votesOne": "{count} голос",
+  "poll.votesMany": "{count} голосов",
+  "poll.anonymous": "Анонимный",
+  "poll.closes": "Закрывается {time}",
+  "poll.soon": "скоро",
+  "poll.statusClosed": "Закрыт",
+  "poll.statusExpired": "Истёк",
+  "poll.statusNative": "Нативный опрос",
+  "poll.statusLocal": "Локальный опрос",
+  "poll.options": "Варианты опроса",
+  "poll.anonymousVotes": "Анонимные голоса",
+  "poll.andMore": "и ещё {count}",
+  "poll.voted": "Вы проголосовали. Второй голос не принимается.",
+  "poll.yourVote": "Ваш голос",
+  "poll.resultsOnly": "Только итоги",
+  "poll.vote": "Голосовать",
+  "poll.recording": "Записываю голос…",
+  "poll.close": "Закрыть опрос",
+  "poll.closing": "Закрываю…",
+  "poll.closed": "Голосование закрыто.",
+  "poll.countsPartial": "голоса с этого устройства",
+  "poll.hintClosed": "Этот опрос закрыт. Итоги остаются в беседе.",
+  "poll.hintExpired": "Срок этого опроса истёк. Итоги остаются в беседе.",
+  "poll.hintNative":
+    "Этот опрос живёт на {source}. Голосовать можно отсюда; голос отправляется как ваш привязанный аккаунт.",
+  "poll.hintNativeReadOnly":
+    "Этот опрос живёт на {source}. Голосуют там; ppipac показывает полученные итоги.",
+  "poll.hintLocal":
+    "Это локальный опрос. ppipac считает голоса на вашем сервере и публикует результат в беседе.",
+  "poll.voteFailed": "Голос не записан. Попробуйте ещё раз.",
+  "poll.closeFailed": "Опрос не удалось закрыть. Попробуйте ещё раз.",
+  "poll.closeTitle": "Закрыть этот опрос?",
+  "poll.closeDescription":
+    "Новые голоса больше не принимаются. Итоги остаются в беседе.",
+  "poll.closeNativeNote":
+    "ppipac просит {source} закрыть опрос, где это разрешает API. Если сеть откажет, опрос останется открытым.",
+  "poll.closeLocalNote":
+    "Локальный опрос закрывается, а его результат публикуется в беседе как обычное сообщение.",
+
+  "pollComposer.title": "Создать опрос",
+  "pollComposer.create": "Создать опрос",
+  "pollComposer.creating": "Создаю опрос…",
+  "pollComposer.question": "Вопрос",
+  "pollComposer.questionHint":
+    "Одно предложение. Его увидят все в беседе.",
+  "pollComposer.questionPlaceholder": "Где встретимся?",
+  "pollComposer.options": "Варианты ({count}/{max})",
+  "pollComposer.option": "Вариант {number}",
+  "pollComposer.removeOption": "Удалить вариант {number}",
+  "pollComposer.addOption": "Добавить вариант",
+  "pollComposer.limits":
+    "Не меньше {min}, не больше {max}. Повторяющиеся варианты отклоняются.",
+  "pollComposer.multiple": "Разрешить несколько вариантов",
+  "pollComposer.multipleHint":
+    "Каждый участник может выбрать несколько вариантов.",
+  "pollComposer.anonymous": "Анонимные голоса",
+  "pollComposer.anonymousHint": "Итоги видны, имена — нет.",
+  "pollComposer.closes": "Закрывается",
+  "pollComposer.closesHint":
+    "Оставьте пустым, чтобы опрос оставался открытым, пока кто-нибудь его не закроет.",
+  "pollComposer.nativeKindDetail":
+    "Опрос живёт на {source}. Голоса проходят через сеть и считаются там.",
+  "pollComposer.localKindDetail":
+    "У этого источника нет API опросов. ppipac хранит опрос на вашем сервере и считает голоса там.",
+  "pollComposer.nativeNote":
+    "Этот опрос создаётся на {source}. Голосовать можно отсюда, в том числе после отправки.",
+  "pollComposer.localNote":
+    "ppipac хранит опрос на вашем сервере и публикует читаемое резюме в беседе.",
+  "pollComposer.createFailed": "Опрос не создан.",
 };

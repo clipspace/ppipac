@@ -47,7 +47,10 @@ network supports everything. The UI shows only actions a source advertises.
 without a poll API; votes are stored in ppipac and the bridge posts a readable
 summary. `native polls` use the network's poll object and receive votes from the
 network where the API allows it. A bot usually cannot vote as a human; the UI
-must not imply otherwise.
+must not imply otherwise. Native WhatsApp polls set `counts_partial: true` when
+the totals only cover votes this device has seen (votes cast while the bridge
+was offline are unrecoverable); `false` or absent means the tally is complete,
+and local polls always compute it from stored votes.
 
 ## Data model
 
@@ -82,6 +85,7 @@ Poll {
   native: boolean
   votes: [{ option_id, voter_id, voter_name?, at }]
   totals: [{ option_id, count }]
+  counts_partial?: boolean
 }
 
 Message additions:

@@ -202,13 +202,20 @@ pub fn dm_participants(room: &str) -> Option<(Uuid, Uuid)> {
 ///
 /// The peer's copy is created lazily when the first message is delivered, so
 /// merely opening a conversation does not put an empty row in their inbox.
-pub async fn ensure_dm(state: &AppState, me: &User, peer: &User) -> Result<Chat, AppError> {
+/// `title` is what the caller's inbox shows: the peer's username for people,
+/// and a friendlier name for the instance's own assistant account.
+pub async fn ensure_dm(
+    state: &AppState,
+    me: &User,
+    peer: &User,
+    title: &str,
+) -> Result<Chat, AppError> {
     let storage = state.storage_for(me).await?;
     storage
         .upsert_chat(NewChat {
             id: None,
             remote_id: Some(dm_room(me.id, peer.id)),
-            title: peer.username.clone(),
+            title: title.to_owned(),
             kind: ChatKind::Direct,
             avatar_url: None,
             source: Source::Whatsapp,
@@ -361,7 +368,7 @@ async fn deliver_to_storage(
         chat_title,
         Some(&pending.sender_name),
         pending.text.as_deref(),
-        false,
+        None,
     )
     .await;
     Ok(())

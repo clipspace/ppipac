@@ -236,6 +236,35 @@ async fn bootstrap_fast_path_deserializes() {
 }
 
 #[tokio::test]
+async fn mute_is_a_patch_and_returns_the_chat() {
+    let server = MockServer::start().await;
+    let chat = json!({
+        "id": "c1",
+        "title": "Alice",
+        "kind": "direct",
+        "avatar_url": null,
+        "last_message_at": "2026-12-02T18:00:00Z",
+        "unread_count": 0,
+        "archived": false,
+        "muted": true,
+        "source": "whatsapp",
+        "last_message_preview": "Hello"
+    });
+    Mock::given(method("PATCH"))
+        .and(path("/api/v1/chats/c1"))
+        .and(body_partial_json(json!({ "muted": true })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(chat.clone()))
+        .mount(&server)
+        .await;
+
+    let client = ApiClient::new(&server.uri()).expect("client");
+    let patch = ppipac_desktop_core::models::ChatUpdateRequest { muted: Some(true) };
+    let updated = client.update_chat("c1", &patch).await.expect("mute");
+    assert!(updated.muted);
+    assert_eq!(updated.source, "whatsapp");
+}
+
+#[tokio::test]
 async fn sync_passes_cursor() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -396,6 +425,82 @@ async fn sources_and_accounts_roundtrip() {
     client.stop_account("a2").await.expect("stop");
     client.logout_account("a2").await.expect("logout");
     client.delete_account("a2").await.expect("delete");
+}
+
+#[tokio::test]
+async fn interactive_login_and_qr_endpoints_roundtrip() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v1/accounts/a2/login/start"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "state": "code_sent",
+            "detail": "Discord wants the 6-digit code."
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v1/accounts/a2/login/verify"))
+        .and(body_partial_json(json!({"code": "123456"})))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"state": "connected", "detail": null})),
+        )
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v1/accounts/a2/login/qr"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "state": "pending",
+            "qr": "https://discord.com/ra/ticket",
+            "expires_in": 120
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/accounts/a2/login/qr"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"state": "pending", "detail": null})),
+        )
+        .mount(&server)
+        .await;
+
+    let client = ApiClient::new(&server.uri()).expect("client");
+
+    let started = client.start_account_login("a2").await.expect("start");
+    assert_eq!(
+        ppipac_desktop_core::models::LoginPhase::from_state(&started.state),
+        ppipac_desktop_core::models::LoginPhase::Code
+    );
+
+    let verified = client
+        .verify_account_login(
+            "a2",
+            &ppipac_desktop_core::models::AccountLoginVerifyRequest {
+                code: Some("123456".to_owned()),
+                password: None,
+            },
+        )
+        .await
+        .expect("verify");
+    assert_eq!(
+        ppipac_desktop_core::models::LoginPhase::from_state(&verified.state),
+        ppipac_desktop_core::models::LoginPhase::Connected
+    );
+
+    let qr = client.start_login_qr("a2").await.expect("qr");
+    assert_eq!(qr.state, "pending");
+    assert_eq!(qr.qr.as_deref(), Some("https://discord.com/ra/ticket"));
+    assert_eq!(qr.expires_in, Some(120));
+
+    let status = client.login_qr_status("a2").await.expect("poll");
+    assert_eq!(status.state, "pending");
+    assert_eq!(
+        ppipac_desktop_core::models::LoginQrPhase::from_state(&status.state),
+        ppipac_desktop_core::models::LoginQrPhase::Pending
+    );
 }
 
 #[tokio::test]

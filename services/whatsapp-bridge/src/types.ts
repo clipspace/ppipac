@@ -143,6 +143,18 @@ export interface TypingRequest {
   is_typing: boolean;
 }
 
+/**
+ * Mute or unmute a chat on the network.
+ *
+ * `chat_id` is the remote JID (the shared bridge contract names it that way).
+ * `seconds` is the mute duration; omitting it means "until I say otherwise".
+ */
+export interface MuteRequest {
+  chat_id: string;
+  muted: boolean;
+  seconds?: number;
+}
+
 export interface SendResult {
   remote_message_id: string;
   timestamp: string;
@@ -216,6 +228,13 @@ export interface BridgePoll {
   expires_at: string | null;
   closed: boolean;
   native: boolean;
+  /**
+   * Native polls only, and only when true: `totals` counts the ballots this
+   * bridge received itself (the poll came from history or the session
+   * reconnected since), so it is a lower bound on WhatsApp's own tally.
+   * WhatsApp has no API that returns a poll's current results.
+   */
+  counts_partial?: boolean;
   votes: PollVote[];
   totals: PollTotal[];
 }
@@ -236,6 +255,10 @@ export interface ChatEventData {
   archived?: boolean;
   /** Pinned chats expose the pin timestamp in WhatsApp. */
   pinned?: boolean;
+  /**
+   * The instant WhatsApp's mute ends, or `null` when the chat is not muted.
+   * Sent on every chat event — the key is never omitted.
+   */
   muted_until?: string | null;
   /** Disappearing-message timer in seconds, when the chat has one. */
   ephemeral_seconds?: number | null;
@@ -510,5 +533,6 @@ export type BridgeErrorCode =
   | "not_found"
   | "locked"
   | "unsupported_capability"
+  | "poll_too_old"
   | "bridge_unavailable"
   | "internal_error";

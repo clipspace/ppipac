@@ -97,6 +97,59 @@ export function buildConversationItems(
   return items;
 }
 
+/** Floor between two "load older" requests, in ms. */
+export const OLDER_LOAD_GAP_MS = 400;
+
+/**
+ * Where the reader sits relative to the top of an inverted list.
+ *
+ * An inverted chat list puts the oldest message at the visual top, so the page
+ * loader lives at the maximum scroll offset. `threshold` is the same multiple
+ * of the viewport height `FlashList` uses for `onEndReachedThreshold`.
+ *
+ * Unknown metrics (before the first scroll event, or a zero-height layout) are
+ * reported as "near", so the list's own math stays in charge instead of a
+ * guessed position blocking a real load.
+ */
+export function isNearInvertedTop(metrics: {
+  offset: number;
+  contentHeight: number;
+  visibleLength: number;
+  threshold?: number;
+}): boolean {
+  const { offset, contentHeight, visibleLength, threshold = 0.5 } = metrics;
+  if (!(contentHeight > 0) || !(visibleLength > 0)) return true;
+  return Math.ceil(offset + visibleLength) >= contentHeight - threshold * visibleLength;
+}
+
+/**
+ * Decide whether an `onEndReached` call may start a page load.
+ *
+ * Necessary because FlashList resets its own "already fired" flag every time
+ * the data array is replaced. In this app any incoming message, reaction,
+ * receipt or poll vote replaces it, so a burst of events near the top of the
+ * history can queue several page loads in the middle of a flick — and the
+ * fetch re-renders the whole list while the finger is still moving.
+ *
+ * `retryInMs > 0` means the request was refused only because of the cooldown;
+ * the caller should come back once so a page is never silently dropped.
+ */
+export function planOlderPageLoad(input: {
+  hasMore: boolean;
+  fetching: boolean;
+  nearTop: boolean;
+  /** Timestamp of the last accepted request; 0 when none ran yet. */
+  lastCallAt: number;
+  now: number;
+  gapMs?: number;
+}): { load: boolean; retryInMs: number } {
+  const { hasMore, fetching, nearTop, lastCallAt, now, gapMs = OLDER_LOAD_GAP_MS } = input;
+  if (!hasMore || fetching || !nearTop) return { load: false, retryInMs: 0 };
+  const waited = now - lastCallAt;
+  if (waited < gapMs) return { load: false, retryInMs: gapMs - waited };
+  return { load: true, retryInMs: 0 };
+}
+
 export function replyLabel(
   reply: BetaMessage | null | undefined,
   chatTitle: string,

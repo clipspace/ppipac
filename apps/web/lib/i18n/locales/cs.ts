@@ -362,4 +362,98 @@ export const cs: Record<TranslationKey, string> = {
   "connections.login.retry": "Poslat nový kód",
   "connections.login.cancel": "Zrušit přihlášení",
   "connections.login.abandoned": "Účet je uložený. Přihlášení nebylo dokončeno; připojte se, až budete chtít.",
+
+  "appearance.modeLabel": "Barevný režim",
+  "appearance.scheme": "Světlý nebo tmavý",
+  "appearance.dark": "Tmavý",
+  "appearance.light": "Světlý",
+  "appearance.disclaimer":
+    "Barevné studie jiných desktopových aplikací. ppipac s nimi není nijak spojený a nepoužívá jejich logo, ikony ani slovní značku.",
+  "appearance.note.ppipac": "Závodní zelená, krémová a mosaz. Domácí vzhled.",
+  "appearance.note.whatsapp":
+    "Tmavě tyrkysové pozadí, zelené bubliny. Podle WhatsApp Desktop.",
+  "appearance.note.beeper":
+    "Neutrální šedá, jeden modrý akcent, kompaktní řádky. Podle Beeper Desktop.",
+  "appearance.note.instagram":
+    "Bílá nebo černá, šedé a modré bubliny. Podle Instagramu v desktopovém prohlížeči.",
+
+  "settings.appearance.title": "Vzhled",
+  "settings.appearance.lede":
+    "Barevný režim pro celé rozhraní — postranní panel, seznamy, bubliny, psaní. Ukládá se v tomto prohlížeči ještě před prvním vykreslením, takže nic nebliká.",
+  "settings.sound.title": "Zvuk",
+  "settings.sound.lede":
+    "ppipac může krátce pípnout, když dorazí zpráva do jiné konverzace a aplikace je otevřená.",
+  "settings.sound.toggle": "Přehrávat zvuk u oznámení",
+  "settings.sound.hint":
+    "Ztlumené chaty a „Upozorňovat na“ v Oznámeních platí dál. Vlastní zprávy a otevřená konverzace zůstávají bez zvuku.",
+  "settings.sound.preview": "Vyzkoušet",
+
+  "poll.multipleChoice": "Více možností",
+  "poll.singleChoice": "Jedna možnost",
+  "poll.votesOne": "{count} hlas",
+  "poll.votesMany": "{count} hlasů",
+  "poll.anonymous": "Anonymní",
+  "poll.closes": "Zavírá se {time}",
+  "poll.soon": "brzy",
+  "poll.statusClosed": "Uzavřeno",
+  "poll.statusExpired": "Vypršelo",
+  "poll.statusNative": "Nativní anketa",
+  "poll.statusLocal": "Místní anketa",
+  "poll.options": "Možnosti ankety",
+  "poll.anonymousVotes": "Anonymní hlasy",
+  "poll.andMore": "a další {count}",
+  "poll.voted": "Hlasovali jste. Druhý hlas se nepřijímá.",
+  "poll.yourVote": "Váš hlas",
+  "poll.resultsOnly": "Jen výsledky",
+  "poll.vote": "Hlasovat",
+  "poll.recording": "Zaznamenávám hlas…",
+  "poll.close": "Uzavřít anketu",
+  "poll.closing": "Uzavírám…",
+  "poll.closed": "Hlasování je uzavřeno.",
+  "poll.countsPartial": "hlasy z tohoto zařízení",
+  "poll.hintClosed": "Tato anketa je uzavřená. Součty zůstávají v konverzaci.",
+  "poll.hintExpired": "Této anketě vypršela platnost. Součty zůstávají v konverzaci.",
+  "poll.hintNative":
+    "Tato anketa žije na {source}. Hlasovat lze odsud a hlas se odešle jako váš propojený účet.",
+  "poll.hintNativeReadOnly":
+    "Tato anketa žije na {source}. Hlasuje se tam; ppipac zobrazuje součty, které obdrží.",
+  "poll.hintLocal":
+    "Toto je místní anketa. ppipac počítá hlasy na vašem serveru a výsledek posílá do konverzace.",
+  "poll.voteFailed": "Hlas se nezaznamenal. Zkuste to znovu.",
+  "poll.closeFailed": "Anketu se nepodařilo uzavřít. Zkuste to znovu.",
+  "poll.closeTitle": "Uzavřít tuto anketu?",
+  "poll.closeDescription": "Další hlasy se nepřijímají. Součty zůstávají v konverzaci.",
+  "poll.closeNativeNote":
+    "ppipac požádá {source} o uzavření ankety, kde to API umožňuje. Pokud síť odmítne, anketa zůstane otevřená.",
+  "poll.closeLocalNote":
+    "Místní anketa se uzavře a její výsledek se pošle do konverzace jako běžná zpráva.",
+
+  "pollComposer.title": "Vytvořit anketu",
+  "pollComposer.create": "Vytvořit anketu",
+  "pollComposer.creating": "Vytvářím anketu…",
+  "pollComposer.question": "Otázka",
+  "pollComposer.questionHint": "Jedna věta. Uvidí ji všichni v konverzaci.",
+  "pollComposer.questionPlaceholder": "Kde se sejdeme?",
+  "pollComposer.options": "Možnosti ({count}/{max})",
+  "pollComposer.option": "Možnost {number}",
+  "pollComposer.removeOption": "Odstranit možnost {number}",
+  "pollComposer.addOption": "Přidat možnost",
+  "pollComposer.limits":
+    "Nejméně {min}, nejvýše {max}. Duplicitní možnosti se odmítají.",
+  "pollComposer.multiple": "Povolit více než jednu volbu",
+  "pollComposer.multipleHint": "Každý hlasující může vybrat několik možností.",
+  "pollComposer.anonymous": "Anonymní hlasy",
+  "pollComposer.anonymousHint": "Součty se zobrazují; jména hlasujících ne.",
+  "pollComposer.closes": "Uzavření",
+  "pollComposer.closesHint":
+    "Nechte prázdné, pokud má anketa zůstat otevřená, dokud ji někdo neuzavře.",
+  "pollComposer.nativeKindDetail":
+    "Anketa žije na {source}. Hlasy se odesílají přes síť a počítají se tam.",
+  "pollComposer.localKindDetail":
+    "Tento zdroj nemá API pro ankety. ppipac uchová anketu na vašem serveru a počítá hlasy tam.",
+  "pollComposer.nativeNote":
+    "Tato anketa vzniká na {source}. Hlasovat lze odsud, i po jejím odeslání.",
+  "pollComposer.localNote":
+    "ppipac uchová anketu na vašem serveru a pošle do konverzace čitelný souhrn.",
+  "pollComposer.createFailed": "Anketu se nepodařilo vytvořit.",
 };

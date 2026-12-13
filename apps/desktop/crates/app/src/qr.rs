@@ -5,6 +5,11 @@ use iced::{mouse, Color, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::theme;
 
+/// A scannable code keeps dark modules on a light quiet zone in every
+/// appearance mode — cameras do not follow the shell's palette.
+const SCAN_PAPER: Color = Color::from_rgb8(0xFF, 0xFF, 0xFF);
+const SCAN_INK: Color = Color::from_rgb8(0x11, 0x1B, 0x21);
+
 pub struct QrCanvas {
     pub modules: Vec<bool>,
     pub side: usize,
@@ -47,8 +52,10 @@ impl<Message> canvas::Program<Message> for QrCanvas {
         let mut frame = Frame::new(renderer, bounds.size());
         let reveal = self.reveal.clamp(0.0, 1.0);
 
-        // Quiet zone background, always crisp.
-        frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::PAPER_RAISED);
+        // Quiet zone background, always crisp. A pairing code has to scan
+        // regardless of the shell's appearance, so the code itself keeps the
+        // conventional dark-on-white pair instead of the active palette.
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), SCAN_PAPER);
 
         if reveal <= 0.0 {
             return vec![frame.into_geometry()];
@@ -66,7 +73,7 @@ impl<Message> canvas::Program<Message> for QrCanvas {
 
         let ink = Color {
             a: reveal,
-            ..theme::INK
+            ..SCAN_INK
         };
         for y in 0..self.side {
             for x in 0..self.side {
@@ -157,7 +164,7 @@ impl<Message> canvas::Program<Message> for Waveform {
             frame.fill_rectangle(
                 Point::new(x, y),
                 Size::new(bar, height),
-                if played { self.color } else { theme::RULE },
+                if played { self.color } else { theme::rule() },
             );
         }
         vec![frame.into_geometry()]

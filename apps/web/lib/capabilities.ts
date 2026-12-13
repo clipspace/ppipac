@@ -182,6 +182,17 @@ export function supportsPolls(capabilities: Capabilities): boolean {
   return capabilities.native_polls || capabilities.local_polls;
 }
 
+/**
+ * Whether a native poll can be voted from this device. This mirrors the
+ * server's `Source::supports_bot_voting`: only WhatsApp's linked device *is*
+ * the account owner's own client, so its ballot is a real vote from them.
+ * Telegram, Discord, Matrix and the Meta sources own native polls too, but
+ * they are bots with no vote endpoint, so their polls stay read-only here.
+ */
+export function supportsNativePollVoting(source: ChatSource | null): boolean {
+  return source === "whatsapp";
+}
+
 export function capabilityLimitations(capabilities: Capabilities): string[] {
   return CAPABILITY_KEYS.filter(
     (key) => !capabilities[key] && key !== "text",
@@ -212,7 +223,7 @@ export function pollKindCopy(
     return {
       native: true,
       label: "Native poll",
-      detail: `Votes arrive from ${label}. ppipac cannot vote on your behalf.`,
+      detail: `The poll lives on ${label}. Votes are cast through the network and counted there.`,
     };
   }
   return {

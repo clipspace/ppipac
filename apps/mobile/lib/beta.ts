@@ -11,6 +11,8 @@ import type { Chat, Message, Reaction } from "@ppipac/contracts";
 
 import type {
   AccountLoginVerifyRequest,
+  AccountQrStart,
+  AccountQrStatus,
   AccountStatus,
   BetaChat,
   BetaMessage,
@@ -195,12 +197,26 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
       mentions: true,
     }),
     credential_fields: [
+      // The app signs in as the person, like the Discord app itself. Discord
+      // then asks for the 6-digit 2FA code; a QR scan skips the password.
+      field("username", "Username", "text", {
+        when: "user",
+        placeholder: "yourname",
+        help: "The account you are signed in to in the Discord app.",
+      }),
+      field("password", "Password", "password", {
+        when: "user",
+        help: "Used once to sign in; the session is kept encrypted instead.",
+      }),
       field("user_token", "Account token", "password", {
-        help: "Your own Discord token. Unofficial, can get the account banned.",
+        when: "user",
+        required: false,
+        help: "Paste a token instead if you already have one.",
       }),
     ],
     docs_url: null,
-    limit: "Unofficial self-bot. Can get the account banned.",
+    limit:
+      "Signs in as you over Discord's unofficial API. Self-bots can get the account banned.",
     partial: ["read_receipts", "voice"],
   },
   slack: {
@@ -373,10 +389,12 @@ export function signInModeFor(source: Source): SignInMode {
   return source === "facebook" ? "bot" : "user";
 }
 
-/** Sources that sign in as the person's own account through an unofficial API. */
+/** Sources that sign in as the person's own account through an unofficial API.
+ * Discord deliberately stays out: it is still a self-bot underneath, but the
+ * sign-in itself is a normal password + 2FA or QR approval, so the app asks
+ * for credentials instead of a ban-risk checkbox. */
 const UNOFFICIAL_SOURCES: ReadonlySet<Source> = new Set<Source>([
   "slack",
-  "discord",
   "instagram",
 ]);
 
@@ -384,10 +402,18 @@ const UNOFFICIAL_SOURCES: ReadonlySet<Source> = new Set<Source>([
 const INTERACTIVE_LOGIN_SOURCES: ReadonlySet<Source> = new Set<Source>([
   "telegram",
   "instagram",
+  "discord",
 ]);
+
+/** Sources whose sign-in can start from a scanned QR instead of a password. */
+const QR_LOGIN_SOURCES: ReadonlySet<Source> = new Set<Source>(["discord"]);
 
 export function supportsInteractiveLogin(source: Source): boolean {
   return INTERACTIVE_LOGIN_SOURCES.has(source);
+}
+
+export function supportsQrLogin(source: Source): boolean {
+  return QR_LOGIN_SOURCES.has(source);
 }
 
 /** Credential fields to show; the legacy `mode` field is never rendered, and
@@ -420,6 +446,29 @@ export function buildAccountCredentials(
 
 export function requiresRiskAcknowledgement(source: Source): boolean {
   return UNOFFICIAL_SOURCES.has(source);
+}
+
+/**
+ * The first required field still empty, or null when the form can be sent.
+ * Discord also accepts a pasted `user_token` in place of the username and
+ * password pair, so a filled token satisfies those two instead of forcing the
+ * person to type both.
+ */
+export function firstMissingCredential(
+  fields: CredentialField[],
+  values: Record<string, string>,
+): CredentialField | null {
+  const token = (values.user_token ?? "").trim();
+  return (
+    fields.find((candidate) => {
+      if (!candidate.required) return false;
+      if ((values[candidate.name] ?? "").trim()) return false;
+      const replacedByToken =
+        token.length > 0 &&
+        (candidate.name === "username" || candidate.name === "password");
+      return !replacedByToken;
+    }) ?? null
+  );
 }
 
 export const ACCOUNT_LOGIN_STATES = [
@@ -517,6 +566,107 @@ export function loginErrorText(
       : "This source does not support an interactive login.";
   }
   return null;
+}
+
+/* -------------------------------------------------------------------------- */
+/* QR login (Discord remote auth)                                             */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Discord's remote-auth flow has nothing to type: the server mints a ticket,
+ * the app shows `https://discord.com/ra/<ticket>` as a QR, and the person
+ * approves the sign-in from the Discord app. The screen therefore polls
+ * instead of asking for a code, and only these four states matter.
+ */
+export const ACCOUNT_QR_STATES = [
+  "pending",
+  "connected",
+  "expired",
+  "error",
+] as const;
+
+export type AccountQrPhase = (typeof ACCOUNT_QR_STATES)[number];
+
+export interface AccountQrFlow {
+  phase: AccountQrPhase;
+  /** The URL the QR encodes while the ticket is still good. */
+  qr: string | null;
+  detail: string | null;
+  /** When the ticket stops working, as epoch ms; null before the first start. */
+  expires_at: number | null;
+}
+
+/** How often the QR screen asks the server whether the scan landed. */
+export const QR_POLL_MS = 2_000;
+
+/** An unknown state is a broken answer, not a pending scan. */
+export function qrPhaseFor(state: string): AccountQrPhase {
+  return (ACCOUNT_QR_STATES as readonly string[]).includes(state)
+    ? (state as AccountQrPhase)
+    : "error";
+}
+
+/**
+ * A fresh flow from `POST /login/qr`. A start without a code is an error with
+ * the server's reason, not an empty QR to scan.
+ */
+export function startedQrFlow(
+  start: AccountQrStart,
+  now = Date.now(),
+): AccountQrFlow {
+  const detail = start.detail?.trim() || null;
+  if (!start.qr) {
+    return {
+      phase: "error",
+      qr: null,
+      detail: detail ?? "The server did not return a QR code.",
+      expires_at: null,
+    };
+  }
+  const phase = qrPhaseFor(start.state);
+  if (phase !== "pending") {
+    return { phase, qr: null, detail, expires_at: null };
+  }
+  return {
+    phase: "pending",
+    qr: start.qr,
+    detail,
+    expires_at: start.expires_in > 0 ? now + start.expires_in * 1_000 : null,
+  };
+}
+
+/**
+ * Fold one poll answer into the flow. `connected` and `expired` drop the QR
+ * because the ticket can no longer be scanned; a `pending` answer keeps it.
+ */
+export function applyQrResult(
+  flow: AccountQrFlow,
+  result: AccountQrStatus,
+): AccountQrFlow {
+  const phase = qrPhaseFor(result.state);
+  const detail = result.detail?.trim() || null;
+  if (phase === "pending") {
+    return { ...flow, phase, detail: detail ?? flow.detail };
+  }
+  return { phase, qr: null, detail, expires_at: flow.expires_at };
+}
+
+/** Seconds left on the ticket; 0 when it never had an expiry or ran out. */
+export function qrSecondsLeft(
+  flow: AccountQrFlow | null,
+  now = Date.now(),
+): number {
+  if (!flow?.expires_at) return 0;
+  return Math.max(0, Math.ceil((flow.expires_at - now) / 1_000));
+}
+
+/** Whether the QR belongs on screen: pending, present and not timed out. */
+export function qrAcceptsScan(
+  flow: AccountQrFlow | null,
+  now = Date.now(),
+): boolean {
+  if (flow?.phase !== "pending" || !flow.qr) return false;
+  return flow.expires_at === null || flow.expires_at > now;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -795,6 +945,7 @@ export function normalizePoll(input: unknown): Poll | null {
     expires_at: stringOrNull(record.expires_at) ?? stringOrNull(record.expiresAt),
     closed: Boolean(record.closed),
     native: Boolean(record.native),
+    counts_partial: record.counts_partial === true,
     votes,
     totals: normalizeTotals(record.totals, options),
   };
@@ -1037,18 +1188,36 @@ export function hasVotedInPoll(poll: Poll, voterId: string): boolean {
 }
 
 /**
- * Local polls are voted in ppipac. Native polls receive votes on the network;
- * a bot cannot vote as a human, so the UI hides those controls instead of
- * sending requests that would return 409 or impersonate the user.
+ * Where the bridge may cast a ballot on a native poll. Only WhatsApp: the
+ * linked device *is* the account owner's own client, so its vote is a real vote
+ * from them. Every other bridge is a bot with no vote endpoint, and the server
+ * answers `409 unsupported_capability` for those native polls. The server uses
+ * the same rule (`Source::supports_bot_voting`), so the UI never offers a tap
+ * that is guaranteed to fail.
+ */
+export function supportsNativePollVoting(
+  source: ChatSource | null | undefined,
+): boolean {
+  return source === "whatsapp";
+}
+
+/**
+ * Local polls are voted in ppipac. A native poll is voted through the bridge,
+ * which only works where the source can vote as the account (`native_polls`
+ * plus WhatsApp). Closed polls accept nothing, and a bot on another network
+ * keeps the ballot read-only instead of sending an impersonating request.
  */
 export function canVoteInPoll(
   poll: Poll,
   capabilities: Capabilities | null | undefined,
+  source: ChatSource | null | undefined,
   now = Date.now(),
 ): boolean {
-  if (poll.native) return false;
-  if (!supports(capabilities, "local_polls")) return false;
-  return pollIsOpen(poll, now);
+  if (!pollIsOpen(poll, now)) return false;
+  if (poll.native) {
+    return supports(capabilities, "native_polls") && supportsNativePollVoting(source);
+  }
+  return supports(capabilities, "local_polls");
 }
 
 /**
@@ -1060,9 +1229,10 @@ export function canCastPollVote(
   poll: Poll,
   capabilities: Capabilities | null | undefined,
   voterId: string,
+  source: ChatSource | null | undefined,
   now = Date.now(),
 ): boolean {
-  return canVoteInPoll(poll, capabilities, now) && !hasVotedInPoll(poll, voterId);
+  return canVoteInPoll(poll, capabilities, source, now) && !hasVotedInPoll(poll, voterId);
 }
 
 /** Native polls need a bridge account as well as the capability. */

@@ -56,7 +56,9 @@ describe("poll normalization", () => {
         { id: "opt-2", text: "Sushi" },
       ],
       multiple: false,
-      anonymous: true,
+      // Plain WhatsApp polls expose who voted; only `hideParticipantName`
+      // makes one anonymous.
+      anonymous: false,
       expires_at: null,
       closed: false,
       native: true,
@@ -108,8 +110,36 @@ describe("poll normalization", () => {
     expect(poll?.multiple).toBe(true);
   });
 
-  it("returns null for invalid poll payloads", () => {
-    expect(extractPoll({ pollCreationMessageV3: { name: "" } }, "x")).toBeNull();
+  it("only calls a poll anonymous when WhatsApp hides the voters", () => {
+    const hidden = extractPoll(
+      {
+        pollCreationMessageV3: {
+          name: "Lunch?",
+          options: [{ optionName: "Pizza" }, { optionName: "Sushi" }],
+          selectableOptionsCount: 1,
+          hideParticipantName: true,
+        },
+      },
+      "poll-anon",
+    );
+    expect(hidden?.anonymous).toBe(true);
+
+    const named = extractPoll(
+      {
+        pollCreationMessageV3: {
+          name: "Lunch?",
+          options: [{ optionName: "Pizza" }, { optionName: "Sushi" }],
+          selectableOptionsCount: 1,
+        },
+      },
+      "poll-named",
+    );
+    expect(named?.anonymous).toBe(false);
+    // Either way the bridge never learns a voter name from a ballot.
+    expect(named?.votes).toEqual([]);
+  });
+
+  it("returns null for invalid poll payloads", () => {    expect(extractPoll({ pollCreationMessageV3: { name: "" } }, "x")).toBeNull();
     expect(
       extractPoll(
         {
@@ -393,7 +423,19 @@ describe("ephemeral, voice, and extra surfaces", () => {
       archived: true,
       pinned: true,
       ephemeral_seconds: 86_400,
+      // `muteEndTime` is epoch milliseconds, so 1_700_000_000 seconds becomes
+      // 1_700_000_000_000 ms, i.e. this instant.
+      muted_until: "2023-11-14T22:13:20.000Z",
     });
+
+    // "Not muted" is a statement, not silence: the key must be present and
+    // null so the server can clear a mute the phone just dropped.
+    const unmuted = chatExtras({ id: "1203630@g.us", muteEndTime: null });
+    expect(unmuted).toHaveProperty("muted_until", null);
+    expect(chatExtras({ id: "1203630@g.us" })).toHaveProperty(
+      "muted_until",
+      null,
+    );
 
     const call = callEvent({
       chatId: "1203630@g.us",

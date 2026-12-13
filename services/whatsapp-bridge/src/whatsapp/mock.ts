@@ -20,6 +20,7 @@ import type {
   EditRequest,
   MediaRef,
   MessageEventData,
+  MuteRequest,
   PollCloseRequest,
   QrEventData,
   ReactRequest,
@@ -283,6 +284,10 @@ class MockSession implements WhatsAppSession {
 
   async typing(_request: TypingRequest): Promise<void> {
     // Presence is not simulated.
+  }
+
+  async mute(_request: MuteRequest): Promise<void> {
+    // The fake adapter has no app-state store to write a mute into.
   }
 
   private emit(event: BridgeEventPayload): void {

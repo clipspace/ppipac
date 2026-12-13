@@ -34,6 +34,12 @@ import { MockAdapter } from "../adapters/mock.js";
 import { SlackAdapter } from "../adapters/slack.js";
 import { TelegramAdapter } from "../adapters/telegram.js";
 import type { TelegramUserClientFactory } from "../adapters/telegram-user.js";
+import { DiscordPasswordLoginManager } from "./discord-login.js";
+import {
+  DiscordQrLoginManager,
+  type QrLoginStartResult,
+  type QrLoginStatusResult,
+} from "./discord-qr.js";
 import { TelegramLoginManager } from "./telegram-login.js";
 
 export interface AccountManagerOptions {
@@ -44,6 +50,9 @@ export interface AccountManagerOptions {
   adapters?: Partial<Record<Source, ChatAdapter>>;
   /** Injectable MTProto client factory for user-mode sessions and login tests. */
   telegramUserClientFactory?: TelegramUserClientFactory;
+  /** Test seams for the two Discord sign-in flows. */
+  discordLogin?: DiscordPasswordLoginManager;
+  discordQr?: DiscordQrLoginManager;
 }
 
 interface AccountEntry {
@@ -107,6 +116,8 @@ export class AccountManager {
   private readonly accounts = new Map<string, AccountEntry>();
   private readonly accountTokens = new Map<string, string>();
   private readonly telegramLogin: TelegramLoginManager;
+  private readonly discordLogin: DiscordPasswordLoginManager;
+  private readonly discordQr: DiscordQrLoginManager;
   private shuttingDown = false;
 
   constructor(options: AccountManagerOptions) {
@@ -130,6 +141,9 @@ export class AccountManager {
         ? { clientFactory: options.telegramUserClientFactory }
         : {}),
     });
+    this.discordLogin =
+      options.discordLogin ?? new DiscordPasswordLoginManager({ logger: this.logger });
+    this.discordQr = options.discordQr ?? new DiscordQrLoginManager({ logger: this.logger });
     if (options.config.mockBridges) {
       for (const source of ["telegram", "discord", "slack", "matrix"] as const) {
         this.adapters.set(source, new MockAdapter(source));
@@ -323,6 +337,8 @@ export class AccountManager {
   }
 
   async stop(accountId: string): Promise<AccountStatus> {
+    // A half-finished sign-in must not outlive the account it belongs to.
+    await this.clearLogins(accountId);
     const entry = this.accounts.get(accountId);
     if (entry === undefined) return disconnectedStatus(accountId);
     if (!entry.running) return entry.session.status();
@@ -372,16 +388,23 @@ export class AccountManager {
   }
 
   /**
-   * Begin an interactive sign-in. Only Telegram user sessions expose one; the
-   * other networks either use a bot token or an already-issued user token.
+   * Begin an interactive sign-in. Telegram user sessions and Discord user
+   * sessions expose one; the other networks use an already-issued token.
    */
   async loginStart(
     accountId: string,
     credentials: Record<string, unknown>,
     source?: Source | null,
   ): Promise<LoginResult> {
-    this.requireLoginSource(accountId, credentials, source);
-    return this.telegramLogin.start(accountId, credentials);
+    switch (this.resolveLoginSource(accountId, credentials, source)) {
+      case "telegram":
+        return this.telegramLogin.start(accountId, credentials);
+      case "discord":
+        assertHumanDiscordAccount(credentials);
+        return this.discordLogin.start(accountId, credentials);
+      default:
+        throw new LoginNotSupportedError();
+    }
   }
 
   async loginVerify(
@@ -390,23 +413,45 @@ export class AccountManager {
     input: LoginInput,
     source?: Source | null,
   ): Promise<LoginResult> {
-    this.requireLoginSource(accountId, credentials, source);
-    return this.telegramLogin.verify(accountId, credentials, input);
-  }
-
-  private requireLoginSource(
-    accountId: string,
-    credentials: Record<string, unknown>,
-    source: Source | null | undefined,
-  ): void {
-    const resolved = source ?? this.accounts.get(accountId)?.source ?? inferLoginSource(credentials);
-    if (resolved !== "telegram") {
-      throw new LoginNotSupportedError();
+    switch (this.resolveLoginSource(accountId, credentials, source)) {
+      case "telegram":
+        return this.telegramLogin.verify(accountId, credentials, input);
+      case "discord":
+        return this.discordLogin.verify(accountId, credentials, input);
+      default:
+        throw new LoginNotSupportedError();
     }
   }
 
+  /**
+   * Start the Discord QR handshake. The code is rendered by the client; the
+   * bridge only answers with the exact string Discord expects.
+   */
+  async loginQrStart(accountId: string, source?: Source | null): Promise<QrLoginStartResult> {
+    const resolved = source ?? this.accounts.get(accountId)?.source ?? null;
+    if (resolved !== "discord") {
+      throw new LoginNotSupportedError("QR sign-in is only available for Discord");
+    }
+    const credentials = this.accounts.get(accountId)?.credentials;
+    if (credentials !== undefined) assertHumanDiscordAccount(credentials);
+    return this.discordQr.start(accountId);
+  }
+
+  /** Poll the QR handshake; `connected` carries the collected user token. */
+  loginQrStatus(accountId: string): QrLoginStatusResult {
+    return this.discordQr.status(accountId);
+  }
+
+  private resolveLoginSource(
+    accountId: string,
+    credentials: Record<string, unknown>,
+    source: Source | null | undefined,
+  ): Source | null {
+    return source ?? this.accounts.get(accountId)?.source ?? inferLoginSource(credentials);
+  }
+
   async logout(accountId: string): Promise<void> {
-    await this.telegramLogin.clear(accountId);
+    await this.clearLogins(accountId);
     const entry = this.accounts.get(accountId);
     if (entry === undefined) throw new NotFoundError("account not found");
     entry.running = false;
@@ -427,6 +472,8 @@ export class AccountManager {
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
     await this.telegramLogin.shutdown();
+    this.discordLogin.shutdown();
+    this.discordQr.shutdown();
     const entries = [...this.accounts.values()];
     this.accounts.clear();
     this.accountTokens.clear();
@@ -466,6 +513,13 @@ export class AccountManager {
     return entry;
   }
 
+  /** Drop every pending sign-in challenge held for an account. */
+  private async clearLogins(accountId: string): Promise<void> {
+    await this.telegramLogin.clear(accountId);
+    this.discordLogin.clear(accountId);
+    this.discordQr.clear(accountId);
+  }
+
   private closeEntry(entry: AccountEntry): void {
     entry.running = false;
     entry.dispatcher.close();
@@ -474,18 +528,39 @@ export class AccountManager {
 }
 
 /**
+ * A Discord bot token is an application credential; the human sign-in flows
+ * would silently replace it with a user session, so they refuse it instead.
+ */
+function assertHumanDiscordAccount(credentials: Record<string, unknown>): void {
+  const botToken = credentials["bot_token"];
+  if (typeof botToken === "string" && botToken.trim() !== "") {
+    throw new LoginNotSupportedError(
+      "a Discord bot account cannot sign in as a person",
+    );
+  }
+}
+
+/**
  * Best-effort source detection for login bodies that omit `source` (the
- * server always sends it). Telegram user credentials are the only interactive
- * ones the bridge understands today.
+ * server always sends it). Telegram user credentials and the Discord
+ * username/password pair are the only interactive sets the bridge understands.
  */
 function inferLoginSource(credentials: Record<string, unknown>): Source | null {
   const mode = credentials["mode"];
+  const userMode = mode === undefined || mode === null || mode === "user";
   const hasTelegramFields =
     typeof credentials["phone"] === "string" &&
     typeof credentials["api_hash"] === "string" &&
     (typeof credentials["api_id"] === "number" || typeof credentials["api_id"] === "string");
-  if (hasTelegramFields && (mode === undefined || mode === null || mode === "user")) {
+  if (hasTelegramFields && userMode) {
     return "telegram";
+  }
+  if (
+    userMode &&
+    typeof credentials["username"] === "string" &&
+    typeof credentials["password"] === "string"
+  ) {
+    return "discord";
   }
   return null;
 }

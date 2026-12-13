@@ -7,7 +7,8 @@ import { Field, inputClass } from "@/components/ui/field";
 import { Modal } from "@/components/ui/dialog";
 import { CloseIcon, PlusIcon } from "@/components/ui/icons";
 import type { Capabilities, ChatSource, PollCreateRequest } from "@/lib/beta";
-import { pollKindCopy } from "@/lib/capabilities";
+import { SOURCE_LABELS, pollKindCopy } from "@/lib/capabilities";
+import { useI18n } from "@/lib/i18n";
 import {
   MAX_POLL_OPTION,
   MAX_POLL_OPTIONS,
@@ -35,12 +36,21 @@ export function PollComposer({
   capabilities,
   onCreate,
 }: PollComposerProps) {
+  const { t } = useI18n();
   const [draft, setDraft] = useState(newPollDraft);
   const [errors, setErrors] = useState<PollDraftErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const baseId = useId();
   const kind = pollKindCopy(capabilities, source);
+  const sourceLabel = SOURCE_LABELS[source];
+  const kindLabel = kind.native ? t("poll.statusNative") : t("poll.statusLocal");
+  const kindDescription = kind.native
+    ? t("pollComposer.nativeKindDetail", { source: sourceLabel })
+    : t("pollComposer.localKindDetail");
+  const kindDetail = kind.native
+    ? t("pollComposer.nativeNote", { source: sourceLabel })
+    : t("pollComposer.localNote");
 
   useEffect(() => {
     if (!open) return;
@@ -92,8 +102,8 @@ export function PollComposer({
     try {
       await onCreate(result.request);
       onClose();
-    } catch (cause) {
-      setFormError(cause instanceof Error ? cause.message : "The poll was not created.");
+    } catch {
+      setFormError(t("pollComposer.createFailed"));
     } finally {
       setPending(false);
     }
@@ -103,13 +113,13 @@ export function PollComposer({
     <Modal
       open={open}
       onClose={pending ? () => undefined : onClose}
-      title="Create a poll"
-      description={`${kind.label} · ${kind.detail}`}
+      title={t("pollComposer.title")}
+      description={`${kindLabel} · ${kindDescription}`}
       width="md"
       footer={
         <>
           <Button variant="quiet" onClick={onClose} disabled={pending}>
-            Cancel
+            {t("common.cancel")}
           </Button>
           <Button
             variant="primary"
@@ -117,17 +127,17 @@ export function PollComposer({
             form={`${baseId}-poll-form`}
             disabled={pending}
           >
-            {pending ? "Creating poll…" : "Create poll"}
+            {pending ? t("pollComposer.creating") : t("pollComposer.create")}
           </Button>
         </>
       }
     >
       <form id={`${baseId}-poll-form`} onSubmit={submit} className="space-y-4">
         <Field
-          label="Question"
+          label={t("pollComposer.question")}
           htmlFor={`${baseId}-question`}
           error={errors.question}
-          hint="One sentence. Everyone in the conversation sees it."
+          hint={t("pollComposer.questionHint")}
         >
           <input
             id={`${baseId}-question`}
@@ -137,21 +147,24 @@ export function PollComposer({
             }
             maxLength={MAX_POLL_QUESTION}
             className={inputClass}
-            placeholder="Where should we meet?"
+            placeholder={t("pollComposer.questionPlaceholder")}
             aria-invalid={Boolean(errors.question)}
           />
         </Field>
 
         <fieldset>
           <legend className="text-xs font-semibold text-ink">
-            Options ({draft.options.length}/{MAX_POLL_OPTIONS})
+            {t("pollComposer.options", {
+              count: draft.options.length,
+              max: MAX_POLL_OPTIONS,
+            })}
           </legend>
           <div className="mt-2 space-y-2">
             {draft.options.map((option, index) => (
               <div key={index} className="flex items-start gap-2">
                 <div className="min-w-0 flex-1">
                   <label htmlFor={`${baseId}-option-${index}`} className="sr-only">
-                    Option {index + 1}
+                    {t("pollComposer.option", { number: index + 1 })}
                   </label>
                   <input
                     id={`${baseId}-option-${index}`}
@@ -159,7 +172,7 @@ export function PollComposer({
                     onChange={(event) => updateOption(index, event.target.value)}
                     maxLength={MAX_POLL_OPTION}
                     className={inputClass}
-                    placeholder={`Option ${index + 1}`}
+                    placeholder={t("pollComposer.option", { number: index + 1 })}
                     aria-invalid={Boolean(errors[`option-${index}`])}
                   />
                   {errors[`option-${index}`] ? (
@@ -173,7 +186,7 @@ export function PollComposer({
                   onClick={() => removeOption(index)}
                   disabled={!canRemovePollOption(draft)}
                   className="mt-0.5 grid h-10 w-10 shrink-0 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink disabled:opacity-40 max-md:h-11 max-md:w-11"
-                  aria-label={`Remove option ${index + 1}`}
+                  aria-label={t("pollComposer.removeOption", { number: index + 1 })}
                 >
                   <CloseIcon className="h-4 w-4" />
                 </button>
@@ -193,11 +206,13 @@ export function PollComposer({
             disabled={!canAddPollOption(draft)}
           >
             <PlusIcon className="h-4 w-4" />
-            Add option
+            {t("pollComposer.addOption")}
           </Button>
           <p className="mt-1 text-2xs text-moss">
-            At least {MIN_POLL_OPTIONS}, at most {MAX_POLL_OPTIONS}. Duplicate options
-            are rejected.
+            {t("pollComposer.limits", {
+              min: MIN_POLL_OPTIONS,
+              max: MAX_POLL_OPTIONS,
+            })}
           </p>
         </fieldset>
 
@@ -212,9 +227,9 @@ export function PollComposer({
               className="mt-1 h-4 w-4 accent-ink"
             />
             <span>
-              Allow more than one choice
+              {t("pollComposer.multiple")}
               <span className="mt-0.5 block text-2xs text-moss">
-                Each voter can pick several options.
+                {t("pollComposer.multipleHint")}
               </span>
             </span>
           </label>
@@ -228,20 +243,20 @@ export function PollComposer({
               className="mt-1 h-4 w-4 accent-ink"
             />
             <span>
-              Anonymous votes
+              {t("pollComposer.anonymous")}
               <span className="mt-0.5 block text-2xs text-moss">
-                Totals are shown; voter names are not.
+                {t("pollComposer.anonymousHint")}
               </span>
             </span>
           </label>
         </div>
 
         <Field
-          label="Closes"
+          label={t("pollComposer.closes")}
           htmlFor={`${baseId}-expiry`}
           optional
           error={errors.expiresAt}
-          hint="Leave blank to keep the poll open until someone closes it."
+          hint={t("pollComposer.closesHint")}
         >
           <input
             id={`${baseId}-expiry`}
@@ -256,9 +271,7 @@ export function PollComposer({
         </Field>
 
         <p className="border-l-2 border-rule pl-3 text-2xs leading-5 text-moss">
-          {capabilities.native_polls
-            ? "This source supports native polls. Votes are read from the network; ppipac cannot vote as a person."
-            : "This source has no poll API. ppipac will keep the poll locally and post a readable summary to the chat."}
+          {kindDetail}
         </p>
 
         {formError ? (

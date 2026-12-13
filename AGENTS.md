@@ -48,23 +48,38 @@ decision that changes scope, anything that blocks a release.
 
 ## Navigation: use `z pp`, never a long `cd`
 
-The repo lives in a path with spaces and parentheses. Do not type it and do not
-write `cd "$(zoxide query ppipac)"` — Jachym wants the short form every time:
+**This is a token rule, not a style preference.** The repo lives in a path with
+spaces and parentheses (`~/ai_slop/ppipac (clipspace remaster)`, 44 characters
+and two shell hazards). Every full path you type costs tokens on every command,
+and every agent on this server pays it again. Use the short form always:
 
 ```sh
 z pp                          # this repo (substring match; `z pp` is enough)
 z apps/mobile                 # a remembered subdirectory
+z server                      # fuzzy: the shortest unique substring wins
 z -                           # jump back
 zoxide query -l ppipac        # list matches if several look similar
 zoxide add "$PWD"             # index a directory zoxide has not seen yet
 ```
 
+- Do not write `cd "/home/jachym/ai_slop/ppipac (clipspace remaster)/apps/web"`
+  and do not write `cd "$(zoxide query ppipac)"`. Both are exactly what this
+  rule exists to prevent.
 - If the tool starts in the repo already, `z pp` prints "already in the only
   match" and exits 1; just run the command without jumping, or use the tool's
   `workdir` argument for a subdirectory.
+- If the tool's `workdir` argument is required, pass the absolute path once per
+  command only when the tool cannot start in the target. Prefer switching the
+  session's working directory (`session.move`) or a subdirectory `z` jump in the
+  same shell: `z apps/mobile && npx tsc --noEmit`.
 - `~/.zshenv` loads `zoxide init zsh`, so `z` also works in non-interactive
   shells. If it ever says `command not found: z`, run
-  `zoxide add "$PWD"` (or `eval "$(zoxide init zsh)"`) once.
+  `zoxide add "$PWD"` (or `eval "$(zoxide init zsh)"`) once, from the directory
+  you want indexed, and the short name works from then on.
 - Only fall back to an explicit path when the target is outside `~/ai_slop`, and
   quote it because of the space.
+
+The same applies to every project under `~/ai_slop`: `z portfolio`,
+`z phone-agent`, `z clip-pal`, then the shortest subdirectory that is unique.
+
 

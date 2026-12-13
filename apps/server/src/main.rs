@@ -4,6 +4,7 @@
 //! protocol together. Route details live in `api`; real-time events in `ws`.
 
 mod api;
+mod assistant;
 mod auth;
 mod bridge;
 mod config;

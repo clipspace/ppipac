@@ -31,7 +31,7 @@
         "foregroundImage": "./assets/android-icon-foreground.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "versionCode": 34,
+      "versionCode": 35,
       "permissions": [
         "REQUEST_INSTALL_PACKAGES"
       ],
@@ -67,7 +67,8 @@
       "expo-audio",
       "expo-updates",
       "expo-notifications",
-      "./plugins/with-firebase"
+      "./plugins/with-firebase",
+      "./plugins/with-message-notifications"
     ],
     "newArchEnabled": true
   }

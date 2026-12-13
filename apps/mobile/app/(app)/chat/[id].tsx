@@ -11,6 +11,8 @@ import {
   StyleSheet,
   TextInput,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from "react-native";
 import {
   useFocusEffect,
@@ -18,8 +20,13 @@ import {
   useRouter,
 } from "expo-router";
 import { FlashList, type FlashListRef } from "@shopify/flash-list";
+import Animated, {
+  FadeInDown,
+  FadeOutDown,
+  useReducedMotion,
+} from "react-native-reanimated";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import type { MessagePage } from "@ppipac/contracts";
+import type { ChatParticipant, MessagePage } from "@ppipac/contracts";
 import * as Clipboard from "expo-clipboard";
 
 import { Composer } from "@/components/composer";
@@ -31,6 +38,7 @@ import { PollComposer } from "@/components/poll-composer";
 import { ScheduleSheet } from "@/components/schedule-sheet";
 import { ThreadSheet } from "@/components/thread-sheet";
 import { TypingDots } from "@/components/typing-indicator";
+import { Icon } from "@/components/ui/icons";
 import { AppText } from "@/components/ui/app-text";
 import { IconButton, TextButton } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -52,7 +60,9 @@ import {
 } from "@/lib/beta";
 import {
   buildConversationItems,
+  isNearInvertedTop,
   messageMap,
+  planOlderPageLoad,
   type ConversationItem,
 } from "@/lib/conversation";
 import { tapLight } from "@/lib/haptics";
@@ -86,7 +96,7 @@ import type {
   Poll,
   PollCreate,
 } from "@/lib/types";
-import { formatFullTimestamp, messageSnippet } from "@/lib/format";
+import { formatFullTimestamp, mentionToken, messageSnippet } from "@/lib/format";
 import { formatDueTime } from "@/lib/scheduling";
 import { useDraft } from "@/lib/local-prefs";
 import { usePreferences } from "@/lib/use-preferences";
@@ -150,6 +160,20 @@ function MessageSkeleton() {
   );
 }
 
+/** Static props: a new object here would re-render the list on every screen render. */
+const LIST_CONTENT_STYLE = { paddingTop: 8 };
+
+/**
+ * Stable identities for `FlashList`. A fresh arrow (or a fresh object) on every
+ * render makes the library treat the cell props as changed and re-render every
+ * mounted row, which lands in the middle of a fling.
+ */
+const itemKey = (item: ConversationItem) => item.key;
+const itemType = (item: ConversationItem) => item.kind;
+
+/** Shared empty member list: `?? []` would hand the composer a new array each render. */
+const NO_PARTICIPANTS: ChatParticipant[] = [];
+
 export default function ConversationScreen() {
   const { id, message: jumpId } = useLocalSearchParams<{
     id: string;
@@ -166,6 +190,11 @@ export default function ConversationScreen() {
   const preferences = usePreferences();
   const confirmReveal = preferences["archive.confirm_reveal"] !== false;
   const listRef = useRef<FlashListRef<ConversationItem>>(null);
+  // `inverted` puts the newest message at offset 0, so a positive offset means
+  // the reader is up the history and the "back to the newest" pill is useful.
+  const [showJump, setShowJump] = useState(false);
+  const jumpShown = useRef(false);
+  const reducedMotion = useReducedMotion();
   /** Android needs the IME height by hand; see `useKeyboardInset`. */
   const keyboardInset = useKeyboardInset();
   const [replyTo, setReplyTo] = useState<BetaMessage | null>(null);
@@ -190,6 +219,18 @@ export default function ConversationScreen() {
   const typingSent = useRef(false);
   const readSent = useRef(false);
   const focusedRef = useRef(false);
+  /**
+   * Paging state for the older page loader. `onEndReached` runs on the JS
+   * thread while a finger is moving, so it reads this ref instead of closing
+   * over the query result — a stable identity keeps FlashList from treating
+   * every cell as changed.
+   */
+  const olderQuery = useRef({ hasMore: false, fetching: false, fetch: () => {} });
+  /** When the last page load was accepted, and a pending cooldown retry. */
+  const olderCallAt = useRef(0);
+  const olderRetry = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Last measured scroll geometry, used to confirm the reader is at the top. */
+  const listMetrics = useRef({ offset: 0, contentHeight: 0, visibleLength: 0 });
 
   const rows = useCachedData<ChatRow[]>(queryKeys.chats);
   const row = rows?.find((item) => item.chat.id === chatId);
@@ -203,7 +244,17 @@ export default function ConversationScreen() {
 
   const chat: BetaChat | null = row?.chat ?? chatQuery.data ?? null;
   const chatTitle = chat?.title ?? "Conversation";
-  const capabilities = capabilitiesForChat(chat, accounts, sources);
+  // `capabilitiesForChat` reads only the chat's source, kind and account — and
+  // it builds a fresh object for a local 1:1 room. Keying the memo on those
+  // three instead of the chat object keeps the identity stable when a message
+  // arrives, so `renderItem` (and therefore `MessageRow`'s `memo`) survives the
+  // update and only the new bubble renders.
+  const chatShape = `${chat?.source ?? ""}|${chat?.kind ?? ""}|${chat?.account_id ?? ""}`;
+  const capabilities = useMemo(
+    () => capabilitiesForChat(chat, accounts, sources),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [chatShape, accounts, sources],
+  );
   const account = accountForChat(chat, accounts);
   // Members power the composer's `@` list and turn mention tokens into names.
   const participantsQuery = useQuery({
@@ -220,6 +271,7 @@ export default function ConversationScreen() {
   const nativePoll = canCreateNativePoll(capabilities, account);
   const typing = useTyping(chatId);
   const online = capabilities.presence ? (realtime.presence[chatId] ?? false) : false;
+  const participants = participantsQuery.data ?? NO_PARTICIPANTS;
 
   const messagesQuery = useInfiniteQuery<
     BetaMessagePage,
@@ -242,6 +294,13 @@ export default function ConversationScreen() {
       return false;
     },
   });
+
+  // Keep the loader's snapshot of the paging state current without making the
+  // loader itself unstable. Assigning a ref during render is safe here: nothing
+  // reads it during this render.
+  olderQuery.current.hasMore = Boolean(messagesQuery.hasNextPage);
+  olderQuery.current.fetching = messagesQuery.isFetchingNextPage;
+  olderQuery.current.fetch = () => void messagesQuery.fetchNextPage();
 
   /**
    * The cached log is never refetched wholesale. When the inbox knows about a
@@ -303,6 +362,21 @@ export default function ConversationScreen() {
     );
   }, [mergedMessages, search]);
   const replies = useMemo(() => messageMap(mergedMessages), [mergedMessages]);
+  // WhatsApp writes a raw JID into the text (`@420776…`). Resolve it to a name
+  // from the member list, and from whoever wrote in this chat, because older
+  // group metadata often arrives without names.
+  const mentionNames = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const message of mergedMessages) {
+      const name = message.sender_name?.trim();
+      if (name && message.sender_id) names.set(mentionToken(message.sender_id), name);
+    }
+    for (const participant of participantsQuery.data ?? []) {
+      const name = participant.name?.trim();
+      if (name) names.set(mentionToken(participant.id), name);
+    }
+    return names;
+  }, [mergedMessages, participantsQuery.data]);
   const items = useMemo(() => buildConversationItems(visibleMessages), [visibleMessages]);
 
   // Open at a search result: load a context window when the target is not in
@@ -683,6 +757,15 @@ export default function ConversationScreen() {
 
   const openChatDetails = useCallback(() => setDetailsOpen(true), []);
 
+  // Separate one-argument callbacks for the composer and the sheets: an inline
+  // arrow here would defeat `Composer`'s `memo` on every screen render.
+  const cancelReply = useCallback(() => setReplyTo(null), []);
+  const cancelEdit = useCallback(() => setEditing(null), []);
+  const closeDetails = useCallback(() => setDetailsOpen(false), []);
+  const openPollComposer = useCallback(() => {
+    if (canCreatePoll(capabilities)) setPollOpen(true);
+  }, [capabilities]);
+
   const patchInCache = useCallback(
     (message: BetaMessage) => {
       const data = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
@@ -714,7 +797,6 @@ export default function ConversationScreen() {
     async (message: BetaMessage, optionIds: string[]) => {
       if (!message.poll || !auth.user) return;
       setPollBusyId(message.id);
-      setError(null);
       const optimistic = applyPollVote(message.poll, optionIds, {
         id: auth.user.id,
         name: auth.user.username,
@@ -724,9 +806,11 @@ export default function ConversationScreen() {
         const updated = await api.votePoll(message.id, optionIds);
         patchInCache({ ...message, poll: updated });
       } catch (cause) {
-        setError(describeError(cause));
+        // Put the server's ballot back, then let the card roll its selection
+        // back and show the reason inline instead of a chat-wide error.
         const fresh = await api.poll(message.id).catch(() => null);
         if (fresh) patchInCache({ ...message, poll: fresh });
+        throw new Error(describeError(cause));
       } finally {
         setPollBusyId(null);
       }
@@ -949,6 +1033,7 @@ export default function ConversationScreen() {
           showMeta={item.showMeta}
           showTime={item.showTime}
           direct={(chat?.kind ?? "direct") === "direct"}
+          mentionNames={mentionNames}
           highlighted={highlightId === item.message.id}
           replyMessage={
             item.message.reply_to ? (replies.get(item.message.reply_to) ?? null) : null
@@ -972,9 +1057,9 @@ export default function ConversationScreen() {
           onViewed={markViewed}
           onReveal={revealForRow}
           onOpenThread={openThread}
-          onVotePoll={(message, optionIds) => void voteOnPoll(message, optionIds)}
-          onClosePoll={(message) => void closePoll(message)}
-          onToggleReaction={(message, emoji) => void toggleReactionFor(message, emoji)}
+          onVotePoll={voteOnPoll}
+          onClosePoll={closePoll}
+          onToggleReaction={toggleReactionFor}
         />
       );
     },
@@ -986,6 +1071,7 @@ export default function ConversationScreen() {
       closePoll,
       highlightId,
       markViewed,
+      mentionNames,
       openThread,
       pollBusyId,
       replies,
@@ -997,11 +1083,77 @@ export default function ConversationScreen() {
     ],
   );
 
+  const onListScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+      // Record the geometry the page loader needs. Plain number writes into a
+      // ref, no allocation and no state, so this stays out of the frame budget.
+      listMetrics.current.offset = contentOffset.y;
+      listMetrics.current.contentHeight = contentSize.height;
+      listMetrics.current.visibleLength = layoutMeasurement.height;
+      const next = contentOffset.y > 480;
+      // Only touch React state when the pill actually has to appear or go; a
+      // setState per scroll frame is what makes a reversal stutter.
+      if (next !== jumpShown.current) {
+        jumpShown.current = next;
+        setShowJump(next);
+      }
+    },
+    [],
+  );
+
+  const jumpToLatest = useCallback(() => {
+    jumpShown.current = false;
+    setShowJump(false);
+    tapLight();
+    void listRef.current?.scrollToOffset({ offset: 0, animated: true });
+  }, []);
+
+  /**
+   * The inverted list reports its end at the visual top, so this is the history
+   * page loader. Three guards, all of them for the same failure: FlashList
+   * re-arms `onEndReached` whenever the data array is replaced, which happens on
+   * every incoming message, reaction or receipt, so a reader sitting at the top
+   * could start a page load mid-flick, which re-renders the list under the
+   * finger. A rejected request caused only by the cooldown is retried once
+   * instead of being dropped.
+   */
   const loadOlder = useCallback(() => {
-    if (messagesQuery.hasNextPage && !messagesQuery.isFetchingNextPage) {
-      void messagesQuery.fetchNextPage();
+    const query = olderQuery.current;
+    const plan = planOlderPageLoad({
+      hasMore: query.hasMore,
+      fetching: query.fetching,
+      nearTop: isNearInvertedTop({
+        ...listMetrics.current,
+        // Our metrics are one frame behind FlashList's: its `checkBounds` runs
+        // before the user `onScroll` handler that records them. Staying a
+        // little more permissive than the list's own 0.5 threshold means a
+        // genuine load at the top is never blocked, while a reversal thousands
+        // of pixels down the history still is.
+        threshold: 0.75,
+      }),
+      lastCallAt: olderCallAt.current,
+      now: Date.now(),
+    });
+    if (plan.load) {
+      olderCallAt.current = Date.now();
+      query.fetch();
+      return;
     }
-  }, [messagesQuery]);
+    if (plan.retryInMs > 0 && !olderRetry.current) {
+      olderRetry.current = setTimeout(() => {
+        olderRetry.current = null;
+        loadOlder();
+      }, plan.retryInMs);
+    }
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (olderRetry.current) clearTimeout(olderRetry.current);
+    },
+    [],
+  );
 
   const empty = () => {
     if (messagesQuery.isPending) return <MessageSkeleton />;
@@ -1032,7 +1184,9 @@ export default function ConversationScreen() {
         />
       );
     }
-    return chat?.source === "local" ? (
+    // A 1:1 ppipac room is private between two accounts; only the shared lobby
+    // chat is readable by the whole instance, so say which one this is.
+    return chat?.source === "local" && (chat?.kind ?? "direct") !== "direct" ? (
       <EmptyState
         title="The ppipac lobby is quiet."
         body="Write the first message. Every account on this instance can read it, and it never leaves this server."
@@ -1040,7 +1194,11 @@ export default function ConversationScreen() {
     ) : (
       <EmptyState
         title="No messages yet."
-        body="Write the first message. It stays on your server."
+        body={
+          chat?.source === "local"
+            ? "Write the first message. Only the two of you can read it."
+            : "Write the first message. It stays on your server."
+        }
       />
     );
   };
@@ -1082,6 +1240,7 @@ export default function ConversationScreen() {
             title={chatTitle}
             size={32}
             enabled={chat?.source === "whatsapp"}
+            enlarge
           />
           <View style={styles.headerText}>
             <AppText style={styles.headerTitle} numberOfLines={1}>
@@ -1193,41 +1352,73 @@ export default function ConversationScreen() {
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         keyboardVerticalOffset={0}
       >
-        <FlashList
-          ref={listRef}
-          data={items}
-          inverted
-          keyExtractor={(item) => item.key}
-          renderItem={renderItem}
-          ListEmptyComponent={empty}
-          ListFooterComponent={footer}
-          onEndReached={loadOlder}
-          onEndReachedThreshold={0.5}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-          showsVerticalScrollIndicator={false}
-          drawDistance={600}
-          contentContainerStyle={{ paddingTop: 8 }}
-          accessibilityLabel={`Messages with ${chatTitle}`}
-        />
+        <View style={styles.flex}>
+          <FlashList
+            ref={listRef}
+            data={items}
+            inverted
+            keyExtractor={itemKey}
+            getItemType={itemType}
+            renderItem={renderItem}
+            ListEmptyComponent={empty}
+            ListFooterComponent={footer}
+            onEndReached={loadOlder}
+            onEndReachedThreshold={0.5}
+            onScroll={onListScroll}
+            scrollEventThrottle={32}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+            showsVerticalScrollIndicator={false}
+            // A direction change flips the pre-render window: FlashList keeps
+            // 70% of `drawDistance * 2` ahead of the finger and 30% behind, so
+            // every reversal mounts the rows on the other side in one commit
+            // (360→840 px at 600). At 400 the flip adds ~320 px of bubbles
+            // instead of ~480 px and still keeps 560 px preloaded ahead of the
+            // finger; the platform default is 250 (350/700).
+            drawDistance={400}
+            contentContainerStyle={LIST_CONTENT_STYLE}
+            accessibilityLabel={`Messages with ${chatTitle}`}
+          />
+          {showJump ? (
+            <Animated.View
+              entering={reducedMotion ? undefined : FadeInDown.duration(150)}
+              exiting={reducedMotion ? undefined : FadeOutDown.duration(120)}
+              style={styles.jumpWrap}
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Jump to the newest message"
+                onPress={jumpToLatest}
+                style={({ pressed }) => [
+                  styles.jumpPill,
+                  pressed ? { opacity: 0.86 } : null,
+                ]}
+                hitSlop={8}
+              >
+                <Icon name="chevronDown" size={16} color={colors.accentInk} />
+                <AppText variant="micro" color={colors.accentInk}>
+                  Latest
+                </AppText>
+              </Pressable>
+            </Animated.View>
+          ) : null}
+        </View>
 
         <Composer
           replyTo={replyTo}
           editing={editing}
           chatTitle={chatTitle}
           capabilities={capabilities}
-          participants={participantsQuery.data ?? []}
+          participants={participants}
           viewOnceAllowed={chat?.source === "whatsapp"}
           serverLocal={chat?.source === "local"}
-          onCancelReply={() => setReplyTo(null)}
-          onCancelEdit={() => setEditing(null)}
+          onCancelReply={cancelReply}
+          onCancelEdit={cancelEdit}
           onSend={send}
           onSchedule={schedule}
           onEditSubmit={submitEdit}
           onTyping={onTyping}
-          onCreatePoll={() => {
-            if (canCreatePoll(capabilities)) setPollOpen(true);
-          }}
+          onCreatePoll={openPollComposer}
           initialText={draft}
           onTextChange={setDraft}
         />
@@ -1236,8 +1427,8 @@ export default function ConversationScreen() {
       <DetailsSheet
         open={detailsOpen}
         chat={chat}
-        participants={participantsQuery.data ?? []}
-        onClose={() => setDetailsOpen(false)}
+        participants={participants}
+        onClose={closeDetails}
         onSearch={() => {
           setDetailsOpen(false);
           router.push("/(app)/search");
@@ -1298,6 +1489,29 @@ export default function ConversationScreen() {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  jumpWrap: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 10,
+    alignItems: "center",
+    zIndex: 5,
+  },
+  jumpPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingLeft: 10,
+    paddingRight: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: colors.signal,
+    shadowColor: "#000",
+    shadowOpacity: 0.28,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 6,
+  },
   header: {
     flexDirection: "row",
     alignItems: "center",

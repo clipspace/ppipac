@@ -122,6 +122,7 @@ const MESSAGES_SCHEMA: &[&str] = &[
         unread_count INTEGER NOT NULL DEFAULT 0,
         archived INTEGER NOT NULL DEFAULT 0,
         muted INTEGER NOT NULL DEFAULT 0,
+        muted_until INTEGER,
         source TEXT NOT NULL DEFAULT 'whatsapp',
         account_id TEXT,
         pinned INTEGER NOT NULL DEFAULT 0,
@@ -277,8 +278,8 @@ const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.sender_id, m.sender_name
     FROM messages m LEFT JOIN media md ON md.id = m.media_id";
 
 const CHAT_COLUMNS: &str = "id, remote_id, title, kind, avatar_url, last_message_at, \
-    unread_count, archived, muted, source, account_id, pinned, labels, draft, snoozed_until, \
-    updated_at";
+    unread_count, archived, muted, muted_until, source, account_id, pinned, labels, draft, \
+    snoozed_until, updated_at";
 
 /// Longest thumbnail edge in pixels.
 const THUMBNAIL_MAX_EDGE: u32 = 512;
@@ -1040,6 +1041,28 @@ impl UserStorage {
         self.get_chat(chat_id)
             .await?
             .ok_or_else(|| AppError::internal("chat disappeared after snooze"))
+    }
+
+    /// Write the network's mute deadline. Only bridge metadata and an explicit
+    /// `PATCH {muted: false}` call this; it never touches the ppipac-side
+    /// `muted` flag, so the two sources cannot clobber each other.
+    pub async fn set_chat_muted_until(
+        &self,
+        chat_id: Uuid,
+        until: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<Chat, AppError> {
+        let result = sqlx::query("UPDATE chats SET muted_until = ?, updated_at = ? WHERE id = ?")
+            .bind(until.map(to_ms))
+            .bind(now_ms())
+            .bind(chat_id.to_string())
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("chat not found"));
+        }
+        self.get_chat(chat_id)
+            .await?
+            .ok_or_else(|| AppError::internal("chat disappeared after mute update"))
     }
 
     /* --------------------------------------------------------------------- */
@@ -3210,6 +3233,7 @@ fn chat_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Chat, AppError> {
     let unread_count: i64 = row.try_get("unread_count")?;
     let archived: i64 = row.try_get("archived")?;
     let muted: i64 = row.try_get("muted")?;
+    let muted_until: Option<i64> = row.try_get("muted_until")?;
     let pinned: i64 = row.try_get("pinned")?;
     let source: String = row.try_get("source")?;
     let source = Source::parse(&source).ok_or_else(|| AppError::internal("invalid chat source"))?;
@@ -3234,6 +3258,7 @@ fn chat_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Chat, AppError> {
         unread_count: u32::try_from(unread_count).unwrap_or(0),
         archived: archived != 0,
         muted: muted != 0,
+        muted_until: muted_until.map(from_ms),
         pinned: pinned != 0,
         labels,
         draft: row.try_get("draft")?,
@@ -3446,6 +3471,9 @@ async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
         ("labels", "TEXT NOT NULL DEFAULT '[]'"),
         ("draft", "TEXT"),
         ("snoozed_until", "INTEGER"),
+        // The network's mute deadline. `muted` stays the ppipac-side flag so a
+        // sync from the phone can never overwrite a mute set here.
+        ("muted_until", "INTEGER"),
     ] {
         ensure_column(pool, "chats", name, definition).await?;
     }
@@ -3518,6 +3546,7 @@ async fn migrate_chats_uniqueness(pool: &SqlitePool) -> Result<(), AppError> {
             unread_count INTEGER NOT NULL DEFAULT 0,
             archived INTEGER NOT NULL DEFAULT 0,
             muted INTEGER NOT NULL DEFAULT 0,
+            muted_until INTEGER,
             source TEXT NOT NULL DEFAULT 'whatsapp',
             account_id TEXT,
             pinned INTEGER NOT NULL DEFAULT 0,
@@ -3533,9 +3562,11 @@ async fn migrate_chats_uniqueness(pool: &SqlitePool) -> Result<(), AppError> {
     sqlx::query(
         "INSERT INTO chats_scoped \
          (id, remote_id, title, kind, avatar_url, last_message_at, unread_count, archived, \
-          muted, source, account_id, pinned, labels, draft, snoozed_until, created_at, updated_at) \
+          muted, muted_until, source, account_id, pinned, labels, draft, snoozed_until, \
+          created_at, updated_at) \
          SELECT id, remote_id, title, kind, avatar_url, last_message_at, unread_count, archived, \
-          muted, source, account_id, pinned, labels, draft, snoozed_until, created_at, updated_at \
+          muted, muted_until, source, account_id, pinned, labels, draft, snoozed_until, \
+          created_at, updated_at \
          FROM chats",
     )
     .execute(&mut *conn)

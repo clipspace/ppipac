@@ -22,25 +22,59 @@ export const MODE_FIELD_NAME = "mode";
 
 /**
  * Sources whose `user` mode is an unofficial self-bot/session. The UI asks for
- * an explicit acknowledgement before sending these credentials.
+ * an explicit acknowledgement before sending these credentials. Discord is not
+ * on this list any more: it signs in with a QR code, a login code, or its own
+ * password endpoint, so there is no pasted-token-only path to warn about.
  */
 const UNOFFICIAL_USER_SOURCES: ReadonlySet<SourceId> = new Set<SourceId>([
   "slack",
-  "discord",
   "instagram",
 ]);
 
 /**
  * Sources whose `user` mode completes with a code/password conversation:
- * Telegram (login code + 2FA) and Instagram (password + 2FA/challenge).
+ * Telegram (login code + 2FA), Instagram (password + 2FA/challenge) and
+ * Discord (password first, then a 6-digit 2FA code when it asks for one).
  */
 export const INTERACTIVE_LOGIN_SOURCES: ReadonlySet<SourceId> = new Set<SourceId>([
   "telegram",
   "instagram",
+  "discord",
 ]);
 
 export function supportsInteractiveLogin(id: SourceId): boolean {
   return INTERACTIVE_LOGIN_SOURCES.has(id);
+}
+
+/**
+ * Sources that can link an account by showing a QR code that the platform's
+ * own mobile app scans. Discord is the first one; it signs in without a token
+ * and without any pasted credentials.
+ */
+export const QR_LOGIN_SOURCES: ReadonlySet<SourceId> = new Set<SourceId>([
+  "discord",
+]);
+
+export function supportsQrLogin(id: SourceId): boolean {
+  return QR_LOGIN_SOURCES.has(id);
+}
+
+/**
+ * True when the form should offer a mode selector: the source has user-mode
+ * fields and at least one field that applies to a bot. Discord is user-only now,
+ * so its form opens straight in `user` mode without the selector.
+ */
+export function showsModeSelector(definition: SourceDefinition): boolean {
+  const botFields = fieldsForMode(definition, "bot");
+  return supportsUserMode(definition) && botFields.length > 0;
+}
+
+/** The mode the connect form opens in. */
+export function defaultSignInMode(definition: SourceDefinition): SignInMode {
+  if (supportsUserMode(definition) && !showsModeSelector(definition)) {
+    return "user";
+  }
+  return supportsQrLogin(definition.id) ? "user" : "bot";
 }
 
 /** True when the source advertises at least one user-mode credential field. */
@@ -136,10 +170,8 @@ export function validateAccountForm(
   // Credentials are mode-tagged so the server knows which field set this is.
   credentials.mode = mode;
 
-  const name = displayName.trim() || definition.label;
-  if (name.length > 80) {
-    errors.display_name = "Keep the name under 80 characters.";
-  }
+  const { name, error } = validateAccountDisplayName(definition, displayName);
+  if (error) errors.display_name = error;
 
   return {
     ok: Object.keys(errors).length === 0,
@@ -147,6 +179,26 @@ export function validateAccountForm(
     credentials,
     errors,
   };
+}
+
+/** Validate the local label alone; the QR flow sends no typed credentials. */
+export function validateAccountDisplayName(
+  definition: SourceDefinition,
+  displayName: string,
+): { name: string; error: string | null } {
+  const name = displayName.trim() || definition.label;
+  if (name.length > 80) {
+    return { name, error: "Keep the name under 80 characters." };
+  }
+  return { name, error: null };
+}
+
+/**
+ * Credentials for `POST /login/qr`: a user-mode account with nothing typed yet.
+ * The QR code itself arrives from the server and is never sent back by us.
+ */
+export function qrLoginCredentials(): Record<string, string> {
+  return { mode: "user" };
 }
 
 export function accountStatusLabel(status: AccountStatus): string {

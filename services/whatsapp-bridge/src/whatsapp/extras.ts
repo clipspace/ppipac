@@ -132,9 +132,14 @@ export function chatExtras(
     // `pinned` is a timestamp-like counter on WhatsApp, 0 when unpinned. Send
     // both states so unpinning on the phone clears it in ppipac too.
     ...(typeof chat.pinned === "number" ? { pinned: chat.pinned > 0 } : {}),
-    ...(chat.muteEndTime !== undefined && chat.muteEndTime !== null
-      ? { muted_until: timestampToRfc3339(chat.muteEndTime) }
-      : {}),
+    // Always state the mute: an RFC 3339 instant when WhatsApp has a mute in
+    // force, an explicit `null` otherwise. Omitting the key would mean "no
+    // information" and the server would keep a mute the user just cleared on
+    // the phone. `muteEndTime` is epoch milliseconds (`null` when unmuted).
+    muted_until:
+      typeof chat.muteEndTime === "number"
+        ? timestampToRfc3339(chat.muteEndTime)
+        : null,
     ...(chat.ephemeralExpiration !== undefined &&
     chat.ephemeralExpiration !== null
       ? { ephemeral_seconds: chat.ephemeralExpiration }

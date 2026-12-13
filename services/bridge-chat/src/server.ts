@@ -4,6 +4,8 @@ import Fastify, {
 } from "fastify";
 
 import { AccountManager } from "./accounts/manager.js";
+import type { DiscordPasswordLoginManager } from "./accounts/discord-login.js";
+import type { DiscordQrLoginManager } from "./accounts/discord-qr.js";
 import { headerValue } from "./auth.js";
 import type { BridgeConfig } from "./config.js";
 import { BadRequestError, BridgeError } from "./errors.js";
@@ -19,6 +21,7 @@ import {
 import {
   parseDeleteRequest,
   parseEditRequest,
+  parseLoginQrStartRequest,
   parseLoginStartRequest,
   parseLoginVerifyRequest,
   parsePollCloseRequest,
@@ -41,6 +44,9 @@ export interface BuildServerOptions {
   adapters?: Partial<Record<Source, ChatAdapter>>;
   media?: MediaClient;
   telegramUserClientFactory?: TelegramUserClientFactory;
+  /** Test seams for the Discord password and QR sign-in flows. */
+  discordLogin?: DiscordPasswordLoginManager;
+  discordQr?: DiscordQrLoginManager;
 }
 
 export function buildServer(
@@ -61,6 +67,8 @@ export function buildServer(
     ...(options.telegramUserClientFactory !== undefined
       ? { telegramUserClientFactory: options.telegramUserClientFactory }
       : {}),
+    ...(options.discordLogin !== undefined ? { discordLogin: options.discordLogin } : {}),
+    ...(options.discordQr !== undefined ? { discordQr: options.discordQr } : {}),
   });
 
   app.setErrorHandler((error, request, reply) => {
@@ -181,6 +189,22 @@ export function buildServer(
       );
     },
   );
+
+  // Discord QR sign-in: the client renders `qr`, polls the same path for the
+  // result, and the bridge keeps the user token in memory until it is collected.
+  app.post<{ Params: AccountParams }>(
+    "/accounts/:accountId/login/qr",
+    async (request) => {
+      const accountId = requireUuid(request.params.accountId, "accountId");
+      const parsed = parseLoginQrStartRequest(request.body);
+      return manager.loginQrStart(accountId, parsed.source);
+    },
+  );
+
+  app.get<{ Params: AccountParams }>("/accounts/:accountId/login/qr", async (request) => {
+    const accountId = requireUuid(request.params.accountId, "accountId");
+    return manager.loginQrStatus(accountId);
+  });
 
   app.get<{ Params: AccountParams }>("/accounts/:accountId/status", async (request) => {
     const accountId = requireUuid(request.params.accountId, "accountId");

@@ -9,6 +9,7 @@ import {
 } from "react-native";
 import { useRouter } from "expo-router";
 
+import { AccountQrSheet } from "@/components/account-qr-sheet";
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
@@ -24,6 +25,7 @@ import {
   buildAccountCredentials,
   credentialFields,
   EMPTY_LOGIN_FLOW,
+  firstMissingCredential,
   loginAcceptsInput,
   loginRequestFor,
   requiresRiskAcknowledgement,
@@ -32,6 +34,7 @@ import {
   sourceMeta,
   SOURCE_IDS,
   supportsInteractiveLogin,
+  supportsQrLogin,
   type AccountLoginFlow,
 } from "@/lib/beta";
 import { formatPhone } from "@/lib/format";
@@ -96,6 +99,8 @@ export default function AccountsScreen() {
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [loginPhone, setLoginPhone] = useState("");
+  /** A QR sign-in needs an account first; it stays here while the sheet polls. */
+  const [qrAccount, setQrAccount] = useState<BridgeAccount | null>(null);
   /** Android edge-to-edge does not resize for the IME; see `useKeyboardInset`. */
   const keyboardInset = useKeyboardInset();
 
@@ -152,9 +157,7 @@ export default function AccountsScreen() {
       setError(t("connections.acknowledgeRequired"));
       return;
     }
-    const missing = fields.find(
-      (field) => field.required && !(credentials[field.name] ?? "").trim(),
-    );
+    const missing = firstMissingCredential(fields, credentials);
     if (missing) {
       setError(`${missing.label} required.`);
       return;
@@ -206,6 +209,51 @@ export default function AccountsScreen() {
     refetch();
   }
 
+  /**
+   * Discord can skip the password entirely: the account is created with only
+   * the sign-in mode and the QR ticket signs it in. Nothing is typed, so there
+   * is no credential form to validate first.
+   */
+  async function connectWithQr() {
+    if (!selected || !selectedInfo || !supportsQrLogin(selected)) return;
+    setFormBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const account = await api.createAccount({
+        source: selected,
+        display_name: selectedInfo.label,
+        credentials: { mode: signInModeFor(selected) },
+      });
+      upsertAccountCache(account);
+      setQrAccount(account);
+      refetch();
+    } catch (cause) {
+      setError(describeError(cause));
+    } finally {
+      setFormBusy(false);
+    }
+  }
+
+  /** The scan landed: the account is real now, so only the list needs a refill. */
+  function finishQrLogin() {
+    setQrAccount(null);
+    setSelected(null);
+    setCredentials({});
+    refetch();
+  }
+
+  function cancelQrLogin() {
+    const pending = qrAccount;
+    setQrAccount(null);
+    // A scan that never landed leaves an account that can never connect.
+    if (pending) {
+      removeAccountCache(pending.id);
+      void api.deleteAccount(pending.id).then(refetch).catch(refetch);
+    }
+    refetch();
+  }
+
   function cancelLogin() {
     const pending = loginAccount;
     setSelected(null);
@@ -244,7 +292,8 @@ export default function AccountsScreen() {
 
   async function verifyLogin() {
     if (!loginAccount || loginBusy) return;
-    const body = loginRequestFor(login, loginCode, "");
+    // One input serves both steps: the code pad and the 2FA password.
+    const body = loginRequestFor(login, loginCode, loginCode);
     if (!body) {
       setLoginError(t("connections.login.code"));
       return;
@@ -484,7 +533,10 @@ export default function AccountsScreen() {
                       }
                       value={loginCode}
                       onChangeText={setLoginCode}
-                      keyboardType="number-pad"
+                      keyboardType={
+                        login.phase === "password" ? "default" : "number-pad"
+                      }
+                      secureTextEntry={login.phase === "password"}
                       autoCapitalize="none"
                       autoCorrect={false}
                       editable={!loginBusy}
@@ -569,6 +621,15 @@ export default function AccountsScreen() {
                 >
                   {t("connections.login.continue")}
                 </Button>
+                {supportsQrLogin(selected) ? (
+                  <TextButton
+                    onPress={() => void connectWithQr()}
+                    disabled={formBusy}
+                    color={colors.moss}
+                  >
+                    Connect with a QR code
+                  </TextButton>
+                ) : null}
                 <TextButton
                   onPress={clearForm}
                   disabled={formBusy}
@@ -587,6 +648,12 @@ export default function AccountsScreen() {
           </TextButton>
         </View>
       </ScrollView>
+
+      <AccountQrSheet
+        account={qrAccount}
+        onConnected={finishQrLogin}
+        onCancel={cancelQrLogin}
+      />
     </Screen>
   );
 }

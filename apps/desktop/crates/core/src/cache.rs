@@ -1136,6 +1136,7 @@ mod tests {
                 option_id: "o1".to_owned(),
                 count: 1,
             }],
+            counts_partial: false,
         }
     }
 

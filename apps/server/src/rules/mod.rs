@@ -849,6 +849,7 @@ mod tests {
             unread_count: 0,
             archived: false,
             muted: false,
+            muted_until: None,
             remote_id: None,
             source: Source::Telegram,
             account_id: Some(Uuid::nil()),

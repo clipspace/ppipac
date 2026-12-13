@@ -41,7 +41,7 @@ Beeper does not use magic “login tokens”. Its bridges are the mautrix family
 | WhatsApp | shipped | QR pairing, already a user session |
 | Telegram | shipped | MTProto via `telegram` (gramjs); needs your own `api_id`/`api_hash` |
 | Slack | shipped | `xoxc-` token + `d` cookie; Socket Mode is bot-only, user mode uses RTM |
-| Discord | shipped | self-bot token; ban risk shown in the UI |
+| Discord | shipped | username + password with the 6-digit 2FA code, or a QR code scanned in the phone app |
 | Matrix | shipped | password login → access token, then normal sync |
 | Instagram | shipped | private mobile API: username + password + optional 2FA; incoming DMs are polled |
 | Facebook | not yet | no vetted client; see “Facebook user sessions” below |
@@ -97,13 +97,53 @@ Non-interactive sources answer `409 login_not_supported`; their `user` mode is
 just different credential fields. Graph/`bot` Instagram accounts and Facebook
 answer the same `409`.
 
+### Discord: password or QR code
+
+Discord signs in the same way the official client does. The account can be
+created empty and finished through either flow.
+
+```http
+POST /api/v1/accounts/{id}/login/start
+```
+
+```json
+{ "state": "code_sent", "detail": "Discord wants your 6-digit 2FA code." }
+```
+
+`login/start` uses `username` and `password` from the credentials. Discord
+answers with a token directly, or with a 2FA challenge; `login/verify` with
+`{ "code": "123456" }` finishes it. When Discord demands a captcha the response
+is an honest `error` telling the user to use the QR code instead — a server
+cannot solve one.
+
+The QR flow is two calls on the same path:
+
+```http
+POST /api/v1/accounts/{id}/login/qr
+
+{ "state": "pending", "qr": "https://discord.com/ra/<ticket>", "expires_in": 120 }
+```
+
+Render `qr` as a QR code and poll:
+
+```http
+GET /api/v1/accounts/{id}/login/qr
+
+{ "state": "pending", "detail": "open the QR code in the Discord phone app to confirm" }
+```
+
+States: `pending`, `connected`, `expired`, `error`. Nothing is stored until
+`connected`; then the server persists the user token, broadcasts the account and
+starts the session. The code lives for about two minutes and a new `POST`
+replaces it.
+
 ## Credential fields per mode
 
 | Source | `bot` | `user` |
 | --- | --- | --- |
 | Telegram | `bot_token` | `phone`, `api_id`, `api_hash`; the bridge stores `session` after login |
 | Slack | `bot_token`, optional `app_token`, `signing_secret` | `user_token` (`xoxc-`), `cookie` (`d=`) |
-| Discord | `bot_token` | `user_token` |
+| Discord | `bot_token` | `username`, `password`, optional `user_token`; the bridge stores `user_token` after login |
 | Matrix | `homeserver_url`, `access_token`, optional `user_id` | `homeserver_url`, `username`, `password` |
 | Instagram | `access_token`, `ig_user_id`, optional `app_secret` | `username`, `password`; the bridge stores `session` after login |
 | Facebook | `page_access_token`, `page_id`, optional `app_secret` | — (not shipped) |
@@ -132,8 +172,9 @@ only decrypted while the vault is unlocked.
 ## Risks and honesty
 
 - Discord, Slack `xoxc` and the Meta private APIs are **not official**. They can
-  break without notice; Discord self-bots can be banned. The UI says so and
-  asks for confirmation before using them.
+  break without notice. Discord sign-in uses the same endpoints as the official
+  client (password + 2FA, or the QR code), so there is no separate warning step
+  in the flow.
 - Telegram user sessions see everything your account sees, and so does the
   server operator while the vault is unlocked. That is the same trust model as
   Beeper self-hosting.

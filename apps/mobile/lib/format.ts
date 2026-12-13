@@ -270,9 +270,23 @@ export function chatPreview(
   return preview && !isReactionOnlyText(preview) ? preview : "No messages yet";
 }
 
-/** Split text into links and plain runs without pulling in a link library. */
+/**
+ * The id part of a mention token, mirroring the server: `123@s.whatsapp.net`
+ * and `123:4@lid` both mention `123`.
+ */
+export function mentionToken(value: string): string {
+  const body = value.startsWith("@") ? value.slice(1) : value;
+  return body.split(/[@:]/)[0] ?? "";
+}
+
+/**
+ * Split text into links and plain runs without pulling in a link library.
+ * `names` maps a mention token to the person's display name so a group message
+ * reads `@Anna` instead of `@420123456`.
+ */
 export function linkify(
   text: string,
+  names?: ReadonlyMap<string, string>,
 ): Array<{ type: "text" | "link" | "mention"; value: string; href?: string }> {
   const pattern = /(https?:\/\/[^\s<]+[^\s.,;:!?)\]])|(@[A-Za-z0-9_.\-]+)/gi;
   const parts: Array<{
@@ -302,7 +316,11 @@ export function linkify(
       parts.push({ type: "link", value, href: value });
     } else {
       flush();
-      parts.push({ type: "mention", value });
+      const name = names?.get(mentionToken(value));
+      parts.push({
+        type: "mention",
+        value: name && name.trim() ? `@${name.trim()}` : value,
+      });
     }
     cursor = index + value.length;
   }

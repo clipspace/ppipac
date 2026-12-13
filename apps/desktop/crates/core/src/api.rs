@@ -16,9 +16,10 @@ use url::Url;
 
 use crate::error::{CoreError, Result};
 use crate::models::{
-    AccountCreateRequest, AccountResponse, AccountUpdateRequest, AccountsResponse, AuthResponse,
-    BootstrapResponse, BridgeAccount, Chat, ChatWithLastMessage, ChatsResponse, ContactsResponse,
-    Health, LoginRequest, LoginResponse, MediaResponse, Message, MessageCreate, MessagePage,
+    AccountCreateRequest, AccountLoginResult, AccountLoginVerifyRequest, AccountResponse,
+    AccountUpdateRequest, AccountsResponse, AuthResponse, BootstrapResponse, BridgeAccount, Chat,
+    ChatUpdateRequest, ChatWithLastMessage, ChatsResponse, ContactsResponse, Health, LoginQrStart,
+    LoginQrStatus, LoginRequest, LoginResponse, MediaResponse, Message, MessageCreate, MessagePage,
     MessagePatch, PollActionResult, PollCreateRequest, PollVoteRequest, ReactionCreate,
     RegisterRequest, SavedMessages, SessionResponse, SourcesResponse, StarRequest, SyncResponse,
     UnlockRequest, UserPreferences, UsernameCheck, WhatsAppStatus,
@@ -320,6 +321,43 @@ impl ApiClient {
             .await
     }
 
+    /// Start an interactive sign-in. The server answers `code_sent`,
+    /// `password_required`, `connected` or `error`.
+    pub async fn start_account_login(&self, account_id: &str) -> Result<AccountLoginResult> {
+        self.execute(
+            self.request(Method::POST, &format!("accounts/{account_id}/login/start"))?
+                .json(&serde_json::json!({})),
+        )
+        .await
+    }
+
+    /// Submit a login code or the two-step password.
+    pub async fn verify_account_login(
+        &self,
+        account_id: &str,
+        body: &AccountLoginVerifyRequest,
+    ) -> Result<AccountLoginResult> {
+        let request = self
+            .request(Method::POST, &format!("accounts/{account_id}/login/verify"))?
+            .json(body);
+        self.execute(request).await
+    }
+
+    /// Ask for a QR ticket the platform's own app can scan.
+    pub async fn start_login_qr(&self, account_id: &str) -> Result<LoginQrStart> {
+        self.execute(
+            self.request(Method::POST, &format!("accounts/{account_id}/login/qr"))?
+                .json(&serde_json::json!({})),
+        )
+        .await
+    }
+
+    /// Poll a QR ticket. Keeps returning `pending` until the scan lands.
+    pub async fn login_qr_status(&self, account_id: &str) -> Result<LoginQrStatus> {
+        self.execute(self.request(Method::GET, &format!("accounts/{account_id}/login/qr"))?)
+            .await
+    }
+
     /* --------------------------------------------------------------------- */
     /* Chats and messages                                                    */
     /* --------------------------------------------------------------------- */
@@ -347,6 +385,16 @@ impl ApiClient {
     pub async fn chat(&self, chat_id: &str) -> Result<Chat> {
         self.execute(self.request(Method::GET, &format!("chats/{chat_id}"))?)
             .await
+    }
+
+    /// Update chat-level settings. The server returns the whole chat, and
+    /// broadcasts `chat.updated` to every other client of this user.
+    pub async fn update_chat(&self, chat_id: &str, patch: &ChatUpdateRequest) -> Result<Chat> {
+        self.execute(
+            self.request(Method::PATCH, &format!("chats/{chat_id}"))?
+                .json(patch),
+        )
+        .await
     }
 
     /// Open or reuse a 1:1 ppipac room by username. Text-only and local to

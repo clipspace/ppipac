@@ -22,6 +22,17 @@
   --color-spine-soft: #9daa9f;
   --color-spine-signal: #e5b455;
 
+  /* Bubble surfaces. The house look keeps the editorial rows; the appearance
+     modes below opt into bubbles. Values are replaced per mode/scheme further
+     down this file and are mirrored in lib/appearance.ts. */
+  --color-bubble-in: #1b2a23;
+  --color-bubble-in-ink: #f2ede0;
+  --color-bubble-in-soft: #9daa9f;
+  --color-bubble-out: #22332b;
+  --color-bubble-out-ink: #f2ede0;
+  --color-bubble-out-soft: #c9c2b1;
+  --color-backdrop: #06100b;
+
   /* Instrument Sans is the body; Bricolage Grotesque is the display face.
      --font-ui / --font-reading are aliases kept for older call sites. */
   --font-sans: var(--font-body), ui-sans-serif, system-ui, sans-serif;
@@ -62,6 +73,221 @@
   --font-ui: var(--font-body);
   --font-reading: var(--font-body);
   --font-reading-italic: var(--font-body);
+}
+
+/* ------------------------------------------------------------------------ *
+ * Appearance modes.
+ *
+ * Every token above is re-declared per mode and per scheme here. The values
+ * are mirrored in lib/appearance.ts (the picker previews and the tests read the
+ * registry, and lib/appearance.test.ts checks this file against it). A mode is
+ * a named colour choice only: no other app's logo, icon or wordmark is used.
+ *
+ * Sources of the numbers, per mode, are documented in lib/appearance.ts.
+ * The selectors sit on <html> so the whole shell — spine, sidebar, lists,
+ * bubbles, composer — follows without touching a single component.
+ * ------------------------------------------------------------------------ */
+html[data-appearance="ppipac"][data-appearance-scheme="dark"] {
+  color-scheme: dark;
+  --color-paper: #131f1a;
+  --color-paper-sunk: #0f1813;
+  --color-paper-raised: #1b2a23;
+  --color-ink: #f2ede0;
+  --color-moss: #9daa9f;
+  --color-rule: #f2ede01a;
+  --color-edge: #7d8f82;
+  --color-signal: #d9a441;
+  --color-wash: #22332b;
+  --color-danger: #e8897d;
+  --color-spine: #0b1511;
+  --color-spine-ink: #f2ede0;
+  --color-spine-soft: #9daa9f;
+  --color-spine-signal: #e5b455;
+  --color-bubble-in: #1b2a23;
+  --color-bubble-in-ink: #f2ede0;
+  --color-bubble-in-soft: #9daa9f;
+  --color-bubble-out: #22332b;
+  --color-bubble-out-ink: #f2ede0;
+  --color-bubble-out-soft: #c9c2b1;
+  --color-backdrop: #06100b;
+}
+
+html[data-appearance="ppipac"][data-appearance-scheme="light"] {
+  color-scheme: light;
+  --color-paper: #f4f0e4;
+  --color-paper-sunk: #eae5d6;
+  --color-paper-raised: #fbf8ef;
+  --color-ink: #17251e;
+  --color-moss: #55655c;
+  --color-rule: #17251e1f;
+  --color-edge: #8a9a90;
+  --color-signal: #8a5d0e;
+  --color-wash: #e3decb;
+  --color-danger: #b23a2e;
+  --color-spine: #0f1a14;
+  --color-spine-ink: #f2ede0;
+  --color-spine-soft: #9daa9f;
+  --color-spine-signal: #d9a441;
+  --color-bubble-in: #fbf8ef;
+  --color-bubble-in-ink: #17251e;
+  --color-bubble-in-soft: #55655c;
+  --color-bubble-out: #e3decb;
+  --color-bubble-out-ink: #17251e;
+  --color-bubble-out-soft: #55655c;
+  --color-backdrop: #0f1a14;
+}
+
+/* WhatsApp Desktop: #0B141A canvas, #111B21 / #202C33 panels, #00A884. */
+html[data-appearance="whatsapp"][data-appearance-scheme="dark"] {
+  color-scheme: dark;
+  --color-paper: #0b141a;
+  --color-paper-sunk: #111b21;
+  --color-paper-raised: #202c33;
+  --color-ink: #e9edef;
+  --color-moss: #8696aa;
+  --color-rule: #222d34;
+  --color-edge: #4a5560;
+  --color-signal: #00a884;
+  --color-wash: #202c33;
+  --color-danger: #f4677a;
+  --color-spine: #111b21;
+  --color-spine-ink: #e9edef;
+  --color-spine-soft: #8696aa;
+  --color-spine-signal: #00a884;
+  --color-bubble-in: #202c33;
+  --color-bubble-in-ink: #e9edef;
+  --color-bubble-in-soft: #8696aa;
+  --color-bubble-out: #005c4b;
+  --color-bubble-out-ink: #e9edef;
+  --color-bubble-out-soft: #a7c7bd;
+  --color-backdrop: #0b141a;
+}
+
+html[data-appearance="whatsapp"][data-appearance-scheme="light"] {
+  color-scheme: light;
+  --color-paper: #efeae2;
+  --color-paper-sunk: #f0f2f5;
+  --color-paper-raised: #ffffff;
+  --color-ink: #111b21;
+  --color-moss: #5a6a74;
+  --color-rule: #d9d3c8;
+  --color-edge: #b8c1c6;
+  --color-signal: #00745c;
+  --color-wash: #e9edef;
+  --color-danger: #c62828;
+  --color-spine: #f0f2f5;
+  --color-spine-ink: #111b21;
+  --color-spine-soft: #5a6a74;
+  --color-spine-signal: #00745c;
+  --color-bubble-in: #ffffff;
+  --color-bubble-in-ink: #111b21;
+  --color-bubble-in-soft: #5a6a74;
+  --color-bubble-out: #d9fdd3;
+  --color-bubble-out-ink: #111b21;
+  --color-bubble-out-soft: #4c6b52;
+  --color-backdrop: #111b21;
+}
+
+/* Beeper Desktop: neutral #1F1F1F, grey bubbles, blue accent, compact rows. */
+html[data-appearance="beeper"][data-appearance-scheme="dark"] {
+  color-scheme: dark;
+  --color-paper: #1f1f1f;
+  --color-paper-sunk: #171717;
+  --color-paper-raised: #2b2b2b;
+  --color-ink: #ededed;
+  --color-moss: #9e9e9e;
+  --color-rule: #ffffff1a;
+  --color-edge: #4d4d4d;
+  --color-signal: #5594ff;
+  --color-wash: #262626;
+  --color-danger: #ff6b6b;
+  --color-spine: #141414;
+  --color-spine-ink: #ededed;
+  --color-spine-soft: #9e9e9e;
+  --color-spine-signal: #5594ff;
+  --color-bubble-in: #2c2c2c;
+  --color-bubble-in-ink: #ededed;
+  --color-bubble-in-soft: #a8a8a8;
+  --color-bubble-out: #2b6be0;
+  --color-bubble-out-ink: #ffffff;
+  --color-bubble-out-soft: #d3ddf5;
+  --color-backdrop: #0a0a0a;
+}
+
+html[data-appearance="beeper"][data-appearance-scheme="light"] {
+  color-scheme: light;
+  --color-paper: #ffffff;
+  --color-paper-sunk: #f7f7f7;
+  --color-paper-raised: #ffffff;
+  --color-ink: #1a1a1a;
+  --color-moss: #6e6e6e;
+  --color-rule: #00000014;
+  --color-edge: #c4c4c4;
+  --color-signal: #2563eb;
+  --color-wash: #f2f2f2;
+  --color-danger: #cf2a20;
+  --color-spine: #f7f7f7;
+  --color-spine-ink: #1a1a1a;
+  --color-spine-soft: #6e6e6e;
+  --color-spine-signal: #2563eb;
+  --color-bubble-in: #f0f0f0;
+  --color-bubble-in-ink: #1a1a1a;
+  --color-bubble-in-soft: #5f5f5f;
+  --color-bubble-out: #2563eb;
+  --color-bubble-out-ink: #ffffff;
+  --color-bubble-out-soft: #dbe6fb;
+  --color-backdrop: #1a1a1a;
+}
+
+/* Instagram desktop DMs: white / #000, #EFEFEF / #262626 bubbles, #3797F0. */
+html[data-appearance="instagram"][data-appearance-scheme="dark"] {
+  color-scheme: dark;
+  --color-paper: #000000;
+  --color-paper-sunk: #000000;
+  --color-paper-raised: #262626;
+  --color-ink: #f5f5f5;
+  --color-moss: #a8a8a8;
+  --color-rule: #262626;
+  --color-edge: #363636;
+  --color-signal: #3797f0;
+  --color-wash: #121212;
+  --color-danger: #ff5566;
+  --color-spine: #000000;
+  --color-spine-ink: #f5f5f5;
+  --color-spine-soft: #a8a8a8;
+  --color-spine-signal: #3797f0;
+  --color-bubble-in: #262626;
+  --color-bubble-in-ink: #f5f5f5;
+  --color-bubble-in-soft: #a8a8a8;
+  --color-bubble-out: #1273d4;
+  --color-bubble-out-ink: #ffffff;
+  --color-bubble-out-soft: #d6e6f9;
+  --color-backdrop: #000000;
+}
+
+html[data-appearance="instagram"][data-appearance-scheme="light"] {
+  color-scheme: light;
+  --color-paper: #ffffff;
+  --color-paper-sunk: #fafafa;
+  --color-paper-raised: #ffffff;
+  --color-ink: #262626;
+  --color-moss: #6b6b6b;
+  --color-rule: #dbdbdb;
+  --color-edge: #c7c7c7;
+  --color-signal: #1273d4;
+  --color-wash: #efefef;
+  --color-danger: #c62828;
+  --color-spine: #ffffff;
+  --color-spine-ink: #262626;
+  --color-spine-soft: #6b6b6b;
+  --color-spine-signal: #1273d4;
+  --color-bubble-in: #efefef;
+  --color-bubble-in-ink: #262626;
+  --color-bubble-in-soft: #737373;
+  --color-bubble-out: #1273d4;
+  --color-bubble-out-ink: #ffffff;
+  --color-bubble-out-soft: #d6e6f9;
+  --color-backdrop: #262626;
 }
 
 @layer base {
@@ -258,7 +484,7 @@
   }
 
   dialog::backdrop {
-    background: color-mix(in srgb, #06100b 62%, transparent);
+    background: color-mix(in srgb, var(--color-backdrop) 62%, transparent);
   }
 
   .qr-frame {
@@ -298,4 +524,151 @@
   select {
     min-height: 2.75rem;
   }
+}
+
+/* ------------------------------------------------------------------------ *
+ * Bubble layout for the appearance modes.
+ *
+ * The house look (ppipac) is the flat editorial column and is left alone. Every
+ * other mode groups a sender's run of messages into a bubble, aligned by
+ * direction. These rules are unlayered so they can override the Tailwind
+ * utilities already on the elements (a layered utility would win otherwise).
+ *
+ * Colours come from --color-bubble-* above, so a mode switch never needs a
+ * component change.
+ * ------------------------------------------------------------------------ */
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group {
+  max-width: min(34rem, 82%);
+  margin-block: 0.5rem;
+  padding: 0.5rem 0.75rem 0.4rem;
+  border-left: 0;
+  border-radius: 12px;
+  background: var(--color-bubble-in);
+  color: var(--color-bubble-in-ink);
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group-in {
+  margin-right: auto;
+  background: var(--color-bubble-in);
+  color: var(--color-bubble-in-ink);
+  border-bottom-left-radius: 4px;
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group-out {
+  margin-left: auto;
+  background: var(--color-bubble-out);
+  color: var(--color-bubble-out-ink);
+  border-bottom-right-radius: 4px;
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-meta {
+  color: var(--color-bubble-in-soft);
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group-out .msg-meta,
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group-out .msg-foot {
+  color: var(--color-bubble-out-soft);
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group-in .msg-foot {
+  color: var(--color-bubble-in-soft);
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group .message-body {
+  color: inherit;
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group .message-body a {
+  color: inherit;
+  text-decoration-color: currentColor;
+}
+
+/* Mentions stay legible on both bubble surfaces. */
+.mention {
+  color: var(--color-signal);
+  font-weight: 600;
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group-out .mention {
+  color: var(--color-bubble-out-ink);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group-in .mention {
+  color: var(--color-bubble-in-ink);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+/* Desktop type: each client sets its own message size. */
+html[data-appearance="whatsapp"] .message-body {
+  font-size: 0.9rem;
+  line-height: 1.375;
+  letter-spacing: 0;
+}
+
+html[data-appearance="beeper"] .message-body {
+  font-size: 0.90625rem;
+  line-height: 1.4;
+  letter-spacing: 0;
+}
+
+html[data-appearance="instagram"] .message-body {
+  font-size: 0.9375rem;
+  line-height: 1.3;
+  letter-spacing: 0;
+}
+
+html[data-appearance="whatsapp"] .msg-group {
+  border-radius: 8px;
+}
+
+html[data-appearance="instagram"] .msg-group {
+  border-radius: 18px;
+  padding: 0.5rem 0.85rem 0.45rem;
+}
+
+html[data-appearance="instagram"] .msg-group-out {
+  border-bottom-right-radius: 6px;
+}
+
+html[data-appearance="instagram"] .msg-group-in {
+  border-bottom-left-radius: 6px;
+}
+
+/* Beeper Desktop runs a denser list. */
+html[data-appearance="beeper"] .chat-row {
+  padding-block: 0.5rem;
+}
+
+html[data-appearance="beeper"] .msg-group {
+  border-radius: 12px;
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group .msg-inline-link {
+  color: inherit;
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group-in .msg-sender {
+  color: var(--color-bubble-in-ink);
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group-out .msg-sender {
+  color: var(--color-bubble-out-ink);
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group .msg-quote {
+  border-left-color: currentColor;
+  color: color-mix(in srgb, currentColor 82%, transparent);
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group .msg-quote .font-medium {
+  color: inherit;
+}
+
+html[data-appearance]:not([data-appearance="ppipac"]) .msg-group .reaction-chip {
+  border-color: color-mix(in srgb, currentColor 34%, transparent);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  border-radius: 999px;
 }

@@ -8,6 +8,7 @@ import makeWASocket, {
   fetchLatestBaileysVersion,
   getContentType,
   getKeyAuthor,
+  getMessageSecret,
   initAuthCreds,
   isJidGroup,
   jidNormalizedUser,
@@ -38,6 +39,7 @@ import type { LoggerLike } from "../events.js";
 import {
   BadRequestError,
   BridgeUnavailableError,
+  PollTooOldError,
   UnsupportedCapabilityError,
   safeErrorMessage,
 } from "../errors.js";
@@ -47,6 +49,8 @@ import {
   optionIdsFromHashes,
   pollWithTotals,
   totalsFromBallots,
+  withCountsPartial,
+  withKnownOptionIds,
 } from "../polls.js";
 import { chunk } from "../validation.js";
 import type {
@@ -62,6 +66,7 @@ import type {
   GroupParticipantData,
   MediaRef,
   MessageEventData,
+  MuteRequest,
   NewsletterEventData,
   PollCloseRequest,
   QrEventData,
@@ -81,6 +86,11 @@ import type {
   WhatsAppSession,
 } from "./adapter.js";
 import { fetchOutgoingMedia, uploadIncomingMedia } from "./media.js";
+import { muteEndTimestamp } from "./mute.js";
+import {
+  buildPollVoteMessage,
+  decryptHistoryVotes,
+} from "./poll-vote.js";
 import {
   callEvent,
   chatExtras,
@@ -96,6 +106,7 @@ import {
   extractEphemeralInfo,
   extractMediaInfo,
   extractPoll,
+  extractPollSecret,
   extractPollUpdate,
   extractPollVoteHashes,
   extractProtocolInfo,
@@ -143,7 +154,13 @@ interface SerializedAuthState {
  * In-memory state for one native poll. WhatsApp only sends the voter's latest
  * ballot, so totals are recomputed from the ballots the bridge has decrypted.
  * `encKey` is the poll creation message secret; without it votes cannot be
- * decrypted (for example when the creation message predates this session).
+ * encrypted or decrypted (for example when the creation message predates this
+ * session). `key` is the creation message key a ballot must point at.
+ *
+ * `partial` records whether this bridge could have missed a ballot: the poll
+ * was replayed from history, or the socket dropped while it was live. WhatsApp
+ * never resends a vote, so the sum of `ballots` is then a lower bound and the
+ * payload says so instead of presenting it as the poll's real tally.
  */
 interface PollSessionState {
   poll: BridgePoll;
@@ -151,7 +168,10 @@ interface PollSessionState {
   messageId: string;
   chatId: string;
   creatorJid: string;
+  /** Key of the poll creation message; WA matches a ballot against it. */
+  key: WAMessageKey;
   encKey: Uint8Array | null;
+  partial: boolean;
   /** voter jid → selected stable option ids (one ballot per voter). */
   ballots: Map<string, string[]>;
 }
@@ -237,6 +257,13 @@ class BaileysSession implements WhatsAppSession {
   private sock: WASocket | null = null;
   private authState: AuthenticationState | null = null;
   private keyStore: MemoryKeyStore | null = null;
+  /**
+   * Ballots decrypted from the history batch currently being imported, keyed
+   * by poll message id. Set only for the duration of `handleHistory`, because a
+   * history batch is the one place where votes arrive without Baileys having
+   * decrypted them already.
+   */
+  private historyBallots: Map<string, Map<string, string[]>> | null = null;
   private statusValue: WhatsAppStatus = {
     state: "disconnected",
     connected: false,
@@ -287,7 +314,15 @@ class BaileysSession implements WhatsAppSession {
       logger: this.logger as unknown as SocketConfig["logger"],
       getMessage: async (key: WAMessageKey) => {
         if (key.id === undefined || key.id === null) return undefined;
-        return this.messageCache.get(key.id)?.message ?? undefined;
+        const cached = this.messageCache.get(key.id);
+        if (cached !== undefined) return cached.message ?? undefined;
+        // A poll creation message can fall out of the message cache long
+        // before its poll stops accepting votes. The bridge still holds the
+        // poll's secret, which is all Baileys' addon decryptor reads from the
+        // parent, so hand it a stand-in instead of failing the vote.
+        const poll = this.polls.get(key.id);
+        if (poll?.encKey === undefined || poll.encKey === null) return undefined;
+        return { messageContextInfo: { messageSecret: poll.encKey } };
       },
       cachedGroupMetadata: async (jid: string) => {
         const subject = this.groupSubjects.get(jid);
@@ -494,10 +529,10 @@ class BaileysSession implements WhatsAppSession {
       messageId: sent.key.id,
       chatId: jid,
       creatorJid: this.meId(),
-      encKey:
-        sent.message?.messageContextInfo?.messageSecret ??
-        sent.messageSecret ??
-        null,
+      key: sent.key,
+      encKey: getMessageSecret(sent.message) ?? null,
+      // Every ballot this poll ever gets reaches this connected device.
+      partial: false,
       ballots: new Map(),
     });
     this.cacheMessage(sent);
@@ -520,13 +555,70 @@ class BaileysSession implements WhatsAppSession {
     });
   }
 
-  async vote(_request: VoteRequest): Promise<void> {
-    // Baileys has no poll-vote send API and WhatsApp linked devices cannot
-    // cast a ballot on behalf of the account owner. Votes come from WhatsApp
-    // users; ppipac only displays them.
-    throw new UnsupportedCapabilityError(
-      "WhatsApp does not allow the linked device to vote in native polls",
+  /**
+   * Cast a ballot on a native WhatsApp poll as the linked account.
+   *
+   * WhatsApp exposes no "vote" RPC: a ballot is an ordinary message carrying an
+   * encrypted `pollUpdateMessage` (see `poll-vote.ts`). Baileys ships the
+   * crypto and the decryptor but no send path, so the envelope is relayed
+   * directly — `sendMessage` cannot generate an addon message.
+   */
+  async vote(request: VoteRequest): Promise<void> {
+    const sock = this.requireSocket();
+    const state = this.polls.get(request.message_remote_id);
+    if (state === undefined) {
+      // The poll cache is bounded; a poll that fell out of it (or was created
+      // before this session) has no secret here, so a ballot cannot be sealed.
+      throw new PollTooOldError();
+    }
+    if (state.encKey === null) {
+      throw new UnsupportedCapabilityError(
+        "WhatsApp did not share this poll's message secret, so it cannot be voted from here",
+      );
+    }
+
+    const optionIds = [...new Set(request.option_ids)];
+    if (optionIds.length === 0) {
+      throw new BadRequestError("option_ids cannot be empty");
+    }
+    const optionTexts: string[] = [];
+    for (const optionId of optionIds) {
+      const option = state.poll.options.find(
+        (candidate) => candidate.id === optionId,
+      );
+      if (option === undefined) {
+        throw new BadRequestError("unknown poll option");
+      }
+      optionTexts.push(option.text);
+    }
+    if (!state.poll.multiple && optionTexts.length > 1) {
+      throw new BadRequestError("this poll accepts a single option");
+    }
+
+    const voterJid = this.meId();
+    if (voterJid === "") {
+      throw new BridgeUnavailableError(
+        "WhatsApp session has no account identity",
+        503,
+      );
+    }
+
+    await sock.relayMessage(
+      state.chatId,
+      buildPollVoteMessage({
+        optionTexts,
+        pollMessageId: state.messageId,
+        pollCreatorJid: state.creatorJid,
+        voterJid,
+        messageSecret: state.encKey,
+        pollKey: state.key,
+      }),
+      {},
     );
+
+    // WhatsApp keeps one ballot per voter. Mirror that: the ballot this account
+    // cast replaces the previous one and the published totals follow.
+    this.applyBallot(state, voterJid, optionIds);
   }
 
   async closePoll(_request: PollCloseRequest): Promise<void> {
@@ -587,6 +679,19 @@ class BaileysSession implements WhatsAppSession {
     await sock.sendPresenceUpdate(
       request.is_typing ? "composing" : "paused",
       request.remote_id,
+    );
+  }
+
+  /**
+   * Mute or unmute a chat as the linked account. See
+   * `muteEndTimestamp` in `./mute.js` for the units and the "indefinite"
+   * caveat.
+   */
+  async mute(request: MuteRequest): Promise<void> {
+    const sock = this.requireSocket();
+    await sock.chatModify(
+      { mute: muteEndTimestamp(request.muted, request.seconds, Date.now()) },
+      request.chat_id,
     );
   }
 
@@ -942,6 +1047,10 @@ class BaileysSession implements WhatsAppSession {
         ? "WhatsApp logged out"
         : disconnectMessage(update.lastDisconnect?.error);
       this.sock = null;
+      // Any reconnection gap means this device may have missed ballots that
+      // WhatsApp will never resend; mark every cached tally as a lower bound
+      // so the UI stops presenting it as the poll's real result.
+      this.markPollTalliesPartial();
       if (this.manualStop) return;
       if (loggedOut) await this.wipeCreds();
       this.setStatus({
@@ -1143,7 +1252,15 @@ class BaileysSession implements WhatsAppSession {
     updates: proto.IPollUpdate[],
   ): void {
     const state = this.polls.get(pollMessageId);
-    if (state === undefined) return;
+    if (state === undefined) {
+      // Older than the cache (or replayed before its creation message): the
+      // ballot cannot be attributed, so the poll keeps the tally it has.
+      this.logger.debug(
+        { pollMessageId, count: updates.length },
+        "poll update for a poll this session does not track; ignoring",
+      );
+      return;
+    }
 
     for (const update of updates) {
       const voter = getKeyAuthor(update.pollUpdateMessageKey, this.meId());
@@ -1183,17 +1300,56 @@ class BaileysSession implements WhatsAppSession {
   }
 
   private registerPoll(state: PollSessionState): void {
-    this.polls.set(state.messageId, state);
+    const existing = this.polls.get(state.messageId);
+    // The same poll can be registered twice: WhatsApp echoes a poll this
+    // account created, history replays it, and a reconnect re-imports it. Keep
+    // the ballots seen so far and the first secret instead of resetting them,
+    // and never downgrade a "complete so far" tally back to a partial one.
+    const ballots =
+      existing === undefined
+        ? new Map(state.ballots)
+        : new Map([...state.ballots, ...existing.ballots]);
+    const partial = state.partial || existing?.partial === true;
+    const merged: PollSessionState =
+      existing === undefined
+        ? state
+        : {
+            ...state,
+            encKey: state.encKey ?? existing.encKey,
+            partial,
+            ballots,
+          };
+    merged.poll = withCountsPartial(
+      pollWithTotals(
+        merged.poll,
+        totalsFromBallots(merged.poll.options, merged.ballots),
+      ),
+      partial,
+    );
+    this.polls.set(state.messageId, merged);
     if (this.polls.size > POLL_STATE_LIMIT) {
       const oldest = this.polls.keys().next();
       if (!oldest.done) this.polls.delete(oldest.value);
     }
   }
 
+  /**
+   * A link that dropped cannot trust the tallies it holds: WhatsApp delivers
+   * each ballot once, to the devices connected at that moment, and never
+   * resends it. Flip the cached polls to "lower bound" without spamming an
+   * event per poll — the next history import or ballot publishes the flag.
+   */
+  private markPollTalliesPartial(): void {
+    for (const state of this.polls.values()) {
+      if (state.partial) continue;
+      state.partial = true;
+      state.poll = withCountsPartial(state.poll, true);
+    }
+  }
+
   private meId(): string {
     return jidNormalizedUser(this.sock?.user?.id ?? "");
   }
-
   private async handleMessagesUpdate(updates: WAMessageUpdate[]): Promise<void> {
     for (const update of updates) {
       const chatId = update.key.remoteJid;
@@ -1627,25 +1783,54 @@ class BaileysSession implements WhatsAppSession {
 
     const messages: MessageEventData[] = [];
     if (this.context.config.importHistoryMessages) {
-      for (const message of history.messages ?? []) {
-        try {
-          this.cacheMessage(message);
-          const chatId = message.key.remoteJid;
-          if (chatId === undefined || chatId === null) continue;
-          if (isStatusBroadcast(chatId)) continue;
-          const content = normalizeMessageContent(message.message);
-          if (content === undefined || content === null) continue;
-          if (messageKindFromContent(content) === "system") continue;
-          const data = await this.buildMessageEvent(message, {
-            historical: true,
-          });
-          if (data !== null) {
-            messages.push(data);
-            this.emit({ type: "message", data });
-          }
-        } catch (error) {
-          this.logHandlerError("messaging-history.set[message]", error);
+      // History arrives as stored `WAMessage`s: Baileys does not run its addon
+      // decryptor over them, so every pending ballot is still sealed. Open the
+      // ones this batch can open first, then emit each poll with the recovered
+      // tally instead of a confident zero.
+      this.historyBallots = null;
+      try {
+        const recovered = decryptHistoryVotes(
+          history.messages ?? [],
+          this.meId(),
+          (pollMessageId) => {
+            const state = this.polls.get(pollMessageId);
+            return state === undefined
+              ? undefined
+              : {
+                  creatorJid: state.creatorJid,
+                  messageSecret: state.encKey,
+                };
+          },
+        );
+        this.historyBallots = recovered.ballots;
+        if (recovered.undecrypted > 0) {
+          this.logger.debug(
+            { count: recovered.undecrypted },
+            "history holds poll votes this bridge cannot decrypt",
+          );
         }
+        for (const message of history.messages ?? []) {
+          try {
+            this.cacheMessage(message);
+            const chatId = message.key.remoteJid;
+            if (chatId === undefined || chatId === null) continue;
+            if (isStatusBroadcast(chatId)) continue;
+            const content = normalizeMessageContent(message.message);
+            if (content === undefined || content === null) continue;
+            if (messageKindFromContent(content) === "system") continue;
+            const data = await this.buildMessageEvent(message, {
+              historical: true,
+            });
+            if (data !== null) {
+              messages.push(data);
+              this.emit({ type: "message", data });
+            }
+          } catch (error) {
+            this.logHandlerError("messaging-history.set[message]", error);
+          }
+        }
+      } finally {
+        this.historyBallots = null;
       }
     }
 
@@ -1762,27 +1947,58 @@ class BaileysSession implements WhatsAppSession {
       }
     }
 
-    const poll = extractPoll(content, messageId);
+    const extractedPoll = extractPoll(content, messageId);
     let pollState: BridgePoll | undefined;
-    if (poll !== null) {
-      const ballots = this.ballotsFromPollUpdates(
+    if (extractedPoll !== null) {
+      // A poll this account created comes back as a device echo. WhatsApp ids
+      // options by position while the server may have sent its own ids (UUIDs)
+      // at creation, so keep the ids ppipac already knows.
+      const known = this.polls.get(messageId);
+      const poll =
+        known === undefined
+          ? extractedPoll
+          : withKnownOptionIds(extractedPoll, known.poll.options);
+      // Ballots are one-per-voter. Start from what this session already
+      // counted, then fold in the updates riding on this message and the
+      // votes decrypted from the history batch being imported.
+      const ballots =
+        known === undefined
+          ? new Map<string, string[]>()
+          : new Map(known.ballots);
+      for (const [voter, optionIds] of this.ballotsFromPollUpdates(
         poll,
         message.pollUpdates ?? [],
-      );
-      pollState = pollWithTotals(
-        poll,
-        totalsFromBallots(poll.options, ballots),
+      )) {
+        ballots.set(voter, optionIds);
+      }
+      const history = this.historyBallots?.get(messageId);
+      if (history !== undefined) {
+        for (const [voter, hashes] of history) {
+          const optionIds = optionIdsFromHashes(poll.options, hashes);
+          if (optionIds.length === 0) {
+            ballots.delete(voter);
+          } else {
+            ballots.set(voter, optionIds);
+          }
+        }
+      }
+      const partial = options.historical || known?.partial === true;
+      pollState = withCountsPartial(
+        pollWithTotals(poll, totalsFromBallots(poll.options, ballots)),
+        partial,
       );
       this.registerPoll({
         poll: pollState,
         messageId,
         chatId,
         creatorJid: getKeyAuthor(message.key, this.meId()) || this.meId(),
+        key: message.key,
         encKey:
-          content.messageContextInfo?.messageSecret ??
-          message.message?.messageContextInfo?.messageSecret ??
-          message.messageSecret ??
+          getMessageSecret(message.message) ??
+          extractPollSecret(message.message) ??
           null,
+        // A replayed poll may predate votes this device never received.
+        partial,
         ballots,
       });
     }

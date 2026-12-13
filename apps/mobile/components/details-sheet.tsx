@@ -164,7 +164,7 @@ export function DetailsSheet({
 
         <View style={styles.identity}>
           {chat ? (
-            <ChatAvatar chatId={chat.id} title={chat.title} size={96} />
+            <ChatAvatar chatId={chat.id} title={chat.title} size={96} enlarge />
           ) : null}
           <AppText variant="title" style={styles.identityName} numberOfLines={2}>
             {chat?.title ?? "Conversation"}

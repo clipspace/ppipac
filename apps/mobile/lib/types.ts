@@ -133,6 +133,12 @@ export interface Poll {
   expires_at: string | null;
   closed: boolean;
   native: boolean;
+  /**
+   * Present on native polls whose tally is only what this device has seen
+   * (history was decrypted, but votes cast while the bridge was offline are
+   * gone). Absent or false means the totals are complete.
+   */
+  counts_partial?: boolean;
   votes: PollVote[];
   totals: PollTotal[];
 }
@@ -286,6 +292,24 @@ export interface AccountLoginResult {
 export interface AccountLoginVerifyRequest {
   code?: string;
   password?: string;
+}
+
+/**
+ * `POST /accounts/{id}/login/qr`: the code to show while a network waits for
+ * a scan (Discord remote auth). `expires_in` is seconds; a start that fails
+ * answers `state: "error"` with `detail` and no code.
+ */
+export interface AccountQrStart {
+  state: string;
+  qr: string | null;
+  expires_in: number;
+  detail: string | null;
+}
+
+/** `GET /accounts/{id}/login/qr`: how a pending scan is going. */
+export interface AccountQrStatus {
+  state: string;
+  detail: string | null;
 }
 
 export interface PairingQr {

@@ -8,14 +8,113 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use crate::sources::{
-    account_status_label, build_credentials, capabilities_for, default_sources, source_label,
-    source_short, validate_display_name, AccountCreateRequest, AccountResponse,
-    AccountUpdateRequest, AccountsResponse, BridgeAccount, Capabilities, Capability,
-    CredentialField, SourceInfo, SourcesResponse,
+    account_status_label, build_credentials, build_credentials_for_mode, capabilities_for,
+    default_credential_fields, default_sign_in_mode, default_sources, fields_for_mode,
+    qr_credentials, shows_mode_selector, source_label, source_short, supports_interactive_login,
+    supports_native_poll_voting, supports_qr_login, supports_user_mode, validate_display_name,
+    AccountCreateRequest, AccountResponse, AccountUpdateRequest, AccountsResponse, BridgeAccount,
+    Capabilities, Capability, CredentialField, SourceInfo, SourcesResponse,
+    INTERACTIVE_LOGIN_SOURCES, QR_LOGIN_SOURCES, SIGN_IN_MODES,
 };
 
 /// Message kind used for polls. The poll payload is in `Message::poll`.
 pub const KIND_POLL: &str = "poll";
+
+/* ------------------------------------------------------------------------- */
+/* Interactive sign-in                                                       */
+/* ------------------------------------------------------------------------- */
+
+/// `POST /accounts/{id}/login/start` and `/login/verify` answer with a step.
+/// Discord answers `code_sent` when it wants the 6-digit 2FA code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountLoginResult {
+    pub state: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+/// Body for `/login/verify`: exactly one of the two fields is sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountLoginVerifyRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+}
+
+/// `POST /accounts/{id}/login/qr`: a ticket the platform's own app can scan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginQrStart {
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub qr: Option<String>,
+    #[serde(default)]
+    pub expires_in: Option<i64>,
+}
+
+/// `GET /accounts/{id}/login/qr`: poll until the state leaves `pending`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginQrStatus {
+    pub state: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+/// The visible step of a login/verify conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginPhase {
+    Start,
+    Code,
+    Password,
+    Connected,
+    Error,
+}
+
+impl LoginPhase {
+    #[must_use]
+    pub fn from_state(state: &str) -> Self {
+        match state {
+            "code_sent" => Self::Code,
+            "code_invalid" => Self::Code,
+            "password_required" => Self::Password,
+            "connected" => Self::Connected,
+            _ => Self::Error,
+        }
+    }
+
+    /// True while the user can type a code or password.
+    #[must_use]
+    pub fn accepts_input(self) -> bool {
+        matches!(self, Self::Code | Self::Password)
+    }
+}
+
+/// The visible step of a QR sign-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginQrPhase {
+    Pending,
+    Connected,
+    Expired,
+    Error,
+}
+
+impl LoginQrPhase {
+    #[must_use]
+    pub fn from_state(state: &str) -> Self {
+        match state {
+            "pending" => Self::Pending,
+            "connected" => Self::Connected,
+            "expired" => Self::Expired,
+            _ => Self::Error,
+        }
+    }
+
+    #[must_use]
+    pub fn keeps_polling(self) -> bool {
+        matches!(self, Self::Pending)
+    }
+}
 
 /* ------------------------------------------------------------------------- */
 /* System and auth                                                           */
@@ -87,7 +186,6 @@ pub const PENDING_PREFERENCES: &[&str] = &[
     "archive.keep_view_once",
     "media.auto_download",
     "media.save_to_device",
-    "notifications.sound",
     "notifications.vibration",
     "system.auto_update",
     "system.update_channel",
@@ -223,6 +321,14 @@ pub struct ChatWithLastMessage {
     pub chat: Chat,
     #[serde(default)]
     pub last_message: Option<Message>,
+}
+
+/// `PATCH /chats/{id}`. Only the fields this client changes are sent, so a
+/// muted toggle can never race another client's title or archive edit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct ChatUpdateRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub muted: Option<bool>,
 }
 
 /// Local-only chat organisation. None of this is sent to the server; it lives
@@ -453,6 +559,11 @@ pub struct Poll {
     pub votes: Vec<PollVote>,
     #[serde(default)]
     pub totals: Vec<PollTotal>,
+    /// True when the server can only report the votes this device has seen
+    /// (votes cast while the bridge was offline cannot be recovered), so the
+    /// tally is a lower bound instead of the complete result.
+    #[serde(default)]
+    pub counts_partial: bool,
 }
 
 impl Poll {
@@ -518,11 +629,12 @@ impl Poll {
         !self.closed && !self.is_expired_at(now)
     }
 
-    /// Native poll voting is managed by the network; a bot usually cannot vote
-    /// as a human, so the desktop never offers it.
+    /// Whether the poll's own state accepts a vote. Whether this chat's
+    /// connection can carry the vote is a capability question answered by the
+    /// view, so native and local polls share this gate.
     #[must_use]
     pub fn can_vote_at(&self, now: DateTime<Utc>) -> bool {
-        !self.native && self.is_open_at(now)
+        self.is_open_at(now)
     }
 
     #[must_use]
@@ -542,9 +654,7 @@ impl Poll {
 
     #[must_use]
     pub fn state_label(&self, now: DateTime<Utc>) -> &'static str {
-        if self.native {
-            "Native poll"
-        } else if self.closed {
+        if self.closed {
             "Closed"
         } else if self.is_expired_at(now) {
             "Expired"
@@ -1200,6 +1310,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn notification_sound_is_applied_by_the_desktop_client() {
+        assert!(!preference_is_pending("notifications.sound"));
+        assert_eq!(
+            default_preferences()
+                .get("notifications.sound")
+                .and_then(serde_json::Value::as_bool),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn chat_update_only_sends_the_fields_it_sets() {
+        let mute = ChatUpdateRequest { muted: Some(true) };
+        assert_eq!(
+            serde_json::to_value(mute).expect("json"),
+            serde_json::json!({ "muted": true })
+        );
+        assert_eq!(
+            serde_json::to_value(ChatUpdateRequest::default()).expect("json"),
+            serde_json::json!({})
+        );
+    }
+
     fn poll(native: bool, closed: bool) -> Poll {
         Poll {
             id: "p1".to_owned(),
@@ -1234,6 +1368,7 @@ mod tests {
                 },
             ],
             totals: Vec::new(),
+            counts_partial: false,
         }
     }
 
@@ -1251,20 +1386,47 @@ mod tests {
     }
 
     #[test]
-    fn closed_expired_and_native_polls_cannot_be_voted_on() {
+    fn poll_vote_gate_follows_state_not_source() {
         let now = DateTime::parse_from_rfc3339("2026-12-03T12:00:00Z")
             .expect("time")
             .with_timezone(&Utc);
         assert!(poll(false, false).can_vote_at(now));
+        // The bridge carries native votes through the same endpoint now.
+        assert!(poll(true, false).can_vote_at(now));
         assert!(!poll(false, true).can_vote_at(now));
-        assert!(!poll(true, false).can_vote_at(now));
+        assert!(!poll(true, true).can_vote_at(now));
 
-        let mut expired = poll(false, false);
+        let mut expired = poll(true, false);
         expired.expires_at = Some("2026-12-03T11:59:00Z".to_owned());
         assert!(expired.is_expired_at(now));
         assert!(!expired.is_open_at(now));
+        assert!(!expired.can_vote_at(now));
         assert_eq!(expired.state_label(now), "Expired");
-        assert_eq!(poll(true, false).state_label(now), "Native poll");
+        assert_eq!(poll(true, false).state_label(now), "Open");
+        assert_eq!(poll(true, true).state_label(now), "Closed");
+    }
+
+    #[test]
+    fn counts_partial_defaults_to_a_complete_tally() {
+        let complete: Poll = serde_json::from_value(serde_json::json!({
+            "id": "p1",
+            "question": "Lunch?",
+            "options": [{"id": "o1", "text": "Yes"}],
+            "totals": [{"option_id": "o1", "count": 3}]
+        }))
+        .expect("poll");
+        assert!(!complete.counts_partial);
+        assert_eq!(complete.total_votes(), 3);
+
+        let partial: Poll = serde_json::from_value(serde_json::json!({
+            "id": "p1",
+            "question": "Lunch?",
+            "options": [{"id": "o1", "text": "Yes"}],
+            "totals": [{"option_id": "o1", "count": 3}],
+            "counts_partial": true
+        }))
+        .expect("poll");
+        assert!(partial.counts_partial);
     }
 
     #[test]

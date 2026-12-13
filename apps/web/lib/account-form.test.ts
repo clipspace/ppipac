@@ -7,11 +7,16 @@ import {
   accountStatusDetail,
   accountStatusLabel,
   credentialFieldId,
+  defaultSignInMode,
   fieldsForMode,
   initialCredentialValues,
+  qrLoginCredentials,
   requiresRiskAcknowledgement,
+  showsModeSelector,
   supportsInteractiveLogin,
+  supportsQrLogin,
   supportsUserMode,
+  validateAccountDisplayName,
   validateAccountForm,
 } from "@/lib/account-form";
 import { fallbackSource } from "@/lib/sources";
@@ -214,14 +219,26 @@ describe("sign-in modes", () => {
     expect(supportsUserMode(fallbackSource("instagram"))).toBe(true);
     expect(supportsUserMode(fallbackSource("facebook"))).toBe(false);
     expect(supportsInteractiveLogin("instagram")).toBe(true);
+    expect(supportsInteractiveLogin("telegram")).toBe(true);
+    expect(supportsInteractiveLogin("discord")).toBe(true);
     expect(supportsInteractiveLogin("facebook")).toBe(false);
   });
 
-  it("requires an explicit risk acknowledgement for self-bot modes", () => {
+  it("offers a QR sign-in only where the platform app can scan one", () => {
+    expect(supportsQrLogin("discord")).toBe(true);
+    expect(supportsQrLogin("telegram")).toBe(false);
+    expect(supportsQrLogin("slack")).toBe(false);
+    expect(supportsQrLogin("whatsapp")).toBe(false);
+  });
+
+  it("requires an explicit risk acknowledgement only for pasted self-bot sessions", () => {
     expect(requiresRiskAcknowledgement(fallbackSource("discord"), "user")).toBe(
-      true,
+      false,
     );
     expect(requiresRiskAcknowledgement(fallbackSource("slack"), "user")).toBe(
+      true,
+    );
+    expect(requiresRiskAcknowledgement(fallbackSource("instagram"), "user")).toBe(
       true,
     );
     expect(requiresRiskAcknowledgement(fallbackSource("discord"), "bot")).toBe(
@@ -230,6 +247,66 @@ describe("sign-in modes", () => {
     expect(requiresRiskAcknowledgement(fallbackSource("telegram"), "user")).toBe(
       false,
     );
+  });
+});
+
+describe("discord sign-in fields", () => {
+  it("asks for a username and password in user mode, plus an optional token", () => {
+    const discord = fallbackSource("discord");
+    const fields = fieldsForMode(discord, "user");
+    expect(fields.map((field) => field.name)).toEqual([
+      "username",
+      "password",
+      "user_token",
+    ]);
+    expect(fields.find((field) => field.name === "password")?.secret).toBe(true);
+    expect(fields.every((field) => field.required === false)).toBe(true);
+    // Discord is user-only now: there is no bot form to switch to.
+    expect(fieldsForMode(discord, "bot")).toEqual([]);
+    expect(showsModeSelector(discord)).toBe(false);
+    expect(defaultSignInMode(discord)).toBe("user");
+  });
+
+  it("leaves the mode selector to sources that still have a bot form", () => {
+    expect(showsModeSelector(fallbackSource("telegram"))).toBe(true);
+    expect(defaultSignInMode(fallbackSource("telegram"))).toBe("bot");
+    expect(showsModeSelector(fallbackSource("facebook"))).toBe(false);
+    expect(defaultSignInMode(fallbackSource("facebook"))).toBe("bot");
+  });
+
+  it("sends whatever was typed and lets the server finish the sign-in", () => {
+    const discord = fallbackSource("discord");
+    const filled = validateAccountForm(
+      discord,
+      "My Discord",
+      { username: "  yourname ", password: " hunter2 ", user_token: "" },
+      "user",
+    );
+    expect(filled.ok).toBe(true);
+    expect(filled.credentials).toEqual({
+      username: "yourname",
+      password: "hunter2",
+      user_token: "",
+      mode: "user",
+    });
+
+    // The fields are optional: an empty account is finished through login/qr,
+    // login/start or login/verify, so nothing is required here.
+    const empty = validateAccountForm(discord, "My Discord", {}, "user");
+    expect(empty.ok).toBe(true);
+    expect(empty.credentials.mode).toBe("user");
+  });
+
+  it("sends only the mode tag for a QR sign-in", () => {
+    expect(qrLoginCredentials()).toEqual({ mode: "user" });
+    expect(validateAccountDisplayName(fallbackSource("discord"), "   ")).toEqual({
+      name: "Discord",
+      error: null,
+    });
+    expect(
+      validateAccountDisplayName(fallbackSource("discord"), "x".repeat(81))
+        .error,
+    ).toMatch(/80/);
   });
 });
 
@@ -250,12 +327,16 @@ describe("fallback source metadata", () => {
   });
 
   it("tags fallback fields with their sign-in mode", () => {
-    for (const id of ["telegram", "discord", "slack", "matrix"] as const) {
+    for (const id of ["telegram", "slack", "matrix"] as const) {
       const source = fallbackSource(id);
       expect(source.credentials.some((field) => field.name === "mode")).toBe(true);
       expect(source.credentials.some((field) => field.when === "bot")).toBe(true);
       expect(source.credentials.some((field) => field.when === "user")).toBe(true);
     }
+    // Discord is user-only: no bot form and no pasted-token-only mode.
+    const discord = fallbackSource("discord");
+    expect(discord.credentials.every((field) => field.when === "user")).toBe(true);
+    expect(discord.credentials.some((field) => field.when === "bot")).toBe(false);
     // Instagram now offers both a Graph token and the phone-style sign-in.
     const instagram = fallbackSource("instagram");
     expect(instagram.credentials.some((field) => field.when === "bot")).toBe(true);

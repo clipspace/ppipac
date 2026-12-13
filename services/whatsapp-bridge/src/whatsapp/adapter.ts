@@ -5,6 +5,7 @@ import type {
   BridgeEventPayload,
   DeleteRequest,
   EditRequest,
+  MuteRequest,
   PollCloseRequest,
   PairingCodeEventData,
   QrEventData,
@@ -58,11 +59,14 @@ export interface WhatsAppSession {
   delete(request: DeleteRequest): Promise<void>;
   read(request: ReadRequest): Promise<void>;
   typing(request: TypingRequest): Promise<void>;
+  /** Mute or unmute a chat on the network. */
+  mute(request: MuteRequest): Promise<void>;
   /** Send or remove (empty emoji) a reaction. */
   react(request: ReactRequest): Promise<void>;
   /**
-   * Vote in a native poll. WhatsApp linked devices cannot cast a ballot on
-   * behalf of the account, so adapters throw `UnsupportedCapabilityError`.
+   * Vote in a native poll. WhatsApp can cast a real ballot as the linked
+   * account (an encrypted `pollUpdateMessage`); adapters for networks without
+   * a bot vote endpoint throw `UnsupportedCapabilityError`.
    */
   vote(request: VoteRequest): Promise<void>;
   /** Close a native poll where the network exposes it. */
