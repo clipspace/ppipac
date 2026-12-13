@@ -1,6 +1,6 @@
 # ppipac project status
 
-Last updated: 2026-12-12
+Last updated: 2026-12-13
 Branch: `beta` (0.5.0 native push via FCM, queued messages for a locked vault)
 
 ## What ppipac is
@@ -738,6 +738,43 @@ selection still passes 87.
 - Tests: mobile 97 (5 new for the update predicate). Web/server/desktop
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
+
+### 0.5.0a: photos in bulk, a camera, and @names
+
+- **Send several photos at once.** The attachment sheet is a single picker now:
+  a Camera tile, a Phone gallery tile and the ppipac photo grid, each able to
+  stage up to ten pictures in pick order. The composer shows a horizontal
+  strip with an add tile and a per-photo remove; sending creates one message
+  per photo, one after another, with the caption and reply on the first so the
+  thread keeps the order people picked. The server still accepts exactly one
+  media id per message, so this is deliberate fan-out rather than a claim of
+  WhatsApp-style albums.
+- **Live Photos stay honest.** The Android system picker (`expo-image-picker`,
+  `mediaTypes: ["images","livePhotos"]`) hands back a still for a motion photo,
+  exactly like WhatsApp on Android; nothing pretends a video exists.
+- **A camera button beside the clip.** It offers *Take photo* or *Choose from
+  gallery*; the camera path asks for permission only when actually used.
+- **A calmer transfer bar.** `ProgressBar` now animates its width with
+  Reanimated and drifts a sheen while `live`, so uploads and downloads no
+  longer jump between frames. The file card in the media viewer uses it with
+  real byte progress from `FileSystem.createDownloadResumable` instead of an
+  indeterminate spinner.
+- **Less black space in the picker.** The sheet opens at 93% height, the grid
+  uses the full width, and the footer only appears once something is staged.
+- **Mention people in groups.** The bridge already sent `group` metadata; the
+  server used to reject that event as unknown. It now stores the member list in
+  `chat_participants` (full metadata replaces it, add/promote/modify merge,
+  remove deletes, join requests add nobody), serves it at
+  `GET /chats/{id}/participants`, and pushes `chat.participants` over the
+  socket. The composer offers `@` suggestions by name, sends the ids in
+  `mentions`, and the server rewrites `@Anna` to the token WhatsApp expects
+  (`@420…`) before the bridge passes `mentions` to Baileys — text and media
+  captions alike. Incoming `@420…` tokens are rewritten back to `@Anna` from
+  the same member list, and `@Name` renders as a mention in the bubble.
+- Tests: server 198 + 1 ignored (group metadata, mention rewrite/localize,
+  boundary safety), mobile 177/typecheck, bridge 69, web/contracts typecheck.
+  Server + bridge need `./deploy/run.sh`; the app half is OTA for runtime
+  0.5.0.
 
 ### 0.5.0: ppipac notifies you itself
 

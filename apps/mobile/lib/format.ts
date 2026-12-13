@@ -271,18 +271,43 @@ export function chatPreview(
 }
 
 /** Split text into links and plain runs without pulling in a link library. */
-export function linkify(text: string): Array<{ type: "text" | "link"; value: string; href?: string }> {
-  const pattern = /(https?:\/\/[^\s<]+[^\s.,;:!?)\]])/gi;
-  const parts: Array<{ type: "text" | "link"; value: string; href?: string }> = [];
+export function linkify(
+  text: string,
+): Array<{ type: "text" | "link" | "mention"; value: string; href?: string }> {
+  const pattern = /(https?:\/\/[^\s<]+[^\s.,;:!?)\]])|(@[A-Za-z0-9_.\-]+)/gi;
+  const parts: Array<{
+    type: "text" | "link" | "mention";
+    value: string;
+    href?: string;
+  }> = [];
+  let buffer = "";
   let cursor = 0;
+  const flush = () => {
+    if (buffer.length > 0) {
+      parts.push({ type: "text", value: buffer });
+      buffer = "";
+    }
+  };
   for (const match of text.matchAll(pattern)) {
     const index = match.index ?? 0;
-    if (index > cursor) parts.push({ type: "text", value: text.slice(cursor, index) });
     const value = match[0] ?? "";
-    parts.push({ type: "link", value, href: value });
+    buffer += text.slice(cursor, index);
+    const isLink = /^https?:/i.test(value);
+    const before = index > 0 ? (text[index - 1] ?? "") : "";
+    if (!isLink && before !== "" && /[A-Za-z0-9]/.test(before)) {
+      // An `@` inside a word or an address is not a mention.
+      buffer += value;
+    } else if (isLink) {
+      flush();
+      parts.push({ type: "link", value, href: value });
+    } else {
+      flush();
+      parts.push({ type: "mention", value });
+    }
     cursor = index + value.length;
   }
-  if (cursor < text.length) parts.push({ type: "text", value: text.slice(cursor) });
+  buffer += text.slice(cursor);
+  flush();
   return parts.length > 0 ? parts : [{ type: "text", value: text }];
 }
 

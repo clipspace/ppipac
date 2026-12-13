@@ -33,6 +33,7 @@ import {
   isRecord,
   optionalBoolean,
   optionalString,
+  optionalStringArray,
   parseHttpUrl,
   requireBoolean,
   requireRecord,
@@ -341,6 +342,7 @@ function parseSendRequest(body: unknown): SendRequest {
     view_once: optionalBoolean(record, "view_once", false),
     media,
     poll,
+    mentions: optionalStringArray(record, "mentions"),
   };
 }
 

@@ -265,6 +265,7 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 | POST | `/api/v1/accounts/{id}/stop` | yes | Stop a bridge account |
 | POST | `/api/v1/accounts/{id}/logout` | yes | Log out of a bridge account |
 | POST | `/api/v1/chats/{id}/polls` | yes | Create a poll in a chat |
+| GET | `/api/v1/chats/{id}/participants` | yes | List group members for `@` mentions |
 | GET | `/api/v1/messages/{id}/poll` | yes | Get current poll state of a message |
 | POST | `/api/v1/messages/{id}/vote` | yes | Vote on a poll |
 | POST | `/api/v1/messages/{id}/poll/close` | yes | Close a poll on a message |
@@ -784,6 +785,7 @@ First event after connecting:
 | `message.updated` | `message` | Edit, status, or reaction change |
 | `message.deleted` | `message_id`, `chat_id`, `deleted_at`, `deleted_reason` | Soft delete |
 | `chat.updated` | `chat` | Title, unread count, last activity |
+| `chat.participants` | `chat_id`, `participants[]` | Group membership changed; the full current list |
 | `receipt` | `chat_id`, `message_ids[]`, `status`, `timestamp` | Sent/delivered/read |
 | `presence` | `chat_id`, `user_id`, `status`, `timestamp` | Online/offline |
 | `typing` | `chat_id`, `user_id`, `is_typing`, `timestamp` | Typing indicator |

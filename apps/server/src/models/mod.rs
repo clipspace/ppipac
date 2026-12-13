@@ -266,6 +266,21 @@ pub struct ChatWithLastMessage {
     pub last_message: Option<Message>,
 }
 
+/// One member of a group chat, as the network reports it.
+///
+/// The bridge sends these with group metadata; they are what the composer
+/// offers when you type `@` and what turns an incoming `@12345` token back
+/// into a readable name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatParticipant {
+    /// Network id inside the chat (`123@s.whatsapp.net`, `123@lid`, ...).
+    pub id: String,
+    pub name: Option<String>,
+    pub phone_number: Option<String>,
+    /// `None` for a normal member.
+    pub admin: Option<String>,
+}
+
 /// A message queued for later delivery. `text` is only populated on the API
 /// responses that are allowed to decrypt it, never on WebSocket events.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -39,6 +39,7 @@ import { motion } from "@/lib/motion";
 import { AppText } from "./ui/app-text";
 import { IconButton, TextButton } from "./ui/button";
 import { Icon, type IconName } from "./ui/icons";
+import { ProgressBar } from "./ui/progress-bar";
 import { VoiceNote } from "./voice-note";
 
 function kindIcon(kind: BetaMessage["kind"]): IconName {
@@ -69,6 +70,7 @@ export function MediaView({
   const [fullOpen, setFullOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
   const [thumbUri, setThumbUri] = useState<string | null>(null);
   const [fullUri, setFullUri] = useState<string | null>(null);
   const [preferFull, setPreferFull] = useState(false);
@@ -233,9 +235,13 @@ export function MediaView({
     const proceed = async () => {
       setDownloading(true);
       setError(null);
+      setDownloadProgress(0);
       try {
         markOpened();
-        const uri = await downloadMedia(media!, { reveal: message.deleted });
+        const uri = await downloadMedia(media!, {
+          reveal: message.deleted,
+          onProgress: setDownloadProgress,
+        });
         if (Platform.OS !== "web" && (await Sharing.isAvailableAsync())) {
           await Sharing.shareAsync(uri, { mimeType: media!.mime_type });
         } else {
@@ -247,6 +253,7 @@ export function MediaView({
         );
       } finally {
         setDownloading(false);
+        setDownloadProgress(null);
       }
     };
 
@@ -427,6 +434,16 @@ export function MediaView({
           ) : (
             <Icon name="download" size={18} color={colors.muted} />
           )}
+          {downloading ? (
+            <View style={styles.fileProgress}>
+              <ProgressBar
+                value={downloadProgress ?? 0}
+                height={3}
+                live={downloadProgress === 0}
+                label="Downloading attachment"
+              />
+            </View>
+          ) : null}
         </Pressable>
       )}
 
@@ -573,6 +590,7 @@ const styles = StyleSheet.create({
     padding: 8,
     minHeight: 56,
     width: "100%",
+    overflow: "hidden",
   },
   fileIcon: {
     width: 36,
@@ -583,6 +601,12 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(255,255,255,0.06)",
   },
   fileBody: { flex: 1, minWidth: 0, gap: 1 },
+  fileProgress: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
   modal: { flex: 1, backgroundColor: colors.sunk, paddingTop: 44 },
   viewerContent: { flex: 1 },
   modalBar: {

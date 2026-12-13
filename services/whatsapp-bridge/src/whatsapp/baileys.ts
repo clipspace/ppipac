@@ -58,6 +58,7 @@ import type {
   ContactEventData,
   DeleteRequest,
   EditRequest,
+  GroupEventData,
   GroupParticipantData,
   MediaRef,
   MessageEventData,
@@ -393,6 +394,7 @@ class BaileysSession implements WhatsAppSession {
     }
 
     let content: AnyMessageContent;
+    const mentions = request.mentions ?? [];
     if (request.media !== null) {
       const fetched = await fetchOutgoingMedia(
         this.context.server,
@@ -413,12 +415,16 @@ class BaileysSession implements WhatsAppSession {
         viewOnce,
         request.media.voice_note === true,
         request.media.duration_ms ?? null,
+        mentions,
       );
     } else {
       if (request.text === null || request.text === "") {
         throw new BadRequestError("text or media is required");
       }
-      content = { text: request.text };
+      content = {
+        text: request.text,
+        ...(mentions.length > 0 ? { mentions } : {}),
+      };
     }
 
     const options: MiscMessageGenerationOptions = {};
@@ -1499,9 +1505,25 @@ class BaileysSession implements WhatsAppSession {
       });
       this.emit({
         type: "group",
-        data: groupEvent(group, this.chatTitles.get(id)),
+        data: this.withKnownParticipantNames(groupEvent(group, this.chatTitles.get(id))),
       });
     }
+  }
+
+  /**
+   * Group metadata often arrives without display names. Fill them from the
+   * contact cache so the composer can offer `@Anna` instead of a bare JID.
+   */
+  private withKnownParticipantNames(data: GroupEventData): GroupEventData {
+    if (data.participants === undefined) return data;
+    return {
+      ...data,
+      participants: data.participants.map((participant) => {
+        if (participant.name !== undefined) return participant;
+        const name = this.contactNames.get(participant.remote_id);
+        return name === undefined ? participant : { ...participant, name };
+      }),
+    };
   }
 
   private handleGroupParticipants(update: {
@@ -1512,7 +1534,12 @@ class BaileysSession implements WhatsAppSession {
   }): void {
     const participants = update.participants
       .map((participant) => groupParticipant(participant))
-      .filter((participant): participant is GroupParticipantData => participant !== null);
+      .filter((participant): participant is GroupParticipantData => participant !== null)
+      .map((participant) => {
+        if (participant.name !== undefined) return participant;
+        const name = this.contactNames.get(participant.remote_id);
+        return name === undefined ? participant : { ...participant, name };
+      });
     const subject = this.groupSubjects.get(update.id);
     this.emit({
       type: "group",
@@ -2151,9 +2178,11 @@ function buildMediaContent(
   viewOnce: boolean,
   voiceNote: boolean,
   durationMs: number | null,
+  mentions: string[] = [],
 ): AnyMessageContent {
   const captionPart = caption === undefined ? {} : { caption };
   const viewOncePart = viewOnce ? { viewOnce: true } : {};
+  const mentionPart = mentions.length > 0 ? { mentions } : {};
 
   switch (kind) {
     case "image":
@@ -2162,6 +2191,7 @@ function buildMediaContent(
         mimetype: mimeType,
         ...captionPart,
         ...viewOncePart,
+        ...mentionPart,
       };
     case "video":
       return {
@@ -2169,6 +2199,7 @@ function buildMediaContent(
         mimetype: mimeType,
         ...captionPart,
         ...viewOncePart,
+        ...mentionPart,
       };
     case "audio": {
       const seconds =

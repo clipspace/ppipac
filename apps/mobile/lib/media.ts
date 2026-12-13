@@ -32,15 +32,47 @@ function extensionFor(mime: string): string {
   return "bin";
 }
 
-export async function pickImage(): Promise<UploadAsset | null> {
+/**
+ * Open the system picker for one or more photos. `quality: 1` uses the raw
+ * exporter, so a photo is not recompressed on the way in. Android's picker
+ * hands back a still for a motion photo (Live Photos are iOS-only), which is
+ * exactly what WhatsApp sends from an Android phone.
+ */
+export async function pickImages(limit = 10): Promise<UploadAsset[]> {
   const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
   if (!permission.granted) {
     throw new Error("Photo access is off. Enable it in system settings to attach a photo.");
   }
   const result = await ImagePicker.launchImageLibraryAsync({
+    mediaTypes: ["images", "livePhotos"],
+    quality: 1,
+    allowsMultipleSelection: limit > 1,
+    selectionLimit: limit,
+    orderedSelection: true,
+    exif: false,
+  });
+  if (result.canceled) return [];
+  return result.assets.map((asset) => {
+    const mime = asset.mimeType ?? "image/jpeg";
+    return {
+      uri: asset.uri,
+      name: asset.fileName ?? `photo-${Date.now()}.${extensionFor(mime)}`,
+      type: mime,
+      ...(asset.fileSize ? { size: asset.fileSize } : {}),
+      ...(asset.file ? { file: asset.file } : {}),
+    };
+  });
+}
+
+/** Take one photo with the system camera. */
+export async function pickCameraImage(): Promise<UploadAsset | null> {
+  const permission = await ImagePicker.requestCameraPermissionsAsync();
+  if (!permission.granted) {
+    throw new Error("Camera access is off. Enable it in system settings to take a photo.");
+  }
+  const result = await ImagePicker.launchCameraAsync({
     mediaTypes: ["images"],
-    quality: 0.85,
-    allowsMultipleSelection: false,
+    quality: 1,
     exif: false,
   });
   if (result.canceled) return null;
@@ -142,10 +174,17 @@ export async function fetchMediaObjectUrl(
  */
 export async function downloadMedia(
   media: MediaRef,
-  options: { reveal?: boolean } = {},
+  options: {
+    reveal?: boolean;
+    /** Called with 0..1 while bytes land, so the card can show real progress. */
+    onProgress?: (fraction: number) => void;
+  } = {},
 ): Promise<string> {
   if (Platform.OS === "web") {
-    return fetchMediaObjectUrl(media.id, options);
+    options.onProgress?.(0);
+    const uri = await fetchMediaObjectUrl(media.id, options);
+    options.onProgress?.(1);
+    return uri;
   }
   const directory = FileSystem.cacheDirectory;
   if (!directory) throw new Error("This device has no cache directory.");
@@ -154,13 +193,31 @@ export async function downloadMedia(
     .slice(-80);
   const target = `${directory}${media.id}-${safeName}`;
   const info = await FileSystem.getInfoAsync(target);
-  if (info.exists) return target;
+  if (info.exists) {
+    options.onProgress?.(1);
+    return target;
+  }
 
-  const result = await FileSystem.downloadAsync(
+  const resumable = FileSystem.createDownloadResumable(
     api.mediaUri(media.id, options),
     target,
     { headers: api.mediaHeaders() },
+    (progress) => {
+      if (progress.totalBytesExpectedToWrite > 0) {
+        options.onProgress?.(
+          Math.min(
+            1,
+            progress.totalBytesWritten / progress.totalBytesExpectedToWrite,
+          ),
+        );
+      }
+    },
   );
+
+  const result = await resumable.downloadAsync();
+  if (!result) {
+    throw new Error("The download was interrupted.");
+  }
   if (result.status !== 200) {
     throw new Error(
       result.status === 410
@@ -168,5 +225,6 @@ export async function downloadMedia(
         : "The media could not be downloaded.",
     );
   }
+  options.onProgress?.(1);
   return result.uri;
 }
