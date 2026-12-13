@@ -1,4 +1,3 @@
-//Co-created by ai DeepSeek V4.1 Flash 1017
 package dev.ppipac.spike.ui
 
 import androidx.compose.foundation.background
@@ -34,7 +33,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Done
-import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -240,7 +239,9 @@ private fun MessageList(
         reverseLayout = true,
         modifier = modifier,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+        // Reverse layout pins the newest row to the composer, but a short
+        // conversation would otherwise sit at the top of the viewport.
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom),
     ) {
         items(rows, key = { row ->
             when (row) {
@@ -377,14 +378,14 @@ private fun RowTokens(message: Message) {
         if (icon == Tick.Double) {
             // material-icons-core has no DoneAll; two ticks read the same.
             Row {
-                Icon(Icons.Filled.Done, contentDescription = message.status, tint = tint, modifier = Modifier.size(12.dp))
+                Icon(Icons.Filled.Done, contentDescription = message.status, tint = tint, modifier = Modifier.size(11.dp))
                 Icon(
                     Icons.Filled.Done,
                     contentDescription = null,
                     tint = tint,
                     modifier = Modifier
-                        .size(12.dp)
-                        .offset(x = (-4).dp),
+                        .size(11.dp)
+                        .offset(x = (-2).dp),
                 )
             }
         } else {
@@ -455,7 +456,7 @@ private fun Composer(
                 ),
                 modifier = Modifier.size(44.dp),
             ) {
-                Icon(Icons.Filled.Send, contentDescription = "Send", modifier = Modifier.size(19.dp))
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", modifier = Modifier.size(19.dp))
             }
         }
     }

@@ -1,4 +1,3 @@
-//Co-created by ai DeepSeek V4.1 Flash 1017
 package dev.ppipac.spike.ui
 
 import androidx.compose.runtime.getValue
@@ -9,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import dev.ppipac.spike.data.Api
 import dev.ppipac.spike.data.ApiException
 import dev.ppipac.spike.data.Chat
+import dev.ppipac.spike.data.DemoData
 import dev.ppipac.spike.data.Message
 import dev.ppipac.spike.data.Realtime
 import dev.ppipac.spike.data.VaultCrypto
@@ -45,6 +45,8 @@ data class UiState(
     val draft: String = "",
     val typing: Boolean = false,
     val vaultMs: Long? = null,
+    /** Fixture mode: no server, no network, used to check the keyboard on a device. */
+    val demo: Boolean = false,
 )
 
 /**
@@ -142,7 +144,28 @@ class SpikeViewModel : ViewModel() {
         }
     }
 
+    fun lookAround() {
+        state = UiState(
+            route = Route.Inbox,
+            server = state.server,
+            chats = DemoData.chats(),
+            demo = true,
+            notice = "Fixture data · no server",
+        )
+    }
+
     fun openChat(chat: Chat) {
+        if (state.demo) {
+            val messages = DemoData.messages(chat.id)
+            state = state.copy(
+                route = Route.Chat(chat.id, chat.title, chat.muted),
+                messages = messages,
+                loadingMessages = false,
+                chats = state.chats.map { if (it.id == chat.id) it.copy(unreadCount = 0) else it },
+                draft = "",
+            )
+            return
+        }
         state = state.copy(
             route = Route.Chat(chat.id, chat.title, chat.muted),
             messages = emptyList(),
@@ -207,6 +230,23 @@ class SpikeViewModel : ViewModel() {
         val route = state.route as? Route.Chat ?: return
         val text = state.draft.trim()
         if (text.isEmpty()) return
+        if (state.demo) {
+            val message = Message(
+                id = "demo-sent-${pending++}",
+                chatId = route.id,
+                senderId = "me",
+                senderName = null,
+                direction = "outgoing",
+                kind = "text",
+                text = text,
+                timestamp = java.time.Instant.now().toString(),
+                status = "sent",
+                deleted = false,
+            )
+            state = state.copy(draft = "", messages = state.messages + message)
+            patchChatPreview(route.id, message)
+            return
+        }
         val localId = "local-${pending++}"
         val optimistic = Message(
             id = localId,

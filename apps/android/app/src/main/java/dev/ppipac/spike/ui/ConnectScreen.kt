@@ -1,4 +1,3 @@
-//Co-created by ai DeepSeek V4.1 Flash 1017
 package dev.ppipac.spike.ui
 
 import androidx.compose.foundation.background
@@ -28,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.sp
 fun ConnectScreen(
     state: UiState,
     onConnect: (server: String, username: String, password: String) -> Unit,
+    onLookAround: () -> Unit,
     onToggleHud: () -> Unit,
     showHud: Boolean,
     modifier: Modifier = Modifier,
@@ -162,6 +163,14 @@ fun ConnectScreen(
                 } else {
                     Text("Sign in", style = MaterialTheme.typography.labelLarge)
                 }
+            }
+
+            TextButton(
+                onClick = onLookAround,
+                colors = ButtonDefaults.textButtonColors(contentColor = Ppipac.mutedStrong),
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            ) {
+                Text("Look around without a server", style = MaterialTheme.typography.labelLarge)
             }
 
             state.failure?.let { message ->

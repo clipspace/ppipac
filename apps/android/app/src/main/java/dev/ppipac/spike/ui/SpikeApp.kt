@@ -1,6 +1,6 @@
-//Co-created by ai DeepSeek V4.1 Flash 1017
 package dev.ppipac.spike.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
@@ -20,11 +20,16 @@ fun SpikeApp(viewModel: SpikeViewModel, modifier: Modifier = Modifier) {
     var showHud by remember { mutableStateOf(false) }
     val toggleHud = { showHud = !showHud }
 
+    // System back leaves the conversation before it leaves the app, like the
+    // router does in the Expo client.
+    BackHandler(enabled = state.route is Route.Chat) { viewModel.back() }
+
     Crossfade(targetState = state.route, animationSpec = tween(160), label = "route") { route ->
         when (route) {
             Route.Connect -> ConnectScreen(
                 state = state,
                 onConnect = viewModel::connect,
+                onLookAround = viewModel::lookAround,
                 onToggleHud = toggleHud,
                 showHud = showHud,
                 modifier = modifier,

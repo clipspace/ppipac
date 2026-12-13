@@ -1,4 +1,3 @@
-//Co-created by ai DeepSeek V4.1 Flash 1017
 package dev.ppipac.spike.ui
 
 import androidx.compose.animation.core.RepeatMode
@@ -25,11 +24,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -79,7 +75,7 @@ fun InboxScreen(
                     ) {
                         Text("ppipac", style = MaterialTheme.typography.headlineSmall, color = Ppipac.text)
                         Text(
-                            text = when (state.connection) {
+                            text = if (state.demo) "fixture data · no server" else when (state.connection) {
                                 Realtime.State.Open -> "live"
                                 Realtime.State.Connecting -> "connecting…"
                                 Realtime.State.Closed -> "offline · retrying"
@@ -229,32 +225,23 @@ private fun UnreadBadge(count: Int) {
     }
 }
 
-/** A bell with a diagonal cut: no icon-extended dependency for one glyph. */
+/** A slashed disc: the mute mark, drawn so the spike needs no icon pack. */
 @Composable
 private fun MutedBell() {
-    Box(Modifier.size(13.dp)) {
-        Icon(
-            imageVector = Icons.Filled.Notifications,
-            contentDescription = "Muted",
-            tint = Ppipac.muted,
-            modifier = Modifier.fillMaxSize(),
+    Canvas(Modifier.size(11.dp)) {
+        val stroke = size.width * 0.11f
+        drawCircle(
+            color = Ppipac.muted,
+            radius = size.minDimension / 2 - stroke,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
         )
-        Canvas(Modifier.fillMaxSize()) {
-            drawLine(
-                color = Ppipac.ground,
-                start = Offset(size.width * 0.12f, size.height * 0.88f),
-                end = Offset(size.width * 0.88f, size.height * 0.12f),
-                strokeWidth = size.width * 0.16f,
-                cap = StrokeCap.Round,
-            )
-            drawLine(
-                color = Ppipac.muted,
-                start = Offset(size.width * 0.12f, size.height * 0.88f),
-                end = Offset(size.width * 0.88f, size.height * 0.12f),
-                strokeWidth = size.width * 0.08f,
-                cap = StrokeCap.Round,
-            )
-        }
+        drawLine(
+            color = Ppipac.muted,
+            start = Offset(size.width * 0.12f, size.height * 0.88f),
+            end = Offset(size.width * 0.88f, size.height * 0.12f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
     }
 }
 

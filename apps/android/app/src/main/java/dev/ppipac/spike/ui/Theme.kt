@@ -1,4 +1,3 @@
-//Co-created by ai DeepSeek V4.1 Flash 1017
 package dev.ppipac.spike.ui
 
 import androidx.compose.foundation.shape.RoundedCornerShape
