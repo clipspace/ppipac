@@ -739,6 +739,36 @@ selection still passes 87.
   unchanged.
 - Version bumped to **0.4.9** (mobile versionCode 18).
 
+### 0.5.0b: stickers that look like stickers, a WhatsApp-shaped contact sheet, and photos in notifications
+
+- **Stickers were never stored.** The bridge skipped media for historical
+  messages and the server only knew `image/video/audio/document`, so every
+  sticker row landed with `media_id = NULL` and the app showed “Sticker
+  unavailable”. Stickers are now always archived (they are tiny), and a webp
+  upload tagged `sticker` is stored as `MediaKind::Sticker` — an untagged webp
+  stays an ordinary image, and a jpeg cannot claim to be a sticker
+  (`bridge_upload_accepts_a_webp_sticker`). Old media-less rows keep the honest
+  card; a later history replay that brings the bytes still upgrades the row.
+- **Stickers render as stickers.** The chat row drops the bubble frame for a
+  sticker, and it draws square (max 148 pt), `contain`, without the JPEG
+  thumbnail — a thumbnail would flatten its transparency. A failed load is a
+  retry card, not a download error.
+- **The contact/details sheet follows WhatsApp.** Round profile photo, a row of
+  labelled action circles (search, mute, export), then *Members / Info* tabs;
+  the members tab lists admins first with photos and phone numbers, and the
+  info tab keeps source, vault, conversation stats and local labels. The chat
+  screen now passes the participant list and a search action.
+- **The banner shows the conversation photo.** `android.notification.image`
+  points at `/api/v1/notify/avatar/{user}/{chat}/{token}`, where the token is an
+  HMAC of both ids under the bridge token. FCM downloads it without a session;
+  the route resolves through the same avatar cache (bridge + CDN on a miss) and
+  answers 404 when the vault is locked or WhatsApp has no photo, so the banner
+  simply stays plain. No public directory, no copied files.
+- Tests: server 200 + 1 ignored (avatar route without a session, wrong chat id,
+  sticker upload), mobile 177/typecheck, bridge 69.
+  Server + bridge need `./deploy/run.sh`; the app half is OTA for runtime
+  0.5.0.
+
 ### 0.5.0a: photos in bulk, a camera, and @names
 
 - **Send several photos at once.** The attachment sheet is a single picker now:

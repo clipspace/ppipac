@@ -123,6 +123,9 @@ export const MessageRow = memo(function MessageRow({
   const fresh = Date.now() - new Date(message.timestamp).getTime() < 4_000;
   const appear = useSharedValue(fresh && !reduced ? 0 : 1);
   const hasMedia = Boolean(message.media);
+  // A sticker is not a photo: WhatsApp draws it on the chat background with no
+  // bubble, so the row drops the frame entirely.
+  const bareSticker = message.kind === "sticker" && hasMedia && !message.text;
   // History imports deliberately skip media downloads, and a live download can
   // fail. Say so instead of leaving an empty bubble that reads as a grey bar.
   const missingMedia =
@@ -296,6 +299,7 @@ export const MessageRow = memo(function MessageRow({
               outgoing ? styles.bubbleOut : styles.bubbleIn,
               tail ? (outgoing ? styles.tailOut : styles.tailIn) : null,
               hasMedia ? styles.bubbleMedia : null,
+              bareSticker ? styles.bubbleSticker : null,
             ]}
           >
           {message.reply_to ? (
@@ -616,6 +620,13 @@ const styles = StyleSheet.create({
   bubbleIn: { backgroundColor: colors.bubbleIn },
   bubbleOut: { backgroundColor: colors.bubbleOut },
   bubbleMedia: { padding: 4, overflow: "hidden" },
+  // Stickers sit directly on the chat background, like WhatsApp.
+  bubbleSticker: {
+    backgroundColor: "transparent",
+    padding: 0,
+    minWidth: 0,
+    borderRadius: 0,
+  },
   missingMedia: {
     flexDirection: "row",
     alignItems: "center",

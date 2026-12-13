@@ -482,7 +482,12 @@ describe("connections", () => {
     expect(names("discord")).toEqual(["user_token"]);
     expect(names("slack")).toEqual(["user_token", "cookie"]);
     expect(names("matrix")).toEqual(["homeserver_url", "username", "password"]);
-    expect(names("instagram")).toEqual(["ig_user_id", "access_token"]);
+    expect(names("instagram")).toEqual([
+      "username",
+      "password",
+      "ig_user_id",
+      "access_token",
+    ]);
     for (const source of DEFAULT_SOURCES) {
       expect(
         source.credential_fields.some((field) => field.name === "mode"),
@@ -493,7 +498,7 @@ describe("connections", () => {
   it("tags the internal sign-in mode the bridge expects", () => {
     expect(signInModeFor("telegram")).toBe("user");
     expect(signInModeFor("discord")).toBe("user");
-    expect(signInModeFor("instagram")).toBe("bot");
+    expect(signInModeFor("instagram")).toBe("user");
     expect(signInModeFor("facebook")).toBe("bot");
   });
 
@@ -517,9 +522,9 @@ describe("connections", () => {
     expect(requiresRiskAcknowledgement("discord")).toBe(true);
     expect(requiresRiskAcknowledgement("slack")).toBe(true);
     expect(requiresRiskAcknowledgement("telegram")).toBe(false);
-    expect(requiresRiskAcknowledgement("instagram")).toBe(false);
+    expect(requiresRiskAcknowledgement("instagram")).toBe(true);
     expect(supportsInteractiveLogin("telegram")).toBe(true);
-    expect(supportsInteractiveLogin("instagram")).toBe(false);
+    expect(supportsInteractiveLogin("instagram")).toBe(true);
     expect(supportsInteractiveLogin("facebook")).toBe(false);
   });
 

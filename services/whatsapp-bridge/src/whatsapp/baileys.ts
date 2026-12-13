@@ -1713,6 +1713,9 @@ class BaileysSession implements WhatsAppSession {
 
     if (mediaInfo !== null) {
       const shouldDownload =
+        // Stickers are tiny and look broken as a file card, so archive them
+        // even when the history import is told to skip media.
+        mediaInfo.kind === "sticker" ||
         !options.historical ||
         viewOnce ||
         ephemeral.ephemeral ||
