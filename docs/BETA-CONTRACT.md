@@ -143,6 +143,10 @@ migrated. New sources always have an account.
 - `POST /api/v1/chats/:id/polls` `{ question, options: string[], multiple,
   anonymous, expires_at? }` — create a native or local poll depending on source
   capability; returns the stored message with `poll`.
+- `GET /api/v1/chats/:id/participants` — group members (`id`, `name`,
+  `phone_number`, `admin`) as reported by the network; empty for direct chats
+  and sources without the `mentions` capability. Membership arrives through the
+  bridge `group` event and is also pushed as `chat.participants`.
 - `POST /api/v1/messages/:id/vote` `{ option_ids: string[] }` — vote on a local
   poll; for native polls this is `409` unless the source supports bot voting.
 - `POST /api/v1/messages/:id/poll/close` — close a local poll / native poll where
@@ -151,7 +155,10 @@ migrated. New sources always have an account.
 - `POST /api/v1/messages/:id/react` `{ emoji, remove? }` — add, remove, or toggle
   the current user's reaction; returns the updated message and emits
   `message.updated`. Requires the source `reactions` capability.
-- Message send gains optional `poll` (same shape as create) and `thread_id`.
+- Message send gains optional `poll` (same shape as create), `thread_id`, and
+  `mentions: [ChatParticipant.id]`. A mention is only delivered when the text
+  still contains `@Name`; the server rewrites it to the token the network
+  expects (`@420…` for WhatsApp) and passes the ids to the bridge.
 - `GET /api/v1/search` is now index-backed per user and accepts extra filters
   (`chat_id`, `kind`, `has_media`, `starred`, `is_group`, `since`, `until`,
   `offset`). `messages` stays for compatibility; `snippets`, `chats`, `mode`,
@@ -170,9 +177,10 @@ migrated. New sources always have an account.
   `PATCH/DELETE /reminders/:id`. A `PATCH` that moves `due_at` or reopens the
   reminder clears `fired_at` so it can fire again; clients show fired but
   undone entries as missed.
-- WS events add: `account.updated`, `poll.updated`, `connection` (per account),
-  `qr` (WhatsApp only), `scheduled.updated` (queue state, no text) and
-  `reminder.due` (ids only). Existing events keep working.
+- WS events add: `account.updated`, `poll.updated`, `chat.participants` (full
+  member list), `connection` (per account), `qr` (WhatsApp only),
+  `scheduled.updated` (queue state, no text) and `reminder.due` (ids only).
+  Existing events keep working.
 
 Errors: same envelope. New codes: `unsupported_capability`, `account_not_found`,
 `bridge_unavailable`, `poll_closed`, `already_voted`.
@@ -242,7 +250,7 @@ Bridge → server events:
   "event_id": "...", "timestamp": "...", "data": { ... } }
 ```
 
-Event types: `connection`, `qr`, `chat`, `message`, `message_update`,
+Event types: `connection`, `qr`, `chat`, `group`, `message`, `message_update`,
 `message_delete`, `reaction`, `receipt`, `presence`, `typing`, `poll`,
 `poll_update`, `contacts`, `history`. The server deduplicates by `event_id`.
 
