@@ -251,6 +251,28 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /api/v1/chats/{id}/participants:
+    get:
+      tags: [chats]
+      operationId: listChatParticipants
+      summary: List the members of a group chat
+      description: |
+        Members arrive with the bridge's group metadata. Direct chats and
+        sources without mentions return an empty list.
+      parameters:
+        - $ref: "#/components/parameters/ChatId"
+      responses:
+        "200":
+          description: Group members
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatParticipantsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /api/v1/messages/{id}/poll:
     get:
       tags: [chats]
@@ -3085,6 +3107,31 @@ components:
           items:
             $ref: "#/components/schemas/Chat"
 
+    ChatParticipant:
+      type: object
+      description: One member of a group chat, as the network reports it.
+      required: [id, name, phone_number, admin]
+      properties:
+        id:
+          type: string
+          description: Network id inside the chat (a WhatsApp JID, a Telegram user id).
+        name:
+          type: [string, "null"]
+        phone_number:
+          type: [string, "null"]
+        admin:
+          type: [string, "null"]
+          enum: [admin, superadmin, null]
+
+    ChatParticipantsResponse:
+      type: object
+      required: [participants]
+      properties:
+        participants:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChatParticipant"
+
     ChatWithLastMessage:
       type: object
       description: Bootstrap chat entry. `chat` is the public chat shape.
@@ -3605,6 +3652,15 @@ components:
         view_once:
           type: boolean
           default: false
+        mentions:
+          type: array
+          maxItems: 64
+          description: |
+            Network ids (`ChatParticipant.id`) the text mentions. The text must
+            still contain `@Name`; the server rewrites it to the token the
+            network understands.
+          items:
+            type: string
       anyOf:
         - required: [text]
         - required: [media_ids]

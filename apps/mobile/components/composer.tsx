@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Pressable,
+  ScrollView,
   StyleSheet,
   TextInput,
   View,
@@ -14,11 +15,18 @@ import {
   useAudioRecorder,
   useAudioRecorderState,
 } from "expo-audio";
-import type { MediaRef } from "@ppipac/contracts";
+import type { ChatParticipant, MediaRef } from "@ppipac/contracts";
 
 import { canCreatePoll, supports } from "@/lib/beta";
-import type { Capabilities } from "@/lib/types";
-import { imageSource, pickAudio, pickDocument, pickImage, uploadAsset } from "@/lib/media";
+import type { Capabilities, UploadAsset } from "@/lib/types";
+import {
+  imageSource,
+  pickAudio,
+  pickCameraImage,
+  pickDocument,
+  pickImages,
+  uploadAsset,
+} from "@/lib/media";
 import { formatBytes, formatDuration, messageSnippet } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { colors, fonts, layout } from "@/lib/theme";
@@ -26,8 +34,9 @@ import { AppText } from "./ui/app-text";
 import { Icon, type IconName } from "./ui/icons";
 import { IconButton, TextButton } from "./ui/button";
 import { Notice } from "./ui/notice";
+import { ProgressBar } from "./ui/progress-bar";
 import { ScheduleSheet } from "./schedule-sheet";
-import { GallerySheet } from "./gallery-sheet";
+import { MediaPicker } from "./media-picker";
 import type { BetaMessage, BetaMessageCreate } from "@/lib/types";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 import { usePreferences } from "@/lib/use-preferences";
@@ -37,14 +46,16 @@ interface ComposerProps {
   editing: BetaMessage | null;
   chatTitle: string;
   capabilities: Capabilities;
+  /** Group members; empty for direct chats and sources without mentions. */
+  participants?: ChatParticipant[];
   viewOnceAllowed: boolean;
   /** True for the instance-local ppipac room. */
   serverLocal?: boolean;
   onCancelReply: () => void;
   onCancelEdit: () => void;
-  onSend: (body: BetaMessageCreate) => void;
+  onSend: (body: BetaMessageCreate) => void | Promise<unknown>;
   /** Queue the same message for later; absent when scheduling is unavailable. */
-  onSchedule?: (body: BetaMessageCreate, at: Date) => void;
+  onSchedule?: (body: BetaMessageCreate, at: Date) => void | Promise<unknown>;
   onEditSubmit: (text: string) => void;
   onTyping: () => void;
   onCreatePoll: () => void;
@@ -60,11 +71,15 @@ interface Staged {
   previewUri?: string;
 }
 
+/** The same ceiling WhatsApp uses for one photo message. */
+const MAX_PHOTOS = 10;
+
 export function Composer({
   replyTo,
   editing,
   chatTitle,
   capabilities,
+  participants = [],
   viewOnceAllowed,
   serverLocal = false,
   onCancelReply,
@@ -84,15 +99,19 @@ export function Composer({
   const preferences = usePreferences();
   const voiceNotesAllowed = preferences["messaging.send_voice_notes"] !== false;
   const [text, setText] = useState("");
-  const [staged, setStaged] = useState<Staged | null>(null);
+  const [staged, setStaged] = useState<Staged[]>([]);
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [uploadIndex, setUploadIndex] = useState(0);
+  const [uploadTotal, setUploadTotal] = useState(0);
   const [viewOnce, setViewOnce] = useState(false);
   const [attachMenu, setAttachMenu] = useState(false);
-  const [galleryOpen, setGalleryOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
+  const [mentions, setMentions] = useState<string[]>([]);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
 
   // expo-audio records to the platform default container (m4a on Android and
   // iOS). The server accepts audio/mp4 for exactly this path.
@@ -102,9 +121,11 @@ export function Composer({
   useEffect(() => {
     if (editing) {
       setText(editing.text ?? "");
-      setStaged(null);
+      setStaged([]);
       setViewOnce(false);
       setAttachMenu(false);
+      setMentions([]);
+      setMentionQuery(null);
     }
   }, [editing]);
 
@@ -116,21 +137,119 @@ export function Composer({
   const canSend =
     !uploading &&
     !recording &&
-    (text.trim().length > 0 || staged !== null) &&
+    (text.trim().length > 0 || staged.length > 0) &&
     !editing?.deleted;
   const canPhoto = supports(capabilities, "media");
   const canFile = supports(capabilities, "attachments");
   const canVoice = supports(capabilities, "voice") && voiceNotesAllowed;
   const canAttach = canPhoto || canFile || canVoice;
   const canPoll = canCreatePoll(capabilities) && !editing;
+  /** WhatsApp leaves room for a caption beside ten photos; match that ceiling. */
+  const photoRoom = Math.max(0, MAX_PHOTOS - staged.length);
+
+  const canMention =
+    supports(capabilities, "mentions") && participants.length > 0 && !editing;
+  const namedParticipants = participants.filter(
+    (participant): participant is ChatParticipant & { name: string } =>
+      Boolean(participant.name && participant.name.trim()),
+  );
+  const mentionSuggestions =
+    canMention && mentionQuery !== null
+      ? namedParticipants
+          .filter((participant) =>
+            participant.name.toLowerCase().includes(mentionQuery.toLowerCase()),
+          )
+          .slice(0, 6)
+      : [];
+
+  /** Open the list only for an `@` that starts a word and has no space after it. */
+  function trackMentionQuery(next: string) {
+    if (!canMention) {
+      setMentionQuery(null);
+      return;
+    }
+    const at = next.lastIndexOf("@");
+    if (at === -1) {
+      setMentionQuery(null);
+      return;
+    }
+    const before = at === 0 ? " " : next[at - 1] ?? "";
+    const token = next.slice(at + 1);
+    if (!/\s/.test(before) || /\s/.test(token) || token.length > 32) {
+      setMentionQuery(null);
+      return;
+    }
+    setMentionQuery(token);
+  }
+
+  function insertMention(participant: ChatParticipant & { name: string }) {
+    const at = text.lastIndexOf("@");
+    if (at === -1) return;
+    const next = `${text.slice(0, at)}@${participant.name.trim()} `;
+    setText(next);
+    if (!editing) onTextChange?.(next);
+    setMentions((current) =>
+      current.includes(participant.id) ? current : [...current, participant.id],
+    );
+    setMentionQuery(null);
+  }
+
+  /** Mention only people the text still names; deleting `@Anna` drops it. */
+  function activeMentions(nextText: string): string[] {
+    return mentions.filter((id) => {
+      const participant = participants.find((entry) => entry.id === id);
+      const name = participant?.name?.trim();
+      return Boolean(name && nextText.includes(`@${name}`));
+    });
+  }
+
+  /** Upload photos one by one so the bar reports real, per-file progress. */
+  async function uploadPhotos(assets: UploadAsset[]) {
+    if (assets.length === 0) return;
+    setError(null);
+    setUploading(true);
+    setUploadTotal(assets.length);
+    setUploadIndex(1);
+    setProgress(0);
+    const uploaded: Staged[] = [];
+    try {
+      for (const [index, asset] of assets.entries()) {
+        setUploadIndex(index + 1);
+        setProgress(0);
+        const media = await uploadAsset(asset, {
+          viewOnce,
+          onProgress: setProgress,
+        });
+        uploaded.push({
+          media,
+          name: asset.name,
+          previewUri: asset.uri,
+        });
+      }
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : t("composer.attachFailed"),
+      );
+    } finally {
+      if (uploaded.length > 0) {
+        setStaged((current) =>
+          [...current, ...uploaded].slice(0, MAX_PHOTOS),
+        );
+      }
+      setUploading(false);
+      setProgress(0);
+      setUploadIndex(0);
+      setUploadTotal(0);
+    }
+  }
 
   async function attach(source: "photo" | "file" | "voice") {
     setAttachMenu(false);
     setError(null);
     if (source === "photo") {
-      // Photos come from ppipac's own gallery: a picture received in one chat
-      // can be forwarded without saving it to the phone first.
-      setGalleryOpen(true);
+      // The picker holds both sources: the camera, this phone's gallery, and
+      // the photos that already live in ppipac.
+      setPickerOpen(true);
       return;
     }
     setUploading(true);
@@ -143,7 +262,7 @@ export function Composer({
         viewOnce,
         onProgress: setProgress,
       });
-      setStaged({ media, name: asset.name });
+      setUploadedFile({ media, name: asset.name });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("composer.attachFailed"));
     } finally {
@@ -152,28 +271,56 @@ export function Composer({
     }
   }
 
-  /** Explicit "phone" choice inside the gallery sheet. */
-  async function attachDevicePhoto() {
+  /** A non-photo attachment is one per message; it replaces the staged strip. */
+  function setUploadedFile(next: Staged) {
+    setStaged([next]);
+  }
+
+  /** Several photos from the system gallery, uploaded in order. */
+  async function attachDevicePhotos() {
+    setPickerOpen(false);
     setError(null);
-    setUploading(true);
-    setProgress(0);
+    if (photoRoom <= 0) return;
     try {
-      const asset = await pickImage();
-      if (!asset) return;
-      const media = await uploadAsset(asset, { viewOnce, onProgress: setProgress });
-      setStaged({ media, name: asset.name, previewUri: asset.uri });
+      const assets = await pickImages(photoRoom);
+      await uploadPhotos(assets);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("composer.attachFailed"));
-    } finally {
-      setUploading(false);
-      setProgress(0);
     }
   }
 
-  /** A photo that already lives in ppipac; no upload, just reference it. */
-  function attachExistingPhoto(media: MediaRef) {
+  /** One photo straight from the camera. */
+  async function attachCameraPhoto() {
+    setPickerOpen(false);
     setError(null);
-    setStaged({ media, name: media.file_name ?? "photo" });
+    if (photoRoom <= 0) return;
+    try {
+      const asset = await pickCameraImage();
+      if (!asset) return;
+      await uploadPhotos([asset]);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t("composer.attachFailed"));
+    }
+  }
+
+  /** Photos that already live in ppipac; no upload, just reference them. */
+  function attachExistingPhotos(media: MediaRef[]) {
+    setError(null);
+    setStaged((current) => {
+      const next = [...current];
+      const seen = new Set(next.map((item) => item.media.id));
+      for (const item of media) {
+        if (next.length >= MAX_PHOTOS) break;
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        next.push({ media: item, name: item.file_name ?? "photo" });
+      }
+      return next;
+    });
+  }
+
+  function removeStaged(index: number) {
+    setStaged((current) => current.filter((_, at) => at !== index));
   }
 
   async function startRecording() {
@@ -215,7 +362,7 @@ export function Composer({
         viewOnce,
         onProgress: setProgress,
       });
-      setStaged({ media, name: asset.name });
+      setStaged([{ media, name: asset.name }]);
     } catch (cause) {
       setError(
         cause instanceof Error ? cause.message : t("composer.recordingFailed"),
@@ -226,25 +373,46 @@ export function Composer({
     }
   }
 
-  function buildBody(): BetaMessageCreate {
+  /**
+   * One body per photo. The server and WhatsApp both take a single media id
+   * per message, so a batch becomes a short run of messages: the caption and
+   * the reply belong to the first one, the rest follow in the order they were
+   * picked.
+   */
+  function buildBodies(): BetaMessageCreate[] {
     const trimmed = text.trim();
-    return {
-      ...(trimmed ? { text: trimmed } : {}),
-      ...(staged ? { media_ids: [staged.media.id] } : {}),
+    const mentioned = activeMentions(text);
+    const base = {
       ...(replyTo ? { reply_to: replyTo.id } : {}),
       ...(viewOnce && viewOnceAllowed ? { view_once: true } : {}),
-    } as BetaMessageCreate;
+      ...(mentioned.length > 0 ? { mentions: mentioned } : {}),
+    };
+    if (staged.length === 0) {
+      return [
+        {
+          ...(trimmed ? { text: trimmed } : {}),
+          ...base,
+        } as BetaMessageCreate,
+      ];
+    }
+    return staged.map((item, index) => ({
+      ...(index === 0 && trimmed ? { text: trimmed } : {}),
+      media_ids: [item.media.id],
+      ...(index === 0 ? base : viewOnce && viewOnceAllowed ? { view_once: true } : {}),
+    } as BetaMessageCreate));
   }
 
   function clearDraft() {
     setText("");
     onTextChange?.("");
-    setStaged(null);
+    setStaged([]);
     setViewOnce(false);
     setError(null);
+    setMentions([]);
+    setMentionQuery(null);
   }
 
-  function submit() {
+  async function submit() {
     if (!canSend) return;
     const trimmed = text.trim();
     if (editing) {
@@ -254,17 +422,24 @@ export function Composer({
       return;
     }
 
-    onSend(buildBody());
+    const bodies = buildBodies();
     clearDraft();
+    for (const body of bodies) {
+      // Await each send so a batch keeps the order it was picked in.
+      await onSend(body);
+    }
   }
 
-  function schedule(at: Date) {
+  async function schedule(at: Date) {
     if (!canSend || !onSchedule) return;
-    onSchedule(buildBody(), at);
+    const bodies = buildBodies();
     clearDraft();
+    for (const body of bodies) {
+      await onSchedule(body, at);
+    }
   }
 
-  const stagedIcon: IconName = staged?.media.kind === "video" ? "video" : "image";
+  const stagedIcon: IconName = staged[0]?.media.kind === "video" ? "video" : "image";
 
   return (
     <View
@@ -331,74 +506,99 @@ export function Composer({
         </View>
       ) : null}
 
-      {staged ? (
-        <View style={styles.staged}>
-          {staged.previewUri || staged.media.kind === "image" ? (
-            <View style={styles.stagedThumb}>
-              <Image
-                source={
-                  staged.previewUri
-                    ? { uri: staged.previewUri }
-                    : imageSource(staged.media.id, { thumbnail: true })
-                }
-                style={styles.stagedImage}
-                contentFit="cover"
-                accessibilityIgnoresInvertColors
-              />
-              <Pressable
-                onPress={() => {
-                  setStaged(null);
-                  setViewOnce(false);
-                }}
-                accessibilityRole="button"
-                accessibilityLabel={t("composer.removeAttachment")}
-                hitSlop={12}
-                style={styles.stagedRemove}
+      {staged.length > 0 ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.stagedRow}
+          style={styles.stagedScroll}
+        >
+          {staged.map((item, index) => {
+            const visual = item.previewUri
+              ? { uri: item.previewUri }
+              : item.media.kind === "image"
+                ? imageSource(item.media.id, { thumbnail: true })
+                : null;
+            return visual ? (
+              <View
+                key={`${item.media.id}:${index}`}
+                style={styles.stagedThumb}
               >
-                <Icon name="close" size={11} color={colors.text} />
-              </Pressable>
-              {viewOnce ? (
-                <View style={styles.onceChip}>
-                  <AppText variant="micro" color={colors.accent}>
-                    1×
+                <Image
+                  source={visual}
+                  style={styles.stagedImage}
+                  contentFit="cover"
+                  accessibilityIgnoresInvertColors
+                />
+                <Pressable
+                  onPress={() => removeStaged(index)}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("composer.removeAttachment")}
+                  hitSlop={12}
+                  style={styles.stagedRemove}
+                >
+                  <Icon name="close" size={11} color={colors.text} />
+                </Pressable>
+                {viewOnce && index === 0 ? (
+                  <View style={styles.onceChip}>
+                    <AppText variant="micro" color={colors.accent}>
+                      1×
+                    </AppText>
+                  </View>
+                ) : null}
+              </View>
+            ) : (
+              <View key={`${item.media.id}:${index}`} style={styles.stagedChip}>
+                <View style={styles.stagedTile}>
+                  <Icon name={stagedIcon} size={18} color={colors.text} />
+                </View>
+                <View style={styles.stagedBody}>
+                  <AppText variant="micro" color={colors.text} numberOfLines={1}>
+                    {item.name}
+                  </AppText>
+                  <AppText variant="micro">
+                    {formatBytes(item.media.size_bytes)}
                   </AppText>
                 </View>
-              ) : null}
-            </View>
-          ) : (
-            <View style={styles.stagedChip}>
-              <View style={styles.stagedTile}>
-                <Icon name={stagedIcon} size={18} color={colors.text} />
+                <IconButton
+                  icon="close"
+                  label={t("composer.removeAttachment")}
+                  size={14}
+                  color={colors.muted}
+                  onPress={() => removeStaged(index)}
+                />
               </View>
-              <View style={styles.stagedBody}>
-                <AppText variant="micro" color={colors.text} numberOfLines={1}>
-                  {staged.name}
-                </AppText>
-                <AppText variant="micro">
-                  {formatBytes(staged.media.size_bytes)}
-                </AppText>
-              </View>
-              <IconButton
-                icon="close"
-                label={t("composer.removeAttachment")}
-                size={14}
-                color={colors.muted}
-                onPress={() => {
-                  setStaged(null);
-                  setViewOnce(false);
-                }}
-              />
-            </View>
-          )}
-        </View>
+            );
+          })}
+          {canPhoto && photoRoom > 0 && !uploading ? (
+            <Pressable
+              onPress={() => setPickerOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Add more photos"
+              style={({ pressed }) => [
+                styles.addTile,
+                pressed ? { opacity: 0.7 } : null,
+              ]}
+            >
+              <Icon name="image" size={20} color={colors.mutedStrong} />
+            </Pressable>
+          ) : null}
+        </ScrollView>
       ) : null}
 
       {uploading ? (
         <View style={styles.upload}>
-          <View style={styles.uploadTrack}>
-            <View style={[styles.uploadFill, { width: `${Math.max(4, progress)}%` }]} />
-          </View>
-          <AppText variant="micro">Uploading {progress}%</AppText>
+          <ProgressBar
+            value={progress / 100}
+            height={4}
+            live
+            label="Uploading attachment"
+          />
+          <AppText variant="micro">
+            {uploadTotal > 1
+              ? `Uploading ${uploadIndex} of ${uploadTotal} · ${progress}%`
+              : `Uploading ${progress}%`}
+          </AppText>
         </View>
       ) : null}
 
@@ -460,7 +660,40 @@ export function Composer({
         </View>
       ) : null}
 
+      {mentionSuggestions.length > 0 ? (
+        <View style={styles.mentions}>
+          {mentionSuggestions.map((participant) => (
+            <Pressable
+              key={participant.id}
+              onPress={() => insertMention(participant)}
+              accessibilityRole="button"
+              accessibilityLabel={`Mention ${participant.name}`}
+              style={({ pressed }) => [
+                styles.mentionChip,
+                pressed ? { opacity: 0.7 } : null,
+              ]}
+            >
+              <AppText variant="micro" color={colors.text}>
+                {participant.name}
+              </AppText>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+
       <View style={styles.inputRow}>
+        {canPhoto ? (
+          <IconButton
+            icon="camera"
+            label="Camera or photos"
+            color={colors.mutedStrong}
+            disabled={uploading || Boolean(editing) || photoRoom <= 0}
+            onPress={() => {
+              setAttachMenu(false);
+              setPickerOpen(true);
+            }}
+          />
+        ) : null}
         {canAttach ? (
           <IconButton
             icon="attach"
@@ -477,11 +710,12 @@ export function Composer({
               setText(next);
               if (!editing) onTextChange?.(next);
               if (next.length > 0) onTyping();
+              trackMentionQuery(next);
             }}
             placeholder={
               editing
                 ? t("composer.editMessage")
-                : staged
+                : staged.length > 0
                   ? t("composer.caption")
                   : t("composer.writeMessage")
             }
@@ -544,7 +778,7 @@ export function Composer({
         )}
       </View>
 
-      {staged && !editing && viewOnceAllowed ? (
+      {staged.length > 0 && !editing && viewOnceAllowed ? (
         <Pressable
           onPress={() => setViewOnce((value) => !value)}
           accessibilityRole="checkbox"
@@ -567,11 +801,13 @@ export function Composer({
         </View>
       ) : null}
 
-      <GallerySheet
-        visible={galleryOpen}
-        onClose={() => setGalleryOpen(false)}
-        onSelect={attachExistingPhoto}
-        onPickDevice={() => void attachDevicePhoto()}
+      <MediaPicker
+        visible={pickerOpen}
+        limit={photoRoom}
+        onClose={() => setPickerOpen(false)}
+        onAdd={attachExistingPhotos}
+        onCamera={() => void attachCameraPhoto()}
+        onPhone={() => void attachDevicePhotos()}
       />
 
       <ScheduleSheet
@@ -610,12 +846,23 @@ const styles = StyleSheet.create({
     gap: 1,
   },
   contextTitle: { fontFamily: fonts.uiMedium },
-  staged: {
+  stagedRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
     paddingHorizontal: 14,
-    paddingTop: 8,
+    paddingVertical: 8,
+  },
+  stagedScroll: { flexGrow: 0 },
+  addTile: {
+    width: 60,
+    height: 60,
+    borderRadius: 10,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.ruleStrong,
+    backgroundColor: colors.raised,
   },
   stagedThumb: { width: 60, height: 60 },
   stagedImage: {
@@ -664,8 +911,6 @@ const styles = StyleSheet.create({
   },
   stagedBody: { flex: 1, minWidth: 0, gap: 1 },
   upload: { paddingHorizontal: 20, gap: 4, paddingTop: 4 },
-  uploadTrack: { height: 2, backgroundColor: colors.rule },
-  uploadFill: { height: 2, backgroundColor: colors.signal },
   recordingBar: {
     flexDirection: "row",
     alignItems: "center",
@@ -688,6 +933,22 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 6,
     paddingBottom: 2,
+  },
+  mentions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+    paddingHorizontal: 16,
+    paddingTop: 6,
+  },
+  mentionChip: {
+    minHeight: 30,
+    paddingHorizontal: 10,
+    borderRadius: 15,
+    justifyContent: "center",
+    backgroundColor: colors.raised,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.ruleStrong,
   },
   inputRow: {
     flexDirection: "row",

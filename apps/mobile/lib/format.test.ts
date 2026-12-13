@@ -1,7 +1,7 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { describe, expect, it } from "vitest";
 
-import { chatPreview, colorForKey, isReactionOnlyText } from "./format";
+import { chatPreview, colorForKey, isReactionOnlyText, linkify } from "./format";
 
 describe("isReactionOnlyText", () => {
   it("recognises the loose emoji rows old bridges stored", () => {
@@ -16,6 +16,26 @@ describe("isReactionOnlyText", () => {
     expect(isReactionOnlyText("This message was deleted")).toBe(false);
     expect(isReactionOnlyText("You joined the group")).toBe(false);
     expect(isReactionOnlyText("")).toBe(false);
+  });
+});
+
+describe("linkify", () => {
+  it("separates links, mentions and the words between them", () => {
+    const parts = linkify("hey @Anna see https://example.com/photo now");
+    expect(parts.map((part) => part.type)).toEqual([
+      "text",
+      "mention",
+      "text",
+      "link",
+      "text",
+    ]);
+    expect(parts[1]?.value).toBe("@Anna");
+    expect(parts[3]?.href).toBe("https://example.com/photo");
+  });
+
+  it("does not turn an address or a word into a mention", () => {
+    const parts = linkify("mail me@example.com or a@b");
+    expect(parts.every((part) => part.type === "text")).toBe(true);
   });
 });
 

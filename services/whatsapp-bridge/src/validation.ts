@@ -80,6 +80,29 @@ export function requireBoolean(
   return value;
 }
 
+/** A bounded list of non-empty strings. Absent or null means an empty list. */
+export function optionalStringArray(
+  record: Record<string, unknown>,
+  field: string,
+  maxItems = 64,
+  maxLength = 512,
+): string[] {
+  const value = record[field];
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) {
+    throw new BadRequestError(`${field} must be an array of strings`);
+  }
+  if (value.length > maxItems) {
+    throw new BadRequestError(`${field} has too many items`);
+  }
+  return value.map((item) => {
+    if (typeof item !== "string" || item.length === 0 || item.length > maxLength) {
+      throw new BadRequestError(`${field} must contain non-empty strings`);
+    }
+    return item;
+  });
+}
+
 /** Validate an absolute http(s) URL and return it without a trailing slash. */
 export function parseHttpUrl(value: unknown, field: string): string {
   if (typeof value !== "string" || value.trim() === "") {

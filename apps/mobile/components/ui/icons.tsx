@@ -24,6 +24,7 @@ export type IconName =
   | "wifi"
   | "wifiOff"
   | "image"
+  | "camera"
   | "video"
   | "audio"
   | "mic"
@@ -172,6 +173,12 @@ export function Icon({
           <Rect x={3} y={4} width={18} height={16} rx={2} {...stroke} />
           <Circle cx={8.5} cy={9.5} r={1.5} {...stroke} />
           <Path d="m4 18 5-5 4 4 3-3 4 4" {...stroke} />
+        </>
+      ) : null}
+      {name === "camera" ? (
+        <>
+          <Path d="M4 8h3l1.5-2.5h7L17 8h3v11H4Z" {...stroke} />
+          <Circle cx={12} cy={13.5} r={3.5} {...stroke} />
         </>
       ) : null}
       {name === "video" ? (

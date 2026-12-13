@@ -46,6 +46,7 @@ import {
   canCreatePoll,
   capabilitiesForChat,
   sourceLabel,
+  supports,
   threadReplies,
   toggleReaction,
 } from "@/lib/beta";
@@ -204,6 +205,16 @@ export default function ConversationScreen() {
   const chatTitle = chat?.title ?? "Conversation";
   const capabilities = capabilitiesForChat(chat, accounts, sources);
   const account = accountForChat(chat, accounts);
+  // Members power the composer's `@` list and turn mention tokens into names.
+  const participantsQuery = useQuery({
+    queryKey: ["chat-participants", chatId],
+    queryFn: () => api.chatParticipants(chatId),
+    enabled:
+      Boolean(chatId) &&
+      chat?.kind === "group" &&
+      supports(capabilities, "mentions"),
+    staleTime: 5 * 60_000,
+  });
   // The server only creates a native poll when a real bridge account owns the
   // chat; legacy WhatsApp chats fall back to a local ppipac poll.
   const nativePoll = canCreateNativePoll(capabilities, account);
@@ -467,7 +478,9 @@ export default function ConversationScreen() {
         });
       });
 
-      void api
+      // The composer awaits each body of a photo batch, so returning the
+      // request keeps a multi-photo send in the order it was picked.
+      return api
         .sendMessage(chatId, body)
         .then((saved) => {
           const data = readMessagePages(
@@ -501,7 +514,9 @@ export default function ConversationScreen() {
     (body: BetaMessageCreate, at: Date) => {
       setError(null);
       setScheduledFor(null);
-      void api
+      // A photo batch is queued one row per photo, so return the request and
+      // let the composer await it in pick order.
+      return api
         .scheduleMessage({
           chat_id: chatId,
           ...(body.text ? { text: body.text } : {}),
@@ -1201,6 +1216,7 @@ export default function ConversationScreen() {
           editing={editing}
           chatTitle={chatTitle}
           capabilities={capabilities}
+          participants={participantsQuery.data ?? []}
           viewOnceAllowed={chat?.source === "whatsapp"}
           serverLocal={chat?.source === "local"}
           onCancelReply={() => setReplyTo(null)}

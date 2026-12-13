@@ -78,6 +78,8 @@ export interface SendRequest {
   reply_to_remote_id: string | null;
   view_once: boolean;
   media: SendMediaInput | null;
+  /** JIDs the text mentions. WhatsApp shows them as tappable names. */
+  mentions?: string[];
   /** Native poll to create; mutually exclusive with `media`. */
   poll: SendPollInput | null;
 }

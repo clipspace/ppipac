@@ -37,11 +37,11 @@ use crate::db::{BridgeAccountUpdate, NewReminder, NewScheduled};
 use crate::engine::ActionServices;
 use crate::error::AppError;
 use crate::models::{
-    now, AccountStatus, BridgeAccount, Capabilities, Chat, ChatKind, ChatWithLastMessage, Contact,
-    DeliveryStatus, Direction, InstanceSettings, Media, MediaKind, MediaRef, Message, MessageKind,
-    NewChat, NewContact, NewMedia, NewMessage, NewPoll, Poll, PollOption, Reminder,
-    ScheduledMessage, ScheduledStatus, Source, StorageMode, User, UserRole, Vault,
-    WhatsAppConnectionState, WhatsAppStatus,
+    now, AccountStatus, BridgeAccount, Capabilities, Chat, ChatKind, ChatParticipant,
+    ChatWithLastMessage, Contact, DeliveryStatus, Direction, InstanceSettings, Media, MediaKind,
+    MediaRef, Message, MessageKind, NewChat, NewContact, NewMedia, NewMessage, NewPoll, Poll,
+    PollOption, Reminder, ScheduledMessage, ScheduledStatus, Source, StorageMode, User, UserRole,
+    Vault, WhatsAppConnectionState, WhatsAppStatus,
 };
 use crate::rules::{self, ActionSet, ConditionSet, Rule, RuleDraft, RulePatch, RuleRun};
 use crate::search::{SearchDocument, SearchFilters};
@@ -122,6 +122,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/chats/{id}/read", post(read_chat))
         .route("/chats/{id}/typing", post(chat_typing))
         .route("/chats/{id}/polls", post(create_chat_poll))
+        .route("/chats/{id}/participants", get(list_chat_participants))
         .route("/chats/{id}/export", get(export_chat))
         .route("/export", get(export_account))
         .route(
@@ -1526,6 +1527,116 @@ struct SendMessageInput {
     poll: Option<PollCreateInput>,
     #[serde(default)]
     thread_id: Option<String>,
+    /// Participant ids (`chat_participants.id`) the text mentions.
+    #[serde(default)]
+    mentions: Vec<String>,
+}
+
+/// The part of a JID `WhatsApp` puts in a mention token: `123@s.whatsapp.net`
+/// becomes `123`, and `123:4@lid` becomes `123`.
+fn mention_token(remote_id: &str) -> &str {
+    remote_id
+        .split(['@', ':'])
+        .next()
+        .filter(|token| !token.is_empty())
+        .unwrap_or(remote_id)
+}
+
+/// Replace `@<token>` with `@<replacement>`, but only when the token ends at a
+/// word boundary. `@123` must not rewrite the prefix of `@1234`.
+fn replace_at_token(text: &str, token: &str, replacement: &str) -> Option<String> {
+    if token.is_empty() {
+        return None;
+    }
+    let needle = format!("@{token}");
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut replaced = false;
+    while let Some(index) = rest.find(&needle) {
+        let after = rest[index + needle.len()..].chars().next();
+        let boundary = after.map_or(true, |next| !next.is_alphanumeric());
+        out.push_str(&rest[..index]);
+        if boundary {
+            out.push('@');
+            out.push_str(replacement);
+            replaced = true;
+        } else {
+            out.push_str(&needle);
+        }
+        rest = &rest[index + needle.len()..];
+    }
+    out.push_str(rest);
+    replaced.then_some(out)
+}
+
+/// Turn the names the composer inserted (`@Anna`) into the network tokens
+/// `WhatsApp` understands (`@420123456`), and collect the mentioned JIDs.
+fn apply_mentions(
+    text: Option<&str>,
+    participants: &[ChatParticipant],
+    requested: &[String],
+) -> (Option<String>, Vec<String>) {
+    let Some(text) = text else {
+        return (None, Vec::new());
+    };
+    let mut rewritten = text.to_owned();
+    let mut mentioned: Vec<String> = Vec::new();
+    for id in requested {
+        let Some(participant) = participants.iter().find(|entry| &entry.id == id) else {
+            continue;
+        };
+        let Some(name) = participant
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        let Some(next) = replace_at_token(&rewritten, name, mention_token(&participant.id)) else {
+            continue;
+        };
+        rewritten = next;
+        if !mentioned.contains(&participant.id) {
+            mentioned.push(participant.id.clone());
+        }
+    }
+    (Some(rewritten), mentioned)
+}
+
+/// Turn incoming `@420123456` tokens back into `@Anna` using the member list.
+/// `WhatsApp` clients do the same from `contextInfo.mentionedJid`; ppipac has no
+/// place for that field on the wire, so the name is written into the text.
+async fn localize_mentions(
+    storage: &UserStorage,
+    chat_id: Uuid,
+    text: Option<String>,
+) -> Result<Option<String>, AppError> {
+    let Some(text) = text else {
+        return Ok(None);
+    };
+    if !text.contains('@') {
+        return Ok(Some(text));
+    }
+    let participants = storage.list_chat_participants(chat_id).await?;
+    let mut localized = text;
+    for participant in participants {
+        let Some(name) = participant
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        if participant.id == name {
+            continue;
+        }
+        if let Some(next) = replace_at_token(&localized, mention_token(&participant.id), name) {
+            localized = next;
+        }
+    }
+    Ok(Some(localized))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1581,6 +1692,21 @@ async fn send_message(
         .text
         .filter(|text| !text.trim().is_empty())
         .map(|text| text.trim().to_owned());
+
+    if !input.mentions.is_empty() && !capabilities.mentions {
+        return Err(AppError::unsupported_capability(
+            "this source does not support mentions",
+        ));
+    }
+    // Only members of this chat can be mentioned, and only while the text still
+    // carries their name — editing `@Anna` away drops the mention too.
+    let participants = if input.mentions.is_empty() {
+        Vec::new()
+    } else {
+        storage.list_chat_participants(chat.id).await?
+    };
+    let (outbound_text, mention_jids) =
+        apply_mentions(text.as_deref(), &participants, &input.mentions);
 
     let media = match input.media_ids.first() {
         Some(media_id) => Some(
@@ -1668,7 +1794,7 @@ async fn send_message(
     let bridge_text = match &poll {
         Some(poll) if poll.native => Some(poll.question.clone()),
         Some(poll) => Some(UserStorage::poll_summary(poll)),
-        None => message.text.clone(),
+        None => outbound_text.clone(),
     };
     let media_payload = media.as_ref().map(|media| BridgeMedia {
         id: media.id,
@@ -1693,6 +1819,7 @@ async fn send_message(
             poll: poll_payload,
             reply_to: reply_to_remote_id,
             thread_id: thread_id.clone(),
+            mentions: mention_jids.clone(),
         };
         state
             .bridge_for(account.source)
@@ -1705,6 +1832,7 @@ async fn send_message(
             reply_to_remote_id,
             view_once: message.view_once,
             media: media_payload,
+            mentions: mention_jids.clone(),
         };
         state.bridge.send_message(session.user.id, &request).await
     } else {
@@ -3002,6 +3130,17 @@ async fn delete_reminder(
 /* ------------------------------------------------------------------------- */
 
 #[allow(clippy::too_many_lines)]
+async fn list_chat_participants(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let chat = load_chat(&storage, id).await?;
+    let participants = storage.list_chat_participants(chat.id).await?;
+    Ok(Json(json!({ "participants": participants })))
+}
+
 async fn create_chat_poll(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
@@ -3069,6 +3208,7 @@ async fn create_chat_poll(
             poll: if poll.native { Some(poll) } else { None },
             reply_to: None,
             thread_id: None,
+            mentions: Vec::new(),
         };
         state
             .bridge_for(source)
@@ -3081,6 +3221,7 @@ async fn create_chat_poll(
             reply_to_remote_id: None,
             view_once: false,
             media: None,
+            mentions: Vec::new(),
         };
         state.bridge.send_message(session.user.id, &request).await
     } else {
@@ -4199,6 +4340,7 @@ async fn forward_message(
                 poll: None,
                 reply_to: None,
                 thread_id: None,
+                mentions: Vec::new(),
             };
             state
                 .bridge_for(source)
@@ -4211,6 +4353,7 @@ async fn forward_message(
                 reply_to_remote_id: None,
                 view_once: false,
                 media: media_payload,
+                mentions: Vec::new(),
             };
             state.bridge.send_message(session.user.id, &request).await
         } else {
@@ -4990,6 +5133,29 @@ struct ChatEvent {
     pinned: Option<bool>,
 }
 
+/// Group metadata. The bridge sends it on connect and whenever membership
+/// changes, which is the only place ppipac learns who is in a group.
+#[derive(Debug, Deserialize)]
+struct GroupEvent {
+    remote_id: String,
+    #[serde(default)]
+    participants: Vec<GroupParticipantEvent>,
+    /// `None` for full metadata; a membership delta otherwise.
+    #[serde(default)]
+    action: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GroupParticipantEvent {
+    remote_id: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    phone_number: Option<String>,
+    #[serde(default)]
+    admin: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 struct BridgeMessage {
     remote_id: String,
@@ -5494,6 +5660,58 @@ async fn bridge_events(
             let data = parse_event_data::<ContactsEvent>(envelope.data, "contacts")?;
             upsert_contacts_event(&storage, data.contacts).await?;
         }
+        "group" => {
+            let data = parse_event_data::<GroupEvent>(envelope.data, "group")?;
+            if let Some(chat) = find_chat_scoped(&storage, &data.remote_id, context).await? {
+                let participants: Vec<ChatParticipant> = data
+                    .participants
+                    .into_iter()
+                    .filter(|participant| !participant.remote_id.is_empty())
+                    .map(|participant| ChatParticipant {
+                        id: participant.remote_id,
+                        name: participant
+                            .name
+                            .map(|name| name.trim().to_owned())
+                            .filter(|name| !name.is_empty()),
+                        phone_number: participant.phone_number,
+                        admin: participant
+                            .admin
+                            .map(|admin| admin.trim().to_owned())
+                            .filter(|admin| !admin.is_empty()),
+                    })
+                    .collect();
+                // A full metadata event replaces the list; a membership change
+                // only carries the people it touched. A join request is not a
+                // membership yet and must not add anybody.
+                match data.action.as_deref() {
+                    Some("join_request") => {}
+                    Some("remove") => {
+                        let ids: Vec<String> =
+                            participants.into_iter().map(|entry| entry.id).collect();
+                        storage.remove_chat_participants(chat.id, &ids).await?;
+                    }
+                    Some(_) => {
+                        storage
+                            .upsert_chat_participants(chat.id, &participants)
+                            .await?;
+                    }
+                    None => {
+                        storage
+                            .replace_chat_participants(chat.id, &participants)
+                            .await?;
+                    }
+                }
+                // Send the list as it is now, not the delta the bridge named.
+                let current = storage.list_chat_participants(chat.id).await?;
+                state.ws.broadcast(
+                    user_id,
+                    json!({
+                        "type": "chat.participants",
+                        "data": { "chat_id": chat.id, "participants": current }
+                    }),
+                );
+            }
+        }
         "history" => {
             let data = parse_event_data::<HistoryEvent>(envelope.data, "history")?;
             for chat_event in &data.chats {
@@ -5610,6 +5828,9 @@ async fn handle_bridge_message(
         }
     }
 
+    // WhatsApp sends `@12345`; ppipac stores what people read: `@Anna`.
+    let localized_text = localize_mentions(storage, chat.id, event.message.text.clone()).await?;
+
     let message = storage
         .insert_message(NewMessage {
             id: None,
@@ -5619,7 +5840,7 @@ async fn handle_bridge_message(
             sender_name: event.message.sender_name.clone(),
             direction: event.message.direction,
             kind: event.message.kind,
-            text: event.message.text.clone(),
+            text: localized_text,
             media_id,
             timestamp: parse_timestamp(&event.message.timestamp),
             view_once: event.message.view_once,
@@ -8263,6 +8484,111 @@ mod tests {
                 .all(|message| message["media"]["id"] == media_id),
             "{body}"
         );
+    }
+
+    #[test]
+    fn mention_names_become_network_tokens_only_at_a_word_boundary() {
+        let participants = vec![ChatParticipant {
+            id: "420@s.whatsapp.net".to_owned(),
+            name: Some("Anna".to_owned()),
+            phone_number: None,
+            admin: None,
+        }];
+        let (text, mentioned) = apply_mentions(
+            Some("hi @Anna and @4201"),
+            &participants,
+            &["420@s.whatsapp.net".to_owned()],
+        );
+        assert_eq!(text.as_deref(), Some("hi @420 and @4201"));
+        assert_eq!(mentioned, vec!["420@s.whatsapp.net".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn group_metadata_fills_participants_and_localizes_mentions() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "nora").await;
+        let chat_remote = "120363-mentions@g.us";
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-mentions-chat",
+                json!({"remote_id": chat_remote, "title": "Team", "kind": "group"}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "group",
+                user.id,
+                "evt-mentions-group",
+                json!({
+                    "remote_id": chat_remote,
+                    "subject": "Team",
+                    "participants": [
+                        {"remote_id": "420@s.whatsapp.net", "name": "Anna", "admin": null},
+                        {"remote_id": "421@s.whatsapp.net", "name": "Ben",
+                         "phone_number": "+1555000421", "admin": "admin"}
+                    ]
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .get_chat_by_remote_id_scoped(chat_remote, None)
+            .await
+            .expect("chat lookup")
+            .expect("chat");
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/participants", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let participants = body["participants"].as_array().expect("participants");
+        assert_eq!(participants.len(), 2, "{body}");
+        assert_eq!(participants[0]["name"], "Anna");
+        assert_eq!(participants[1]["name"], "Ben");
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-mentions-message",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Team", "kind": "group"},
+                    "message": {
+                        "remote_id": "remote-mention-1",
+                        "sender_remote_id": "420@s.whatsapp.net",
+                        "sender_name": "Anna",
+                        "timestamp": "2026-12-02T18:05:00Z",
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "@420 and @421 look at this"
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let messages = body["messages"].as_array().expect("messages");
+        let message = messages.first().expect("message");
+        assert_eq!(message["text"], "@Anna and @Ben look at this", "{body}");
     }
 
     #[tokio::test]

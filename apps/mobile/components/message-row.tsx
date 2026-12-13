@@ -398,6 +398,15 @@ export const MessageRow = memo(function MessageRow({
                   >
                     {part.value}
                   </AppText>
+                ) : part.type === "mention" ? (
+                  <AppText
+                    key={`${part.value}-${index}`}
+                    variant="reading"
+                    color={colors.accent}
+                    style={styles.mention}
+                  >
+                    {part.value}
+                  </AppText>
                 ) : (
                   <AppText key={`text-${index}`} variant="reading" style={styles.text}>
                     {part.value}
@@ -634,6 +643,7 @@ const styles = StyleSheet.create({
   },
   text: { color: colors.text, paddingHorizontal: 0 },
   link: { textDecorationLine: "underline" },
+  mention: { fontFamily: fonts.readingMedium },
   timeRow: {
     flexDirection: "row",
     alignItems: "center",

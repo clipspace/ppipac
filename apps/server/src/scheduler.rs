@@ -264,6 +264,7 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
                     poll: None,
                     reply_to: reply_to_remote_id,
                     thread_id: claim.thread_id.clone(),
+                    mentions: Vec::new(),
                 },
             )
             .await
@@ -278,6 +279,7 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
                     reply_to_remote_id,
                     view_once: message.view_once,
                     media: media_payload,
+                    mentions: Vec::new(),
                 },
             )
             .await

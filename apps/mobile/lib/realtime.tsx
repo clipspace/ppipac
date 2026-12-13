@@ -379,6 +379,18 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           typingTimers.current.set(event.chat_id, timer);
           return;
         }
+        case "chat.participants": {
+          const event = data as {
+            chat_id?: string;
+            participants?: unknown;
+          } | null;
+          if (!event?.chat_id || !Array.isArray(event.participants)) return;
+          queryClient.setQueryData(
+            ["chat-participants", event.chat_id],
+            event.participants,
+          );
+          return;
+        }
         case "presence": {
           const event = data as {
             chat_id: string;

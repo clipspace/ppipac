@@ -57,6 +57,9 @@ pub struct SendMessageRequest {
     pub reply_to_remote_id: Option<String>,
     pub view_once: bool,
     pub media: Option<BridgeMedia>,
+    /// JIDs the text mentions; `WhatsApp` draws them as tappable names.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -126,6 +129,9 @@ pub struct AccountSendRequest {
     pub reply_to: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
+    /// JIDs the text mentions. Ignored by bridges without mention support.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]

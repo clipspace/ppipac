@@ -623,6 +623,24 @@ export interface Chat {
   last_message_preview: string | null;
 }
 
+/**
+ * One member of a group chat.
+ *
+ * `id` is the network id inside that chat (a WhatsApp JID, a Telegram user id).
+ * It is what the composer sends back in `mentions`, not a ppipac UUID.
+ */
+export interface ChatParticipant {
+  id: string;
+  name: string | null;
+  phone_number: string | null;
+  /** `null` for a normal member. */
+  admin: "admin" | "superadmin" | null;
+}
+
+export interface ChatParticipantsResponse {
+  participants: ChatParticipant[];
+}
+
 export interface ChatsResponse {
   chats: Chat[];
 }
@@ -1026,6 +1044,11 @@ export interface RuleRunsResponse {
 interface MessageCreateBase {
   reply_to?: string;
   view_once?: boolean;
+  /**
+   * Network ids (`ChatParticipant.id`) the text mentions. The server rewrites
+   * `@Name` into the token each network understands.
+   */
+  mentions?: string[];
 }
 
 export type MessageCreate = MessageCreateBase &

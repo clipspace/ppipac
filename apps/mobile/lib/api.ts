@@ -13,6 +13,8 @@ import {
 import type {
   AuthResponse,
   Chat,
+  ChatParticipant,
+  ChatParticipantsResponse,
   EncryptedVault,
   ChatsResponse,
   EnableRuleRequest,
@@ -673,6 +675,14 @@ export const api = {
       `${API}/media?limit=${limit}`,
     );
     return response.media;
+  },
+
+  /** Who is in a group chat; powers `@` suggestions in the composer. */
+  async chatParticipants(chatId: string): Promise<ChatParticipant[]> {
+    const response = await requireClient().get<ChatParticipantsResponse>(
+      `${API}/chats/${chatId}/participants`,
+    );
+    return response.participants;
   },
 
   uploadMedia(

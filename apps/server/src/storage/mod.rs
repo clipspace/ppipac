@@ -34,9 +34,10 @@ use uuid::Uuid;
 use crate::crypto::{self, UserKey};
 use crate::error::AppError;
 use crate::models::{
-    from_ms, now_ms, to_ms, Chat, ChatKind, ChatWithLastMessage, Contact, DeliveryStatus,
-    Direction, Media, MediaKind, Message, MessageContext, MessageKind, MessagePage, NewChat,
-    NewContact, NewMedia, NewMessage, Poll, PollVote, Reaction, Source, StorageMode, User, Vault,
+    from_ms, now_ms, to_ms, Chat, ChatKind, ChatParticipant, ChatWithLastMessage, Contact,
+    DeliveryStatus, Direction, Media, MediaKind, Message, MessageContext, MessageKind, MessagePage,
+    NewChat, NewContact, NewMedia, NewMessage, Poll, PollVote, Reaction, Source, StorageMode, User,
+    Vault,
 };
 use crate::rules::{
     MessageWithChat, Rule, RuleDraft, RulePatch, RuleRun, RuleRunInsert, MAX_RULES,
@@ -193,6 +194,17 @@ const MESSAGES_SCHEMA: &[&str] = &[
         phone_number TEXT,
         avatar_url TEXT,
         updated_at INTEGER NOT NULL
+    )",
+    // Who is in a group chat. WhatsApp sends this with every group metadata
+    // update; it powers `@` suggestions and turns mention tokens into names.
+    "CREATE TABLE IF NOT EXISTS chat_participants (
+        chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+        remote_id TEXT NOT NULL,
+        name TEXT,
+        phone_number TEXT,
+        admin TEXT,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, remote_id)
     )",
     "CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
@@ -2521,6 +2533,115 @@ impl UserStorage {
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Replace the member list of a chat. Group metadata arrives as a whole,
+    /// so a wholesale replace keeps leavers out without tracking deltas.
+    pub async fn replace_chat_participants(
+        &self,
+        chat_id: Uuid,
+        participants: &[ChatParticipant],
+    ) -> Result<(), AppError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM chat_participants WHERE chat_id = ?")
+            .bind(chat_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        let now = now_ms();
+        for participant in participants {
+            if participant.id.is_empty() {
+                continue;
+            }
+            sqlx::query(
+                "INSERT OR REPLACE INTO chat_participants \
+                   (chat_id, remote_id, name, phone_number, admin, updated_at) \
+                 VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .bind(chat_id.to_string())
+            .bind(&participant.id)
+            .bind(participant.name.as_deref())
+            .bind(participant.phone_number.as_deref())
+            .bind(participant.admin.as_deref())
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Merge a membership change (a member was added, promoted or renamed).
+    pub async fn upsert_chat_participants(
+        &self,
+        chat_id: Uuid,
+        participants: &[ChatParticipant],
+    ) -> Result<(), AppError> {
+        let mut tx = self.pool.begin().await?;
+        let now = now_ms();
+        for participant in participants {
+            if participant.id.is_empty() {
+                continue;
+            }
+            sqlx::query(
+                "INSERT INTO chat_participants \
+                   (chat_id, remote_id, name, phone_number, admin, updated_at) \
+                 VALUES (?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT(chat_id, remote_id) DO UPDATE SET \
+                   name = COALESCE(excluded.name, chat_participants.name), \
+                   phone_number = COALESCE(excluded.phone_number, chat_participants.phone_number), \
+                   admin = excluded.admin, \
+                   updated_at = excluded.updated_at",
+            )
+            .bind(chat_id.to_string())
+            .bind(&participant.id)
+            .bind(participant.name.as_deref())
+            .bind(participant.phone_number.as_deref())
+            .bind(participant.admin.as_deref())
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn remove_chat_participants(
+        &self,
+        chat_id: Uuid,
+        ids: &[String],
+    ) -> Result<(), AppError> {
+        let mut tx = self.pool.begin().await?;
+        for id in ids {
+            sqlx::query("DELETE FROM chat_participants WHERE chat_id = ? AND remote_id = ?")
+                .bind(chat_id.to_string())
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn list_chat_participants(
+        &self,
+        chat_id: Uuid,
+    ) -> Result<Vec<ChatParticipant>, AppError> {
+        let rows = sqlx::query(
+            "SELECT remote_id, name, phone_number, admin FROM chat_participants \
+             WHERE chat_id = ? ORDER BY name COLLATE NOCASE, remote_id",
+        )
+        .bind(chat_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| ChatParticipant {
+                id: row.get("remote_id"),
+                name: row.get("name"),
+                phone_number: row.get("phone_number"),
+                admin: row.get("admin"),
+            })
+            .collect())
     }
 
     /// A contact name also repairs a direct chat that only had its phone number.

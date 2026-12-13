@@ -546,6 +546,7 @@ impl RuleEngine {
                         poll: None,
                         reply_to: None,
                         thread_id: None,
+                        mentions: Vec::new(),
                     },
                 )
                 .await
@@ -560,6 +561,7 @@ impl RuleEngine {
                         reply_to_remote_id: None,
                         view_once: false,
                         media: media_payload,
+                        mentions: Vec::new(),
                     },
                 )
                 .await
