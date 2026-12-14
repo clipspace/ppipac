@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  canonicalChatId,
+  canonicalChatIdForKey,
+  canonicalUserId,
   chatKindFromJid,
   chatTitleFallback,
   detectViewOnce,
@@ -15,6 +18,7 @@ import {
   mapReceiptStatus,
   messageKindFromContent,
   normalizeContent,
+  normalizeUserJid,
   phoneFromJid,
   timestampToMs,
   timestampToRfc3339,
@@ -189,5 +193,73 @@ describe("timestamp and JID helpers", () => {
     expect(isStatusBroadcast("1203630@g.us")).toBe(false);
     expect(isNewsletterJid("1203630@newsletter")).toBe(true);
     expect(isNewsletterJid("15551234567@s.whatsapp.net")).toBe(false);
+  });
+});
+
+describe("canonical JIDs for bridge events", () => {
+  it("strips the device suffix Baileys keeps on receipts", () => {
+    // The live 404: the receipt named `…:61@…`, the chat row is `…@…`.
+    expect(normalizeUserJid("420792266256:61@s.whatsapp.net")).toBe(
+      "420792266256@s.whatsapp.net",
+    );
+    expect(normalizeUserJid("420792266256@s.whatsapp.net")).toBe(
+      "420792266256@s.whatsapp.net",
+    );
+    expect(normalizeUserJid("125413296730353:4@lid")).toBe(
+      "125413296730353@lid",
+    );
+  });
+
+  it("prefers the phone-number twin when the primary is a LID", () => {
+    expect(
+      canonicalChatId("781835067549@lid", "420792266256@s.whatsapp.net"),
+    ).toBe("420792266256@s.whatsapp.net");
+    // A LID without a known PN twin stays a LID.
+    expect(canonicalChatId("781835067549@lid")).toBe("781835067549@lid");
+    // A PN primary keeps its identity even when the twin is a LID.
+    expect(
+      canonicalChatId("420792266256@s.whatsapp.net", "781835067549@lid"),
+    ).toBe("420792266256@s.whatsapp.net");
+    // Groups and status broadcasts are untouched.
+    expect(canonicalChatId("120363041208266147@g.us")).toBe(
+      "120363041208266147@g.us",
+    );
+    expect(canonicalChatId("status@broadcast")).toBe("status@broadcast");
+  });
+
+  it("strips the device suffix from senders without swapping identity", () => {
+    expect(canonicalUserId("125413296730353:61@lid")).toBe(
+      "125413296730353@lid",
+    );
+    expect(canonicalUserId("420602051566@s.whatsapp.net")).toBe(
+      "420602051566@s.whatsapp.net",
+    );
+  });
+
+  it("uses the alt JID only for an incoming 1:1, never for our own echo", () => {
+    // Incoming from a peer behind a LID: the alt is the peer's phone JID.
+    expect(
+      canonicalChatIdForKey({
+        remoteJid: "781835067549@lid",
+        remoteJidAlt: "420603051566@s.whatsapp.net",
+        fromMe: false,
+      }),
+    ).toBe("420603051566@s.whatsapp.net");
+    // Outgoing: Baileys fills `remoteJidAlt` from `senderAlt`, which is *our*
+    // JID. Swapping there would turn a peer's chat into our own number.
+    expect(
+      canonicalChatIdForKey({
+        remoteJid: "125413296730353@lid",
+        remoteJidAlt: "420792266256@s.whatsapp.net",
+        fromMe: true,
+      }),
+    ).toBe("125413296730353@lid");
+    // A device suffix is stripped in every case.
+    expect(
+      canonicalChatIdForKey({
+        remoteJid: "420792266256:61@s.whatsapp.net",
+        fromMe: true,
+      }),
+    ).toBe("420792266256@s.whatsapp.net");
   });
 });

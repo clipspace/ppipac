@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -24,6 +25,12 @@ import { Sheet } from "@/components/ui/sheet";
 import { api, describeError } from "@/lib/api";
 import { formatCountdown, formatPhone } from "@/lib/format";
 import {
+  pairingCountdown,
+  pairingFailureCopy,
+  pairingView,
+  shouldRefreshPairing,
+} from "@/lib/pairing";
+import {
   COUNTRIES,
   countryForRegion,
   flagEmoji,
@@ -35,6 +42,9 @@ import {
 import { readWhatsAppStatusOnce, useRealtime } from "@/lib/realtime";
 import { colors, fonts } from "@/lib/theme";
 import { useKeyboardInset } from "@/lib/use-keyboard";
+
+/** No mono face ships with the app; the platform's is enough for 8 digits. */
+const MONO = Platform.select({ ios: "Menlo", default: "monospace" });
 
 function statusWord(status: WhatsAppStatus | null): string {
   switch (status?.state) {
@@ -129,19 +139,22 @@ export default function ConnectScreen() {
     ? Math.max(0, Math.ceil((new Date(qr.expires_at).getTime() - now) / 1_000))
     : 0;
   const expired = Boolean(qr) && secondsLeft === 0;
-  const codeSecondsLeft = pairingCode
-    ? Math.max(
-        0,
-        Math.ceil((new Date(pairingCode.expires_at).getTime() - now) / 1_000),
-      )
-    : 0;
-  const codeExpired = Boolean(pairingCode) && codeSecondsLeft === 0;
-  const shownCode = pairingCode
-    ? pairingCode.code.length === 8
-      ? `${pairingCode.code.slice(0, 4)}-${pairingCode.code.slice(4)}`
-      : pairingCode.code
-    : "";
+  const codeView = pairingView(pairingCode, now);
+  const failure = pairingFailureCopy(whatsapp);
   const qrSize = Math.min(240, width - 140);
+
+  /** One automatic refresh per code; set before the request so it cannot loop. */
+  const refreshedKey = useRef<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  /**
+   * A phone-number attempt was started and has not linked yet. Leaving the
+   * screen with this set tells the bridge to stop, so it does not keep a
+   * socket in "attempting registration".
+   */
+  const phoneAttempt = useRef(false);
+  const latestStatus = useRef(whatsapp);
+  latestStatus.current = whatsapp;
+  if (whatsapp?.state === "connected") phoneAttempt.current = false;
 
   const start = useCallback(
     async (request?: { phoneNumber?: string; restart?: boolean }) => {
@@ -149,6 +162,8 @@ export default function ConnectScreen() {
       setError(null);
       clearQr();
       clearPairingCode();
+      // A phone number starts a pairing attempt; a QR request does not.
+      phoneAttempt.current = request?.phoneNumber !== undefined;
       if (request?.phoneNumber) setShowQr(false);
       try {
         const status = await api.startWhatsApp(request);
@@ -162,16 +177,88 @@ export default function ConnectScreen() {
     [clearPairingCode, clearQr, setWhatsapp],
   );
 
+  async function requestCodeFor(digits: string) {
+    setPhoneBusy(true);
+    setPhoneError(null);
+    refreshedKey.current = null;
+    // The old code is dead the moment the next socket opens.
+    clearPairingCode();
+    await start({ phoneNumber: digits });
+    setPhoneBusy(false);
+  }
+
   async function requestCode() {
     if (resolved.length < 8 || resolved.length > 15) {
       setPhoneError(`That number looks short. Add the country code, e.g. ${dialCode} 777 123 456.`);
       return;
     }
-    setPhoneBusy(true);
-    setPhoneError(null);
-    await start({ phoneNumber: resolved });
     setLastPhone(phone.trim());
-    setPhoneBusy(false);
+    await requestCodeFor(resolved);
+  }
+
+  /**
+   * Abandon the attempt: drop the code from the screen first (it is dead the
+   * moment a new socket opens) and tell the bridge to stop, so it does not sit
+   * in "attempting registration" until the socket times out.
+   */
+  const cancelAttempt = useCallback(() => {
+    phoneAttempt.current = false;
+    clearPairingCode();
+    refreshedKey.current = null;
+    void api
+      .stopWhatsApp()
+      .then((status) => setWhatsapp(status))
+      .catch(() => {
+        // The attempt dies with the next start either way.
+      });
+  }, [clearPairingCode, setWhatsapp]);
+
+  // Ask for the next code while this one still works, and once more if it
+  // already ran out. A dead code is never left on screen.
+  useEffect(() => {
+    if (codeView === null) return;
+    if (!shouldRefreshPairing(codeView, refreshedKey.current)) return;
+    if (starting || refreshing) return;
+    refreshedKey.current = codeView.refreshKey;
+    setRefreshing(true);
+    void start({ phoneNumber: codeView.phoneNumber.replace(/\D/g, "") }).finally(
+      () => setRefreshing(false),
+    );
+  }, [codeView, start, starting, refreshing]);
+
+  // Leaving the screen with a code nobody typed leaves the bridge waiting; stop
+  // it. A connected account is untouched (`/whatsapp/stop` refuses to unlink).
+  useEffect(() => {
+    return () => {
+      if (!phoneAttempt.current) return;
+      if (latestStatus.current?.state === "connected") return;
+      void api.stopWhatsApp().catch(() => {});
+    };
+  }, []);
+
+  async function tryAgain() {
+    if (failure === null) return;
+    if (failure.action === "edit_number") {
+      cancelAttempt();
+      setPhone(lastPhone ?? "");
+      return;
+    }
+    if (failure.action === "qr") {
+      await requestQr();
+      return;
+    }
+    const known =
+      codeView?.phoneNumber ??
+      whatsapp?.phone_number ??
+      lastPhone ??
+      (resolved === "" ? "" : `+${resolved}`);
+    const digits = known.replace(/\D/g, "");
+    if (digits.length < 8) {
+      cancelAttempt();
+      setPhone(lastPhone ?? "");
+      return;
+    }
+    await requestCodeFor(digits);
   }
 
   function pickCountry(next: Country) {
@@ -278,16 +365,18 @@ export default function ConnectScreen() {
           <AppText variant="statement" style={styles.statement}>
             {connected
               ? "Connected."
-              : pairingCode && !codeExpired
-                ? "Enter this code."
-                : showQr
-                  ? "Scan from your phone."
-                  : "Link a device."}
+              : failure
+                ? "Try again."
+                : codeView && !codeView.expired
+                  ? "Enter this code."
+                  : showQr
+                    ? "Scan from your phone."
+                    : "Link a device."}
           </AppText>
         </View>
 
         {error ? <Notice tone="danger">{error}</Notice> : null}
-        {whatsapp?.last_error && !connected ? (
+        {whatsapp?.last_error && !connected && failure === null ? (
           <Notice tone="danger">{whatsapp.last_error}</Notice>
         ) : null}
 
@@ -308,13 +397,34 @@ export default function ConnectScreen() {
               Unlink WhatsApp
             </Button>
           </View>
-        ) : pairingCode ? (
+        ) : failure !== null ? (
+          <View style={styles.panel}>
+            <AppText variant="section" style={styles.failureTitle}>
+              {failure.title}
+            </AppText>
+            <AppText variant="meta" style={styles.steps}>
+              {failure.body}
+            </AppText>
+            <Button
+              variant="signal"
+              onPress={() => void tryAgain()}
+              loading={phoneBusy || starting}
+            >
+              {failure.action === "qr" ? "Show a QR code" : "Try again"}
+            </Button>
+            {failure.action === "qr" ? null : (
+              <TextButton onPress={() => void requestQr()} color={colors.moss}>
+                Scan a QR code instead
+              </TextButton>
+            )}
+          </View>
+        ) : codeView && !codeView.expired ? (
           <View style={styles.panel}>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Copy this WhatsApp pairing code"
               onPress={() => {
-                void Clipboard.setStringAsync(pairingCode.code).then(() => {
+                void Clipboard.setStringAsync(codeView.code).then(() => {
                   setCodeCopied(true);
                   setTimeout(() => setCodeCopied(false), 1600);
                 });
@@ -325,27 +435,25 @@ export default function ConnectScreen() {
               ]}
             >
               <AppText variant="statement" style={styles.code}>
-                {shownCode}
+                {codeView.shownCode}
               </AppText>
               <AppText variant="micro" color={colors.moss}>
-                {codeCopied ? "Copied" : "Tap to copy"}
+                {codeCopied ? "Copied" : "Copy code"}
               </AppText>
             </Pressable>
             <AppText variant="meta" style={styles.steps}>
               On the phone: WhatsApp → Linked devices → Link with phone number,
-              then type the code.
+              then type the code. It works once and only for a minute.
             </AppText>
             <View style={styles.countdown}>
               <AppText variant="meta" accessibilityLiveRegion="polite">
-                {codeExpired
-                  ? "Code expired."
-                  : `Expires in ${formatCountdown(codeSecondsLeft)}`}
+                {codeView.expiring
+                  ? `New code in ${pairingCountdown(codeView)}`
+                  : `Expires in ${pairingCountdown(codeView)}`}
               </AppText>
               <TextButton
                 onPress={() =>
-                  void start({
-                    phoneNumber: pairingCode.phone_number.replace(/\D/g, ""),
-                  })
+                  void requestCodeFor(codeView.phoneNumber.replace(/\D/g, ""))
                 }
                 color={colors.moss}
               >
@@ -353,16 +461,40 @@ export default function ConnectScreen() {
               </TextButton>
             </View>
             <AppText variant="meta" color={colors.moss}>
-              {formatPhone(pairingCode.phone_number)}
+              {formatPhone(codeView.phoneNumber)}
             </AppText>
             <TextButton
               onPress={() => {
-                clearPairingCode();
+                cancelAttempt();
                 setPhone(lastPhone ?? "");
               }}
               color={colors.moss}
             >
               Use another number
+            </TextButton>
+          </View>
+        ) : codeView ? (
+          // The code is dead; never show it as something to type. The refresh
+          // above is already asking for the next one, so "Try again" here is
+          // only the escape hatch if that request fails.
+          <View style={styles.panel}>
+            <AppText variant="section" style={styles.failureTitle}>
+              That code expired
+            </AppText>
+            <AppText variant="meta" style={styles.steps}>
+              {refreshing || starting
+                ? "Asking WhatsApp for a new one…"
+                : "WhatsApp only accepts a code for about a minute. Ask for a new one and type it straight away."}
+            </AppText>
+            <Button
+              variant="signal"
+              onPress={() => void requestCodeFor(codeView.phoneNumber.replace(/\D/g, ""))}
+              loading={phoneBusy || starting}
+            >
+              Get a new code
+            </Button>
+            <TextButton onPress={() => void requestQr()} color={colors.moss}>
+              Scan a QR code instead
             </TextButton>
           </View>
         ) : showQr && qr && !expired ? (
@@ -562,11 +694,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
   },
   code: {
-    fontFamily: fonts.uiSemibold,
+    fontFamily: MONO,
     fontSize: 34,
     lineHeight: 42,
     letterSpacing: 4,
   },
+  failureTitle: { fontSize: 20, lineHeight: 26 },
   mono: { fontFamily: fonts.ui },
   countryButton: {
     flexDirection: "row",

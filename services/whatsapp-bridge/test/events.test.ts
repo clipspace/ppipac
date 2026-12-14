@@ -153,4 +153,112 @@ describe("event dispatcher", () => {
     expect(attempts).toBe(1);
     dispatcher.close();
   });
+
+  it("retries 425 Too Early: the target row is not stored yet", async () => {
+    let attempts = 0;
+    const seenCodes: unknown[] = [];
+    const recordingLogger: LoggerLike = {
+      ...logger,
+      warn: (obj: Record<string, unknown>) => {
+        seenCodes.push(obj["errorCode"]);
+      },
+    };
+    const fetchImpl = (async (): Promise<Response> => {
+      attempts += 1;
+      if (attempts === 1) {
+        return new Response(
+          JSON.stringify({
+            error: { code: "retry_later", message: "message not stored yet" },
+          }),
+          { status: 425, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+
+    const dispatcher = new EventDispatcher({
+      token: "test-token",
+      retryAttempts: 3,
+      retryBaseDelayMs: 1,
+      maxRetryDelayMs: 5,
+      fetchImpl,
+      logger: recordingLogger,
+    });
+
+    const envelope = createEventEnvelope(
+      "2f1c0000-0000-4000-8000-000000000001",
+      "reaction",
+      {
+        chat_remote_id: "15550002222@s.whatsapp.net",
+        message_remote_id: "wa-1",
+        emoji: "👍",
+        sender_remote_id: "15550003333@s.whatsapp.net",
+        timestamp: "2026-12-14T09:35:00.000Z",
+      },
+      "reaction-event-id",
+    );
+
+    dispatcher.enqueue("http://127.0.0.1:1/events", envelope);
+    await waitFor(() => attempts >= 2);
+    expect(attempts).toBe(2);
+    // The server's reason is in the log, not just the status code.
+    expect(seenCodes).toContain("retry_later");
+    dispatcher.close();
+  });
+
+  it("delivers events in order so a receipt cannot overtake its message", async () => {
+    const started: string[] = [];
+    const fetchImpl = (async (
+      _url: string | URL | Request,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const body = JSON.parse(String(init?.body)) as EventEnvelope;
+      started.push(body.event_id);
+      if (started.length === 1) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      }
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+
+    const dispatcher = new EventDispatcher({
+      token: "test-token",
+      retryAttempts: 1,
+      retryBaseDelayMs: 1,
+      fetchImpl,
+      logger,
+    });
+
+    dispatcher.enqueue(
+      "http://127.0.0.1:1/events",
+      createEventEnvelope(
+        "2f1c0000-0000-4000-8000-000000000001",
+        "message_update",
+        {
+          chat_remote_id: "15550002222@s.whatsapp.net",
+          message_remote_id: "wa-1",
+          text: "edited",
+          edited_at: "2026-12-14T09:35:00.000Z",
+        },
+        "first-event-id",
+      ),
+    );
+    dispatcher.enqueue(
+      "http://127.0.0.1:1/events",
+      createEventEnvelope(
+        "2f1c0000-0000-4000-8000-000000000001",
+        "receipt",
+        {
+          chat_remote_id: "15550002222@s.whatsapp.net",
+          message_remote_ids: ["wa-1"],
+          status: "read",
+          timestamp: "2026-12-14T09:35:01.000Z",
+        },
+        "second-event-id",
+      ),
+    );
+
+    await waitFor(() => started.length >= 2);
+    expect(started).toEqual(["first-event-id", "second-event-id"]);
+    dispatcher.close();
+  });
 });

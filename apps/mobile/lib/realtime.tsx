@@ -423,6 +423,10 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           if (next.state === "connected" || next.state === "disconnected") {
             setQr(null);
             setPairingCode(null);
+          } else if (next.state === "error") {
+            // A failed attempt leaves no usable code; the screen shows the
+            // reason and offers a fresh one instead of a dead number.
+            setPairingCode(null);
           }
           return;
         }

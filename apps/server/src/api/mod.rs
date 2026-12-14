@@ -192,6 +192,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/messages/{id}/poll/close", post(close_message_poll))
         .route("/whatsapp/session", post(start_whatsapp))
         .route("/whatsapp/status", get(whatsapp_status))
+        .route("/whatsapp/stop", post(stop_whatsapp))
         .route("/whatsapp/logout", post(logout_whatsapp))
         .route("/whatsapp/contacts", get(whatsapp_contacts));
 
@@ -5459,12 +5460,14 @@ async fn media_thumbnail(
 fn whatsapp_status_from_bridge(status: &BridgeStatus) -> WhatsAppStatus {
     let state =
         WhatsAppConnectionState::parse(&status.state).unwrap_or(WhatsAppConnectionState::Error);
-    WhatsAppStatus::new(
+    let mut mapped = WhatsAppStatus::new(
         state,
         status.phone_number.clone(),
         status.last_error.clone(),
         parse_timestamp(&status.updated_at),
-    )
+    );
+    mapped.last_error_code = status.last_error_code.clone();
+    mapped
 }
 
 async fn store_whatsapp_status(
@@ -5557,6 +5560,33 @@ async fn whatsapp_status(
     ))
 }
 
+/// Abandon a pairing attempt: the phone-number flow holds "attempting
+/// registration" open until the socket dies, so a screen that goes away (or a
+/// person who switches to the QR code) asks the bridge to stop here instead.
+///
+/// A connected account is never stopped: cancelling a *link* must not unlink a
+/// working device. Unlinking has its own route.
+async fn stop_whatsapp(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+) -> Result<(StatusCode, Json<Value>), AppError> {
+    let current = current_whatsapp_status(&state, session.user.id).await?;
+    if current.state == WhatsAppConnectionState::Connected {
+        return Ok((StatusCode::OK, Json(json!({ "status": current }))));
+    }
+    if let Err(error) = state.bridge.stop_session(session.user.id).await {
+        let error: AppError = error.into();
+        tracing::debug!(code = error.code(), "bridge stop failed");
+    }
+    let status = WhatsAppStatus::new(WhatsAppConnectionState::Disconnected, None, None, now());
+    store_whatsapp_status(&state, session.user.id, &status).await?;
+    state.ws.broadcast(
+        session.user.id,
+        json!({"type": "whatsapp.status", "data": &status}),
+    );
+    Ok((StatusCode::ACCEPTED, Json(json!({ "status": status }))))
+}
+
 async fn logout_whatsapp(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
@@ -5612,8 +5642,12 @@ fn parse_event_data<T: serde::de::DeserializeOwned>(
     data: Value,
     kind: &str,
 ) -> Result<T, AppError> {
-    serde_json::from_value(data)
-        .map_err(|error| AppError::bad_request(format!("invalid {kind} event data: {error}")))
+    serde_json::from_value(data).map_err(|error| {
+        // The bridge logs the status but never the body; this line names the
+        // kind and the reason so a shape drift is diagnosable server-side.
+        tracing::warn!(kind, error = %error, "bridge event data rejected");
+        AppError::bad_request(format!("invalid {kind} event data: {error}"))
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -5820,6 +5854,34 @@ async fn find_chat_scoped(
 ) -> Result<Option<Chat>, AppError> {
     storage
         .get_chat_by_remote_id_scoped(remote_id, context.account_id)
+        .await
+}
+
+/// Find the message an update event refers to, tolerating a chat-id mismatch.
+///
+/// WhatsApp can name the same conversation by a LID or by a device-suffixed
+/// JID while the row was stored under the phone JID. The message's own remote
+/// id is stable, so falling back to it keeps a reaction, edit or receipt
+/// attached instead of rejecting the event. Returns `None` when the message
+/// truly is not stored yet; update handlers answer `425` so the bridge retries
+/// it, while receipts treat it as a no-op (they can refer to history this
+/// device never imported).
+async fn resolve_message_for_event(
+    storage: &UserStorage,
+    chat_remote_id: &str,
+    message_remote_id: &str,
+    context: EventContext,
+) -> Result<Option<Message>, AppError> {
+    if let Some(chat) = find_chat_scoped(storage, chat_remote_id, context).await? {
+        if let Some(message) = storage
+            .find_message_by_remote_id(chat.id, message_remote_id)
+            .await?
+        {
+            return Ok(Some(message));
+        }
+    }
+    storage
+        .find_message_by_remote_id_any_chat(message_remote_id, context.source, context.account_id)
         .await
 }
 
@@ -6107,12 +6169,13 @@ async fn bridge_events(
             } else {
                 let connection_state = WhatsAppConnectionState::parse(&data.state)
                     .ok_or_else(|| AppError::bad_request("unknown WhatsApp connection state"))?;
-                let status = WhatsAppStatus::new(
+                let mut status = WhatsAppStatus::new(
                     connection_state,
                     data.phone_number,
                     data.last_error,
                     now(),
                 );
+                status.last_error_code = data.last_error_code;
                 store_whatsapp_status(&state, user_id, &status).await?;
                 state
                     .ws
@@ -6251,11 +6314,34 @@ async fn bridge_events(
             upsert_contacts_event(&storage, data.contacts).await?;
         }
         other => {
+            // Kinds the bridge can emit that this build does not model yet
+            // (WhatsApp stories, call signalling, channels). Acknowledge them so
+            // the dispatcher stops retrying, but say so once with the kind — a
+            // silent 404/400 here is what sent receipts to the bin.
+            if matches!(other, "status" | "call" | "newsletter") {
+                tracing::warn!(
+                    kind = other,
+                    event_id = %envelope.event_id,
+                    "bridge event kind is not modelled by this server; ignoring"
+                );
+                return Ok(Json(json!({"ok": true, "ignored": true})));
+            }
+            tracing::warn!(
+                kind = other,
+                event_id = %envelope.event_id,
+                "unknown bridge event kind"
+            );
             return Err(AppError::bad_request(format!(
                 "unknown bridge event type: {other}"
             )));
         }
     }
+
+    tracing::debug!(
+        kind = envelope.kind.as_str(),
+        event_id = %envelope.event_id,
+        "bridge event applied"
+    );
 
     // Record only after the event applied successfully. A failed event can be
     // retried instead of being swallowed as a duplicate.
@@ -6296,6 +6382,9 @@ struct ConnectionEvent {
     capabilities: Option<Capabilities>,
     #[serde(default)]
     last_error: Option<String>,
+    /// Stable reason for `last_error` (`pairing_expired`, `device_removed`, …).
+    #[serde(default)]
+    last_error_code: Option<String>,
 }
 
 async fn handle_bridge_message(
@@ -6345,6 +6434,15 @@ async fn handle_bridge_message(
                     broadcast_message(state, user_id, "message.updated", &updated);
                     broadcast_poll(state, user_id, &updated, &poll);
                 }
+            }
+        }
+        // A replay or a second device can carry a fresher delivery status than
+        // the first copy. Promote forward only, so a `pending` echo of our own
+        // send never erases a `read` recorded from a receipt.
+        if let Some(status) = event.message.status {
+            if storage.promote_status(existing.id, status).await? {
+                let updated = load_message(storage, existing.id).await?;
+                broadcast_message(state, user_id, "message.updated", &updated);
             }
         }
         return Ok(());
@@ -6484,13 +6582,19 @@ async fn handle_message_update(
     event: MessageUpdateEvent,
     context: EventContext,
 ) -> Result<(), AppError> {
-    let chat = find_chat_scoped(storage, &event.chat_remote_id, context)
-        .await?
-        .ok_or_else(|| AppError::not_found("chat not found"))?;
-    let message = storage
-        .find_message_by_remote_id(chat.id, &event.message_remote_id)
-        .await?
-        .ok_or_else(|| AppError::not_found("message not found"))?;
+    let message = resolve_message_for_event(
+        storage,
+        &event.chat_remote_id,
+        &event.message_remote_id,
+        context,
+    )
+    .await?
+    .ok_or_else(|| {
+        AppError::retry_later(format!(
+            "message not stored yet: {}",
+            event.message_remote_id
+        ))
+    })?;
 
     if let Some(text) = &event.text {
         storage
@@ -6502,7 +6606,9 @@ async fn handle_message_update(
             .await?;
     }
     if let Some(status) = event.status {
-        storage.set_status(message.id, status).await?;
+        // Forward only: an edit that also reports a status must not undo a
+        // delivery/read already recorded from a receipt.
+        storage.promote_status(message.id, status).await?;
     }
     if let Some(reactions) = &event.reactions {
         storage.set_reactions(message.id, reactions).await?;
@@ -6521,13 +6627,19 @@ async fn handle_message_media(
     event: MessageMediaEvent,
     context: EventContext,
 ) -> Result<(), AppError> {
-    let chat = find_chat_scoped(storage, &event.chat_remote_id, context)
-        .await?
-        .ok_or_else(|| AppError::not_found("chat not found"))?;
-    let message = storage
-        .find_message_by_remote_id(chat.id, &event.message_remote_id)
-        .await?
-        .ok_or_else(|| AppError::not_found("message not found"))?;
+    let message = resolve_message_for_event(
+        storage,
+        &event.chat_remote_id,
+        &event.message_remote_id,
+        context,
+    )
+    .await?
+    .ok_or_else(|| {
+        AppError::retry_later(format!(
+            "message not stored yet: {}",
+            event.message_remote_id
+        ))
+    })?;
     if storage.get_media(event.media_id).await?.is_none() {
         return Err(AppError::bad_request("message references unknown media"));
     }
@@ -6547,13 +6659,19 @@ async fn handle_message_delete(
     event: MessageDeleteEvent,
     context: EventContext,
 ) -> Result<(), AppError> {
-    let chat = find_chat_scoped(storage, &event.chat_remote_id, context)
-        .await?
-        .ok_or_else(|| AppError::not_found("chat not found"))?;
-    let message = storage
-        .find_message_by_remote_id(chat.id, &event.message_remote_id)
-        .await?
-        .ok_or_else(|| AppError::not_found("message not found"))?;
+    let message = resolve_message_for_event(
+        storage,
+        &event.chat_remote_id,
+        &event.message_remote_id,
+        context,
+    )
+    .await?
+    .ok_or_else(|| {
+        AppError::retry_later(format!(
+            "message not stored yet: {}",
+            event.message_remote_id
+        ))
+    })?;
 
     let reason = event.reason.as_deref().unwrap_or("deleted_for_everyone");
     let deleted = storage.mark_deleted(message.id, Some(reason)).await?;
@@ -6580,13 +6698,19 @@ async fn handle_reaction(
     event: ReactionEvent,
     context: EventContext,
 ) -> Result<(), AppError> {
-    let chat = find_chat_scoped(storage, &event.chat_remote_id, context)
-        .await?
-        .ok_or_else(|| AppError::not_found("chat not found"))?;
-    let message = storage
-        .find_message_by_remote_id(chat.id, &event.message_remote_id)
-        .await?
-        .ok_or_else(|| AppError::not_found("message not found"))?;
+    let message = resolve_message_for_event(
+        storage,
+        &event.chat_remote_id,
+        &event.message_remote_id,
+        context,
+    )
+    .await?
+    .ok_or_else(|| {
+        AppError::retry_later(format!(
+            "message not stored yet: {}",
+            event.message_remote_id
+        ))
+    })?;
 
     // A reaction we sent ourselves must be stored under our local user id, not
     // a network sender id, so it dedupes with locally-added reactions and can
@@ -6657,9 +6781,6 @@ async fn handle_receipt(
     event: ReceiptEvent,
     context: EventContext,
 ) -> Result<(), AppError> {
-    let chat = find_chat_scoped(storage, &event.chat_remote_id, context)
-        .await?
-        .ok_or_else(|| AppError::not_found("chat not found"))?;
     let status = DeliveryStatus::parse(&event.status)
         .ok_or_else(|| AppError::bad_request("unknown receipt status"))?;
     if !matches!(
@@ -6669,23 +6790,63 @@ async fn handle_receipt(
         return Err(AppError::bad_request("invalid receipt status"));
     }
 
-    let mut message_ids = Vec::new();
+    // The chat may be named by a different JID form than the row that stored
+    // the message (LID vs phone JID, or a `:device` suffix), so a miss falls
+    // back to the message id itself. An id we have never seen is a no-op: the
+    // bridge has no retry for it and 404 would make it drop the whole batch.
+    let chat = find_chat_scoped(storage, &event.chat_remote_id, context).await?;
+    let mut applied: Vec<(Uuid, Uuid)> = Vec::new();
+    let mut unknown = 0usize;
     for remote_id in &event.message_remote_ids {
-        if let Some(message) = storage
-            .find_message_by_remote_id(chat.id, remote_id)
-            .await?
-        {
-            storage.set_status(message.id, status).await?;
-            message_ids.push(message.id);
+        let mut message = None;
+        if let Some(chat) = chat.as_ref() {
+            message = storage
+                .find_message_by_remote_id(chat.id, remote_id)
+                .await?;
+        }
+        if message.is_none() {
+            message = storage
+                .find_message_by_remote_id_any_chat(remote_id, context.source, context.account_id)
+                .await?;
+        }
+        let Some(message) = message else {
+            unknown += 1;
+            continue;
+        };
+        // Forward only: a late `delivered` must not clear a `read`, and a
+        // receipt from another device is just as idempotent as our own.
+        if storage.promote_status(message.id, status).await? {
+            applied.push((message.chat_id, message.id));
         }
     }
-    if !message_ids.is_empty() {
+
+    if applied.is_empty() {
+        tracing::info!(
+            kind = "receipt",
+            chat_remote_id = %event.chat_remote_id,
+            receipt_status = status.as_str(),
+            unknown,
+            total = event.message_remote_ids.len(),
+            "receipt matched no stored message; ignoring"
+        );
+        return Ok(());
+    }
+
+    // Broadcast per chat so clients receive the shape they already expect.
+    let mut grouped: Vec<(Uuid, Vec<Uuid>)> = Vec::new();
+    for (chat_id, message_id) in applied {
+        match grouped.iter_mut().find(|(id, _)| *id == chat_id) {
+            Some((_, ids)) => ids.push(message_id),
+            None => grouped.push((chat_id, vec![message_id])),
+        }
+    }
+    for (chat_id, message_ids) in grouped {
         state.ws.broadcast(
             user_id,
             json!({
                 "type": "receipt",
                 "data": {
-                    "chat_id": chat.id,
+                    "chat_id": chat_id,
                     "message_ids": message_ids,
                     "status": status,
                     "timestamp": event.timestamp,
@@ -6703,13 +6864,19 @@ async fn handle_poll_event(
     event: PollEvent,
     context: EventContext,
 ) -> Result<(), AppError> {
-    let chat = find_chat_scoped(storage, &event.chat_remote_id, context)
-        .await?
-        .ok_or_else(|| AppError::not_found("chat not found"))?;
-    let message = storage
-        .find_message_by_remote_id(chat.id, &event.message_remote_id)
-        .await?
-        .ok_or_else(|| AppError::not_found("message not found"))?;
+    let message = resolve_message_for_event(
+        storage,
+        &event.chat_remote_id,
+        &event.message_remote_id,
+        context,
+    )
+    .await?
+    .ok_or_else(|| {
+        AppError::retry_later(format!(
+            "message not stored yet: {}",
+            event.message_remote_id
+        ))
+    })?;
     let poll = merge_native_poll(message.poll.as_ref(), event.poll);
     let message = storage.set_poll(message.id, &poll).await?;
     let poll = message
@@ -9114,8 +9281,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(downloaded, content);
 
-        let (status, _headers, _thumbnail) =
-            server.raw(get_request(&thumbnail_uri, &token)).await;
+        let (status, _headers, _thumbnail) = server.raw(get_request(&thumbnail_uri, &token)).await;
         assert_eq!(status, StatusCode::OK);
         let (status, body) = server.json(get_request(&full_uri, &token)).await;
         assert_eq!(status, StatusCode::GONE, "{body}");
@@ -9411,8 +9577,182 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn whatsapp_start_forwards_a_normalized_phone_number() {
-        let (bridge_url, captured) = mock_bridge_capturing_start().await;
+    async fn whatsapp_stop_abandons_an_unfinished_pairing() {
+        let stops = Arc::new(std::sync::Mutex::new(0_usize));
+        let counter = Arc::clone(&stops);
+        let app = Router::new()
+            .route(
+                "/sessions/{user}/start",
+                post(|| async {
+                    Json(json!({
+                        "state": "pairing",
+                        "connected": false,
+                        "phone_number": null,
+                        "last_error": null,
+                        "updated_at": "2026-12-02T18:00:00Z",
+                    }))
+                }),
+            )
+            .route(
+                "/sessions/{user}/stop",
+                post(move || {
+                    let counter = Arc::clone(&counter);
+                    async move {
+                        *counter.lock().expect("stop counter") += 1;
+                        StatusCode::OK
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{addr}");
+        })
+        .await;
+        let (token, _user) = register_plain(&server, "nora").await;
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/session",
+                &json!({"phone_number": "420777123456"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        // A phone number always restarts first, so a stale socket cannot hold
+        // the code; that is the same stop the cancel path uses.
+        assert_eq!(*stops.lock().expect("stops"), 1);
+
+        // Abandoning the attempt stops the bridge instead of leaving it in
+        // "attempting registration" until the socket dies.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/stop",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body["status"]["state"], "disconnected");
+        assert_eq!(body["status"]["connected"], false);
+        assert_eq!(*stops.lock().expect("stops"), 2);
+
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/status", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["state"], "disconnected");
+    }
+
+    #[tokio::test]
+    async fn whatsapp_stop_never_unlinks_a_connected_account() {
+        let stops = Arc::new(std::sync::Mutex::new(0_usize));
+        let counter = Arc::clone(&stops);
+        let app = Router::new()
+            .route(
+                "/sessions/{user}/start",
+                post(|| async {
+                    Json(json!({
+                        "state": "connected",
+                        "connected": true,
+                        "phone_number": "+420777123456",
+                        "last_error": null,
+                        "updated_at": "2026-12-02T18:00:00Z",
+                    }))
+                }),
+            )
+            .route(
+                "/sessions/{user}/stop",
+                post(move || {
+                    let counter = Arc::clone(&counter);
+                    async move {
+                        *counter.lock().expect("stop counter") += 1;
+                        StatusCode::OK
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{addr}");
+        })
+        .await;
+        let (token, _user) = register_plain(&server, "otto").await;
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/session",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/stop",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"]["state"], "connected");
+        assert_eq!(*stops.lock().expect("stops"), 0);
+    }
+
+    #[tokio::test]
+    async fn connection_event_forwards_the_pairing_error_code() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "paula").await;
+        let mut rx = server.state.ws.subscribe();
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/internal/bridge/events",
+                &json!({
+                    "type": "connection",
+                    "user_id": user.id,
+                    "event_id": "evt-pair-fail-1",
+                    "timestamp": "2026-12-14T10:37:53Z",
+                    "data": {
+                        "state": "error",
+                        "last_error": "WhatsApp dropped this attempt before the code was confirmed.",
+                        "last_error_code": "pairing_expired",
+                    },
+                }),
+                Some(&server.state.config.bridge_token.clone()),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let mut found = false;
+        while let Ok(event) = rx.try_recv() {
+            let payload: Value = serde_json::from_str(&event.payload).expect("json");
+            if payload["type"] == "whatsapp.status" {
+                assert_eq!(payload["data"]["last_error_code"], "pairing_expired");
+                found = true;
+            }
+        }
+        assert!(found, "status event was not broadcast");
+    }
+
+    #[tokio::test]
+    async fn whatsapp_start_forwards_a_normalized_phone_number() {        let (bridge_url, captured) = mock_bridge_capturing_start().await;
         let server = TestServer::with_config(|config| {
             config.bridge_url = bridge_url;
         })
@@ -12550,7 +12890,10 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["totals"][0]["count"], 0, "{body}");
         assert_eq!(body["totals"][1]["count"], 0, "{body}");
-        assert!(body["votes"].as_array().expect("votes").is_empty(), "{body}");
+        assert!(
+            body["votes"].as_array().expect("votes").is_empty(),
+            "{body}"
+        );
 
         // An unknown option is still invalid, even as a change.
         let (status, body) = server
@@ -16553,5 +16896,563 @@ mod tests {
             .expect("deleted copy");
         assert_eq!(copy["deleted"], true);
         assert!(copy["text"].is_null());
+    }
+
+    /// Every event kind the WhatsApp bridge emits for a normal chat must reach
+    /// 200 and change stored state. The live bug was a receipt answered with
+    /// 404 (chat not found) while the message row existed under another JID
+    /// form, so the tick never advanced.
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn bridge_event_kinds_from_the_whatsapp_bridge_are_applied() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "kinds").await;
+        let chat_remote = "15550002222@s.whatsapp.net";
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-kinds-chat",
+                json!({"remote_id": chat_remote, "title": "Kinds", "kind": "direct"}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // The device echo of a message this account sent: stored as pending by
+        // the bridge because WhatsApp reports PENDING for the local copy.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-kinds-out",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Kinds", "kind": "direct"},
+                    "message": {
+                        "remote_id": "wa-out-1",
+                        "sender_remote_id": "15550002222@s.whatsapp.net",
+                        "sender_name": "Me",
+                        "timestamp": "2026-12-14T09:34:34Z",
+                        "direction": "outgoing",
+                        "kind": "text",
+                        "text": "live check",
+                        "view_once": false,
+                        "status": "pending",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-kinds-in",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Kinds", "kind": "direct"},
+                    "message": {
+                        "remote_id": "wa-in-1",
+                        "sender_remote_id": "15550003333@s.whatsapp.net",
+                        "sender_name": "Bob",
+                        "timestamp": "2026-12-14T09:35:00Z",
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "hello",
+                        "view_once": false,
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // Receipt, reaction, edit, presence, typing — the kinds that were
+        // silently dropped when the route answered 404.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                "evt-kinds-receipt",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_ids": ["wa-out-1"],
+                    "status": "delivered",
+                    "timestamp": "2026-12-14T09:34:35Z",
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "reaction",
+                user.id,
+                "evt-kinds-reaction",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_id": "wa-in-1",
+                    "emoji": "👍",
+                    "sender_remote_id": "15550003333@s.whatsapp.net",
+                    "timestamp": "2026-12-14T09:35:01Z",
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message_update",
+                user.id,
+                "evt-kinds-edit",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_id": "wa-in-1",
+                    "text": "hello, edited",
+                    "edited_at": "2026-12-14T09:36:00Z",
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        for (kind, event_id, data) in [
+            (
+                "presence",
+                "evt-kinds-presence",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "sender_remote_id": "15550003333@s.whatsapp.net",
+                    "status": "online",
+                    "timestamp": "2026-12-14T09:36:01Z",
+                }),
+            ),
+            (
+                "typing",
+                "evt-kinds-typing",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "sender_remote_id": "15550003333@s.whatsapp.net",
+                    "is_typing": true,
+                    "timestamp": "2026-12-14T09:36:02Z",
+                }),
+            ),
+        ] {
+            let (status, body) = server
+                .json(bridge_event(&server, kind, user.id, event_id, data))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{kind}: {body}");
+        }
+
+        // poll_update against a stored native poll: the tally must be replaced.
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(chat_remote.to_owned()),
+                title: "Kinds".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let poll = Poll {
+            id: Uuid::new_v4(),
+            question: "Lunch?".to_owned(),
+            options: vec![
+                PollOption {
+                    id: "a".to_owned(),
+                    text: "Pizza".to_owned(),
+                },
+                PollOption {
+                    id: "b".to_owned(),
+                    text: "Sushi".to_owned(),
+                },
+            ],
+            multiple: false,
+            anonymous: true,
+            expires_at: None,
+            closed: false,
+            native: true,
+            counts_partial: true,
+            votes: Vec::new(),
+            totals: Vec::new(),
+        };
+        let poll_message = storage
+            .insert_message(NewMessage {
+                id: None,
+                chat_id: chat.id,
+                remote_id: Some("wa-poll-1".to_owned()),
+                sender_id: Some("15550003333@s.whatsapp.net".to_owned()),
+                sender_name: Some("Bob".to_owned()),
+                direction: Direction::Incoming,
+                kind: MessageKind::Poll,
+                text: Some("Lunch?".to_owned()),
+                media_id: None,
+                timestamp: now(),
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Delivered,
+                raw_metadata: None,
+                poll: Some(poll.clone()),
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("poll message");
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "poll_update",
+                user.id,
+                "evt-kinds-poll",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_id": "wa-poll-1",
+                    "poll": {
+                        "id": poll.id,
+                        "question": "Lunch?",
+                        "options": [
+                            {"id": "a", "text": "Pizza"},
+                            {"id": "b", "text": "Sushi"},
+                        ],
+                        "multiple": false,
+                        "anonymous": true,
+                        "expires_at": null,
+                        "closed": false,
+                        "native": true,
+                        "counts_partial": true,
+                        "votes": [],
+                        "totals": [
+                            {"option_id": "a", "count": 3},
+                            {"option_id": "b", "count": 1},
+                        ],
+                    },
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/messages/{}/poll", poll_message.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["totals"][0]["count"], 3, "{body}");
+
+        // Stored effects: tick advanced, reaction and edit applied.
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let messages = body["messages"].as_array().expect("messages");
+        let outgoing = messages
+            .iter()
+            .find(|message| message["text"] == "live check")
+            .expect("outgoing message");
+        assert_eq!(outgoing["status"], "delivered", "{outgoing}");
+        let incoming = messages
+            .iter()
+            .find(|message| message["text"] == "hello, edited")
+            .expect("edited message");
+        assert_eq!(incoming["reactions"][0]["emoji"], "👍", "{incoming}");
+    }
+
+    /// A receipt for a message (or chat) we never stored must be a no-op, not
+    /// the 404 that made the bridge discard it. WhatsApp receipts can be for
+    /// history this device never imported.
+    #[tokio::test]
+    async fn bridge_receipt_for_unknown_targets_is_a_noop() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "noop-receipt").await;
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                "evt-receipt-unknown-msg",
+                json!({
+                    "chat_remote_id": "15550009999@s.whatsapp.net",
+                    "message_remote_ids": ["wa-never-seen"],
+                    "status": "read",
+                    "timestamp": "2026-12-14T09:40:00Z",
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["ok"], true);
+
+        // And it must not invent a chat row for the unknown remote id.
+        let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            body["chats"].as_array().expect("chats").is_empty(),
+            "{body}"
+        );
+    }
+
+    /// The receipt names the chat by a device-suffixed JID or by the account's
+    /// LID; the stored row lives under the bare phone JID. The message id is
+    /// the stable key, so the tick must still advance — and never regress.
+    #[tokio::test]
+    async fn bridge_receipt_resolves_jid_forms_and_never_downgrades() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "ticks").await;
+        let chat_remote = "15550002222@s.whatsapp.net";
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-ticks-message",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Ticks", "kind": "direct"},
+                    "message": {
+                        "remote_id": "wa-tick-1",
+                        "sender_remote_id": "15550002222@s.whatsapp.net",
+                        "sender_name": "Me",
+                        "timestamp": "2026-12-14T09:34:34Z",
+                        "direction": "outgoing",
+                        "kind": "text",
+                        "text": "tick me",
+                        "view_once": false,
+                        "status": "pending",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // Device-suffixed chat id: what Baileys puts in a self-chat receipt.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                "evt-ticks-sent",
+                json!({
+                    "chat_remote_id": "15550002222:61@s.whatsapp.net",
+                    "message_remote_ids": ["wa-tick-1"],
+                    "status": "sent",
+                    "timestamp": "2026-12-14T09:34:35Z",
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+        let (_, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(body["messages"][0]["status"], "sent", "{body}");
+
+        // LID chat id: the account's own LID has no chat row at all.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                "evt-ticks-read",
+                json!({
+                    "chat_remote_id": "781835067549@lid",
+                    "message_remote_ids": ["wa-tick-1"],
+                    "status": "read",
+                    "timestamp": "2026-12-14T09:34:36Z",
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // A late `delivered` from another device must not undo the read.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                "evt-ticks-late-delivered",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_ids": ["wa-tick-1"],
+                    "status": "delivered",
+                    "timestamp": "2026-12-14T09:34:37Z",
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (_, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(body["messages"][0]["status"], "read", "{body}");
+
+        // A duplicate receipt is idempotent: no extra copies, still read.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                "evt-ticks-read-again",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_ids": ["wa-tick-1"],
+                    "status": "read",
+                    "timestamp": "2026-12-14T09:34:38Z",
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(body["messages"].as_array().expect("messages").len(), 1);
+        assert_eq!(body["messages"][0]["status"], "read");
+
+        // A replayed echo that still says `delivered` must not downgrade it.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-ticks-echo-replay",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Ticks", "kind": "direct"},
+                    "message": {
+                        "remote_id": "wa-tick-1",
+                        "sender_remote_id": "15550002222@s.whatsapp.net",
+                        "sender_name": "Me",
+                        "timestamp": "2026-12-14T09:34:34Z",
+                        "direction": "outgoing",
+                        "kind": "text",
+                        "text": "tick me",
+                        "view_once": false,
+                        "status": "delivered",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(body["messages"][0]["status"], "read", "{body}");
+    }
+
+    /// Kinds the bridge emits but this server does not model are acknowledged
+    /// (so the dispatcher does not retry them) while truly unknown kinds still
+    /// fail with a named reason instead of a bare 404.
+    #[tokio::test]
+    async fn bridge_unmodelled_kinds_are_acknowledged_and_unknown_kinds_are_named() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "kinds-ignored").await;
+
+        for (index, kind) in ["status", "call", "newsletter"].iter().enumerate() {
+            let (status, body) = server
+                .json(bridge_event(
+                    &server,
+                    kind,
+                    user.id,
+                    &format!("evt-ignored-{index}"),
+                    json!({}),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{kind}: {body}");
+            assert_eq!(body["ignored"], true, "{kind}: {body}");
+        }
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "telepathy",
+                user.id,
+                "evt-unknown-kind",
+                json!({}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], "bad_request", "{body}");
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("telepathy")),
+            "{body}"
+        );
+    }
+
+    /// Unknown targets for reactions/edits/deletes are retryable (`425`), not
+    /// final 404s: the bridge retries instead of dropping the event.
+    #[tokio::test]
+    async fn bridge_updates_for_missing_messages_are_retryable() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "retry-later").await;
+        let chat_remote = "15550004444@s.whatsapp.net";
+
+        for (kind, event_id, data) in [
+            (
+                "reaction",
+                "evt-late-reaction",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_id": "wa-not-stored-yet",
+                    "emoji": "👍",
+                    "sender_remote_id": "15550004444@s.whatsapp.net",
+                    "timestamp": "2026-12-14T09:41:00Z",
+                }),
+            ),
+            (
+                "message_update",
+                "evt-late-edit",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_id": "wa-not-stored-yet",
+                    "text": "edited",
+                    "edited_at": "2026-12-14T09:41:01Z",
+                }),
+            ),
+            (
+                "message_delete",
+                "evt-late-delete",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_id": "wa-not-stored-yet",
+                    "reason": "revoked",
+                }),
+            ),
+        ] {
+            let (status, body) = server
+                .json(bridge_event(&server, kind, user.id, event_id, data))
+                .await;
+            assert_eq!(status, StatusCode::TOO_EARLY, "{kind}: {body}");
+            assert_eq!(body["error"]["code"], "retry_later", "{kind}: {body}");
+        }
     }
 }

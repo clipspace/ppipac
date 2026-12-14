@@ -18,7 +18,9 @@
  * Taken from AndroidX — the constants and rules, not the code:
  *  - wavelength quantisation (`numVertices = max(5, round(2πr / wavelength))`,
  *    `CircularShapes.update`), which makes a whole number of waves fit the ring,
- *  - the amplitude ratio: `ActiveWaveAmplitude` 1.6 dp on a 4 dp stroke,
+ *  - the amplitude ratio's starting point: `ActiveWaveAmplitude` 1.6 dp on a
+ *    4 dp stroke (doubled here, see `M3_WAVE.amplitudeRatio`, because a 0.4
+ *    ratio fuses the crest and trough bands at our stroke width),
  *  - the default wavelength (15 dp on a 48 dp container, so ~10 crests at any
  *    size), the track/progress gap (4 dp, `TrackActiveSpace`), and the track
  *    being a plain circle cut as a segment around the active arc,
@@ -28,10 +30,12 @@
  *    indeterminate indicator lies still when accessibility asks for less motion.
  *
  * Rest is ours: the wave is a sine sampled along the arc, not a rounded polygon
- * star with a Morph, and its amplitude is tapered to zero at both ends of the
- * arc (Material keeps it uniform along the arc and gates it on total progress
- * instead). The taper is what makes the wave leave and rejoin the circular
- * track tangentially. See the component for the UI-thread plumbing.
+ * star with a Morph, and its amplitude is tapered to zero over the last quarter
+ * wavelength at each end of the arc (Material keeps it uniform along the arc and
+ * gates it on total progress instead). The taper is what makes the wave start
+ * and end as a point on the circle instead of a chopped crest; a ring that has
+ * closed has no ends and is drawn at full amplitude all the way round. See the
+ * component for the UI-thread plumbing.
  */
 
 const TAU = Math.PI * 2;
@@ -52,11 +56,15 @@ export const M3_WAVE = {
   wavelengthRatio: 15 / 48,
   /**
    * `CircularProgressIndicatorTokens.ActiveWaveAmplitude` (1.6.dp) over
-   * `ActiveThickness` (4.dp): the sine amplitude is 0.4 of the stroke, which
-   * measures ~0.34 on the official reference image once antialiasing eats the
-   * peak. So the wave's peak-to-trough is ~0.8 stroke widths.
+   * `ActiveThickness` (4.dp) is 0.4 in Material, but that is a *dp* figure for
+   * a 48.dp container: the crest's band (`radius + A ± stroke/2`) and the
+   * trough's band (`radius - A ± stroke/2`) then overlap whenever
+   * `2 × A < stroke`, and at the update ring's 10 dp stroke a 0.4 × stroke
+   * (4 dp) wave fused into one fat band whose only waviness was its outer edge.
+   * 0.8 × stroke keeps `2 × A = 16 dp` clear of the 10 dp stroke, so the crests
+   * stand proud of the track and the troughs separate from them.
    */
-  amplitudeRatio: 1.6 / 4,
+  amplitudeRatio: 1.6 / 2,
   /**
    * `CircularProgressIndicatorTokens.TrackActiveSpace` (4.dp) over
    * `TrackThickness` (4.dp): the gap scales with the stroke.
@@ -73,6 +81,34 @@ export const M3_WAVE = {
   progressMs: 300,
   /** `ActiveWaveWavelength` crests per second, i.e. `waveSpeed = wavelength`. */
   waveSpeed: 1,
+} as const;
+
+/**
+ * Ours, not Material's: the limits that keep a wave legible instead of a
+ * scribble. Both are enforced inside `quantiseWave` / `progressPath`, so a
+ * caller asking for a silly amplitude or wavelength gets a sane ring rather
+ * than a mangled one.
+ */
+export const WAVE_LIMITS = {
+  /**
+   * `2 × amplitude > stroke`: strictly, the crest and trough bands are two
+   * separate limbs of the stroke. Below it they merge, which is what "the waves
+   * are too small" looked like. This is the floor the amplitude ratio above
+   * has to clear.
+   */
+  minAmplitudePerStroke: 0.5,
+  /**
+   * A crest must not fold into its neighbour: keep at least four stroke widths
+   * between crests. At the update ring's 10 dp stroke that is a 40 dp
+   * wavelength, i.e. ~21 crests at most on a 300 dp ring.
+   */
+  minWavelengthPerStroke: 4,
+  /**
+   * `d(r)/d(arc) = 2π A / λ`, the steepest the wave ever travels radially.
+   * Above 1 (45°) it reads as a scribble, so the amplitude is clamped rather
+   * than letting a short wavelength turn the ring into a saw.
+   */
+  maxSlope: 1,
 } as const;
 
 /** The indeterminate spinner's timings, all from `ProgressIndicator.kt`. */
@@ -92,12 +128,19 @@ export const INDETERMINATE = {
   holdMs: 1500,
 } as const;
 
-/** How many samples the sine gets per wavelength; 18 is smooth at ring sizes. */
-const SAMPLES_PER_WAVE = 18;
+/**
+ * How many samples the sine gets per wavelength. 18 (a sample every 20° of
+ * phase) left only four or five vertices across a crest, so each crest was a
+ * couple of straight segments meeting at a corner — with the default *miter*
+ * join that threw a spike out of every crest and trough, which read as
+ * something poking through the wave. 36 halves the chord length and, together
+ * with `strokeLinejoin="round"`, makes the sine smooth.
+ */
+const SAMPLES_PER_WAVE = 36;
 const MIN_SAMPLES = 8;
 /** Ceiling so a path never grows to a size that janks the UI thread. */
-const MAX_SAMPLES = 540;
-/** The most waves the sampler can resolve honestly. */
+const MAX_SAMPLES = 1080;
+/** The most waves the sampler can resolve honestly — the spec's 30-wave cap. */
 const MAX_WAVES = Math.floor(MAX_SAMPLES / SAMPLES_PER_WAVE);
 
 /** Clamp to 0..1; anything non-finite becomes 0, like Material's coerceIn. */
@@ -117,10 +160,14 @@ function round2(value: number): number {
  * `CircularShapes.update`: the number of wave crests is an integer, so the
  * circumference always holds a whole number of waves and crests never crowd or
  * stretch around the seam. The requested wavelength is only a preference.
+ *
+ * `minimum` (ours) is a hard floor in points: a crest must not fold into its
+ * neighbour, so the ring gets fewer crests rather than overlapping ones.
  */
 export function quantiseWave(
   radius: number,
   requested: number,
+  minimum = 0,
 ): { wavelength: number; waves: number } {
   "worklet";
   const circumference = TAU * Math.max(0, radius);
@@ -129,20 +176,25 @@ export function quantiseWave(
     Number.isFinite(requested) && requested > 0
       ? requested
       : circumference / 8;
-  // More waves than the sampler can resolve would alias into noise, so the
-  // count is capped by the sample budget rather than by the request.
-  const waves = Math.min(
-    MAX_WAVES,
-    Math.max(M3_WAVE.minWaves, Math.round(circumference / preferred)),
+  const ceiling =
+    Number.isFinite(minimum) && minimum > 0
+      ? Math.floor(circumference / minimum)
+      : MAX_WAVES;
+  // More waves than the sampler can resolve would alias into noise, and more
+  // than the minimum wavelength allows would fold, so both cap the count. The
+  // fold guard outranks `minWaves`: a ring too small for five crests gets fewer.
+  const waves = Math.max(
+    1,
+    Math.min(MAX_WAVES, ceiling, Math.max(M3_WAVE.minWaves, Math.round(circumference / preferred))),
   );
   return { wavelength: circumference / waves, waves };
 }
 
 /**
- * The sine amplitude for a Material amplitude `factor` of 0..1. Material's
- * `ActiveWaveAmplitude` token is 1.6 dp for a 4 dp stroke, so the wave is
- * 0.4 × the stroke; the star polygon it draws internally is rounded, and the
- * reference image measures ~0.34 × the stroke, close enough for a sine.
+ * The sine amplitude for a Material amplitude `factor` of 0..1: 0.8 × the
+ * stroke (see `M3_WAVE.amplitudeRatio` for why it is doubled from Material's
+ * 1.6 dp / 4 dp). The crest's band and the trough's band then sit 0.6 stroke
+ * widths apart instead of overlapping.
  */
 export function waveAmplitude(stroke: number, factor = 1): number {
   "worklet";
@@ -164,6 +216,21 @@ export function ringRadius(size: number, stroke: number): number {
   const half = Number.isFinite(size) ? Math.max(0, size) / 2 : 0;
   const width = Number.isFinite(stroke) ? Math.max(0, stroke) : 0;
   return Math.max(1, half - width / 2 - waveAmplitude(width, 1));
+}
+
+/**
+ * The clear radius inside the wave's troughs — the largest circle nothing is
+ * drawn in. Text placed wider than this sits under the gold, and because the
+ * copy is painted after the ring it would cover the wave instead of the other
+ * way round.
+ */
+export function ringInnerRadius(size: number, stroke: number): number {
+  "worklet";
+  const width = Number.isFinite(stroke) ? Math.max(0, stroke) : 0;
+  return Math.max(
+    1,
+    ringRadius(size, width) - waveAmplitude(width, 1) - width / 2,
+  );
 }
 
 /**
@@ -249,19 +316,35 @@ export function progressPath(options: RingOptions): string {
 
   const from = ARC_START + (Number.isFinite(rotation) ? rotation : 0);
   const to = from + covered * TAU;
+  const stroke = Math.max(0, options.stroke ?? 0);
   const { wavelength } = quantiseWave(
     radius,
-    options.wavelength ?? radius * TAU / 8,
+    options.wavelength ?? (radius * TAU) / 8,
+    stroke * WAVE_LIMITS.minWavelengthPerStroke,
   );
-  const amplitude = waveAmplitude(options.stroke ?? 0, options.amplitude);
+  const requestedAmplitude = waveAmplitude(stroke, options.amplitude);
+  // `d(r)/d(arc) = 2πA/λ`: clamp the amplitude so a short wavelength cannot saw
+  // the ring into a scribble. Above 45° of travel the wave stops reading.
+  const amplitude = Math.min(
+    requestedAmplitude,
+    (wavelength * WAVE_LIMITS.maxSlope) / TAU,
+  );
   if (!(amplitude > 1e-4)) return circleArcPath(cx, cy, radius, from, to);
 
   const arcLength = covered * TAU * radius;
   const phase = Number.isFinite(options.phase)
     ? (options.phase as number) % 1
     : 0;
-  // Half a wavelength at each end, shortened so a short arc still gets a crest.
-  const taper = Math.min(wavelength * 0.5, arcLength / 2);
+  // A quarter wavelength at each end, not half: with half, the first crest of
+  // the arc only reached 50 % of its height and the arc read as a wave being
+  // wiped out rather than one being drawn. A quarter wavelength is still long
+  // enough that the wave grows out of the circle without a kink.
+  //
+  // A ring that has closed is a loop with no ends at all (the crest count is a
+  // whole number, so the last sample lands back on the first), and tapering it
+  // left a flat notch at twelve o'clock on a finished download.
+  const closed = covered >= 1 - 1e-6;
+  const taper = closed ? 0 : Math.min(wavelength * 0.25, arcLength / 2);
   const samples = Math.min(
     MAX_SAMPLES,
     Math.max(
