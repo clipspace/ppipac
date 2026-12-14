@@ -46,6 +46,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -84,10 +85,13 @@ import dev.ppipac.spike.data.dayLabel
 import dev.ppipac.spike.data.formatBytes
 import dev.ppipac.spike.data.formatDuration
 import dev.ppipac.spike.data.isOfflineNotice
+import dev.ppipac.spike.data.isWhatsAppPlaceholder
 import dev.ppipac.spike.data.mediaKindLabel
 import dev.ppipac.spike.data.mediaPreview
 import dev.ppipac.spike.data.messageTime
 import dev.ppipac.spike.data.parseInstant
+import dev.ppipac.spike.data.senderKey
+import dev.ppipac.spike.data.senderLabel
 
 private enum class Tick { Single, Double }
 
@@ -226,6 +230,8 @@ fun ChatScreen(
                             messages = state.messages,
                             hasOlder = state.hasOlder,
                             loadingOlder = state.loadingOlder,
+                            chatTitle = route.title,
+                            direct = route.kind == "direct",
                             downloadingMedia = state.downloadingMedia,
                             downloadProgress = state.downloadProgress,
                             onLoadOlder = onLoadOlder,
@@ -281,8 +287,32 @@ fun ChatScreen(
 
 private sealed interface Row {
     data class Day(val key: String, val label: String) : Row
-    data class Msg(val message: Message, val lastOfGroup: Boolean, val showSender: Boolean) : Row
+    data class Msg(
+        val message: Message,
+        val lastOfGroup: Boolean,
+        /** The sender label above this bubble, when the thread names one. */
+        val sender: String?,
+    ) : Row
+
+    /** A message WhatsApp has not delivered yet: a wait, not a bubble. */
+    data class Missing(val message: Message) : Row
+
     data object Older : Row
+}
+
+/**
+ * `sameGroup()` from `lib/conversation.ts`: two messages share a bubble block
+ * only when they are the same author on the same day and close in time. The
+ * author is the resolved label, not the stored id — rows written by the older
+ * bridge share the group JID, and the id alone would merge every member.
+ */
+private fun sameGroup(older: Message, newer: Message, chatTitle: String, direct: Boolean): Boolean {
+    if (older.direction != newer.direction) return false
+    if (senderKey(older, chatTitle, direct) != senderKey(newer, chatTitle, direct)) return false
+    if (dayKey(older.timestamp) != dayKey(newer.timestamp)) return false
+    val a = parseInstant(older.timestamp)?.toEpochMilli() ?: 0L
+    val b = parseInstant(newer.timestamp)?.toEpochMilli() ?: 0L
+    return kotlin.math.abs(a - b) <= 5 * 60_000L
 }
 
 /**
@@ -290,7 +320,12 @@ private sealed interface Row {
  * sits at the bottom, so a new message is pinned to the composer for free and
  * `imePadding` never has to move it.
  */
-private fun buildRows(messages: List<Message>, hasOlder: Boolean): List<Row> {
+private fun buildRows(
+    messages: List<Message>,
+    hasOlder: Boolean,
+    chatTitle: String,
+    direct: Boolean,
+): List<Row> {
     val rows = ArrayList<Row>(messages.size + 4)
     var lastDay: String? = null
     messages.forEachIndexed { index, message ->
@@ -299,17 +334,25 @@ private fun buildRows(messages: List<Message>, hasOlder: Boolean): List<Row> {
             rows += Row.Day(day, dayLabel(message.timestamp))
             lastDay = day
         }
-        val next = messages.getOrNull(index + 1)
-        val gap = next?.let {
-            val a = parseInstant(message.timestamp)?.toEpochMilli() ?: 0
-            val b = parseInstant(it.timestamp)?.toEpochMilli() ?: 0
-            kotlin.math.abs(a - b)
-        } ?: 0L
-        val last = next == null ||
-            next.senderId != message.senderId ||
-            next.direction != message.direction ||
-            gap > 5 * 60_000L
-        rows += Row.Msg(message, last, showSender = message.direction == "incoming" && last)
+        // WhatsApp's "Waiting for this message" stand-in was stored as a text
+        // row by older bridge builds. A full bubble (and a quote of it) would
+        // misrepresent someone as having said it.
+        if (message.media == null && isWhatsAppPlaceholder(message.text)) {
+            rows += Row.Missing(message)
+            return@forEachIndexed
+        }
+        // `showMeta` marks the oldest row of a block (sender name), `lastOfGroup`
+        // its newest (time, ticks, tail).
+        val older = messages.getOrNull(index - 1)
+        val newer = messages.getOrNull(index + 1)
+        val lastOfGroup = newer == null || !sameGroup(message, newer, chatTitle, direct)
+        val firstOfGroup = older == null || !sameGroup(older, message, chatTitle, direct)
+        val sender = if (!direct && message.direction == "incoming" && firstOfGroup) {
+            senderLabel(message, chatTitle, direct)
+        } else {
+            null
+        }
+        rows += Row.Msg(message, lastOfGroup, sender)
     }
     rows.reverse()
     if (hasOlder) rows += Row.Older
@@ -322,6 +365,8 @@ private fun MessageList(
     messages: List<Message>,
     hasOlder: Boolean,
     loadingOlder: Boolean,
+    chatTitle: String,
+    direct: Boolean,
     downloadingMedia: String?,
     downloadProgress: Float,
     onLoadOlder: () -> Unit,
@@ -329,7 +374,9 @@ private fun MessageList(
     onOpenMedia: (Message) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val rows = remember(messages, hasOlder) { buildRows(messages, hasOlder) }
+    val rows = remember(messages, hasOlder, chatTitle, direct) {
+        buildRows(messages, hasOlder, chatTitle, direct)
+    }
 
     LazyColumn(
         state = listState,
@@ -344,6 +391,7 @@ private fun MessageList(
             when (row) {
                 is Row.Day -> "day-${row.key}"
                 is Row.Msg -> row.message.id
+                is Row.Missing -> row.message.id
                 Row.Older -> "older"
             }
         }) { row ->
@@ -352,12 +400,13 @@ private fun MessageList(
                 is Row.Msg -> Bubble(
                     message = row.message,
                     lastOfGroup = row.lastOfGroup,
-                    showSender = row.showSender,
+                    sender = row.sender,
                     downloadingMedia = downloadingMedia,
                     downloadProgress = downloadProgress,
                     onRetry = onRetry,
                     onOpenMedia = onOpenMedia,
                 )
+                is Row.Missing -> MissingRow(row.message)
                 Row.Older -> if (loadingOlder) {
                     LoadingBlock("Loading older messages…")
                 } else {
@@ -392,10 +441,28 @@ private fun DaySeparator(label: String) {
 }
 
 @Composable
+private fun MissingRow(message: Message) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.5.dp, color = Ppipac.rule)
+        Text(
+            text = "A message hasn’t arrived from WhatsApp · ${messageTime(message.timestamp)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = Ppipac.muted,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+        HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.5.dp, color = Ppipac.rule)
+    }
+}
+
+@Composable
 private fun Bubble(
     message: Message,
     lastOfGroup: Boolean,
-    showSender: Boolean,
+    sender: String?,
     downloadingMedia: String?,
     downloadProgress: Float,
     onRetry: () -> Unit,
@@ -429,9 +496,9 @@ private fun Bubble(
             modifier = Modifier.widthIn(max = 296.dp),
         ) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
-                if (showSender && !message.senderName.isNullOrBlank()) {
+                if (sender != null) {
                     Text(
-                        text = message.senderName.orEmpty(),
+                        text = sender,
                         style = MaterialTheme.typography.labelSmall,
                         color = Ppipac.accent,
                         fontWeight = FontWeight.SemiBold,

@@ -51,7 +51,7 @@ import org.json.JSONObject
 sealed interface Route {
     data object Connect : Route
     data object Inbox : Route
-    data class Chat(val id: String, val title: String, val muted: Boolean) : Route
+    data class Chat(val id: String, val title: String, val muted: Boolean, val kind: String) : Route
 }
 
 data class StagedMedia(val media: MediaRef, val name: String)
@@ -282,7 +282,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         if (state.demo) {
             val messages = DemoData.messages(chat.id)
             state = state.copy(
-                route = Route.Chat(chat.id, chat.title, chat.muted),
+                route = Route.Chat(chat.id, chat.title, chat.muted, chat.kind),
                 messages = messages,
                 loadingMessages = false,
                 chats = state.chats.map { if (it.id == chat.id) it.copy(unreadCount = 0) else it },
@@ -293,7 +293,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         // What this device already saw, painted before the request answers.
         val stored = cache?.messages?.get(chat.id).orEmpty()
         state = state.copy(
-            route = Route.Chat(chat.id, chat.title, chat.muted),
+            route = Route.Chat(chat.id, chat.title, chat.muted, chat.kind),
             messages = stored,
             loadingMessages = stored.isEmpty(),
             cursor = null,

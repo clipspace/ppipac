@@ -156,6 +156,25 @@ internal fun dayKey(raw: String): String {
     return LocalDateTime.ofInstant(instant, zone).toLocalDate().toString()
 }
 
+/**
+ * WhatsApp's stand-in for a message that has not arrived, from `format.ts`.
+ *
+ * Some bridges stored it as a normal text row, which then read as a real
+ * bubble and turned up again inside reply quotes. It is not content: it is a
+ * wait.
+ */
+private val WHATSAPP_PLACEHOLDER_TEXTS = setOf(
+    "waiting for this message. this may take a while. learn more.",
+    "waiting for this message. this may take a while.",
+)
+
+internal fun isWhatsAppPlaceholder(text: String?): Boolean {
+    if (text == null) return false
+    val normalized = text.replace(Regex("\\s+"), " ").trim().lowercase()
+    if (normalized.isEmpty()) return false
+    return normalized in WHATSAPP_PLACEHOLDER_TEXTS
+}
+
 /** `messageSnippet()` from the RN client: what the inbox preview shows. */
 internal fun previewOf(message: Message?): String? {
     if (message == null) return null
