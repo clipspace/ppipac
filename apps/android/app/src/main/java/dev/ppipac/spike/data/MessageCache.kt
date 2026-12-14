@@ -62,14 +62,15 @@ class CacheFile(private val file: File) : CacheStore {
 
 object MessageCache {
 
-    const val VERSION = 1
+    const val VERSION = 2
     const val MAX_AGE_MS = 24L * 60 * 60 * 1000
 
     private const val HEADER = "ppipac-cache"
     private const val CHAT = "c"
     private const val MESSAGE = "m"
     private const val CHAT_FIELDS = 10
-    private const val MESSAGE_FIELDS = 11
+    /** Eleven message fields plus the attachment ref the bubble draws. */
+    private const val MESSAGE_FIELDS = 23
 
     /** Load and hydrate the previous cache. A corrupt file is disposable. */
     fun load(store: CacheStore, now: Long): CachedWorkspace? {
@@ -137,6 +138,19 @@ object MessageCache {
                 appendField(message.timestamp)
                 appendField(message.status)
                 appendField(message.deleted.toString())
+                appendField(message.viewOnce.toString())
+                appendField(message.viewedAt.orEmpty())
+                val media = message.media
+                appendField(media?.id.orEmpty())
+                appendField(media?.kind.orEmpty())
+                appendField(media?.mimeType.orEmpty())
+                appendField(media?.fileName.orEmpty())
+                appendField(media?.sizeBytes?.toString().orEmpty())
+                appendField(media?.width?.toString().orEmpty())
+                appendField(media?.height?.toString().orEmpty())
+                appendField(media?.durationMs?.toString().orEmpty())
+                appendField(media?.thumbnailAvailable?.toString().orEmpty())
+                appendField(media?.viewOnce?.toString().orEmpty())
                 append('\n')
             }
         }
@@ -169,6 +183,23 @@ object MessageCache {
         val chatId = unescape(fields[1])
         val id = unescape(fields[2])
         if (chatId.isEmpty() || id.isEmpty()) return null
+        val mediaId = unescape(fields[13])
+        val media = if (mediaId.isEmpty()) {
+            null
+        } else {
+            MediaRef(
+                id = mediaId,
+                kind = unescape(fields[14]).ifEmpty { "document" },
+                mimeType = unescape(fields[15]).ifEmpty { "application/octet-stream" },
+                fileName = unescape(fields[16]).ifEmpty { null },
+                sizeBytes = fields[17].toLongOrNull() ?: 0L,
+                width = fields[18].toIntOrNull(),
+                height = fields[19].toIntOrNull(),
+                durationMs = fields[20].toLongOrNull(),
+                thumbnailAvailable = fields[21] == "true",
+                viewOnce = fields[22] == "true",
+            )
+        }
         return chatId to Message(
             id = id,
             chatId = chatId,
@@ -181,6 +212,9 @@ object MessageCache {
             timestamp = unescape(fields[8]),
             status = unescape(fields[9]),
             deleted = fields[10] == "true",
+            media = media,
+            viewOnce = fields[11] == "true",
+            viewedAt = unescape(fields[12]).ifEmpty { null },
         )
     }
 

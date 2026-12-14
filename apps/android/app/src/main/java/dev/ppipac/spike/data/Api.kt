@@ -4,13 +4,20 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.BufferedSink
+import okio.Buffer
+import okio.source
+import org.json.JSONArray
 import org.json.JSONObject
 
 class ApiException(
@@ -32,6 +39,15 @@ class Api {
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(25, TimeUnit.SECONDS)
+        .build()
+
+    /**
+     * Attachments get the RN client's longer budget: `uploadMedia()` sends with
+     * a 120 s XHR timeout and a download is a whole file, not a JSON answer.
+     */
+    private val mediaHttp = http.newBuilder()
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
         .build()
 
     @Volatile
@@ -119,11 +135,150 @@ class Api {
         )
     }
 
-    suspend fun send(chatId: String, text: String): Message {
-        val body = JSONObject().put("text", text)
+    suspend fun send(chatId: String, text: String?, mediaId: String? = null): Message {
+        val body = JSONObject()
+        if (!text.isNullOrBlank()) body.put("text", text)
+        if (mediaId != null) body.put("media_ids", JSONArray().put(mediaId))
         val json = JSONObject(request("POST", "/chats/${enc(chatId)}/messages", body = body))
         // Some beta endpoints wrap the message in `{ "message": { … } }`.
         return (json.optJSONObject("message") ?: json).toMessage()
+    }
+
+    /* ---------------------------------------------------------------- media */
+
+    /**
+     * `POST /api/v1/media`, multipart like `uploadMedia()` in `lib/api.ts`:
+     * `file` carries the bytes and their MIME type, `kind` lets the server tag a
+     * sticker, `view_once` marks ephemeral media. The answer is `{ media }`.
+     */
+    suspend fun uploadMedia(
+        asset: UploadAsset,
+        kind: String,
+        viewOnce: Boolean = false,
+        onProgress: (Int) -> Unit = {},
+    ): MediaRef = withContext(Dispatchers.IO) {
+        val current = token ?: throw ApiException(401, "unauthorized", "No session token.")
+        val type = asset.type.ifBlank { "application/octet-stream" }
+        val body = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("file", asset.name, ProgressRequestBody(asset.file, type.toMediaType(), onProgress))
+            .addFormDataPart("kind", kind)
+            .apply { if (viewOnce) addFormDataPart("view_once", "true") }
+            .build()
+        val request = Request.Builder()
+            .url("$baseUrl/api/v1/media")
+            .header("Accept", "application/json")
+            .header("Authorization", "Bearer $current")
+            .post(body)
+            .build()
+        val response: Response = try {
+            mediaHttp.newCall(request).execute()
+        } catch (error: IOException) {
+            val failure = ApiException(0, "network_error", "The server cannot be reached.")
+            onOutcome?.invoke(failure)
+            throw failure
+        }
+        response.use { answer ->
+            val text = answer.body?.string().orEmpty()
+            if (!answer.isSuccessful) throw parseError(answer.code, text)
+            onOutcome?.invoke(null)
+            val json = try {
+                JSONObject(text)
+            } catch (_: Exception) {
+                throw ApiException(500, "invalid_response", "Upload response was empty.")
+            }
+            json.optJSONObject("media")?.toMediaRef()
+                ?: throw ApiException(500, "invalid_response", "Upload response was empty.")
+        }
+    }
+
+    /**
+     * `api.mediaUri()`: `open=1` is the deliberate tap that spends a view-once
+     * message's one view, `reveal=1` reads the archived copy instead.
+     */
+    fun mediaUri(
+        mediaId: String,
+        thumbnail: Boolean = false,
+        reveal: Boolean = false,
+        open: Boolean = false,
+    ): String {
+        val suffix = if (thumbnail) "/thumbnail" else ""
+        val query = listOfNotNull(
+            if (reveal) "reveal=1" else null,
+            if (open) "open=1" else null,
+        ).joinToString("&")
+        val path = "$baseUrl/api/v1/media/${enc(mediaId)}$suffix"
+        return if (query.isEmpty()) path else "$path?$query"
+    }
+
+    /**
+     * Download the bytes into `directory` and answer the local file, mirroring
+     * `downloadMedia()` in `lib/media.ts`: a cached copy is reused, the write is
+     * staged next to the target, and progress is 0..1 of the expected length.
+     */
+    suspend fun downloadMedia(
+        media: MediaRef,
+        directory: java.io.File,
+        reveal: Boolean = false,
+        open: Boolean = false,
+        onProgress: (Float) -> Unit = {},
+    ): java.io.File = withContext(Dispatchers.IO) {
+        val target = java.io.File(directory, "${media.id}-${downloadFileName(media)}")
+        if (target.exists()) {
+            onProgress(1f)
+            return@withContext target
+        }
+        directory.mkdirs()
+        val current = token ?: throw ApiException(401, "unauthorized", "No session token.")
+        val request = Request.Builder()
+            .url(mediaUri(media.id, reveal = reveal, open = open))
+            .header("Authorization", "Bearer $current")
+            .get()
+            .build()
+        val response: Response = try {
+            mediaHttp.newCall(request).execute()
+        } catch (error: IOException) {
+            val failure = ApiException(0, "network_error", "The server cannot be reached.")
+            onOutcome?.invoke(failure)
+            throw failure
+        }
+        response.use { answer ->
+            val text = if (answer.isSuccessful) "" else answer.body?.string().orEmpty()
+            if (!answer.isSuccessful) {
+                throw parseError(answer.code, text).let { error ->
+                    if (answer.code == 410) {
+                        ApiException(410, error.code, "This view-once media has already been opened.")
+                    } else {
+                        error
+                    }
+                }
+            }
+            onOutcome?.invoke(null)
+            val bytes = answer.body ?: throw ApiException(500, "invalid_response", "The server returned no bytes.")
+            val total = bytes.contentLength()
+            val temporary = java.io.File(directory, "${target.name}.part")
+            bytes.byteStream().use { input ->
+                temporary.outputStream().use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    var written = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        output.write(buffer, 0, read)
+                        written += read
+                        if (total > 0) {
+                            onProgress((written.toDouble() / total).toFloat().coerceIn(0f, 1f))
+                        }
+                    }
+                }
+            }
+            if (!temporary.renameTo(target)) {
+                target.delete()
+                if (!temporary.renameTo(target)) throw ApiException(500, "write_failed", "The media could not be saved.")
+            }
+            onProgress(1f)
+        }
+        target
     }
 
     /** Best-effort: a server without the endpoint (404/405) is not an error here. */
@@ -205,5 +360,41 @@ class Api {
     companion object {
         const val DEFAULT_SERVER = "https://ppipac.solta.tech"
         private val JSON = "application/json; charset=utf-8".toMediaType()
+    }
+}
+
+/**
+ * Streams a picked file with the upload's real byte counts, so the composer's
+ * bar reports progress instead of a spinner that means "something is happening".
+ */
+private class ProgressRequestBody(
+    private val file: java.io.File,
+    private val type: MediaType,
+    private val onProgress: (Int) -> Unit,
+) : RequestBody() {
+
+    override fun contentType(): MediaType = type
+
+    override fun contentLength(): Long = file.length()
+
+    override fun writeTo(sink: BufferedSink) {
+        val total = file.length().coerceAtLeast(1L)
+        var written = 0L
+        var last = -1
+        file.source().use { source ->
+            val buffer = Buffer()
+            while (true) {
+                val read = source.read(buffer, 16 * 1024)
+                if (read == -1L) break
+                sink.write(buffer, read)
+                written += read
+                val percent = ((written * 100) / total).toInt().coerceIn(0, 100)
+                if (percent != last) {
+                    last = percent
+                    onProgress(percent)
+                }
+            }
+        }
+        if (last != 100) onProgress(100)
     }
 }

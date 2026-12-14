@@ -77,7 +77,26 @@ object DemoData {
 
     private fun tomas(): List<Message> = listOf(
         msg("demo-3-m1", "demo-3", "outgoing", dayAgo(2, 40), "sending the screenshot in a second", status = "read"),
-        msg("demo-3-m2", "demo-3", "incoming", dayAgo(2, 30), "", kind = "image"),
+        msg(
+            "demo-3-m2",
+            "demo-3",
+            "incoming",
+            dayAgo(2, 30),
+            "",
+            kind = "image",
+            media = MediaRef(
+                id = "demo-media-1",
+                kind = "image",
+                mimeType = "image/jpeg",
+                fileName = "screenshot.jpg",
+                sizeBytes = 284_310,
+                width = 1080,
+                height = 2400,
+                durationMs = null,
+                thumbnailAvailable = true,
+                viewOnce = false,
+            ),
+        ),
     )
 
     private fun msg(
@@ -89,6 +108,7 @@ object DemoData {
         status: String = "read",
         sender: String? = null,
         kind: String = "text",
+        media: MediaRef? = null,
     ) = Message(
         id = id,
         chatId = chatId,
@@ -100,5 +120,6 @@ object DemoData {
         timestamp = timestamp,
         status = status,
         deleted = false,
+        media = media,
     )
 }

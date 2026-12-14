@@ -18,7 +18,7 @@ it, one slice at a time.
 
 ```yaml
 last_synced_beta: 4ad0b26e0503a17021dd41e5086660ba382ad9e1
-synced_at: 2026-12-14T12:59:13+01:00
+synced_at: 2026-12-14T16:27:42+01:00
 branch_synced: origin/beta
 ```
 
@@ -79,7 +79,7 @@ marking, unread badges), the realtime socket, and vault unlock.
 | 16 | Realtime socket | `ported` · 873294a | `Realtime.kt`: 25 s ping, `{"type","data"}` frames, jittered 500 ms–30 s backoff. Protocol only; events patch the open chat, no delta-sync merge. Beta 4ad0b26's `lib/realtime.tsx` diff only clears the pairing-code UI state on a status `error`; the socket protocol is unchanged, so this stays ported. |
 | 17 | Message cache + offline mode | `ported` · 08b4fd0 | `MessageCache.kt` + `CacheFile`: one private, versioned file (24 h ceiling, escaped line format) holding the last inbox and the pages this device has seen; written behind a 1 s debounce, cleared when corrupt, message bodies purged on `vault.locked`. `Offline.kt`: connectivity from request outcomes only (`status 0` + `network_error`/`timeout`), banner with last-sync stamp and a Retry probe, offline empty copy. Hydration runs after sign-in because the port still stores no session; react-query's retry timers are not mirrored (one attempt per action, as before). `lib/query.ts`, `lib/message-cache.ts` are the spec. |
 | 18 | Drafts | `not started` | Spike keeps composer text in memory only; `lib/local-prefs.ts` persists per-chat drafts. |
-| 19 | Media: image/video/file send + download | `not started` | `lib/media.ts`, `components/media-picker.tsx`, `media-view.tsx`; upload/download plumbing absent. Beta 5186234 adds `lib/media-picker.ts`, `lib/media-actions.ts`, `lib/media-preview.ts`; view-once media separates `open=1` (spends the view) from `reveal=1` (archived copy). |
+| 19 | Media: image/video/file send + download | `ported` · this commit | `Media.kt` (`MediaRef`, labels, bytes/duration), `MediaPreview.kt` (view-once policy), `Api.uploadMedia()` (multipart with progress), `Api.downloadMedia()`/`mediaUri()` (`open=1` spends a view, `reveal=1` reads the archive), composer attach (photo/file pickers, staged chip, upload bar), `messageBodies()` (one body per attachment, caption on the first), `POST /chats/:id/messages` with `media_ids`, bubble file card with download/open. Cache format bumped to v2 to keep media refs. Still open here: inline thumbnails/previews (row 38), zoomable viewer and save/share (row 46), in-app gallery picker (row 45), voice notes (row 20), clipboard paste (row 48). |
 | 20 | Voice notes: record/encode/playback | `not started` | `components/composer.tsx` (expo-audio recorder), `voice-note.tsx`. |
 | 21 | Polls (native + local) | `not started` | `components/poll-card.tsx`, `poll-composer.tsx`, `lib/poll-text.ts`; capability-gated. Beta 5186234 changes the contract: a vote replaces the caller's ballot, empty `option_ids` takes it back, and `counts_partial` with every count at zero means *unknown*, never "0 votes". `lib/poll-select.ts`, `lib/poll-error.ts`. |
 | 22 | Reactions | `not started` | `components/message-row.tsx`, `message-actions-sheet.tsx`; emoji reaction row absent. |
@@ -227,10 +227,59 @@ got (or `—`). Build result is `unit+apk green` / `failed: <task>`.
 
 | Date | Beta sha | Slice | Commit | Build | Blocker |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-14 | 4ad0b26 | media: upload/download plumbing, composer attach, media bubbles (row 19) | this commit | unit+apk green | — |
 | 2026-12-14 | 4ad0b26 | cache+offline: durable workspace, banner, offline empty (row 17) | 08b4fd0 | unit+apk green | — |
 | 2026-12-14 | 5186234 | chat: follow rules re-synced (row 5) | 62eada8 | unit+apk green | — |
 | 2026-12-14 | 5186234 | intake only: 651bc87, 5186234 mapped | — | — | — |
 | — | — | — | — | — | — |
+
+### 2026-12-14 — intake, `4ad0b26..4ad0b26` (no client changes), then row 19
+
+`origin/beta` is still `4ad0b26`. `git rev-list --count 4ad0b26..origin/beta`
+is 0 and the scoped log over `apps/mobile`, `packages/client-core`,
+`packages/contracts`, `docs/BETA-CONTRACT.md`, `apps/server` and `services` is
+empty, so there is nothing to map, nothing flipped to `stale`, and no new row.
+`last_synced_beta` stays at `4ad0b26`; the merge into `kotlin` was already up to
+date.
+
+Slice: row 19, media send + download (`this commit`).
+
+- `Media.kt` parses the `media` block of a message (`MediaRef`, contract
+  `MediaRef`) and carries `lib/format.ts`'s `mediaKindLabel`/`formatBytes`/
+  `formatDuration` plus `kindForMime` from `lib/media.ts`. `MediaPreview.kt` is
+  `lib/media-preview.ts` exactly: unopened view-once is never `Normal`, a spent
+  view is `Consumed` unless the account keeps the archived copy, and
+  `needsReveal` is the only place that decides `reveal=1`.
+- `Api.uploadMedia()` posts the RN client's multipart (`file` with its MIME,
+  `kind`, `view_once`) to `POST /api/v1/media` and reads `{ media }`;
+  `Api.downloadMedia()` writes through a `.part` file with 0..1 progress, reuses
+  a cached copy, and keeps the RN copy for a 410 ("already opened").
+  `mediaUri()` builds the same `thumbnail` suffix and `reveal=1`/`open=1` query.
+- Composer: the pill grows an attach glyph whose menu offers Photo and File
+  (`GetMultipleContents`, no storage permission). Each pick is copied to the
+  cache, uploaded on its own so the bar shows real per-file progress, and staged
+  as a removable chip; `messageBodies()` mirrors `buildBodies()` — one message
+  per attachment, the caption on the first, media-only when the field is empty.
+  `POST /chats/:id/messages` sends `media_ids`, one id per body because the
+  server rejects more.
+- Bubble: an attachment draws `media-view.tsx`'s file card (name, kind, size,
+  duration). View-once asks "Open this once?" with the RN copy before the tap,
+  then downloads with `open=1`; a viewed message reopens through `reveal=1`.
+  `keep_view_once` has no settings screen yet, so the port uses the RN default
+  (`true`) and says so in `MediaPreview.kt`.
+- Scope kept out of this row on purpose: there is still no image loader, so a
+  photo draws the same file card as a document and the tap hands the file to
+  another app instead of RN's zoomable viewer (rows 38 and 46); the in-app
+  gallery picker is row 45, voice notes row 20, clipboard paste row 48, and
+  save/share row 46. The composer therefore offers Photo and File only.
+- Cache format is now version 2 (`MessageCache`): a message line carries its
+  `media`, `view_once` and `viewed_at`, so a hydrated bubble keeps its card.
+  Version 1 files are dropped by the existing version rule.
+- Port affordance kept from the spike: a failed send shows "Not sent · tap to
+  retry" and the retry re-sends the same uploaded media id; the rows after a
+  failed one in a batch are dropped, as RN's `for (… await onSend(…))` does.
+
+No contract change reached the Kotlin client this run.
 
 ### 2026-12-14 — intake, `5186234..4ad0b26`, then row 17
 

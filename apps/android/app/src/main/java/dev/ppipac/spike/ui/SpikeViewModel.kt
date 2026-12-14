@@ -1,9 +1,14 @@
 package dev.ppipac.spike.ui
 
 import android.app.Application
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.ppipac.spike.data.Api
@@ -15,14 +20,20 @@ import dev.ppipac.spike.data.Chat
 import dev.ppipac.spike.data.ConnectivityChange
 import dev.ppipac.spike.data.ConnectivitySnapshot
 import dev.ppipac.spike.data.DemoData
+import dev.ppipac.spike.data.KEEP_VIEW_ONCE_DEFAULT
+import dev.ppipac.spike.data.MediaRef
 import dev.ppipac.spike.data.Message
 import dev.ppipac.spike.data.MessageCache
 import dev.ppipac.spike.data.OfflineAction
 import dev.ppipac.spike.data.Realtime
+import dev.ppipac.spike.data.UploadAsset
 import dev.ppipac.spike.data.VaultCrypto
 import dev.ppipac.spike.data.VaultException
 import dev.ppipac.spike.data.applyOutcome
 import dev.ppipac.spike.data.isNetworkFailure
+import dev.ppipac.spike.data.kindForMime
+import dev.ppipac.spike.data.messageBodies
+import dev.ppipac.spike.data.needsReveal
 import dev.ppipac.spike.data.offlineCopy
 import dev.ppipac.spike.data.parseInstant
 import dev.ppipac.spike.data.previewOf
@@ -43,6 +54,8 @@ sealed interface Route {
     data class Chat(val id: String, val title: String, val muted: Boolean) : Route
 }
 
+data class StagedMedia(val media: MediaRef, val name: String)
+
 data class UiState(
     val route: Route = Route.Connect,
     val server: String = Api.DEFAULT_SERVER,
@@ -61,12 +74,22 @@ data class UiState(
     val hasOlder: Boolean = false,
     val cursor: String? = null,
     val draft: String = "",
+    /** Attachments that finished uploading and wait for the send button. */
+    val staged: List<StagedMedia> = emptyList(),
+    val uploading: Boolean = false,
+    val uploadProgress: Int = 0,
+    val attachError: String? = null,
+    /** The media id being fetched, and 0..1 of its bytes. */
+    val downloadingMedia: String? = null,
+    val downloadProgress: Float = 0f,
+    val mediaNotice: String? = null,
     val typing: Boolean = false,
     val vaultMs: Long? = null,
     /** Fixture mode: no server, no network, used to check the keyboard on a device. */
     val demo: Boolean = false,
 ) {
     val offline: Boolean get() = connectivity.state == dev.ppipac.spike.data.ConnectivityState.Offline
+    val canSend: Boolean get() = draft.isNotBlank() || staged.isNotEmpty()
 }
 
 /**
@@ -276,6 +299,9 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             cursor = null,
             hasOlder = false,
             draft = "",
+            staged = emptyList(),
+            attachError = null,
+            mediaNotice = null,
             failure = null,
         )
         viewModelScope.launch {
@@ -316,7 +342,14 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun back() {
-        state = state.copy(route = Route.Inbox, messages = emptyList(), failure = null)
+        state = state.copy(
+            route = Route.Inbox,
+            messages = emptyList(),
+            failure = null,
+            staged = emptyList(),
+            attachError = null,
+            mediaNotice = null,
+        )
     }
 
     /** Older page, for the lazy list's top edge. */
@@ -351,12 +384,167 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         state = state.copy(draft = text)
     }
 
+    /* ------------------------------------------------------------ attachments */
+
+    /**
+     * `pickImages()` / `pickDocument()` land here. Each URI is copied to the
+     * cache, uploaded on its own so the bar shows real per-file progress, then
+     * staged for the send button. Photos keep the picker's MIME type; a provider
+     * that reports none falls back to the caller's guess, exactly like
+     * `lib/media.ts`.
+     */
+    fun attachPhotos(uris: List<Uri>) = attach(uris, "image/jpeg")
+
+    fun attachFiles(uris: List<Uri>) = attach(uris, null)
+
+    fun removeStaged(mediaId: String) {
+        state = state.copy(staged = state.staged.filterNot { it.media.id == mediaId })
+    }
+
+    private fun attach(uris: List<Uri>, fallbackMime: String?) {
+        if (uris.isEmpty() || state.uploading || state.demo) return
+        if (state.offline) {
+            // The bytes have to leave the phone before the message can refer to
+            // them, so say it here instead of after a pointless copy.
+            state = state.copy(attachError = offlineCopy(OfflineAction.SendMedia))
+            return
+        }
+        state = state.copy(uploading = true, uploadProgress = 0, attachError = null)
+        viewModelScope.launch {
+            try {
+                for (uri in uris) {
+                    val asset = withContext(Dispatchers.IO) { readAsset(uri, fallbackMime) }
+                        ?: throw ApiException(0, "invalid_response", "The attachment could not be read.")
+                    val name = asset.name
+                    try {
+                        val media = api.uploadMedia(
+                            asset,
+                            kindForMime(asset.type),
+                            viewOnce = false,
+                        ) { percent ->
+                            viewModelScope.launch {
+                                if (state.uploading) state = state.copy(uploadProgress = percent)
+                            }
+                        }
+                        state = state.copy(staged = state.staged + StagedMedia(media, name))
+                    } finally {
+                        withContext(Dispatchers.IO) { asset.file.delete() }
+                    }
+                }
+            } catch (error: Exception) {
+                state = state.copy(
+                    attachError = error.message
+                        ?: "The attachment did not upload. It is still attached; try again.",
+                )
+            } finally {
+                state = state.copy(uploading = false, uploadProgress = 0)
+            }
+        }
+    }
+
+    /** Copy a `content://` pick to the cache so it has a length to report. */
+    private fun readAsset(uri: Uri, fallbackMime: String?): UploadAsset? {
+        val app = getApplication<Application>()
+        val resolver = app.contentResolver
+        val type = resolver.getType(uri)?.takeIf { it.isNotBlank() }
+            ?: fallbackMime
+            ?: "application/octet-stream"
+        var picked: String? = null
+        try {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) picked = cursor.getString(0)
+            }
+        } catch (_: Exception) {
+            // A provider without a display name still has bytes.
+        }
+        val name = picked?.takeIf { it.isNotBlank() }
+            ?: "attachment-${System.currentTimeMillis()}.${dev.ppipac.spike.data.extensionFor(type)}"
+        val directory = File(app.cacheDir, "uploads").apply { mkdirs() }
+        val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_").takeLast(60).ifEmpty { "attachment" }
+        val target = File(directory, "${System.currentTimeMillis()}-$safe")
+        return try {
+            val input = resolver.openInputStream(uri) ?: return null
+            input.use { source -> target.outputStream().use { sink -> source.copyTo(sink) } }
+            UploadAsset(target, name, type)
+        } catch (error: Exception) {
+            target.delete()
+            throw error
+        }
+    }
+
+    /**
+     * Download the attachment and hand it to the platform, mirroring
+     * `openFile()` in `components/media-view.tsx`. A view-once message spends
+     * its one view only here, and only when the bubble was still unopened.
+     */
+    fun openMedia(message: Message) {
+        val media = message.media ?: return
+        if (state.downloadingMedia != null || state.demo) return
+        val viewed = message.viewedAt != null
+        val reveal = needsReveal(
+            viewOnce = message.viewOnce,
+            viewed = viewed,
+            opened = false,
+            revealed = false,
+            keepViewOnce = KEEP_VIEW_ONCE_DEFAULT,
+        )
+        val open = message.viewOnce && !viewed
+        state = state.copy(downloadingMedia = media.id, downloadProgress = 0f, mediaNotice = null)
+        viewModelScope.launch {
+            var lastPercent = -1
+            try {
+                val directory = File(getApplication<Application>().cacheDir, "media")
+                val file = api.downloadMedia(media, directory, reveal = reveal, open = open) { fraction ->
+                    val percent = (fraction * 100).toInt()
+                    if (percent != lastPercent) {
+                        lastPercent = percent
+                        viewModelScope.launch {
+                            if (state.downloadingMedia == media.id) {
+                                state = state.copy(downloadProgress = fraction)
+                            }
+                        }
+                    }
+                }
+                if (open) markViewed(message.id)
+                openDownloaded(file, media.mimeType)
+            } catch (error: Exception) {
+                state = state.copy(mediaNotice = error.message ?: "The media could not be opened.")
+            } finally {
+                state = state.copy(downloadingMedia = null, downloadProgress = 0f)
+            }
+        }
+    }
+
+    /** `recordView()`: patch the bubble before the broadcast lands. */
+    private fun markViewed(messageId: String) {
+        val at = java.time.Instant.now().toString()
+        state = state.copy(
+            messages = state.messages.map { if (it.id == messageId) it.copy(viewedAt = at) else it },
+        )
+        rememberWorkspace()
+    }
+
+    private fun openDownloaded(file: File, mimeType: String) {
+        val app = getApplication<Application>()
+        val uri = FileProvider.getUriForFile(app, "${app.packageName}.files", file)
+        val view = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, mimeType.ifBlank { "application/octet-stream" })
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            app.startActivity(
+                Intent.createChooser(view, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        } catch (_: ActivityNotFoundException) {
+            state = state.copy(mediaNotice = "No app on this device can open that file.")
+        }
+    }
+
     /* ----------------------------------------------------------------- chat */
 
     fun send() {
         val route = state.route as? Route.Chat ?: return
-        val text = state.draft.trim()
-        if (text.isEmpty()) return
+        val bodies = messageBodies(state.draft, state.staged.map { it.media })
+        if (bodies.isEmpty()) return
         if (state.demo) {
             val message = Message(
                 id = "demo-sent-${pending++}",
@@ -365,7 +553,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 senderName = null,
                 direction = "outgoing",
                 kind = "text",
-                text = text,
+                text = bodies.first().text,
                 timestamp = java.time.Instant.now().toString(),
                 status = "sent",
                 deleted = false,
@@ -374,41 +562,76 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             patchChatPreview(route.id, message)
             return
         }
-        val localId = "local-${pending++}"
-        val optimistic = Message(
-            id = localId,
-            chatId = route.id,
-            senderId = "me",
-            senderName = null,
-            direction = "outgoing",
-            kind = "text",
-            text = text,
-            timestamp = java.time.Instant.now().toString(),
-            status = "pending",
-            deleted = false,
-            pending = true,
+        /*
+         * Media has to reach the server before the message can refer to it, so
+         * an offline send keeps the draft and the staged chips where they are
+         * (same rule as `submit()` in `components/composer.tsx`).
+         */
+        if (state.staged.isNotEmpty() && state.offline) {
+            state = state.copy(attachError = offlineCopy(OfflineAction.SendMedia))
+            return
+        }
+        val localIds = bodies.map { "local-${pending++}" }
+        val optimistic = bodies.mapIndexed { index, body ->
+            Message(
+                id = localIds[index],
+                chatId = route.id,
+                senderId = "me",
+                senderName = null,
+                direction = "outgoing",
+                kind = body.media?.kind ?: "text",
+                text = body.text,
+                timestamp = java.time.Instant.now().toString(),
+                status = "pending",
+                deleted = false,
+                media = body.media,
+                viewOnce = body.media?.viewOnce ?: false,
+                pending = true,
+            )
+        }
+        state = state.copy(
+            draft = "",
+            staged = emptyList(),
+            attachError = null,
+            messages = state.messages + optimistic,
         )
-        state = state.copy(draft = "", messages = state.messages + optimistic)
         viewModelScope.launch {
-            try {
-                val stored = api.send(route.id, text)
-                state = state.copy(
-                    messages = state.messages.map { if (it.id == localId) stored else it },
-                    failure = null,
-                )
-                patchChatPreview(route.id, stored)
-                rememberWorkspace()
-            } catch (error: Exception) {
-                state = state.copy(
-                    messages = state.messages.map {
-                        if (it.id == localId) it.copy(pending = false, failed = true) else it
-                    },
-                    failure = if (isNetworkFailure(error)) {
-                        offlineCopy(OfflineAction.SendMessage)
-                    } else {
-                        describe(error)
-                    },
-                )
+            var failedAtIndex = -1
+            for ((index, body) in bodies.withIndex()) {
+                val localId = localIds[index]
+                try {
+                    val stored = api.send(route.id, body.text, body.media?.id)
+                    state = state.copy(
+                        messages = state.messages.map { if (it.id == localId) stored else it },
+                        failure = null,
+                    )
+                    patchChatPreview(route.id, stored)
+                    rememberWorkspace()
+                } catch (error: Exception) {
+                    failedAtIndex = index
+                    state = state.copy(
+                        messages = state.messages.map {
+                            if (it.id == localId) it.copy(pending = false, failed = true) else it
+                        },
+                        failure = if (isNetworkFailure(error)) {
+                            offlineCopy(OfflineAction.SendMedia)
+                        } else {
+                            describe(error)
+                        },
+                    )
+                    break
+                }
+            }
+            /*
+             * RN's `for (… of bodies) await onSend(…)` stops at the first
+             * failure. The rows after it never left optimistically, so they are
+             * dropped here too rather than pretending they are queued.
+             */
+            if (failedAtIndex >= 0) {
+                val unsent = localIds.drop(failedAtIndex + 1).toSet()
+                if (unsent.isNotEmpty()) {
+                    state = state.copy(messages = state.messages.filterNot { it.id in unsent })
+                }
             }
         }
     }
@@ -417,11 +640,37 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         val route = state.route as? Route.Chat ?: return
         val failed = state.messages.filter { it.failed }
         if (failed.isEmpty()) return
-        state = state.copy(messages = state.messages - failed.toSet())
-        failed.forEach { message ->
-            message.text?.let { text ->
-                state = state.copy(draft = text)
-                send()
+        failed.forEach { retry(it) }
+    }
+
+    /** Re-send one failed row; media keeps the id it was uploaded under. */
+    private fun retry(message: Message) {
+        val route = state.route as? Route.Chat ?: return
+        state = state.copy(
+            messages = state.messages.map {
+                if (it.id == message.id) it.copy(pending = true, failed = false) else it
+            },
+        )
+        viewModelScope.launch {
+            try {
+                val stored = api.send(route.id, message.text, message.media?.id)
+                state = state.copy(
+                    messages = state.messages.map { if (it.id == message.id) stored else it },
+                    failure = null,
+                )
+                patchChatPreview(route.id, stored)
+                rememberWorkspace()
+            } catch (error: Exception) {
+                state = state.copy(
+                    messages = state.messages.map {
+                        if (it.id == message.id) it.copy(pending = false, failed = true) else it
+                    },
+                    failure = if (isNetworkFailure(error)) {
+                        offlineCopy(OfflineAction.SendMedia)
+                    } else {
+                        describe(error)
+                    },
+                )
             }
         }
     }

@@ -36,6 +36,11 @@ data class Message(
     val timestamp: String,
     val status: String,
     val deleted: Boolean,
+    /** The attachment this message carries, null for text and polls. */
+    val media: MediaRef? = null,
+    val viewOnce: Boolean = false,
+    /** The server recorded the single view of view-once media. */
+    val viewedAt: String? = null,
     /** Set locally for the optimistic bubble until the server answers. */
     val pending: Boolean = false,
     val failed: Boolean = false,
@@ -94,6 +99,9 @@ internal fun JSONObject.toMessage(): Message = Message(
     timestamp = optString("timestamp", ""),
     status = optString("status", "sent"),
     deleted = optBoolean("deleted", false) || optStringOrNull("deleted_at") != null,
+    media = optJSONObject("media")?.toMediaRef(),
+    viewOnce = optBoolean("view_once", false),
+    viewedAt = optStringOrNull("viewed_at"),
 )
 
 internal fun JSONObject.toChat(): Chat = Chat(

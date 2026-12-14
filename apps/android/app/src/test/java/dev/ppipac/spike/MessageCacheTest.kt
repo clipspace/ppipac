@@ -5,6 +5,7 @@ import dev.ppipac.spike.data.CacheStore
 import dev.ppipac.spike.data.CachedWorkspace
 import dev.ppipac.spike.data.Chat
 import dev.ppipac.spike.data.Message
+import dev.ppipac.spike.data.MediaRef
 import dev.ppipac.spike.data.MessageCache
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -47,17 +48,23 @@ class MessageCacheTest {
         chatId: String = "chat-1",
         text: String? = "hello",
         status: String = "read",
+        media: MediaRef? = null,
+        viewOnce: Boolean = false,
+        viewedAt: String? = null,
     ) = Message(
         id = id,
         chatId = chatId,
         senderId = "u-1",
         senderName = "Ada",
         direction = "incoming",
-        kind = "text",
+        kind = if (media != null) media.kind else "text",
         text = text,
         timestamp = "2026-12-14T09:00:00Z",
         status = status,
         deleted = false,
+        media = media,
+        viewOnce = viewOnce,
+        viewedAt = viewedAt,
     )
 
     @Test
@@ -99,8 +106,36 @@ class MessageCacheTest {
     @Test
     fun aDifferentVersionIsDropped() {
         val raw = MessageCache.encode(CachedWorkspace(savedAt = now, chats = listOf(chat())))
-            .replaceFirst("\t1\t", "\t2\t")
+            .replaceFirst("\t${MessageCache.VERSION}\t", "\t${MessageCache.VERSION + 1}\t")
         assertNull(MessageCache.decode(raw, now))
+    }
+
+    @Test
+    fun anAttachmentSurvivesTheRoundTrip() {
+        val media = MediaRef(
+            id = "media-1",
+            kind = "document",
+            mimeType = "application/pdf",
+            fileName = "lease\nagreement.pdf",
+            sizeBytes = 51_200,
+            width = null,
+            height = null,
+            durationMs = null,
+            thumbnailAvailable = false,
+            viewOnce = false,
+        )
+        val cache = CachedWorkspace(
+            savedAt = now,
+            chats = listOf(chat()),
+            messages = mapOf(
+                "chat-1" to listOf(
+                    message(id = "m-1", text = null, media = media),
+                    message(id = "m-2", text = null, media = media.copy(viewOnce = true), viewOnce = true, viewedAt = "2026-12-14T09:05:00Z"),
+                ),
+            ),
+        )
+        val decoded = MessageCache.decode(MessageCache.encode(cache), now)
+        assertEquals(cache, decoded)
     }
 
     @Test
@@ -120,9 +155,9 @@ class MessageCacheTest {
         assertNull(MessageCache.decode(null, now))
         assertNull(MessageCache.decode("", now))
         assertNull(MessageCache.decode("not a cache", now))
-        assertNull(MessageCache.decode("ppipac-cache\t1\tnot-a-time", now))
+        assertNull(MessageCache.decode("ppipac-cache\t${MessageCache.VERSION}\tnot-a-time", now))
 
-        val raw = "ppipac-cache\t1\t$now\n" +
+        val raw = "ppipac-cache\t${MessageCache.VERSION}\t$now\n" +
             "c\tonly-one-field\n" +
             "m\tonly-one-field\n" +
             "z\tunknown\n" +

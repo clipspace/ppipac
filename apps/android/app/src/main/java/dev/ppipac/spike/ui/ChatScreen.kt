@@ -1,5 +1,8 @@
 package dev.ppipac.spike.ui
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.DragInteraction
@@ -34,17 +37,24 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -55,6 +65,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -63,11 +74,18 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.ppipac.spike.data.KEEP_VIEW_ONCE_DEFAULT
+import dev.ppipac.spike.data.MediaPreview
+import dev.ppipac.spike.data.MediaPreviewInput
 import dev.ppipac.spike.data.Message
 import dev.ppipac.spike.data.Realtime
 import dev.ppipac.spike.data.dayKey
 import dev.ppipac.spike.data.dayLabel
+import dev.ppipac.spike.data.formatBytes
+import dev.ppipac.spike.data.formatDuration
 import dev.ppipac.spike.data.isOfflineNotice
+import dev.ppipac.spike.data.mediaKindLabel
+import dev.ppipac.spike.data.mediaPreview
 import dev.ppipac.spike.data.messageTime
 import dev.ppipac.spike.data.parseInstant
 
@@ -82,6 +100,10 @@ fun ChatScreen(
     onBack: () -> Unit,
     onDraft: (String) -> Unit,
     onSend: () -> Unit,
+    onAttachPhotos: (List<Uri>) -> Unit,
+    onAttachFiles: (List<Uri>) -> Unit,
+    onRemoveStaged: (String) -> Unit,
+    onOpenMedia: (Message) -> Unit,
     onLoadOlder: () -> Unit,
     onRetry: () -> Unit,
     onRetryConnection: () -> Unit,
@@ -204,8 +226,11 @@ fun ChatScreen(
                             messages = state.messages,
                             hasOlder = state.hasOlder,
                             loadingOlder = state.loadingOlder,
+                            downloadingMedia = state.downloadingMedia,
+                            downloadProgress = state.downloadProgress,
                             onLoadOlder = onLoadOlder,
                             onRetry = onRetry,
+                            onOpenMedia = onOpenMedia,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -217,8 +242,15 @@ fun ChatScreen(
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                     )
                 }
+                (state.attachError ?: state.mediaNotice)?.let { notice ->
+                    NoticeLine(
+                        text = notice,
+                        offline = isOfflineNotice(notice),
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
+                }
                 Composer(
-                    draft = state.draft,
+                    state = state,
                     onDraft = onDraft,
                     onSend = {
                         // The pin belongs to the sender: from the tail the newest
@@ -228,6 +260,9 @@ fun ChatScreen(
                         pinOnContentGrow = true
                         onSend()
                     },
+                    onAttachPhotos = onAttachPhotos,
+                    onAttachFiles = onAttachFiles,
+                    onRemoveStaged = onRemoveStaged,
                     bottomInset = bottomInset,
                 )
             }
@@ -287,8 +322,11 @@ private fun MessageList(
     messages: List<Message>,
     hasOlder: Boolean,
     loadingOlder: Boolean,
+    downloadingMedia: String?,
+    downloadProgress: Float,
     onLoadOlder: () -> Unit,
     onRetry: () -> Unit,
+    onOpenMedia: (Message) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val rows = remember(messages, hasOlder) { buildRows(messages, hasOlder) }
@@ -311,7 +349,15 @@ private fun MessageList(
         }) { row ->
             when (row) {
                 is Row.Day -> DaySeparator(row.label)
-                is Row.Msg -> Bubble(row.message, row.lastOfGroup, row.showSender, onRetry)
+                is Row.Msg -> Bubble(
+                    message = row.message,
+                    lastOfGroup = row.lastOfGroup,
+                    showSender = row.showSender,
+                    downloadingMedia = downloadingMedia,
+                    downloadProgress = downloadProgress,
+                    onRetry = onRetry,
+                    onOpenMedia = onOpenMedia,
+                )
                 Row.Older -> if (loadingOlder) {
                     LoadingBlock("Loading older messages…")
                 } else {
@@ -346,7 +392,15 @@ private fun DaySeparator(label: String) {
 }
 
 @Composable
-private fun Bubble(message: Message, lastOfGroup: Boolean, showSender: Boolean, onRetry: () -> Unit) {
+private fun Bubble(
+    message: Message,
+    lastOfGroup: Boolean,
+    showSender: Boolean,
+    downloadingMedia: String?,
+    downloadProgress: Float,
+    onRetry: () -> Unit,
+    onOpenMedia: (Message) -> Unit,
+) {
     val outgoing = message.direction == "outgoing"
     val shape = if (!lastOfGroup) bubbleCorner else if (outgoing) {
         RoundedCornerShape(
@@ -363,6 +417,7 @@ private fun Bubble(message: Message, lastOfGroup: Boolean, showSender: Boolean, 
             bottomStart = Ppipac.bubbleTail,
         )
     }
+    var confirmViewOnce by remember(message.id) { mutableStateOf(false) }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -382,11 +437,29 @@ private fun Bubble(message: Message, lastOfGroup: Boolean, showSender: Boolean, 
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-                Text(
-                    text = message.text ?: if (message.deleted) "Message deleted" else "",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = if (message.deleted) Ppipac.muted else Ppipac.text,
-                )
+                if (message.media != null) {
+                    MediaCard(
+                        message = message,
+                        downloading = downloadingMedia == message.media.id,
+                        progress = if (downloadingMedia == message.media.id) downloadProgress else 0f,
+                        onOpen = {
+                            if (message.viewOnce && message.viewedAt == null) {
+                                confirmViewOnce = true
+                            } else {
+                                onOpenMedia(message)
+                            }
+                        },
+                    )
+                    if (!message.text.isNullOrEmpty()) Spacer(Modifier.height(4.dp))
+                }
+                val body = message.text ?: if (message.deleted) "Message deleted" else null
+                if (body != null) {
+                    Text(
+                        text = body,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = if (message.deleted) Ppipac.muted else Ppipac.text,
+                    )
+                }
                 Row(
                     modifier = Modifier.align(Alignment.End),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -412,6 +485,133 @@ private fun Bubble(message: Message, lastOfGroup: Boolean, showSender: Boolean, 
                 .padding(top = 2.dp, bottom = 4.dp, start = 4.dp)
                 .clickable(onClick = onRetry),
         )
+    }
+
+    if (confirmViewOnce) {
+        AlertDialog(
+            onDismissRequest = { confirmViewOnce = false },
+            title = { Text("Open this once?") },
+            text = {
+                Text("View-once media can only be opened once. Screenshots cannot be prevented.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmViewOnce = false
+                    onOpenMedia(message)
+                }) { Text("Open") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmViewOnce = false }) { Text("Cancel") }
+            },
+            containerColor = Ppipac.surface,
+            titleContentColor = Ppipac.text,
+            textContentColor = Ppipac.mutedStrong,
+        )
+    }
+}
+
+/**
+ * The attachment card from `media-view.tsx`. The spike has no image loader yet
+ * (row 38), so a photo draws the same file frame as a document; the view-once
+ * policy already gates what the tap is allowed to do.
+ */
+@Composable
+private fun MediaCard(
+    message: Message,
+    downloading: Boolean,
+    progress: Float,
+    onOpen: () -> Unit,
+) {
+    val media = message.media ?: return
+    val preview = mediaPreview(
+        MediaPreviewInput(
+            viewOnce = message.viewOnce,
+            viewed = message.viewedAt != null,
+            opened = false,
+            revealed = false,
+            keepViewOnce = KEEP_VIEW_ONCE_DEFAULT,
+            thumbnailAvailable = media.thumbnailAvailable,
+        ),
+    )
+    if (preview == MediaPreview.Consumed) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+            Text("Opened", style = MaterialTheme.typography.bodyLarge, color = Ppipac.muted)
+            Text(
+                "Archived on your server",
+                style = MaterialTheme.typography.labelSmall,
+                color = Ppipac.mutedStrong,
+            )
+        }
+        return
+    }
+    val label = mediaKindLabel(media.kind)
+    val unopened = message.viewOnce && message.viewedAt == null
+    val meta = buildString {
+        append(label)
+        append(" · ").append(formatBytes(media.sizeBytes))
+        media.durationMs?.let { append(" · ").append(formatDuration(it)) }
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Ppipac.raised)
+            .clickable(enabled = !downloading, onClick = onOpen)
+            .padding(8.dp),
+    ) {
+        if (unopened) {
+            Text("View once", style = MaterialTheme.typography.bodyLarge, color = Ppipac.text)
+            Text(
+                "Tap to open",
+                style = MaterialTheme.typography.labelSmall,
+                color = Ppipac.mutedStrong,
+            )
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = media.fileName ?: label,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = Ppipac.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Ppipac.mutedStrong,
+                    )
+                }
+                if (downloading) {
+                    CircularProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.size(18.dp),
+                        color = Ppipac.muted,
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Icon(
+                        Icons.Filled.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = Ppipac.muted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+        if (downloading) {
+            Spacer(Modifier.height(6.dp))
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier.fillMaxWidth().height(3.dp),
+                color = Ppipac.accent,
+                trackColor = Ppipac.tintSoft,
+            )
+        }
     }
 }
 
@@ -458,11 +658,22 @@ private fun RowTokens(message: Message) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Composer(
-    draft: String,
+    state: UiState,
     onDraft: (String) -> Unit,
     onSend: () -> Unit,
+    onAttachPhotos: (List<Uri>) -> Unit,
+    onAttachFiles: (List<Uri>) -> Unit,
+    onRemoveStaged: (String) -> Unit,
     bottomInset: WindowInsets,
 ) {
+    var attachMenu by remember { mutableStateOf(false) }
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris.isNotEmpty()) onAttachPhotos(uris)
+    }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris.isNotEmpty()) onAttachFiles(uris)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -470,43 +681,101 @@ private fun Composer(
             .windowInsetsPadding(bottomInset)
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
+        if (state.staged.isNotEmpty() || state.uploading) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(bottom = 8.dp),
+            ) {
+                state.staged.forEach { item ->
+                    StagedChip(item = item, onRemove = { onRemoveStaged(item.media.id) })
+                }
+                if (state.uploading) {
+                    Column {
+                        Text(
+                            text = "Uploading attachment",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Ppipac.mutedStrong,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        LinearProgressIndicator(
+                            progress = { state.uploadProgress / 100f },
+                            modifier = Modifier.fillMaxWidth().height(3.dp),
+                            color = Ppipac.accent,
+                            trackColor = Ppipac.tintSoft,
+                        )
+                    }
+                }
+            }
+        }
+        if (attachMenu) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(bottom = 4.dp),
+            ) {
+                TextButton(onClick = {
+                    attachMenu = false
+                    photoPicker.launch("image/*")
+                }) { Text("Photo", color = Ppipac.accent) }
+                TextButton(onClick = {
+                    attachMenu = false
+                    filePicker.launch("*/*")
+                }) { Text("File", color = Ppipac.accent) }
+            }
+        }
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Surface(
                 color = Ppipac.bubbleIn,
                 shape = RoundedCornerShape(22.dp),
                 modifier = Modifier.weight(1f),
             ) {
-                Box(
-                    Modifier
-                        .heightIn(min = 44.dp)
-                        .padding(horizontal = 16.dp, vertical = 11.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    if (draft.isEmpty()) {
-                        Text(
-                            text = "Message",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = Ppipac.edge,
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp)
+                            .padding(start = 16.dp, top = 11.dp, bottom = 11.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (state.draft.isEmpty()) {
+                            Text(
+                                text = if (state.staged.isNotEmpty()) "Add a caption" else "Write a message",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = Ppipac.edge,
+                            )
+                        }
+                        BasicTextField(
+                            value = state.draft,
+                            onValueChange = onDraft,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ppipac.text),
+                            cursorBrush = SolidColor(Ppipac.accent),
+                            maxLines = 5,
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Sentences,
+                                imeAction = ImeAction.Default,
+                            ),
+                            keyboardActions = KeyboardActions(),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    BasicTextField(
-                        value = draft,
-                        onValueChange = onDraft,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ppipac.text),
-                        cursorBrush = SolidColor(Ppipac.accent),
-                        maxLines = 5,
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Sentences,
-                            imeAction = ImeAction.Default,
-                        ),
-                        keyboardActions = KeyboardActions(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    if (!state.demo) {
+                        IconButton(
+                            onClick = { attachMenu = !attachMenu },
+                            enabled = !state.uploading,
+                            modifier = Modifier.size(44.dp),
+                        ) {
+                            Icon(
+                                Icons.Filled.Add,
+                                contentDescription = "Attach",
+                                tint = if (state.uploading) Ppipac.muted else Ppipac.mutedStrong,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
                 }
             }
             FilledIconButton(
                 onClick = onSend,
-                enabled = draft.isNotBlank(),
+                enabled = state.canSend,
                 colors = IconButtonDefaults.filledIconButtonColors(
                     containerColor = Ppipac.accent,
                     contentColor = Ppipac.accentInk,
@@ -515,7 +784,35 @@ private fun Composer(
                 ),
                 modifier = Modifier.size(44.dp),
             ) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", modifier = Modifier.size(19.dp))
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message", modifier = Modifier.size(19.dp))
+            }
+        }
+    }
+}
+
+/** A file that finished uploading, waiting for the send button. */
+@Composable
+private fun StagedChip(item: StagedMedia, onRemove: () -> Unit) {
+    Surface(color = Ppipac.raised, shape = RoundedCornerShape(10.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+        ) {
+            Text(
+                text = item.name,
+                style = MaterialTheme.typography.bodyMedium,
+                color = Ppipac.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = onRemove, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = "Remove attachment",
+                    tint = Ppipac.muted,
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
     }
