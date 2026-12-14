@@ -101,6 +101,15 @@ export function applyReceipt(
   const wanted = new Set(ids);
   return messages.map((message) => {
     if (!wanted.has(message.id)) return message;
+    if (message.status === status) return message;
+    // Mirror the server's `promote_status` (and the mobile cache): ticks move
+    // forward, except that `failed` overrides an optimistic state — our own
+    // echo may already say `read` while WhatsApp rejected the send. A later
+    // `sent`/`delivered`/`read` means a resend landed, so it recovers the
+    // bubble. A receipt never carries `pending`, so there is no stale echo to
+    // hide "Not sent" here.
+    if (status === "failed") return { ...message, status };
+    if (message.status === "failed") return { ...message, status };
     const current = STATUS_RANK[message.status] ?? 0;
     const next = STATUS_RANK[status] ?? 0;
     if (next <= current) return message;

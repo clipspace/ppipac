@@ -448,7 +448,7 @@ export interface NewsletterEventData {
   settings?: Record<string, unknown>;
 }
 
-export type ReceiptStatus = "sent" | "delivered" | "read";
+export type ReceiptStatus = "sent" | "delivered" | "read" | "failed";
 
 export interface ReceiptEventData {
   chat_remote_id: string;

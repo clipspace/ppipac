@@ -15,11 +15,12 @@ use ppipac_desktop_core::models::{
     LoginQrPhase, MediaRef, Message as WireMessage, Poll, SourceInfo, StorageMode, SIGN_IN_MODES,
 };
 use ppipac_desktop_core::sync;
+use ppipac_desktop_core::update;
 
 use super::{
     day_key, format_day, format_size, format_time, initials, storage_label, AccountAction,
     AccountLoginState, App, ChatMetaAction, Confirm, Filter, MediaState, Message, Screen,
-    SyncState, TestState, ToastTone, WorkspaceView,
+    SyncState, TestState, ToastTone, UpdateUi, WorkspaceView,
 };
 use crate::qr::{QrCanvas, TypingDots, Waveform};
 use crate::theme;
@@ -899,6 +900,8 @@ impl App {
                     Element::from(space().width(Length::Fixed(0.0)))
                 }
             ],
+            space().height(Length::Fixed(12.0)),
+            self.update_affordance(),
             space().height(Length::Fixed(12.0)),
             text_input("Search conversations", &self.search)
                 .id(iced::widget::Id::new("search"))
@@ -3791,6 +3794,7 @@ impl App {
             section("Appearance", self.appearance_section()),
             section("Preferences", self.preferences_section()),
             section("Motion", motion.into()),
+            section("Updates", self.updates_section()),
             section("Server", server.into()),
             section("Danger zone", danger.into()),
             label(
@@ -3810,6 +3814,171 @@ impl App {
         .width(Length::Fill)
         .height(Length::Fill)
         .style(theme::paper)
+        .into()
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Updates                                                               */
+    /* --------------------------------------------------------------------- */
+
+    /// The settings row for the updater: one switch, the current state, and the
+    /// exact action that applies to it. Deliberately quiet — a failed check is
+    /// only described here, never as a toast or a modal.
+    fn updates_section(&self) -> Element<'static, Message> {
+        let automatic = row![
+            column![
+                medium("Check for updates automatically", 14, theme::ink()),
+                space().height(Length::Fixed(3.0)),
+                label(
+                    "Once per launch, in the background, with a 10 s timeout. Only github.com is contacted.",
+                    11,
+                    theme::moss()
+                ),
+            ]
+            .spacing(0)
+            .width(Length::Fill),
+            toggler(self.config.check_updates)
+                .on_toggle(Message::SetCheckUpdates)
+                .style(theme::toggler_style),
+        ]
+        .align_y(Alignment::Center);
+
+        let status: Element<'static, Message> = match &self.update {
+            UpdateUi::Idle => label(
+                if self.config.check_updates {
+                    format!(
+                        "{} · no newer release at the last check",
+                        update::CURRENT_VERSION
+                    )
+                } else {
+                    format!("{} · automatic checks are off", update::CURRENT_VERSION)
+                },
+                11,
+                theme::moss(),
+            )
+            .into(),
+            UpdateUi::Checking => label("Checking…", 11, theme::moss()).into(),
+            UpdateUi::Available(release) => column![
+                label(
+                    format!("{} is available ({})", release.version, release.tag),
+                    12,
+                    theme::ink()
+                ),
+                space().height(Length::Fixed(6.0)),
+                row![
+                    button(label("Download and install", 11, theme::ink()))
+                        .padding(Padding::from([6, 9]))
+                        .style(theme::secondary)
+                        .on_press(Message::InstallUpdate),
+                    gap(8),
+                    label("Checked against its published sha256.", 10, theme::moss()),
+                ]
+                .align_y(Alignment::Center),
+            ]
+            .spacing(0)
+            .into(),
+            UpdateUi::Installing => label(
+                "Downloading, verifying the sha256, and replacing the binary…",
+                11,
+                theme::moss(),
+            )
+            .into(),
+            UpdateUi::Ready { version } => column![
+                label(
+                    format!("{version} is installed. It runs after a restart."),
+                    12,
+                    theme::ink()
+                ),
+                space().height(Length::Fixed(6.0)),
+                button(label("Restart now", 11, theme::paper_color()))
+                    .padding(Padding::from([6, 9]))
+                    .style(theme::primary)
+                    .on_press(Message::RestartForUpdate),
+            ]
+            .spacing(0)
+            .into(),
+            UpdateUi::Failed(error) => column![
+                label(error.clone(), 11, theme::danger_color()),
+                space().height(Length::Fixed(6.0)),
+                button(label("Check again", 11, theme::moss()))
+                    .padding(Padding::from([4, 6]))
+                    .style(theme::ghost)
+                    .on_press(Message::CheckUpdatesNow),
+            ]
+            .spacing(0)
+            .into(),
+        };
+
+        column![
+            automatic,
+            space().height(Length::Fixed(12.0)),
+            status,
+            space().height(Length::Fixed(10.0)),
+            row![
+                button(label("Check now", 11, theme::signal_text()))
+                    .padding(Padding::from([4, 6]))
+                    .style(theme::ghost)
+                    .on_press(Message::CheckUpdatesNow),
+                gap(8),
+                label(
+                    format!("{} · {}", update::host_target(), update::TAG_PREFIX),
+                    10,
+                    theme::moss()
+                ),
+            ]
+            .align_y(Alignment::Center),
+            space().height(Length::Fixed(6.0)),
+            label(
+                "Install to a directory you own (~/.local/bin). In a root-owned location the update refuses and says so.",
+                11,
+                theme::moss()
+            ),
+        ]
+        .spacing(0)
+        .into()
+    }
+
+    /// A single calm line in the conversation list header. It is never a modal,
+    /// never steals focus, and disappears when there is nothing to install.
+    fn update_affordance(&self) -> Element<'static, Message> {
+        let (text, action, message) = match &self.update {
+            UpdateUi::Available(release) => (
+                format!("Update available — v{}", release.version),
+                "Install",
+                Message::InstallUpdate,
+            ),
+            UpdateUi::Installing => ("Update downloading…".to_owned(), "Wait", Message::Noop),
+            UpdateUi::Ready { version } => (
+                format!("v{version} installed — restart"),
+                "Restart",
+                Message::RestartForUpdate,
+            ),
+            _ => {
+                return space().height(Length::Fixed(0.0)).into();
+            }
+        };
+
+        container(
+            row![
+                label(text, 11, theme::signal_text()),
+                space().width(Length::Fill),
+                button(label(action, 11, theme::signal_text()))
+                    .padding(Padding::from([2, 5]))
+                    .style(theme::ghost)
+                    .on_press(message),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding(Padding::from([4, 7]))
+        .style(|_theme| iced::widget::container::Style {
+            background: Some(theme::with_alpha(theme::signal(), 0.12).into()),
+            border: iced::Border::default()
+                .color(theme::rule())
+                .width(1)
+                .rounded(2),
+            ..iced::widget::container::Style::default()
+        })
         .into()
     }
 

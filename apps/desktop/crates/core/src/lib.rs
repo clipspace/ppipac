@@ -8,4 +8,5 @@ pub mod models;
 pub mod realtime;
 pub mod sources;
 pub mod sync;
+pub mod update;
 pub mod vault;

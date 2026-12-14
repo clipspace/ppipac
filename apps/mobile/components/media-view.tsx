@@ -30,6 +30,7 @@ import {
   downloadMedia,
   fetchMediaObjectUrl,
   imageSource,
+  playMediaFile,
   savePhotoFile,
   shareFile,
 } from "@/lib/media";
@@ -88,6 +89,8 @@ export function MediaView({
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
+  /** Shown under the poster when the platform had to fall back to a share sheet. */
+  const [videoHint, setVideoHint] = useState<string | null>(null);
   const [thumbUri, setThumbUri] = useState<string | null>(null);
   const [fullUri, setFullUri] = useState<string | null>(null);
   const [preferFull, setPreferFull] = useState(false);
@@ -239,6 +242,7 @@ export function MediaView({
     setOpened(false);
     setFullOpen(false);
     setError(null);
+    setVideoHint(null);
     setThumbUri(null);
     setFullUri(null);
     setPreferFull(false);
@@ -261,7 +265,8 @@ export function MediaView({
   }, [fullOpen]);
 
   // The server renders a poster frame for videos, so a video reads inline
-  // exactly like a photo; tapping it hands the file to the system player.
+  // exactly like a photo. A tap downloads the file and hands it to the
+  // platform player — the poster alone is never presented as playback.
   const thumbSource =
     media &&
     (media.kind === "image" ||
@@ -421,6 +426,7 @@ export function MediaView({
     const proceed = async () => {
       setDownloading(true);
       setError(null);
+      setVideoHint(null);
       setDownloadProgress(0);
       try {
         markOpened();
@@ -430,7 +436,21 @@ export function MediaView({
           onProgress: setDownloadProgress,
         });
         recordView();
-        if (Platform.OS !== "web" && (await Sharing.isAvailableAsync())) {
+        if (media!.kind === "video") {
+          // The bytes are local now, so the only honest next step is a player.
+          // Android opens the system video player on the cached file; the web
+          // opens the blob in a tab. A build with neither says so rather than
+          // leaving a poster that looks playable but does nothing.
+          const target = await playMediaFile(uri, {
+            mimeType: media!.mime_type,
+            dialogTitle: "Play video",
+          });
+          if (target === "sheet") {
+            setVideoHint(
+              "This build has no video player — the file opened in the share sheet.",
+            );
+          }
+        } else if (Platform.OS !== "web" && (await Sharing.isAvailableAsync())) {
           await Sharing.shareAsync(uri, { mimeType: media!.mime_type });
         } else {
           await Linking.openURL(uri);
@@ -658,7 +678,13 @@ export function MediaView({
             accessibilityLabel={`${label} from ${senderLabel}, ${formatBytes(media.size_bytes)}.${
               message.viewed_at ? " Already viewed." : ""
             }`}
-            accessibilityHint={posterIsVideo ? "Plays the video" : "Opens the photo"}
+            accessibilityHint={
+              posterIsVideo
+                ? Platform.OS === "android"
+                  ? "Downloads, then plays the video in your video player"
+                  : "Downloads and opens the video"
+                : "Opens the photo"
+            }
             style={({ pressed }) => [pressed ? { opacity: 0.9 } : null]}
           >
             <Image
@@ -702,6 +728,24 @@ export function MediaView({
                 <ActivityIndicator size="small" color={colors.text} />
               </View>
             ) : null}
+            {posterIsVideo && downloading ? (
+              <View style={styles.videoProgress} pointerEvents="none">
+                <ActivityIndicator size="small" color={colors.text} />
+                <AppText variant="micro" color={colors.text}>
+                  {downloadProgress && downloadProgress > 0
+                    ? `Loading video · ${Math.round(downloadProgress * 100)}%`
+                    : "Loading video"}
+                </AppText>
+                <View style={styles.videoProgressBar}>
+                  <ProgressBar
+                    value={downloadProgress ?? 0}
+                    height={3}
+                    live={downloadProgress === 0}
+                    label="Loading the video"
+                  />
+                </View>
+              </View>
+            ) : null}
             {posterIsVideo ? (
               <>
                 <View style={styles.playBadge}>
@@ -732,7 +776,11 @@ export function MediaView({
           onPress={() => void openFile()}
           accessibilityRole="button"
           accessibilityLabel={`${label}, ${media.file_name ?? "file"}, ${formatBytes(media.size_bytes)}`}
-          accessibilityHint="Downloads and opens the file"
+          accessibilityHint={
+            media.kind === "video"
+              ? "Downloads, then plays the video in your video player"
+              : "Downloads and opens the file"
+          }
           style={({ pressed }) => [
             styles.file,
             pressed ? { opacity: 0.75 } : null,
@@ -771,6 +819,12 @@ export function MediaView({
       {error ? (
         <AppText variant="micro" color={colors.danger}>
           {error}
+        </AppText>
+      ) : null}
+
+      {posterIsVideo && videoHint ? (
+        <AppText variant="micro" color={colors.muted}>
+          {videoHint}
         </AppText>
       ) : null}
 
@@ -980,6 +1034,22 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  // A clip is fetched before it can play; say so over the poster instead of
+  // leaving a tap that looks ignored for the length of the download.
+  videoProgress: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    borderRadius: 14,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    paddingHorizontal: 16,
+    backgroundColor: "rgba(0,0,0,0.48)",
+  },
+  videoProgressBar: { width: "76%", maxWidth: 180 },
   durationPill: {
     position: "absolute",
     right: 8,

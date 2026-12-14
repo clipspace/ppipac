@@ -46,6 +46,7 @@ import {
   chromeTokensFor,
   hasStoredAppearanceMode,
   isAppearanceMode,
+  paletteForAppearance,
   parseAppearanceMode,
   readAppearanceMode,
   writeAppearanceMode,
@@ -59,6 +60,7 @@ import {
   readPaletteId,
   senderNameColor,
   SENDER_NAME_COLORS,
+  USER_PALETTES,
   writePaletteId,
   type PaletteId,
 } from "./palettes";
@@ -403,7 +405,8 @@ describe("palettes the modes need", () => {
     expect(day.bubbleIn).toBe("#FFFFFF");
     expect(day.bubbleOut).toBe("#D9FDD3");
     expect(day.accent).toBe("#25D366");
-    expect(night.wall).toBe("#0A1014");
+    expect(night.wall).toBe("#0B141A");
+    expect(night.ground).toBe("#0B141A");
     expect(night.bubbleIn).toBe("#20272B");
     expect(night.bubbleOut).toBe("#144D37");
     expect(night.accent).toBe("#21C063");
@@ -466,8 +469,39 @@ describe("palettes the modes need", () => {
   });
 });
 
-describe("mode ink matches its palette", () => {
-  it("mirrors the pinned palette so the look cannot drift", () => {
+describe("mode backgrounds", () => {
+  it("paints each imitation mode's own ground over any user palette", () => {
+    for (const mode of APPEARANCES.filter((entry) => !entry.inkFromPalette)) {
+      const own = paletteById(mode.paletteId).colors;
+      for (const user of USER_PALETTES) {
+        const resolved = paletteForAppearance(mode.id, mode.scheme, user);
+        expect(resolved.colors.ground, `${mode.id}/${user.id}`).toBe(own.ground);
+        expect(resolved.colors.wall, `${mode.id}/${user.id}`).toBe(own.wall);
+        expect(resolved.colors.raised, `${mode.id}/${user.id}`).toBe(own.raised);
+        expect(resolved.colors.bubbleOut, `${mode.id}/${user.id}`).toBe(
+          own.bubbleOut,
+        );
+      }
+    }
+  });
+
+  it("separates the imitation grounds from one another", () => {
+    const grounds = ["whatsapp", "beeper", "instagram"] as const;
+    const values = grounds.map(
+      (id) => paletteById(appearanceById(id).paletteId).colors.ground,
+    );
+    expect(new Set(values).size).toBe(values.length);
+  });
+
+  it("lets ppipac follow the user palette", () => {
+    for (const palette of USER_PALETTES) {
+      const resolved = paletteForAppearance("ppipac", "dark", palette);
+      expect(resolved.colors.ground, palette.id).toBe(palette.colors.ground);
+    }
+  });
+});
+
+describe("mode ink matches its palette", () => {  it("mirrors the pinned palette so the look cannot drift", () => {
     for (const mode of APPEARANCES.filter((entry) => !entry.inkFromPalette)) {
       const colors = paletteById(mode.paletteId).colors;
       expect(mode.bubble.incomingColor, mode.id).toBe(colors.bubbleIn);

@@ -25,6 +25,9 @@ export function Pane({ children, style }: { children: ReactNode; style?: StylePr
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.paper },
-  pane: { flex: 1, backgroundColor: colors.paper },
+  /* The wall, not `paper`: they are equal in every shipped palette (so ppipac
+   * is byte-identical), but a mode now owns its chat background through the
+   * palette's `wall`, and the token is no longer dead. */
+  screen: { flex: 1, backgroundColor: colors.wall },
+  pane: { flex: 1, backgroundColor: colors.wall },
 });

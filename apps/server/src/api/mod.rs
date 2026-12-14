@@ -44,8 +44,8 @@ use crate::models::{
     now, AccountStatus, BridgeAccount, Capabilities, Chat, ChatKind, ChatParticipant,
     ChatWithLastMessage, Contact, DeliveryStatus, Direction, InstanceSettings, Media, MediaKind,
     MediaRef, Message, MessageKind, NewChat, NewContact, NewMedia, NewMessage, NewPoll, Poll,
-    PollOption, Reminder, ScheduledMessage, ScheduledStatus, Source, StorageMode, User,
-    UserRole, Vault, WhatsAppConnectionState, WhatsAppStatus,
+    PollOption, Reminder, ScheduledMessage, ScheduledStatus, Source, StorageMode, User, UserRole,
+    Vault, WhatsAppConnectionState, WhatsAppStatus,
 };
 use crate::rules::{self, ActionSet, ConditionSet, Rule, RuleDraft, RulePatch, RuleRun};
 use crate::search::{SearchDocument, SearchFilters};
@@ -6796,7 +6796,10 @@ async fn handle_receipt(
         .ok_or_else(|| AppError::bad_request("unknown receipt status"))?;
     if !matches!(
         status,
-        DeliveryStatus::Sent | DeliveryStatus::Delivered | DeliveryStatus::Read
+        DeliveryStatus::Sent
+            | DeliveryStatus::Delivered
+            | DeliveryStatus::Read
+            | DeliveryStatus::Failed
     ) {
         return Err(AppError::bad_request("invalid receipt status"));
     }
@@ -6824,8 +6827,10 @@ async fn handle_receipt(
             unknown += 1;
             continue;
         };
-        // Forward only: a late `delivered` must not clear a `read`, and a
-        // receipt from another device is just as idempotent as our own.
+        // Forward only, with `failed` as the documented exception: a late
+        // `delivered` must not clear a `read`, but a rejection must override
+        // the optimistic tick, and a later ack may recover it. See
+        // `promote_status`.
         if storage.promote_status(message.id, status).await? {
             applied.push((message.chat_id, message.id));
         }
@@ -17840,6 +17845,92 @@ mod tests {
             ))
             .await;
         assert_eq!(body["messages"][0]["status"], "read", "{body}");
+    }
+
+    /// The bridge reports a rejected send as `failed`. The receipt must be
+    /// accepted (an `invalid receipt status` would drop the whole batch) and it
+    /// must override the optimistic `read` the sender saw, then recover when a
+    /// resend is acknowledged.
+    #[tokio::test]
+    async fn bridge_failed_receipt_overrides_optimistic_read_and_recovers() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "failed-tick").await;
+        let chat_remote = "15550003333@s.whatsapp.net";
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-failed-message",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Failed", "kind": "direct"},
+                    "message": {
+                        "remote_id": "wa-failed-1",
+                        "sender_remote_id": "15550003333@s.whatsapp.net",
+                        "sender_name": "Me",
+                        "timestamp": "2026-12-14T09:50:00Z",
+                        "direction": "outgoing",
+                        "kind": "text",
+                        "text": "cannot decrypt",
+                        "view_once": false,
+                        "status": "read",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                "evt-failed-receipt",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_ids": ["wa-failed-1"],
+                    "status": "failed",
+                    "timestamp": "2026-12-14T09:50:01Z",
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (_, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(body["messages"][0]["status"], "failed", "{body}");
+
+        // A retry that WhatsApp accepts recovers the bubble.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                "evt-failed-recovered",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_ids": ["wa-failed-1"],
+                    "status": "delivered",
+                    "timestamp": "2026-12-14T09:50:02Z",
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(body["messages"][0]["status"], "delivered", "{body}");
     }
 
     /// Kinds the bridge emits but this server does not model are acknowledged

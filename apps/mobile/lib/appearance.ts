@@ -115,9 +115,11 @@ export interface AppearanceModeDefinition {
 /**
  * Geometry and radii: WhatsApp 10 / 10 / 6 / 6 is measured from 2.26.48.78
  * (`docs/WHATSAPP-REFERENCE.md` §5–7: ~10 dp corners, no tail, padX ≈10, 6/6
- * vertical, 79 % max width). Its dark palette is the 2026 one — `#0A1014` wall,
- * `#20272B` incoming, `#144D37` outgoing, `#21C063` accent — not the 2021
- * `#0B141A/#202C33/#005C4B/#00A884` set, none of which occurs in that build.
+ * vertical, 79 % max width). Incoming, outgoing and the accent are the 2026
+ * measured `#20272B` / `#144D37` / `#21C063`; the wall is pinned to the classic
+ * `#0B141A` deliberately — the 2026 build samples #0A1014, six steps of red
+ * apart, and the brief calls for the classic pair next to the measured
+ * `#111B21` inbox list.
  *
  * Beeper and Instagram declare the geometry this repo actually drew for them
  * (11 / 8 / 10, the same as ppipac) because this pass wires padding through:
@@ -245,7 +247,9 @@ export const APPEARANCES: AppearanceModeDefinition[] = [
       senderNameColor: "#25D366",
       chipColor: "#233138",
       chipText: "#AEBAC1",
-      wallColor: "#0A1014",
+      /* The chat wall, not just the bubble fill: a mode owns the whole
+       * surface, so this is the value `Screen` paints behind the list. */
+      wallColor: "#0B141A",
       timestamp: "inline",
     },
     chrome: {

@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-14
-Branch: `beta` (0.6.2: correct senders, real media, mentions by name, design picker, no lost messages)
+Branch: `beta` (0.6.3: group sends that decrypt, honest failed ticks, colour palettes, per-look wallpapers, video playback)
 
 ## What ppipac is
 
@@ -23,7 +23,10 @@ License: AGPL-3.0. Public repo: <https://github.com/clipspace/ppipac>.
 
 Shipped batches live in [DONE.md](DONE.md). Only real remainders:
 
-1. **Structural parity, in `docs/PARITY.md` order.** §10 ranks 15 batches by
+1. **A wallpaper image.** A per-look wall is a plain tinted colour; an uploaded
+   image (global, plus a per-chat override) is the next step. The `wall` token
+   in `lib/palettes.ts` is the hook — `Screen`/`Pane` already paint it.
+2. **Structural parity, in `docs/PARITY.md` order.** §10 ranks 15 batches by
    visible impact: **B1** WhatsApp chat header (avatar 40, participants,
    video/call/⋮) · **B2** IG inbox row tokens · **B3** IG light block · **B4**
    IG bubble geometry · **B5** WhatsApp day separator + sender inside the bubble
@@ -33,29 +36,30 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
    long-press · **B13** IG media + reactions · **B14** Beeper composer toolbar ·
    **B15** motion. B3, B5, B8 and B15 are pure token work and need no device;
    the other nine each wait for one reference screenshot (PARITY.md §11).
-2. **LID merge.** Duplicate `@lid` chats are still two rows (39 `@lid` chats,
+3. **LID merge.** Duplicate `@lid` chats are still two rows (39 `@lid` chats,
    8 duplicate 1:1 pairs, one history split 272/44). 0.6.1 only keeps new
    events attached to the canonical row; the plan is `docs/LID-MERGE-PLAN.md`.
-3. **Incoming-message anchor.** Sending at the tail pins to the newest bubble;
+4. **Incoming-message anchor.** Sending at the tail pins to the newest bubble;
    a message *arriving* while the reader is scrolled up has no such guard.
-4. **`autoResumedRef` re-arm.** `components/update-gate.tsx` sets it once and
+5. **`autoResumedRef` re-arm.** `components/update-gate.tsx` sets it once and
    never clears it, so a second update in the same session does not auto-resume.
-5. **Review 3 remainders** (`docs/REVIEW-3-VERDICT.md`; #1, #7, #8 are fixed).
+6. **Review 3 remainders** (`docs/REVIEW-3-VERDICT.md`; #1 and #7 are fixed).
    Fix now: **#2** `expires_at` in `raw_metadata` + read-time scrub, **#4**
-   `sleep_until(expires_at)` arm in the WS handler. Fix soon: **#3** voice notes
-   (`ptt` + ogg/opus), **#10** scheduler error classification and backoff,
-   **#6** per-message mutex in the three read-modify-write sites, the WS token
-   in the query string (desktop + native), **#9** `sync` hint on `Lagged`,
-   **#12** limiter sweep, **#11** call the pruners. Accepted, not to build:
-   **#5** per-user ntfy topic — document the `MAX_USERS>1` interaction instead;
-   WhatsApp `starred` import — ppipac's "Saved" is intentional.
-6. **Instagram cannot be linked at all.** `instagram-private-api` 1.46.1 is the
+   `sleep_until(expires_at)` arm in the WS handler. Fix soon: **#3** voice notes (`ptt` + ogg/opus), **#10** scheduler error
+   classification and backoff, **#6** per-message mutex in the three
+   read-modify-write sites, the WS token in the query string (desktop + native),
+   **#9** `sync` hint on `Lagged`, **#12** limiter sweep, **#11** call the
+   pruners. Accepted, not to build: **#5** per-user ntfy topic — document the
+   `MAX_USERS>1` interaction instead; WhatsApp `starred` import — ppipac's
+   "Saved" is intentional. (#1 and #7 were closed in 0.6.2; #8's LID/echo race
+   is closed, #2 and #4 are still open.)
+7. **Instagram cannot be linked at all.** `instagram-private-api` 1.46.1 is the
    last release and its `qe/sync` login returns 404; the Graph path exists in
    the bridge but is not offered in the UI. Either replace the private library
    or expose Graph.
-7. **Clip Pal profile picture** for a ppipac user — needs user avatars, and the
+8. **Clip Pal profile picture** for a ppipac user — needs user avatars, and the
    server has none.
-8. **Kotlin spike** — an experiment in the sibling `ppipac-kotlin` worktree, not
+9. **Kotlin spike** — an experiment in the sibling `ppipac-kotlin` worktree, not
    a plan; the React Native client is still the shipping one.
 
 ## Deployment notes
@@ -68,11 +72,15 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
 - Downloads: `/home/jachym/web/site/downloads`; the API serves the same
   folder at `/downloads/*` (`DOWNLOAD_DIR`), so self-update does not depend on
   Caddy. `/dl` redirects to `/downloads/ppipac-mobile-latest.apk`.
-- Desktop releases: `desktop-v0.1.0` on GitHub carries only
-  `linux-x86_64` (built locally, glibc 2.39). A `desktop-v*` tag builds
-  linux-x86_64 (ubuntu-22.04, glibc 2.35), linux-aarch64, macOS arm64/x86_64
-  and windows-x86_64 natively, and attaches the archives to that release. The
-  desktop app is not in the `/downloads` self-update flow.
+- Desktop releases: `desktop-v0.1.1` is the first tag built entirely by
+  `.github/workflows/desktop-release.yml` — linux-x86_64 (ubuntu-22.04, glibc
+  2.35), linux-aarch64, macOS arm64/x86_64 and windows-x86_64 natively, each
+  with a `.sha256` attached to the release. `desktop-v0.1.0` still carries only
+  the locally built linux-x86_64 (glibc 2.39). Install once with
+  `curl -fsSL https://ppipac.solta.tech/i | sh`; the app updates itself from
+  GitHub when its binary lives in a writable directory. The desktop app is not
+  in the `/downloads` self-update flow. The workflow refuses to publish when
+  `apps/desktop/Cargo.toml` does not match the pushed tag.
 - `deploy/.env` is mode `0600`; never commit it.
 
 ## Useful docs

@@ -249,7 +249,7 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 | `account.updated` | `account` | Bridge account connection state change |
 | `connection` | `account_id`, `source`, `status`, `connected`, `last_error`, `remote_account_id`, `qr`, `expires_at` | Per-account connection state change |
 | `poll.updated` | `message_id`, `chat_id`, `poll` | Poll state change |
-| `receipt` | `chat_id`, `message_ids[]`, `status`, `timestamp` | Sent/delivered/read |
+| `receipt` | `chat_id`, `message_ids[]`, `status`, `timestamp` | Sent/delivered/read, or `failed` when the bridge's send was rejected |
 | `presence` | `chat_id`, `user_id`, `status`, `timestamp` | Online/offline |
 | `typing` | `chat_id`, `user_id`, `is_typing`, `timestamp` | Typing indicator |
 | `whatsapp.qr` | `qr`, `expires_at` | Pairing QR payload |
@@ -795,7 +795,7 @@ First event after connecting:
 | `message.deleted` | `message_id`, `chat_id`, `deleted_at`, `deleted_reason` | Soft delete |
 | `chat.updated` | `chat` | Title, unread count, last activity |
 | `chat.participants` | `chat_id`, `participants[]` | Group membership changed; the full current list |
-| `receipt` | `chat_id`, `message_ids[]`, `status`, `timestamp` | Sent/delivered/read |
+| `receipt` | `chat_id`, `message_ids[]`, `status`, `timestamp` | Sent/delivered/read, or `failed` when the bridge's send was rejected |
 | `presence` | `chat_id`, `user_id`, `status`, `timestamp` | Online/offline |
 | `typing` | `chat_id`, `user_id`, `is_typing`, `timestamp` | Typing indicator |
 | `whatsapp.qr` | `qr`, `expires_at` | Pairing QR payload |
@@ -970,7 +970,7 @@ Event types and data:
 | `message_update` | `chat_remote_id`, `message_remote_id`, `text?`, `edited_at?`, `status?`, `reactions?` |
 | `message_delete` | `chat_remote_id`, `message_remote_id`, `deleted_at`, `reason?` |
 | `reaction` | `chat_remote_id`, `message_remote_id`, `emoji`, `sender_remote_id`, `timestamp`, `remove?` |
-| `receipt` | `chat_remote_id`, `message_remote_ids[]`, `status` (`sent\|delivered\|read`), `timestamp` |
+| `receipt` | `chat_remote_id`, `message_remote_ids[]`, `status` (`sent\|delivered\|read\|failed`), `timestamp` |
 | `presence` | `chat_remote_id`, `sender_remote_id`, `status` (`online\|offline`), `timestamp` |
 | `typing` | `chat_remote_id`, `sender_remote_id`, `is_typing`, `timestamp` |
 | `contacts` | `contacts[]` (`remote_id`, `name?`, `phone_number?`, `avatar_url?`) |

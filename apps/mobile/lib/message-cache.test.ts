@@ -1,10 +1,14 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { describe, expect, it } from "vitest";
 
-import { isHeadStale, sortChats, type MessagePages } from "./message-cache";
+import { applyReceipt, isHeadStale, sortChats, type MessagePages } from "./message-cache";
 import type { BetaChat, BetaMessage, ChatRow } from "./types";
 
-function message(id: string, timestamp: string): BetaMessage {
+function message(
+  id: string,
+  timestamp: string,
+  status: BetaMessage["status"] = "delivered",
+): BetaMessage {
   return {
     id,
     chat_id: "c1",
@@ -12,7 +16,7 @@ function message(id: string, timestamp: string): BetaMessage {
     timestamp,
     direction: "incoming",
     kind: "text",
-    status: "delivered",
+    status,
     text: id,
     media: null,
     poll: null,
@@ -93,6 +97,53 @@ describe("isHeadStale", () => {
     expect(
       isHeadStale(pages(null), row(message("m1", "2026-12-11T18:33:00.000Z"))),
     ).toBe(true);
+  });
+});
+
+describe("applyReceipt", () => {
+  function statusAfter(
+    before: BetaMessage["status"],
+    status: BetaMessage["status"],
+  ): BetaMessage["status"] {
+    const next = applyReceipt(
+      pages(message("m1", "2026-12-14T09:00:00.000Z", before)),
+      ["m1"],
+      status,
+    );
+    return next.pages[0]!.messages[0]!.status;
+  }
+
+  it("promotes ticks forward only", () => {
+    expect(statusAfter("pending", "sent")).toBe("sent");
+    expect(statusAfter("delivered", "read")).toBe("read");
+    expect(statusAfter("read", "delivered")).toBe("read");
+  });
+
+  it("lets a rejection override the optimistic tick", () => {
+    // WhatsApp rejected the send, but our own echo already showed read.
+    expect(statusAfter("read", "failed")).toBe("failed");
+    expect(statusAfter("sent", "failed")).toBe("failed");
+    expect(statusAfter("failed", "failed")).toBe("failed");
+  });
+
+  it("recovers a failed message when a resend is acknowledged", () => {
+    expect(statusAfter("failed", "sent")).toBe("sent");
+    expect(statusAfter("failed", "delivered")).toBe("delivered");
+    expect(statusAfter("failed", "read")).toBe("read");
+  });
+
+  it("keeps the rejection on a stale pending echo", () => {
+    // A replay of `pending` must not hide "Not sent".
+    expect(statusAfter("failed", "pending")).toBe("failed");
+  });
+
+  it("leaves other messages alone", () => {
+    const next = applyReceipt(
+      pages(message("m1", "2026-12-14T09:00:00.000Z", "read")),
+      ["m2"],
+      "failed",
+    );
+    expect(next.pages[0]!.messages[0]!.status).toBe("read");
   });
 });
 

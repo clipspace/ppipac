@@ -338,7 +338,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           const event = data as {
             chat_id: string;
             message_ids: string[];
-            status: "sent" | "delivered" | "read";
+            status: "sent" | "delivered" | "read" | "failed";
           } | null;
           if (!event?.chat_id || !Array.isArray(event.message_ids)) return;
           const cache = readMessagePages(

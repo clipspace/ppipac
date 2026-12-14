@@ -52,6 +52,26 @@ describe("linkify", () => {
     expect(parts[1]?.type).toBe("mention");
   });
 
+  it("keeps a resolved mention's whole display name in one span", () => {
+    // The server localizes `@125413296730353` to `@Jakub Sixta` at ingest, so
+    // the text already carries a name with a space. The old `@[A-Za-z0-9_.-]+`
+    // split it into `@Jakub` + ` Sixta` and only half the name got the accent.
+    const names = new Map([["125413296730353", "Jakub Sixta"]]);
+    expect(linkify("@Jakub Sixta ty des taky", names)).toEqual([
+      { type: "mention", value: "@Jakub Sixta" },
+      { type: "text", value: " ty des taky" },
+    ]);
+    // The raw token has to resolve to exactly the same single run.
+    expect(linkify("@125413296730353 ty des taky", names)).toEqual([
+      { type: "mention", value: "@Jakub Sixta" },
+      { type: "text", value: " ty des taky" },
+    ]);
+    // Including when the mention is the whole message.
+    expect(linkify("@Jakub Sixta", names)).toEqual([
+      { type: "mention", value: "@Jakub Sixta" },
+    ]);
+  });
+
   it("reads the token from a JID or a lid", () => {
     expect(mentionToken("@420776123456@s.whatsapp.net")).toBe("420776123456");
     expect(mentionToken("420776123456:4@lid")).toBe("420776123456");
