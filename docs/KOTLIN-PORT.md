@@ -60,7 +60,7 @@ marking, unread badges), the realtime socket, and vault unlock.
 | 1 | Connect / login | `ported` · 873294a | `ConnectScreen.kt`, `Api.login()`; `GET /health`, `POST /auth/login`. |
 | 2 | Unlock (vault) | `ported` · 873294a | `VaultCrypto.kt`, `POST /auth/unlock`; Argon2id → XChaCha20-Poly1305, tested against client-core vectors. |
 | 3 | Register | `not started` | `app/(auth)/register.tsx`; server `/auth/register` flow not wired. |
-| 4 | Inbox | `ported` · 873294a, SLICE_SHA | `InboxScreen.kt`, `GET /bootstrap`; chat rows, unread badges, muted chip. Filters/accounts/search are separate rows. Re-synced to beta ab1dc9d: `previewOf()` is `messageSnippet()` (deleted copy, system rows, the WhatsApp placeholder as "Message hasn't arrived", `Poll: …`, `View-once …`, `Photo: caption`, `Message` fallback), `chatPreview()` prefers the message snippet over the server's stored preview and rejects an old reaction-only preview, and `Mentions.kt` carries the preview half of `lib/mentions.ts` (persisted `mentions` resolve to names, a multi-word `@Jakub Sixta` stays one run, an unknown numeric token is shortened). The `chat-row.tsx` group sender prefix is `row.senderPrefix`-gated, which is `false` in ppipac dark, so no pixel changes there. |
+| 4 | Inbox | `ported` · 873294a, 351a4df | `InboxScreen.kt`, `GET /bootstrap`; chat rows, unread badges, muted chip. Filters/accounts/search are separate rows. Re-synced to beta ab1dc9d: `previewOf()` is `messageSnippet()` (deleted copy, system rows, the WhatsApp placeholder as "Message hasn't arrived", `Poll: …`, `View-once …`, `Photo: caption`, `Message` fallback), `chatPreview()` prefers the message snippet over the server's stored preview and rejects an old reaction-only preview, and `Mentions.kt` carries the preview half of `lib/mentions.ts` (persisted `mentions` resolve to names, a multi-word `@Jakub Sixta` stays one run, an unknown numeric token is shortened). The `chat-row.tsx` group sender prefix is `row.senderPrefix`-gated, which is `false` in ppipac dark, so no pixel changes there. |
 | 5 | Chat | `ported` · 873294a, 84066de, 62eada8, 34e89ec | `ChatScreen.kt`; message pages, send, ticks, day separators, bottom-anchored reverse list, IME insets. Follow rules re-synced to beta 5186234 in `ChatScroll.kt`. Re-synced to beta fea896e: `SenderLabel.kt` carries `lib/sender-label.ts` (`UNKNOWN_MEMBER`, `senderLabel`, `senderKey`), grouping is keyed by the resolved author instead of the stored id, the name sits on the oldest row of a block (RN `showMeta`) and only in group chats, and a stored WhatsApp placeholder draws the "A message hasn't arrived from WhatsApp" system rule instead of a bubble. Still open: reply quotes (row 23), mentions (row 49), appearance-variant bubble/row tokens (row 34), `lib/bubble-meta.ts` last-line timestamp, and RN's reply/media/poll grouping boundaries (the model has no `reply_to`/`poll` yet). |
 | 6 | Chat details | `not started` | `components/details-sheet.tsx` (members, media, mute/pin/archive actions). Beta 5186234/651bc87 add `components/member-sheet.tsx` for per-member actions. |
 | 7 | Message actions | `not started` | `components/message-actions-sheet.tsx`; long-press action surface absent. |
@@ -231,7 +231,7 @@ got (or `—`). Build result is `unit+apk green` / `failed: <task>`.
 
 | Date | Beta sha | Slice | Commit | Build | Blocker |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-14 | ab1dc9d | inbox: preview snippet, persisted mentions, reaction-only rows (row 4) | SLICE_SHA | unit+apk green | — |
+| 2026-12-14 | ab1dc9d | inbox: preview snippet, persisted mentions, reaction-only rows (row 4) | 351a4df | unit+apk green | — |
 | 2026-12-14 | f8715e3 | chat: sender identity + WhatsApp placeholder waits (row 5) | 34e89ec | unit+apk green | — |
 | 2026-12-14 | 4ad0b26 | media: upload/download plumbing, composer attach, media bubbles (row 19) | b3f12cb | unit+apk green | — |
 | 2026-12-14 | 4ad0b26 | cache+offline: durable workspace, banner, offline empty (row 17) | 08b4fd0 | unit+apk green | — |
@@ -291,7 +291,7 @@ Contract notes for the port, recorded even though no ported code sends them:
   screen.tsx` paints `colors.wall`, which equals `paper` in every shipped
   palette, so ppipac dark is unchanged.
 
-Slice: row 4, inbox preview (`SLICE_SHA`).
+Slice: row 4, inbox preview (`351a4df`).
 
 - `previewOf()` is now `format.ts`'s `messageSnippet()`: deleted copy, a
   `system` row that is a sentence (and an empty reaction-only system row),
