@@ -33,6 +33,7 @@ use uuid::Uuid;
 
 use crate::crypto::{self, UserKey};
 use crate::error::AppError;
+use crate::mentions::{MentionRef, NameSource};
 use crate::models::{
     from_ms, now_ms, to_ms, Chat, ChatKind, ChatParticipant, ChatWithLastMessage, Contact,
     DeliveryStatus, Direction, Media, MediaKind, Message, MessageContext, MessageKind, MessagePage,
@@ -165,6 +166,8 @@ const MESSAGES_SCHEMA: &[&str] = &[
         kind TEXT NOT NULL,
         text TEXT,
         text_enc INTEGER NOT NULL DEFAULT 0,
+        mentions TEXT,
+        mentions_enc INTEGER NOT NULL DEFAULT 0,
         timestamp INTEGER NOT NULL,
         updated_at INTEGER NOT NULL DEFAULT 0,
         edited_at INTEGER,
@@ -263,7 +266,8 @@ const MESSAGES_INDEXES: &[&str] = &[
 ];
 
 const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.sender_id, m.sender_name, \
-    m.direction, m.kind, m.text, m.text_enc, m.timestamp, m.updated_at, m.edited_at, \
+    m.direction, m.kind, m.text, m.text_enc, m.mentions, m.mentions_enc, m.timestamp, \
+    m.updated_at, m.edited_at, \
     m.deleted_at, m.deleted_reason, m.revealed_at, m.starred, m.view_once, m.viewed_at, \
     m.reply_to, m.reactions, m.status, m.raw_metadata, m.raw_metadata_enc, m.poll_json, \
     m.poll_enc, m.thread_id, m.source, m.account_id, m.created_at, m.media_id, \
@@ -643,6 +647,18 @@ impl StorageManager {
 /* ------------------------------------------------------------------------- */
 /* Per-user storage                                                          */
 /* ------------------------------------------------------------------------- */
+
+/// One message that should have media bytes but has no `media_id`: the input
+/// to the bridge's media backfill.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingMediaMessage {
+    pub chat_remote_id: String,
+    pub message_remote_id: String,
+    pub kind: String,
+    /// Milliseconds since the epoch, as stored in `messages.timestamp`.
+    pub timestamp: i64,
+    pub from_me: bool,
+}
 
 /// An open per-user `messages.db` plus its media directory.
 pub struct UserStorage {
@@ -1403,6 +1419,85 @@ impl UserStorage {
             .ok_or_else(|| AppError::internal("message disappeared after update"))
     }
 
+    /// Store the names resolved for `@` mentions at ingest. Empty clears them.
+    pub async fn set_message_mentions(
+        &self,
+        id: Uuid,
+        mentions: &[MentionRef],
+    ) -> Result<Message, AppError> {
+        let serialized = if mentions.is_empty() {
+            None
+        } else {
+            Some(
+                serde_json::to_string(mentions)
+                    .map_err(|error| AppError::bad_request(format!("invalid mentions: {error}")))?,
+            )
+        };
+        let (stored, encrypted_flag) =
+            self.encrypt_text("message.mentions", id, serialized.as_deref())?;
+        let result = sqlx::query("UPDATE messages SET mentions = ?, mentions_enc = ? WHERE id = ?")
+            .bind(stored.as_deref())
+            .bind(encrypted_flag)
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("message not found"));
+        }
+        self.get_message(id)
+            .await?
+            .ok_or_else(|| AppError::internal("message disappeared after mentions"))
+    }
+
+    /// Every id/name/phone pair a mention in this chat could refer to: the
+    /// member list, contacts, and people who wrote here (the only source of
+    /// names when `WhatsApp` sends LID-only group metadata).
+    pub async fn mention_name_sources(&self, chat_id: Uuid) -> Result<Vec<NameSource>, AppError> {
+        let mut sources = Vec::new();
+        let participants = sqlx::query(
+            "SELECT remote_id, name, phone_number FROM chat_participants WHERE chat_id = ?",
+        )
+        .bind(chat_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        for row in participants {
+            sources.push(NameSource {
+                id: row.try_get("remote_id")?,
+                name: row.try_get("name")?,
+                phone: row.try_get("phone_number")?,
+            });
+        }
+        let contacts = sqlx::query(
+            "SELECT remote_id, name, phone_number FROM contacts WHERE remote_id IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for row in contacts {
+            sources.push(NameSource {
+                id: row.try_get("remote_id")?,
+                name: row.try_get("name")?,
+                phone: row.try_get("phone_number")?,
+            });
+        }
+        let senders = sqlx::query(
+            "SELECT sender_id AS remote_id, MAX(sender_name) AS name FROM messages \
+             WHERE chat_id = ? AND sender_id IS NOT NULL AND sender_name IS NOT NULL \
+               AND TRIM(sender_name) <> '' \
+             GROUP BY sender_id",
+        )
+        .bind(chat_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        for row in senders {
+            sources.push(NameSource {
+                id: row.try_get("remote_id")?,
+                name: row.try_get("name")?,
+                phone: None,
+            });
+        }
+        Ok(sources)
+    }
+
     /// Soft-delete. Content stays at rest for an explicit reveal.
     pub async fn mark_deleted(&self, id: Uuid, reason: Option<&str>) -> Result<Message, AppError> {
         let result = sqlx::query(
@@ -1443,16 +1538,142 @@ impl UserStorage {
 
     /// Attach the bridge-native id after a successful send. Kept separate from
     /// `insert_message` because the id is only known once the bridge replies.
-    pub async fn set_remote_id(&self, id: Uuid, remote_id: &str) -> Result<(), AppError> {
-        let result = sqlx::query("UPDATE messages SET remote_id = ? WHERE id = ?")
-            .bind(remote_id)
-            .bind(id.to_string())
-            .execute(&self.pool)
-            .await?;
-        if result.rows_affected() == 0 {
-            return Err(AppError::not_found("message not found"));
+    ///
+    /// Returns the id of the row that ends up owning `remote_id`. Normally that
+    /// is `id` itself. The bridge can echo the same network message back before
+    /// this update runs (`messages.upsert` is not filtered by `fromMe`), and the
+    /// echo then already owns the id. That race is resolved deterministically:
+    ///
+    /// - the row that already owns the id keeps it and is never overwritten;
+    /// - the pending row has no id of its own, so it is a duplicate placeholder
+    ///   for that same network message: its media is merged into the owner when
+    ///   the echo has none, the placeholder is deleted, and the owner's id is
+    ///   returned so callers stop writing to the dropped row;
+    /// - a row that already owns a *different* id is a genuine duplicate and is
+    ///   left alone (logged), never silently reassigned.
+    ///
+    /// A unique violation is therefore no longer a 500 for a message that was
+    /// in fact delivered.
+    pub async fn set_remote_id(&self, id: Uuid, remote_id: &str) -> Result<Uuid, AppError> {
+        let pending = sqlx::query(
+            "SELECT chat_id, remote_id, media_id, timestamp FROM messages WHERE id = ?",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| AppError::not_found("message not found"))?;
+        let chat_id: String = pending.try_get("chat_id")?;
+        let current: Option<String> = pending.try_get("remote_id")?;
+        let media_id: Option<String> = pending.try_get("media_id")?;
+        let timestamp: i64 = pending.try_get("timestamp")?;
+
+        match current.as_deref() {
+            Some(existing) if existing == remote_id => return Ok(id),
+            Some(existing) => {
+                // Never replace a different network id: it addresses another
+                // WhatsApp message and would make the row unsendable/undeletable.
+                tracing::warn!(
+                    message_id = %id,
+                    %remote_id,
+                    existing,
+                    "message already has a different remote id"
+                );
+                return Ok(id);
+            }
+            None => {}
         }
-        Ok(())
+
+        let result =
+            sqlx::query("UPDATE messages SET remote_id = ? WHERE id = ? AND remote_id IS NULL")
+                .bind(remote_id)
+                .bind(id.to_string())
+                .execute(&self.pool)
+                .await;
+
+        match result {
+            Ok(result) if result.rows_affected() > 0 => Ok(id),
+            Ok(_) => {
+                // Another writer changed the row between the read and here.
+                let current: Option<Option<String>> =
+                    sqlx::query_scalar("SELECT remote_id FROM messages WHERE id = ?")
+                        .bind(id.to_string())
+                        .fetch_optional(&self.pool)
+                        .await?;
+                match current {
+                    None => Err(AppError::not_found("message not found")),
+                    Some(Some(existing)) if existing == remote_id => Ok(id),
+                    Some(Some(existing)) => {
+                        tracing::warn!(
+                            message_id = %id,
+                            %remote_id,
+                            existing,
+                            "message already has a different remote id"
+                        );
+                        Ok(id)
+                    }
+                    Some(None) => Err(AppError::internal("remote_id update matched no row")),
+                }
+            }
+            Err(error) if is_unique_violation(&error) => {
+                tracing::warn!(message_id = %id, %remote_id, "remote_id already owned — send/echo race");
+                let owner = sqlx::query(
+                    "SELECT id, media_id FROM messages WHERE chat_id = ? AND remote_id = ?",
+                )
+                .bind(&chat_id)
+                .bind(remote_id)
+                .fetch_optional(&self.pool)
+                .await?;
+                let Some(owner) = owner else {
+                    // The winner was deleted between the UPDATE and this read.
+                    return Err(AppError::conflict("message already exists"));
+                };
+                let owner_id: String = owner.try_get("id")?;
+                let owner_media: Option<String> = owner.try_get("media_id")?;
+                let owner_id = Uuid::parse_str(&owner_id).unwrap_or(id);
+                if owner_id == id {
+                    return Ok(id);
+                }
+                if owner_media.is_none() {
+                    if let Some(media_id) = media_id.as_deref() {
+                        sqlx::query(
+                            "UPDATE messages SET media_id = ?, updated_at = ? \
+                             WHERE id = ? AND media_id IS NULL",
+                        )
+                        .bind(media_id)
+                        .bind(now_ms())
+                        .bind(owner_id.to_string())
+                        .execute(&self.pool)
+                        .await?;
+                    }
+                }
+                // Only a placeholder (no id of its own) may be dropped; if the
+                // row changed under us, keep it and report the id we own.
+                let deleted =
+                    sqlx::query("DELETE FROM messages WHERE id = ? AND remote_id IS NULL")
+                        .bind(id.to_string())
+                        .execute(&self.pool)
+                        .await?;
+                if deleted.rows_affected() == 0 {
+                    tracing::warn!(message_id = %id, %remote_id, "pending row changed before it could be dropped");
+                    return Ok(id);
+                }
+                // The placeholder was just inserted, so it can be the chat's
+                // newest row; point the denormalized ordering column at what is
+                // actually left rather than at a deleted timestamp.
+                sqlx::query(
+                    "UPDATE chats SET last_message_at = \
+                       (SELECT MAX(m.timestamp) FROM messages m WHERE m.chat_id = ?) \
+                     WHERE id = ? AND last_message_at = ?",
+                )
+                .bind(&chat_id)
+                .bind(&chat_id)
+                .bind(timestamp)
+                .execute(&self.pool)
+                .await?;
+                Ok(owner_id)
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// The network id of a delivered message, or `None` when it never reached
@@ -1511,6 +1732,49 @@ impl UserStorage {
         self.get_message(id)
             .await?
             .ok_or_else(|| AppError::internal("message disappeared after media attach"))
+    }
+
+    /// Messages that carry media but were stored without bytes (images,
+    /// videos, stickers, documents and audio). The bridge walks this list to
+    /// backfill what a skipped history sync or an expired URL lost.
+    ///
+    /// Newest first, paged by `(timestamp, remote_id)` so a restart resumes
+    /// exactly where it stopped and never re-downloads what already exists.
+    pub async fn messages_missing_media(
+        &self,
+        limit: u32,
+        before: Option<(i64, &str)>,
+    ) -> Result<Vec<MissingMediaMessage>, AppError> {
+        let limit = i64::from(limit.clamp(1, 200));
+        let cursor_clause = if before.is_some() {
+            " AND (m.timestamp < ? OR (m.timestamp = ? AND m.remote_id < ?))"
+        } else {
+            ""
+        };
+        let query = format!(
+            "SELECT c.remote_id AS chat_remote_id, m.remote_id, m.kind, m.timestamp, \
+             m.direction FROM messages m JOIN chats c ON c.id = m.chat_id \
+             WHERE m.media_id IS NULL AND m.deleted_at IS NULL \
+             AND c.remote_id IS NOT NULL AND m.remote_id IS NOT NULL \
+             AND m.kind IN ('image', 'video', 'audio', 'document', 'sticker'){cursor_clause} \
+             ORDER BY m.timestamp DESC, m.remote_id DESC LIMIT ?"
+        );
+        let mut query = sqlx::query(&query);
+        if let Some((timestamp, remote_id)) = before {
+            query = query.bind(timestamp).bind(timestamp).bind(remote_id);
+        }
+        let rows = query.bind(limit).fetch_all(&self.pool).await?;
+        let mut items = Vec::with_capacity(rows.len());
+        for row in rows {
+            items.push(MissingMediaMessage {
+                chat_remote_id: row.try_get("chat_remote_id")?,
+                message_remote_id: row.try_get("remote_id")?,
+                kind: row.try_get("kind")?,
+                timestamp: row.try_get("timestamp")?,
+                from_me: row.try_get::<String, _>("direction")? == Direction::Outgoing.as_str(),
+            });
+        }
+        Ok(items)
     }
 
     pub async fn set_status(&self, id: Uuid, status: DeliveryStatus) -> Result<(), AppError> {
@@ -3210,6 +3474,18 @@ impl UserStorage {
             })
             .transpose()?;
 
+        let mentions: Option<String> = row.try_get("mentions")?;
+        let mentions_enc: i64 = row.try_get("mentions_enc")?;
+        let mentions = self.decrypt_text("message.mentions", id, mentions, mentions_enc)?;
+        let mentions: Vec<MentionRef> = mentions
+            .map(|value| {
+                serde_json::from_str(&value).map_err(|error| {
+                    AppError::internal(format_args!("invalid mentions JSON: {error}"))
+                })
+            })
+            .transpose()?
+            .unwrap_or_default();
+
         let revealed_at: Option<i64> = row.try_get("revealed_at")?;
         let starred: i64 = row.try_get("starred")?;
         let poll_json: Option<String> = row.try_get("poll_json")?;
@@ -3245,6 +3521,7 @@ impl UserStorage {
             direction,
             kind,
             text,
+            mentions,
             media,
             timestamp: from_ms(timestamp),
             updated_at: from_ms(updated_at),
@@ -3546,6 +3823,9 @@ async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
         ("account_id", "TEXT"),
         ("revealed_at", "INTEGER"),
         ("starred", "INTEGER NOT NULL DEFAULT 0"),
+        // Names the server resolved for `@` mentions at ingest.
+        ("mentions", "TEXT"),
+        ("mentions_enc", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         ensure_column(pool, "messages", name, definition).await?;
     }
@@ -3990,6 +4270,109 @@ mod tests {
         assert_eq!(updated.unread_count, 1);
         let read = storage.mark_read(chat.id).await.expect("read");
         assert_eq!(read.unread_count, 0);
+    }
+
+    #[tokio::test]
+    async fn set_remote_id_resolves_the_send_echo_race_in_both_orders() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = make_chat(&storage, "jid-race", "Race").await;
+
+        // Order one: the sender's own update lands before the echo.
+        let pending = storage
+            .insert_message(NewMessage {
+                remote_id: None,
+                direction: Direction::Outgoing,
+                status: DeliveryStatus::Pending,
+                ..new_message(chat.id, "hello", 1_000)
+            })
+            .await
+            .expect("pending");
+        let owner = storage
+            .set_remote_id(pending.id, "wa-order-one")
+            .await
+            .expect("attach");
+        assert_eq!(owner, pending.id);
+        assert_eq!(
+            storage
+                .get_remote_id(pending.id)
+                .await
+                .expect("id")
+                .as_deref(),
+            Some("wa-order-one")
+        );
+
+        // Order two: the bridge echo already committed under the same id.
+        let echo = storage
+            .insert_message(NewMessage {
+                remote_id: Some("wa-order-two".to_owned()),
+                direction: Direction::Outgoing,
+                status: DeliveryStatus::Sent,
+                ..new_message(chat.id, "echo", 2_000)
+            })
+            .await
+            .expect("echo");
+        let placeholder = storage
+            .insert_message(NewMessage {
+                remote_id: None,
+                direction: Direction::Outgoing,
+                status: DeliveryStatus::Pending,
+                ..new_message(chat.id, "pending copy", 3_000)
+            })
+            .await
+            .expect("placeholder");
+        let owner = storage
+            .set_remote_id(placeholder.id, "wa-order-two")
+            .await
+            .expect("conflict resolved");
+        assert_eq!(owner, echo.id, "the row that already owns the id wins");
+        assert!(
+            storage
+                .get_message(placeholder.id)
+                .await
+                .expect("lookup")
+                .is_none(),
+            "the duplicate placeholder must be dropped, not left behind"
+        );
+        assert_eq!(
+            storage.get_remote_id(echo.id).await.expect("id").as_deref(),
+            Some("wa-order-two")
+        );
+        let rows = storage
+            .list_messages(chat.id, None, 10, false, None)
+            .await
+            .expect("rows");
+        assert_eq!(
+            rows.messages.len(),
+            2,
+            "one row per network message: {:?}",
+            rows.messages
+        );
+
+        // A row that already owns a different id is never reassigned.
+        let first = storage
+            .insert_message(NewMessage {
+                remote_id: Some("wa-first".to_owned()),
+                direction: Direction::Outgoing,
+                status: DeliveryStatus::Sent,
+                ..new_message(chat.id, "first", 4_000)
+            })
+            .await
+            .expect("first");
+        assert_eq!(
+            storage
+                .set_remote_id(first.id, "wa-other")
+                .await
+                .expect("kept"),
+            first.id
+        );
+        assert_eq!(
+            storage
+                .get_remote_id(first.id)
+                .await
+                .expect("id")
+                .as_deref(),
+            Some("wa-first")
+        );
     }
 
     #[tokio::test]

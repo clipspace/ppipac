@@ -197,7 +197,7 @@ impl App {
             space().height(Length::Fixed(22.0)),
             label("Server URL", 12, theme::moss()),
             space().height(Length::Fixed(6.0)),
-            text_input("http://127.0.0.1:8080", &self.server_input)
+            text_input("https://ppipac.solta.tech", &self.server_input)
                 .on_input(Message::ServerUrlChanged)
                 .on_submit(Message::TestConnection)
                 .padding(10.0)
@@ -3734,7 +3734,7 @@ impl App {
             label("Server URL", 12, theme::moss()),
             space().height(Length::Fixed(6.0)),
             row![
-                text_input("http://127.0.0.1:8080", &self.server_input)
+                text_input("https://ppipac.solta.tech", &self.server_input)
                     .on_input(Message::SettingsServerUrl)
                     .padding(9.0)
                     .size(13.0)

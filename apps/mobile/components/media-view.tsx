@@ -34,7 +34,7 @@ import {
   shareFile,
 } from "@/lib/media";
 import { canSave, canShare } from "@/lib/media-actions";
-import { mediaPreview, needsReveal } from "@/lib/media-preview";
+import { mediaPreview, needsReveal, previewThumbnailAvailable } from "@/lib/media-preview";
 import {
   formatBytes,
   formatDuration,
@@ -212,7 +212,10 @@ export function MediaView({
     opened,
     revealed,
     keepViewOnce,
-    thumbnailAvailable: Boolean(media?.thumbnail_available),
+    // A sticker has no generated thumbnail on purpose (a JPEG thumbnail would
+    // flatten its transparency), so its own webp *is* the preview; see
+    // `previewThumbnailAvailable`.
+    thumbnailAvailable: media !== null && previewThumbnailAvailable(media, viewOnce),
   });
   const blurred = previewState === "blurred";
   const consumed = previewState === "consumed";
@@ -378,10 +381,19 @@ export function MediaView({
       ? media.width / media.height
       : 1;
   const height = Math.max(120, Math.min(340, Math.round(width / ratio)));
-  // A sticker is square and should not take a photo's place in the thread.
-  const stickerSize = Math.min(148, Math.round(screenWidth * 0.34));
-  const boxWidth = media.kind === "sticker" ? stickerSize : width;
-  const boxHeight = media.kind === "sticker" ? stickerSize : height;
+  // A sticker keeps its own aspect but never takes a photo's place in the
+  // thread: cap the long edge at the sticker size.
+  const stickerMax = Math.min(148, Math.round(screenWidth * 0.34));
+  const stickerRatio =
+    media.width && media.height && media.height > 0
+      ? media.width / media.height
+      : 1;
+  const stickerWidth =
+    stickerRatio >= 1 ? stickerMax : Math.max(48, Math.round(stickerMax * stickerRatio));
+  const stickerHeight =
+    stickerRatio <= 1 ? stickerMax : Math.max(48, Math.round(stickerMax / stickerRatio));
+  const boxWidth = media.kind === "sticker" ? stickerWidth : width;
+  const boxHeight = media.kind === "sticker" ? stickerHeight : height;
 
   function markOpened() {
     // Local only. The viewed receipt is sent once the media request has
@@ -601,22 +613,44 @@ export function MediaView({
         </Pressable>
       ) : thumbSource && canPreview ? (
         imageState === "error" ? (
-          <Pressable
-            onPress={retryImage}
-            accessibilityRole="button"
-            accessibilityLabel={`${label} could not be loaded. Retry.`}
-            style={({ pressed }) => [
-              styles.unavailable,
-              { width: boxWidth, height: boxHeight },
-              pressed ? { opacity: 0.8 } : null,
-            ]}
-          >
-            <Icon name={kindIcon(media.kind)} size={22} color={colors.muted} />
-            <AppText variant="body" color={colors.text}>
-              {label} didn’t load
-            </AppText>
-            <AppText variant="micro">Tap to retry</AppText>
-          </Pressable>
+          isSticker ? (
+            // A sticker that cannot load is not worth a photo-sized frame: it
+            // gets the same compact retry card as any other unreadable file.
+            <Pressable
+              onPress={retryImage}
+              accessibilityRole="button"
+              accessibilityLabel="Sticker could not be loaded. Retry."
+              style={({ pressed }) => [
+                styles.stickerUnavailable,
+                pressed ? { opacity: 0.8 } : null,
+              ]}
+            >
+              <Icon name="sticker" size={18} color={colors.muted} />
+              <View style={styles.stickerUnavailableBody}>
+                <AppText variant="body" color={colors.text} numberOfLines={1}>
+                  Sticker didn’t load
+                </AppText>
+                <AppText variant="micro">Tap to retry</AppText>
+              </View>
+            </Pressable>
+          ) : (
+            <Pressable
+              onPress={retryImage}
+              accessibilityRole="button"
+              accessibilityLabel={`${label} could not be loaded. Retry.`}
+              style={({ pressed }) => [
+                styles.unavailable,
+                { width: boxWidth, height: boxHeight },
+                pressed ? { opacity: 0.8 } : null,
+              ]}
+            >
+              <Icon name={kindIcon(media.kind)} size={22} color={colors.muted} />
+              <AppText variant="body" color={colors.text}>
+                {label} didn’t load
+              </AppText>
+              <AppText variant="micro">Tap to retry</AppText>
+            </Pressable>
+          )
         ) : (
           <Pressable
             onPress={openPoster}
@@ -1007,6 +1041,18 @@ const styles = StyleSheet.create({
     backgroundColor: colors.tintSoft,
   },
   fileBody: { flex: 1, minWidth: 0, gap: 1 },
+  // A sticker that failed to load gets a compact card, not a photo-shaped hole.
+  stickerUnavailable: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: colors.raised,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    alignSelf: "flex-start",
+  },
+  stickerUnavailableBody: { gap: 1 },
   fileProgress: {
     position: "absolute",
     left: 0,

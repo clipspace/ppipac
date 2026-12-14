@@ -5,6 +5,44 @@ A native Rust desktop client for ppipac. The UI is built with
 and no Electron. The client talks directly to the ppipac Rust server over HTTP
 and WebSocket and performs the vault cryptography locally.
 
+## Downloads
+
+Prebuilt binaries are attached to the GitHub releases:
+<https://github.com/clipspace/ppipac/releases?q=desktop-v>.
+
+| asset | platform | requirements |
+| --- | --- | --- |
+| `ppipac-desktop-linux-x86_64.tar.gz` | Linux x86_64 | glibc 2.35+ (Ubuntu 22.04+, Debian 12+, Fedora 36+) |
+| `ppipac-desktop-linux-aarch64.tar.gz` | Linux arm64 | same glibc floor |
+| `ppipac-desktop-macos-arm64.tar.gz` | macOS on Apple silicon | macOS 11+ |
+| `ppipac-desktop-macos-x86_64.tar.gz` | macOS on Intel | macOS 11+ |
+| `ppipac-desktop-windows-x86_64.zip` | Windows x86_64 | Windows 10+ |
+
+Each asset has a matching `.sha256` file. The archives contain the binary,
+`LICENSE`, and a short `README.txt`. `desktop-v0.1.0` ships only the Linux
+x86_64 asset, and that one was built on Ubuntu 24.04, so it needs **glibc
+2.39**; the supported Linux build is the CI one from `ubuntu-22.04` (glibc
+2.35), which every later `desktop-v*` tag produces. Run:
+
+```sh
+sha256sum -c ppipac-desktop-linux-x86_64.tar.gz.sha256
+tar xzf ppipac-desktop-linux-x86_64.tar.gz
+./ppipac-desktop
+```
+
+The binaries are not code-signed. On macOS, Gatekeeper quarantines a
+browser-downloaded binary; clear the flag once with
+`xattr -dr com.apple.quarantine ppipac-desktop`. On Windows, SmartScreen shows
+an "unknown publisher" prompt (More info → Run anyway). Neither is a missing
+dependency.
+
+The release workflow lives in `.github/workflows/desktop-release.yml`. It builds
+every platform natively and uploads the archives when a `desktop-v*` tag is
+pushed; it can also be run by hand against a tag
+(`gh workflow run desktop-release.yml --ref <tag>`). CI attests only what it
+built: these runners produce the assets, so a platform is "supported" once its
+asset exists on the release page.
+
 ```
 apps/desktop/
 ├── Cargo.toml                 # workspace: core + app
@@ -52,7 +90,7 @@ cargo run -p ppipac-desktop-app
 ```
 
 On first launch the app asks for the server origin. The default is
-`http://127.0.0.1:8080`. The URL must be reachable from this machine and must
+`https://ppipac.solta.tech`. The URL must be reachable from this machine and must
 expose the public `/api/v1` API. After saving it you can create an account or
 sign in.
 

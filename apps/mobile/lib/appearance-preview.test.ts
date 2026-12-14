@@ -37,7 +37,13 @@ vi.mock("expo-updates", () => ({
   reloadAsync: vi.fn(() => Promise.resolve()),
 }));
 
-import { APPEARANCES, APPEARANCE_MODES, type AppearanceMode } from "./appearance";
+import {
+  APPEARANCES,
+  APPEARANCE_MODES,
+  bubbleTokensFor,
+  paletteForAppearance,
+  type AppearanceMode,
+} from "./appearance";
 import {
   appearancePreviewTokens,
   type AppearancePreviewTokens,
@@ -50,6 +56,8 @@ import {
   resolveScheme,
   schemePalette,
 } from "./scheme";
+import { variantFor } from "./variant";
+import { bubbleFrame } from "./variant-style";
 
 const SCHEMES: PaletteScheme[] = ["light", "dark"];
 const SCHEME_PREFERENCES = ["system", "light", "dark"] as const;
@@ -214,15 +222,66 @@ describe("appearance preview tokens", () => {
     ).toEqual(["ppipac"]);
   });
 
-  it("does not invent differences the app does not have", () => {
-    // Bubble padding is a literal in message-row, not a token: every mode must
-    // render the same number, or the preview lies.
-    const dark = APPEARANCE_MODES.map((id) =>
-      appearancePreviewTokens(id, "dark", paletteById("graphite")),
+  it("derives the bubble box from the mode's variant, not a literal", () => {
+    // The preview and `message-row.tsx` resolve the same tokens through the
+    // same `variantFor` + `bubbleFrame`, so a mode's measured box cannot drift
+    // between the card and the chat.
+    for (const id of APPEARANCE_MODES) {
+      for (const scheme of SCHEMES) {
+        const palette = paletteById("graphite");
+        const resolved = paletteForAppearance(id, scheme, palette);
+        const bubble = bubbleTokensFor(id, resolved, scheme);
+        const frame = bubbleFrame(bubble, variantFor(id, bubble));
+        const tokens = appearancePreviewTokens(id, scheme, palette);
+        const label = `${id}/${scheme}`;
+        expect(tokens.bubbleRadius, label).toBe(frame.borderRadius);
+        expect(tokens.bubblePadX, label).toBe(frame.paddingHorizontal);
+        expect(tokens.bubblePadTop, label).toBe(frame.paddingTop);
+        expect(tokens.bubblePadBottom, label).toBe(frame.paddingBottom);
+        expect(tokens.bubbleMaxWidthPct, label).toBe(frame.maxWidthPercent);
+        // The line box is the real one, scaled to the miniature's 10.5 pt body.
+        expect(tokens.bubbleLineHeight, label).toBeCloseTo(
+          (frame.lineHeight * 10.5) / 16,
+          5,
+        );
+      }
+    }
+  });
+
+  it("draws WhatsApp's measured box instead of ppipac's", () => {
+    // The bug this replaces: the card hardcoded 11/8/10 and 80 %, so WhatsApp
+    // was previewed with ppipac's bubble while the real bubble drew 10/6/6.
+    const whatsapp = appearancePreviewTokens(
+      "whatsapp",
+      "dark",
+      paletteById("graphite"),
     );
-    expect(new Set(dark.map((tokens) => tokens.bubblePadX))).toEqual(new Set([11]));
-    expect(new Set(dark.map((tokens) => tokens.bubblePadTop))).toEqual(new Set([8]));
-    expect(new Set(dark.map((tokens) => tokens.bubblePadBottom))).toEqual(new Set([10]));
+    expect({
+      x: whatsapp.bubblePadX,
+      top: whatsapp.bubblePadTop,
+      bottom: whatsapp.bubblePadBottom,
+      radius: whatsapp.bubbleRadius,
+      maxWidth: whatsapp.bubbleMaxWidthPct,
+    }).toEqual({ x: 10, top: 6, bottom: 6, radius: 10, maxWidth: 79 });
+
+    const ppipac = appearancePreviewTokens(
+      "ppipac",
+      "dark",
+      paletteById("graphite"),
+    );
+    expect({
+      x: ppipac.bubblePadX,
+      top: ppipac.bubblePadTop,
+      bottom: ppipac.bubblePadBottom,
+      radius: ppipac.bubbleRadius,
+      maxWidth: ppipac.bubbleMaxWidthPct,
+    }).toEqual({ x: 11, top: 8, bottom: 10, radius: 16, maxWidth: 82 });
+
+    // WhatsApp's 20 pt line box is tighter than ppipac's 22 pt, in preview too.
+    expect(whatsapp.bubbleLineHeight).toBeLessThan(ppipac.bubbleLineHeight);
+  });
+
+  it("keeps the composer and mode differences it really has", () => {
     // The composer radius is a live chrome token: WhatsApp really is 24.
     expect(
       appearancePreviewTokens("whatsapp", "dark", paletteById("graphite"))

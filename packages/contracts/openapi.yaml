@@ -3546,6 +3546,14 @@ components:
           $ref: "#/components/schemas/MessageKind"
         text:
           type: [string, "null"]
+        mentions:
+          type: array
+          description: |
+            `@` mentions the server resolved at ingest. `token` is the network
+            user part (`125413296730353` from `…@lid`, or a username) and `name`
+            is the display name known then. Empty for messages without mentions.
+          items:
+            $ref: "#/components/schemas/MentionRef"
         media:
           oneOf:
             - $ref: "#/components/schemas/MediaRef"
@@ -3598,6 +3606,20 @@ components:
         raw_metadata:
           type: [object, "null"]
           additionalProperties: true
+
+    MentionRef:
+      type: object
+      description: |
+        One `@` mention resolved at ingest. Old clients ignore it; the mobile
+        app uses it to render `@Jakub Sixta` when the member list is not loaded.
+      required: [token, name]
+      properties:
+        token:
+          type: string
+          description: Network user part (`125413296730353`) or a username.
+        name:
+          type: string
+          description: Display name the server knew when the message arrived.
 
     StarRequest:
       type: object

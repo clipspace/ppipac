@@ -114,6 +114,51 @@ describe("mock adapter through Fastify inject", () => {
     expect(stop.json().state).toBe("disconnected");
   });
 
+  it("rejects a media backfill on an inactive session", async () => {
+    const response = await app.inject({
+      method: "POST",
+      url: "/sessions/2f1c0000-0000-4000-8000-0000000000ff/media/backfill",
+      headers: { "x-bridge-token": TOKEN },
+      payload: { limit: 20 },
+    });
+    expect(response.statusCode).toBe(404);
+    expect(response.json().error.code).toBe("not_found");
+  });
+
+  it("runs a media backfill on a connected session", async () => {
+    const backfillUser = "2f1c0000-0000-4000-8000-0000000000bb";
+    const start = await app.inject({
+      method: "POST",
+      url: `/sessions/${backfillUser}/start`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: { event_url: collector.url, internal_base_url: collector.url },
+    });
+    expect(start.statusCode).toBe(200);
+    let state = "";
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      const status = await app.inject({
+        method: "GET",
+        url: `/sessions/${backfillUser}/status`,
+        headers: { "x-bridge-token": TOKEN },
+      });
+      state = status.json().state;
+      if (state === "connected") break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(state).toBe("connected");
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/sessions/${backfillUser}/media/backfill`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: { limit: 20 },
+    });
+    expect(response.statusCode).toBe(200);
+    // The fake adapter has no network: it reports a finished, empty pass.
+    expect(response.json()).toMatchObject({ processed: 0, stopped: "exhausted" });
+  });
+
   it("returns not_found when sending on an inactive session", async () => {
     const response = await app.inject({
       method: "POST",

@@ -30,6 +30,16 @@ import {
   pairingView,
   shouldRefreshPairing,
 } from "@/lib/pairing";
+import { openWhatsApp } from "@/lib/pairing-deeplink";
+import {
+  dismissPairingNotice,
+  pairingNoticeCode,
+  pairingNoticeEffect,
+  pairingPlatform,
+  pairingSteps,
+  postPairingNotice,
+  readPairingNoticePermission,
+} from "@/lib/pairing-notice";
 import {
   COUNTRIES,
   countryForRegion,
@@ -81,6 +91,9 @@ export default function ConnectScreen() {
   // The QR is a fallback, like "forgot password": hidden until asked for.
   const [showQr, setShowQr] = useState(false);
   const [codeCopied, setCodeCopied] = useState(false);
+  /** False when the code cannot live in the shade; the screen then says so. */
+  const [notifyReady, setNotifyReady] = useState(false);
+  const [openNote, setOpenNote] = useState<string | null>(null);
   /** Android edge-to-edge does not resize for the IME; see `useKeyboardInset`. */
   const keyboardInset = useKeyboardInset();
 
@@ -140,12 +153,17 @@ export default function ConnectScreen() {
     : 0;
   const expired = Boolean(qr) && secondsLeft === 0;
   const codeView = pairingView(pairingCode, now);
+  /** The code only while WhatsApp still accepts it; dead codes never go to the shade. */
+  const liveCode = codeView && !codeView.expired ? codeView.code : null;
   const failure = pairingFailureCopy(whatsapp);
   const qrSize = Math.min(240, width - 140);
+  const platform = pairingPlatform(Platform.OS);
 
   /** One automatic refresh per code; set before the request so it cannot loop. */
   const refreshedKey = useRef<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  /** The code the shade is showing, so a refresh replaces it instead of stacking. */
+  const postedCode = useRef<string | null>(null);
   /**
    * A phone-number attempt was started and has not linked yet. Leaving the
    * screen with this set tells the bridge to stop, so it does not keep a
@@ -228,13 +246,94 @@ export default function ConnectScreen() {
 
   // Leaving the screen with a code nobody typed leaves the bridge waiting; stop
   // it. A connected account is untouched (`/whatsapp/stop` refuses to unlink).
+  // The notice goes with it: nothing on screen means nothing to read on top of
+  // WhatsApp.
   useEffect(() => {
     return () => {
+      void dismissPairingNotice();
       if (!phoneAttempt.current) return;
       if (latestStatus.current?.state === "connected") return;
       void api.stopWhatsApp().catch(() => {});
     };
   }, []);
+
+  /** Redraw the "Copied" line; one timer, so a refresh does not stack them. */
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyCode = useCallback((code: string) => {
+    void Clipboard.setStringAsync(code)
+      .then(() => {
+        setCodeCopied(true);
+        if (copiedTimer.current) clearTimeout(copiedTimer.current);
+        copiedTimer.current = setTimeout(() => setCodeCopied(false), 1_600);
+      })
+      .catch(() => {
+        // No clipboard (web permission denied): the code is still on screen.
+      });
+  }, []);
+  useEffect(
+    () => () => {
+      if (copiedTimer.current) clearTimeout(copiedTimer.current);
+    },
+    [],
+  );
+
+  // No long-press, no "tap to copy": every code — the first one and each
+  // refresh — is on the clipboard before the user looks for it.
+  useEffect(() => {
+    if (liveCode) copyCode(liveCode);
+  }, [liveCode, copyCode]);
+
+  // Keep the shade in step with the screen. The permission is only read, never
+  // requested: `registerPushToken()` already asked when the app unlocked, and a
+  // system prompt here would land in the middle of the flow.
+  useEffect(() => {
+    let active = true;
+    const connected = whatsapp?.state === "connected";
+    const code = pairingNoticeCode({
+      liveCode,
+      requesting: starting || refreshing,
+      shownCode: postedCode.current,
+    });
+    void (async () => {
+      const permission = await readPairingNoticePermission();
+      if (!active) return;
+      setNotifyReady(permission === "granted");
+      const effect = pairingNoticeEffect({
+        code,
+        platform,
+        permission,
+        connected,
+        shownCode: postedCode.current,
+      });
+      if (effect.kind === "post") {
+        const posted = await postPairingNotice(effect.content);
+        // Only claim the shade holds this code if it really does.
+        if (posted && active) postedCode.current = effect.content.code;
+      } else if (effect.kind === "dismiss") {
+        postedCode.current = null;
+        await dismissPairingNotice();
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [liveCode, whatsapp?.state, platform, starting, refreshing]);
+
+  // The bridge reports the link; nothing left to do here. Drop the notice, drop
+  // the code and land in the inbox — the tap in WhatsApp was the last one.
+  const wasLinking = useRef(false);
+  const leftForInbox = useRef(false);
+  useEffect(() => {
+    if (whatsapp?.state === "pairing" || pairingCode !== null) wasLinking.current = true;
+    if (whatsapp?.state !== "connected") return;
+    if (!wasLinking.current || leftForInbox.current) return;
+    wasLinking.current = false;
+    leftForInbox.current = true;
+    postedCode.current = null;
+    void dismissPairingNotice();
+    clearPairingCode();
+    router.replace("/(app)");
+  }, [whatsapp?.state, pairingCode, clearPairingCode, router]);
 
   async function tryAgain() {
     if (failure === null) return;
@@ -272,6 +371,34 @@ export default function ConnectScreen() {
   async function requestQr() {
     setShowQr(true);
     await start({ restart: true });
+  }
+
+  /**
+   * Open WhatsApp where the code is being typed. There is no URI for "Linked
+   * devices" or the code screen, so this is only "open the app"; the steps are
+   * in the notification and right below the button.
+   */
+  async function openWhatsAppForPairing() {
+    const result = await openWhatsApp(Platform.OS);
+    if (result === "app") {
+      setOpenNote(null);
+      return;
+    }
+    if (result === "store") {
+      setOpenNote(
+        "WhatsApp isn't installed on this phone. Type the code on the phone that has your number.",
+      );
+      return;
+    }
+    if (result === "web") {
+      setOpenNote(
+        Platform.OS === "web"
+          ? "Opened WhatsApp Web. The code is on your clipboard."
+          : "Opened WhatsApp's website. The code is on your clipboard.",
+      );
+      return;
+    }
+    setOpenNote("Couldn't open WhatsApp. The code is on your clipboard.");
   }
 
   const unlink = useCallback(() => {
@@ -422,13 +549,8 @@ export default function ConnectScreen() {
           <View style={styles.panel}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Copy this WhatsApp pairing code"
-              onPress={() => {
-                void Clipboard.setStringAsync(codeView.code).then(() => {
-                  setCodeCopied(true);
-                  setTimeout(() => setCodeCopied(false), 1600);
-                });
-              }}
+              accessibilityLabel="Copy this WhatsApp pairing code again"
+              onPress={() => copyCode(codeView.code)}
               style={({ pressed }) => [
                 styles.codeFrame,
                 pressed ? { opacity: 0.7 } : null,
@@ -437,14 +559,28 @@ export default function ConnectScreen() {
               <AppText variant="statement" style={styles.code}>
                 {codeView.shownCode}
               </AppText>
-              <AppText variant="micro" color={colors.moss}>
-                {codeCopied ? "Copied" : "Copy code"}
+              <AppText
+                variant="micro"
+                color={colors.moss}
+                accessibilityLiveRegion="polite"
+              >
+                {codeCopied ? "Copied" : "Tap to copy again"}
               </AppText>
             </Pressable>
-            <AppText variant="meta" style={styles.steps}>
-              On the phone: WhatsApp → Linked devices → Link with phone number,
-              then type the code. It works once and only for a minute.
-            </AppText>
+            <Button
+              variant="signal"
+              onPress={() => void openWhatsAppForPairing()}
+            >
+              Open WhatsApp
+            </Button>
+            {openNote ? <Notice tone="plain">{openNote}</Notice> : null}
+            {notifyReady ? null : (
+              <Notice tone="offline">
+                {platform === "web"
+                  ? "WhatsApp opens in another tab, so the code is on your clipboard."
+                  : "Notifications are off, so keep this screen open — the code is on your clipboard."}
+              </Notice>
+            )}
             <View style={styles.countdown}>
               <AppText variant="meta" accessibilityLiveRegion="polite">
                 {codeView.expiring
@@ -460,6 +596,16 @@ export default function ConnectScreen() {
                 New code
               </TextButton>
             </View>
+            <View style={styles.stepsList}>
+              {pairingSteps(platform).map((step, index) => (
+                <AppText key={step} variant="meta">
+                  {index + 1}. {step}
+                </AppText>
+              ))}
+            </View>
+            <AppText variant="meta" color={colors.moss}>
+              The code works once and only for about a minute.
+            </AppText>
             <AppText variant="meta" color={colors.moss}>
               {formatPhone(codeView.phoneNumber)}
             </AppText>
@@ -686,6 +832,7 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   steps: { maxWidth: 340 },
+  stepsList: { gap: 4 },
   codeFrame: {
     alignItems: "center",
     borderWidth: 1,

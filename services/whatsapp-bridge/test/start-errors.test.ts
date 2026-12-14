@@ -47,6 +47,16 @@ function fakeSession(): WhatsAppSession {
     vote: async () => {},
     closePoll: async () => {},
     profilePicture: async () => null,
+    backfillMedia: async () => ({
+      processed: 0,
+      attached: 0,
+      requested: 0,
+      failed: 0,
+      skipped: 0,
+      stopped: "exhausted",
+      error: null,
+      totals: { processed: 0, attached: 0, failed: 0 },
+    }),
     logout: async () => {},
   };
 }
@@ -67,6 +77,7 @@ function fakeServer(getCreds: ServerClient["getCreds"]): ServerClient {
     uploadMedia: async () => {
       throw new BridgeUnavailableError("unused");
     },
+    listMissingMedia: async () => [],
   };
 }
 

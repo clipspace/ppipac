@@ -39,11 +39,12 @@ use crate::crypto;
 use crate::db::{BridgeAccountUpdate, NewReminder, NewScheduled};
 use crate::engine::ActionServices;
 use crate::error::AppError;
+use crate::mentions::{mention_token, replace_at_token, MentionRef};
 use crate::models::{
     now, AccountStatus, BridgeAccount, Capabilities, Chat, ChatKind, ChatParticipant,
     ChatWithLastMessage, Contact, DeliveryStatus, Direction, InstanceSettings, Media, MediaKind,
     MediaRef, Message, MessageKind, NewChat, NewContact, NewMedia, NewMessage, NewPoll, Poll,
-    PollOption, PollVote, Reminder, ScheduledMessage, ScheduledStatus, Source, StorageMode, User,
+    PollOption, Reminder, ScheduledMessage, ScheduledStatus, Source, StorageMode, User,
     UserRole, Vault, WhatsAppConnectionState, WhatsAppStatus,
 };
 use crate::rules::{self, ActionSet, ConditionSet, Rule, RuleDraft, RulePatch, RuleRun};
@@ -203,6 +204,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(get_creds).put(put_creds).delete(delete_creds),
         )
         .route("/users/{user_id}/media", post(internal_upload_media))
+        .route(
+            "/users/{user_id}/media/missing",
+            get(internal_missing_media),
+        )
         .route("/users/{user_id}/media/{media_id}", get(internal_get_media))
         .route(
             "/accounts/{account_id}/media",
@@ -893,7 +898,10 @@ fn notification_text(
         conversation.to_owned()
     };
     let content = if let Some(value) = text.filter(|value| !value.trim().is_empty()) {
-        crate::notify::preview(Some(value))
+        // A mention whose name was not known at ingest must never reach the
+        // shade as a fifteen-digit wall.
+        let readable = crate::mentions::shorten_unresolved(value);
+        crate::notify::preview(Some(&readable))
     } else if let Some(media) = media {
         media_body(media.kind).to_owned()
     } else {
@@ -978,7 +986,12 @@ async fn queue_locked_event(
     let text = event.message.text.clone();
     let media = event.message.media.clone();
     let incoming = event.message.direction == Direction::Incoming;
-    state
+    let timestamp_ms = envelope
+        .timestamp
+        .as_deref()
+        .map_or_else(now, parse_timestamp)
+        .timestamp_millis();
+    let queued = state
         .local
         .push_bridge(
             user.id,
@@ -986,9 +999,24 @@ async fn queue_locked_event(
                 data,
                 source: context.source,
                 account_id: context.account_id,
+                timestamp_ms,
             },
         )
         .await;
+    if !queued {
+        // The queue refused this event (it is older than everything already
+        // waiting). Nothing holds it, so it must not be recorded as applied:
+        // answer retryable and let the bridge deliver it after the unlock.
+        tracing::warn!(
+            user_id = %user.id,
+            event_id = %envelope.event_id,
+            %timestamp_ms,
+            "locked-vault queue refused a bridge message; not marking it delivered"
+        );
+        return Err(AppError::retry_later(
+            "the locked-vault queue is full and this event is older than the queued ones",
+        ));
+    }
     if incoming {
         // Honest limitation: while the vault is locked the chat table is
         // inaccessible, so this path cannot check the mute and will still wake
@@ -1015,6 +1043,9 @@ async fn queue_locked_event(
         )
         .await;
     }
+    // Only a queued event is recorded as applied. A refused one returned above,
+    // so a bridge retry of a message we did not keep is not answered
+    // `duplicate` and can still be stored after the unlock.
     let _ = state
         .db
         .record_bridge_event(scope_key, &envelope.event_id, user.id)
@@ -1031,7 +1062,9 @@ pub(crate) async fn flush_pending_bridge(state: &AppState, user: &User) {
     }
     let Ok(storage) = state.storage_for(user).await else {
         for item in queued {
-            state.local.push_bridge(user.id, item).await;
+            if !state.local.push_bridge(user.id, item).await {
+                tracing::warn!(user_id = %user.id, "could not re-queue a bridge message");
+            }
         }
         return;
     };
@@ -1054,7 +1087,12 @@ pub(crate) async fn flush_pending_bridge(state: &AppState, user: &User) {
                 code = error.code(),
                 "could not replay a queued bridge message"
             );
-            state.local.push_bridge(user.id, item).await;
+            if !state.local.push_bridge(user.id, item).await {
+                tracing::warn!(
+                    user_id = %user.id,
+                    "could not re-queue a bridge message after a failed replay"
+                );
+            }
             break;
         }
     }
@@ -1316,6 +1354,12 @@ async fn bootstrap(
         }
     }
 
+    // Take the cursor *before* the snapshot queries, not after them. A message
+    // written while this handler runs must have `updated_at >= cursor` so the
+    // client's first `/sync` returns it; a cursor taken afterwards would be
+    // newer than that row, and the row would be in neither the snapshot it
+    // missed nor any delta — the inbox would skip it until the app restarts.
+    let since = now();
     let chats = storage
         .list_chats_with_last_message()
         .await?
@@ -1331,7 +1375,7 @@ async fn bootstrap(
     let contacts = storage.list_contacts().await?;
     let whatsapp = current_whatsapp_status(&state, user_id).await?;
 
-    let cursor = rfc3339_ms(now());
+    let cursor = rfc3339_ms(since);
     Ok(Json(BootstrapResponse {
         user: session.user,
         chats,
@@ -1692,43 +1736,6 @@ struct SendMessageInput {
     mentions: Vec<String>,
 }
 
-/// The part of a JID `WhatsApp` puts in a mention token: `123@s.whatsapp.net`
-/// becomes `123`, and `123:4@lid` becomes `123`.
-fn mention_token(remote_id: &str) -> &str {
-    remote_id
-        .split(['@', ':'])
-        .next()
-        .filter(|token| !token.is_empty())
-        .unwrap_or(remote_id)
-}
-
-/// Replace `@<token>` with `@<replacement>`, but only when the token ends at a
-/// word boundary. `@123` must not rewrite the prefix of `@1234`.
-fn replace_at_token(text: &str, token: &str, replacement: &str) -> Option<String> {
-    if token.is_empty() {
-        return None;
-    }
-    let needle = format!("@{token}");
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    let mut replaced = false;
-    while let Some(index) = rest.find(&needle) {
-        let after = rest[index + needle.len()..].chars().next();
-        let boundary = after.map_or(true, |next| !next.is_alphanumeric());
-        out.push_str(&rest[..index]);
-        if boundary {
-            out.push('@');
-            out.push_str(replacement);
-            replaced = true;
-        } else {
-            out.push_str(&needle);
-        }
-        rest = &rest[index + needle.len()..];
-    }
-    out.push_str(rest);
-    replaced.then_some(out)
-}
-
 /// Turn the names the composer inserted (`@Anna`) into the network tokens
 /// `WhatsApp` understands (`@420123456`), and collect the mentioned JIDs.
 fn apply_mentions(
@@ -1764,39 +1771,24 @@ fn apply_mentions(
     (Some(rewritten), mentioned)
 }
 
-/// Turn incoming `@420123456` tokens back into `@Anna` using the member list.
-/// `WhatsApp` clients do the same from `contextInfo.mentionedJid`; ppipac has no
-/// place for that field on the wire, so the name is written into the text.
+/// Turn incoming `@420123456` tokens back into `@Jakub Sixta` using every
+/// name this chat knows, and report which names were used so the message keeps
+/// rendering correctly when the member list is not loaded.
 async fn localize_mentions(
     storage: &UserStorage,
     chat_id: Uuid,
     text: Option<String>,
-) -> Result<Option<String>, AppError> {
+) -> Result<(Option<String>, Vec<MentionRef>), AppError> {
     let Some(text) = text else {
-        return Ok(None);
+        return Ok((None, Vec::new()));
     };
     if !text.contains('@') {
-        return Ok(Some(text));
+        return Ok((Some(text), Vec::new()));
     }
-    let participants = storage.list_chat_participants(chat_id).await?;
-    let mut localized = text;
-    for participant in participants {
-        let Some(name) = participant
-            .name
-            .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-        else {
-            continue;
-        };
-        if participant.id == name {
-            continue;
-        }
-        if let Some(next) = replace_at_token(&localized, mention_token(&participant.id), name) {
-            localized = next;
-        }
-    }
-    Ok(Some(localized))
+    let sources = storage.mention_name_sources(chat_id).await?;
+    let names = crate::mentions::name_index(&sources);
+    let (text, mentions) = crate::mentions::localize(&text, &names);
+    Ok((Some(text), mentions))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -2004,13 +1996,18 @@ async fn send_message(
 
     let message = match delivery {
         Ok(result) => {
-            if !result.remote_message_id.is_empty() {
+            // The bridge echo can already own `remote_id`; storage then drops
+            // our pending placeholder and returns the echo row, so every later
+            // write must target that id instead of the optimistic one.
+            let owner = if result.remote_message_id.is_empty() {
+                message.id
+            } else {
                 storage
                     .set_remote_id(message.id, &result.remote_message_id)
-                    .await?;
-            }
-            storage.set_status(message.id, DeliveryStatus::Sent).await?;
-            load_message(&storage, message.id).await?
+                    .await?
+            };
+            storage.set_status(owner, DeliveryStatus::Sent).await?;
+            load_message(&storage, owner).await?
         }
         Err(error) => {
             let error: AppError = error.into();
@@ -3521,13 +3518,15 @@ async fn create_chat_poll(
 
     let message = match delivery {
         Ok(result) => {
-            if !result.remote_message_id.is_empty() {
+            let owner = if result.remote_message_id.is_empty() {
+                message.id
+            } else {
                 storage
                     .set_remote_id(message.id, &result.remote_message_id)
-                    .await?;
-            }
-            storage.set_status(message.id, DeliveryStatus::Sent).await?;
-            load_message(&storage, message.id).await?
+                    .await?
+            };
+            storage.set_status(owner, DeliveryStatus::Sent).await?;
+            load_message(&storage, owner).await?
         }
         Err(error) => {
             tracing::debug!(kind = ?error, "bridge poll send failed");
@@ -4685,13 +4684,15 @@ async fn forward_message(
 
     let message = match delivery {
         Ok(result) => {
-            if !result.remote_message_id.is_empty() {
+            let owner = if result.remote_message_id.is_empty() {
+                message.id
+            } else {
                 storage
                     .set_remote_id(message.id, &result.remote_message_id)
-                    .await?;
-            }
-            storage.set_status(message.id, DeliveryStatus::Sent).await?;
-            load_message(&storage, message.id).await?
+                    .await?
+            };
+            storage.set_status(owner, DeliveryStatus::Sent).await?;
+            load_message(&storage, owner).await?
         }
         Err(error) => {
             tracing::debug!(kind = ?error, "bridge forward failed");
@@ -6477,10 +6478,12 @@ async fn handle_bridge_message(
         }
     }
 
-    // WhatsApp sends `@12345`; ppipac stores what people read: `@Anna`.
-    let localized_text = localize_mentions(storage, chat.id, event.message.text.clone()).await?;
+    // WhatsApp sends `@125413296730353`; ppipac stores what people read:
+    // `@Jakub Sixta`, and keeps the names with the message.
+    let (localized_text, mentions) =
+        localize_mentions(storage, chat.id, event.message.text.clone()).await?;
 
-    let message = storage
+    let mut message = storage
         .insert_message(NewMessage {
             id: None,
             chat_id: chat.id,
@@ -6511,6 +6514,10 @@ async fn handle_bridge_message(
             account_id: context.account_id,
         })
         .await?;
+
+    if !mentions.is_empty() {
+        message = storage.set_message_mentions(message.id, &mentions).await?;
+    }
 
     index_message(state, user_id, storage, &message).await;
 
@@ -6597,13 +6604,17 @@ async fn handle_message_update(
     })?;
 
     if let Some(text) = &event.text {
+        // An edit can add or drop a mention, so resolve both text and names.
+        let (localized, mentions) =
+            localize_mentions(storage, message.chat_id, Some(text.clone())).await?;
         storage
             .update_message_text(
                 message.id,
-                text,
+                localized.as_deref().unwrap_or_default(),
                 event.edited_at.as_deref().map_or_else(now, parse_timestamp),
             )
             .await?;
+        storage.set_message_mentions(message.id, &mentions).await?;
     }
     if let Some(status) = event.status {
         // Forward only: an edit that also reports a status must not undo a
@@ -7054,6 +7065,49 @@ async fn internal_upload_media(
     ))
 }
 
+#[derive(Debug, Deserialize)]
+struct MissingMediaQuery {
+    #[serde(default)]
+    limit: Option<u32>,
+    #[serde(default)]
+    before_ts: Option<i64>,
+    #[serde(default)]
+    before_id: Option<String>,
+}
+
+/// Messages the bridge should try to re-archive: the app has a bubble for them
+/// but no file, because history media was skipped or a media URL expired.
+async fn internal_missing_media(
+    State(state): State<Arc<AppState>>,
+    Extension(group): Extension<BridgeGroup>,
+    Path(user_id): Path<Uuid>,
+    Query(query): Query<MissingMediaQuery>,
+) -> Result<Json<Value>, AppError> {
+    require_group(group, BridgeGroup::Whatsapp)?;
+    let user = internal_user(&state, user_id).await?;
+    let storage = state.storage_for(&user).await?;
+    let before = match (query.before_ts, query.before_id.as_deref()) {
+        (Some(timestamp), Some(remote_id)) => Some((timestamp, remote_id)),
+        _ => None,
+    };
+    let items = storage
+        .messages_missing_media(query.limit.unwrap_or(20), before)
+        .await?;
+    let items: Vec<Value> = items
+        .into_iter()
+        .map(|item| {
+            json!({
+                "chat_remote_id": item.chat_remote_id,
+                "message_remote_id": item.message_remote_id,
+                "kind": item.kind,
+                "timestamp_ms": item.timestamp,
+                "from_me": item.from_me,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "items": items })))
+}
+
 async fn internal_account_get_media(
     State(state): State<Arc<AppState>>,
     Extension(group): Extension<BridgeGroup>,
@@ -7130,7 +7184,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::crypto::{self, UserKey};
-    use crate::models::{User, UserRole, Vault, VaultKdf};
+    use crate::models::{PollVote, User, UserRole, Vault, VaultKdf};
     use axum::http::header::{ACCEPT_ENCODING, CONTENT_ENCODING};
     use axum::http::HeaderMap;
     use tower::ServiceExt;
@@ -7335,6 +7389,123 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bridge_lists_messages_without_media_for_the_backfill() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "backfiller").await;
+        let bridge_token = server.state.config.bridge_token.clone();
+        let chat_remote = "15550009999@s.whatsapp.net";
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-missing-media",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Media", "kind": "direct"},
+                    "message": {
+                        "remote_id": "wa-image-1",
+                        "sender_remote_id": chat_remote,
+                        "sender_name": "Alice",
+                        "timestamp": "2026-12-14T09:34:34Z",
+                        "direction": "incoming",
+                        "kind": "image",
+                        "view_once": false,
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // A text message must never show up in the backfill list.
+        let (status, _body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-missing-media-text",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Media", "kind": "direct"},
+                    "message": {
+                        "remote_id": "wa-text-1",
+                        "sender_remote_id": chat_remote,
+                        "sender_name": "Alice",
+                        "timestamp": "2026-12-14T09:35:34Z",
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "hi",
+                        "view_once": false,
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let uri = format!("/internal/users/{}/media/missing?limit=10", user.id);
+        let (status, body) = server
+            .json(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(&uri)
+                    .header(AUTHORIZATION, format!("Bearer {bridge_token}"))
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let items = body["items"].as_array().expect("items");
+        assert_eq!(items.len(), 1, "{body}");
+        assert_eq!(items[0]["chat_remote_id"], chat_remote);
+        assert_eq!(items[0]["message_remote_id"], "wa-image-1");
+        assert_eq!(items[0]["kind"], "image");
+        assert_eq!(items[0]["from_me"], false);
+
+        // Attaching media to the existing row must remove it from the list:
+        // the backfill can never create a second row for the same message.
+        let (status, uploaded) = server
+            .json(upload_form(
+                &format!("/internal/users/{}/media", user.id),
+                &bridge_token,
+                &tiny_png(),
+                "image/png",
+                Some("image"),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{uploaded}");
+        let media_id = uploaded["media"]["id"]
+            .as_str()
+            .expect("media id")
+            .to_owned();
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message_media",
+                user.id,
+                "evt-missing-media-attach",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_id": "wa-image-1",
+                    "media_id": media_id,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(&uri)
+                    .header(AUTHORIZATION, format!("Bearer {bridge_token}"))
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["items"].as_array().expect("items").len(), 0, "{body}");
+    }
+
+    #[tokio::test]
     async fn bridge_upload_accepts_a_webp_sticker() {
         let server = TestServer::new().await;
         let (_token, user) = register_plain(&server, "stickerer").await;
@@ -7454,6 +7625,15 @@ mod tests {
         let (title, body) = notification_text("Team", Some("Anna"), Some("see you at six"), None);
         assert_eq!(title, "Team");
         assert_eq!(body, "Anna: see you at six");
+
+        // A mention nobody could name is shortened, never a fifteen-digit wall.
+        let (_, body) = notification_text(
+            "Team",
+            Some("Damian Losos"),
+            Some("@125413296730353 ty des taky ight"),
+            None,
+        );
+        assert_eq!(body, "Damian Losos: @1254… ty des taky ight");
 
         // A direct chat is already named after the sender, so the name is not
         // printed twice.
@@ -9752,7 +9932,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn whatsapp_start_forwards_a_normalized_phone_number() {        let (bridge_url, captured) = mock_bridge_capturing_start().await;
+    async fn whatsapp_start_forwards_a_normalized_phone_number() {
+        let (bridge_url, captured) = mock_bridge_capturing_start().await;
         let server = TestServer::with_config(|config| {
             config.bridge_url = bridge_url;
         })
@@ -9926,6 +10107,86 @@ mod tests {
         let cursor = body["cursor"].as_str().expect("cursor");
         assert!(DateTime::parse_from_rfc3339(cursor).is_ok());
         assert!(cursor.contains('.'), "cursor must include milliseconds");
+    }
+
+    #[tokio::test]
+    async fn bootstrap_cursor_precedes_the_snapshot_for_messages_written_during_it() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "cursor-order").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+
+        // The snapshot is an N+1 (one last-message query per chat) and reads
+        // chats newest-first. The racing chats are seeded last, so their last
+        // message is read early and the concurrent writes land in the middle of
+        // the handler — exactly the window a late cursor loses.
+        for index in 0..300 {
+            let filler = seed_chat(&storage, &format!("Filler {index}")).await;
+            seed_message(&storage, filler.id, &format!("filler-{index}"), "old").await;
+        }
+        let mut racing = Vec::new();
+        for index in 0..120 {
+            let chat = seed_chat(&storage, &format!("Racing {index}")).await;
+            seed_message(&storage, chat.id, &format!("before-{index}"), "before").await;
+            racing.push(chat.id);
+        }
+
+        let writer = async {
+            // Let the handler take its cursor and start the snapshot first.
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            let mut ids = Vec::new();
+            for (index, chat_id) in racing.iter().enumerate() {
+                // One new newest message per chat: it must be either in the
+                // snapshot (that chat read after the write) or in the delta.
+                let message = seed_message(
+                    &storage,
+                    *chat_id,
+                    &format!("race-{index}"),
+                    &format!("written during bootstrap {index}"),
+                )
+                .await;
+                ids.push(message.id);
+                tokio::task::yield_now().await;
+            }
+            ids
+        };
+        let (response, inserted) = tokio::join!(
+            server.json(get_request("/api/v1/bootstrap", &token)),
+            writer
+        );
+        let (status, body) = response;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let cursor = body["cursor"].as_str().expect("cursor").to_owned();
+        let snapshot: Vec<Uuid> = body["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .filter_map(|entry| entry["last_message"]["id"].as_str())
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect();
+
+        let (status, body) = server
+            .json(get_request(&format!("/api/v1/sync?since={cursor}"), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let synced: Vec<Uuid> = body["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .filter_map(|message| message["id"].as_str())
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect();
+
+        // Every racing message is its chat's newest, so it is either in the
+        // snapshot or inside the delta that starts at the cursor. Before the fix
+        // the cursor was taken after the snapshot query, so a message written
+        // during this window was older than the cursor and in neither — it never
+        // came back until the app relaunched.
+        for id in &inserted {
+            assert!(
+                snapshot.contains(id) || synced.contains(id),
+                "message {id} fell between the snapshot and the delta"
+            );
+        }
     }
 
     #[tokio::test]
@@ -10340,6 +10601,132 @@ mod tests {
         let messages = body["messages"].as_array().expect("messages");
         let message = messages.first().expect("message");
         assert_eq!(message["text"], "@Anna and @Ben look at this", "{body}");
+        assert_eq!(
+            message["mentions"],
+            json!([
+                {"token": "420", "name": "Anna"},
+                {"token": "421", "name": "Ben"}
+            ]),
+            "{body}"
+        );
+    }
+
+    /// LID-only group metadata carries no names, but the people who wrote in
+    /// the chat do. A mention must resolve from that, and persist the name so
+    /// the message renders in a clueless client too.
+    #[tokio::test]
+    async fn mention_resolves_from_sender_names_and_persists_them() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "nela").await;
+        let chat_remote = "120363-lid-mentions@g.us";
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-lid-chat",
+                json!({"remote_id": chat_remote, "title": "Team", "kind": "group"}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // WhatsApp sent group metadata without names.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "group",
+                user.id,
+                "evt-lid-group",
+                json!({
+                    "remote_id": chat_remote,
+                    "subject": "Team",
+                    "participants": [
+                        {"remote_id": "125413296730353@lid", "name": null, "admin": null},
+                        {"remote_id": "999999999999999@lid", "name": null, "admin": null}
+                    ]
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // Jakub speaks, which is where his name comes from.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-lid-hello",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Team", "kind": "group"},
+                    "message": {
+                        "remote_id": "remote-lid-0",
+                        "sender_remote_id": "125413296730353@lid",
+                        "sender_name": "Jakub Sixta",
+                        "timestamp": "2026-12-02T18:04:00Z",
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "ahoj"
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // Damian mentions Jakub; nobody has a name for the second LID.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-lid-mention",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Team", "kind": "group"},
+                    "message": {
+                        "remote_id": "remote-lid-1",
+                        "sender_remote_id": "111111111111111@lid",
+                        "sender_name": "Damian Losos",
+                        "timestamp": "2026-12-02T18:05:00Z",
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "@125413296730353 ty des taky ight @999999999999999"
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .get_chat_by_remote_id_scoped(chat_remote, None)
+            .await
+            .expect("chat lookup")
+            .expect("chat");
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let messages = body["messages"].as_array().expect("messages");
+        let mention = messages
+            .iter()
+            .find(|message| {
+                message["text"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with('@'))
+            })
+            .expect("mention message");
+        assert_eq!(
+            mention["text"], "@Jakub Sixta ty des taky ight @999999999999999",
+            "{body}"
+        );
+        assert_eq!(
+            mention["mentions"],
+            json!([{"token": "125413296730353", "name": "Jakub Sixta"}]),
+            "{body}"
+        );
     }
 
     #[tokio::test]
@@ -15852,6 +16239,94 @@ mod tests {
         }
         let messages = replay.expect("queued message was replayed after unlock");
         assert_eq!(messages[0].text.as_deref(), Some("while away"));
+    }
+
+    #[tokio::test]
+    async fn a_refused_locked_vault_push_is_not_recorded_as_applied() {
+        let server = TestServer::new().await;
+        let (token, user, key) = register_encrypted(&server, "queue-full").await;
+        let dek = crypto::b64_encode(key.as_bytes());
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/unlock",
+                &json!({"dek_b64": dek}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/lock",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Fill the vault-locked queue with events newer than the one we send:
+        // a full queue refuses a staler event instead of evicting fresher ones.
+        let base = DateTime::parse_from_rfc3339("2026-12-02T18:00:00Z")
+            .expect("timestamp")
+            .timestamp_millis();
+        for offset in 1..=500 {
+            assert!(
+                server
+                    .state
+                    .local
+                    .push_bridge(
+                        user.id,
+                        crate::local::PendingBridgeMessage {
+                            data: json!({}),
+                            source: Source::Whatsapp,
+                            account_id: None,
+                            timestamp_ms: base + offset,
+                        },
+                    )
+                    .await
+            );
+        }
+
+        let event = message_event(user.id, "wa-chat-full", "wa-msg-full", "too late");
+        let post = || {
+            json_request(
+                Method::POST,
+                "/internal/bridge/events",
+                &event,
+                Some(&server.state.config.bridge_token),
+            )
+        };
+        let event_id = event["event_id"].as_str().expect("event id").to_owned();
+
+        // Refused: retryable, and above all *not* recorded as applied.
+        let (status, body) = server.json(post()).await;
+        assert_eq!(status, StatusCode::TOO_EARLY, "{body}");
+        assert!(
+            !server
+                .state
+                .db
+                .bridge_event_exists("", &event_id)
+                .await
+                .expect("dedupe lookup"),
+            "a refused push must not leave a dedupe row"
+        );
+
+        // Draining the queue (as an unlock does) lets the same event through,
+        // so the retry the bridge is allowed to make is not answered `duplicate`.
+        let _ = server.state.local.take_bridge(user.id).await;
+        let (status, body) = server.json(post()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["queued"], true, "{body}");
+        assert!(
+            server
+                .state
+                .db
+                .bridge_event_exists("", &event_id)
+                .await
+                .expect("dedupe lookup"),
+            "an accepted push is recorded once"
+        );
     }
 
     #[tokio::test]

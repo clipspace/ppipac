@@ -106,7 +106,9 @@ import type {
   Poll,
   PollCreate,
 } from "@/lib/types";
-import { formatFullTimestamp, mentionToken, messageSnippet } from "@/lib/format";
+import { formatFullTimestamp, messageSnippet } from "@/lib/format";
+import { buildMentionIndex, type MentionSource } from "@/lib/mentions";
+import { participantLabels, senderKey, senderLabel } from "@/lib/sender-label";
 import { formatDueTime } from "@/lib/scheduling";
 import { useDraft } from "@/lib/local-prefs";
 import { usePreferences } from "@/lib/use-preferences";
@@ -361,6 +363,25 @@ export default function ConversationScreen() {
   const typing = useTyping(chatId);
   const online = capabilities.presence ? (realtime.presence[chatId] ?? false) : false;
   const participants = participantsQuery.data ?? NO_PARTICIPANTS;
+  const directChat = (chat?.kind ?? "direct") === "direct";
+  const participantNames = useMemo(
+    () => participantLabels(participants),
+    [participants],
+  );
+  /**
+   * One author identity per bubble. In a group it is the resolved name, because
+   * rows written by the older bridge carry the group JID as their sender and
+   * the id alone would stack unrelated people into one block.
+   */
+  const authorKey = useCallback(
+    (message: BetaMessage) =>
+      senderKey(message, {
+        chatTitle,
+        direct: directChat,
+        names: participantNames,
+      }),
+    [chatTitle, directChat, participantNames],
+  );
 
   const messagesQuery = useInfiniteQuery<
     BetaMessagePage,
@@ -452,21 +473,32 @@ export default function ConversationScreen() {
   }, [mergedMessages, search]);
   const replies = useMemo(() => messageMap(mergedMessages), [mergedMessages]);
   // WhatsApp writes a raw JID into the text (`@420776…`). Resolve it to a name
-  // from the member list, and from whoever wrote in this chat, because older
-  // group metadata often arrives without names.
+  // from the member list, from the names the server stored with each message,
+  // and from whoever wrote in this chat, because older group metadata often
+  // arrives without names.
   const mentionNames = useMemo(() => {
-    const names = new Map<string, string>();
+    const sources: MentionSource[] = [];
     for (const message of mergedMessages) {
-      const name = message.sender_name?.trim();
-      if (name && message.sender_id) names.set(mentionToken(message.sender_id), name);
+      for (const mention of message.mentions ?? []) {
+        sources.push({ id: mention.token, name: mention.name });
+      }
+      if (message.sender_id) {
+        sources.push({ id: message.sender_id, name: message.sender_name });
+      }
     }
     for (const participant of participantsQuery.data ?? []) {
-      const name = participant.name?.trim();
-      if (name) names.set(mentionToken(participant.id), name);
+      sources.push({
+        id: participant.id,
+        phone: participant.phone_number,
+        name: participant.name,
+      });
     }
-    return names;
+    return buildMentionIndex(sources);
   }, [mergedMessages, participantsQuery.data]);
-  const items = useMemo(() => buildConversationItems(visibleMessages), [visibleMessages]);
+  const items = useMemo(
+    () => buildConversationItems(visibleMessages, authorKey),
+    [authorKey, visibleMessages],
+  );
 
   // Open at a search result: load a context window when the target is not in
   // the newest page, then highlight it briefly.
@@ -1136,7 +1168,11 @@ export default function ConversationScreen() {
 
   const exportConversation = useCallback(async () => {
     const lines = [...flatMessages].reverse().map((message) => {
-      const author = message.direction === "outgoing" ? "You" : chatTitle;
+      const author = senderLabel(message, {
+        chatTitle,
+        direct: directChat,
+        names: participantNames,
+      });
       const archived = message.deleted ? "[deleted · archived copy] " : "";
       return `${formatFullTimestamp(message.timestamp)} · ${author}: ${archived}${messageSnippet(message)}`;
     });
@@ -1147,7 +1183,7 @@ export default function ConversationScreen() {
       await Clipboard.setStringAsync(body);
       setError("The share sheet was not available; the export was copied to the clipboard.");
     }
-  }, [chat?.source, chatTitle, flatMessages]);
+  }, [chat?.source, chatTitle, directChat, flatMessages, participantNames]);
 
   const revealForRow = useCallback(
     (message: BetaMessage) => {
@@ -1181,8 +1217,9 @@ export default function ConversationScreen() {
           chatTitle={chatTitle}
           showMeta={item.showMeta}
           showTime={item.showTime}
-          direct={(chat?.kind ?? "direct") === "direct"}
+          direct={directChat}
           mentionNames={mentionNames}
+          participantNames={participantNames}
           highlighted={highlightId === item.message.id}
           replyMessage={
             item.message.reply_to ? (replies.get(item.message.reply_to) ?? null) : null
@@ -1218,10 +1255,12 @@ export default function ConversationScreen() {
       chat?.source,
       chatTitle,
       closePoll,
+      directChat,
       highlightId,
       markViewed,
       mentionNames,
       openThread,
+      participantNames,
       pollBusyId,
       replies,
       retry,
@@ -1646,6 +1685,7 @@ export default function ConversationScreen() {
               onTyping={onTyping}
               onCreatePoll={openPollComposer}
               initialText={draft}
+              draftKey={chatId}
               onTextChange={setDraft}
             />
           </View>

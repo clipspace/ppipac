@@ -5,7 +5,14 @@
 
 import type { MediaKind } from "@ppipac/contracts";
 
+import {
+  mentionIndexFromRefs,
+  mentionSegments,
+  mentionSnippet,
+} from "./mentions";
 import type { BetaMessage } from "./types";
+
+export { mentionToken } from "./mentions";
 
 const LOCALE = "en-GB";
 
@@ -244,18 +251,48 @@ export function isReactionOnlyText(text: string): boolean {
   return hasEmoji;
 }
 
+/**
+ * WhatsApp's stand-in for a message that has not arrived.
+ *
+ * Some bridges stored it as a normal text row (`Waiting for this message. This
+ * may take a while. Learn more.`), which then read as a real bubble and turned
+ * up again inside reply quotes. It is not content: it is a wait.
+ */
+const WHATSAPP_PLACEHOLDER_TEXTS = [
+  "waiting for this message. this may take a while. learn more.",
+  "waiting for this message. this may take a while.",
+];
+
+export function isWhatsAppPlaceholder(text: string | null | undefined): boolean {
+  if (typeof text !== "string") return false;
+  const normalized = text.replace(/\s+/g, " ").trim().toLowerCase();
+  if (normalized === "") return false;
+  return WHATSAPP_PLACEHOLDER_TEXTS.includes(normalized);
+}
+
 export function messageSnippet(message: BetaMessage | null | undefined): string {
   if (!message) return "";
   if (message.deleted) return "Message deleted";
   if (message.kind === "system") {
     if (!message.text) return "";
-    return isReactionOnlyText(message.text) ? "" : message.text;
+    if (isReactionOnlyText(message.text)) return "";
+    return isWhatsAppPlaceholder(message.text) ? "Message hasn't arrived" : message.text;
+  }
+  if (message.text && isWhatsAppPlaceholder(message.text)) {
+    return "Message hasn't arrived";
   }
   if (message.poll) return `Poll: ${message.poll.question}`;
   const media = message.media ? mediaKindLabel(message.media.kind) : null;
   if (message.view_once && media) return `View-once ${media.toLowerCase()}`;
-  if (message.text && media) return `${media}: ${message.text}`;
-  if (message.text) return message.text;
+  // Persisted mention names resolve the quote/preview even when the member
+  // list is not loaded; an unknown token degrades to a short honest form.
+  const mentions = message.mentions ?? [];
+  if (message.text && media) {
+    return `${media}: ${mentionSnippet(message.text, mentionIndexFromRefs(mentions))}`;
+  }
+  if (message.text) {
+    return mentionSnippet(message.text, mentionIndexFromRefs(mentions));
+  }
   return media ?? "Message";
 }
 
@@ -271,61 +308,36 @@ export function chatPreview(
 }
 
 /**
- * The id part of a mention token, mirroring the server: `123@s.whatsapp.net`
- * and `123:4@lid` both mention `123`.
- */
-export function mentionToken(value: string): string {
-  const body = value.startsWith("@") ? value.slice(1) : value;
-  return body.split(/[@:]/)[0] ?? "";
-}
-
-/**
  * Split text into links and plain runs without pulling in a link library.
- * `names` maps a mention token to the person's display name so a group message
- * reads `@Anna` instead of `@420123456`.
+ * Mentions go through `mentionSegments`, so a stored `@Jakub Sixta` stays one
+ * accent-coloured run and an unknown token is shortened instead of printed as
+ * a wall of digits. Links are cut out first so an `@` inside a URL path is
+ * never mistaken for a mention.
  */
 export function linkify(
   text: string,
   names?: ReadonlyMap<string, string>,
 ): Array<{ type: "text" | "link" | "mention"; value: string; href?: string }> {
-  const pattern = /(https?:\/\/[^\s<]+[^\s.,;:!?)\]])|(@[A-Za-z0-9_.\-]+)/gi;
+  const pattern = /https?:\/\/[^\s<]+[^\s.,;:!?)\]]/gi;
   const parts: Array<{
     type: "text" | "link" | "mention";
     value: string;
     href?: string;
   }> = [];
-  let buffer = "";
-  let cursor = 0;
-  const flush = () => {
-    if (buffer.length > 0) {
-      parts.push({ type: "text", value: buffer });
-      buffer = "";
+  const addText = (value: string) => {
+    for (const segment of mentionSegments(value, names)) {
+      parts.push({ type: segment.type, value: segment.display });
     }
   };
+  let cursor = 0;
   for (const match of text.matchAll(pattern)) {
     const index = match.index ?? 0;
     const value = match[0] ?? "";
-    buffer += text.slice(cursor, index);
-    const isLink = /^https?:/i.test(value);
-    const before = index > 0 ? (text[index - 1] ?? "") : "";
-    if (!isLink && before !== "" && /[A-Za-z0-9]/.test(before)) {
-      // An `@` inside a word or an address is not a mention.
-      buffer += value;
-    } else if (isLink) {
-      flush();
-      parts.push({ type: "link", value, href: value });
-    } else {
-      flush();
-      const name = names?.get(mentionToken(value));
-      parts.push({
-        type: "mention",
-        value: name && name.trim() ? `@${name.trim()}` : value,
-      });
-    }
+    addText(text.slice(cursor, index));
+    parts.push({ type: "link", value, href: value });
     cursor = index + value.length;
   }
-  buffer += text.slice(cursor);
-  flush();
+  addText(text.slice(cursor));
   return parts.length > 0 ? parts : [{ type: "text", value: text }];
 }
 

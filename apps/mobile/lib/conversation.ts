@@ -27,14 +27,21 @@ function timeValue(message: BetaMessage): number {
   return Number.isNaN(value) ? 0 : value;
 }
 
+/** Identity of one author, for deciding which bubbles share a block. */
+export type SenderKey = (message: BetaMessage) => string;
+
 /**
  * Two messages share a bubble group only when they are the same person on the
  * same day, close in time, and neither starts a new subject (a reply, media or
  * poll always gets its own group). Bubbles read as one block only then.
  */
-function sameGroup(older: BetaMessage, newer: BetaMessage): boolean {
+function sameGroup(
+  older: BetaMessage,
+  newer: BetaMessage,
+  senderKey: SenderKey,
+): boolean {
   if (older.direction !== newer.direction) return false;
-  if (older.sender_id !== newer.sender_id) return false;
+  if (senderKey(older) !== senderKey(newer)) return false;
   if (dayKey(older.timestamp) !== dayKey(newer.timestamp)) return false;
   if (Math.abs(timeValue(older) - timeValue(newer)) > GROUP_WINDOW_MS) {
     return false;
@@ -56,6 +63,7 @@ function sameGroup(older: BetaMessage, newer: BetaMessage): boolean {
  */
 export function buildConversationItems(
   messagesNewestFirst: BetaMessage[],
+  senderKey: SenderKey = (message) => message.sender_id,
 ): ConversationItem[] {
   const items: ConversationItem[] = [];
   let currentDay: string | null = null;
@@ -81,8 +89,8 @@ export function buildConversationItems(
       kind: "message",
       key: message.id,
       message,
-      showMeta: !(older && sameGroup(older, message)),
-      showTime: !(newer && sameGroup(message, newer)),
+      showMeta: !(older && sameGroup(older, message, senderKey)),
+      showTime: !(newer && sameGroup(message, newer, senderKey)),
     });
   });
 

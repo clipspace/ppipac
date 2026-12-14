@@ -629,6 +629,110 @@ export function canonicalUserId(jid: string): string {
   return normalizeUserJid(jid);
 }
 
+/** First non-empty, trimmed string of a short candidate list. */
+function firstText(
+  values: Array<string | null | undefined>,
+): string {
+  for (const value of values) {
+    if (typeof value !== "string") continue;
+    const trimmed = value.trim();
+    if (trimmed !== "") return trimmed;
+  }
+  return "";
+}
+
+export interface MessageSenderInput {
+  /** Canonical chat id the message was stored under. */
+  chatId: string;
+  /** Baileys `key.participant`; absent on some group history payloads. */
+  participant?: string | null | undefined;
+  /** Baileys `key.participantAlt`, the LID/PN twin of `participant`. */
+  participantAlt?: string | null | undefined;
+  /** WhatsApp's push name for the sender, when the payload carries one. */
+  pushName?: string | null | undefined;
+  /** Stored/contact name for a sender id, when the bridge knows one. */
+  nameFor?: ((id: string) => string | null | undefined) | undefined;
+}
+
+export interface MessageSender {
+  /** Empty when the message cannot be attributed to a person. */
+  id: string;
+  /** Empty when no name is known; the client never invents one. */
+  name: string;
+}
+
+/**
+ * Who wrote a message, from whatever the payload actually carries.
+ *
+ * Group history (and an offline replay) can arrive with `key.participant`
+ * missing. The old fallback then used the chat id, so every such message was
+ * stored as if the *group* had written it: the group's own contact entry (a
+ * history sync registers every conversation as a contact) supplied the group
+ * subject as the sender name, and the app printed the group as the author.
+ *
+ * A chat id is only ever a person in a 1:1 chat, and a group/channel JID is
+ * never a person, so an unattributable message stays empty here and the client
+ * shows an honest placeholder.
+ */
+export function resolveMessageSender(input: MessageSenderInput): MessageSender {
+  const chatKind = chatKindFromJid(input.chatId);
+  // Both forms of the participant, when the stanza gives a LID/PN twin: one is
+  // the stable identity, the other may be the only one a contact is filed
+  // under. Keep the order the payload implies.
+  const forms: string[] = [];
+  for (const candidate of [input.participant, input.participantAlt]) {
+    if (typeof candidate !== "string" || candidate.trim() === "") continue;
+    const id = canonicalUserId(candidate);
+    if (chatKindFromJid(id) !== "direct") continue;
+    if (!forms.includes(id)) forms.push(id);
+  }
+  if (forms.length === 0) {
+    if (chatKind !== "direct") return { id: "", name: "" };
+    forms.push(canonicalUserId(input.chatId));
+  }
+  const id = forms[0] ?? "";
+  if (id === "") return { id: "", name: "" };
+  let name = firstText([input.pushName]);
+  if (name === "") {
+    for (const form of forms) {
+      name = firstText([input.nameFor?.(form)]);
+      if (name !== "") break;
+    }
+  }
+  return { id, name };
+}
+
+/**
+ * WhatsApp's own stand-in for a message that has not arrived yet.
+ *
+ * When a stanza cannot be decrypted (a companion device is offline, a key was
+ * lost, a message was retracted before its target reached us), WhatsApp
+ * sometimes delivers the placeholder *as an ordinary text message*:
+ *
+ *   "Waiting for this message. This may take a while. Learn more."
+ *
+ * It carries no content, it never resolves on its own, and stored as a plain
+ * row it becomes a green bubble in the middle of a real conversation. The
+ * bridge drops it; the client still recognises it, because rows written before
+ * this check existed are already in the database.
+ *
+ * Matching is deliberately exact: a real message that happens to talk about
+ * waiting must keep its content.
+ */
+const WHATSAPP_PLACEHOLDER_TEXTS = [
+  "Waiting for this message. This may take a while. Learn more.",
+  "Waiting for this message. This may take a while.",
+];
+
+export function isWhatsAppPlaceholder(text: string | null | undefined): boolean {
+  if (typeof text !== "string") return false;
+  const normalized = text.replace(/\s+/g, " ").trim().toLowerCase();
+  if (normalized === "") return false;
+  return WHATSAPP_PLACEHOLDER_TEXTS.some(
+    (candidate) => candidate.toLowerCase() === normalized,
+  );
+}
+
 /**
  * Canonical chat id for a Baileys message key.
  *

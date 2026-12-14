@@ -30,6 +30,12 @@ import {
 import { openGalleryPicker } from "@/lib/media-picker-route";
 import { composerAction } from "@/lib/composer-action";
 import {
+  composerOwner,
+  draftSeed,
+  insertMentionText,
+  sendText,
+} from "@/lib/composer-draft";
+import {
   clipboardOffer,
   pasteClipboardPhoto,
   probeClipboard,
@@ -71,6 +77,8 @@ interface ComposerProps {
   onCreatePoll: () => void;
   /** Device-local draft restored when the chat opens. */
   initialText?: string;
+  /** Identity of that draft's owner (the chat); a change reseeds the field. */
+  draftKey?: string;
   onTextChange?: (text: string) => void;
 }
 
@@ -109,6 +117,7 @@ export const Composer = memo(function Composer({
   onTyping,
   onCreatePoll,
   initialText = "",
+  draftKey = "",
   onTextChange,
 }: ComposerProps) {
   const insets = useSafeAreaInsets();
@@ -148,7 +157,6 @@ export const Composer = memo(function Composer({
 
   useEffect(() => {
     if (editing) {
-      setText(editing.text ?? "");
       setStaged([]);
       setViewOnce(false);
       setAttachMenu(false);
@@ -157,10 +165,36 @@ export const Composer = memo(function Composer({
     }
   }, [editing]);
 
+  /**
+   * Seeding the field from the draft — the one place that may overwrite what
+   * the user sees.
+   *
+   * The field is fully controlled, so a reseed is a rollback: the draft store
+   * lives one screen up, loads asynchronously and notifies on every change, so
+   * an unguarded effect here used to replace `"ahoj "` with the stored
+   * `"ahoj"`. `draftSeed` (lib/composer-draft.ts) only lets it through on a
+   * new owner (another chat, another edit target) or before the first
+   * keystroke; after that the live value wins.
+   */
+  const owner = composerOwner(draftKey, editing);
+  const seededOwner = useRef<string | null>(null);
+  const typedSinceSeed = useRef(false);
+  const latestText = useRef(text);
+  latestText.current = text;
+
   useEffect(() => {
-    if (editing) return;
-    setText(initialText);
-  }, [editing, initialText]);
+    const seed = draftSeed({
+      owner,
+      draft: editing ? (editing.text ?? "") : initialText,
+      text: latestText.current,
+      touched: typedSinceSeed.current,
+      seededOwner: seededOwner.current,
+    });
+    if (seed === null) return;
+    seededOwner.current = owner;
+    typedSinceSeed.current = false;
+    setText(seed);
+  }, [owner, editing, initialText]);
 
   const canSend =
     !uploading &&
@@ -318,9 +352,9 @@ export const Composer = memo(function Composer({
   }
 
   function insertMention(participant: ChatParticipant & { name: string }) {
-    const at = text.lastIndexOf("@");
-    if (at === -1) return;
-    const next = `${text.slice(0, at)}@${participant.name.trim()} `;
+    const next = insertMentionText(text, participant.name);
+    if (next === null) return;
+    typedSinceSeed.current = true;
     setText(next);
     if (!editing) onTextChange?.(next);
     setMentions((current) =>
@@ -571,7 +605,7 @@ export const Composer = memo(function Composer({
    * picked.
    */
   function buildBodies(): BetaMessageCreate[] {
-    const trimmed = text.trim();
+    const trimmed = sendText(text);
     const mentioned = activeMentions(text);
     const base = {
       ...(replyTo ? { reply_to: replyTo.id } : {}),
@@ -594,6 +628,9 @@ export const Composer = memo(function Composer({
   }
 
   function clearDraft() {
+    // Sending is still "the user has typed here": an emptied field must stay
+    // empty even if the store echoes something back a tick later.
+    typedSinceSeed.current = true;
     setText("");
     onTextChange?.("");
     setStaged([]);
@@ -615,10 +652,11 @@ export const Composer = memo(function Composer({
       setError(offlineCopy(editing ? "edit-message" : "send-message"));
       return;
     }
-    const trimmed = text.trim();
+    const trimmed = sendText(text);
     if (editing) {
       if (!trimmed) return;
       onEditSubmit(trimmed);
+      typedSinceSeed.current = true;
       setText("");
       return;
     }
@@ -941,6 +979,7 @@ export const Composer = memo(function Composer({
           <TextInput
             value={text}
             onChangeText={(next) => {
+              typedSinceSeed.current = true;
               setText(next);
               if (!editing) onTextChange?.(next);
               if (next.length > 0) onTyping();

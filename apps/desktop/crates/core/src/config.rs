@@ -14,7 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::error::{CoreError, Result};
 use crate::models::{User, Vault};
 
-pub const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:8080";
+pub const DEFAULT_SERVER_URL: &str = "https://ppipac.solta.tech";
 pub const CONFIG_FILE: &str = "desktop.json";
 pub const CACHE_FILE: &str = "cache.sqlite3";
 
