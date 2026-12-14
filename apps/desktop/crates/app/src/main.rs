@@ -1,5 +1,9 @@
 //! ppipac desktop — a native Rust client built with iced 0.14.
 
+// A GUI binary must not allocate a console window on Windows. Debug builds keep
+// the console so eprintln!/panics stay visible in the terminal.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod qr;
 mod sound;
