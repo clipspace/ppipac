@@ -294,7 +294,7 @@ private sealed interface Row {
         val sender: String?,
     ) : Row
 
-    /** A message WhatsApp has not delivered yet: a wait, not a bubble. */
+    /** A message that WhatsApp has not delivered yet: a wait, not a bubble. */
     data class Missing(val message: Message) : Row
 
     data object Older : Row
