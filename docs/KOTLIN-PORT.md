@@ -62,7 +62,7 @@ marking, unread badges), the realtime socket, and vault unlock.
 | 2 | Unlock (vault) | `ported` · 873294a | `VaultCrypto.kt`, `POST /auth/unlock`; Argon2id → XChaCha20-Poly1305, tested against client-core vectors. |
 | 3 | Register | `not started` | `app/(auth)/register.tsx`; server `/auth/register` flow not wired. |
 | 4 | Inbox | `stale` · 873294a | `InboxScreen.kt`, `GET /bootstrap`; chat rows, unread badges, muted chip. Filters/accounts/search are separate rows. Flipped by beta fea896e: `lib/format.ts`'s `messageSnippet()` now maps a WhatsApp placeholder to "Message hasn't arrived" and resolves persisted mention names, and `previewOf()` in the port is that function's preview. The `chat-row.tsx` group sender prefix is `row.senderPrefix`-gated, which is `false` in ppipac dark, so no pixel changes there. Re-sync is the next run's candidate. |
-| 5 | Chat | `ported` · 873294a, 84066de, 62eada8, a695d53 | `ChatScreen.kt`; message pages, send, ticks, day separators, bottom-anchored reverse list, IME insets. Follow rules re-synced to beta 5186234 in `ChatScroll.kt`. Re-synced to beta fea896e: `SenderLabel.kt` carries `lib/sender-label.ts` (`UNKNOWN_MEMBER`, `senderLabel`, `senderKey`), grouping is keyed by the resolved author instead of the stored id, the name sits on the oldest row of a block (RN `showMeta`) and only in group chats, and a stored WhatsApp placeholder draws the "A message hasn't arrived from WhatsApp" system rule instead of a bubble. Still open: reply quotes (row 23), mentions (row 49), appearance-variant bubble/row tokens (row 34), `lib/bubble-meta.ts` last-line timestamp, and RN's reply/media/poll grouping boundaries (the model has no `reply_to`/`poll` yet). |
+| 5 | Chat | `ported` · 873294a, 84066de, 62eada8, 34e89ec | `ChatScreen.kt`; message pages, send, ticks, day separators, bottom-anchored reverse list, IME insets. Follow rules re-synced to beta 5186234 in `ChatScroll.kt`. Re-synced to beta fea896e: `SenderLabel.kt` carries `lib/sender-label.ts` (`UNKNOWN_MEMBER`, `senderLabel`, `senderKey`), grouping is keyed by the resolved author instead of the stored id, the name sits on the oldest row of a block (RN `showMeta`) and only in group chats, and a stored WhatsApp placeholder draws the "A message hasn't arrived from WhatsApp" system rule instead of a bubble. Still open: reply quotes (row 23), mentions (row 49), appearance-variant bubble/row tokens (row 34), `lib/bubble-meta.ts` last-line timestamp, and RN's reply/media/poll grouping boundaries (the model has no `reply_to`/`poll` yet). |
 | 6 | Chat details | `not started` | `components/details-sheet.tsx` (members, media, mute/pin/archive actions). Beta 5186234/651bc87 add `components/member-sheet.tsx` for per-member actions. |
 | 7 | Message actions | `not started` | `components/message-actions-sheet.tsx`; long-press action surface absent. |
 | 8 | Settings | `not started` | `app/(app)/settings.tsx`; account, preferences, language, notifications, danger zone, backup. Beta 651bc87 splits the screen into `app/(app)/settings/[section].tsx` plus `components/settings/*` sections, indexed by `lib/settings-sections.ts`. Beta fea896e adds `components/settings/appearance-section.tsx` and moves the design picker preview behind it (row 34). |
@@ -231,7 +231,7 @@ got (or `—`). Build result is `unit+apk green` / `failed: <task>`.
 
 | Date | Beta sha | Slice | Commit | Build | Blocker |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-14 | f8715e3 | chat: sender identity + WhatsApp placeholder waits (row 5) | a695d53 | unit+apk green | — |
+| 2026-12-14 | f8715e3 | chat: sender identity + WhatsApp placeholder waits (row 5) | 34e89ec | unit+apk green | — |
 | 2026-12-14 | 4ad0b26 | media: upload/download plumbing, composer attach, media bubbles (row 19) | b3f12cb | unit+apk green | — |
 | 2026-12-14 | 4ad0b26 | cache+offline: durable workspace, banner, offline empty (row 17) | 08b4fd0 | unit+apk green | — |
 | 2026-12-14 | 5186234 | chat: follow rules re-synced (row 5) | 62eada8 | unit+apk green | — |
@@ -295,7 +295,7 @@ Contract notes for the port, recorded even though no ported code sends them:
 - No envelope, path or nullable field the Kotlin client already speaks changed
   in this commit.
 
-Slice: row 5, chat sender identity (`a695d53`).
+Slice: row 5, chat sender identity (`34e89ec`).
 
 - `SenderLabel.kt` mirrors `lib/sender-label.ts`: `UNKNOWN_MEMBER`, the stored
   name is dropped when a group row repeats the chat title, a group with no
