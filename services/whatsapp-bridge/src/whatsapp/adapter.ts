@@ -1,6 +1,7 @@
 import type { BridgeConfig } from "../config.js";
 import type { LoggerLike } from "../events.js";
 import type { ServerClient } from "../server-client.js";
+import type { BackfillReport } from "./media-backfill.js";
 import type {
   BridgeEventPayload,
   DeleteRequest,
@@ -73,6 +74,11 @@ export interface WhatsAppSession {
   closePoll(request: PollCloseRequest): Promise<void>;
   /** Profile picture URL for a contact/group, or null when unset. */
   profilePicture(remoteId: string): Promise<string | null>;
+  /**
+   * Archive media for messages the server stored without bytes. Bounded and
+   * resumable; throws when the network session is not connected.
+   */
+  backfillMedia(options?: { limit?: number }): Promise<BackfillReport>;
   logout(): Promise<void>;
 }
 

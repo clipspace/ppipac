@@ -47,6 +47,7 @@ const server: ServerClient = {
   uploadMedia: async () => {
     throw new Error("the vote path never uploads media");
   },
+  listMissingMedia: async () => [],
 };
 
 function makeSession() {

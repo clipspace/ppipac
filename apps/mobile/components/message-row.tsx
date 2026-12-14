@@ -40,9 +40,12 @@ import {
   colorForKey,
   formatTime,
   isReactionOnlyText,
+  isWhatsAppPlaceholder,
   linkify,
   messageSnippet,
 } from "@/lib/format";
+import { mentionSnippet } from "@/lib/mentions";
+import { hasSenderIdentity, senderLabel, type SenderContext } from "@/lib/sender-label";
 import { tapLight } from "@/lib/haptics";
 import { bubbleTokens, colors, fonts, variant } from "@/lib/theme";
 import { bubbleFrame, bubbleMetaInk, bubbleTextInk, tickInk } from "@/lib/variant-style";
@@ -51,6 +54,10 @@ import { Icon } from "./ui/icons";
 import { TextButton } from "./ui/button";
 import { SenderAvatar } from "./chat-avatar";
 import { MediaView } from "./media-view";
+import {
+  fireReactionBurstFromView,
+  type ReactionBurstViewHandle,
+} from "@/components/reaction-burst";
 import { PollCard } from "./poll-card";
 
 interface MessageRowProps {
@@ -64,6 +71,8 @@ interface MessageRowProps {
   direct?: boolean;
   /** Token (`880…`) to display name, so group mentions read `@Anna`. */
   mentionNames?: ReadonlyMap<string, string>;
+  /** Participant id to label, so a group bubble can name its sender. */
+  participantNames?: ReadonlyMap<string, string>;
   replyMessage: BetaMessage | null;
   capabilities: Capabilities;
   source: ChatSource;
@@ -156,6 +165,7 @@ export const MessageRow = memo(function MessageRow({
   showTime,
   direct = false,
   mentionNames,
+  participantNames,
   replyMessage,
   capabilities,
   source,
@@ -187,6 +197,7 @@ export const MessageRow = memo(function MessageRow({
       reaction.sender_id === userId && reaction.emoji === QUICK_REACTION_EMOJI,
   );
   const doubleTapRef = useRef(createDoubleTapDetector());
+  const bubbleRef = useRef<ReactionBurstViewHandle>(null);
   /** The reply side mirrors with the layout; nothing below hard-codes "right". */
   const direction: TextDirection = I18nManager.isRTL ? "rtl" : "ltr";
   const side = replySide(direction);
@@ -314,22 +325,43 @@ export const MessageRow = memo(function MessageRow({
     );
   }
 
+  // WhatsApp's "Waiting for this message" stand-in was stored as a text row by
+  // older bridge builds. It is a wait, not a message: a full bubble (and a
+  // quote of it) misrepresents someone as having said it.
+  if (!message.media && isWhatsAppPlaceholder(message.text)) {
+    return (
+      <View style={styles.systemRow}>
+        <View style={styles.systemRule} />
+        <AppText variant="micro" style={styles.systemText}>
+          A message hasn’t arrived from WhatsApp · {formatTime(message.timestamp)}
+        </AppText>
+        <View style={styles.systemRule} />
+      </View>
+    );
+  }
+
   // In a group the quoted message is someone else, so the chat title would just
   // repeat the group name (or a raw JID before the subject syncs). Use the
-  // quoted message's own sender name, the way WhatsApp labels a reply.
+  // quoted message's own sender label, the way WhatsApp labels a reply.
+  const senderContext: SenderContext = {
+    chatTitle,
+    direct,
+    names: participantNames,
+  };
   const replyAuthor = replyMessage
     ? replyMessage.direction === "outgoing"
       ? "You"
       : direct
         ? chatTitle
-        : replyMessage.sender_name?.trim() || chatTitle
+        : senderLabel(replyMessage, senderContext)
     : "Earlier message";
 
-  // Groups report each sender's name; fall back to the chat title when the
-  // bridge did not (older WhatsApp rows, direct chats).
+  // A group names each sender; a 1:1 chat never repeats a name. A group title
+  // is never an author, so a row the bridge could not attribute reads as an
+  // unknown member instead of labelling every bubble with the group's name.
   const senderName = outgoing
     ? "You"
-    : message.sender_name?.trim() || chatTitle;
+    : senderLabel(message, senderContext);
 
   const composedLabel = [
     senderName,
@@ -505,7 +537,7 @@ export const MessageRow = memo(function MessageRow({
       >
         {!direct && !outgoing ? (
           <View style={styles.avatarGutter}>
-            {showMeta ? (
+            {showMeta && hasSenderIdentity(message) ? (
               <SenderAvatar
                 chatId={message.chat_id}
                 senderId={message.sender_id}
@@ -542,6 +574,7 @@ export const MessageRow = memo(function MessageRow({
               ? () => {
                   if (!doubleTapRef.current.register(Date.now())) return;
                   tapLight();
+                  fireReactionBurstFromView(bubbleRef.current, QUICK_REACTION_EMOJI);
                   onToggleReaction?.(message, QUICK_REACTION_EMOJI);
                 }
               : undefined
@@ -554,6 +587,7 @@ export const MessageRow = memo(function MessageRow({
           delayLongPress={350}
         >
           <View
+            ref={bubbleRef}
             style={[
               styles.bubble,
               outgoing ? styles.bubbleOut : styles.bubbleIn,
@@ -571,12 +605,20 @@ export const MessageRow = memo(function MessageRow({
           >
           {message.reply_to ? (
             <View style={styles.replyQuote}>
-              <AppText variant="micro" color={colors.accent} style={styles.replyAuthor}>
+              <AppText
+                variant="micro"
+                // Inside our own bubble the sender colour is unreadable on the
+                // accent fill, so the quote's name uses the bubble's own ink.
+                color={outgoing ? ink : colors.accent}
+                style={styles.replyAuthor}
+              >
                 {replyAuthor}
               </AppText>
               <AppText variant="micro" numberOfLines={2}>
                 {replyMessage
-                  ? messageSnippet(replyMessage)
+                  ? replyMessage.text
+                    ? mentionSnippet(replyMessage.text, mentionNames)
+                    : messageSnippet(replyMessage)
                   : "This reply points to a message outside the loaded history."}
               </AppText>
             </View>

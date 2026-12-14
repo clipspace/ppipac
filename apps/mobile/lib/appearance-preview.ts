@@ -18,8 +18,11 @@
  * - `live`    — the component already reads that token; the preview does too.
  * - `palette` — the component paints `colors.*`; the preview uses the resolved
  *               palette value, which is what the screen shows.
- * - `literal` — the component hardcodes the value; the preview uses the same
- *               literal and this file says so out loud.
+ *
+ * Bubble geometry (radius, padding, max width, line box) now goes through
+ * `variantFor` + `bubbleFrame` exactly like `message-row.tsx`, so there is no
+ * `literal` category left for the bubble: the WhatsApp card draws 10/6/6 and
+ * 79 % because the real bubble does, not because the preview was told so.
  *
  * `composer.tsx` was wired to `ChromeTokens` in the same working tree, so the
  * composer strip uses those tokens; `chat-row.tsx` has not been wired yet, so
@@ -33,6 +36,8 @@ import {
   type AppearanceMode,
 } from "./appearance";
 import type { Palette, PaletteScheme } from "./palettes";
+import { variantFor } from "./variant";
+import { bubbleFrame } from "./variant-style";
 
 export interface AppearancePreviewTokens {
   /** Chat wall. `token` — equals `colors.ground` in every palette. */
@@ -63,12 +68,14 @@ export interface AppearancePreviewTokens {
   bubbleRadius: number;
   /** `live` — the one tail corner; 0 where the mode has no tail. */
   tailRadius: number;
-  /** `literal` — `message-row.tsx` hardcodes 11; `bubble.padX` is dead. */
+  /** `live` — the bubble's real box through the variant (10/6/6 for WhatsApp). */
   bubblePadX: number;
-  /** `literal` — hardcoded 8; `bubble.padY` is dead. */
   bubblePadTop: number;
-  /** `literal` — hardcoded 10; `bubble.padY` is dead. */
   bubblePadBottom: number;
+  /** `live` — `maxWidth` in `message-row.tsx` (79 % WhatsApp, 82 % ppipac). */
+  bubbleMaxWidthPct: number;
+  /** `live` — the body's line box, scaled to the miniature (see below). */
+  bubbleLineHeight: number;
   /** `palette` — the composer input paints `colors.bubbleIn` (token: chrome). */
   composerColor: string;
   /** `palette` — the composer bar sits on the wall (`colors.ground`). */
@@ -83,14 +90,13 @@ export interface AppearancePreviewTokens {
 }
 
 /**
- * The only numbers that are not tokens: `message-row.tsx` still hardcodes its
- * bubble padding, so the preview uses the same literals rather than the dead
- * `bubble.padX/padY`. They are equal in every mode — the gallery cannot fake a
- * structural difference with them.
+ * The miniature's body size, and the real one (`type.message` in `theme.ts`).
+ * Bubble line boxes are scaled by their ratio so a 20 pt WhatsApp line reads
+ * tighter than ppipac's 22 pt at preview size too. Every other number comes
+ * from the mode's variant, not from a literal.
  */
-const BUBBLE_PAD_X = 11;
-const BUBBLE_PAD_TOP = 8;
-const BUBBLE_PAD_BOTTOM = 10;
+const PREVIEW_MESSAGE_SIZE = 10.5;
+const MESSAGE_SIZE = 16;
 
 /**
  * Everything a miniature needs, for one mode in one scheme. Pure: pass the
@@ -105,6 +111,12 @@ export function appearancePreviewTokens(
   const colors = palette.colors;
   const bubble = bubbleTokensFor(id, palette, scheme);
   const chrome = chromeTokensFor(id, palette, scheme);
+  /*
+   * The bubble box is resolved exactly the way `message-row.tsx` resolves it:
+   * same tokens, same variant. A preview that hardcoded 11/8/10 drew ppipac's
+   * box on the WhatsApp card while the real bubble drew 10/6/6.
+   */
+  const frame = bubbleFrame(bubble, variantFor(id, bubble));
 
   return {
     wallColor: bubble.wallColor,
@@ -122,11 +134,13 @@ export function appearancePreviewTokens(
     outgoingText: bubble.outgoingText,
     incomingMeta: bubble.incomingMeta,
     outgoingMeta: bubble.outgoingMeta,
-    bubbleRadius: bubble.bubbleRadius,
+    bubbleRadius: frame.borderRadius,
     tailRadius: bubble.tailRadius,
-    bubblePadX: BUBBLE_PAD_X,
-    bubblePadTop: BUBBLE_PAD_TOP,
-    bubblePadBottom: BUBBLE_PAD_BOTTOM,
+    bubblePadX: frame.paddingHorizontal,
+    bubblePadTop: frame.paddingTop,
+    bubblePadBottom: frame.paddingBottom,
+    bubbleMaxWidthPct: frame.maxWidthPercent,
+    bubbleLineHeight: (frame.lineHeight * PREVIEW_MESSAGE_SIZE) / MESSAGE_SIZE,
     composerColor: chrome.composerColor,
     composerBarColor: colors.ground,
     composerRadius: chrome.composerRadius,

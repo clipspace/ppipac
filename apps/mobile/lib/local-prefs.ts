@@ -9,6 +9,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 
 import { kvStore } from "./settings";
+import { restoredDraft, storedDraft } from "./composer-draft";
 
 const PREFS_KEY = "ppipac.localChatPrefs.v1";
 const DRAFTS_KEY = "ppipac.localDrafts.v1";
@@ -185,19 +186,26 @@ export function useChatPrefs(): {
 
 export async function readDraft(chatId: string): Promise<string> {
   await loadDrafts();
-  return drafts?.[chatId] ?? "";
+  return restoredDraft(drafts?.[chatId]);
 }
 
 export function getDraft(chatId: string): string {
-  return drafts?.[chatId] ?? "";
+  return restoredDraft(drafts?.[chatId]);
 }
 
 export async function saveDraft(chatId: string, text: string): Promise<void> {
   await loadDrafts();
   const current = drafts ?? {};
-  const trimmedEnd = text.replace(/\s+$/, "");
+  /*
+   * Verbatim, trailing space and newlines included. Trimming here (the old
+   * `text.replace(/\s+$/, "")`) made the store report `"ahoj"` while the field
+   * held `"ahoj "`, and the composer's draft effect then wrote the trimmed
+   * value back into the field — the vanished space. Trimming belongs to the
+   * send path only.
+   */
+  const kept = storedDraft(text);
   const next = { ...current };
-  if (trimmedEnd) next[chatId] = trimmedEnd;
+  if (kept !== null) next[chatId] = kept;
   else delete next[chatId];
   drafts = next;
   notify(draftListeners);

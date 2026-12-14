@@ -9,9 +9,11 @@
  * the name appears as a plain text choice.
  *
  * Source of truth: an imitation mode pins its palette (`paletteId`), and
- * `applyAppearanceMode` writes that palette next to the mode id. `theme.ts`
- * reads both once at module load, before `colors` is built, so a reload
- * repaints everything. `ppipac` keeps the palette the user picked.
+ * `paletteForAppearance` reads that pinned palette at bundle load; the mode id
+ * is what `applyAppearanceMode` stores. `ppipac` keeps the palette the user
+ * picked, so no mode switch writes `ppipac-palette.txt`. `theme.ts` reads the
+ * mode and the palette once at module load, before `colors` is built, so a
+ * reload repaints everything.
  *
  * Persistence mirrors `palettes.ts` exactly, but in its own files: a mode write
  * must never clobber `ppipac-palette.txt`, and the device scheme preference
@@ -25,7 +27,6 @@ import {
   paletteById,
   readPaletteId,
   reloadBundle,
-  writePaletteId,
   type Palette,
   type PaletteId,
   type PaletteScheme,
@@ -350,6 +351,22 @@ export function readAppearanceMode(): AppearanceMode {
   }
 }
 
+/**
+ * Whether a mode was ever written on this device — the file, not the default.
+ *
+ * The onboarding gate needs the distinction: "ppipac" is also what a missing
+ * file reads as, so asking `readAppearanceMode()` would call every fresh
+ * install "already chosen".
+ */
+export function hasStoredAppearanceMode(): boolean {
+  try {
+    const file = appearanceFile();
+    return Boolean(file?.exists);
+  } catch {
+    return false;
+  }
+}
+
 export function writeAppearanceMode(id: AppearanceMode): void {
   try {
     const file = appearanceFile();
@@ -499,16 +516,20 @@ export function chromeFor(id: AppearanceMode): ChromeTokens {
 }
 
 /**
- * Persist the choice and restart the bundle once. Imitation modes also write
- * their palette, because the mode's ink was measured against it.
+ * Persist the choice and restart the bundle once.
  *
  * The written id is read back before reloading: a failed write must not look
  * like a successful switch. There is exactly one re-read, no retry loop.
+ *
+ * An imitation mode does *not* write its pinned palette into
+ * `ppipac-palette.txt`. It never reads that file (`paletteForAppearance` pins
+ * the mode's own palette), so the only effect of writing it would be to
+ * destroy the palette ppipac keeps — pick WhatsApp in the picker, come back to
+ * ppipac, and the original colours would be the WhatsApp ones.
  */
 export function applyAppearanceMode(id: AppearanceMode): void {
   const mode = appearanceById(id);
   writeAppearanceMode(mode.id);
-  if (!mode.inkFromPalette) writePaletteId(mode.paletteId);
   if (readAppearanceMode() !== mode.id) return;
   reloadBundle();
 }

@@ -4,7 +4,9 @@ import { View } from "react-native";
 import { AvatarViewerProvider } from "@/components/avatar-viewer";
 import { BootScreen } from "@/components/boot-screen";
 import { InAppNotice } from "@/components/in-app-notice";
+import { ReactionBurst } from "@/components/reaction-burst";
 import { useAuth } from "@/lib/auth";
+import { shouldShowOnboarding } from "@/lib/onboarding";
 import { colors } from "@/lib/theme";
 
 export default function WorkspaceLayout() {
@@ -15,6 +17,12 @@ export default function WorkspaceLayout() {
   if (status === "restore_failed") return <Redirect href="/" />;
   if (status === "signed_out") return <Redirect href="/(auth)/login" />;
   if (status === "locked") return <Redirect href="/(auth)/unlock" />;
+  /*
+   * First run, before the inbox: one design screen. The flag lives on this
+   * device, so a second login never sees it and a fresh install sees it once.
+   * `lib/onboarding.ts` spells out the four cases; Skip writes the flag.
+   */
+  if (shouldShowOnboarding()) return <Redirect href="/(auth)/welcome" />;
 
   return (
     <AvatarViewerProvider>
@@ -54,6 +62,7 @@ export default function WorkspaceLayout() {
           />
         </Stack>
         <InAppNotice />
+        <ReactionBurst />
       </View>
     </AvatarViewerProvider>
   );

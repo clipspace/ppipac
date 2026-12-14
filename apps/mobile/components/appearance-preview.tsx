@@ -81,6 +81,7 @@ export function AppearancePreview({
             {
               backgroundColor: tokens.incomingColor,
               borderRadius: tokens.bubbleRadius,
+              maxWidth: `${tokens.bubbleMaxWidthPct}%`,
               /*
                * The real component sets only the tail corner (`tailIn`), even
                * when the mode's tailRadius is 0 — so imitations square it off
@@ -93,7 +94,12 @@ export function AppearancePreview({
             },
           ]}
         >
-          <AppText style={[styles.bubbleText, { color: tokens.incomingText }]}>
+          <AppText
+            style={[
+              styles.bubbleText,
+              { color: tokens.incomingText, lineHeight: tokens.bubbleLineHeight },
+            ]}
+          >
             Ahoj, jsi na cestě?
           </AppText>
           <View style={styles.metaRow}>
@@ -110,6 +116,7 @@ export function AppearancePreview({
             {
               backgroundColor: tokens.outgoingColor,
               borderRadius: tokens.bubbleRadius,
+              maxWidth: `${tokens.bubbleMaxWidthPct}%`,
               borderBottomRightRadius: tokens.tailRadius,
               paddingHorizontal: tokens.bubblePadX,
               paddingTop: tokens.bubblePadTop,
@@ -117,7 +124,12 @@ export function AppearancePreview({
             },
           ]}
         >
-          <AppText style={[styles.bubbleText, { color: tokens.outgoingText }]}>
+          <AppText
+            style={[
+              styles.bubbleText,
+              { color: tokens.outgoingText, lineHeight: tokens.bubbleLineHeight },
+            ]}
+          >
             Na nádraží, za pět
           </AppText>
           <View style={styles.metaRow}>
@@ -165,25 +177,33 @@ export function AppearancePreview({
  * signal-filled chip with a check glyph and the word "Selected", plus
  * `accessibilityState.selected` for a screen reader. The border is ink rather
  * than the mode accent because WhatsApp's light green is 1.66:1 on paper.
+ *
+ * `tag` is the short chip the first-run picker uses to say "Original" on
+ * ppipac; Settings passes nothing and the head looks exactly as before.
  */
 export function AppearanceCard({
   name,
   note,
+  tag,
   tokens,
   active,
   onPress,
 }: {
   name: string;
   note: string;
+  tag?: string;
   tokens: AppearancePreviewTokens;
   active: boolean;
   onPress: () => void;
 }) {
+  const label = [name, note, tag, active ? "Selected" : null]
+    .filter(Boolean)
+    .join(". ");
   return (
     <Pressable
       accessibilityRole="radio"
       accessibilityState={{ selected: active, checked: active }}
-      accessibilityLabel={`${name}. ${note}${active ? ". Selected" : ""}`}
+      accessibilityLabel={label}
       onPress={onPress}
       style={({ pressed }) => [
         styles.card,
@@ -193,7 +213,16 @@ export function AppearanceCard({
     >
       <View style={styles.cardHead}>
         <View style={styles.cardCopy}>
-          <AppText style={styles.cardName}>{name}</AppText>
+          <View style={styles.cardNameRow}>
+            <AppText style={styles.cardName}>{name}</AppText>
+            {tag ? (
+              <View style={styles.tag}>
+                <AppText variant="micro" style={styles.tagText}>
+                  {tag}
+                </AppText>
+              </View>
+            ) : null}
+          </View>
           <AppText variant="micro" color={colors.moss}>
             {note}
           </AppText>
@@ -274,7 +303,6 @@ const styles = StyleSheet.create({
   },
   chat: { paddingHorizontal: 10, paddingTop: 8, gap: 6 },
   bubble: {
-    maxWidth: "80%",
     minWidth: 56,
     /* A single-line message puts the time on the same line, like message-row. */
     flexDirection: "row",
@@ -285,8 +313,8 @@ const styles = StyleSheet.create({
   out: { alignSelf: "flex-end" },
   bubbleText: {
     fontFamily: fonts.ui,
+    /* The width is per mode (`bubbleMaxWidthPct`); only the size is preview. */
     fontSize: 10.5,
-    lineHeight: 15,
     flexShrink: 1,
   },
   metaRow: {
@@ -348,12 +376,26 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   cardCopy: { flex: 1, gap: 2 },
+  cardNameRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    flexWrap: "wrap",
+  },
   cardName: {
     fontFamily: fonts.uiMedium,
     fontSize: 15,
     lineHeight: 20,
     color: colors.ink,
   },
+  tag: {
+    borderWidth: 1,
+    borderColor: colors.edge,
+    borderRadius: 2,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+  },
+  tagText: { color: colors.ink },
   selected: {
     flexDirection: "row",
     alignItems: "center",

@@ -15,6 +15,26 @@
 
 export type MediaPreview = "blurred" | "normal" | "consumed" | "placeholder";
 
+/**
+ * What `mediaPreview` should be told about thumbnails.
+ *
+ * The server only derives thumbnails for photos and video posters, so a sticker
+ * always reports `thumbnail_available: false` — by design, because a JPEG
+ * thumbnail would flatten its transparency. Its own webp is the preview, and
+ * without this a perfectly readable sticker counted as "nothing to preview"
+ * and fell through to the file card.
+ *
+ * View-once stays strict: nothing but a real thumbnail may be drawn before the
+ * tap spends the view.
+ */
+export function previewThumbnailAvailable(
+  media: { kind: string; thumbnail_available: boolean },
+  viewOnce: boolean,
+): boolean {
+  if (media.thumbnail_available) return true;
+  return media.kind === "sticker" && !viewOnce;
+}
+
 export interface MediaPreviewInput {
   /** The message is a view-once message. */
   viewOnce: boolean;

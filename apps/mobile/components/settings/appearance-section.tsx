@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
+import { useRouter } from "expo-router";
 
 import { AppearanceCard } from "@/components/appearance-preview";
 import { RowList, SettingsRow } from "@/components/ui/settings-row";
@@ -41,6 +42,7 @@ const SCHEME_OPTIONS: Array<{ value: SchemePreference; label: string }> = [
  * so nothing has to be imagined from a name.
  */
 export function AppearanceSection() {
+  const router = useRouter();
   const [mode, setMode] = useState<AppearanceMode>(() => readAppearanceMode());
   const [schemePreference, setSchemePreference] = useState<SchemePreference>(
     () => readSchemePreference(),
@@ -120,6 +122,27 @@ export function AppearanceSection() {
           </AppText>
         </View>
       )}
+
+      {/*
+        The first-run picker stays reachable: it is the one place that shows
+        all four looks with System / Light / Dark at once. Opening it from here
+        is a look back — it never clears the "onboarded" flag, so backing out
+        cannot make the app ask again on the next launch.
+      */}
+      <View style={styles.block}>
+        <RowList>
+          <SettingsRow
+            label="Show the design picker again"
+            value="First-run screen"
+            onPress={() =>
+              router.push({
+                pathname: "/(auth)/welcome",
+                params: { from: "settings" },
+              })
+            }
+          />
+        </RowList>
+      </View>
 
       <Sheet visible={paletteOpen} onClose={() => setPaletteOpen(false)}>
         <AppText variant="section">Colour palette</AppText>

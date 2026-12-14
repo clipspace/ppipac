@@ -44,6 +44,7 @@ import {
   applyAppearanceMode,
   bubbleTokensFor,
   chromeTokensFor,
+  hasStoredAppearanceMode,
   isAppearanceMode,
   parseAppearanceMode,
   readAppearanceMode,
@@ -159,6 +160,20 @@ describe("appearance persistence", () => {
     expect(readAppearanceMode()).toBe("ppipac");
   });
 
+  it("tells a stored mode from the default", () => {
+    // "ppipac" is also what a missing file reads as, so the onboarding gate
+    // cannot use readAppearanceMode() to decide whether a look was chosen.
+    expect(hasStoredAppearanceMode()).toBe(false);
+    writeAppearanceMode("ppipac");
+    expect(hasStoredAppearanceMode()).toBe(true);
+    store.files.delete(APPEARANCE_FILE);
+    expect(hasStoredAppearanceMode()).toBe(false);
+    store.unreadable = true;
+    store.files.set(APPEARANCE_FILE, "beeper");
+    expect(hasStoredAppearanceMode()).toBe(true);
+    store.unreadable = false;
+  });
+
   it("keeps a known id and rejects an unknown one", () => {
     store.files.set(APPEARANCE_FILE, "beeper");
     expect(readAppearanceMode()).toBe("beeper");
@@ -189,11 +204,14 @@ describe("appearance persistence", () => {
     expect(readPaletteId()).toBe("moss");
   });
 
-  it("writes the mode's palette for an imitation mode", async () => {
+  it("leaves the user's palette alone when an imitation mode is chosen", async () => {
     writePaletteId("moss");
     applyAppearanceMode("whatsapp");
     expect(store.files.get(APPEARANCE_FILE)).toBe("whatsapp");
-    expect(store.files.get(PALETTE_FILE)).toBe("whatsapp-night");
+    // The mode pins its palette at read time; writing it here would destroy
+    // the palette ppipac keeps (pick WhatsApp, come back, colours are gone).
+    expect(store.files.get(PALETTE_FILE)).toBe("moss");
+    expect(readPaletteId()).toBe("moss");
     await vi.waitFor(() => expect(reloadAsync).toHaveBeenCalledTimes(1));
   });
 

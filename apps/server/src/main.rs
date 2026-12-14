@@ -14,6 +14,7 @@ mod downloads;
 mod engine;
 mod error;
 mod local;
+mod mentions;
 mod models;
 mod notify;
 mod prefs;

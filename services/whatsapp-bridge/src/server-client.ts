@@ -27,6 +27,15 @@ export interface UploadMediaInput {
   waveform?: number[] | null;
 }
 
+/** One message the server stored without media bytes. */
+export interface MissingMediaItem {
+  chat_remote_id: string;
+  message_remote_id: string;
+  kind: string;
+  timestamp_ms: number;
+  from_me: boolean;
+}
+
 /** Server endpoints the bridge depends on. Implemented by `ServerClient`. */
 export interface ServerClient {
   getCreds(baseUrl: string, userId: string): Promise<unknown | null>;
@@ -34,6 +43,13 @@ export interface ServerClient {
   deleteCreds(baseUrl: string, userId: string): Promise<void>;
   fetchMedia(baseUrl: string, userId: string, mediaId: string): Promise<FetchedMedia>;
   uploadMedia(baseUrl: string, userId: string, input: UploadMediaInput): Promise<MediaRef>;
+  /** Messages stored without media bytes; newest first, paged by cursor. */
+  listMissingMedia(
+    baseUrl: string,
+    userId: string,
+    limit: number,
+    before?: { timestampMs: number; remoteId: string } | null,
+  ): Promise<MissingMediaItem[]>;
 }
 
 export interface ServerClientOptions {
@@ -133,12 +149,61 @@ export class HttpServerClient implements ServerClient {
     return { buffer, contentType };
   }
 
+  async listMissingMedia(
+    baseUrl: string,
+    userId: string,
+    limit: number,
+    before?: { timestampMs: number; remoteId: string } | null,
+  ): Promise<MissingMediaItem[]> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (before !== undefined && before !== null) {
+      params.set("before_ts", String(before.timestampMs));
+      params.set("before_id", before.remoteId);
+    }
+    const response = await this.request(
+      `${trimBase(baseUrl)}/internal/users/${encodeURIComponent(userId)}/media/missing?${params.toString()}`,
+      { method: "GET" },
+      "list missing media",
+    );
+    if (!response.ok) {
+      throw new BridgeUnavailableError("failed to list missing media", 502);
+    }
+    const body = await this.readJson(response, "list missing media");
+    if (!isRecord(body) || !Array.isArray(body["items"])) {
+      throw new InternalError("invalid missing media response");
+    }
+    const items: MissingMediaItem[] = [];
+    for (const entry of body["items"]) {
+      if (!isRecord(entry)) continue;
+      const chat = entry["chat_remote_id"];
+      const message = entry["message_remote_id"];
+      const kind = entry["kind"];
+      const timestamp = entry["timestamp_ms"];
+      if (
+        typeof chat !== "string" ||
+        typeof message !== "string" ||
+        typeof kind !== "string" ||
+        typeof timestamp !== "number" ||
+        !Number.isFinite(timestamp)
+      ) {
+        throw new InternalError("invalid missing media response");
+      }
+      items.push({
+        chat_remote_id: chat,
+        message_remote_id: message,
+        kind,
+        timestamp_ms: timestamp,
+        from_me: entry["from_me"] === true,
+      });
+    }
+    return items;
+  }
+
   async uploadMedia(
     baseUrl: string,
     userId: string,
     input: UploadMediaInput,
-  ): Promise<MediaRef> {
-    const form = new FormData();
+  ): Promise<MediaRef> {    const form = new FormData();
     form.append(
       "file",
       new Blob([new Uint8Array(input.buffer)], { type: input.mimeType }),

@@ -285,6 +285,37 @@ export function buildServer(
   );
 
   app.post<{ Params: SessionParams }>(
+    "/sessions/:userId/media/backfill",
+    async (request, reply) => {
+      const userId = requireUuid(request.params.userId, "userId");
+      const body = request.body ?? {};
+      const limit =
+        isRecord(body) && body["limit"] !== undefined
+          ? Number(body["limit"])
+          : undefined;
+      if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+        throw new BadRequestError("limit must be a positive integer");
+      }
+      const report = await manager.backfillMedia(
+        userId,
+        limit === undefined ? {} : { limit },
+      );
+      request.log.info(
+        {
+          userId,
+          processed: report.processed,
+          attached: report.attached,
+          requested: report.requested,
+          failed: report.failed,
+          stopped: report.stopped,
+        },
+        "media backfill",
+      );
+      return report;
+    },
+  );
+
+  app.post<{ Params: SessionParams }>(
     "/sessions/:userId/logout",
     async (request, reply) => {
       const userId = requireUuid(request.params.userId, "userId");
