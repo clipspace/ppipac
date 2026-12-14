@@ -1,6 +1,6 @@
 {
-  "last_synced_beta": "5186234f7341a4bf29cb0c1e331b560b61117d3d",
-  "updated_at": "2026-12-14T00:00:00+01:00",
+  "last_synced_beta": "4ad0b26e0503a17021dd41e5086660ba382ad9e1",
+  "updated_at": "2026-12-14T12:59:13+01:00",
   "slices": [
     { "id": "screen.connect", "title": "Connect / login", "status": "ported", "commit": "873294a", "notes": "Health, login, unlock screen in ConnectScreen.kt" },
     { "id": "screen.unlock", "title": "Unlock (vault)", "status": "ported", "commit": "873294a", "notes": "Argon2id/XChaCha20-Poly1305, POST /auth/unlock" },
@@ -10,15 +10,15 @@
     { "id": "screen.chat-details", "title": "Chat details", "status": "not started", "commit": null, "notes": "components/details-sheet.tsx; beta adds member-sheet.tsx" },
     { "id": "screen.message-actions", "title": "Message actions", "status": "not started", "commit": null, "notes": "components/message-actions-sheet.tsx" },
     { "id": "screen.settings", "title": "Settings", "status": "not started", "commit": null, "notes": "settings.tsx; beta 651bc87 splits into settings/[section].tsx + components/settings/*" },
-    { "id": "screen.accounts", "title": "Accounts / add apps", "status": "not started", "commit": null, "notes": "accounts.tsx, add-apps.tsx, account-qr-sheet.tsx" },
+    { "id": "screen.accounts", "title": "Accounts / add apps", "status": "not started", "commit": null, "notes": "accounts.tsx, add-apps.tsx, account-qr-sheet.tsx; beta 4ad0b26 adds pairing-code countdown/renewal, POST /whatsapp/stop and last_error_code copy" },
     { "id": "screen.search", "title": "Search screen", "status": "not started", "commit": null, "notes": "app/(app)/search.tsx" },
     { "id": "screen.reminders", "title": "Reminders screen", "status": "not started", "commit": null, "notes": "app/(app)/reminders.tsx" },
     { "id": "screen.scheduled", "title": "Scheduled screen", "status": "not started", "commit": null, "notes": "app/(app)/scheduled.tsx, schedule-sheet.tsx" },
     { "id": "screen.saved", "title": "Saved screen", "status": "not started", "commit": null, "notes": "app/(app)/saved.tsx" },
     { "id": "screen.rules", "title": "Rules screen", "status": "not started", "commit": null, "notes": "app/(app)/rules.tsx" },
     { "id": "screen.assistant", "title": "Assistant / clip pal", "status": "not started", "commit": null, "notes": "assistant.tsx, lib/assistant.ts" },
-    { "id": "core.realtime", "title": "Realtime socket", "status": "ported", "commit": "873294a", "notes": "25s ping, jittered backoff; protocol only, no delta merge" },
-    { "id": "core.cache-offline", "title": "Message cache + offline mode", "status": "not started", "commit": null, "notes": "No local DB or offline queue; beta adds lib/offline.ts, use-offline.ts, offline-banner.tsx" },
+    { "id": "core.realtime", "title": "Realtime socket", "status": "ported", "commit": "873294a", "notes": "25s ping, jittered backoff; protocol only, no delta merge; beta 4ad0b26's realtime diff is pairing-code UI state, not protocol" },
+    { "id": "core.cache-offline", "title": "Message cache + offline mode", "status": "ported", "commit": null, "notes": "MessageCache.kt + CacheFile: versioned 24 h workspace file, 1 s debounce, corrupt cache cleared, bodies purged on vault lock; Offline.kt: connectivity from request outcomes, banner with last-sync stamp, offline empty copy; hydration after sign-in (no session persistence yet)" },
     { "id": "core.drafts", "title": "Drafts", "status": "not started", "commit": null, "notes": "In-memory composer only" },
     { "id": "core.media", "title": "Media send + download", "status": "not started", "commit": null, "notes": "Image/video/file; upload/download absent; beta adds media open=1 vs reveal=1 for view-once" },
     { "id": "core.voice-notes", "title": "Voice notes", "status": "not started", "commit": null, "notes": "Record, encode, playback" },
@@ -30,11 +30,11 @@
     { "id": "core.mark-read", "title": "Mark read", "status": "ported", "commit": "873294a", "notes": "POST /chats/:id/read on open" },
     { "id": "core.mute", "title": "Mute", "status": "not started", "commit": null, "notes": "Chip rendered only" },
     { "id": "core.pin-archive-star", "title": "Pin / archive / star", "status": "not started", "commit": null, "notes": "Chat prefs and filters" },
-    { "id": "core.read-receipts", "title": "Read receipts / ticks", "status": "ported", "commit": "873294a", "notes": "pending/sent/delivered/read ticks; tickInk resolves to accent in ppipac dark" },
+    { "id": "core.read-receipts", "title": "Read receipts / ticks", "status": "ported", "commit": "873294a", "notes": "pending/sent/delivered/read ticks; tickInk resolves to accent in ppipac dark; beta 4ad0b26 makes receipt delivery monotonic on the server only" },
     { "id": "core.day-separators", "title": "Day separators", "status": "ported", "commit": "873294a", "notes": "dayKey/dayLabel rows" },
     { "id": "core.unread-badges", "title": "Unread badges", "status": "ported", "commit": "873294a", "notes": "Suppressed when muted" },
     { "id": "core.notifications-fcm", "title": "Notifications (FCM)", "status": "not started", "commit": null, "notes": "push.ts, push-bridge.tsx" },
-    { "id": "core.ota-updater", "title": "OTA updater", "status": "not started", "commit": null, "notes": "ota.ts, update-gate.tsx; beta adds resumable download (update-resume.ts, update-ring.ts)" },
+    { "id": "core.ota-updater", "title": "OTA updater", "status": "not started", "commit": null, "notes": "ota.ts, update-gate.tsx; beta adds resumable download (update-resume.ts, update-ring.ts) and the bolder wave ring (progress-ring.ts, ringInnerRadius)" },
     { "id": "core.appearance-modes", "title": "Appearance modes", "status": "not started", "commit": null, "notes": "Fixed dark palette in the spike; beta adds scheme.ts, variant.ts, appearance-preview.tsx" },
     { "id": "core.i18n", "title": "i18n (10 locales)", "status": "not started", "commit": null, "notes": "English resources only for now" },
     { "id": "core.deep-links", "title": "Deep links", "status": "not started", "commit": null, "notes": "ppipac:// scheme and notification routing" },
@@ -48,6 +48,7 @@
     { "id": "core.auto-lock", "title": "Auto-lock / quick unlock", "status": "not started", "commit": null, "notes": "auto-lock.ts, quick-unlock.ts" },
     { "id": "screen.media-picker", "title": "Media picker screen (gallery / albums)", "status": "not started", "commit": null, "notes": "picker.tsx, lib/media-picker.ts, gallery-*.tsx; new in beta 5186234" },
     { "id": "screen.photo-viewer", "title": "Photo viewer / zoom", "status": "not started", "commit": null, "notes": "zoomable-image.tsx, lib/zoom.ts, avatar-viewer.tsx; new in beta 5186234/651bc87" },
-    { "id": "core.swipe", "title": "Message swipe gesture", "status": "not started", "commit": null, "notes": "lib/swipe.ts in message-row.tsx (swipe-to-reply); new in beta 5186234" }
+    { "id": "core.swipe", "title": "Message swipe gesture", "status": "not started", "commit": null, "notes": "lib/swipe.ts in message-row.tsx (swipe-to-reply); new in beta 5186234" },
+    { "id": "core.clipboard-paste", "title": "Clipboard photo paste", "status": "not started", "commit": null, "notes": "lib/clipboard-image.ts + composer chip/sheet row; 16 MiB decoded ceiling, sends through the gallery path; new in beta 4ad0b26, depends on media" }
   ]
 }

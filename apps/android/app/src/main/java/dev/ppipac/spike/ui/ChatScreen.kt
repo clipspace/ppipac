@@ -67,6 +67,7 @@ import dev.ppipac.spike.data.Message
 import dev.ppipac.spike.data.Realtime
 import dev.ppipac.spike.data.dayKey
 import dev.ppipac.spike.data.dayLabel
+import dev.ppipac.spike.data.isOfflineNotice
 import dev.ppipac.spike.data.messageTime
 import dev.ppipac.spike.data.parseInstant
 
@@ -83,6 +84,7 @@ fun ChatScreen(
     onSend: () -> Unit,
     onLoadOlder: () -> Unit,
     onRetry: () -> Unit,
+    onRetryConnection: () -> Unit,
     onToggleHud: () -> Unit,
     showHud: Boolean,
     modifier: Modifier = Modifier,
@@ -175,16 +177,27 @@ fun ChatScreen(
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             Column(Modifier.fillMaxSize()) {
+                if (state.offline) {
+                    OfflineBanner(
+                        snapshot = state.connectivity,
+                        checking = state.checkingConnection,
+                        onRetry = onRetryConnection,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
+                }
                 Box(Modifier.weight(1f)) {
                     when {
                         state.loadingMessages && state.messages.isEmpty() ->
                             LoadingBlock("Loading messages…")
                         state.messages.isEmpty() ->
                             Text(
-                                text = "No messages yet",
+                                text = state.failure ?: "No messages yet",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Ppipac.muted,
-                                modifier = Modifier.align(Alignment.Center),
+                                color = if (state.failure != null) Ppipac.danger else Ppipac.muted,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .padding(horizontal = 32.dp),
                             )
                         else -> MessageList(
                             listState = listState,
@@ -196,6 +209,13 @@ fun ChatScreen(
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
+                }
+                state.failure?.let { failure ->
+                    NoticeLine(
+                        text = failure,
+                        offline = isOfflineNotice(failure),
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
                 }
                 Composer(
                     draft = state.draft,

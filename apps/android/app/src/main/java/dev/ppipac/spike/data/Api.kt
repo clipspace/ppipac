@@ -42,6 +42,14 @@ class Api {
     var token: String? = null
         private set
 
+    /**
+     * Every request reports its outcome here: `null` when the server answered,
+     * the `ApiException` when the transport failed. Mirrors `guarded()` in the
+     * RN client; a 4xx/5xx is not reported, because it says nothing about the
+     * connection. Set once by the view model.
+     */
+    var onOutcome: ((Throwable?) -> Unit)? = null
+
     fun configure(url: String) {
         baseUrl = url.trim().trimEnd('/').ifEmpty { DEFAULT_SERVER }
     }
@@ -169,11 +177,14 @@ class Api {
         val response: Response = try {
             http.newCall(builder.build()).execute()
         } catch (error: IOException) {
-            throw ApiException(0, "network_error", "The server cannot be reached.")
+            val failure = ApiException(0, "network_error", "The server cannot be reached.")
+            onOutcome?.invoke(failure)
+            throw failure
         }
         response.use { answer ->
             val text = answer.body?.string().orEmpty()
             if (!answer.isSuccessful) throw parseError(answer.code, text)
+            onOutcome?.invoke(null)
             text
         }
     }

@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import dev.ppipac.spike.data.Chat
 import dev.ppipac.spike.data.Realtime
 import dev.ppipac.spike.data.inboxTime
+import dev.ppipac.spike.data.offlineEmptyCopy
 
 /** Screen 2: the inbox, one row per chat, newest activity first. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -56,6 +57,7 @@ fun InboxScreen(
     state: UiState,
     onOpenChat: (Chat) -> Unit,
     onRefresh: () -> Unit,
+    onRetryConnection: () -> Unit,
     onToggleHud: () -> Unit,
     showHud: Boolean,
     modifier: Modifier = Modifier,
@@ -97,12 +99,27 @@ fun InboxScreen(
         },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
-            when {
-                state.loadingChats && state.chats.isEmpty() -> LoadingBlock("Loading chats…")
-                state.chats.isEmpty() -> EmptyInbox(state.failure, onRefresh)
-                else -> LazyColumn(Modifier.fillMaxSize()) {
-                    items(state.chats, key = { it.id }) { chat ->
-                        ChatRow(chat, onClick = { onOpenChat(chat) })
+            Column(Modifier.fillMaxSize()) {
+                if (state.offline) {
+                    OfflineBanner(
+                        snapshot = state.connectivity,
+                        checking = state.checkingConnection,
+                        onRetry = onRetryConnection,
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp)
+                            .padding(top = 8.dp),
+                    )
+                }
+                Box(Modifier.weight(1f)) {
+                    when {
+                        state.chats.isNotEmpty() -> LazyColumn(Modifier.fillMaxSize()) {
+                            items(state.chats, key = { it.id }) { chat ->
+                                ChatRow(chat, onClick = { onOpenChat(chat) })
+                            }
+                        }
+                        state.loadingChats -> LoadingBlock("Loading chats…")
+                        state.offline -> OfflineEmpty(onRefresh)
+                        else -> EmptyInbox(state.failure, onRefresh)
                     }
                 }
             }
@@ -262,6 +279,43 @@ private fun EmptyInbox(failure: String?, onRefresh: () -> Unit) {
         Spacer(Modifier.height(14.dp))
         Text(
             text = "Tap to reload",
+            style = MaterialTheme.typography.labelLarge,
+            color = Ppipac.accent,
+            modifier = Modifier.clickable(onClick = onRefresh),
+        )
+    }
+}
+
+/**
+ * Why the inbox is empty while offline. It must not say the account is empty:
+ * the device simply has no cache from the last sync.
+ */
+@Composable
+private fun OfflineEmpty(onRefresh: () -> Unit) {
+    val copy = offlineEmptyCopy()
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = copy.title,
+            style = MaterialTheme.typography.bodyLarge,
+            color = Ppipac.text,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = copy.body,
+            style = MaterialTheme.typography.bodyMedium,
+            color = Ppipac.muted,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = "Try again",
             style = MaterialTheme.typography.labelLarge,
             color = Ppipac.accent,
             modifier = Modifier.clickable(onClick = onRefresh),

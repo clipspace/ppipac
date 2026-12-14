@@ -1,0 +1,221 @@
+package dev.ppipac.spike.data
+
+import java.io.File
+
+/**
+ * The durable half of the message cache, translated from the persistence rules
+ * in `apps/mobile/lib/query.ts` and `lib/message-cache.ts`.
+ *
+ * The RN client dehydrates its react-query cache into key-value storage with a
+ * version, a save time and a 24 hour ceiling. This port has no `kv` store; the
+ * equivalent is one private file with the chats and the pages this device has
+ * already seen. The format is line/tab based and escaped so it can be decoded
+ * without pulling a JSON implementation into the JVM tests.
+ */
+
+data class CachedWorkspace(
+    val savedAt: Long,
+    /** The last inbox the device saw, newest first. */
+    val chats: List<Chat>,
+    /** Older history per chat, chronological (oldest first) like `UiState.messages`. */
+    val messages: Map<String, List<Message>> = emptyMap(),
+)
+
+/** A tiny seam so the cache policy can be tested without a real file. */
+interface CacheStore {
+    fun read(): String?
+    fun write(text: String)
+    fun clear()
+}
+
+/** The app's private file. A failed write is not a user-visible failure. */
+class CacheFile(private val file: File) : CacheStore {
+
+    override fun read(): String? = try {
+        if (file.exists()) file.readText() else null
+    } catch (_: Exception) {
+        null
+    }
+
+    override fun write(text: String) {
+        try {
+            file.parentFile?.mkdirs()
+            val temporary = File(file.parentFile, "${file.name}.tmp")
+            temporary.writeText(text)
+            if (!temporary.renameTo(file)) {
+                file.writeText(text)
+                temporary.delete()
+            }
+        } catch (_: Exception) {
+            // The cache is an optimisation, never a user-visible failure.
+        }
+    }
+
+    override fun clear() {
+        try {
+            file.delete()
+        } catch (_: Exception) {
+            // Ignore.
+        }
+    }
+}
+
+object MessageCache {
+
+    const val VERSION = 1
+    const val MAX_AGE_MS = 24L * 60 * 60 * 1000
+
+    private const val HEADER = "ppipac-cache"
+    private const val CHAT = "c"
+    private const val MESSAGE = "m"
+    private const val CHAT_FIELDS = 10
+    private const val MESSAGE_FIELDS = 11
+
+    /** Load and hydrate the previous cache. A corrupt file is disposable. */
+    fun load(store: CacheStore, now: Long): CachedWorkspace? {
+        val raw = store.read() ?: return null
+        val decoded = decode(raw, now)
+        if (decoded == null) store.clear()
+        return decoded
+    }
+
+    fun save(store: CacheStore, cache: CachedWorkspace) {
+        store.write(encode(cache))
+    }
+
+    /** `null` for a missing, too old, wrong-version or corrupt cache. */
+    fun decode(raw: String?, now: Long): CachedWorkspace? {
+        if (raw.isNullOrEmpty()) return null
+        val lines = raw.split('\n')
+        val header = lines.firstOrNull()?.split('\t') ?: return null
+        if (header.size != 3 || header[0] != HEADER) return null
+        if (header[1].toIntOrNull() != VERSION) return null
+        val savedAt = header[2].toLongOrNull() ?: return null
+        if (now - savedAt > MAX_AGE_MS) return null
+
+        val chats = ArrayList<Chat>()
+        val messages = LinkedHashMap<String, MutableList<Message>>()
+        for (line in lines.drop(1)) {
+            if (line.isEmpty()) continue
+            val fields = line.split('\t')
+            when (fields.firstOrNull()) {
+                CHAT -> decodeChat(fields)?.let { chats.add(it) }
+                MESSAGE -> decodeMessage(fields)?.let { (chatId, message) ->
+                    messages.getOrPut(chatId) { ArrayList() }.add(message)
+                }
+                else -> Unit
+            }
+        }
+        return CachedWorkspace(savedAt, chats, messages)
+    }
+
+    fun encode(cache: CachedWorkspace): String = buildString {
+        append(HEADER).append('\t').append(VERSION).append('\t').append(cache.savedAt).append('\n')
+        cache.chats.forEach { chat ->
+            append(CHAT)
+            appendField(chat.id)
+            appendField(chat.title)
+            appendField(chat.kind)
+            appendField(chat.unreadCount.toString())
+            appendField(chat.muted.toString())
+            appendField(chat.lastMessageAt.orEmpty())
+            appendField(chat.preview.orEmpty())
+            appendField(chat.lastMessageId.orEmpty())
+            appendField(chat.lastDirection.orEmpty())
+            append('\n')
+        }
+        cache.messages.forEach { (chatId, messages) ->
+            messages.forEach { message ->
+                append(MESSAGE)
+                appendField(chatId)
+                appendField(message.id)
+                appendField(message.senderId)
+                appendField(message.senderName.orEmpty())
+                appendField(message.direction)
+                appendField(message.kind)
+                appendField(message.text.orEmpty())
+                appendField(message.timestamp)
+                appendField(message.status)
+                appendField(message.deleted.toString())
+                append('\n')
+            }
+        }
+    }
+
+    private fun StringBuilder.appendField(value: String) {
+        append('\t').append(escape(value))
+    }
+
+    private fun decodeChat(fields: List<String>): Chat? {
+        if (fields.size != CHAT_FIELDS) return null
+        val unread = fields[4].toIntOrNull() ?: return null
+        val id = unescape(fields[1])
+        if (id.isEmpty()) return null
+        return Chat(
+            id = id,
+            title = unescape(fields[2]),
+            kind = unescape(fields[3]),
+            unreadCount = unread,
+            muted = fields[5] == "true",
+            lastMessageAt = unescape(fields[6]).ifEmpty { null },
+            preview = unescape(fields[7]).ifEmpty { null },
+            lastMessageId = unescape(fields[8]).ifEmpty { null },
+            lastDirection = unescape(fields[9]).ifEmpty { null },
+        )
+    }
+
+    private fun decodeMessage(fields: List<String>): Pair<String, Message>? {
+        if (fields.size != MESSAGE_FIELDS) return null
+        val chatId = unescape(fields[1])
+        val id = unescape(fields[2])
+        if (chatId.isEmpty() || id.isEmpty()) return null
+        return chatId to Message(
+            id = id,
+            chatId = chatId,
+            senderId = unescape(fields[3]),
+            senderName = unescape(fields[4]).ifEmpty { null },
+            direction = unescape(fields[5]),
+            kind = unescape(fields[6]),
+            // An empty string and an absent body render the same on every surface.
+            text = unescape(fields[7]).ifEmpty { null },
+            timestamp = unescape(fields[8]),
+            status = unescape(fields[9]),
+            deleted = fields[10] == "true",
+        )
+    }
+
+    private fun escape(value: String): String = buildString(value.length) {
+        value.forEach { char ->
+            when (char) {
+                '\\' -> append("\\\\")
+                '\t' -> append("\\t")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                else -> append(char)
+            }
+        }
+    }
+
+    private fun unescape(value: String): String {
+        if ('\\' !in value) return value
+        val out = StringBuilder(value.length)
+        var index = 0
+        while (index < value.length) {
+            val char = value[index]
+            if (char == '\\' && index + 1 < value.length) {
+                when (value[index + 1]) {
+                    't' -> out.append('\t')
+                    'n' -> out.append('\n')
+                    'r' -> out.append('\r')
+                    '\\' -> out.append('\\')
+                    else -> out.append(value[index + 1])
+                }
+                index += 2
+            } else {
+                out.append(char)
+                index += 1
+            }
+        }
+        return out.toString()
+    }
+}

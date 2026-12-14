@@ -1,0 +1,181 @@
+package dev.ppipac.spike
+
+import dev.ppipac.spike.data.CacheFile
+import dev.ppipac.spike.data.CacheStore
+import dev.ppipac.spike.data.CachedWorkspace
+import dev.ppipac.spike.data.Chat
+import dev.ppipac.spike.data.Message
+import dev.ppipac.spike.data.MessageCache
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+/** The version, age and escaping rules in `lib/query.ts` and `message-cache.ts`. */
+class MessageCacheTest {
+
+    @get:Rule
+    val folder = TemporaryFolder()
+
+    private val now = 1_766_000_000_000L
+
+    private fun chat(
+        id: String = "chat-1",
+        title: String = "Ada",
+        preview: String? = "hello",
+        lastMessageId: String? = "m-2",
+        lastDirection: String? = "incoming",
+    ) = Chat(
+        id = id,
+        title = title,
+        kind = "direct",
+        unreadCount = 2,
+        muted = false,
+        lastMessageAt = "2026-12-14T09:00:00Z",
+        preview = preview,
+        lastMessageId = lastMessageId,
+        lastDirection = lastDirection,
+    )
+
+    private fun message(
+        id: String = "m-1",
+        chatId: String = "chat-1",
+        text: String? = "hello",
+        status: String = "read",
+    ) = Message(
+        id = id,
+        chatId = chatId,
+        senderId = "u-1",
+        senderName = "Ada",
+        direction = "incoming",
+        kind = "text",
+        text = text,
+        timestamp = "2026-12-14T09:00:00Z",
+        status = status,
+        deleted = false,
+    )
+
+    @Test
+    fun roundTripsChatsAndMessages() {
+        val cache = CachedWorkspace(
+            savedAt = now,
+            chats = listOf(chat()),
+            messages = mapOf("chat-1" to listOf(message("m-1"), message("m-2"))),
+        )
+        val decoded = MessageCache.decode(MessageCache.encode(cache), now)
+        assertEquals(cache, decoded)
+    }
+
+    @Test
+    fun escapesTabsNewlinesBackslashesAndCarriageReturns() {
+        val nasty = "a\tb\nc\\d\re"
+        val cache = CachedWorkspace(
+            savedAt = now,
+            chats = listOf(chat(title = nasty)),
+            messages = mapOf(
+                "chat-1" to listOf(message(text = nasty), message(id = "m-2", text = null)),
+            ),
+        )
+        val decoded = MessageCache.decode(MessageCache.encode(cache), now)
+        assertNotNull(decoded)
+        assertEquals(nasty, decoded!!.chats.single().title)
+        assertEquals(nasty, decoded.messages.getValue("chat-1").first().text)
+        // An absent body is absent after the round trip, not an empty string.
+        assertNull(decoded.messages.getValue("chat-1")[1].text)
+    }
+
+    @Test
+    fun anEmptyWorkspaceRoundTrips() {
+        val cache = CachedWorkspace(savedAt = now, chats = emptyList(), messages = emptyMap())
+        val decoded = MessageCache.decode(MessageCache.encode(cache), now)
+        assertEquals(cache, decoded)
+    }
+
+    @Test
+    fun aDifferentVersionIsDropped() {
+        val raw = MessageCache.encode(CachedWorkspace(savedAt = now, chats = listOf(chat())))
+            .replaceFirst("\t1\t", "\t2\t")
+        assertNull(MessageCache.decode(raw, now))
+    }
+
+    @Test
+    fun aCacheOlderThanADayIsDropped() {
+        val cache = CachedWorkspace(savedAt = now - MessageCache.MAX_AGE_MS - 1, chats = listOf(chat()))
+        assertNull(MessageCache.decode(MessageCache.encode(cache), now))
+    }
+
+    @Test
+    fun aCacheExactlyOneDayOldIsStillUsable() {
+        val cache = CachedWorkspace(savedAt = now - MessageCache.MAX_AGE_MS, chats = listOf(chat()))
+        assertNotNull(MessageCache.decode(MessageCache.encode(cache), now))
+    }
+
+    @Test
+    fun garbageAndMalformedLinesAreTolerated() {
+        assertNull(MessageCache.decode(null, now))
+        assertNull(MessageCache.decode("", now))
+        assertNull(MessageCache.decode("not a cache", now))
+        assertNull(MessageCache.decode("ppipac-cache\t1\tnot-a-time", now))
+
+        val raw = "ppipac-cache\t1\t$now\n" +
+            "c\tonly-one-field\n" +
+            "m\tonly-one-field\n" +
+            "z\tunknown\n" +
+            MessageCache.encode(CachedWorkspace(savedAt = now, chats = listOf(chat()))).lineSequence()
+                .drop(1)
+                .joinToString("\n")
+        val decoded = MessageCache.decode(raw, now)
+        assertNotNull(decoded)
+        assertEquals(1, decoded!!.chats.size)
+        assertTrue(decoded.messages.isEmpty())
+    }
+
+    @Test
+    fun loadClearsACorruptStoreButKeepsAHealthyOne() {
+        val corrupt = MemoryStore("ppipac-cache\t1\tnot-a-time\nc\tnope\n")
+        assertNull(MessageCache.load(corrupt, now))
+        assertTrue(corrupt.cleared)
+
+        val healthy = MemoryStore(
+            MessageCache.encode(CachedWorkspace(savedAt = now, chats = listOf(chat()))),
+        )
+        assertNotNull(MessageCache.load(healthy, now))
+        assertFalse(healthy.cleared)
+    }
+
+    @Test
+    fun theFileStoreRoundTripsAndClears() {
+        val file = File(folder.root, "ppipac-query-cache.txt")
+        val store = CacheFile(file)
+        val cache = CachedWorkspace(savedAt = now, chats = listOf(chat()))
+
+        MessageCache.save(store, cache)
+        assertTrue(file.exists())
+        assertEquals(cache, MessageCache.load(store, now))
+
+        store.clear()
+        assertFalse(file.exists())
+        assertNull(MessageCache.load(store, now))
+    }
+
+    private class MemoryStore(private var raw: String?) : CacheStore {
+        var cleared = false
+            private set
+
+        override fun read(): String? = raw
+
+        override fun write(text: String) {
+            raw = text
+        }
+
+        override fun clear() {
+            cleared = true
+            raw = null
+        }
+    }
+}
