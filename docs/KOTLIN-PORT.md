@@ -60,7 +60,7 @@ marking, unread badges), the realtime socket, and vault unlock.
 | 2 | Unlock (vault) | `ported` · 873294a | `VaultCrypto.kt`, `POST /auth/unlock`; Argon2id → XChaCha20-Poly1305, tested against client-core vectors. |
 | 3 | Register | `not started` | `app/(auth)/register.tsx`; server `/auth/register` flow not wired. |
 | 4 | Inbox | `ported` · 873294a | `InboxScreen.kt`, `GET /bootstrap`; chat rows, unread badges, muted chip. Filters/accounts/search are separate rows. Rechecked against beta 5186234: the `chat-row.tsx` changes (group sender prefix, unread time tint, row frame) are variant-token gated and resolve to the ppipac dark values the port paints; a tap on the photo opens the viewer (row 46). |
-| 5 | Chat | `ported` · 873294a, 84066de, d50f4fb | `ChatScreen.kt`; message pages, send, ticks, day separators, bottom-anchored reverse list, IME insets. Follow rules re-synced to beta 5186234 in `ChatScroll.kt`: 48 dp tail slack, a send from the tail pins without moving, a send from up the history jumps to the newest row, and only a finger drag disarms the pin. Still open: appearance-variant bubble/row tokens (row 34) and `lib/bubble-meta.ts` last-line timestamp. |
+| 5 | Chat | `ported` · 873294a, 84066de, 62eada8 | `ChatScreen.kt`; message pages, send, ticks, day separators, bottom-anchored reverse list, IME insets. Follow rules re-synced to beta 5186234 in `ChatScroll.kt`: 48 dp tail slack, a send from the tail pins without moving, a send from up the history jumps to the newest row, and only a finger drag disarms the pin. Still open: appearance-variant bubble/row tokens (row 34) and `lib/bubble-meta.ts` last-line timestamp. |
 | 6 | Chat details | `not started` | `components/details-sheet.tsx` (members, media, mute/pin/archive actions). Beta 5186234/651bc87 add `components/member-sheet.tsx` for per-member actions. |
 | 7 | Message actions | `not started` | `components/message-actions-sheet.tsx`; long-press action surface absent. |
 | 8 | Settings | `not started` | `app/(app)/settings.tsx`; account, preferences, language, notifications, danger zone, backup. Beta 651bc87 splits the screen into `app/(app)/settings/[section].tsx` plus `components/settings/*` sections, indexed by `lib/settings-sections.ts`. |
@@ -226,7 +226,7 @@ got (or `—`). Build result is `unit+apk green` / `failed: <task>`.
 
 | Date | Beta sha | Slice | Commit | Build | Blocker |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-14 | 5186234 | chat: follow rules re-synced (row 5) | d50f4fb | unit+apk green | — |
+| 2026-12-14 | 5186234 | chat: follow rules re-synced (row 5) | 62eada8 | unit+apk green | — |
 | 2026-12-14 | 5186234 | intake only: 651bc87, 5186234 mapped | — | — | — |
 | — | — | — | — | — | — |
 
