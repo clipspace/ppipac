@@ -68,6 +68,11 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
 - Downloads: `/home/jachym/web/site/downloads`; the API serves the same
   folder at `/downloads/*` (`DOWNLOAD_DIR`), so self-update does not depend on
   Caddy. `/dl` redirects to `/downloads/ppipac-mobile-latest.apk`.
+- Desktop releases: `desktop-v0.1.0` on GitHub carries only
+  `linux-x86_64` (built locally, glibc 2.39). A `desktop-v*` tag builds
+  linux-x86_64 (ubuntu-22.04, glibc 2.35), linux-aarch64, macOS arm64/x86_64
+  and windows-x86_64 natively, and attaches the archives to that release. The
+  desktop app is not in the `/downloads` self-update flow.
 - `deploy/.env` is mode `0600`; never commit it.
 
 ## Useful docs
