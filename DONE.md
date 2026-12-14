@@ -6,6 +6,84 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.0: appearance variants, WhatsApp structure, gallery picker, photo viewer, honest polls, resumable updates (2026-12-14)
+
+Full matrix green on `beta`: server **228 passed + 1 ignored**, mobile **502
+across 38 files**, WhatsApp bridge **96 across 12**, chat bridge **112 across
+10**, web **209 across 19**, desktop **110**. Native release: **`versionCode`
+35 → 36**, **`runtimeVersion` `0.5.0` → `0.6.0`** (it is a literal in
+`app.json`, not a policy). The new APK ships `expo-media-library` and
+`expo-video-thumbnails` and the `READ_MEDIA_IMAGES` / `READ_MEDIA_VIDEO`
+permissions; **APK 35 devices are not offered the 0.6.0 JS** because their
+runtime version is `0.5.0` and the OTA manifest is served per runtime.
+
+- **Appearance is structural now, not just paint.** `lib/variant.ts` is one
+  flat object a component reads instead of testing `mode === "whatsapp"`; every
+  key has a ppipac default (bubble r16, 82 % width, pad 11/8/10, row 68 dp,
+  avatar 44 dp, chip 36 dp, composer 44/44) and a mode is a `Partial` merged
+  shallowly, so a mode that forgets a key renders ppipac, never a broken
+  hybrid. WhatsApp mode changes: bubble **r10, no tail** (the previous 4 pt
+  tail corner is `0`), padding **10/6/6**, **79 %** max width, line box **20**
+  (from 22), inline meta with `META_GUTTER` air, read ticks **`#53BDEB`**
+  (`MEASURED_READ_TICK`, literal from the shipped colour table — not the mode
+  accent), inbox row **77 dp** with a **49 dp** avatar, no dividers, sender
+  prefix on group rows, time painted in the accent while unread, **wordmark**
+  header instead of a search field, chips **32 dp**, composer **48 / 48**.
+  WhatsApp Night palette measured in 2.26.48.78: wall `#0A1014`, list
+  `#111B21`, incoming `#20272B`, outgoing `#144D37`, accent `#21C063`.
+- **Appearance settings have an index and subsections.** Mode, scheme and the
+  gallery are separate rows; `components/appearance-preview.tsx` shows four
+  live preview cards, one per mode, drawn from the same variant object the real
+  chat uses (it still hardcodes 10/8/11 bubble padding — see TODO).
+  `lib/scheme.ts` adds **System / Light / Dark** and every mode has a light
+  palette; the scheme is resolved once at bundle load, so the whole app
+  repaints together and a device theme flip lands on the next reload, not live.
+- **The chat scroll follows the newest message.** The list is inverted, so
+  `scrollToIndex(0)` is the bottom: sending while at the tail pins to the new
+  bubble, and only at the tail — reading history is never yanked. The composer
+  is docked *over* the list and its measured `onLayout` height (plus the
+  composer box's own banner/attachment strip) is the list's bottom padding
+  (`COMPOSER_TAIL = 8`, base 50), so nothing is guessed twice.
+- **Composer geometry comes from the variant:** one pill with attach and camera
+  inside, the round action button outside, WhatsApp-sized only in WhatsApp
+  mode. **Swipe-to-reply respects direction:** right in LTR, left in RTL; the
+  wrong side and a mostly-vertical drag never move the row or fire a reply.
+- **Gallery picker is in-app** (`app/(app)/picker.tsx`): 3-column newest-first
+  grid, numbered selection, album chooser, right-edge drag rail for fast
+  timeline scroll, permission state machine in `lib/media-picker.ts` and a
+  `MediaPicker` modal for the in-chat case. It resolves the composer's promise
+  with the same `UploadAsset[]` the system picker returned. **HD is omitted**:
+  `uploadAsset → api.uploadMedia` has no quality flag, and a button that cannot
+  change the file would lie.
+- **Photo viewer pinches, pans, double-taps** (`components/ui/zoomable-image.tsx`
+  over the worklet math in `lib/zoom.ts`, so the shipped gesture and the tested
+  gesture are one function). Save/Share is gated by `lib/media-actions.ts`:
+  before the one view is spent there is nothing to export; after it, export
+  follows `archive.keep_view_once`.
+- **Polls are honest about what they know.** Session-backed votes support
+  re-vote and cancel (single choice replaces, tapping the current one clears,
+  multi toggles; an empty ballot is a retraction that reaches WhatsApp), and a
+  tally the server did not fully see is `counts_partial: true` instead of a
+  confident number. The card says so. A poll with no message secret stays
+  **"Votes hidden"** — the vote is kept locally but cannot leave the server.
+- **Updates resume.** `lib/update-resume.ts` persists the byte offset keyed by
+  URL + `versionCode` + `sha256`, so a restart continues the same file and a
+  new build never appends into an old partial. Server `Range` support is what
+  makes it safe: `bytes=<offset>-` answers **206** with `Content-Range` and
+  `Accept-Ranges: bytes`; a server that ignored the header would hand back a
+  full `200` and the append would corrupt the APK — the client checks
+  `Accept-Ranges` first. The ring (`lib/update-ring.ts`) is clamped to 0..1 and
+  never prints `41.0 / 40.0 MB`.
+- **Server:** `Range` on `/downloads/*` (206/416, clamped, single-range only —
+  multi-range falls back to the whole file) and the view-once `?open=1` gate on
+  thumbnails, so a blurred preview costs no view and the deliberate tap does.
+  **Bridge:** poll updates handler, `counts_partial` for polls it cannot count,
+  empty-ballot retraction. Docs: `docs/WHATSAPP-REFERENCE.md`,
+  `docs/APPEARANCE-V2.md`, `docs/BEEPER-REFERENCE.md`.
+- **Honest limits in WhatsApp mode:** it is still colour-only for **links,
+  mentions, sender names, reactions, day chips, the FAB and the chat header**.
+  `"settings.rows"` is declared but no settings screen reads it yet.
+
 ### 0.5.1d: votes that reach WhatsApp, tight bubbles, view-once previews, settings index (2026-12-14, in the tree)
 
 Verified on `beta` with the full matrix green: server 227 passed + 1 ignored,

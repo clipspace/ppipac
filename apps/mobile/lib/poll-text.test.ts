@@ -3,9 +3,11 @@ import { describe, expect, it } from "vitest";
 
 import { SOURCE_META } from "./beta";
 import {
+  pollCountLabel,
   pollFooter,
   pollHint,
   pollPrompt,
+  pollTally,
   pollVoteAffordance,
 } from "./poll-text";
 import type { Poll } from "./types";
@@ -49,37 +51,81 @@ describe("poll copy", () => {
   });
 
   it("counts votes and agrees in the singular", () => {
-    expect(pollFooter(poll(), 0)).toBe("0 votes");
-    expect(pollFooter(poll(), 7)).toBe("7 votes");
-    expect(pollFooter(poll(), 1)).toBe("1 vote");
+    expect(pollFooter(poll(), pollTally(poll()))).toBe("0 votes");
+    const seven = poll({ totals: [{ option_id: "a", count: 7 }] });
+    expect(pollFooter(seven, pollTally(seven))).toBe("7 votes");
+    const one = poll({ totals: [{ option_id: "a", count: 1 }] });
+    expect(pollFooter(one, pollTally(one))).toBe("1 vote");
   });
 
   it("drops the expiry line when the poll never expires", () => {
-    expect(pollFooter(poll({ expires_at: null }), 3)).toBe("3 votes");
+    const three = poll({ totals: [{ option_id: "a", count: 3 }] });
+    expect(pollFooter(three, pollTally(three))).toBe("3 votes");
   });
 
   it("appends the closing time and the closed state", () => {
     const now = Date.parse("2026-12-13T12:00:00.000Z");
     const closes = new Date(now + 3 * 60 * 60 * 1000).toISOString();
-    expect(pollFooter(poll({ expires_at: closes }), 7, now)).toBe("7 votes · Closes in 3 h");
-    expect(pollFooter(poll({ expires_at: closes, closed: true }), 7, now)).toBe(
-      "7 votes · Closed",
-    );
+    const seven = poll({
+      expires_at: closes,
+      totals: [{ option_id: "a", count: 7 }],
+    });
+    expect(pollFooter(seven, pollTally(seven), now)).toBe("7 votes · Closes in 3 h");
+    const closed = poll({
+      expires_at: closes,
+      closed: true,
+      totals: [{ option_id: "a", count: 7 }],
+    });
+    expect(pollFooter(closed, pollTally(closed), now)).toBe("7 votes · Closed");
   });
 
   it("qualifies a partial native tally instead of claiming zero", () => {
-    const partial = poll({ native: true, counts_partial: true });
-    expect(pollFooter(partial, 0)).toBe("No votes seen · partial");
-    expect(pollFooter(partial, 7)).toBe("7 votes · partial");
-    expect(pollFooter(partial, 1)).toBe("1 vote · partial");
+    // A native poll whose bridge saw nothing: the count is unknown, not 0.
+    const unknown = poll({ native: true, counts_partial: true });
+    const hidden = pollTally(unknown);
+    expect(hidden.known).toBe(false);
+    expect(pollFooter(unknown, hidden)).toBe("Votes hidden");
+    expect(pollCountLabel(0, hidden)).toBe("–");
+    expect(pollFooter(unknown, hidden)).not.toContain("0");
+
+    // Ballots were seen, so the numbers are a lower bound and stay readable.
+    const seen = poll({
+      native: true,
+      counts_partial: true,
+      totals: [
+        { option_id: "a", count: 7 },
+        { option_id: "b", count: 2 },
+      ],
+    });
+    const lower = pollTally(seen);
+    expect(lower.known).toBe(true);
+    expect(pollFooter(seen, lower)).toBe("9 votes · partial");
+    expect(pollCountLabel(7, lower)).toBe("7");
+
     // The closed/expiry state still comes last.
     const now = Date.parse("2026-12-13T12:00:00.000Z");
     const closes = new Date(now + 3 * 60 * 60 * 1000).toISOString();
-    expect(
-      pollFooter(poll({ native: true, counts_partial: true, expires_at: closes }), 7, now),
-    ).toBe("7 votes · partial · Closes in 3 h");
-    // A complete tally keeps the confident count.
-    expect(pollFooter(poll({ native: true, counts_partial: false }), 0)).toBe("0 votes");
+    const closing = poll({
+      native: true,
+      counts_partial: true,
+      expires_at: closes,
+      totals: [{ option_id: "a", count: 7 }],
+    });
+    expect(pollFooter(closing, pollTally(closing), now)).toBe(
+      "7 votes · partial · Closes in 3 h",
+    );
+
+    // A complete tally keeps the confident count, including a real zero.
+    const empty = poll({ native: true, counts_partial: false });
+    expect(pollTally(empty).known).toBe(true);
+    expect(pollFooter(empty, pollTally(empty))).toBe("0 votes");
+    expect(pollCountLabel(0, pollTally(empty))).toBe("0");
+  });
+
+  it("treats a local zero as a real count", () => {
+    const local = poll();
+    expect(pollTally(local)).toMatchObject({ known: true, partial: false, total: 0 });
+    expect(pollFooter(local, pollTally(local))).toBe("0 votes");
   });
 
   it("settles the ballot after this account voted", () => {
@@ -135,6 +181,26 @@ describe("poll copy", () => {
     expect(pollVoteAffordance(poll({ native: true }), WHATSAPP, "u1", "whatsapp")).toBe(
       "vote",
     );
+  });
+
+  it("keeps a settled ballot tappable, because a vote can move or be taken back", () => {
+    expect(
+      pollVoteAffordance(
+        poll({ native: true, votes: MY_VOTE }),
+        WHATSAPP,
+        "u1",
+        "whatsapp",
+      ),
+    ).toBe("settled");
+    // The card only makes it read-only when the poll itself refuses votes.
+    expect(
+      pollVoteAffordance(
+        poll({ native: true, votes: MY_VOTE, closed: true }),
+        WHATSAPP,
+        "u1",
+        "whatsapp",
+      ),
+    ).toBe("read_only");
   });
 
   it("notes a past vote and explains an open read-only ballot", () => {

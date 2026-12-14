@@ -6726,7 +6726,7 @@ async fn handle_poll_event(
 /// A native tally is anonymous on the wire: the bridge counts encrypted
 /// ballots and reports totals only, so the incoming payload never carries this
 /// instance's own vote. Keep the locally recorded ballot (the UI shows the
-/// choice and refuses a second vote) while taking whatever the network knows
+/// choice, and a re-vote replaces it) while taking whatever the network knows
 /// about the counts and the poll body.
 fn merge_native_poll(existing: Option<&Poll>, incoming: Poll) -> Poll {
     match existing {
@@ -12524,7 +12524,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["totals"].as_array().expect("totals").len(), 2);
 
-        // Duplicate vote -> already_voted.
+        // A re-vote replaces the ballot; it is not a second vote.
         let (status, body) = server
             .json(json_request(
                 Method::POST,
@@ -12533,8 +12533,36 @@ mod tests {
                 Some(&token),
             ))
             .await;
-        assert_eq!(status, StatusCode::CONFLICT, "{body}");
-        assert_eq!(body["error"]["code"], "already_voted");
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["totals"][0]["count"], 0, "{body}");
+        assert_eq!(body["totals"][1]["count"], 1, "{body}");
+        assert_eq!(body["votes"].as_array().expect("votes").len(), 1, "{body}");
+
+        // An empty ballot is a retraction: no vote, zero totals, still open.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{message_id}/vote"),
+                &json!({"option_ids": []}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["totals"][0]["count"], 0, "{body}");
+        assert_eq!(body["totals"][1]["count"], 0, "{body}");
+        assert!(body["votes"].as_array().expect("votes").is_empty(), "{body}");
+
+        // An unknown option is still invalid, even as a change.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{message_id}/vote"),
+                &json!({"option_ids": ["nope"]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], "bad_request");
 
         // Close then vote -> poll_closed.
         let (status, body) = server
@@ -13035,6 +13063,125 @@ mod tests {
         let broadcast = broadcast.expect("poll.updated broadcast");
         assert_eq!(broadcast["data"]["poll"]["totals"][0]["count"], 4);
         assert_eq!(broadcast["data"]["poll"]["totals"][1]["count"], 2);
+    }
+
+    /// A native poll whose tally this bridge could not count must be stored as
+    /// *unknown*, and `counts_partial` is the whole representation: zero totals
+    /// with the flag mean "we saw nothing", zero totals without it mean "nobody
+    /// voted". That is why no nullable count was added — the existing flag
+    /// already carries the distinction.
+    #[tokio::test]
+    async fn native_poll_unknown_tally_is_not_stored_as_a_confident_zero() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "wa-unknown").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("1203630@g.us".to_owned()),
+                title: "Lunch".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+
+        let poll = Poll {
+            id: Uuid::new_v4(),
+            question: "Lunch?".to_owned(),
+            options: vec![
+                PollOption {
+                    id: "a".to_owned(),
+                    text: "Pizza".to_owned(),
+                },
+                PollOption {
+                    id: "b".to_owned(),
+                    text: "Sushi".to_owned(),
+                },
+            ],
+            multiple: false,
+            anonymous: true,
+            expires_at: None,
+            closed: false,
+            native: true,
+            counts_partial: false,
+            votes: Vec::new(),
+            totals: Vec::new(),
+        };
+        let message = storage
+            .insert_message(NewMessage {
+                id: None,
+                chat_id: chat.id,
+                remote_id: Some("wa-poll-unknown".to_owned()),
+                sender_id: Some("15550001111@s.whatsapp.net".to_owned()),
+                sender_name: Some("Anna".to_owned()),
+                direction: Direction::Incoming,
+                kind: MessageKind::Poll,
+                text: Some("Lunch?".to_owned()),
+                media_id: None,
+                timestamp: now(),
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Delivered,
+                raw_metadata: None,
+                poll: Some(poll.clone()),
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("message");
+
+        // History imported the poll, but WhatsApp never sent this device the
+        // ballots: the bridge reports zero totals *and* the partial flag.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "poll_update",
+                user.id,
+                "evt-poll-unknown",
+                json!({
+                    "chat_remote_id": "1203630@g.us",
+                    "message_remote_id": "wa-poll-unknown",
+                    "poll": {
+                        "id": poll.id,
+                        "question": "Lunch?",
+                        "options": [
+                            {"id": "a", "text": "Pizza"},
+                            {"id": "b", "text": "Sushi"},
+                        ],
+                        "multiple": false,
+                        "anonymous": true,
+                        "expires_at": null,
+                        "closed": false,
+                        "native": true,
+                        "counts_partial": true,
+                        "votes": [],
+                        "totals": [
+                            {"option_id": "a", "count": 0},
+                            {"option_id": "b", "count": 0},
+                        ],
+                    },
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/messages/{}/poll", message.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["counts_partial"], true,
+            "an uncounted tally must stay marked: {body}"
+        );
+        assert_eq!(body["totals"][0]["count"], 0, "{body}");
+        assert_eq!(body["totals"][1]["count"], 0, "{body}");
     }
 
     #[tokio::test]

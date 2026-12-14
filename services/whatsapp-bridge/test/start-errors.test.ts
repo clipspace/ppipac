@@ -219,11 +219,31 @@ describe("start credential handling", () => {
     });
     expect(vote.statusCode).toBe(200);
     expect(vote.json()).toEqual({ status: "ok" });
+
+    // An empty ballot is a retraction, and it reaches the adapter unchanged.
+    const remove = await app.inject({
+      method: "POST",
+      url: `/sessions/${USER_ID}/messages/vote`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: {
+        remote_id: "1203630@g.us",
+        message_remote_id: "wa-poll-1",
+        option_ids: [],
+      },
+    });
+    expect(remove.statusCode).toBe(200);
+
     expect(seen).toEqual([
       {
         remote_id: "1203630@g.us",
         message_remote_id: "wa-poll-1",
         option_ids: ["opt-2"],
+        poll_id: null,
+      },
+      {
+        remote_id: "1203630@g.us",
+        message_remote_id: "wa-poll-1",
+        option_ids: [],
         poll_id: null,
       },
     ]);
@@ -236,7 +256,7 @@ describe("start credential handling", () => {
       {
         remote_id: "1203630@g.us",
         message_remote_id: "wa-poll-1",
-        option_ids: [],
+        option_ids: [""],
       },
       {
         remote_id: "1203630@g.us",

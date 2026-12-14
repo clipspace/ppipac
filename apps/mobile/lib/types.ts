@@ -137,6 +137,9 @@ export interface Poll {
    * Present on native polls whose tally is only what this device has seen
    * (history was decrypted, but votes cast while the bridge was offline are
    * gone). Absent or false means the totals are complete.
+   *
+   * With every count at zero this flag means the tally is *unknown*, not "no
+   * votes": render a dash / "Votes hidden" rather than a number.
    */
   counts_partial?: boolean;
   votes: PollVote[];

@@ -6,16 +6,17 @@ import type { Capabilities, ChatSource, Poll } from "@/lib/types";
 import {
   canClosePoll,
   pollPercent,
-  pollTotals,
-  pollVoteCount,
   selectedPollOptions,
   votersForOption,
 } from "@/lib/beta";
 import { voteErrorMessage } from "@/lib/poll-error";
+import { ballotToSend, nextPollBallot, sameBallot } from "@/lib/poll-select";
 import {
+  pollCountLabel,
   pollFooter,
   pollHint,
   pollPrompt,
+  pollTally,
   pollVoteAffordance,
 } from "@/lib/poll-text";
 import { isOfflineNotice } from "@/lib/offline";
@@ -55,11 +56,12 @@ export function PollCard({
     setSelected(mine);
   }, [mine.join(",")]);
 
-  const totals = pollTotals(poll);
-  const totalVotes = pollVoteCount(poll);
-  // One of three looks: an offer to vote, a settled ballot, or results only.
+  const tally = pollTally(poll);
+  const totalVotes = tally.total;
+  // One of three looks: an offer to vote, a settled ballot that can still be
+  // changed or taken back, or results only.
   const affordance = pollVoteAffordance(poll, capabilities, userId, source);
-  const acceptingVotes = affordance === "vote";
+  const acceptingVotes = affordance !== "read_only";
   const settled = affordance === "settled";
   const canClose = canClosePoll(poll, capabilities, isMine);
   const hint = pollHint(poll, affordance);
@@ -67,14 +69,18 @@ export function PollCard({
   // A native single-choice poll is one tap, like the network's own app. The
   // others keep an explicit submit so a multi-select can be finished.
   const instant = acceptingVotes && poll.native && !poll.multiple;
+  const changed = !sameBallot(selected, mine);
+  const removing = mine.length > 0 && selected.length === 0;
 
   async function cast(optionIds: string[], previous: string[]) {
-    if (!acceptingVotes || submitting || optionIds.length === 0) return;
+    if (!acceptingVotes || submitting) return;
     setError(null);
     setPending(true);
     try {
       await onVote(optionIds);
     } catch (cause) {
+      // Put the previous ballot back so the card never shows a selection the
+      // server refused, then explain the reason inline.
       setSelected(previous);
       setError(voteErrorMessage(cause));
     } finally {
@@ -85,17 +91,16 @@ export function PollCard({
   function press(optionId: string) {
     if (!acceptingVotes || submitting) return;
     if (!instant) {
-      setSelected((current) => {
-        if (!poll.multiple) return current.includes(optionId) ? [] : [optionId];
-        return current.includes(optionId)
-          ? current.filter((id) => id !== optionId)
-          : [...current, optionId];
-      });
+      setSelected((current) => nextPollBallot(poll, current, optionId));
       return;
     }
+    // A ballot is a replacement, not an addition, so the tap sends the whole
+    // new selection — and an empty one when the current option is tapped again.
+    const next = ballotToSend(poll, selected, optionId, submitting);
+    if (next === null) return;
     const previous = selected;
-    setSelected([optionId]);
-    void cast([optionId], previous);
+    setSelected(next);
+    void cast(next, previous);
   }
 
   return (
@@ -112,8 +117,8 @@ export function PollCard({
 
       <View style={styles.options}>
         {poll.options.map((option) => {
-          const count = totals.find((total) => total.option_id === option.id)?.count ?? 0;
-          const percent = pollPercent(count, totalVotes);
+          const count = tally.counts.find((total) => total.option_id === option.id)?.count ?? 0;
+          const percent = tally.known ? pollPercent(count, totalVotes) : 0;
           const checked = selected.includes(option.id);
           const voters = votersForOption(poll, option.id);
           return (
@@ -123,9 +128,20 @@ export function PollCard({
               disabled={!acceptingVotes || submitting}
               accessibilityRole={poll.multiple ? "checkbox" : "radio"}
               accessibilityState={{ checked, disabled: !acceptingVotes || submitting }}
-              accessibilityLabel={`${option.text}. ${count} votes.${
-                checked ? (settled ? " Your vote." : " Selected.") : ""
+              accessibilityLabel={`${option.text}. ${
+                tally.known ? `${count} ${count === 1 ? "vote" : "votes"}` : "votes hidden"
+              }.${
+                checked
+                  ? acceptingVotes
+                    ? " Your vote, double tap to change or remove it."
+                    : " Your vote."
+                  : ""
               }`}
+              accessibilityHint={
+                acceptingVotes
+                  ? "Double tap to vote. Double tap the option you chose to take the vote back."
+                  : undefined
+              }
               style={({ pressed }) => [
                 styles.option,
                 pressed && acceptingVotes ? { opacity: 0.75 } : null,
@@ -139,24 +155,16 @@ export function PollCard({
                   style={[
                     styles.check,
                     poll.multiple ? styles.checkSquare : styles.checkRound,
-                    affordance === "vote" ? styles.checkActive : null,
-                    settled ? styles.checkSettled : null,
+                    acceptingVotes ? styles.checkActive : null,
                     affordance === "read_only" ? styles.checkReadOnly : null,
                     checked && acceptingVotes ? styles.checkOnActive : null,
-                    checked && settled ? styles.checkOnSettled : null,
                   ]}
                 >
                   {checked ? (
                     <Icon
                       name="check"
                       size={10}
-                      color={
-                        acceptingVotes
-                          ? colors.accentInk
-                          : settled
-                            ? colors.ground
-                            : colors.muted
-                      }
+                      color={acceptingVotes ? colors.accentInk : colors.muted}
                     />
                   ) : null}
                 </View>
@@ -169,11 +177,11 @@ export function PollCard({
                   {option.text}
                 </AppText>
                 <AppText variant="micro" color={colors.muted}>
-                  {count}
-                  {totalVotes > 0 ? ` · ${percent}%` : ""}
+                  {pollCountLabel(count, tally)}
+                  {tally.known && totalVotes > 0 ? ` · ${percent}%` : ""}
                 </AppText>
               </View>
-              {settled && checked ? (
+              {checked && settled ? (
                 <AppText variant="micro" color={colors.mutedStrong} style={styles.yourVote}>
                   Your vote
                 </AppText>
@@ -195,7 +203,7 @@ export function PollCard({
 
       <View style={styles.footer}>
         <AppText variant="micro" color={colors.muted}>
-          {pollFooter(poll, totalVotes)}
+          {pollFooter(poll, tally)}
         </AppText>
         {submitting ? (
           <AppText variant="micro" color={colors.muted}>
@@ -217,15 +225,15 @@ export function PollCard({
         </AppText>
       ) : null}
 
-      {acceptingVotes && !instant && selected.length > 0 ? (
+      {acceptingVotes && !instant && changed ? (
         <TextButton
           color={colors.ink}
           disabled={submitting}
           style={styles.action}
-          onPress={() => void cast(selected, selected)}
-          accessibilityLabel="Vote"
+          onPress={() => void cast(selected, mine)}
+          accessibilityLabel={removing ? "Remove vote" : "Vote"}
         >
-          {submitting ? "Saving…" : "Vote"}
+          {submitting ? "Saving…" : removing ? "Remove vote" : "Vote"}
         </TextButton>
       ) : null}
 
@@ -287,12 +295,8 @@ const styles = StyleSheet.create({
   // Open: the accent ring is the invitation, and the fill is the tick.
   checkActive: { borderWidth: 1.5, borderColor: colors.accent },
   checkOnActive: { backgroundColor: colors.accent, borderColor: colors.accent },
-  // Settled: the same tick in neutral ink — history, not a control.
-  checkSettled: { borderColor: colors.muted },
-  checkOnSettled: {
-    backgroundColor: colors.mutedStrong,
-    borderColor: colors.mutedStrong,
-  },
+  // A settled ballot is still a control (a tap moves or clears it), so it keeps
+  // the same tick; the "Your vote" label is what says the tap already counts.
   // Results only: hollow and muted, never an empty accent ring.
   checkReadOnly: { borderColor: colors.ruleStrong },
   yourVote: { paddingLeft: 23 },

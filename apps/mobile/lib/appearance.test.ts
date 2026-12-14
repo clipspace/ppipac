@@ -216,51 +216,48 @@ describe("appearance persistence", () => {
 });
 
 describe("bubble geometry", () => {
-  function geometry(): string[] {
-    return APPEARANCES.map(
-      (mode) =>
-        `${mode.bubble.bubbleRadius}/${mode.bubble.tailRadius}/${mode.bubble.padX}/${mode.bubble.padY}`,
-    );
-  }
-
-  it("matches the measured radii", () => {
+  it("matches the measured radii and insets", () => {
+    // WhatsApp 2.26.48.78: ~10 dp corners, no tail, 10 dp sides, 6/6 vertical.
     expect(appearanceById("whatsapp").bubble).toMatchObject({
-      bubbleRadius: 7.5,
+      bubbleRadius: 10,
       tailRadius: 0,
-      padX: 9,
+      padX: 10,
       padY: 6,
+      padBottom: 6,
     });
-    expect(appearanceById("beeper").bubble).toMatchObject({
-      bubbleRadius: 18,
-      tailRadius: 0,
-      padX: 14,
-      padY: 9,
-    });
-    expect(appearanceById("instagram").bubble).toMatchObject({
-      bubbleRadius: 18,
-      tailRadius: 0,
-      padX: 14,
-      padY: 8,
-    });
+    // The imitations declare the box this app already drew for them (11/8/10);
+    // their sampled 14/9 and 14/8 are a separate, measured repaint.
+    for (const id of ["beeper", "instagram"] as const) {
+      expect(appearanceById(id).bubble, id).toMatchObject({
+        bubbleRadius: 18,
+        tailRadius: 0,
+        padX: 11,
+        padY: 8,
+        padBottom: 10,
+      });
+    }
     expect(appearanceById("ppipac").bubble).toMatchObject({
       bubbleRadius: 16,
       tailRadius: 4,
-      padX: 12,
-      padY: 7,
+      padX: 11,
+      padY: 8,
+      padBottom: 10,
     });
   });
 
-  it("keeps the four geometries distinct and the tail honest", () => {
-    const shapes = geometry();
-    expect(new Set(shapes).size).toBe(shapes.length);
+  it("keeps the radii distinct and the tail honest", () => {
+    // Radius separates the modes: WhatsApp 10, ppipac 16, the two rounded
+    // imitations 18. Beeper and Instagram share a box and differ in paint.
+    expect(APPEARANCES.map((mode) => mode.bubble.bubbleRadius)).toEqual([
+      16, 18, 10, 18,
+    ]);
     // Only ppipac draws a tail corner; the imitation modes square it off.
     expect(APPEARANCES.filter((mode) => mode.bubble.tailRadius > 0)).toHaveLength(1);
     expect(appearanceById("ppipac").bubble.tailRadius).toBe(4);
   });
 
-  it("floats timestamps only in the imitation modes", () => {
-    expect(appearanceById("ppipac").bubble.timestamp).toBe("stacked");
-    for (const mode of APPEARANCES.filter((entry) => entry.id !== "ppipac")) {
+  it("puts the timestamp on the last text line in every mode", () => {
+    for (const mode of APPEARANCES) {
       expect(mode.bubble.timestamp, mode.id).toBe("inline");
     }
   });
@@ -312,14 +309,15 @@ describe("bubble ink", () => {
   it("gives ppipac the palette ink and the imitations their own", () => {
     const moss = paletteById("moss").colors;
     const derived = bubbleTokensFor("ppipac", paletteById("moss"));
-    expect(derived.incomingColor).toBe(moss.bubbleIn);
+    // The incoming fill is the raised surface, which is what the bubble has
+    // always painted; `bubbleIn` stays the composer/tint role.
+    expect(derived.incomingColor).toBe(moss.raised);
     expect(derived.outgoingColor).toBe(moss.bubbleOut);
     expect(derived.incomingText).toBe(moss.bubbleInText);
     expect(derived.chipColor).toBe(moss.raised);
 
-    const whatsapp = paletteById("whatsapp-night").colors;
-    expect(bubbleTokensFor("whatsapp", paletteById("whatsapp-night")).outgoingColor).toBe("#005C4B");
-    expect(bubbleTokensFor("whatsapp", paletteById("moss")).outgoingColor).toBe("#005C4B");
+    expect(bubbleTokensFor("whatsapp", paletteById("whatsapp-night")).outgoingColor).toBe("#144D37");
+    expect(bubbleTokensFor("whatsapp", paletteById("moss")).outgoingColor).toBe("#144D37");
 
     // Nothing is hardcoded to the old brass palette any more.
     expect(bubbleTokensFor("ppipac", paletteById("moss")).chipColor).not.toBe("#D9A44114");
@@ -387,10 +385,10 @@ describe("palettes the modes need", () => {
     expect(day.bubbleIn).toBe("#FFFFFF");
     expect(day.bubbleOut).toBe("#D9FDD3");
     expect(day.accent).toBe("#25D366");
-    expect(night.wall).toBe("#0B141A");
-    expect(night.bubbleIn).toBe("#202C33");
-    expect(night.bubbleOut).toBe("#005C4B");
-    expect(night.accent).toBe("#00A884");
+    expect(night.wall).toBe("#0A1014");
+    expect(night.bubbleIn).toBe("#20272B");
+    expect(night.bubbleOut).toBe("#144D37");
+    expect(night.accent).toBe("#21C063");
 
     const beeper = paletteById("beeper").colors;
     expect(beeper.ground).toBe("#1F1F1F");

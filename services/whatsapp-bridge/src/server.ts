@@ -446,8 +446,10 @@ function parseReactRequest(body: unknown): ReactRequest {
 function parseVoteRequest(body: unknown): VoteRequest {
   const record = requireRecord(body);
   const rawIds = record["option_ids"];
-  if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > 10) {
-    throw new BadRequestError("option_ids must contain 1-10 strings");
+  // An empty list is a retraction: WhatsApp lets a voter take their choice
+  // back, and the wire format for it is a ballot with no selected options.
+  if (!Array.isArray(rawIds) || rawIds.length > 10) {
+    throw new BadRequestError("option_ids must contain 0-10 strings");
   }
   const optionIds = rawIds.map((value) => {
     if (typeof value !== "string" || value.length === 0 || value.length > 128) {

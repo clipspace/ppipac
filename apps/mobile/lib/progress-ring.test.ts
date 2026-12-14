@@ -14,6 +14,7 @@ import {
   progressPath,
   quantiseWave,
   ringPaths,
+  ringRadius,
   taperEnvelope,
   trackPath,
   waveAmplitude,
@@ -278,6 +279,54 @@ describe("trackPath", () => {
   it("disappears once the active arc covers the ring", () => {
     expect(trackPath({ ...GEOMETRY, sweep: 1 })).toBe("");
     expect(trackPath({ ...GEOMETRY, sweep: 0.99 })).toBe("");
+  });
+});
+
+describe("ringRadius", () => {
+  it("keeps the wave and the stroke inside the box", () => {
+    for (const size of [120, 180, 240, 300, 420]) {
+      for (const stroke of [4, 10, 16]) {
+        const radius = ringRadius(size, stroke);
+        const centre = size / 2;
+        const peak = waveAmplitude(stroke, 1);
+        // Analytic bound: the furthest a crest's outer edge can reach.
+        expect(radius + peak + stroke / 2).toBeLessThanOrEqual(centre + 1e-9);
+        // And the drawn geometry agrees, at a fraction past the taper.
+        const { progress, track } = ringPaths({
+          cx: centre,
+          cy: centre,
+          radius,
+          stroke,
+          fraction: 0.62,
+          phase: 0.3,
+          wavelength: size * M3_WAVE.wavelengthRatio,
+        });
+        const worst =
+          Math.max(...radii(progress, centre, centre), ...radii(track, centre, centre)) +
+          stroke / 2;
+        expect(worst).toBeLessThanOrEqual(centre + 0.05);
+      }
+    }
+  });
+
+  it("does not change with the amplitude, so the ring never resizes", () => {
+    // Reduced motion zeroes the amplitude; the radius must not follow it.
+    const radius = ringRadius(300, 10);
+    expect(radius).toBe(300 / 2 - 10 / 2 - waveAmplitude(10, 1));
+    expect(radius).toBeGreaterThan(0);
+  });
+
+  it("stays positive for nonsense input", () => {
+    for (const [size, stroke] of [
+      [0, 0],
+      [Number.NaN, 10],
+      [100, Number.NaN],
+      [10, 400],
+    ] as const) {
+      const radius = ringRadius(size, stroke);
+      expect(Number.isFinite(radius)).toBe(true);
+      expect(radius).toBeGreaterThan(0);
+    }
   });
 });
 

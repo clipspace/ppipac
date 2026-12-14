@@ -13,8 +13,10 @@
  * reads both once at module load, before `colors` is built, so a reload
  * repaints everything. `ppipac` keeps the palette the user picked.
  *
- * Persistence mirrors `palettes.ts` exactly, but in its own file: a mode write
- * must never clobber `ppipac-palette.txt`.
+ * Persistence mirrors `palettes.ts` exactly, but in its own files: a mode write
+ * must never clobber `ppipac-palette.txt`, and the device scheme preference
+ * sits in a third file for the same reason. Neither is a server preference —
+ * both are display choices stored on this device only.
  */
 
 import { File, Paths } from "expo-file-system";
@@ -28,6 +30,11 @@ import {
   type PaletteId,
   type PaletteScheme,
 } from "./palettes";
+import {
+  parseSchemePreference,
+  schemePalette,
+  type SchemePreference,
+} from "./scheme";
 
 export type AppearanceMode = "ppipac" | "beeper" | "whatsapp" | "instagram";
 
@@ -37,6 +44,11 @@ export interface BubbleTokens {
   tailRadius: number;
   padX: number;
   padY: number;
+  /**
+   * Bottom inset. WhatsApp and ppipac draw different ones (`10/6/6` in the
+   * measured app, `11/8/10` here), so one `padY` was never enough.
+   */
+  padBottom: number;
   incomingColor: string;
   outgoingColor: string;
   incomingText: string;
@@ -52,7 +64,10 @@ export interface BubbleTokens {
   chipColor: string;
   chipText: string;
   wallColor: string;
-  /** Imitation modes float the time in the last line; ppipac stacks it. */
+  /**
+   * Where the timestamp prefers to sit. `inline` means "on the last text line
+   * when it fits"; the measurement itself always decides (see `bubble-meta.ts`).
+   */
   timestamp: "inline" | "stacked";
 }
 
@@ -67,6 +82,11 @@ export interface ChromeTokens {
   composerRadius: number;
   sendColor: string;
   sendInk: string;
+  /** Inbox filter chip: resting fill and ink, then the selected pair. */
+  chipColor: string;
+  chipInk: string;
+  chipActive: string;
+  chipActiveInk: string;
 }
 
 export interface AppearanceModeDefinition {
@@ -74,8 +94,14 @@ export interface AppearanceModeDefinition {
   name: string;
   note: string;
   scheme: PaletteScheme;
-  /** Palette painted when the mode is chosen. */
+  /** Palette painted when the mode is chosen, in the mode's own scheme. */
   paletteId: PaletteId;
+  /**
+   * The measured light palette, when one exists (WhatsApp Day, Instagram Day).
+   * Modes without it get their light block derived from `paletteId` by
+   * `schemePalette`; no mode ignores a Light choice.
+   */
+  lightPaletteId?: PaletteId;
   /**
    * `ppipac` derives all ink from the active palette; the imitation modes pin
    * their measured values because the palette cannot express per-bubble ink.
@@ -86,39 +112,49 @@ export interface AppearanceModeDefinition {
 }
 
 /**
- * Geometry and radii: WhatsApp 7.5 / 9 / 6 was read from the shipped WhatsApp
- * Web stylesheet and the desktop client; Instagram DM 18 / 14 / 8 and Beeper
- * 18 / 14 / 9 are approximations — Instagram is closed source and Beeper's
- * client is not published (`github.com/beeper/desktop` and `beeper/web` 404),
- * so only the wall, bubble grey and accent blue named in the brief are used,
- * not any asset. ppipac keeps the one 4 pt tail corner the theme always had.
+ * Geometry and radii: WhatsApp 10 / 10 / 6 / 6 is measured from 2.26.48.78
+ * (`docs/WHATSAPP-REFERENCE.md` §5–7: ~10 dp corners, no tail, padX ≈10, 6/6
+ * vertical, 79 % max width). Its dark palette is the 2026 one — `#0A1014` wall,
+ * `#20272B` incoming, `#144D37` outgoing, `#21C063` accent — not the 2021
+ * `#0B141A/#202C33/#005C4B/#00A884` set, none of which occurs in that build.
+ *
+ * Beeper and Instagram declare the geometry this repo actually drew for them
+ * (11 / 8 / 10, the same as ppipac) because this pass wires padding through:
+ * their sampled 14/9 and 14/8 live in `docs/` and raising them is a deliberate
+ * next-pass decision, not a side effect of the token path.
+ *
+ * ppipac keeps the one 4 pt tail corner the theme always had.
  */
 export const APPEARANCES: AppearanceModeDefinition[] = [
   {
     id: "ppipac",
     name: "ppipac",
-    note: "Your palette: warm ground, one signal colour, stacked timestamps",
+    note: "Your palette: warm ground, one signal colour, inline timestamps",
     scheme: "dark",
     paletteId: "graphite",
     inkFromPalette: true,
     bubble: {
       bubbleRadius: 16,
       tailRadius: 4,
-      padX: 12,
-      padY: 7,
-      incomingColor: "#1F1D1A",
+      padX: 11,
+      padY: 8,
+      padBottom: 10,
+      incomingColor: "#26231F",
       outgoingColor: "#37302A",
       incomingText: "#F2EDE4",
       outgoingText: "#F2EDE4",
       incomingLink: "#D9A441",
       outgoingLink: "#D9A441",
-      incomingMeta: "#BDB6AA",
-      outgoingMeta: "#BDB6AA",
+      incomingMeta: "#A29C92",
+      outgoingMeta: "#A29C92",
       senderNameColor: "#D9A441",
       chipColor: "#26231F",
       chipText: "#BDB6AA",
       wallColor: "#141312",
-      timestamp: "stacked",
+      /* ppipac has always drawn the time on the last line when it fits; the old
+       * `stacked` value was never honoured and wiring it would repaint every
+       * bubble, so the token now records what the screen does. */
+      timestamp: "inline",
     },
     chrome: {
       scheme: "dark",
@@ -130,6 +166,10 @@ export const APPEARANCES: AppearanceModeDefinition[] = [
       composerRadius: 22,
       sendColor: "#D9A441",
       sendInk: "#171512",
+      chipColor: "#0E0D0C",
+      chipInk: "#A29C92",
+      chipActive: "#D9A441",
+      chipActiveInk: "#141312",
     },
   },
   {
@@ -142,8 +182,9 @@ export const APPEARANCES: AppearanceModeDefinition[] = [
     bubble: {
       bubbleRadius: 18,
       tailRadius: 0,
-      padX: 14,
-      padY: 9,
+      padX: 11,
+      padY: 8,
+      padBottom: 10,
       incomingColor: "#2E2E2E",
       outgoingColor: "#1B6FC0",
       incomingText: "#E7E7E7",
@@ -161,52 +202,68 @@ export const APPEARANCES: AppearanceModeDefinition[] = [
     chrome: {
       scheme: "dark",
       listColor: "#1F1F1F",
-      listPressed: "#2A2A2A",
+      listPressed: "#2E2E2E",
       unreadBadge: "#1E88E5",
       unreadBadgeText: "#08131F",
       composerColor: "#2E2E2E",
       composerRadius: 22,
       sendColor: "#1E88E5",
       sendInk: "#08131F",
+      chipColor: "#171717",
+      chipInk: "#9A9A9A",
+      chipActive: "#1E88E5",
+      chipActiveInk: "#1F1F1F",
     },
   },
   {
     id: "whatsapp",
     name: "WhatsApp",
-    note: "Dark wall, green replies, tight 7.5 pt bubbles — the WhatsApp look",
+    note: "2026 dark wall, green replies, 10 pt bubbles — the WhatsApp look",
     scheme: "dark",
     paletteId: "whatsapp-night",
+    lightPaletteId: "whatsapp-day",
     inkFromPalette: false,
     bubble: {
-      bubbleRadius: 7.5,
+      bubbleRadius: 10,
       tailRadius: 0,
-      padX: 9,
+      padX: 10,
       padY: 6,
-      incomingColor: "#202C33",
-      outgoingColor: "#005C4B",
+      padBottom: 6,
+      incomingColor: "#20272B",
+      outgoingColor: "#144D37",
       incomingText: "#E9EDEF",
       outgoingText: "#E9EDEF",
-      /* The shipped #53BDEB / #8FD3F4; the shipped timestamp grey is 3.9:1. */
+      /* The shipped #53BDEB for both sides: 7.0:1 on the incoming fill and
+       * 4.7:1 on the outgoing one. */
       incomingLink: "#53BDEB",
-      outgoingLink: "#8FD3F4",
+      outgoingLink: "#53BDEB",
+      /* The shipped bubble-meta grey (#8696A0) is 3.3:1 on #144D37, so the
+       * readout keeps the readable step used before this pass. */
       incomingMeta: "#C6D2D6",
       outgoingMeta: "#C6D2D6",
       senderNameColor: "#25D366",
-      chipColor: "#182229",
-      chipText: "#8696A0",
-      wallColor: "#0B141A",
+      chipColor: "#233138",
+      chipText: "#AEBAC1",
+      wallColor: "#0A1014",
       timestamp: "inline",
     },
     chrome: {
       scheme: "dark",
       listColor: "#111B21",
-      listPressed: "#202C33",
-      unreadBadge: "#00A884",
+      listPressed: "#20272B",
+      unreadBadge: "#21C063",
       unreadBadgeText: "#0B141A",
-      composerColor: "#202C33",
+      /* Sampled composer pill #1C2B33; the capsule radius is height/2. */
+      composerColor: "#1C2B33",
       composerRadius: 24,
-      sendColor: "#00A884",
+      sendColor: "#21C063",
       sendInk: "#0B141A",
+      chipColor: "#20272B",
+      chipInk: "#8696A0",
+      /* Light chips are measured (#D9FDD3 fill, #F5F5F5 resting); the dark
+       * pair is UNVERIFIED and reuses the bubble fills. */
+      chipActive: "#144D37",
+      chipActiveInk: "#E9EDEF",
     },
   },
   {
@@ -215,12 +272,14 @@ export const APPEARANCES: AppearanceModeDefinition[] = [
     note: "Black wall, grey bubbles, blue replies, pill shapes — the DM look",
     scheme: "dark",
     paletteId: "instagram-night",
+    lightPaletteId: "instagram-day",
     inkFromPalette: false,
     bubble: {
       bubbleRadius: 18,
       tailRadius: 0,
-      padX: 14,
+      padX: 11,
       padY: 8,
+      padBottom: 10,
       incomingColor: "#262626",
       outgoingColor: "#3797F0",
       incomingText: "#F5F5F5",
@@ -239,13 +298,17 @@ export const APPEARANCES: AppearanceModeDefinition[] = [
     chrome: {
       scheme: "dark",
       listColor: "#000000",
-      listPressed: "#121212",
-      unreadBadge: "#3797F0",
-      unreadBadgeText: "#0B2540",
+      listPressed: "#1A1A1A",
+      unreadBadge: "#D81B60",
+      unreadBadgeText: "#FFFFFF",
       composerColor: "#262626",
       composerRadius: 22,
       sendColor: "#3797F0",
       sendInk: "#0B2540",
+      chipColor: "#000000",
+      chipInk: "#A8A8A8",
+      chipActive: "#D81B60",
+      chipActiveInk: "#000000",
     },
   },
 ];
@@ -297,6 +360,38 @@ export function writeAppearanceMode(id: AppearanceMode): void {
   }
 }
 
+/** Never `ppipac-appearance.txt`: a scheme write must not clobber the mode. */
+const SCHEME_FILE = "ppipac-scheme.txt";
+
+function schemeFile(): File | null {
+  try {
+    return new File(Paths.document, SCHEME_FILE);
+  } catch {
+    return null;
+  }
+}
+
+/** Read at module load next to the mode; a missing file means "system". */
+export function readSchemePreference(): SchemePreference {
+  try {
+    const file = schemeFile();
+    if (!file || !file.exists) return "system";
+    return parseSchemePreference(file.textSync());
+  } catch {
+    return "system";
+  }
+}
+
+export function writeSchemePreference(preference: SchemePreference): void {
+  try {
+    const file = schemeFile();
+    if (!file) return;
+    file.writeSync(preference);
+  } catch {
+    // A missing document directory only affects the web smoke build.
+  }
+}
+
 export function appearanceById(id: string): AppearanceModeDefinition {
   return (
     APPEARANCES.find((mode) => mode.id === id) ?? (APPEARANCES[0] as AppearanceModeDefinition)
@@ -314,17 +409,26 @@ export function appearancePaletteId(id: AppearanceMode): PaletteId {
   return mode.inkFromPalette ? readPaletteId() : mode.paletteId;
 }
 
-/** Bubble contract for a mode over a specific palette (pure; used by tests). */
+/** Bubble contract for a mode over a specific palette and scheme (pure). */
 export function bubbleTokensFor(
   id: AppearanceMode,
   palette: Palette,
+  scheme: PaletteScheme = palette.scheme,
 ): BubbleTokens {
   const mode = appearanceById(id);
-  if (!mode.inkFromPalette) return mode.bubble;
+  /*
+   * A measured block is only valid in the scheme it was measured in. The
+   * opposite scheme is mirrored from the palette's roles, geometry unchanged:
+   * colours change, radii and padding do not.
+   */
+  if (!mode.inkFromPalette && scheme === mode.scheme) return mode.bubble;
   const paletteColors = palette.colors;
   return {
     ...mode.bubble,
-    incomingColor: paletteColors.bubbleIn,
+    /* `raised`, not `bubbleIn`: the bubble has always been drawn on the raised
+     * surface, and the derived composer pill keeps `bubbleIn`. Switching the
+     * bubble to `bubbleIn` would repaint every ppipac bubble. */
+    incomingColor: paletteColors.raised,
     outgoingColor: paletteColors.bubbleOut,
     incomingText: paletteColors.bubbleInText,
     outgoingText: paletteColors.bubbleOutText,
@@ -339,17 +443,18 @@ export function bubbleTokensFor(
   };
 }
 
-/** Chrome contract for a mode over a specific palette (pure; used by tests). */
+/** Chrome contract for a mode over a specific palette and scheme (pure). */
 export function chromeTokensFor(
   id: AppearanceMode,
   palette: Palette,
+  scheme: PaletteScheme = palette.scheme,
 ): ChromeTokens {
   const mode = appearanceById(id);
-  if (!mode.inkFromPalette) return mode.chrome;
+  if (!mode.inkFromPalette && scheme === mode.scheme) return mode.chrome;
   const paletteColors = palette.colors;
   return {
     ...mode.chrome,
-    scheme: palette.scheme,
+    scheme,
     listColor: paletteColors.list,
     listPressed: paletteColors.raised,
     unreadBadge: paletteColors.accent,
@@ -357,7 +462,30 @@ export function chromeTokensFor(
     composerColor: paletteColors.bubbleIn,
     sendColor: paletteColors.accent,
     sendInk: paletteColors.accentInk,
+    chipColor: paletteColors.sunk,
+    chipInk: paletteColors.muted,
+    chipActive: paletteColors.accent,
+    chipActiveInk: paletteColors.ground,
   };
+}
+
+/**
+ * The palette a mode paints in a given scheme. Imitations use their measured
+ * light palette when one exists; otherwise the light block is mirrored from
+ * the measured dark one. `ppipac` always keeps the user's palette, mirrored to
+ * the chosen scheme.
+ */
+export function paletteForAppearance(
+  id: AppearanceMode,
+  scheme: PaletteScheme,
+  userPalette: Palette,
+): Palette {
+  const mode = appearanceById(id);
+  if (mode.inkFromPalette) return schemePalette(userPalette, scheme);
+  if (scheme === "light" && mode.lightPaletteId) {
+    return paletteById(mode.lightPaletteId);
+  }
+  return schemePalette(paletteById(mode.paletteId), scheme);
 }
 
 /** Resolved bubble tokens for a mode; reads the palette file once. */
@@ -387,3 +515,18 @@ export function applyAppearanceMode(id: AppearanceMode): void {
 
 /** The reviewer's short name for the same call. */
 export const applyAppearance = applyAppearanceMode;
+
+/**
+ * Persist the scheme choice and restart the bundle once, for the same reason a
+ * mode switch does: `colors`, the bubble tokens and every `StyleSheet.create`
+ * table were built from the resolved scheme at module load.
+ *
+ * `system` is resolved from the device at that moment. A device theme flip
+ * while the bundle runs is therefore picked up at the next reload, not live.
+ */
+export function applySchemePreference(preference: SchemePreference): void {
+  writeSchemePreference(preference);
+  // A failed write must not look like a successful switch.
+  if (readSchemePreference() !== preference) return;
+  reloadBundle();
+}

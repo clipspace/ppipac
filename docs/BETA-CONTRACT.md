@@ -187,7 +187,19 @@ migrated. New sources always have an account.
   Existing events keep working.
 
 Errors: same envelope. New codes: `unsupported_capability`, `account_not_found`,
-`bridge_unavailable`, `poll_closed`, `already_voted`.
+`bridge_unavailable`, `poll_closed`, `already_voted` (legacy: current servers
+replace a ballot instead of refusing it — see below).
+
+## Polls: one ballot per voter, replaceable
+
+`POST /api/v1/messages/:id/vote` carries the voter's **full new selection** in
+`option_ids` and returns the freshly stored `Poll`. A second call replaces the
+caller's previous ballot (WhatsApp moves a vote when another option is tapped),
+and an empty `option_ids` takes the vote back. Invalid input is still refused:
+an unknown option, a closed/expired poll, or more selections than the poll
+allows. Native polls whose tally the bridge could not count come back with
+`counts_partial: true`; with every count at zero that means the tally is
+*unknown*, and clients must not render it as `0 votes`.
 
 ## Rules engine (v1)
 

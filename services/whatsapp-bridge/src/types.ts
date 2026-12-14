@@ -112,6 +112,7 @@ export interface ReactRequest {
 export interface VoteRequest {
   remote_id: string;
   message_remote_id: string;
+  /** The voter's new full selection; an empty list removes the ballot. */
   option_ids: string[];
   poll_id?: string | null;
 }
@@ -230,9 +231,14 @@ export interface BridgePoll {
   native: boolean;
   /**
    * Native polls only, and only when true: `totals` counts the ballots this
-   * bridge received itself (the poll came from history or the session
-   * reconnected since), so it is a lower bound on WhatsApp's own tally.
-   * WhatsApp has no API that returns a poll's current results.
+   * bridge received itself (the poll came from history, the session
+   * reconnected since, or the poll was created by someone else), so it is a
+   * lower bound on WhatsApp's own tally. WhatsApp has no API that returns a
+   * poll's current results.
+   *
+   * A partial tally whose counts are all zero is *unknown*: this bridge never
+   * saw a ballot and cannot say the poll has no votes. Clients must not render
+   * that as `0 votes`.
    */
   counts_partial?: boolean;
   votes: PollVote[];

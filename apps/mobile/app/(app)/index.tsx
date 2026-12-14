@@ -47,7 +47,7 @@ import { useAccounts } from "@/lib/use-beta";
 import { useOffline } from "@/lib/use-offline";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { useKeyboardInset } from "@/lib/use-keyboard";
-import { colors, fonts } from "@/lib/theme";
+import { appearanceMode, chromeTokens, colors, fonts, variant } from "@/lib/theme";
 import { motion } from "@/lib/motion";
 import type { ChatRow, ChatSource, Source } from "@/lib/types";
 import type { WhatsAppStatus } from "@ppipac/contracts";
@@ -93,6 +93,8 @@ function SkeletonRows() {
 }
 
 function Separator() {
+  // WhatsApp has no hairline between inbox rows; the gap is pure list surface.
+  if (!variant["row.divider"]) return null;
   return <View style={styles.separator} />;
 }
 
@@ -460,48 +462,84 @@ export default function ChatListScreen() {
 
   const header = (
     <View style={styles.header}>
-      <View style={styles.searchPill}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("chat.searchAllMessages")}
-          accessibilityHint="Opens full message search"
-          onPress={() => router.push("/(app)/search")}
-          hitSlop={8}
-          style={styles.searchGlyph}
-        >
-          <Icon name="search" size={18} color={colors.moss} />
-        </Pressable>
-        <TextInput
-          value={query}
-          onChangeText={setQuery}
-          placeholder={t("chat.searchPlaceholder")}
-          placeholderTextColor={colors.moss}
-          accessibilityLabel={t("chat.searchPlaceholder")}
-          autoCapitalize="none"
-          autoCorrect={false}
-          returnKeyType="search"
-          selectionColor={colors.signal}
-          style={styles.searchInput}
-        />
-        {query.length > 0 ? (
+      {variant["header.kind"] === "title" ? (
+        /*
+         * WhatsApp's inbox is a wordmark, not a search field: the title sits on
+         * the left, and search is a screen behind an icon. The camera icon is
+         * deliberately absent — ppipac has no status camera, and a glyph that
+         * cannot do anything would lie.
+         */
+        <View style={styles.titleRow}>
+          <AppText
+            numberOfLines={1}
+            style={styles.wordmark}
+            accessibilityRole="header"
+          >
+            {appearanceMode.name}
+          </AppText>
+          <View style={styles.titleActions}>
+            <IconButton
+              icon="search"
+              label={t("chat.searchAllMessages")}
+              size={20}
+              color={colors.mutedStrong}
+              onPress={() => router.push("/(app)/search")}
+              style={styles.titleButton}
+            />
+            <IconButton
+              icon="settings"
+              label={t("nav.settings")}
+              size={20}
+              color={colors.mutedStrong}
+              onPress={() => router.push("/(app)/settings")}
+              style={styles.titleButton}
+            />
+          </View>
+        </View>
+      ) : (
+        <View style={styles.searchPill}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("chat.searchAllMessages")}
+            accessibilityHint="Opens full message search"
+            onPress={() => router.push("/(app)/search")}
+            hitSlop={8}
+            style={styles.searchGlyph}
+          >
+            <Icon name="search" size={18} color={colors.moss} />
+          </Pressable>
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder={t("chat.searchPlaceholder")}
+            placeholderTextColor={colors.moss}
+            accessibilityLabel={t("chat.searchPlaceholder")}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="search"
+            selectionColor={colors.signal}
+            style={styles.searchInput}
+          />
+          {query.length > 0 ? (
+            <IconButton
+              icon="close"
+              label={t("chat.clearSearch")}
+              size={16}
+              color={colors.moss}
+              onPress={() => setQuery("")}
+              style={styles.searchButton}
+            />
+          ) : null}
           <IconButton
-            icon="close"
-            label={t("chat.clearSearch")}
-            size={16}
+            icon="settings"
+            label={t("nav.settings")}
+            size={19}
             color={colors.moss}
-            onPress={() => setQuery("")}
+            onPress={() => router.push("/(app)/settings")}
             style={styles.searchButton}
           />
-        ) : null}
-        <IconButton
-          icon="settings"
-          label={t("nav.settings")}
-          size={19}
-          color={colors.moss}
-          onPress={() => router.push("/(app)/settings")}
-          style={styles.searchButton}
-        />
-      </View>
+        </View>
+      )}
 
       {offline ? <OfflineBanner style={styles.offlineBanner} /> : null}
 
@@ -529,13 +567,16 @@ export default function ChatListScreen() {
             >
               <AppText
                 variant="body"
-                color={active ? colors.paper : colors.moss}
+                color={active ? chromeTokens.chipActiveInk : chromeTokens.chipInk}
                 style={styles.filterLabel}
               >
                 {t(FILTER_LABELS[value])}
               </AppText>
               {badge > 0 ? (
-                <AppText variant="micro" color={active ? colors.paper : colors.signal}>
+                <AppText
+                  variant="micro"
+                  color={active ? chromeTokens.chipActiveInk : colors.signal}
+                >
                   {badge}
                 </AppText>
               ) : null}
@@ -698,7 +739,7 @@ export default function ChatListScreen() {
   };
 
   return (
-    <Screen edges={["top"]}>
+    <Screen edges={["top"]} style={styles.inbox}>
       {header}
       {assistantError ? (
         <View style={styles.inlineError}>
@@ -937,16 +978,35 @@ export default function ChatListScreen() {
 }
 
 const styles = StyleSheet.create({
+  inbox: { backgroundColor: chromeTokens.listColor },
   header: {
-    backgroundColor: colors.paper,
+    backgroundColor: chromeTokens.listColor,
     paddingTop: 6,
     paddingBottom: 4,
   },
+  /** WhatsApp's wordmark row: green title left, two icons right, 14 dp inset. */
+  titleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: 48,
+    paddingLeft: variant["row.inset"],
+    paddingRight: 6,
+  },
+  wordmark: {
+    flex: 1,
+    fontFamily: fonts.uiBold,
+    fontSize: 22,
+    lineHeight: 27,
+    letterSpacing: -0.2,
+    color: colors.accent,
+  },
+  titleActions: { flexDirection: "row", alignItems: "center", gap: 4 },
+  titleButton: { width: 44, height: 44 },
   searchPill: {
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
-    marginHorizontal: 16,
+    marginHorizontal: variant["row.inset"],
     paddingLeft: 14,
     paddingRight: 6,
     minHeight: 48,
@@ -973,8 +1033,8 @@ const styles = StyleSheet.create({
   offlineBanner: { paddingHorizontal: 16, paddingTop: 8 },
   filters: {
     flexDirection: "row",
-    gap: 8,
-    paddingHorizontal: 16,
+    gap: variant["chip.gap"],
+    paddingHorizontal: variant["row.inset"],
     paddingTop: 10,
     paddingBottom: 2,
   },
@@ -986,23 +1046,23 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   filter: {
-    minHeight: 36,
+    minHeight: variant["chip.height"],
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 6,
     paddingHorizontal: 14,
-    borderRadius: 18,
-    backgroundColor: colors.paperSunk,
+    borderRadius: variant["chip.height"] / 2,
+    backgroundColor: chromeTokens.chipColor,
   },
   filterLabel: { fontSize: 14, lineHeight: 18 },
-  filterActive: { backgroundColor: colors.signal },
+  filterActive: { backgroundColor: chromeTokens.chipActive },
   separator: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: colors.rule,
     marginLeft: 71,
   },
-  listArea: { flex: 1 },
+  listArea: { flex: 1, backgroundColor: chromeTokens.listColor },
   list: { flex: 1 },
   skeletonOverlay: {
     position: "absolute",

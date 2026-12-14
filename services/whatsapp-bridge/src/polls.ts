@@ -236,6 +236,33 @@ export function pollWithTotals(
 }
 
 /**
+ * Fold one *decrypted* ballot into a voter → selection map.
+ *
+ * WhatsApp keeps exactly one ballot per voter, so a new selection replaces the
+ * previous one and a ballot with no options takes the vote back. An empty
+ * `hashes` list is that retraction; hashes that resolve to no known option
+ * (the poll's option text changed, or the ballot belongs to another poll) are
+ * not a retraction and must leave the ballot the bridge already counted alone.
+ */
+export function applyDecryptedBallot(
+  options: PollOption[],
+  ballots: Map<string, string[]>,
+  voterId: string,
+  hashes: string[],
+): Map<string, string[]> {
+  const next = new Map(ballots);
+  if (voterId === "") return next;
+  if (hashes.length === 0) {
+    next.delete(voterId);
+    return next;
+  }
+  const optionIds = optionIdsFromHashes(options, hashes);
+  if (optionIds.length === 0) return next;
+  next.set(voterId, optionIds);
+  return next;
+}
+
+/**
  * Mark (or clear) the "this tally is a lower bound" flag on a native poll.
  * The field is only serialized when true, so a complete tally stays unchanged.
  */

@@ -44,6 +44,7 @@ import {
   indeterminateArc,
   M3_WAVE,
   progressPath,
+  ringRadius,
   trackPath,
 } from "@/lib/progress-ring";
 import { colors } from "@/lib/theme";
@@ -86,7 +87,8 @@ export function ProgressRing({
   wavelength?: number;
 }) {
   const centre = size / 2;
-  const radius = Math.max(1, centre - stroke / 2);
+  /** See `ringRadius`: room for the stroke and for the wave's crests. */
+  const radius = ringRadius(size, stroke);
   const preferredWavelength = wavelength ?? size * M3_WAVE.wavelengthRatio;
   const wave = clamp01(amplitude);
   const gap = stroke * M3_WAVE.gapRatio;

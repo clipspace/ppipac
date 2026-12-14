@@ -342,9 +342,16 @@ describe("poll helpers", () => {
     expect(supportsNativePollVoting("whatsapp")).toBe(true);
     expect(canVoteInPoll(p, whatsapp, "whatsapp")).toBe(true);
     expect(canCastPollVote(p, whatsapp, "u1", "whatsapp")).toBe(true);
-    // One vote per user still holds on a native poll.
+    // One ballot per user still holds on a native poll; a later ballot is a
+    // replacement, so voting stays offered.
     const voted = applyPollVote(p, ["a"], { id: "u1", name: "Ada" });
-    expect(canCastPollVote(voted, whatsapp, "u1", "whatsapp")).toBe(false);
+    expect(canCastPollVote(voted, whatsapp, "u1", "whatsapp")).toBe(true);
+    expect(selectedPollOptions(voted, "u1")).toEqual(["a"]);
+    const moved = applyPollVote(voted, ["b"], { id: "u1", name: "Ada" });
+    expect(selectedPollOptions(moved, "u1")).toEqual(["b"]);
+    // An empty ballot takes the vote back.
+    const cancelled = applyPollVote(moved, [], { id: "u1", name: "Ada" });
+    expect(selectedPollOptions(cancelled, "u1")).toEqual([]);
     expect(canCastPollVote(voted, whatsapp, "u2", "whatsapp")).toBe(true);
   });
 
@@ -366,11 +373,12 @@ describe("poll helpers", () => {
     ).toBe(false);
   });
 
-  it("does not offer a second vote after the server has recorded one", () => {
+  it("lets a recorded vote be changed or taken back", () => {
     const p = poll();
     expect(canCastPollVote(p, CAPS, "u1", "telegram")).toBe(true);
     const voted = applyPollVote(p, ["a"], { id: "u1", name: "Ada" });
-    expect(canCastPollVote(voted, CAPS, "u1", "telegram")).toBe(false);
+    // The server replaces the ballot; a past vote is not a lock.
+    expect(canCastPollVote(voted, CAPS, "u1", "telegram")).toBe(true);
     expect(canCastPollVote(voted, CAPS, "u2", "telegram")).toBe(true);
   });
 

@@ -18,7 +18,7 @@ import {
   View,
   useWindowDimensions,
 } from "react-native";
-import { Image } from "expo-image";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 import Animated, {
   runOnJS,
   useAnimatedStyle,
@@ -29,10 +29,22 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { api } from "@/lib/api";
+import {
+  downloadAuthenticatedFile,
+  savePhotoFile,
+  shareFile,
+} from "@/lib/media";
 import { motion } from "@/lib/motion";
 import { colors } from "@/lib/theme";
 
 import { AppText } from "./ui/app-text";
+import { IconButton } from "./ui/button";
+import { PhotoAction } from "./ui/photo-action";
+import { ProgressBar } from "./ui/progress-bar";
+import {
+  ZoomableImage,
+  type ZoomableImageHandle,
+} from "./ui/zoomable-image";
 
 /** Where the tapped avatar sat on screen. */
 export interface AvatarRect {
@@ -64,6 +76,20 @@ const MEASURE_ATTEMPTS = 5;
 const FRAME_MS = 16;
 /** The enlarged photo's corner radius, matching the old static viewer. */
 const RADIUS = 8;
+/** Profile photos are served as JPEG by the API, whatever WhatsApp stored. */
+const AVATAR_MIME = "image/jpeg";
+/** A save confirmation is an aside, not a dialog. */
+const NOTICE_MS = 2600;
+
+/**
+ * A cache name that is stable for one photo. The URL carries the chat (or the
+ * sender) and the API base, so the same person always lands on the same file —
+ * which the save path then refreshes, because a profile photo can change.
+ */
+function avatarFileName(uri: string): string {
+  const slug = uri.replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return `profile-${slug.slice(-60)}.jpg`;
+}
 
 /** The native handle `ref` gives a `View`; it carries the measuring methods. */
 export type ViewHandle = ComponentRef<typeof View>;
@@ -101,6 +127,16 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
   const photoRef = useRef<ViewHandle>(null);
   /** One state machine, so a second tap can never run two timings at once. */
   const phase = useRef<Phase>("idle");
+  /** The pinch/double-tap layer inside the photo; reset before the shrink. */
+  const zoomRef = useRef<ZoomableImageHandle>(null);
+
+  /** Save/Share state. The photo is whole before either starts. */
+  const [exporting, setExporting] = useState<{
+    action: "save" | "share";
+    progress: number;
+  } | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const progress = useSharedValue(0);
   /** 1 while the photo is being scaled out of a measured rect. */
@@ -119,6 +155,9 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
         phase.current = "measuring";
         zooming.value = 0;
         progress.value = 0;
+        setExporting(null);
+        setExportError(null);
+        setNotice(null);
         setRequest(next);
       },
     }),
@@ -131,11 +170,17 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
     // and not from the last frame of the previous close.
     zooming.value = 0;
     progress.value = 0;
+    setExporting(null);
+    setExportError(null);
+    setNotice(null);
     setRequest(null);
   }, [progress, zooming]);
 
   const close = useCallback(() => {
     if (phase.current === "idle" || phase.current === "closing") return;
+    // If the photo was pinched, put it back before it shrinks into the avatar;
+    // shrinking a cropped frame would look like a different photo leaving.
+    zoomRef.current?.reset();
     if (progress.value <= 0) {
       // Still measuring (or already at rest): there is nothing to shrink.
       phase.current = "closing";
@@ -151,6 +196,66 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
       },
     );
   }, [finishClose, progress]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  /**
+   * Save or share this profile photo.
+   *
+   * The photo is behind the same bearer token as everything else, so it is
+   * downloaded with `api.mediaHeaders()` first; `refresh` is on because a
+   * profile photo can change and a stale cached copy would be a lie. There is
+   * no separate full-size route — the API serves one cached JPEG per chat or
+   * sender, and that is what the viewer already shows.
+   */
+  async function exportPhoto(action: "save" | "share") {
+    if (!request || exporting) return;
+    setExportError(null);
+    setNotice(null);
+    setExporting({ action, progress: 0 });
+    try {
+      const uri = await downloadAuthenticatedFile(
+        request.uri,
+        avatarFileName(request.uri),
+        {
+          headers: api.mediaHeaders(),
+          refresh: true,
+          onProgress: (progress) =>
+            setExporting((current) =>
+              current ? { ...current, progress } : current,
+            ),
+        },
+      );
+      if (action === "save") {
+        const outcome = await savePhotoFile(uri, {
+          dialogTitle: "Save photo",
+          mimeType: AVATAR_MIME,
+        });
+        if (outcome === "gallery") setNotice("Saved to Photos");
+        else if (outcome === "opened")
+          setNotice("The photo opened in a new tab — save it from there.");
+      } else {
+        await shareFile(uri, {
+          dialogTitle: "Share photo",
+          mimeType: AVATAR_MIME,
+        });
+      }
+    } catch (cause) {
+      setExportError(
+        cause instanceof Error && cause.message
+          ? cause.message
+          : action === "save"
+            ? "The photo could not be saved."
+            : "The photo could not be shared.",
+      );
+    } finally {
+      setExporting(null);
+    }
+  }
 
   const rect = request?.rect;
 
@@ -288,56 +393,125 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
         statusBarTranslucent
         onRequestClose={close}
       >
-        <View ref={rootRef} style={styles.root} collapsable={false}>
-          <Animated.View
-            style={[styles.backdrop, backdropStyle]}
-            pointerEvents="none"
-          />
-          <Pressable
-            style={styles.fill}
-            onPress={close}
-            accessibilityRole="button"
+        {/*
+          A modal is its own native view hierarchy, so the app's root gesture
+          handler does not reach inside it; the pinch would never fire. Wrapping
+          the content is the documented fix (the same reason `ui/sheet.tsx`
+          does it).
+        */}
+        <GestureHandlerRootView style={styles.root}>
+          <View
+            ref={rootRef}
+            style={styles.root}
+            collapsable={false}
             accessibilityViewIsModal
-            accessibilityLabel={
-              request ? `Profile photo of ${request.title}. Close` : "Close photo"
-            }
           >
+            <Animated.View
+              style={[styles.backdrop, backdropStyle]}
+              pointerEvents="none"
+            />
+            {/* A tap outside the photo closes. The photo itself decides what a
+                tap on it means (close at rest, return to 1× while zoomed), so a
+                pinch can never dismiss the viewer by accident. */}
+            <Pressable
+              style={StyleSheet.absoluteFill}
+              onPress={close}
+              accessible={false}
+              importantForAccessibility="no"
+            />
             <View
               style={[
                 styles.center,
                 { paddingTop: insets.top, paddingBottom: insets.bottom },
               ]}
+              pointerEvents="box-none"
             >
               {request ? (
                 <Animated.View
                   ref={photoRef}
                   style={[styles.photo, { width: side, height: side }, zoomStyle]}
                 >
-                  <Image
+                  <ZoomableImage
+                    ref={zoomRef}
                     source={{ uri: request.uri, headers: api.mediaHeaders() }}
-                    style={{ width: side, height: side }}
-                    contentFit="contain"
-                    // The zoom is the arrival; a second fade would double it.
-                    transition={0}
-                    accessibilityIgnoresInvertColors
+                    resetKey={request.uri}
+                    accessibilityLabel={`Profile photo of ${request.title}`}
+                    accessibilityHint="Pinch or double-tap to zoom. Tap to close at rest."
+                    onTap={close}
+                    onZoomedTap={() => zoomRef.current?.reset()}
                   />
                 </Animated.View>
               ) : null}
               {request ? (
-                <Animated.View style={titleStyle}>
-                  <AppText
-                    variant="body"
-                    color={colors.text}
-                    style={styles.title}
-                    numberOfLines={2}
-                  >
-                    {request.title}
+                <Animated.View style={[styles.footer, titleStyle]}>
+                  <View style={styles.titleRow}>
+                    <AppText
+                      variant="body"
+                      color={colors.text}
+                      style={styles.title}
+                      numberOfLines={2}
+                    >
+                      {request.title}
+                    </AppText>
+                    <IconButton
+                      icon="close"
+                      label="Close photo"
+                      color={colors.text}
+                      onPress={close}
+                    />
+                  </View>
+                  {exportError ? (
+                    <AppText variant="micro" color={colors.danger}>
+                      {exportError}
+                    </AppText>
+                  ) : null}
+                  {exporting ? (
+                    <View style={styles.progress}>
+                      <AppText variant="micro" color={colors.text}>
+                        {exporting.action === "save" ? "Saving" : "Preparing"} photo ·{" "}
+                        {Math.round(exporting.progress * 100)}%
+                      </AppText>
+                      <ProgressBar
+                        value={exporting.progress}
+                        height={3}
+                        live={exporting.progress === 0}
+                        label="Downloading the profile photo"
+                      />
+                    </View>
+                  ) : null}
+                  {notice ? (
+                    <AppText variant="micro" color={colors.accent}>
+                      {notice}
+                    </AppText>
+                  ) : null}
+                  <View style={styles.actions}>
+                    <PhotoAction
+                      icon="download"
+                      label="Save photo"
+                      text="Save"
+                      hint="Saves the photo to your gallery, or opens the system save sheet when this build has no gallery access."
+                      busy={exporting?.action === "save"}
+                      disabled={Boolean(exporting)}
+                      onPress={() => void exportPhoto("save")}
+                    />
+                    <PhotoAction
+                      icon="share"
+                      label="Share photo"
+                      text="Share"
+                      hint="Opens the system share sheet"
+                      busy={exporting?.action === "share"}
+                      disabled={Boolean(exporting)}
+                      onPress={() => void exportPhoto("share")}
+                    />
+                  </View>
+                  <AppText variant="micro" style={styles.zoomHint}>
+                    Pinch or double-tap to zoom
                   </AppText>
                 </Animated.View>
               ) : null}
             </View>
-          </Pressable>
-        </View>
+          </View>
+        </GestureHandlerRootView>
       </Modal>
     </AvatarViewerContext.Provider>
   );
@@ -350,7 +524,6 @@ export function useAvatarViewer(): AvatarViewerApi | null {
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  fill: { flex: 1 },
   backdrop: {
     position: "absolute",
     left: 0,
@@ -367,7 +540,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
   },
   photo: { overflow: "hidden" },
-  title: {
-    textAlign: "center",
-  },
+  footer: { width: "100%", gap: 8 },
+  titleRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  title: { flex: 1, textAlign: "center" },
+  progress: { gap: 6 },
+  actions: { flexDirection: "row", justifyContent: "center", gap: 8 },
+  zoomHint: { textAlign: "center" },
 });
