@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-14
-Branch: `beta` (0.6.3: group sends that decrypt, honest failed ticks, colour palettes, per-look wallpapers, video playback)
+Branch: `beta` (0.6.4: updates that actually apply, plus a diagnostics line that says why)
 
 ## What ppipac is
 

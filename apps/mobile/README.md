@@ -328,6 +328,22 @@ app returns to the foreground and once an hour in a long session. A downloaded
 bundle starts on the next launch, with Expo's anti-bricking rollback if it
 crashes twice.
 
+`fallbackToCacheTimeout` stays `0`: a cold start must not wait seconds for a
+~7 MB bundle that a mobile link rarely finishes in that window. The supported
+way to apply an update in the same session is Settings → Updates → *Check for
+updates*, which downloads the bundle and offers **Restart now**; the same sheet
+appears by itself as soon as a bundle is waiting. `UpdateGate` reads
+`useUpdates().isUpdatePending`, so a bundle fetched during launch (before the
+screen mounted) is surfaced instead of only applying on some future cold start.
+
+The runtime rule is the other half of "it will not update": a bundle is only
+served to the APK whose `runtimeVersion` matches, so a build on `0.5.0` never
+receives the `0.6.0` JavaScript even when the APK feed advertises `0.6.0`.
+Settings → Updates prints the running runtime, the short `updateId`, whether
+the last check found anything, and — if the newest APK is newer — "this build
+is too old for the current JavaScript. Install APK x.y.z". Read that line
+before assuming the updater is broken.
+
 The update URL is compiled into the APK (it must be fixed for rollback to be
 safe), so JavaScript updates always come from `ppipac.solta.tech` even when the
 account is pointed at a LAN or Tailscale server. The APK feed, by contrast,
