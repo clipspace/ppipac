@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   mediaPreview,
   needsReveal,
+  previewThumbnailAvailable,
   shouldBlurPreview,
   type MediaPreviewInput,
 } from "./media-preview";
@@ -77,5 +78,32 @@ describe("needsReveal", () => {
       true,
     );
     expect(needsReveal({ ...unopened, viewOnce: false })).toBe(false);
+  });
+});
+
+describe("previewThumbnailAvailable", () => {
+  it("lets a sticker preview itself without a generated thumbnail", () => {
+    expect(
+      previewThumbnailAvailable(
+        { kind: "sticker", thumbnail_available: false },
+        false,
+      ),
+    ).toBe(true);
+    // A view-once sticker still needs a real thumbnail before the tap.
+    expect(
+      previewThumbnailAvailable(
+        { kind: "sticker", thumbnail_available: false },
+        true,
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps photos and videos on their generated thumbnail", () => {
+    expect(
+      previewThumbnailAvailable({ kind: "image", thumbnail_available: true }, false),
+    ).toBe(true);
+    expect(
+      previewThumbnailAvailable({ kind: "image", thumbnail_available: false }, false),
+    ).toBe(false);
   });
 });

@@ -15,6 +15,14 @@ export interface BridgeConfig {
   downloadHistoryMedia: boolean;
   /** Emit text messages found during history sync. */
   importHistoryMessages: boolean;
+  /** Run one bounded media backfill pass as soon as the session connects. */
+  mediaBackfillOnStart: boolean;
+  /** Messages per automatic backfill pass (`MEDIA_BACKFILL_LIMIT`). */
+  mediaBackfillLimit: number;
+  /** Throttle between two backfill downloads, in milliseconds. */
+  mediaBackfillDelayMs: number;
+  /** Where the backfill keeps its resume cursor. */
+  mediaBackfillStatePath: string;
   /**
    * Maximum concurrent event deliveries. Keep at 1 for ordered delivery: a
    * receipt must not overtake the message event that stores its row.
@@ -103,6 +111,23 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
     ),
     downloadHistoryMedia: parseBoolean(env["DOWNLOAD_HISTORY_MEDIA"], false),
     importHistoryMessages: parseBoolean(env["IMPORT_HISTORY_MESSAGES"], true),
+    mediaBackfillOnStart: parseBoolean(env["MEDIA_BACKFILL_ON_START"], false),
+    mediaBackfillLimit: parseInteger(
+      "MEDIA_BACKFILL_LIMIT",
+      env["MEDIA_BACKFILL_LIMIT"],
+      20,
+      1,
+      5_000,
+    ),
+    mediaBackfillDelayMs: parseInteger(
+      "MEDIA_BACKFILL_DELAY_MS",
+      env["MEDIA_BACKFILL_DELAY_MS"],
+      1_500,
+      0,
+      60_000,
+    ),
+    mediaBackfillStatePath:
+      env["MEDIA_BACKFILL_STATE"] ?? ".run/media-backfill.json",
     eventConcurrency: parseInteger("EVENT_CONCURRENCY", env["EVENT_CONCURRENCY"], 1, 1, 32),
     eventQueueLimit: parseInteger("EVENT_QUEUE_LIMIT", env["EVENT_QUEUE_LIMIT"], 1000, 1, 100_000),
     bodyLimitBytes: DEFAULT_BODY_LIMIT_BYTES,

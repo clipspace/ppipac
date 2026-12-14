@@ -85,6 +85,23 @@ import type {
   WhatsAppSession,
 } from "./adapter.js";
 import { fetchOutgoingMedia, uploadIncomingMedia } from "./media.js";
+import {
+  BackfillStateStore,
+  runMediaBackfill,
+  type BackfillCursor,
+  type BackfillOutcome,
+  type BackfillReport,
+  type BackfillSummary,
+  type BackfillTarget,
+} from "./media-backfill.js";
+import {
+  MediaFailureError,
+  classifyMediaFailure,
+  describeMediaFailure,
+  isRetriableMediaFailure,
+  mediaSource,
+  type MediaFailure,
+} from "./media-failure.js";
 import { muteEndTimestamp } from "./mute.js";
 import {
   PAIRING_CODE_TTL_MS,
@@ -124,11 +141,13 @@ import {
   isNewsletterJid,
   isReactionContent,
   isStatusBroadcast,
+  isWhatsAppPlaceholder,
   mapMessageStatus,
   mapReceiptStatus,
   messageKindFromContent,
   normalizeContent,
   nowRfc3339,
+  resolveMessageSender,
   timestampToMs,
   timestampToRfc3339,
   toE164,
@@ -141,6 +160,28 @@ const POLL_STATE_LIMIT = 1_000;
 const PENDING_MEDIA_LIMIT = 24;
 const PENDING_MEDIA_RETRY_MS = 20_000;
 const PENDING_MEDIA_MAX_ATTEMPTS = 30;
+/** How long the phone may take to answer a media retry / placeholder resend. */
+const MEDIA_REFRESH_TIMEOUT_MS = 20_000;
+const BACKFILL_MESSAGE_TIMEOUT_MS = 15_000;
+/** One automatic backfill pass never runs longer than this. */
+const BACKFILL_MAX_DURATION_MS = 15 * 60_000;
+const BACKFILL_PAGE_SIZE = 10;
+/** Log a running media summary every N archive attempts. */
+const MEDIA_SUMMARY_EVERY = 25;
+
+interface MediaStats {
+  downloaded: number;
+  recovered: number;
+  skippedHistory: number;
+  failed: number;
+  /** Reason → count, so a "no file" complaint can name the cause. */
+  reasons: Map<string, number>;
+}
+
+interface BackfillWaiter {
+  resolve(outcome: BackfillOutcome): void;
+  timer: ReturnType<typeof setTimeout>;
+}
 
 interface PendingMedia {
   message: WAMessage;
@@ -261,6 +302,19 @@ class BaileysSession implements WhatsAppSession {
   private readonly pendingMedia = new Map<string, PendingMedia>();
   private mediaRetryTimer: ReturnType<typeof setInterval> | null = null;
   private mediaRetryBusy = false;
+  /** Running counters for the media archive, summarized in the log. */
+  private readonly mediaStats: MediaStats = {
+    downloaded: 0,
+    recovered: 0,
+    skippedHistory: 0,
+    failed: 0,
+    reasons: new Map(),
+  };
+  /** Backfill requests waiting for the phone to resend a message. */
+  private readonly backfillWaiters = new Map<string, BackfillWaiter>();
+  private backfillStore: BackfillStateStore | null = null;
+  private backfillRunning = false;
+  private backfillAborted = false;
 
   private sock: WASocket | null = null;
   private authState: AuthenticationState | null = null;
@@ -292,6 +346,19 @@ class BaileysSession implements WhatsAppSession {
   constructor(private readonly context: SessionContext) {
     this.logger =
       context.logger.child?.({ module: "baileys" }) ?? context.logger;
+    // Losing history media is invisible until a bubble renders empty, so say it
+    // out loud at startup instead of dropping every file quietly.
+    if (!context.config.downloadHistoryMedia) {
+      this.logger.warn(
+        { env: "DOWNLOAD_HISTORY_MEDIA" },
+        "history media download is disabled: images, videos and documents from history sync will have no file; set DOWNLOAD_HISTORY_MEDIA=1 to archive them",
+      );
+    } else {
+      this.logger.info(
+        { env: "DOWNLOAD_HISTORY_MEDIA" },
+        "history media download is enabled",
+      );
+    }
   }
 
   status(): WhatsAppStatus {
@@ -382,6 +449,7 @@ class BaileysSession implements WhatsAppSession {
 
   async stop(): Promise<void> {
     this.manualStop = true;
+    this.backfillAborted = true;
     this.stopPendingMediaRetry();
     this.clearPairingTimer();
     this.pairingPhone = null;
@@ -1040,6 +1108,7 @@ class BaileysSession implements WhatsAppSession {
       // Names normally come from the app-state sync; fetch them directly once
       // per connection so a stale sync does not leave the inbox full of JIDs.
       void this.refreshGroupNames();
+      this.maybeStartInitialBackfill();
     }
 
     if (update.connection === "close") {
@@ -1685,7 +1754,15 @@ class BaileysSession implements WhatsAppSession {
     for (const contact of contacts) {
       const data = contactEvent(contact);
       if (data === null) continue;
-      if (data.name !== undefined) this.contactNames.set(data.remote_id, data.name);
+      // A group or channel is a chat, not a person. A history sync lists every
+      // conversation under `contacts`, so without this filter a group subject
+      // would land in the name map a group message looks its sender up in.
+      if (
+        chatKindFromJid(data.remote_id) === "direct" &&
+        data.name !== undefined
+      ) {
+        this.contactNames.set(data.remote_id, data.name);
+      }
       events.push(data);
     }
     return events;
@@ -1947,11 +2024,26 @@ class BaileysSession implements WhatsAppSession {
     const text = extractText(content);
     const replyTo = extractReplyTo(content);
     const mediaInfo = extractMediaInfo(content);
+    // A WhatsApp placeholder is not a message: it stands in for content that
+    // never arrived, and the real stanza carries the same id later. Storing it
+    // turns the wait into a green bubble the app then refuses to replace.
+    if (mediaInfo === null && isWhatsAppPlaceholder(text)) {
+      this.logger.debug(
+        { chatId, messageId },
+        "skipping WhatsApp placeholder for a message that has not arrived",
+      );
+      return null;
+    }
     let media: MediaRef | undefined;
-    let mediaFailed = false;
+    /** The stanza carries media but this bridge has no file for it. */
+    let mediaUnavailable = false;
 
     if (mediaInfo !== null) {
+      // A backfill target must archive its media even when the message came
+      // from history sync and the flag would otherwise skip it.
+      const backfillTarget = this.backfillWaiters.has(messageId);
       const shouldDownload =
+        backfillTarget ||
         // Stickers are tiny and look broken as a file card, so archive them
         // even when the history import is told to skip media.
         mediaInfo.kind === "sticker" ||
@@ -1960,7 +2052,15 @@ class BaileysSession implements WhatsAppSession {
         ephemeral.ephemeral ||
         options.forceMedia === true ||
         this.context.config.downloadHistoryMedia;
-      if (shouldDownload) {
+      if (!shouldDownload) {
+        // Never a silent drop: count it, and say which flag would fix it.
+        mediaUnavailable = true;
+        this.noteMediaSkippedHistory();
+        this.logger.debug(
+          { chatId, messageId, mediaKind: mediaInfo.kind },
+          "skipping history media; DOWNLOAD_HISTORY_MEDIA is not enabled",
+        );
+      } else {
         try {
           const buffer = await this.downloadMediaBuffer(message);
           media = await uploadIncomingMedia(
@@ -1973,13 +2073,21 @@ class BaileysSession implements WhatsAppSession {
               viewOnce,
             },
           );
+          this.noteMediaDownloaded();
         } catch (error) {
-          mediaFailed = true;
+          mediaUnavailable = true;
+          const failure =
+            error instanceof MediaFailureError
+              ? error.failure
+              : classifyMediaFailure(error);
+          this.noteMediaFailed(failure);
           this.logger.warn(
             {
               chatId,
               messageId,
               mediaKind: mediaInfo.kind,
+              reason: describeMediaFailure(failure),
+              historical: options.historical,
               error: safeErrorMessage(error),
             },
             "failed to archive WhatsApp media",
@@ -1987,8 +2095,8 @@ class BaileysSession implements WhatsAppSession {
           // Live media is often lost only because the vault is locked and the
           // server cannot encrypt the upload yet. Keep the message in memory
           // and retry after the owner unlocks, instead of leaving an empty
-          // bubble forever.
-          if (!options.historical) {
+          // bubble forever. A stanza with no mediaKey can never work.
+          if (!options.historical && failure.reason !== "no_media_key") {
             this.enqueuePendingMedia(
               message,
               chatId,
@@ -1999,6 +2107,10 @@ class BaileysSession implements WhatsAppSession {
           }
         }
       }
+      this.resolveBackfillWaiter(
+        messageId,
+        media !== undefined ? "attached" : "failed",
+      );
     }
 
     const extractedPoll = extractPoll(content, messageId);
@@ -2067,11 +2179,13 @@ class BaileysSession implements WhatsAppSession {
       });
     }
 
-    const senderRemoteId = canonicalUserId(
-      message.key.participant ?? chatId,
-    );
-    const senderName =
-      message.pushName ?? this.contactNames.get(senderRemoteId) ?? "";
+    const sender = resolveMessageSender({
+      chatId,
+      participant: message.key.participant,
+      participantAlt: message.key.participantAlt,
+      pushName: message.pushName,
+      nameFor: (id) => this.contactNames.get(id),
+    });
     const chat = this.chatRef(
       chatId,
       message.key.fromMe === true ? null : (message.pushName ?? null),
@@ -2087,8 +2201,8 @@ class BaileysSession implements WhatsAppSession {
     const status = mapMessageStatus(message.status);
     const bridgeMessage: BridgeMessage = {
       remote_id: messageId,
-      sender_remote_id: senderRemoteId,
-      sender_name: senderName,
+      sender_remote_id: sender.id,
+      sender_name: sender.name,
       timestamp: timestampToRfc3339(message.messageTimestamp),
       direction: message.key.fromMe === true ? "outgoing" : "incoming",
       kind,
@@ -2110,7 +2224,7 @@ class BaileysSession implements WhatsAppSession {
       raw_metadata: {
         source: "baileys",
         content_type: contentType,
-        ...(mediaFailed ? { media_unavailable: true } : {}),
+        ...(mediaUnavailable ? { media_unavailable: true } : {}),
         ...(ephemeral.durationSeconds !== null
           ? { ephemeral_seconds: ephemeral.durationSeconds }
           : {}),
@@ -2300,7 +2414,66 @@ class BaileysSession implements WhatsAppSession {
     this.context.callbacks.onEvent(event);
   }
 
+  /**
+   * Download one media message, with the WhatsApp recovery step that used to
+   * be missing here.
+   *
+   * A signed media URL expires, and history sync frequently ships a stanza
+   * with `mediaKey` but no `url`/`directPath` at all. In both cases the bytes
+   * are still on the paired phone: a media retry receipt makes it re-encrypt
+   * and re-upload them, handing back a fresh `directPath`. Only when that
+   * fails (or the stanza has no `mediaKey`) is the file genuinely gone, and
+   * the failure is then reported with its exact reason.
+   */
   private async downloadMediaBuffer(message: WAMessage): Promise<Buffer> {
+    const source = mediaSource(message.message);
+    if (source.mediaKey === null) {
+      throw new MediaFailureError({
+        reason: "no_media_key",
+        status: null,
+        retriable: false,
+        detail: "media message without a mediaKey; the file cannot be decrypted",
+      });
+    }
+    const messageId = message.key.id ?? "";
+    if (!source.hasUrl && !source.hasDirectPath) {
+      // History sync ships `mediaKey` with the link stripped. Baileys treats
+      // that stanza as "not a media message", so ask the phone for a fresh
+      // URL first instead of failing the download.
+      const failure: MediaFailure = {
+        reason: "no_media_url",
+        status: null,
+        retriable: true,
+        detail: "media message carries no url or directPath",
+      };
+      const refreshed = await this.refreshMediaUrl(message, messageId, failure);
+      if (refreshed === null) throw new MediaFailureError(failure);
+      try {
+        const buffer = await this.fetchMediaBuffer(refreshed);
+        this.noteMediaRecovered();
+        return buffer;
+      } catch (error) {
+        throw new MediaFailureError(classifyMediaFailure(error));
+      }
+    }
+    try {
+      return await this.fetchMediaBuffer(message);
+    } catch (error) {
+      const failure = classifyMediaFailure(error);
+      if (!isRetriableMediaFailure(failure)) throw new MediaFailureError(failure);
+      const refreshed = await this.refreshMediaUrl(message, messageId, failure);
+      if (refreshed === null) throw new MediaFailureError(failure);
+      try {
+        const buffer = await this.fetchMediaBuffer(refreshed);
+        this.noteMediaRecovered();
+        return buffer;
+      } catch (retryError) {
+        throw new MediaFailureError(classifyMediaFailure(retryError));
+      }
+    }
+  }
+
+  private async fetchMediaBuffer(message: WAMessage): Promise<Buffer> {
     const buffer = await downloadMediaMessage(
       message,
       "buffer",
@@ -2314,6 +2487,93 @@ class BaileysSession implements WhatsAppSession {
       },
     );
     return Buffer.from(buffer);
+  }
+
+  /**
+   * Ask the phone to re-upload one media message and return the stanza with a
+   * fresh `directPath`. Returns null when the phone refuses or is silent.
+   */
+  private async refreshMediaUrl(
+    message: WAMessage,
+    messageId: string,
+    failure: MediaFailure,
+  ): Promise<WAMessage | null> {
+    const sock = this.sock;
+    if (sock === null) return null;
+    try {
+      this.logger.info(
+        { messageId, reason: describeMediaFailure(failure) },
+        "requesting a fresh media URL from the phone",
+      );
+      const updated = await withTimeout(
+        sock.updateMediaMessage(message),
+        MEDIA_REFRESH_TIMEOUT_MS,
+        "media retry",
+      );
+      const source = mediaSource(updated.message);
+      if (!source.hasUrl && !source.hasDirectPath) {
+        this.logger.warn(
+          { messageId, reason: describeMediaFailure(failure) },
+          "phone answered the media retry without a usable URL",
+        );
+        return null;
+      }
+      return updated;
+    } catch (error) {
+      this.logger.warn(
+        {
+          messageId,
+          reason: describeMediaFailure(failure),
+          error: safeErrorMessage(error),
+        },
+        "phone could not re-upload the media",
+      );
+      return null;
+    }
+  }
+
+  /* ---------------------------- media counters --------------------------- */
+
+  private noteMediaDownloaded(): void {
+    this.mediaStats.downloaded += 1;
+    this.maybeLogMediaSummary();
+  }
+
+  private noteMediaRecovered(): void {
+    this.mediaStats.recovered += 1;
+    this.maybeLogMediaSummary();
+  }
+
+  private noteMediaFailed(failure: MediaFailure): void {
+    this.mediaStats.failed += 1;
+    const key = describeMediaFailure(failure);
+    this.mediaStats.reasons.set(key, (this.mediaStats.reasons.get(key) ?? 0) + 1);
+    this.maybeLogMediaSummary();
+  }
+
+  private noteMediaSkippedHistory(): void {
+    this.mediaStats.skippedHistory += 1;
+    this.maybeLogMediaSummary();
+  }
+
+  private maybeLogMediaSummary(force = false): void {
+    const total =
+      this.mediaStats.downloaded +
+      this.mediaStats.recovered +
+      this.mediaStats.skippedHistory +
+      this.mediaStats.failed;
+    if (!force && total % MEDIA_SUMMARY_EVERY !== 0) return;
+    this.logger.info(
+      {
+        downloaded: this.mediaStats.downloaded,
+        recovered: this.mediaStats.recovered,
+        skipped_history: this.mediaStats.skippedHistory,
+        failed: this.mediaStats.failed,
+        reasons: Object.fromEntries(this.mediaStats.reasons),
+        history_media_enabled: this.context.config.downloadHistoryMedia,
+      },
+      "WhatsApp media archive summary",
+    );
   }
 
   private startPendingMediaRetry(): void {
@@ -2419,6 +2679,212 @@ class BaileysSession implements WhatsAppSession {
     } finally {
       this.mediaRetryBusy = false;
     }
+  }
+
+  /* ---------------------------- media backfill ---------------------------- */
+
+  /**
+   * One bounded, throttled pass over messages the server stored without media
+   * bytes. Safe to restart: the cursor in the state file skips what this pass
+   * already attempted, and nothing is re-downloaded when a file already exists
+   * (the server only returns media-less rows).
+   *
+   * It never runs while the socket is closed: the loop checks the connection
+   * before every message and stops cleanly when WhatsApp disconnects.
+   */
+  async backfillMedia(options: { limit?: number } = {}): Promise<BackfillReport> {
+    if (this.sock === null || this.manualStop) {
+      throw new BridgeUnavailableError("WhatsApp session is not connected", 503);
+    }
+    if (this.backfillRunning) {
+      throw new BadRequestError("a media backfill is already running");
+    }
+    const limit = clampBackfillLimit(
+      options.limit,
+      this.context.config.mediaBackfillLimit,
+    );
+    this.backfillRunning = true;
+    this.backfillAborted = false;
+    const store = this.backfillStateStore();
+    try {
+      const state = await store.load();
+      const summary = await runMediaBackfill(
+        {
+          limit,
+          pageSize: BACKFILL_PAGE_SIZE,
+          delayMs: this.context.config.mediaBackfillDelayMs,
+          maxDurationMs: BACKFILL_MAX_DURATION_MS,
+          logEvery: 5,
+        },
+        {
+          fetchPage: (cursor, pageSize) => this.fetchBackfillPage(cursor, pageSize),
+          process: (target) => this.processBackfillTarget(target),
+          isConnected: () => this.sock !== null && !this.manualStop && !this.backfillAborted,
+          sleep: (ms) => delay(ms),
+          log: (level, event, fields) => this.logger[level](fields, event),
+          save: (next) => store.save(next),
+        },
+        state,
+      );
+      this.maybeLogMediaSummary(true);
+      return {
+        processed: summary.processed,
+        attached: summary.attached,
+        requested: summary.requested,
+        failed: summary.failed,
+        skipped: summary.skipped,
+        stopped: summary.stopped,
+        error: summary.error,
+        totals: {
+          processed: summary.state.processed,
+          attached: summary.state.attached,
+          failed: summary.state.failed,
+        },
+      };
+    } finally {
+      this.backfillRunning = false;
+      this.backfillAborted = false;
+    }
+  }
+
+  private backfillStateStore(): BackfillStateStore {
+    if (this.backfillStore === null) {
+      this.backfillStore = new BackfillStateStore(
+        this.context.config.mediaBackfillStatePath,
+        this.logger,
+      );
+    }
+    return this.backfillStore;
+  }
+
+  private async fetchBackfillPage(
+    cursor: BackfillCursor | null,
+    limit: number,
+  ): Promise<BackfillTarget[]> {
+    const items = await this.context.server.listMissingMedia(
+      this.context.internalBaseUrl,
+      this.context.userId,
+      limit,
+      cursor === null
+        ? null
+        : { timestampMs: cursor.timestamp_ms, remoteId: cursor.remote_id },
+    );
+    return items.map((item) => ({
+      chat_remote_id: item.chat_remote_id,
+      message_remote_id: item.message_remote_id,
+      kind: item.kind,
+      timestamp_ms: item.timestamp_ms,
+      from_me: item.from_me,
+    }));
+  }
+
+  /** Re-archive one message; never throws, always reports an outcome. */
+  private async processBackfillTarget(
+    target: BackfillTarget,
+  ): Promise<BackfillOutcome> {
+    if (this.sock === null || this.manualStop) return "skipped";
+    const cached = this.messageCache.get(target.message_remote_id);
+    if (cached !== undefined) {
+      try {
+        const data = await this.buildMessageEvent(cached, {
+          historical: false,
+          forceMedia: true,
+        });
+        if (data !== null) this.emit({ type: "message", data });
+        if (data !== null && data.message.media !== undefined) return "attached";
+      } catch (error) {
+        this.logger.warn(
+          { messageId: target.message_remote_id, error: safeErrorMessage(error) },
+          "media backfill could not archive a cached message",
+        );
+      }
+    }
+    return this.requestBackfillResend(target);
+  }
+
+  /**
+   * Ask the phone to resend a message this bridge no longer holds in memory.
+   * The resend arrives as a normal upsert, so the regular media path archives
+   * it and the server upgrades the existing (empty) message row.
+   */
+  private async requestBackfillResend(
+    target: BackfillTarget,
+  ): Promise<BackfillOutcome> {
+    const sock = this.sock;
+    if (sock === null || this.manualStop) return "skipped";
+    const id = target.message_remote_id;
+    const arrival = this.expectBackfillMessage(id);
+    try {
+      await withTimeout(
+        sock.requestPlaceholderResend({
+          remoteJid: target.chat_remote_id,
+          fromMe: target.from_me,
+          id,
+        }),
+        MEDIA_REFRESH_TIMEOUT_MS,
+        "placeholder resend",
+      );
+    } catch (error) {
+      this.resolveBackfillWaiter(id, "failed");
+      this.logger.warn(
+        {
+          messageId: id,
+          chatId: target.chat_remote_id,
+          error: safeErrorMessage(error),
+        },
+        "media backfill could not ask the phone for a resend",
+      );
+    }
+    return arrival;
+  }
+
+  private expectBackfillMessage(id: string): Promise<BackfillOutcome> {
+    return new Promise<BackfillOutcome>((resolve) => {
+      const previous = this.backfillWaiters.get(id);
+      if (previous !== undefined) {
+        clearTimeout(previous.timer);
+        this.backfillWaiters.delete(id);
+      }
+      const timer = setTimeout(() => {
+        this.backfillWaiters.delete(id);
+        resolve("requested");
+      }, BACKFILL_MESSAGE_TIMEOUT_MS);
+      timer.unref?.();
+      this.backfillWaiters.set(id, {
+        resolve: (outcome) => resolve(outcome),
+        timer,
+      });
+    });
+  }
+
+  private resolveBackfillWaiter(id: string, outcome: BackfillOutcome): void {
+    const waiter = this.backfillWaiters.get(id);
+    if (waiter === undefined) return;
+    this.backfillWaiters.delete(id);
+    clearTimeout(waiter.timer);
+    waiter.resolve(outcome);
+  }
+
+  /** Start the configured backfill once the session is actually connected. */
+  private maybeStartInitialBackfill(): void {
+    const config = this.context.config;
+    if (!config.mediaBackfillOnStart || this.backfillRunning) return;
+    if (!config.downloadHistoryMedia) {
+      this.logger.warn(
+        { env: "MEDIA_BACKFILL_ON_START" },
+        "media backfill is enabled but DOWNLOAD_HISTORY_MEDIA is not; the pass still runs and downloads what it touches, but new history syncs keep skipping media",
+      );
+    }
+    this.logger.info(
+      { limit: config.mediaBackfillLimit },
+      "starting the configured media backfill",
+    );
+    void this.backfillMedia({}).catch((error: unknown) => {
+      this.logger.warn(
+        { error: safeErrorMessage(error) },
+        "configured media backfill did not finish",
+      );
+    });
   }
 
   private cacheMessage(message: WAMessage): void {
@@ -2562,6 +3028,39 @@ function parseStoredAuthState(value: unknown): SerializedAuthState {
     }
   }
   return { creds: initAuthCreds(), keys: {} };
+}
+
+/**
+ * Reject a promise that does not settle in time. Baileys waits forever for a
+ * media retry answer, so a dead phone would otherwise stall the backfill.
+ */
+async function withTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  what: string,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`${what} timed out after ${ms} ms`));
+    }, ms);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+/** Backfill batch size: explicit request wins, otherwise the configured one. */
+function clampBackfillLimit(
+  requested: number | undefined,
+  configured: number,
+): number {
+  const value = requested === undefined ? configured : requested;
+  if (!Number.isFinite(value)) return configured;
+  return Math.min(Math.max(Math.trunc(value), 1), 500);
 }
 
 function reviveJson(value: unknown): unknown {

@@ -25,6 +25,7 @@ import type {
   WhatsAppStatus,
 } from "../types.js";
 import { nowRfc3339 } from "../whatsapp/normalize.js";
+import type { BackfillReport } from "../whatsapp/media-backfill.js";
 import { assertAllowedBridgeUrl } from "../urls.js";
 import type {
   AdapterCallbacks,
@@ -269,6 +270,14 @@ export class SessionManager {
 
   async profilePicture(userId: string, remoteId: string): Promise<string | null> {
     return this.requireActive(userId).session.profilePicture(remoteId);
+  }
+
+  /** Bounded media backfill pass; requires a connected session. */
+  async backfillMedia(
+    userId: string,
+    options: { limit?: number } = {},
+  ): Promise<BackfillReport> {
+    return this.requireActive(userId).session.backfillMedia(options);
   }
 
   async logout(userId: string): Promise<void> {

@@ -51,6 +51,23 @@ Copy `deploy/.env.example` to `deploy/.env` (mode `0600`) and set at least:
 | `BIND_ADDR` | `127.0.0.1` behind a proxy |
 | `DOWNLOAD_DIR` | where `latest.json` and the APK are served from |
 | `NTFY_URL` / `NTFY_TOPIC` | optional push relay; leave both unset to disable |
+| `DOWNLOAD_HISTORY_MEDIA` | `1` archives images/videos/documents from history sync; `0` stores empty bubbles with no file |
+| `MEDIA_BACKFILL_ON_START` | `1` runs one bounded backfill at connect; the same pass is `POST /sessions/<user>/media/backfill` |
+
+A real account should keep `DOWNLOAD_HISTORY_MEDIA=1`. When it is `0` the
+bridge logs a warning at startup and counts every skipped file, and repeated
+`Failed to fetch stream` warnings mean a media URL expired; the bridge now asks
+the phone to re-upload instead of dropping the file.
+
+To repair messages that already lost their file (for example from an earlier
+deploy), start a bounded pass against the running bridge; it is throttled,
+requires a connected session and resumes where it stopped:
+
+```sh
+curl -fsS -X POST -H "x-bridge-token: $BRIDGE_TOKEN" \
+  -H 'content-type: application/json' -d '{"limit":20}' \
+  "http://127.0.0.1:$BRIDGE_PORT/sessions/<user_id>/media/backfill"
+```
 
 Do not reuse one token for every bridge: the server refuses to start if a
 scoped token equals `BRIDGE_TOKEN`.

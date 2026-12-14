@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::mentions::MentionRef;
+
 /// Generate a simple string-valued enum with serde + SQLite mapping helpers.
 macro_rules! wire_enum {
     ($name:ident { $($variant:ident => $value:literal),+ $(,)? }) => {
@@ -415,6 +417,9 @@ pub struct Message {
     pub kind: MessageKind,
     /// Null when hidden (deleted content without reveal) or media-only.
     pub text: Option<String>,
+    /// Resolved `@` mentions stored with the message (token + display name).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<MentionRef>,
     pub media: Option<MediaRef>,
     pub timestamp: DateTime<Utc>,
     /// Internal sync cursor column. Never serialized; `/sync` uses it to find
@@ -1348,6 +1353,7 @@ mod tests {
             direction: Direction::Incoming,
             kind: MessageKind::Text,
             text: None,
+            mentions: Vec::new(),
             media: None,
             timestamp: now(),
             updated_at: now(),

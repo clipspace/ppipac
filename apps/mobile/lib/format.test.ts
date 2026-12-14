@@ -5,8 +5,10 @@ import {
   chatPreview,
   colorForKey,
   isReactionOnlyText,
+  isWhatsAppPlaceholder,
   linkify,
   mentionToken,
+  messageSnippet,
 } from "./format";
 
 describe("isReactionOnlyText", () => {
@@ -66,6 +68,38 @@ describe("chatPreview", () => {
   it("does not surface an old reaction row as the preview", () => {
     expect(chatPreview("❤️", null)).toBe("No messages yet");
     expect(chatPreview("See you at six", null)).toBe("See you at six");
+  });
+});
+
+describe("WhatsApp placeholders", () => {
+  it("recognises the wait-for-a-message stand-in", () => {
+    expect(
+      isWhatsAppPlaceholder(
+        "Waiting for this message. This may take a while. Learn more.",
+      ),
+    ).toBe(true);
+    expect(
+      isWhatsAppPlaceholder("  waiting for this message.  THIS may take a while.\n"),
+    ).toBe(true);
+    expect(isWhatsAppPlaceholder("Waiting for the bus")).toBe(false);
+    expect(isWhatsAppPlaceholder("")).toBe(false);
+  });
+
+  it("never quotes the placeholder as if it were content", () => {
+    const placeholder = {
+      id: "p1",
+      chat_id: "c1",
+      sender_id: "120363041208266147@g.us",
+      timestamp: "2026-12-14T14:10:00.000Z",
+      direction: "incoming",
+      kind: "text",
+      status: "delivered",
+      text: "Waiting for this message. This may take a while. Learn more.",
+      media: null,
+      poll: null,
+      reactions: [],
+    } as unknown as Parameters<typeof messageSnippet>[0];
+    expect(messageSnippet(placeholder)).toBe("Message hasn't arrived");
   });
 });
 

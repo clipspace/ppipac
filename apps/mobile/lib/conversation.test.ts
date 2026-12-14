@@ -116,6 +116,22 @@ describe("buildConversationItems", () => {
     expect(new Set(after.map((item) => item.key)).size).toBe(after.length);
     expect(after.filter((item) => item.kind === "day")).toHaveLength(1);
   });
+
+  it("groups by the resolved author, not only by the stored sender id", () => {
+    // Two people whose rows share one sender id (the older bridge wrote the
+    // group JID for everyone): only the resolved name tells them apart.
+    const items = buildConversationItems(
+      [
+        message("newest", { sender_id: "u1", sender_name: "Lucie" }),
+        message("older", { sender_id: "u1", sender_name: "Honza" }),
+      ],
+      (item) => item.sender_name ?? item.sender_id,
+    );
+    expect(flags(items)).toEqual([
+      { id: "newest", showMeta: true, showTime: true },
+      { id: "older", showMeta: true, showTime: true },
+    ]);
+  });
 });
 
 describe("isNearInvertedTop", () => {

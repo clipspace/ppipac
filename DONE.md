@@ -6,6 +6,95 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.2: correct senders, real media, mentions by name, a design picker, no lost messages (2026-12-14)
+
+Full matrix green on `beta`: server **249 passed + 1 ignored**, mobile **657
+across 46 files**, WhatsApp bridge **146 across 16**, chat bridge **112 across
+10**, Meta bridge **59 across 8**, web **209 across 19**, desktop **110**.
+
+- **Three data-loss bugs from the adversarial review**
+  (`docs/REVIEW-3-VERDICT.md`). **#7**: the locked-vault queue keeps the newest
+  500 events and answers an older one `425` *before* it writes a dedupe row, so
+  the bridge retries it instead of losing it. **#1**: `/bootstrap` reads its
+  cursor *before* the chat snapshot, so a message that lands mid-launch is in
+  the next delta, not missing until a relaunch. **#8**: `set_remote_id` is
+  conflict-aware at all three sites — the send/echo race folds into the existing
+  row instead of a `500` — and the unique-violation branch logs `remote_id
+  already owned — send/echo race`, so one real send settles how often it fires.
+  The rest of the verdict is still open ([TODO.md](TODO.md) item 5).
+- **Media: what WhatsApp still holds becomes a real file.**
+  `updateMediaMessage` re-requests a fresh URL for a stanza that carries none,
+  and a `403` (an expired link, not only 404/410) triggers the re-upload;
+  `DOWNLOAD_HISTORY_MEDIA=1` walks the history. Every skip is counted and
+  logged with a `reason:` (`no_media_key`, `no_media_url`, `fetch_failed`,
+  `unreadable`, `not_media`), plus a 25-attempt summary line, so an empty
+  bubble is *named* rather than silent; `media_unavailable` in `raw_metadata`
+  tells the app the media is gone. New `POST /sessions/:userId/media/backfill
+  {"limit":n}` and `MEDIA_BACKFILL_ON_START` resume from
+  `.run/media-backfill.json`; `GET /internal/users/:id/media/missing` is their
+  page source. Deleted, expired and view-once media stays empty — it is only
+  named and counted, never recovered.
+- **A group JID is never the author.** `resolveMessageSender` prefers
+  `participant`, falls back to `participantAlt` (the LID/PN twin), and lets a
+  chat JID win only for a true 1:1. The "Waiting for this message. This may
+  take a while." placeholder is filtered instead of imported as a real message.
+- **Mentions are resolved on the server.** `apps/server/src/mentions.rs`
+  builds a token → name index from members, contacts and earlier
+  `sender_name`s (LID ↔ phone twin included) and stores `mentions: [{token,
+  name}]` (`mentions_enc`) on the message; edits resolve too.
+  `notification_text` never prints a wall of digits: an unknown token becomes
+  `@1254…`, or `+420…` when it looks like a phone. Mobile's `lib/mentions.ts`
+  resolves what the server did not (`mentionSegments`, `mentionSnippet`), and
+  the reply quote uses `mentionSnippet`.
+- **A group row is labelled by its sender, not by the chat title.**
+  `apps/mobile/lib/sender-label.ts` drives per-sender labels and grouping.
+- **Stickers render as stickers.** Their own `webp`, aspect-correct, max 148 dp,
+  with a compact retry state instead of a full-width grey box.
+- **One heart burst, never two.** `components/reaction-burst.tsx` +
+  `lib/reaction-burst.ts` run a four-phase timeline for a quick reaction and
+  subscribe to a single overlay in `_layout.tsx`, so a second burst replaces
+  the first instead of stacking; reduced-motion is honoured.
+- **A design picker on first launch.** `app/(auth)/welcome.tsx` +
+  `lib/onboarding.ts` offer the four appearance modes and remember
+  `ppipac-onboarded.txt`; `applyAppearanceMode` no longer clobbers
+  `ppipac-palette.txt` when it applies a mode.
+- **The composer keeps your trailing space.** `lib/composer-draft.ts` stores
+  drafts verbatim and trims only on send, so a space before the next word is no
+  longer deleted while typing. Clipboard paste and the reply-quote colour on
+  our own bubble come with it.
+- **Pairing says what is happening.** Countdown, auto-refresh of the 60 s code,
+  "Open WhatsApp", the heads-up notice, and `POST /api/v1/whatsapp/stop` for an
+  abandoned attempt.
+- **An unavailable message looks like one.** A message the bridge could not
+  fetch renders as a small grey system row, not an empty bubble.
+- **Desktop points at the real server.** `DEFAULT_SERVER_URL` is
+  `https://ppipac.solta.tech`.
+- Polls and receipts behave as in 0.6.1 (retry `425`, delivery only moves
+  forward); this batch re-ships them, it does not change them.
+- **Docs:** `docs/PARITY.md` (per-surface matrix + the 15-batch queue),
+  `docs/INSTAGRAM-REFERENCE.md`, `docs/LID-MERGE-PLAN.md`,
+  `docs/REVIEW-1-CRITIQUE.md`, `-2-REBUTTAL.md`, `-3-VERDICT.md`. LID duplicate
+  chats are **planned, not merged**.
+
+### Mention names: `@125413296730353` became `@Jakub Sixta` (2026-12-14)
+
+Server **242 passed + 1 ignored**, mobile **655 across 46 files**.
+
+- **The bridge sends no mention metadata.** A WhatsApp mention arrives only as
+  `@<user part>` inside `text`; the JID list in `contextInfo.mentionedJid` is
+  dropped. The names live in the server: member rows, contacts, and the
+  `sender_name` of earlier messages in the chat (the only source for LID-only
+  group metadata).
+- **Ingest resolves and persists.** `apps/server/src/mentions.rs` builds a
+  token → name index (LID ↔ phone twin included), rewrites known `@token`s and
+  stores `mentions: [{token, name}]` on the message (encrypted like text).
+  Edits resolve too.
+- **Banners never print a digit wall.** `notification_text` shortens an
+  unresolved token (`@1254…`, or `+420777627319` when it looks like a phone).
+- **Mobile has a pure resolver** in `apps/mobile/lib/mentions.ts`
+  (`mentionSegments`, `mentionSnippet`, `buildMentionIndex`), used by
+  `linkify`, `messageSnippet` and the chat's name index.
+
 ### 0.6.1: ticks that move, a pairing code that lives long enough, a clipboard paste, a bolder ring (2026-12-14)
 
 Full matrix green on `beta`: server **236 passed + 1 ignored**, mobile **551

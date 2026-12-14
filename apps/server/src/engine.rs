@@ -573,14 +573,20 @@ impl RuleEngine {
         };
 
         let mut send_failed = false;
+        let mut surviving = copy.id;
         match delivery {
             Ok(result) => {
                 if !result.remote_message_id.is_empty() {
-                    let _ = storage
+                    // A send/echo race drops the pending copy and keeps the
+                    // echo row; every later write targets the surviving row.
+                    if let Ok(owner) = storage
                         .set_remote_id(copy.id, &result.remote_message_id)
-                        .await;
+                        .await
+                    {
+                        surviving = owner;
+                    }
                 }
-                let _ = storage.set_status(copy.id, DeliveryStatus::Sent).await;
+                let _ = storage.set_status(surviving, DeliveryStatus::Sent).await;
             }
             Err(error) => {
                 let error: AppError = error.into();
@@ -589,7 +595,7 @@ impl RuleEngine {
                 let _ = storage.set_status(copy.id, DeliveryStatus::Failed).await;
             }
         }
-        if let Ok(Some(copy)) = storage.get_message(copy.id).await {
+        if let Ok(Some(copy)) = storage.get_message(surviving).await {
             services.ws.broadcast(
                 user.id,
                 json!({"type": "message.new", "data": {"message": copy}}),

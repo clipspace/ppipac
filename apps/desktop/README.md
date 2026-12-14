@@ -52,7 +52,7 @@ cargo run -p ppipac-desktop-app
 ```
 
 On first launch the app asks for the server origin. The default is
-`http://127.0.0.1:8080`. The URL must be reachable from this machine and must
+`https://ppipac.solta.tech`. The URL must be reachable from this machine and must
 expose the public `/api/v1` API. After saving it you can create an account or
 sign in.
 

@@ -806,6 +806,16 @@ export interface Reaction {
   timestamp: string;
 }
 
+/**
+ * One resolved `@` mention stored with a message. `token` is the network
+ * user part (`125413296730353` from `125413296730353@lid` or a username) and
+ * `name` is the display name known when the message was ingested.
+ */
+export interface MentionRef {
+  token: string;
+  name: string;
+}
+
 export interface Message {
   id: string;
   chat_id: string;
@@ -816,6 +826,12 @@ export interface Message {
   kind: MessageKind;
   /** Null when deleted/hidden, or for media-only messages. */
   text: string | null;
+  /**
+   * Resolved `@` mentions stored with the message: the raw network token and
+   * the display name the server knew at ingest. Clients use it to render
+   * `@Jakub Sixta` without loading the member list.
+   */
+  mentions?: MentionRef[] | null;
   media: MediaRef | null;
   timestamp: string;
   edited_at: string | null;

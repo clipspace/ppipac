@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   canonicalChatId,
   canonicalChatIdForKey,
+  isWhatsAppPlaceholder,
+  resolveMessageSender,
   canonicalUserId,
   chatKindFromJid,
   chatTitleFallback,
@@ -261,5 +263,67 @@ describe("canonical JIDs for bridge events", () => {
         fromMe: true,
       }),
     ).toBe("420792266256@s.whatsapp.net");
+  });
+});
+
+describe("message sender", () => {
+  it("names the participant of a group message", () => {
+    expect(
+      resolveMessageSender({
+        chatId: "120363041208266147@g.us",
+        participant: "247570538430587@lid",
+        pushName: "Lucie",
+      }),
+    ).toEqual({ id: "247570538430587@lid", name: "Lucie" });
+  });
+
+  it("falls back to the alt JID on an LID participant", () => {
+    expect(
+      resolveMessageSender({
+        chatId: "120363041208266147@g.us",
+        participant: "247570538430587:12@lid",
+        participantAlt: "420606666758@s.whatsapp.net",
+        nameFor: (id) =>
+          id === "420606666758@s.whatsapp.net" ? "Lucie Šoltová" : null,
+      }),
+    ).toEqual({ id: "247570538430587@lid", name: "Lucie Šoltová" });
+  });
+
+  it("never makes the group itself the author", () => {
+    // A history-sync row without `key.participant`: the old code stored the
+    // chat id, so the group subject became the sender name of every message.
+    expect(
+      resolveMessageSender({ chatId: "120363041208266147@g.us" }),
+    ).toEqual({ id: "", name: "" });
+    expect(
+      resolveMessageSender({
+        chatId: "120363041208266147@g.us",
+        participant: "120363041208266147@g.us",
+      }),
+    ).toEqual({ id: "", name: "" });
+  });
+
+  it("keeps the peer as the author of a 1:1 message", () => {
+    expect(
+      resolveMessageSender({
+        chatId: "420606666758@s.whatsapp.net",
+        pushName: "Lucie",
+      }),
+    ).toEqual({ id: "420606666758@s.whatsapp.net", name: "Lucie" });
+  });
+});
+
+describe("WhatsApp placeholder", () => {
+  it("matches the wait-for-a-message stand-in only", () => {
+    expect(
+      isWhatsAppPlaceholder(
+        "Waiting for this message. This may take a while. Learn more.",
+      ),
+    ).toBe(true);
+    expect(
+      isWhatsAppPlaceholder("waiting for this message. this may take a while."),
+    ).toBe(true);
+    expect(isWhatsAppPlaceholder("Waiting for the bus.")).toBe(false);
+    expect(isWhatsAppPlaceholder(null)).toBe(false);
   });
 });

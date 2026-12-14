@@ -15,7 +15,7 @@
 //! account's own copy and broadcasts the event there; none of them is a
 //! network claim.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use tokio::sync::Mutex;
@@ -80,46 +80,97 @@ pub struct PendingBridgeMessage {
     pub data: serde_json::Value,
     pub source: Source,
     pub account_id: Option<Uuid>,
+    /// Event timestamp in milliseconds, used only to keep the queue ordered:
+    /// the queue drops the oldest context, so an event older than everything
+    /// waiting is refused instead of evicting a fresher one.
+    pub timestamp_ms: i64,
 }
+
+/// Cap on queued copies and bridge events per locked account. The queues keep
+/// the newest entries: a very long offline stretch drops the oldest context
+/// rather than eating the heap.
+const MAX_QUEUED: usize = 500;
 
 /// In-memory queue of copies for users whose vault is locked. At-least-once:
 /// insertion deduplicates by `remote_id`, so a replay cannot double-post.
 #[derive(Debug, Default)]
 pub struct LocalQueue {
-    pending: Mutex<HashMap<Uuid, Vec<PendingLocal>>>,
+    pending: Mutex<HashMap<Uuid, VecDeque<PendingLocal>>>,
     mutations: Mutex<HashMap<Uuid, Vec<PendingMutation>>>,
-    bridge: Mutex<HashMap<Uuid, Vec<PendingBridgeMessage>>>,
+    bridge: Mutex<HashMap<Uuid, VecDeque<PendingBridgeMessage>>>,
 }
 
 impl LocalQueue {
-    /// Hold one inbound bridge message for a locked vault. Bounded like the
-    /// local queue: a very long offline stretch drops the oldest context
-    /// rather than eating the heap.
-    pub async fn push_bridge(&self, user_id: Uuid, item: PendingBridgeMessage) {
+    /// Hold one inbound bridge message for a locked vault.
+    ///
+    /// The queue keeps the newest [`MAX_QUEUED`] events. At capacity the oldest
+    /// entry is dropped so a long offline stretch cannot eat the heap; the drop
+    /// is logged with its count and reason, because the phone was already woken
+    /// for that message.
+    ///
+    /// Returns `false` when the event was refused: it is older than everything
+    /// already waiting, so accepting it would evict fresher context for staler
+    /// context. A refused event was not queued anywhere, so the caller must not
+    /// record it as applied — the bridge's retry can still deliver it.
+    pub async fn push_bridge(&self, user_id: Uuid, item: PendingBridgeMessage) -> bool {
         let mut bridge = self.bridge.lock().await;
         let entries = bridge.entry(user_id).or_default();
-        if entries.len() < 500 {
-            entries.push(item);
+        if entries.len() >= MAX_QUEUED {
+            let oldest = entries.front().map_or(i64::MAX, |entry| entry.timestamp_ms);
+            if item.timestamp_ms <= oldest {
+                tracing::warn!(
+                    %user_id,
+                    event_timestamp_ms = item.timestamp_ms,
+                    oldest_queued_ms = oldest,
+                    "locked-vault queue refused an out-of-order bridge message"
+                );
+                return false;
+            }
+            entries.pop_front();
+            tracing::warn!(
+                %user_id,
+                capacity = MAX_QUEUED,
+                dropped = 1,
+                reason = "queue at capacity",
+                "locked-vault queue is full — dropped the oldest queued message"
+            );
         }
+        entries.push_back(item);
+        true
     }
 
     pub async fn take_bridge(&self, user_id: Uuid) -> Vec<PendingBridgeMessage> {
         let mut bridge = self.bridge.lock().await;
-        bridge.remove(&user_id).unwrap_or_default()
+        bridge
+            .remove(&user_id)
+            .unwrap_or_default()
+            .into_iter()
+            .collect()
     }
 
     pub async fn push(&self, user_id: Uuid, item: PendingLocal) {
         let mut pending = self.pending.lock().await;
         let entries = pending.entry(user_id).or_default();
-        // A very long offline stretch should not grow without bound.
-        if entries.len() < 500 {
-            entries.push(item);
+        if entries.len() >= MAX_QUEUED {
+            entries.pop_front();
+            tracing::warn!(
+                %user_id,
+                capacity = MAX_QUEUED,
+                dropped = 1,
+                reason = "queue at capacity",
+                "locked-vault queue is full — dropped the oldest queued copy"
+            );
         }
+        entries.push_back(item);
     }
 
     pub async fn take(&self, user_id: Uuid) -> Vec<PendingLocal> {
         let mut pending = self.pending.lock().await;
-        pending.remove(&user_id).unwrap_or_default()
+        pending
+            .remove(&user_id)
+            .unwrap_or_default()
+            .into_iter()
+            .collect()
     }
 
     /// Queue an edit/delete/reaction for a locked vault. Repeated edits of the
@@ -732,5 +783,77 @@ mod tests {
         assert_eq!(dm_participants("ppipac:dm:not-a-uuid:also-not"), None);
         let a = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
         assert_eq!(dm_participants(&dm_room(a, a)), None);
+    }
+
+    fn pending_bridge(timestamp_ms: i64) -> PendingBridgeMessage {
+        PendingBridgeMessage {
+            data: serde_json::json!({ "timestamp_ms": timestamp_ms }),
+            source: Source::Whatsapp,
+            account_id: None,
+            timestamp_ms,
+        }
+    }
+
+    #[tokio::test]
+    async fn bridge_queue_keeps_the_newest_and_evicts_the_oldest() {
+        let queue = LocalQueue::default();
+        let user = Uuid::new_v4();
+        for timestamp_ms in 0..=i64::try_from(MAX_QUEUED).unwrap() {
+            assert!(
+                queue.push_bridge(user, pending_bridge(timestamp_ms)).await,
+                "an in-order push must be accepted"
+            );
+        }
+        let queued = queue.take_bridge(user).await;
+        assert_eq!(queued.len(), MAX_QUEUED);
+        // The documented end is the oldest: the first event was evicted.
+        assert_eq!(queued.first().map(|item| item.timestamp_ms), Some(1));
+        assert_eq!(
+            queued.last().map(|item| item.timestamp_ms),
+            Some(i64::try_from(MAX_QUEUED).unwrap())
+        );
+    }
+
+    #[tokio::test]
+    async fn bridge_queue_refuses_an_event_older_than_everything_queued() {
+        let queue = LocalQueue::default();
+        let user = Uuid::new_v4();
+        for timestamp_ms in 100..100 + i64::try_from(MAX_QUEUED).unwrap() {
+            assert!(queue.push_bridge(user, pending_bridge(timestamp_ms)).await);
+        }
+        // Refused: accepting this would evict fresher context for staler context.
+        assert!(!queue.push_bridge(user, pending_bridge(99)).await);
+        let queued = queue.take_bridge(user).await;
+        assert_eq!(queued.len(), MAX_QUEUED);
+        assert_eq!(queued.first().map(|item| item.timestamp_ms), Some(100));
+    }
+
+    #[tokio::test]
+    async fn local_copy_queue_keeps_the_newest() {
+        let queue = LocalQueue::default();
+        let user = Uuid::new_v4();
+        let item = |index: usize| PendingLocal {
+            room: "ppipac:lobby".to_owned(),
+            chat_title: LOBBY_TITLE.to_owned(),
+            source_message_id: Uuid::new_v4(),
+            sender_id: Uuid::new_v4(),
+            sender_name: format!("sender {index}"),
+            text: Some(format!("copy {index}")),
+            kind: MessageKind::Text,
+            timestamp: chrono::Utc::now(),
+        };
+        for index in 0..=MAX_QUEUED {
+            queue.push(user, item(index)).await;
+        }
+        let queued = queue.take(user).await;
+        assert_eq!(queued.len(), MAX_QUEUED);
+        assert_eq!(
+            queued.first().and_then(|entry| entry.text.as_deref()),
+            Some("copy 1")
+        );
+        assert_eq!(
+            queued.last().and_then(|entry| entry.text.clone()),
+            Some(format!("copy {MAX_QUEUED}"))
+        );
     }
 }

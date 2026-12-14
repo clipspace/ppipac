@@ -292,14 +292,16 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
 
     match delivery {
         Ok(result) => {
-            if !result.remote_message_id.is_empty() {
+            let owner = if result.remote_message_id.is_empty() {
+                message.id
+            } else {
                 storage
                     .set_remote_id(message.id, &result.remote_message_id)
-                    .await?;
-            }
-            storage.set_status(message.id, DeliveryStatus::Sent).await?;
+                    .await?
+            };
+            storage.set_status(owner, DeliveryStatus::Sent).await?;
             let message = storage
-                .get_message(message.id)
+                .get_message(owner)
                 .await?
                 .ok_or_else(|| AppError::internal("scheduled message vanished"))?;
             if let Err(error) =

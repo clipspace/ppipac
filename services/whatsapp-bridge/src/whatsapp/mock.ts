@@ -13,6 +13,7 @@ import {
   pollWithTotals,
 } from "../polls.js";
 import { PAIRING_CODE_TTL_MS } from "./pairing.js";
+import type { BackfillReport } from "./media-backfill.js";
 import type {
   BridgeEventPayload,
   BridgeMessage,
@@ -270,6 +271,25 @@ class MockSession implements WhatsAppSession {
       throw new BridgeUnavailableError("WhatsApp session is not connected", 503);
     }
     return null;
+  }
+
+  async backfillMedia(
+    _options: { limit?: number } = {},
+  ): Promise<BackfillReport> {
+    if (!this.running) {
+      throw new BridgeUnavailableError("WhatsApp session is not connected", 503);
+    }
+    // The fake adapter has no network to re-request media from.
+    return {
+      processed: 0,
+      attached: 0,
+      requested: 0,
+      failed: 0,
+      skipped: 0,
+      stopped: "exhausted",
+      error: null,
+      totals: { processed: 0, attached: 0, failed: 0 },
+    };
   }
 
   async edit(_request: EditRequest): Promise<void> {

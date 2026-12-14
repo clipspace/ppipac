@@ -870,6 +870,7 @@ mod tests {
             direction: Direction::Incoming,
             kind: MessageKind::Text,
             text: Some(text.to_owned()),
+            mentions: Vec::new(),
             media: None,
             timestamp: Utc
                 .with_ymd_and_hms(2026, 12, 5, 9, 30, 0)

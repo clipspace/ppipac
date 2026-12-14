@@ -8,6 +8,7 @@ import Svg, { Path } from "react-native-svg";
 
 import type { ChatRow, ChatSource } from "@/lib/types";
 import { chatPreview, formatRelativeTime, truncate } from "@/lib/format";
+import { senderLabel, UNKNOWN_MEMBER } from "@/lib/sender-label";
 import { formatDueTime, isSnoozed } from "@/lib/scheduling";
 import { chromeTokens, colors, fonts, variant } from "@/lib/theme";
 import { rowFrame } from "@/lib/variant-style";
@@ -82,12 +83,16 @@ export const ChatRowItem = memo(function ChatRowItem({
     };
   });
   const snoozed = isSnoozed(chat, Date.now());
+  // In a group the preview names the last writer — but never the group itself.
+  // A row the bridge could not attribute has no name to show, so the prefix is
+  // dropped instead of repeating the title or saying "Unknown member".
+  const lastSender =
+    chat.kind === "group" && last_message?.direction === "incoming"
+      ? senderLabel(last_message, { chatTitle: chat.title, direct: false })
+      : "";
   const senderPrefix =
-    variant["row.senderPrefix"] &&
-    chat.kind === "group" &&
-    last_message?.direction === "incoming" &&
-    last_message.sender_name?.trim()
-      ? `${last_message.sender_name.trim()}: `
+    variant["row.senderPrefix"] && lastSender !== "" && lastSender !== UNKNOWN_MEMBER
+      ? `${lastSender}: `
       : "";
   const preview = draft
     ? truncate(`Draft: ${draft}`, 90)
