@@ -79,7 +79,7 @@ marking, unread badges), the realtime socket, and vault unlock.
 | 16 | Realtime socket | `ported` · 873294a | `Realtime.kt`: 25 s ping, `{"type","data"}` frames, jittered 500 ms–30 s backoff. Protocol only; events patch the open chat, no delta-sync merge. Beta 4ad0b26's `lib/realtime.tsx` diff only clears the pairing-code UI state on a status `error`; the socket protocol is unchanged, so this stays ported. |
 | 17 | Message cache + offline mode | `ported` · 08b4fd0 | `MessageCache.kt` + `CacheFile`: one private, versioned file (24 h ceiling, escaped line format) holding the last inbox and the pages this device has seen; written behind a 1 s debounce, cleared when corrupt, message bodies purged on `vault.locked`. `Offline.kt`: connectivity from request outcomes only (`status 0` + `network_error`/`timeout`), banner with last-sync stamp and a Retry probe, offline empty copy. Hydration runs after sign-in because the port still stores no session; react-query's retry timers are not mirrored (one attempt per action, as before). `lib/query.ts`, `lib/message-cache.ts` are the spec. |
 | 18 | Drafts | `not started` | Spike keeps composer text in memory only; `lib/local-prefs.ts` persists per-chat drafts. |
-| 19 | Media: image/video/file send + download | `ported` · this commit | `Media.kt` (`MediaRef`, labels, bytes/duration), `MediaPreview.kt` (view-once policy), `Api.uploadMedia()` (multipart with progress), `Api.downloadMedia()`/`mediaUri()` (`open=1` spends a view, `reveal=1` reads the archive), composer attach (photo/file pickers, staged chip, upload bar), `messageBodies()` (one body per attachment, caption on the first), `POST /chats/:id/messages` with `media_ids`, bubble file card with download/open. Cache format bumped to v2 to keep media refs. Still open here: inline thumbnails/previews (row 38), zoomable viewer and save/share (row 46), in-app gallery picker (row 45), voice notes (row 20), clipboard paste (row 48). |
+| 19 | Media: image/video/file send + download | `ported` · b3f12cb | `Media.kt` (`MediaRef`, labels, bytes/duration), `MediaPreview.kt` (view-once policy), `Api.uploadMedia()` (multipart with progress), `Api.downloadMedia()`/`mediaUri()` (`open=1` spends a view, `reveal=1` reads the archive), composer attach (photo/file pickers, staged chip, upload bar), `messageBodies()` (one body per attachment, caption on the first), `POST /chats/:id/messages` with `media_ids`, bubble file card with download/open. Cache format bumped to v2 to keep media refs. Still open here: inline thumbnails/previews (row 38), zoomable viewer and save/share (row 46), in-app gallery picker (row 45), voice notes (row 20), clipboard paste (row 48). |
 | 20 | Voice notes: record/encode/playback | `not started` | `components/composer.tsx` (expo-audio recorder), `voice-note.tsx`. |
 | 21 | Polls (native + local) | `not started` | `components/poll-card.tsx`, `poll-composer.tsx`, `lib/poll-text.ts`; capability-gated. Beta 5186234 changes the contract: a vote replaces the caller's ballot, empty `option_ids` takes it back, and `counts_partial` with every count at zero means *unknown*, never "0 votes". `lib/poll-select.ts`, `lib/poll-error.ts`. |
 | 22 | Reactions | `not started` | `components/message-row.tsx`, `message-actions-sheet.tsx`; emoji reaction row absent. |
@@ -227,7 +227,7 @@ got (or `—`). Build result is `unit+apk green` / `failed: <task>`.
 
 | Date | Beta sha | Slice | Commit | Build | Blocker |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-14 | 4ad0b26 | media: upload/download plumbing, composer attach, media bubbles (row 19) | this commit | unit+apk green | — |
+| 2026-12-14 | 4ad0b26 | media: upload/download plumbing, composer attach, media bubbles (row 19) | b3f12cb | unit+apk green | — |
 | 2026-12-14 | 4ad0b26 | cache+offline: durable workspace, banner, offline empty (row 17) | 08b4fd0 | unit+apk green | — |
 | 2026-12-14 | 5186234 | chat: follow rules re-synced (row 5) | 62eada8 | unit+apk green | — |
 | 2026-12-14 | 5186234 | intake only: 651bc87, 5186234 mapped | — | — | — |
@@ -242,7 +242,7 @@ empty, so there is nothing to map, nothing flipped to `stale`, and no new row.
 `last_synced_beta` stays at `4ad0b26`; the merge into `kotlin` was already up to
 date.
 
-Slice: row 19, media send + download (`this commit`).
+Slice: row 19, media send + download (`b3f12cb`).
 
 - `Media.kt` parses the `media` block of a message (`MediaRef`, contract
   `MediaRef`) and carries `lib/format.ts`'s `mediaKindLabel`/`formatBytes`/
