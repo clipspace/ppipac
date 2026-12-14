@@ -2,6 +2,7 @@ package dev.ppipac.spike.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,15 +50,17 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.ppipac.spike.data.Message
@@ -88,6 +92,42 @@ fun ChatScreen(
     // padding is the larger of the IME and the navigation bar, measured by the
     // platform. No didShow/didHide events, no keyboard-height arithmetic.
     val bottomInset = WindowInsets.ime.union(WindowInsets.navigationBars)
+
+    /**
+     * The list lives up here, not inside [MessageList], because the send button
+     * is the only thing that arms the pin and it has to read whether the reader
+     * was at the tail at the moment of the tap.
+     */
+    val listState = rememberLazyListState()
+    val followTailSlack = with(LocalDensity.current) { FOLLOW_TAIL_SLACK_DP.dp.roundToPx() }
+    /** A sent row is about to land and must end up at the newest message. */
+    var pinOnContentGrow by remember { mutableStateOf(false) }
+    /** Sent from the tail: do not move. Sent from the history: jump, animated. */
+    var pinAnimated by remember { mutableStateOf(false) }
+
+    /**
+     * Only a finger may disarm the pin. The scroll that lands the new row is
+     * programmatic, and treating it as "the reader moved up" is the way a pin
+     * disarms itself in the exact frame it was armed for.
+     */
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) pinOnContentGrow = false
+        }
+    }
+
+    LaunchedEffect(state.messages.lastOrNull()?.id) {
+        when {
+            pinOnContentGrow -> {
+                pinOnContentGrow = false
+                if (pinAnimated) listState.animateScrollToItem(0) else listState.scrollToItem(0)
+                pinAnimated = false
+            }
+            // An arriving message keeps a reader at the tail glued to the bottom
+            // and must not pull a reader who is up the history back down.
+            listState.isFollowingTail(followTailSlack) -> listState.scrollToItem(0)
+        }
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -147,12 +187,12 @@ fun ChatScreen(
                                 modifier = Modifier.align(Alignment.Center),
                             )
                         else -> MessageList(
+                            listState = listState,
                             messages = state.messages,
                             hasOlder = state.hasOlder,
                             loadingOlder = state.loadingOlder,
                             onLoadOlder = onLoadOlder,
                             onRetry = onRetry,
-                            imeOpen = insets.ime > 0.dp,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -160,7 +200,14 @@ fun ChatScreen(
                 Composer(
                     draft = state.draft,
                     onDraft = onDraft,
-                    onSend = onSend,
+                    onSend = {
+                        // The pin belongs to the sender: from the tail the newest
+                        // bubble is already in place, from up the history the new
+                        // one is out of view and the list has to follow it.
+                        pinAnimated = !listState.isFollowingTail(followTailSlack)
+                        pinOnContentGrow = true
+                        onSend()
+                    },
                     bottomInset = bottomInset,
                 )
             }
@@ -216,23 +263,15 @@ private fun buildRows(messages: List<Message>, hasOlder: Boolean): List<Row> {
 
 @Composable
 private fun MessageList(
+    listState: LazyListState,
     messages: List<Message>,
     hasOlder: Boolean,
     loadingOlder: Boolean,
     onLoadOlder: () -> Unit,
     onRetry: () -> Unit,
-    imeOpen: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val listState = rememberLazyListState()
     val rows = remember(messages, hasOlder) { buildRows(messages, hasOlder) }
-
-    LaunchedEffect(messages.lastOrNull()?.id) {
-        if (listState.firstVisibleItemIndex <= 1) listState.animateScrollToItem(0)
-    }
-    LaunchedEffect(imeOpen) {
-        if (imeOpen) listState.animateScrollToItem(0)
-    }
 
     LazyColumn(
         state = listState,
