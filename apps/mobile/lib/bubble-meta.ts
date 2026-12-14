@@ -17,6 +17,13 @@
 /** Air between the last glyph of the text and the timestamp. */
 export const META_GAP = 4;
 
+/**
+ * The measured WhatsApp gutter: its text layout keeps 11 dp free at the end of
+ * the last line before the time may join it (`docs/WHATSAPP-REFERENCE.md` §6).
+ * ppipac keeps `META_GAP`; the mode's variant picks which one is in force.
+ */
+export const META_GUTTER = 11;
+
 export interface BubbleMetaFit {
   /** Width of the last text line; 0 before the text has laid out. */
   lastLineWidth: number;

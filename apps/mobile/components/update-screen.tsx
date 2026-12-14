@@ -24,6 +24,12 @@ const TITLES: Record<UpdateScreenPhase, string> = {
 };
 
 /**
+ * The ring's stroke. Fixed here and handed to `ProgressRing` so the centre copy
+ * can be bounded by the arc's real inner radius instead of overrunning it.
+ */
+const RING_STROKE = 10;
+
+/**
  * The updater as a room of its own: app mark, one line of what is happening,
  * a big ring with the percentage inside it, and one quiet way out.
  *
@@ -74,6 +80,20 @@ export function UpdateScreen({
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const size = Math.max(180, Math.min(width - 104, 300));
+  /**
+   * The ring's clear inner radius: the centreline sits at
+   * `size / 2 - stroke / 2 - peak` and the stroke plus the wave eat
+   * another `stroke / 2 + peak`, which is `1.8 × stroke` in total. Copy wider
+   * than this runs under the gold arc.
+   */
+  const inner = Math.max(60, size / 2 - RING_STROKE * 1.8 - 6);
+  /**
+   * A percentage is four glyphs and can be big; `v0.4.25` is seven and would
+   * overrun the ring at the same size, so the prompt gets a smaller face.
+   */
+  const bigSize = size * (phase === "prompt" ? 0.16 : 0.23);
+  /** The big line's height, reserved so a dropped number moves nothing. */
+  const bigLine = bigSize * 1.09;
 
   return (
     <Modal
@@ -118,18 +138,38 @@ export function UpdateScreen({
           >
             <ProgressRing
               size={size}
+              stroke={RING_STROKE}
               fraction={progress}
               indeterminate={indeterminate}
             />
-            <View style={[StyleSheet.absoluteFill, styles.ringCenter]} pointerEvents="none">
-              {big && !indeterminate ? (
+            <View
+              style={[StyleSheet.absoluteFill, styles.ringCenter]}
+              pointerEvents="none"
+            >
+              {indeterminate ? null : big ? (
                 <AppText
-                  style={[styles.big, { fontSize: size * 0.23, lineHeight: size * 0.25 }]}
+                  style={[
+                    styles.big,
+                    {
+                      fontSize: bigSize,
+                      lineHeight: bigLine,
+                      maxWidth: inner * 2,
+                    },
+                  ]}
+                  numberOfLines={1}
                 >
                   {big}
                 </AppText>
-              ) : null}
-              <AppText variant={indeterminate ? "body" : "meta"} numberOfLines={1}>
+              ) : (
+                // Hold the line open: without a number the caption must not
+                // slide up into the middle of the ring.
+                <View style={{ height: bigLine }} />
+              )}
+              <AppText
+                variant={indeterminate ? "body" : "meta"}
+                numberOfLines={1}
+                style={[styles.small, { maxWidth: inner * 2 }]}
+              >
                 {small}
               </AppText>
             </View>
@@ -208,8 +248,11 @@ const styles = StyleSheet.create({
     fontFamily: fonts.displayBold,
     color: colors.text,
     letterSpacing: -1,
+    textAlign: "center",
     fontVariant: ["tabular-nums"],
   },
+  /** Digits keep their width, so the line does not twitch as bytes climb. */
+  small: { textAlign: "center", fontVariant: ["tabular-nums"] },
   message: { textAlign: "center", maxWidth: 320 },
   notes: { textAlign: "center", maxWidth: 320, color: colors.muted },
   footer: { gap: 10 },

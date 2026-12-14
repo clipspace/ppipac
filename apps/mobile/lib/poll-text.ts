@@ -1,18 +1,25 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 /**
- * Copy for the poll card. The card gets one instruction line, one footer and at
- * most one hint — the wording lives here so it can be tested and so the card
- * never grows back into a paragraph of explanation.
+ * Copy and tally maths for the poll card. The card gets one instruction line,
+ * one footer and at most one hint — the wording lives here so it can be tested
+ * and so the card never grows back into a paragraph of explanation.
  */
 
-import { canVoteInPoll, hasVotedInPoll, pollExpiryLabel, pollIsOpen } from "./beta";
-import type { Capabilities, ChatSource, Poll } from "./types";
+import {
+  canVoteInPoll,
+  hasVotedInPoll,
+  pollExpiryLabel,
+  pollIsOpen,
+  pollTotals,
+  pollVoteCount,
+} from "./beta";
+import type { Capabilities, ChatSource, Poll, PollTotal } from "./types";
 
 /**
  * What the ballot looks like this render:
  * - `vote`: this card is the ballot and a tap does something.
- * - `settled`: this account already voted; the server refuses changes, so the
- *   marker is history, not a control.
+ * - `settled`: this account already voted; the marker is still a control,
+ *   because a tap moves or takes back the ballot.
  * - `read_only`: closed, expired, or the source cannot cast a vote here;
  *   results only.
  */
@@ -35,15 +42,56 @@ export function pollPrompt(poll: Poll): string {
   return poll.anonymous ? `${choice} · anonymous` : choice;
 }
 
-/** `7 votes`, plus the closed/expiry state when the poll has one. */
-export function pollFooter(poll: Poll, totalVotes: number, now = Date.now()): string {
-  // A partial tally is only what this device has seen, so `0 votes` would be a
-  // claim the bridge cannot make. Say so instead of guessing.
-  const votes = poll.counts_partial
-    ? totalVotes === 0
-      ? "No votes seen · partial"
-      : `${totalVotes} ${totalVotes === 1 ? "vote" : "votes"} · partial`
-    : `${totalVotes} ${totalVotes === 1 ? "vote" : "votes"}`;
+export interface PollTally {
+  /** Per-option counts exactly as the poll reports them. */
+  counts: PollTotal[];
+  /** Votes this client can see; a lower bound when `partial`. */
+  total: number;
+  /** The network's tally is only what this bridge counted. */
+  partial: boolean;
+  /**
+   * False when the network's tally is simply unknown: a native poll whose
+   * bridge saw no ballot at all (`counts_partial` with a zero total). `total`
+   * is meaningless then and must never be rendered as a number.
+   */
+  known: boolean;
+}
+
+/**
+ * Split "we counted this" from "we have no idea".
+ *
+ * WhatsApp hands a linked device no tally it did not count itself, and never
+ * resends ballots. A zero seen with the `counts_partial` flag therefore means
+ * "nothing reached us", not "nobody voted" — only an unflagged zero is a real
+ * empty poll.
+ */
+export function pollTally(poll: Poll): PollTally {
+  const partial = poll.native === true && poll.counts_partial === true;
+  const total = pollVoteCount(poll);
+  return {
+    counts: pollTotals(poll),
+    total,
+    partial,
+    known: !partial || total > 0,
+  };
+}
+
+/** The count for one option, or a dash when the tally is unknown. */
+export function pollCountLabel(count: number, tally: PollTally): string {
+  return tally.known ? String(count) : "–";
+}
+
+/** `7 votes`, the hidden tally, plus the closed/expiry state. */
+export function pollFooter(
+  poll: Poll,
+  tally: PollTally,
+  now = Date.now(),
+): string {
+  const votes = tally.known
+    ? `${tally.total} ${tally.total === 1 ? "vote" : "votes"}${
+        tally.partial ? " · partial" : ""
+      }`
+    : "Votes hidden";
   const expiry = poll.closed || poll.expires_at ? pollExpiryLabel(poll, now) : "";
   return expiry ? `${votes} · ${expiry}` : votes;
 }

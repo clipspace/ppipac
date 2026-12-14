@@ -1,7 +1,7 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { describe, expect, it } from "vitest";
 
-import { META_GAP, metaFitsOnLastLine } from "./bubble-meta";
+import { META_GAP, META_GUTTER, metaFitsOnLastLine } from "./bubble-meta";
 
 /** A 240 pt wide bubble, a 44 pt time+ticks row, the default gap. */
 const base = {
@@ -84,6 +84,27 @@ describe("meta fits on the last line", () => {
     expect(metaFitsOnLastLine({ ...base, containerWidth: Infinity })).toBe(false);
     expect(metaFitsOnLastLine({ ...base, metaWidth: -1 })).toBe(false);
     expect(metaFitsOnLastLine({ ...base, gap: 0 })).toBe(false);
+  });
+
+  it("honours the measured WhatsApp gutter", () => {
+    // 240 - 192 = 48 free: the row fits at 36 + 11, but not at 36 + 13.
+    expect(META_GUTTER).toBe(11);
+    expect(
+      metaFitsOnLastLine({
+        lastLineWidth: 192,
+        containerWidth: 240,
+        metaWidth: 36,
+        gap: META_GUTTER,
+      }),
+    ).toBe(true);
+    expect(
+      metaFitsOnLastLine({
+        lastLineWidth: 194,
+        containerWidth: 240,
+        metaWidth: 36,
+        gap: META_GUTTER,
+      }),
+    ).toBe(false);
   });
 
   it("honours a custom gap", () => {

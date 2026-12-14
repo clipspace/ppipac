@@ -150,6 +150,23 @@ export function waveAmplitude(stroke: number, factor = 1): number {
 }
 
 /**
+ * The centreline radius for a ring drawn in a `size × size` box.
+ *
+ * The stroke reaches `radius + stroke/2` and the wave pushes crests a further
+ * `amplitude` out, so both have to be reserved or the crests are clipped flat by
+ * the viewport — and because the wave travels, the flattened patches crawl
+ * around the ring. The maximum amplitude is reserved always, not the current
+ * one, so changing the `amplitude` prop (or reduced motion zeroing it) does not
+ * resize the ring.
+ */
+export function ringRadius(size: number, stroke: number): number {
+  "worklet";
+  const half = Number.isFinite(size) ? Math.max(0, size) / 2 : 0;
+  const width = Number.isFinite(stroke) ? Math.max(0, stroke) : 0;
+  return Math.max(1, half - width / 2 - waveAmplitude(width, 1));
+}
+
+/**
  * The taper: 0 at either end of the arc, 1 once `taper` points inside. A
  * smoothstep so the wave grows out of the track with no kink at the join.
  */

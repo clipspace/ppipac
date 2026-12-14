@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { buildServer } from "../src/server.js";
 import {
+  applyDecryptedBallot,
   emptyPoll,
   normalizePollInput,
   optionHash,
@@ -173,6 +174,29 @@ describe("poll normalization", () => {
         { id: "custom", text: "Sushi" },
       ],
     });
+  });
+
+  it("keeps a counted ballot when a hash resolves to no known option", () => {
+    const poll = extractPoll(content, "poll-message-1");
+    if (poll === null) throw new Error("poll missing");
+    const ballots = new Map([["voter-a", ["opt-1"]]]);
+    // An unresolvable hash is not a retraction: the voter's ballot stays.
+    const kept = applyDecryptedBallot(
+      poll.options,
+      ballots,
+      "voter-a",
+      [optionHash("option that no longer exists")],
+    );
+    expect(kept.get("voter-a")).toEqual(["opt-1"]);
+    // A ballot with no options is, and replaces the previous selection.
+    expect(applyDecryptedBallot(poll.options, ballots, "voter-a", []).has("voter-a")).toBe(
+      false,
+    );
+    expect(
+      applyDecryptedBallot(poll.options, ballots, "voter-a", [optionHash("Sushi")]).get(
+        "voter-a",
+      ),
+    ).toEqual(["opt-2"]);
   });
 
   it("resolves WhatsApp vote hashes to stable option ids", () => {

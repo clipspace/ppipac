@@ -17,16 +17,9 @@ import { kv } from "@/lib/kv";
 import { applyJsUpdate, downloadJsUpdate } from "@/lib/ota";
 import { getCachedServerUrl, loadServerUrl } from "@/lib/settings";
 import { isSnoozed, snoozeRecord } from "@/lib/update-snooze";
-import {
-  bytesPair,
-  downloadProgress,
-  type DownloadProgress,
-} from "@/lib/update-progress";
-import {
-  pausedCopy,
-  pausedLine,
-  type PauseReason,
-} from "@/lib/update-resume";
+import { downloadProgress, type DownloadProgress } from "@/lib/update-progress";
+import { ringState } from "@/lib/update-ring";
+import { pausedCopy, type PauseReason } from "@/lib/update-resume";
 
 /** `prompt` is the voluntary update waiting for Install or Later. */
 type Phase = "prompt" | "downloading" | "paused" | "done" | "error";
@@ -92,6 +85,8 @@ export function UpdateGate() {
   const activeCodeRef = useRef(0);
   const installedCodeRef = useRef(0);
   const skippedCodeRef = useRef(0);
+  /** The build `progress` belongs to, so a resume keeps it and a new build drops it. */
+  const progressCodeRef = useRef(0);
   const lastProgressRef = useRef(0);
   /** At most one automatic resume per paused episode; the button always works. */
   const autoResumedRef = useRef(false);
@@ -112,7 +107,14 @@ export function UpdateGate() {
       setNotice(null);
       setPauseReason(null);
       setApkUri(null);
-      setProgress(downloadProgress(0, 0));
+      // A resume must not reset the ring: the offset arrives with the first
+      // progress event, and dropping to 0 % first made the ring collapse and
+      // re-inflate on every foreground or network recovery. Only a different
+      // build (whose bytes are not this build's) starts from zero.
+      if (progressCodeRef.current !== next.versionCode) {
+        progressCodeRef.current = next.versionCode;
+        setProgress(downloadProgress(0, 0));
+      }
       setPhase("downloading");
 
       const download = downloadAndInstall(
@@ -207,6 +209,7 @@ export function UpdateGate() {
         setNotice(null);
         setApkUri(null);
         if (partial) {
+          progressCodeRef.current = next.versionCode;
           setProgress(downloadProgress(partial.written, partial.total));
           setPauseReason("restart");
           setPhase("paused");
@@ -357,32 +360,12 @@ export function UpdateGate() {
   if (!update) return null;
 
   const voluntary = !update.required;
-  const ringProgress =
-    phase === "done"
-      ? 1
-      : phase === "downloading" || phase === "paused" || phase === "error"
-        ? progress.fraction
-        : 0;
+  // One mapping for mode, value and both lines. Nothing else in this file is
+  // allowed to guess what the ring shows.
+  const ring = ringState(phase, progress.written, progress.total);
   const big =
-    phase === "prompt"
-      ? `v${update.version}`
-      : phase === "done"
-        ? "100%"
-        : phase === "paused" && !progress.measurable
-          ? undefined
-          : `${progress.percent}%`;
-  const small =
-    phase === "downloading"
-      ? progress.measurable
-        ? bytesPair(progress)
-        : "Starting…"
-      : phase === "paused"
-        ? pausedLine(progress)
-        : phase === "done"
-          ? "Download complete"
-          : phase === "error"
-            ? "Stopped"
-            : "Ready to download";
+    phase === "prompt" ? `v${update.version}` : (ring.big ?? undefined);
+  const small = ring.small;
   const message =
     phase === "prompt"
       ? `ppipac ${update.version} is available. Install it now, or keep using ${currentAppVersion()}.`
@@ -422,7 +405,8 @@ export function UpdateGate() {
       small={small}
       message={message}
       notes={update.notes}
-      progress={ringProgress}
+      progress={ring.value}
+      indeterminate={ring.mode === "indeterminate"}
       closeLabel={phase === "downloading" ? "Cancel" : "Later"}
       primary={primary}
       onClose={voluntary ? dismiss : null}
