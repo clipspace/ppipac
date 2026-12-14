@@ -400,16 +400,18 @@ class BaileysSession implements WhatsAppSession {
         if (poll?.encKey === undefined || poll.encKey === null) return undefined;
         return { messageContextInfo: { messageSecret: poll.encKey } };
       },
-      cachedGroupMetadata: async (jid: string) => {
-        const subject = this.groupSubjects.get(jid);
-        if (subject === undefined) return undefined;
-        return {
-          id: jid,
-          subject,
-          participants: [],
-          owner: undefined,
-        } satisfies GroupMetadata;
-      },
+      // No `cachedGroupMetadata` here on purpose. Baileys treats the answer as
+      // authoritative: whenever the callback returns metadata with a
+      // `participants` array, `relayMessage` skips `groupMetadata(jid)` and
+      // encrypts the group message only for the devices it was handed
+      // (`lib/Socket/messages-send.js`, the `isGroupOrStatus` branch). This
+      // bridge caches group *subjects* for the inbox, not participant devices,
+      // so answering with `participants: []` made every group send skip both
+      // the sender-key distribution nodes and the per-device `<participants>`
+      // list: the stanza carried a lone `<enc type="skmsg">` that nobody —
+      // members, and even our own phone — could decrypt, which is exactly the
+      // "Waiting for this message" placeholder. Without the callback Baileys
+      // fetches real metadata (one IQ per group send) and distributes the SKDM.
     });
 
     this.sock = sock;
@@ -1498,6 +1500,31 @@ class BaileysSession implements WhatsAppSession {
       }
 
       const changed = update.update;
+      // WhatsApp rejected a stanza this device sent. Baileys reports that as
+      // `WAMessageStatus.ERROR` with the server code in `messageStubParameters`;
+      // 479 (`smax-invalid`, "stanza rejected by server") is what the group
+      // send without sender-key distribution got. The receipt mapper only knows
+      // sent/delivered/read, so without this branch the update is dropped and
+      // the bubble keeps the tick from the earlier ack — a silent loss.
+      if (changed.status === proto.WebMessageInfo.Status.ERROR) {
+        const code = Array.isArray(changed.messageStubParameters)
+          ? (changed.messageStubParameters[0] ?? null)
+          : null;
+        this.logger.warn(
+          { chatId, messageId, error: code },
+          "WhatsApp rejected a message this device sent",
+        );
+        this.emit({
+          type: "receipt",
+          data: receiptEvent(
+            chatId,
+            [messageId],
+            "failed",
+            timestampToRfc3339(changed.messageTimestamp ?? Date.now()),
+          ),
+        });
+        continue;
+      }
       if (changed.messageStubType === proto.WebMessageInfo.StubType.REVOKE) {
         this.emit({
           type: "message_delete",

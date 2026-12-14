@@ -60,6 +60,20 @@ describe("mentionSegments", () => {
     expect(segments[2]?.display).toBe("@Jakub Sixta");
   });
 
+  it("keeps a stored multi-word display name as one mention", () => {
+    // `localize` writes `@Jakub Sixta` into the text; the range must cover the
+    // whole name, because the renderer paints exactly one accent run per
+    // mention segment.
+    const segments = mentionSegments("@Jakub Sixta ty des taky", names);
+    expect(segments.map((segment) => segment.type)).toEqual(["mention", "text"]);
+    expect(segments[0]).toMatchObject({
+      text: "@Jakub Sixta",
+      display: "@Jakub Sixta",
+      resolved: true,
+    });
+    expect(segments[1]).toMatchObject({ type: "text", display: " ty des taky" });
+  });
+
   it("degrades an unknown long token to something short", () => {
     const segments = mentionSegments("@125413296730353 hi", undefined);
     expect(segments[0]).toMatchObject({
@@ -125,5 +139,28 @@ describe("mentionSnippet", () => {
 
   it("collapses newlines for a one-line quote", () => {
     expect(mentionSnippet("first\nsecond", undefined)).toBe("first second");
+  });
+
+  it("keeps a multi-word name whole in a reply quote", () => {
+    const index = mentionIndexFromRefs([
+      { token: "125413296730353", name: "Jakub Sixta" },
+    ]);
+    // A quote is serialised back to one string: the whole resolved name has to
+    // survive as one run, not `@Jakub` + a plain ` Sixta`.
+    expect(mentionSnippet("@Jakub Sixta ty des taky", index)).toBe(
+      "@Jakub Sixta ty des taky",
+    );
+    expect(mentionSnippet("@125413296730353 ty des taky", index)).toBe(
+      "@Jakub Sixta ty des taky",
+    );
+  });
+
+  it("does not break a name when the quote is collapsed to one line", () => {
+    const index = mentionIndexFromRefs([
+      { token: "125413296730353", name: "Jakub Sixta" },
+    ]);
+    expect(mentionSnippet("first line\n@Jakub Sixta", index)).toBe(
+      "first line @Jakub Sixta",
+    );
   });
 });

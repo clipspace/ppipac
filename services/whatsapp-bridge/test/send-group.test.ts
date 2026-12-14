@@ -1,0 +1,210 @@
+import { describe, expect, it, vi } from "vitest";
+
+import type { BridgeEventPayload } from "../src/types.js";
+import type { SessionContext } from "../src/whatsapp/adapter.js";
+import { BaileysWhatsAppAdapter } from "../src/whatsapp/baileys.js";
+import { testConfig } from "./helpers.js";
+
+/**
+ * The group send bug: `makeWASocket` was given a `cachedGroupMetadata` that
+ * answered every known group with `participants: []`. Baileys treats that
+ * answer as authoritative (`lib/Socket/messages-send.js`, `isGroupOrStatus`):
+ * it skips `groupMetadata(jid)`, so the device list is empty, no
+ * `senderKeyDistributionMessage` is built and no `<participants>` nodes are
+ * attached. The stanza then carries a lone `<enc type="skmsg">` that no other
+ * client — not even our own phone — can decrypt, which renders as "Waiting for
+ * this message". 1:1 chats never consult that callback, which is why only
+ * groups broke.
+ */
+const GROUP_JID = "120363041208266147@g.us";
+const DIRECT_JID = "420735232768@s.whatsapp.net";
+const FAILED_ID = "3EB090C72340AC502C4C1F";
+
+interface FakeSocket {
+  ev: { on: (event: string, handler: (payload: unknown) => void) => void };
+  sendMessage: ReturnType<typeof vi.fn>;
+  relayMessage: ReturnType<typeof vi.fn>;
+  groupMetadata: ReturnType<typeof vi.fn>;
+  user: { id: string };
+  end: ReturnType<typeof vi.fn>;
+  logout: ReturnType<typeof vi.fn>;
+}
+
+const state = vi.hoisted(() => ({
+  config: undefined as Record<string, unknown> | undefined,
+  socket: undefined as FakeSocket | undefined,
+  handlers: new Map<string, (payload: unknown) => void>(),
+}));
+
+vi.mock("baileys", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("baileys")>();
+  const makeWASocket = (config: Record<string, unknown>) => {
+    state.config = config;
+    const socket: FakeSocket = {
+      ev: {
+        on: (event, handler) => {
+          state.handlers.set(event, handler);
+        },
+      },
+      sendMessage: vi.fn(async () => ({
+        key: { remoteJid: GROUP_JID, id: "3EB0SENTBYBAILEYS", fromMe: true },
+        messageTimestamp: 1_800_000_000,
+      })),
+      relayMessage: vi.fn(async () => "3EB0RELAYED"),
+      groupMetadata: vi.fn(async () => ({
+        id: GROUP_JID,
+        subject: "group",
+        participants: [{ id: "420792266256@s.whatsapp.net" }],
+      })),
+      user: { id: "420792266256@s.whatsapp.net" },
+      end: vi.fn(async () => {}),
+      logout: vi.fn(async () => {}),
+    };
+    state.socket = socket;
+    return socket;
+  };
+  return {
+    ...actual,
+    default: makeWASocket,
+    makeWASocket,
+    fetchLatestBaileysVersion: async () => ({
+      version: [2, 3000, 0] as [number, number, number],
+      isLatest: true,
+    }),
+  };
+});
+
+function context(events: BridgeEventPayload[]): SessionContext {
+  return {
+    userId: "2f1c0000-0000-4000-8000-000000000001",
+    internalBaseUrl: "http://127.0.0.1:8080",
+    config: testConfig(),
+    logger: {
+      debug: () => {},
+      info: () => {},
+      warn: () => {},
+      error: () => {},
+    },
+    server: {
+      getCreds: async () => null,
+      saveCreds: async () => {},
+      deleteCreds: async () => {},
+      fetchMedia: async () => {
+        throw new Error("not used");
+      },
+      uploadMedia: async () => {
+        throw new Error("not used");
+      },
+      listMissingMedia: async () => [],
+    } as unknown as SessionContext["server"],
+    callbacks: {
+      onQr: () => {},
+      onPairingCode: () => {},
+      onStatus: () => {},
+      onEvent: (event) => events.push(event),
+      onDisconnect: () => {},
+    },
+  };
+}
+
+async function startedSession(events: BridgeEventPayload[]) {
+  const session = new BaileysWhatsAppAdapter().createSession(context(events));
+  await session.start();
+  return session;
+}
+
+describe("group sends go through Baileys' own sendMessage", () => {
+  it("does not hand Baileys group metadata it cannot populate", async () => {
+    const events: BridgeEventPayload[] = [];
+    const session = await startedSession(events);
+    try {
+      // A callback here is authoritative for Baileys; it must be absent so
+      // `groupMetadata(jid)` is queried and the sender key is distributed.
+      expect(state.config?.cachedGroupMetadata).toBeUndefined();
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("sends a group message through sock.sendMessage, not relayMessage", async () => {
+    const events: BridgeEventPayload[] = [];
+    const session = await startedSession(events);
+    try {
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket was not created");
+      await session.send({
+        remote_id: GROUP_JID,
+        text: "testuju jestli funguje pipac",
+        reply_to_remote_id: null,
+        view_once: false,
+        media: null,
+        poll: null,
+      });
+      // `sendMessage` is where Baileys builds `deviceSentMessage`, fetches the
+      // participant devices and attaches the sender-key distribution nodes.
+      // Building the proto here instead would skip all of that.
+      expect(socket.sendMessage).toHaveBeenCalledWith(
+        GROUP_JID,
+        { text: "testuju jestli funguje pipac" },
+        {},
+      );
+      expect(socket.relayMessage).not.toHaveBeenCalled();
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("uses the same sendMessage path for a 1:1 chat", async () => {
+    const events: BridgeEventPayload[] = [];
+    const session = await startedSession(events);
+    try {
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket was not created");
+      await session.send({
+        remote_id: DIRECT_JID,
+        text: "ahoj",
+        reply_to_remote_id: null,
+        view_once: false,
+        media: null,
+        poll: null,
+      });
+      expect(socket.sendMessage).toHaveBeenCalledWith(
+        DIRECT_JID,
+        { text: "ahoj" },
+        {},
+      );
+    } finally {
+      await session.stop();
+    }
+  });
+});
+
+describe("a rejected stanza is not a green tick", () => {
+  it("turns a 479 ack into a failed receipt", async () => {
+    const events: BridgeEventPayload[] = [];
+    const session = await startedSession(events);
+    try {
+      const handler = state.handlers.get("messages.update");
+      if (handler === undefined) throw new Error("messages.update not wired");
+      handler([
+        {
+          key: { remoteJid: GROUP_JID, id: FAILED_ID, fromMe: true },
+          update: {
+            status: 0, // proto.WebMessageInfo.Status.ERROR
+            messageStubParameters: ["479"],
+            messageTimestamp: 1_800_000_000,
+          },
+        },
+      ]);
+      const failed = events.find(
+        (event) => event.type === "receipt" && event.data.status === "failed",
+      );
+      expect(failed).toBeDefined();
+      if (failed?.type !== "receipt") throw new Error("not a receipt");
+      expect(failed.data.message_remote_ids).toEqual([FAILED_ID]);
+      expect(failed.data.chat_remote_id).toBe(GROUP_JID);
+    } finally {
+      await session.stop();
+    }
+  });
+});

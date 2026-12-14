@@ -112,6 +112,10 @@ jobs:
         run: |
           set -euo pipefail
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          # The self-updater compares the running binary with the newest
+          # desktop-v* tag, so a tag that does not match Cargo.toml would make
+          # every install think it is up to date forever. Fail before publishing.
+          test "desktop-v${version}" = "${GITHUB_REF_NAME}" || { echo "Cargo.toml ${version} != tag ${GITHUB_REF_NAME}"; exit 1; }
           stage="dist/ppipac-desktop-${PLATFORM}"
           mkdir -p "$stage"
           cp "target/${TARGET}/release/ppipac-desktop" "$stage/ppipac-desktop"
@@ -165,6 +169,9 @@ jobs:
           $platform = "${{ matrix.platform }}"
           $target = "${{ matrix.target }}"
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          # Same guard as the unix step: the tag must match Cargo.toml or the
+          # updater will never see a newer version.
+          if ("desktop-v$version" -ne $env:GITHUB_REF_NAME) { Write-Host "Cargo.toml $version != tag $env:GITHUB_REF_NAME"; exit 1 }
           $stage = "dist/ppipac-desktop-${platform}"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target/${target}/release/ppipac-desktop.exe" "${stage}/ppipac-desktop.exe"

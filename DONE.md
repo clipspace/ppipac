@@ -6,6 +6,85 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.3: group sends that decrypt, "Not sent" instead of a false tick, palettes as colour, wallpapers per look, video that plays (2026-12-14)
+
+Full matrix green on `beta`: server **253 passed + 1 ignored**, mobile **689
+across 48 files**, WhatsApp bridge **150 across 17**, chat bridge **112 across
+10**, Meta bridge **59 across 8**, web **214 across 20**, desktop **132**.
+
+- **Group sends reach devices now.** The bridge answered Baileys'
+  `cachedGroupMetadata` with `participants: []`. Baileys treats that answer as
+  authoritative: `relayMessage` skips `groupMetadata(jid)` and encrypts only for
+  the devices it was handed, so a group send carried a lone
+  `<enc type="skmsg">` that nobody — members, or even the linked phone — could
+  decrypt. That is the "Waiting for this message" placeholder. The callback is
+  gone (`services/whatsapp-bridge/src/whatsapp/baileys.ts`), so Baileys fetches
+  real metadata (one IQ per group send) and distributes the sender key.
+- **A rejected send says "Not sent", not a green tick.** Baileys reports a
+  server rejection as `WAMessageStatus.ERROR` with the code in
+  `messageStubParameters`; `479` (`smax-invalid`) is exactly what the broken
+  group send produced. The receipt mapper only knew sent/delivered/read, so the
+  update was dropped and the bubble kept its earlier ack. It now emits a
+  `failed` receipt (logged `WhatsApp rejected a message this device sent`).
+  `ReceiptStatus`/`ReceiptEvent` gain `failed`; the server accepts it instead of
+  rejecting the whole batch as `invalid receipt status`; `promote_status` lets
+  `failed` override even an optimistic `read`, ignores a stale `pending` echo,
+  and recovers on a real `sent`/`delivered`/`read` after a resend. Mobile's
+  `applyReceipt` and the web client's mirror that rule, so the tick is honest on
+  every client.
+- **Palettes are colour, not app names.** `lib/palettes.ts` now has two tiers:
+  `USER_PALETTES` (the five the palette row offers, plus custom) and mode-only
+  blocks the WhatsApp, Beeper and Instagram looks pin by id (Linen, Pine, Steel,
+  Paper, Ink). Picking an app-named palette was how ppipac could be made to look
+  like Instagram without switching mode; the row hides them. The custom tile is
+  real: `lib/palette-custom.ts` derives every token from four chosen colours
+  (ground, surface, ink, accent), pushing readability to 4.5:1 with the same
+  `readableOn` step the scheme uses, and stores
+  `custom|base|#ground|#surface|#ink|#accent`; `components/settings/
+  palette-editor.tsx` and `palette-strip.tsx` are the UI.
+- **A look owns its wall.** The `wall` token was dead — `Screen`/`Pane` painted
+  `paper`. They paint `wall` now, so an appearance mode's chat background is the
+  mode's, not the palette's paper (identical bytes in every shipped palette, so
+  ppipac mode is unchanged). WhatsApp dark pins the classic `#0B141A`.
+- **A video actually plays.** `lib/media.ts` `playMediaFile` downloads first
+  (the media route needs a bearer token the system player cannot send), then
+  Android gets an `ACTION_VIEW` intent on a `content://` URI through
+  `expo-intent-launcher`, the web opens the blob in a tab, and iOS keeps the
+  share sheet but says so under the poster. A poster is no longer presented as
+  playback on its own; the tile shows `Loading video · n%` while the bytes land.
+- **Concurrent unlocks no longer collide.** `StorageManager::open` is
+  check-then-act (read the cache, migrate the file, insert), so a retried unlock
+  plus the search prefetch could migrate the same SQLite file twice and the
+  loser failed with `duplicate column name`. A per-user open lock serialises it,
+  `close` takes the same lock, and `add_column` treats `duplicate column name`
+  as a completed migration (a second process can still lose that race, and
+  losing it is success). A test-only gate arms the race deterministically and
+  asserts the database is opened and migrated exactly once.
+- **Desktop updates itself.** `crates/core/src/update.rs` checks the newest
+  `desktop-v*` GitHub release once on launch (10 s timeout, switchable in
+  Settings → Updates), verifies the published sha256, unpacks tar.gz/zip and
+  renames over the running binary; `--check-update` / `--self-update` do the
+  same headless. The workspace is **0.1.1** so the updater sees a newer tag, and
+  `.github/workflows/desktop-release.yml` refuses to publish when Cargo.toml and
+  the tag disagree. It builds linux-x86_64, linux-aarch64, windows-x86_64,
+  macos-arm64 and macos-x86_64 natively on a `desktop-v*` tag.
+- **One-line install.** `GET /i` answers `302 → /downloads/i.sh`
+  (`apps/web/lib/install.ts`, `apps/web/app/i/route.ts`; `/i.sh` is the same
+  handler), and `scripts/install-desktop.sh` downloads the newest release,
+  checks its sha256 and puts one binary in `$XDG_BIN_HOME` (default
+  `~/.local/bin`) with no sudo.
+
+Honest limits: WhatsApp's old media cannot be re-fetched — the backfill did its
+pass and recovered **0 of 573** missing messages, so those bubbles stay named
+and empty. There is **no doodle or pattern wall** yet: a per-look wall is a
+plain tinted colour, and a wallpaper image is still TODO. **iOS has no in-app
+video player** (no `expo-video` dependency) — the share sheet opens it. A
+receipt **carries no rejection reason**: "Not sent" is one bit, and the WhatsApp
+code (e.g. `479`) exists only in the bridge log. A desktop update **only works
+when the binary lives in a directory you can write to** — `/usr/local/bin` via
+`sudo` refuses with a readable error. And the group fix is verified by the
+stanza shape and the tests, not by a live group on a real account.
+
 ### 0.6.2: correct senders, real media, mentions by name, a design picker, no lost messages (2026-12-14)
 
 Full matrix green on `beta`: server **249 passed + 1 ignored**, mobile **657

@@ -1312,7 +1312,7 @@ export interface ReceiptEvent {
   data: {
     chat_id: string;
     message_ids: string[];
-    status: "sent" | "delivered" | "read";
+    status: "sent" | "delivered" | "read" | "failed";
     timestamp: string;
   };
 }

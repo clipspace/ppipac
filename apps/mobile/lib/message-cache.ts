@@ -223,15 +223,30 @@ const STATUS_RANK: Record<DeliveryStatus, number> = {
   read: 3,
 };
 
+/**
+ * Apply a receipt's status without ever losing a rejection.
+ *
+ * Mirrors the server's `promote_status`: ticks only move forward, except that
+ * `failed` overrides any optimistic state (our own echo may already say
+ * `read` while WhatsApp rejected the send). A later `sent`/`delivered`/`read`
+ * means a resend landed, so it recovers the message; a stale `pending` echo
+ * does not, otherwise a replay would hide "Not sent".
+ */
 export function applyReceipt(
   data: MessagePages,
   ids: string[],
-  status: "sent" | "delivered" | "read",
+  status: DeliveryStatus,
 ): MessagePages {
   const wanted = new Set(ids);
   return mapPages(data, (messages) =>
     messages.map((message) => {
       if (!wanted.has(message.id)) return message;
+      if (message.status === status) return message;
+      if (status === "failed") return { ...message, status };
+      if (message.status === "failed") {
+        if (status === "pending") return message;
+        return { ...message, status };
+      }
       if ((STATUS_RANK[status] ?? 0) <= (STATUS_RANK[message.status] ?? 0)) {
         return message;
       }

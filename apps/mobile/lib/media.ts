@@ -336,6 +336,53 @@ export async function shareFile(
   return "opened";
 }
 
+export type PlaybackTarget = "player" | "browser" | "sheet";
+
+/**
+ * Hand a downloaded clip to something that actually plays it.
+ *
+ * ppipac has no in-app video surface: `expo-video` is not a dependency, and the
+ * media route needs a bearer token the system player cannot send — so the file
+ * is downloaded first and the cached copy is opened by the platform:
+ *
+ * - Android gets a `VIEW` intent on a `content://` URI, which is the phone's
+ *   video player (seek bar, fullscreen, sound) and works on the same file the
+ *   app would otherwise have shared.
+ * - The web gets a new tab; the browser plays the blob natively.
+ * - iOS has no player without a video dependency, so it keeps the share sheet;
+ *   the caller must not promise playback there and says so instead.
+ *
+ * A poster is never a promise of playback on its own: every path here either
+ * starts a real player or reports the sheet fallback.
+ */
+export async function playMediaFile(
+  uri: string,
+  options: { mimeType?: string; dialogTitle?: string } = {},
+): Promise<PlaybackTarget> {
+  if (Platform.OS === "android") {
+    try {
+      const contentUri = await FileSystem.getContentUriAsync(uri);
+      // Lazy, so a build that predates the native module still falls back to
+      // the share sheet instead of failing at import time.
+      const IntentLauncher = await import("expo-intent-launcher");
+      await IntentLauncher.startActivityAsync("android.intent.action.VIEW", {
+        data: contentUri,
+        ...(options.mimeType ? { type: options.mimeType } : {}),
+        // FLAG_GRANT_READ_URI_PERMISSION: the player reads our cached copy.
+        flags: 1,
+      });
+      return "player";
+    } catch {
+      // No app accepted the intent; the share sheet can still hand it over.
+    }
+  }
+  const outcome = await shareFile(uri, {
+    dialogTitle: options.dialogTitle ?? "Open video",
+    ...(options.mimeType ? { mimeType: options.mimeType } : {}),
+  });
+  return outcome === "shared" ? "sheet" : "browser";
+}
+
 export type SaveOutcome = "gallery" | "sheet" | "opened";
 
 /**
