@@ -6,6 +6,50 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.4: updates that actually apply and say why they did not (2026-12-14)
+
+Full matrix green on `beta`: server **253 passed + 1 ignored**, mobile **708
+across 49 files**, WhatsApp bridge **150 across 17**, chat bridge **112 across
+10**, Meta bridge **59 across 8**, web **214 across 20**. The desktop suite was
+not run: another batch was mid-edit in `apps/desktop`. JavaScript-only; runtime
+stays `0.6.0` and `versionCode` stays `36`.
+
+- **The silent paths are gone.** `expo-updates` only serves a bundle whose
+  `runtimeVersion` matches the running build, and it says so only through
+  `isAvailable: false` plus a `reason` — the app printed "up to date" for the
+  same answer a real "nothing newer" gives. A build on runtime `0.5.0`
+  therefore looked current while its JavaScript was months old. Settings →
+  Updates now runs a real `checkForUpdateAsync` → `fetchUpdateAsync` (native
+  progress ring from `useUpdates().downloadProgress`) → "Update downloaded" +
+  **Restart now** (`reloadAsync`). Failures are shown, not `console.warn`ed.
+- **A launch-fetched bundle no longer waits for Android to kill the app.**
+  `UpdateGate` reads `useUpdates().isUpdatePending`, so a bundle downloaded
+  before the gate mounted still produces the restart sheet.
+- **"Too old" is said out loud.** `lib/update-diagnostics.ts` compares the
+  running runtime with the newest APK in `latest.json` and replaces a false "up
+  to date" with *"This build is too old for the current JavaScript. Install APK
+  0.6.0 (36)…"*. Reading `latest.json` now happens in the same tap as the JS
+  check, so a failed feed is never reported as success.
+- **The diagnostics line.** Always visible under Settings → Device: app/build,
+  runtime, `JS bundled|<id>|<id> ready|off`, `updateId`, channel, published,
+  last check + expo `reason`, last error, newest APK, launch ms. An "Update
+  details" row expands all of it; the quiet line is the screenshot that settles
+  a "won't update" report without logcat. 19 tests cover the formatting and the
+  "too old" rule.
+
+Honest limits:
+
+- `fallbackToCacheTimeout` stays **0**. Raising it would block every cold start
+  for a download a mobile connection rarely finishes in that window. A cold
+  start does not wait for JavaScript; the bundle applies on the next launch.
+- **Manual check + Restart now is the supported path.** The launch check still
+  downloads in the background, but applying it without a restart is not
+  guaranteed — Android may keep the process warm for a long time.
+- **An APK on runtime `0.5.0` still needs a manual APK install.** No JavaScript
+  can cross a runtime boundary; the app now says so instead of hiding it.
+- The diagnostics line is the intended way to settle "the app won't update"
+  reports: ask for it before guessing.
+
 ### 0.6.3: group sends that decrypt, "Not sent" instead of a false tick, palettes as colour, wallpapers per look, video that plays (2026-12-14)
 
 Full matrix green on `beta`: server **253 passed + 1 ignored**, mobile **689

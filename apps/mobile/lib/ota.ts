@@ -1,7 +1,15 @@
 import * as Updates from "expo-updates";
 import { Platform } from "react-native";
 
+import { kv } from "./kv";
 import type { OtaFacts } from "./ota-state";
+import {
+  EMPTY_OTA_HISTORY,
+  parseOtaHistory,
+  serializeOtaHistory,
+  type OtaHistory,
+  type OtaRuntimeFacts,
+} from "./update-diagnostics";
 
 /**
  * JavaScript-only updates through `expo-updates`.
@@ -15,8 +23,22 @@ import type { OtaFacts } from "./ota-state";
  * bump `runtimeVersion` and `versionCode` so the update feed stops applying
  * and the APK feed in `lib/app-update.ts` takes over. `downloads.rs` and
  * `updates.rs` on the server serve both feeds.
+ *
+ * `fallbackToCacheTimeout` stays `0` on purpose. Raising it would block every
+ * cold start for up to N seconds waiting for a ~7 MB download that a mobile
+ * connection usually does not finish in that window anyway. The download
+ * already runs in the background at launch (`checkAutomatically: ON_LOAD`);
+ * what was missing was a way to *see* it and *apply* it without waiting for
+ * Android to kill a warm process. `manualOtaCheck` plus `applyJsUpdate` (and
+ * the "Restart now" sheet `UpdateGate` shows when a bundle is pending) are the
+ * supported path. Changing this value only changes cold-start latency, not
+ * whether a downloaded bundle is picked up: expo-updates always launches the
+ * newest downloaded bundle.
  */
 export type JsUpdateResult = "downloaded" | "none" | "unavailable";
+
+/** Persisted so the next screenshot can say when the last check ran. */
+const HISTORY_KEY = "ppipac.ota.history";
 
 /** Whether this build can take JavaScript updates at all. */
 export function hasJsUpdates(): boolean {
@@ -25,6 +47,72 @@ export function hasJsUpdates(): boolean {
   // Expo Go and Metro dev builds report the module as disabled, but be
   // explicit: a dev bundle must never be replaced by a production update.
   return !dev && Updates.isEnabled;
+}
+
+/**
+ * The native facts behind the Settings diagnostics line.
+ *
+ * `pendingUpdateId` comes from `Updates.useUpdates()` (a hook cannot live
+ * here); everything else is a constant snapshot of the running build.
+ */
+export function otaRuntimeFacts(
+  pendingUpdateId: string | null = null,
+): OtaRuntimeFacts {
+  return {
+    enabled: Updates.isEnabled,
+    runtimeVersion: Updates.runtimeVersion ?? null,
+    channel: Updates.channel ?? null,
+    updateId: Updates.updateId ?? null,
+    embeddedLaunch: Updates.isEmbeddedLaunch,
+    publishedAt: Updates.createdAt ? Updates.createdAt.getTime() : null,
+    pendingUpdateId,
+    launchDurationMs: Updates.launchDuration ?? null,
+    emergencyReason: Updates.isEmergencyLaunch
+      ? (Updates.emergencyLaunchReason ?? "no reason reported")
+      : null,
+  };
+}
+
+export function otaFacts(): OtaFacts {
+  return {
+    enabled: hasJsUpdates(),
+    embeddedLaunch: Updates.isEmbeddedLaunch,
+    updateId: Updates.updateId,
+    createdAt: Updates.createdAt,
+  };
+}
+
+/** What was learned the last time this device asked for JavaScript. */
+export async function readOtaHistory(): Promise<OtaHistory> {
+  try {
+    return parseOtaHistory(await kv.getItem(HISTORY_KEY));
+  } catch {
+    return { ...EMPTY_OTA_HISTORY };
+  }
+}
+
+/** Storage is best effort: a lost line must never break an update check. */
+async function rememberCheck(
+  reason: string | null,
+  error: string | null,
+): Promise<void> {
+  try {
+    await kv.setItem(
+      HISTORY_KEY,
+      serializeOtaHistory({ lastCheckAt: Date.now(), lastReason: reason, lastError: error }),
+    );
+  } catch {
+    // See above.
+  }
+}
+
+/**
+ * A background check failed. It is remembered instead of only logged, so the
+ * next Settings screenshot can show the transport error that kept the app on
+ * an old bundle.
+ */
+export async function recordOtaFailure(message: string): Promise<void> {
+  await rememberCheck(null, message);
 }
 
 /** Check for a JS update and download it in the background. */
@@ -39,27 +127,66 @@ export async function downloadJsUpdate(
   } = {},
 ): Promise<JsUpdateResult> {
   if (!hasJsUpdates()) return "unavailable";
-  const check = await Updates.checkForUpdateAsync();
-  if (!check.isAvailable) return "none";
-  // `isNew === false` does not mean "up to date": expo-updates checks on
-  // launch and may have fetched this bundle before we asked. It is still
-  // waiting for a restart, and calling it "up to date" is what made the app
-  // look like it refused to update itself.
-  options.onDownloadStart?.();
-  await Updates.fetchUpdateAsync();
-  return "downloaded";
+  try {
+    const check = await Updates.checkForUpdateAsync();
+    if (!check.isAvailable) {
+      await rememberCheck(check.reason ?? null, null);
+      return "none";
+    }
+    // `isNew === false` does not mean "up to date": expo-updates checks on
+    // launch and may have fetched this bundle before we asked. It is still
+    // waiting for a restart, and calling it "up to date" is what made the app
+    // look like it refused to update itself.
+    options.onDownloadStart?.();
+    await Updates.fetchUpdateAsync();
+    await rememberCheck(null, null);
+    return "downloaded";
+  } catch (cause) {
+    const message =
+      cause instanceof Error && cause.message
+        ? cause.message
+        : "The JavaScript update could not be downloaded.";
+    await rememberCheck(null, message);
+    throw cause;
+  }
+}
+
+/** What a manual check found, with the reason instead of a bare "nothing". */
+export type OtaCheckOutcome =
+  | { status: "downloaded"; updateId: string | null }
+  /** The server offered nothing for this runtime; `reason` says why. */
+  | { status: "none"; reason: string | null }
+  | { status: "unavailable" }
+  | { status: "error"; message: string };
+
+/**
+ * The check behind Settings → "Check for updates". Unlike the launch check it
+ * waits for the bundle, so the screen can offer a restart, and it reports the
+ * failure instead of leaving a stale bundle looking current.
+ */
+export async function manualOtaCheck(): Promise<OtaCheckOutcome> {
+  if (!hasJsUpdates()) return { status: "unavailable" };
+  try {
+    const check = await Updates.checkForUpdateAsync();
+    if (!check.isAvailable) {
+      const reason = check.reason ?? null;
+      await rememberCheck(reason, null);
+      return { status: "none", reason };
+    }
+    const fetched = await Updates.fetchUpdateAsync();
+    await rememberCheck(null, null);
+    return { status: "downloaded", updateId: fetched.manifest?.id ?? null };
+  } catch (cause) {
+    const message =
+      cause instanceof Error && cause.message
+        ? cause.message
+        : "The JavaScript update could not be downloaded.";
+    await rememberCheck(null, message);
+    return { status: "error", message };
+  }
 }
 
 /** Restart into the most recently downloaded bundle. */
 export async function applyJsUpdate(): Promise<void> {
   await Updates.reloadAsync();
-}
-
-export function otaFacts(): OtaFacts {
-  return {
-    enabled: hasJsUpdates(),
-    embeddedLaunch: Updates.isEmbeddedLaunch,
-    updateId: Updates.updateId,
-    createdAt: Updates.createdAt,
-  };
 }

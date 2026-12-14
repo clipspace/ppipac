@@ -1,19 +1,35 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Alert, Linking, StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
 import Constants from "expo-constants";
+import * as Updates from "expo-updates";
 
 import { LanguagePicker } from "@/components/language-picker";
 import { RowList, SettingsRow } from "@/components/ui/settings-row";
 import { AppText } from "@/components/ui/app-text";
 import { PreferenceGroupRows } from "@/components/settings/preference-rows";
-import { api } from "@/lib/api";
-import { currentBuildNumber } from "@/lib/app-update";
+import { currentBuildNumber, latestApkRelease } from "@/lib/app-update";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
 import { offlineCopy, isOfflineNotice } from "@/lib/offline";
-import { applyJsUpdate, downloadJsUpdate, otaFacts } from "@/lib/ota";
+import {
+  applyJsUpdate,
+  manualOtaCheck,
+  otaFacts,
+  otaRuntimeFacts,
+  readOtaHistory,
+} from "@/lib/ota";
 import { otaStateLine } from "@/lib/ota-state";
+import {
+  diagnosticsLine,
+  diagnosticRows,
+  EMPTY_OTA_HISTORY,
+  runtimeGap,
+  runtimeGapCopy,
+  type ApkReleaseFacts,
+  type DiagnosticsInput,
+  type OtaHistory,
+} from "@/lib/update-diagnostics";
 import { colors } from "@/lib/theme";
 import { useOffline } from "@/lib/use-offline";
 import { useSettingsPreferences } from "@/lib/use-settings-preferences";
@@ -23,13 +39,67 @@ export function DeviceSection() {
   const router = useRouter();
   const { t } = useI18n();
   const { offline } = useOffline();
+  const updateState = Updates.useUpdates();
   const { preferences, unavailable, savingKeys, save } =
     useSettingsPreferences();
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [history, setHistory] = useState<OtaHistory | null>(null);
+  /** The newest APK the server advertises; `null` until it has been read. */
+  const [apk, setApk] = useState<ApkReleaseFacts | null>(null);
+  const [showDetails, setShowDetails] = useState(false);
 
   const version = Constants.expoConfig?.version ?? "0.1.0";
   const build = currentBuildNumber();
+  /**
+   * `expoConfig.runtimeVersion` may be a policy object (`{ policy: "appVersion" }`)
+   * rather than a string. Only a literal version can be compared with an APK,
+   * so anything else is reported as unknown instead of guessed.
+   */
+  const configRuntime =
+    typeof Constants.expoConfig?.runtimeVersion === "string"
+      ? Constants.expoConfig.runtimeVersion
+      : null;
+
+  const diagnostics: DiagnosticsInput = {
+    app: { version, buildNumber: build, configRuntime },
+    ota: otaRuntimeFacts(updateState.downloadedUpdate?.updateId ?? null),
+    history: history ?? EMPTY_OTA_HISTORY,
+    apk,
+    now: Date.now(),
+  };
+  const gap = runtimeGap(diagnostics);
+
+  /** Read the APK feed quietly, so the diagnostics line can name the newest build. */
+  async function readApkRelease(base: string | undefined): Promise<ApkReleaseFacts | null> {
+    const trimmed = base?.replace(/\/+$/, "");
+    if (!trimmed) return null;
+    try {
+      const release = await latestApkRelease(trimmed);
+      if (!release) return null;
+      return {
+        version: release.version,
+        versionCode: release.versionCode,
+        required: release.required,
+      };
+    } catch {
+      // The manual check reports the failure; this is only the ambient line.
+      return null;
+    }
+  }
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const saved = await readOtaHistory();
+      if (alive) setHistory(saved);
+      const release = await readApkRelease(auth.serverUrl ?? undefined);
+      if (alive && release) setApk(release);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [auth.serverUrl]);
 
   async function openDownloads() {
     const base = auth.serverUrl?.replace(/\/+$/, "");
@@ -56,8 +126,28 @@ export function DeviceSection() {
       return;
     }
     try {
-      const result = await downloadJsUpdate();
-      if (result === "downloaded") {
+      // Both feeds in one tap. The JavaScript check answers "is a bundle
+      // waiting?", the APK feed answers "is this build even allowed to take
+      // it?" — the question a silent "up to date" used to hide.
+      const [result, release] = await Promise.all([
+        manualOtaCheck(),
+        readApkRelease(auth.serverUrl ?? undefined),
+      ]);
+      if (release) setApk(release);
+      const savedHistory = await readOtaHistory();
+      setHistory(savedHistory);
+
+      const fresh = runtimeGap({
+        app: { version, buildNumber: build, configRuntime },
+        ota: otaRuntimeFacts(
+          updateState.downloadedUpdate?.updateId ?? null,
+        ),
+        history: savedHistory,
+        apk: release ?? apk,
+        now: Date.now(),
+      });
+
+      if (result.status === "downloaded") {
         Alert.alert(
           "Update downloaded",
           "Restart ppipac now to use it. If you wait, it starts on the next launch by itself.",
@@ -71,15 +161,64 @@ export function DeviceSection() {
             },
           ],
         );
-      } else if (result === "unavailable") {
+      } else if (result.status === "error") {
+        const message = `Could not check: ${result.message}`;
+        setUpdateError(message);
+        Alert.alert("Update check failed", message);
+      } else if (result.status === "unavailable") {
         Alert.alert(
           "No JavaScript update",
           "This build only changes with a new APK from the download page.",
         );
+      } else if (fresh) {
+        // The honest answer this screen used to be missing: no JavaScript is
+        // served to a runtime older than the newest APK, so "up to date" was
+        // never true.
+        Alert.alert("This build is too old", runtimeGapCopy(fresh), [
+          { text: "Later", style: "cancel" },
+          {
+            text: "Download page",
+            onPress: () => {
+              void openDownloads();
+            },
+          },
+        ]);
+      } else if (updateState.isUpdatePending) {
+        Alert.alert(
+          "Update downloaded",
+          "A JavaScript update is already on this device. Restart to use it.",
+          [
+            { text: "Later", style: "cancel" },
+            {
+              text: "Restart now",
+              onPress: () => {
+                void applyJsUpdate();
+              },
+            },
+          ],
+        );
+      } else if (!release) {
+        Alert.alert(
+          "No JavaScript update",
+          "No newer JavaScript for this build. The newest app build could not be read, so a newer build is still possible.",
+          [
+            { text: "OK", style: "cancel" },
+            { text: "Download page", onPress: () => void openDownloads() },
+          ],
+        );
+      } else if (release.versionCode > build) {
+        Alert.alert(
+          "New app build available",
+          `${release.version}${release.versionCode > 0 ? ` (${release.versionCode})` : ""} is the newest app build. Install it from the download page.`,
+          [
+            { text: "Later", style: "cancel" },
+            { text: "Download page", onPress: () => void openDownloads() },
+          ],
+        );
       } else {
         Alert.alert(
           "Up to date",
-          "No newer JavaScript for this build. A new app build still installs itself at launch.",
+          `No newer JavaScript, and ${release.version}${release.versionCode > 0 ? ` (${release.versionCode})` : ""} is the newest app build.`,
         );
       }
     } catch (cause) {
@@ -117,18 +256,50 @@ export function DeviceSection() {
         <RowList>
           <SettingsRow
             label="Check for updates"
-            value={checkingUpdate ? "Checking…" : undefined}
+            value={
+              checkingUpdate
+                ? updateState.isDownloading
+                  ? typeof updateState.downloadProgress === "number" &&
+                    updateState.downloadProgress > 0
+                    ? `${Math.round(updateState.downloadProgress * 100)}%`
+                    : "Downloading…"
+                  : "Checking…"
+                : undefined
+            }
             onPress={() => void checkUpdates()}
           />
           <SettingsRow
             label="Download page"
             onPress={() => void openDownloads()}
           />
+          <SettingsRow
+            label="Update details"
+            value={showDetails ? "Hide" : "Show"}
+            onPress={() => setShowDetails((open) => !open)}
+          />
         </RowList>
         <AppText variant="meta">
           {build > 0 ? `ppipac ${version} (build ${build})` : `ppipac ${version}`}
         </AppText>
         <AppText variant="meta">{otaStateLine(otaFacts())}</AppText>
+        {/* Quiet but always present: the line a screenshot settles the case with. */}
+        <AppText variant="meta" selectable>
+          {diagnosticsLine(diagnostics)}
+        </AppText>
+        {gap ? (
+          <AppText variant="body" color={colors.ink}>
+            {runtimeGapCopy(gap)}
+          </AppText>
+        ) : null}
+        {showDetails ? (
+          <View style={styles.details}>
+            {diagnosticRows(diagnostics).map((row) => (
+              <AppText key={row.label} variant="micro" selectable>
+                {row.label}: {row.value}
+              </AppText>
+            ))}
+          </View>
+        ) : null}
         {updateError ? (
           <AppText
             variant="micro"
@@ -154,4 +325,5 @@ export function DeviceSection() {
 const styles = StyleSheet.create({
   body: { gap: 7 },
   preferenceGroup: { gap: 10, paddingTop: 4 },
+  details: { gap: 3, paddingTop: 2 },
 });
