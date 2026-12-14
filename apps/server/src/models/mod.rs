@@ -127,6 +127,23 @@ wire_enum!(DeliveryStatus {
     Failed => "failed",
 });
 
+impl DeliveryStatus {
+    /// Monotonic order of delivery progress. Receipts only move a message
+    /// forward: a late `delivered` must never undo a `read`, and a device echo
+    /// that still says `pending` must not rewrite a message another device
+    /// already delivered.
+    #[must_use]
+    pub const fn rank(self) -> i64 {
+        match self {
+            Self::Failed => 0,
+            Self::Pending => 1,
+            Self::Sent => 2,
+            Self::Delivered => 3,
+            Self::Read => 4,
+        }
+    }
+}
+
 wire_enum!(WhatsAppConnectionState {
     Disconnected => "disconnected",
     Pairing => "pairing",
@@ -520,6 +537,12 @@ pub struct WhatsAppStatus {
     pub connected: bool,
     pub phone_number: Option<String>,
     pub last_error: Option<String>,
+    /// Stable machine reason for `last_error` when the bridge reports one
+    /// (`pairing_expired`, `device_removed`, …). Transient: it is carried on the
+    /// live event and the bridge response, not stored, so a client that reloads
+    /// after the fact still sees the human sentence in `last_error`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error_code: Option<String>,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -536,6 +559,7 @@ impl WhatsAppStatus {
             connected: state == WhatsAppConnectionState::Connected,
             phone_number,
             last_error,
+            last_error_code: None,
             updated_at,
         }
     }

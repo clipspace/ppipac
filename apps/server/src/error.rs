@@ -106,6 +106,13 @@ impl AppError {
         Self::new(StatusCode::NOT_IMPLEMENTED, "not_implemented", message)
     }
 
+    /// The target of this event (chat or message row) does not exist *yet*.
+    /// The bridge retries `425 Too Early`; a 404 is treated as final.
+    #[must_use]
+    pub fn retry_later(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::TOO_EARLY, "retry_later", message)
+    }
+
     #[must_use]
     pub fn bad_gateway(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_GATEWAY, "bad_gateway", message)

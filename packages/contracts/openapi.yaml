@@ -1959,6 +1959,44 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/whatsapp/stop:
+    post:
+      tags: [whatsapp]
+      operationId: stopWhatsApp
+      summary: Abandon an unfinished pairing attempt
+      description: |
+        Stops the bridge session while the account is not connected, so an
+        abandoned phone-number attempt does not sit in "attempting
+        registration" until its socket times out. A connected account is left
+        untouched; use `/whatsapp/logout` to unlink it.
+      responses:
+        "200":
+          description: Account is connected; nothing was stopped
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    $ref: "#/components/schemas/WhatsAppStatus"
+        "202":
+          description: Session stopped
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    $ref: "#/components/schemas/WhatsAppStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/v1/whatsapp/logout:
     post:
       tags: [whatsapp]
@@ -3748,6 +3786,13 @@ components:
           description: E.164 phone number once paired.
         last_error:
           type: [string, "null"]
+        last_error_code:
+          type: [string, "null"]
+          description: |
+            Stable reason for `last_error`: `pairing_expired`,
+            `pairing_rejected`, `pairing_wrong_number`, `pairing_rate_limited`,
+            `pairing_unavailable`, `device_removed`, `logged_out`, `network`.
+            Transient: absent after a reload.
         updated_at:
           type: string
           format: date-time

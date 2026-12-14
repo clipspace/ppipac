@@ -13,8 +13,14 @@ import type {
   GroupEventData,
   GroupParticipantData,
   ReactionEventData,
+  ReceiptEventData,
+  ReceiptStatus,
 } from "../types.js";
-import { timestampToRfc3339, toE164 } from "./normalize.js";
+import {
+  canonicalUserId,
+  timestampToRfc3339,
+  toE164,
+} from "./normalize.js";
 
 /**
  * Pure Baileys → wire mappings for the extra WhatsApp surfaces. Kept free of
@@ -57,15 +63,37 @@ export function reactionEvent(
   reaction: proto.IReaction,
 ): ReactionEventData {
   const emoji = typeof reaction.text === "string" ? reaction.text : "";
+  const sender = reaction.key?.participant ?? reaction.key?.remoteJid ?? chatId;
   return {
     chat_remote_id: chatId,
     message_remote_id: messageId,
     emoji,
-    sender_remote_id:
-      reaction.key?.participant ?? reaction.key?.remoteJid ?? chatId,
+    sender_remote_id: canonicalUserId(sender),
     from_me: reaction.key?.fromMe === true,
     timestamp: timestampToRfc3339(reaction.senderTimestampMs ?? Date.now()),
     ...(emoji === "" ? { remove: true } : {}),
+  };
+}
+
+/**
+ * Map one Baileys receipt group to the wire event.
+ *
+ * The server keys this event on `chat_remote_id` and then on each id in
+ * `message_remote_ids`; both must be canonical (see `canonicalChatId`) or the
+ * lookup misses the stored chat. Kept here, exported and covered by a contract
+ * test, because a drift in these field names is silent on the wire.
+ */
+export function receiptEvent(
+  chatId: string,
+  messageIds: readonly string[],
+  status: ReceiptStatus,
+  timestamp: string,
+): ReceiptEventData {
+  return {
+    chat_remote_id: chatId,
+    message_remote_ids: [...messageIds],
+    status,
+    timestamp,
   };
 }
 

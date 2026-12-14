@@ -64,6 +64,7 @@ export function disconnectedStatus(): WhatsAppStatus {
     connected: false,
     phone_number: null,
     last_error: null,
+    last_error_code: null,
     updated_at: nowRfc3339(),
   };
 }
@@ -369,6 +370,9 @@ export class SessionManager {
         ? { phone_number: status.phone_number }
         : {}),
       ...(status.last_error !== null ? { last_error: status.last_error } : {}),
+      ...(status.last_error_code !== null
+        ? { last_error_code: status.last_error_code }
+        : {}),
     };
     this.enqueue(entry, createEventEnvelope(userId, "connection", data));
   }
@@ -394,7 +398,10 @@ export class SessionManager {
     if (info.loggedOut) {
       entry.running = false;
       this.cancelReconnect(entry);
-      this.logger.warn({ userId }, "WhatsApp reported a logout; not reconnecting");
+      this.logger.warn(
+        { userId, reason: info.error },
+        "WhatsApp session ended; not reconnecting",
+      );
       return;
     }
 

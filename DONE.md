@@ -6,6 +6,100 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.1: ticks that move, a pairing code that lives long enough, a clipboard paste, a bolder ring (2026-12-14)
+
+Full matrix green on `beta`: server **236 passed + 1 ignored**, mobile **551
+across 40 files**, WhatsApp bridge **122 across 14**, chat bridge **112 across
+10**, Meta bridge **59 across 8** (now in the local matrix too), web **209
+across 19**, desktop **110**.
+
+- **Receipts move because the server stopped refusing them.** The bridge sent
+  `chat_remote_id` as the device-suffixed JID while the row was stored under the
+  canonical one, so every receipt answered `404 chat not found` and ticks sat on
+  `pending`. The server now canonicalises the JID, resolves an event's message
+  by its own `remote_id` (falling back across chats), promotes delivery status
+  forward only (`pending` never overwrites `read`), answers an unknown receipt
+  as `200` no-op (it can refer to history this device never imported), answers
+  an unknown reaction/edit target as `425 Too Early` so the bridge retries after
+  the message event lands, and answers an unknown kind as `400` naming the kind
+  and why the data was rejected. Known kinds this build does not model (stories,
+  calls, channels) are acknowledged so the dispatcher stops retrying them.
+  `services/whatsapp-bridge/src/events.ts` delivers with `concurrency: 1`,
+  retries `408/425/429` and a missing response, and logs the server's
+  `error.code` / `error.message` instead of a bare status.
+- **The code lives about a minute; the socket lives 160 s.** Baileys sends one
+  60 s QR ref then five 20 s refs before `QR refs attempts ended`
+  (`node_modules/baileys/lib/Socket/socket.js`, `genPairQR`), so the login
+  socket closes 160 s after the first `qr` update whatever the person is doing
+  on the phone — exactly the `.run/bridge.log` attempt that issued a code at
+  10:35:09 and errored at 10:37:49. whatsmeow says the same and adds that the
+  code's exact expiry is unknown, bounded by that socket. WhatsApp's own
+  linking screen says "about a minute", so `PAIRING_CODE_TTL_MS` is **60 s**
+  (was an invented 4 minutes), single constant in
+  `services/whatsapp-bridge/src/whatsapp/pairing.ts`.
+- **The screen counts down and renews itself.** `lib/pairing.ts` turns
+  `whatsapp.pairing_code` into `{code, shownCode, secondsLeft, expiring,
+  expired, refreshKey}`; the code is large, monospace, tap-to-copy
+  (`Copy code`), the countdown is read out politely, and at 15 s left the app
+  asks the bridge for the next code once per code (`shouldRefreshPairing`).
+  At zero the old code is removed from the screen and the panel says a new one
+  is on the way, with `Get a new code` as the fallback.
+- **A dead attempt is stopped, not left in limbo.** New
+  `POST /api/v1/whatsapp/stop` refuses to touch a connected account and
+  otherwise calls the bridge's `session stop`. The connect screen calls it when
+  the attempt is abandoned (leaving the screen, "Use another number"), which is
+  the `session stop` → `start` pair the log shows working.
+- **Failures say what to do.** The bridge now reports `last_error_code`
+  (`pairing_expired`, `pairing_rejected`, `pairing_wrong_number`,
+  `pairing_rate_limited`, `pairing_unavailable`, `device_removed`,
+  `logged_out`, `network`) next to a full sentence, and a close during a
+  phone attempt no longer reconnects into "logging in" with the half-paired
+  identity — it wipes the credentials and ends the attempt as
+  `pairing_expired`. The app maps the code to title/body/action (new code,
+  edit the number, or QR), so no screen ever shows a bare "something went
+  wrong" of ours.
+- The QR path keeps its old timers, events and failure handling: a QR socket
+  that drops still reconnects.
+- **A photo on the clipboard can be pasted.** Android's `Paste` only works for
+  content types the focused `EditText` advertises, and a React Native
+  `TextInput` advertises text only — so the system refuses and shows its own red
+  toast before any JS runs. What JS can do is read the clipboard itself:
+  `expo-clipboard` 58's `hasImageAsync()` is a MIME check (no bytes) and
+  `getImageAsync()` decodes the image. `lib/clipboard-image.ts` splits the pure
+  decision (`clipboardOffer`, `MAX_CLIPBOARD_IMAGE_BYTES` = 16 MiB of decoded
+  image) from the native read and cache write; the composer probes on mount,
+  when the sheet opens and when the app returns to the foreground, shows a
+  "Paste photo" chip and a sheet row, and sends through the existing gallery
+  upload path. A `content://` clipboard entry is explained in the row instead of
+  silently dropped. No native module was added: `expo-clipboard` was already
+  installed.
+- **The ring is a wave you can see.** `M3_WAVE.amplitudeRatio` is 0.8 × stroke
+  (Material's 0.4 is a 4 dp figure that fuses the crest and trough bands at the
+  update ring's 10 dp stroke), 36 samples per wave instead of 18 so a crest is
+  a sine and not two segments meeting at a spike, `strokeLinejoin="round"`, and
+  the amplitude tapers over the last quarter wavelength at each end so the wave
+  starts and ends as a point on the circle; a closed ring has no ends and keeps
+  full amplitude. `WAVE_LIMITS` clamps a silly amplitude, wavelength or slope,
+  and `ringInnerRadius()` derives the text-safe inner radius the update screen
+  now uses instead of the old `1.8 × stroke` guess.
+- Docs for this batch: `docs/BRIDGE-VERIFY-WHATSAPP.md`,
+  `docs/BRIDGE-VERIFY-INSTAGRAM.md`, `docs/WHATSAPP-REFERENCE.md`,
+  `docs/APPEARANCE-V2.md`, `docs/BEEPER-REFERENCE.md`.
+
+Honest limits:
+
+- WhatsApp's own phone-side error ("couldn't link device") is WhatsApp's copy;
+  we can only report what the socket tells us.
+- An expired code and a rejected one look the same from here; the app offers
+  both "get a new code" and "the number was right", it cannot tell which.
+- A `content://` clipboard copy (a file shared from a file manager) cannot be
+  decoded by `getImageAsync()`; the row says so rather than failing later.
+- The red system paste toast stays until a native `EditText` advertises
+  `image/*`; the chip is a workaround, not a replacement.
+- **Instagram cannot be linked at all.** `instagram-private-api` 1.46.1 is the
+  last release and its first login call (`qe/sync`) returns 404; Graph mode is
+  implemented in `services/bridge-meta` but not offered in the UI.
+
 ### 0.6.0: appearance variants, WhatsApp structure, gallery picker, photo viewer, honest polls, resumable updates (2026-12-14)
 
 Full matrix green on `beta`: server **228 passed + 1 ignored**, mobile **502

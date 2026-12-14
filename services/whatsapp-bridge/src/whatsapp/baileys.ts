@@ -2,7 +2,6 @@ import makeWASocket, {
   Browsers,
   BufferJSON,
   decryptPollVote,
-  DisconnectReason,
   delay,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
@@ -88,6 +87,12 @@ import type {
 import { fetchOutgoingMedia, uploadIncomingMedia } from "./media.js";
 import { muteEndTimestamp } from "./mute.js";
 import {
+  PAIRING_CODE_TTL_MS,
+  pairingCloseOutcome,
+  pairingHandshakeTimeout,
+  pairingRequestFailure,
+} from "./pairing.js";
+import {
   buildPollVoteMessage,
   decryptHistoryVotes,
 } from "./poll-vote.js";
@@ -98,8 +103,12 @@ import {
   groupEvent,
   groupParticipant,
   reactionEvent,
+  receiptEvent,
 } from "./extras.js";
 import {
+  canonicalChatId,
+  canonicalChatIdForKey,
+  canonicalUserId,
   chatKindFromJid,
   chatTitleFallback,
   detectViewOnce,
@@ -126,8 +135,6 @@ import {
 } from "./normalize.js";
 
 const QR_TTL_MS = 60_000;
-/** WhatsApp accepts a pairing code for a few minutes; refresh before it dies. */
-const PAIRING_CODE_TTL_MS = 4 * 60_000;
 const MESSAGE_CACHE_LIMIT = 2_000;
 const POLL_STATE_LIMIT = 1_000;
 /** Media whose first upload failed; retried while the bridge stays connected. */
@@ -270,6 +277,7 @@ class BaileysSession implements WhatsAppSession {
     connected: false,
     phone_number: null,
     last_error: null,
+    last_error_code: null,
     updated_at: nowRfc3339(),
   };
   private manualStop = false;
@@ -359,10 +367,11 @@ class BaileysSession implements WhatsAppSession {
       this.pairingTimer = setTimeout(() => {
         this.pairingTimer = null;
         if (this.sock !== sock || this.pairingRequested) return;
+        const failure = pairingHandshakeTimeout();
         this.setStatus({
           state: "pairing",
-          last_error:
-            "WhatsApp did not return a pairing code. Scan the QR code instead.",
+          last_error: failure.message,
+          last_error_code: failure.code,
         });
       }, 30_000);
       this.pairingTimer.unref?.();
@@ -1035,32 +1044,54 @@ class BaileysSession implements WhatsAppSession {
 
     if (update.connection === "close") {
       this.clearPairingTimer();
+      // Capture before the resets below: whether this socket was asking for a
+      // phone number decides what the close means (`pairingCloseOutcome`).
+      const phoneAttempt = this.pairingPhone !== null || this.pairingRequested;
       this.pairingPhone = null;
       this.pairingRequested = false;
       // A code only exists for the socket that asked for it; a reopened socket
       // must start from a clean, unregistered identity.
       this.resetUnpairedIdentity();
-      const statusCode = disconnectStatusCode(update.lastDisconnect?.error);
-      const loggedOut = statusCode === DisconnectReason.loggedOut;
+      const error = update.lastDisconnect?.error;
+      const statusCode = disconnectStatusCode(error);
+      const outcome = pairingCloseOutcome({
+        statusCode,
+        registered: this.authState?.creds.registered === true,
+        phoneAttempt,
+        deviceRemoved: isDeviceRemoved(error),
+        previousFailure:
+          this.statusValue.state !== "connected" &&
+          this.statusValue.last_error_code !== null,
+      });
       // 515 is WhatsApp saying "you are paired, reconnect with the new
       // credentials". Treating it as an error would make a successful pairing
       // look like a failure and leave the phone on "Couldn't link device".
-      const restarting = statusCode === DisconnectReason.restartRequired;
-      const error = loggedOut
-        ? "WhatsApp logged out"
-        : disconnectMessage(update.lastDisconnect?.error);
+      const loggedOut = outcome.stop;
       this.sock = null;
       // Any reconnection gap means this device may have missed ballots that
       // WhatsApp will never resend; mark every cached tally as a lower bound
       // so the UI stops presenting it as the poll's real result.
       this.markPollTalliesPartial();
       if (this.manualStop) return;
-      if (loggedOut) await this.wipeCreds();
+      if (outcome.wipe) await this.wipeCreds();
       this.setStatus({
-        state: loggedOut ? "error" : "disconnected",
-        last_error: restarting ? null : error,
+        state: outcome.stop ? "error" : "disconnected",
+        // `failure: null` on a stop means a more specific reason is already on
+        // screen (a refused request); leave it there.
+        last_error: outcome.quiet
+          ? null
+          : outcome.failure === null
+            ? undefined
+            : outcome.failure.message,
+        last_error_code: outcome.failure === null ? undefined : outcome.failure.code,
       });
-      this.context.callbacks.onDisconnect({ loggedOut, error });
+      this.context.callbacks.onDisconnect({
+        loggedOut,
+        error:
+          outcome.failure?.message ??
+          this.statusValue.last_error ??
+          disconnectMessage(error),
+      });
     }
   }
 
@@ -1113,16 +1144,15 @@ class BaileysSession implements WhatsAppSession {
     }
     this.pairingPhone = null;
     const statusCode = errorStatusCode(failure);
+    const refusal = pairingRequestFailure(statusCode);
     this.logger.warn(
-      { error: safeErrorMessage(failure), statusCode },
+      { error: safeErrorMessage(failure), statusCode, reason: refusal.code },
       "pairing code request failed",
     );
     this.setStatus({
       state: "pairing",
-      last_error:
-        statusCode === 429
-          ? "WhatsApp is limiting pairing right now. Wait a few minutes, or scan the QR code."
-          : "WhatsApp did not accept the pairing code. Check the number, or scan the QR code.",
+      last_error: refusal.message,
+      last_error_code: refusal.code,
     });
   }
 
@@ -1133,8 +1163,8 @@ class BaileysSession implements WhatsAppSession {
     for (const message of event.messages) {
       try {
         this.cacheMessage(message);
-        const chatId = message.key.remoteJid;
-        if (chatId === undefined || chatId === null) continue;
+        const chatId = canonicalChatIdForKey(message.key);
+        if (chatId === "") continue;
 
         const content = normalizeMessageContent(message.message);
 
@@ -1392,14 +1422,9 @@ class BaileysSession implements WhatsAppSession {
   }
   private async handleMessagesUpdate(updates: WAMessageUpdate[]): Promise<void> {
     for (const update of updates) {
-      const chatId = update.key.remoteJid;
+      const chatId = canonicalChatIdForKey(update.key);
       const messageId = update.key.id;
-      if (
-        chatId === undefined ||
-        chatId === null ||
-        messageId === undefined ||
-        messageId === null
-      ) {
+      if (chatId === "" || messageId === undefined || messageId === null) {
         continue;
       }
 
@@ -1453,14 +1478,14 @@ class BaileysSession implements WhatsAppSession {
         if (status !== null) {
           this.emit({
             type: "receipt",
-            data: {
-              chat_remote_id: chatId,
-              message_remote_ids: [messageId],
+            data: receiptEvent(
+              chatId,
+              [messageId],
               status,
-              timestamp: timestampToRfc3339(
+              timestampToRfc3339(
                 changed.messageTimestamp ?? Date.now(),
               ),
-            },
+            ),
           });
         }
       }
@@ -1512,14 +1537,11 @@ class BaileysSession implements WhatsAppSession {
     reactions: Array<{ key: WAMessageKey; reaction: proto.IReaction }>,
   ): void {
     for (const entry of reactions) {
-      const chatId = entry.key.remoteJid;
+      // No `remoteJidAlt` here: the key belongs to the *target* message, so its
+      // alt is the target sender's twin, not the chat's.
+      const chatId = canonicalChatId(entry.key.remoteJid ?? "");
       const targetId = entry.key.id;
-      if (
-        chatId === undefined ||
-        chatId === null ||
-        targetId === undefined ||
-        targetId === null
-      ) {
+      if (chatId === "" || targetId === undefined || targetId === null) {
         continue;
       }
       const reaction = entry.reaction;
@@ -1542,14 +1564,9 @@ class BaileysSession implements WhatsAppSession {
     >();
 
     for (const entry of receipts) {
-      const chatId = entry.key.remoteJid;
+      const chatId = canonicalChatId(entry.key.remoteJid ?? "");
       const messageId = entry.key.id;
-      if (
-        chatId === undefined ||
-        chatId === null ||
-        messageId === undefined ||
-        messageId === null
-      ) {
+      if (chatId === "" || messageId === undefined || messageId === null) {
         continue;
       }
       const receipt = entry.receipt;
@@ -1592,12 +1609,12 @@ class BaileysSession implements WhatsAppSession {
     for (const group of groups.values()) {
       this.emit({
         type: "receipt",
-        data: {
-          chat_remote_id: group.chatId,
-          message_remote_ids: [...group.ids],
-          status: group.status,
-          timestamp: new Date(group.timestampMs).toISOString(),
-        },
+        data: receiptEvent(
+          group.chatId,
+          [...group.ids],
+          group.status,
+          new Date(group.timestampMs).toISOString(),
+        ),
       });
     }
   }
@@ -1609,16 +1626,18 @@ class BaileysSession implements WhatsAppSession {
       { lastKnownPresence: string; lastSeen?: number }
     >;
   }): void {
+    const chatId = canonicalChatId(presence.id);
     for (const [participant, data] of Object.entries(presence.presences)) {
       const timestamp = timestampToRfc3339(data.lastSeen ?? Date.now());
+      const senderId = canonicalUserId(participant);
       switch (data.lastKnownPresence) {
         case "composing":
         case "recording":
           this.emit({
             type: "typing",
             data: {
-              chat_remote_id: presence.id,
-              sender_remote_id: participant,
+              chat_remote_id: chatId,
+              sender_remote_id: senderId,
               is_typing: true,
               timestamp,
             },
@@ -1628,8 +1647,8 @@ class BaileysSession implements WhatsAppSession {
           this.emit({
             type: "typing",
             data: {
-              chat_remote_id: presence.id,
-              sender_remote_id: participant,
+              chat_remote_id: chatId,
+              sender_remote_id: senderId,
               is_typing: false,
               timestamp,
             },
@@ -1640,8 +1659,8 @@ class BaileysSession implements WhatsAppSession {
           this.emit({
             type: "presence",
             data: {
-              chat_remote_id: presence.id,
-              sender_remote_id: participant,
+              chat_remote_id: chatId,
+              sender_remote_id: senderId,
               status:
                 data.lastKnownPresence === "available" ? "online" : "offline",
               timestamp,
@@ -1852,8 +1871,8 @@ class BaileysSession implements WhatsAppSession {
         for (const message of history.messages ?? []) {
           try {
             this.cacheMessage(message);
-            const chatId = message.key.remoteJid;
-            if (chatId === undefined || chatId === null) continue;
+            const chatId = canonicalChatIdForKey(message.key);
+            if (chatId === "") continue;
             if (isStatusBroadcast(chatId)) continue;
             const content = normalizeMessageContent(message.message);
             if (content === undefined || content === null) continue;
@@ -1891,14 +1910,9 @@ class BaileysSession implements WhatsAppSession {
     message: WAMessage,
     options: { historical: boolean; forceMedia?: boolean },
   ): Promise<MessageEventData | null> {
-    const chatId = message.key.remoteJid;
+    const chatId = canonicalChatIdForKey(message.key);
     const messageId = message.key.id;
-    if (
-      chatId === undefined ||
-      chatId === null ||
-      messageId === undefined ||
-      messageId === null
-    ) {
+    if (chatId === "" || messageId === undefined || messageId === null) {
       return null;
     }
 
@@ -2053,7 +2067,9 @@ class BaileysSession implements WhatsAppSession {
       });
     }
 
-    const senderRemoteId = message.key.participant ?? chatId;
+    const senderRemoteId = canonicalUserId(
+      message.key.participant ?? chatId,
+    );
     const senderName =
       message.pushName ?? this.contactNames.get(senderRemoteId) ?? "";
     const chat = this.chatRef(
@@ -2214,8 +2230,10 @@ class BaileysSession implements WhatsAppSession {
   }
 
   private chatEventFromConversation(chat: Partial<Chat>): ChatEventData | null {
-    const id = chat.id;
-    if (id === undefined || id === null || id === "") return null;
+    const rawId = chat.id;
+    if (rawId === undefined || rawId === null || rawId === "") return null;
+    const id = canonicalChatId(rawId);
+    if (id === "") return null;
     const name = chat.name ?? undefined;
     if (name !== undefined && name !== "") this.chatTitles.set(id, name);
     const kind = chatKindFromJid(id);
@@ -2251,8 +2269,17 @@ class BaileysSession implements WhatsAppSession {
   private setStatus(next: {
     state: WhatsAppStatus["state"];
     phone_number?: string | null;
-    last_error?: string | null;
+    last_error?: string | null | undefined;
+    last_error_code?: WhatsAppStatus["last_error_code"] | undefined;
   }): void {
+    // A new human message without an explicit reason clears the old reason, so
+    // a stale "pairing_expired" cannot outlive the error it described.
+    const errorCode =
+      next.last_error_code !== undefined
+        ? next.last_error_code
+        : next.last_error !== undefined
+          ? null
+          : this.statusValue.last_error_code;
     const status: WhatsAppStatus = {
       state: next.state,
       connected: next.state === "connected",
@@ -2262,6 +2289,7 @@ class BaileysSession implements WhatsAppSession {
           : this.statusValue.phone_number,
       last_error:
         next.last_error !== undefined ? next.last_error : this.statusValue.last_error,
+      last_error_code: errorCode,
       updated_at: nowRfc3339(),
     };
     this.statusValue = status;
@@ -2579,6 +2607,21 @@ function disconnectStatusCode(error: unknown): number | undefined {
 function disconnectMessage(error: unknown): string {
   if (error instanceof Error && error.message !== "") return error.message;
   return "WhatsApp connection closed";
+}
+
+/**
+ * WhatsApp answered `stream:error` with `<conflict type="device_removed"/>`:
+ * the account was unlinked on another phone. Baileys attaches that reason node
+ * as `output.data`, so the 401 alone cannot tell the two cases apart.
+ */
+function isDeviceRemoved(error: unknown): boolean {
+  if (!isRecord(error)) return false;
+  const output = error["output"];
+  const data = isRecord(output) ? output["data"] : undefined;
+  if (!isRecord(data)) return false;
+  const attrs = data["attrs"];
+  if (isRecord(attrs) && attrs["type"] === "device_removed") return true;
+  return data["type"] === "device_removed";
 }
 
 /** Status code of an IQ/Boom failure, e.g. 400 or 429 from pairing. */

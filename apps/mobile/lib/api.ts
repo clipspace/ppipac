@@ -1267,6 +1267,19 @@ export const api = {
     return answer.status;
   },
 
+  /**
+   * Abandon a pairing attempt. The phone-number flow holds the bridge in
+   * "attempting registration" until its socket dies, so leaving the screen has
+   * to say stop. A connected account is never touched (unlink has its own
+   * call).
+   */
+  stopWhatsApp: async (): Promise<WhatsAppStatus> => {
+    const answer = await guarded(() =>
+      requireClient().post<{ status: WhatsAppStatus }>(`${API}/whatsapp/stop`),
+    );
+    return answer.status;
+  },
+
   logoutWhatsApp: (): Promise<WhatsAppStatus> =>
     guarded(() =>
       requireClient().post<WhatsAppStatus>(`${API}/whatsapp/logout`),

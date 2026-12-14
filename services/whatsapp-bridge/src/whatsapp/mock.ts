@@ -12,6 +12,7 @@ import {
   normalizePollInput,
   pollWithTotals,
 } from "../polls.js";
+import { PAIRING_CODE_TTL_MS } from "./pairing.js";
 import type {
   BridgeEventPayload,
   BridgeMessage,
@@ -70,6 +71,7 @@ class MockSession implements WhatsAppSession {
     connected: false,
     phone_number: null,
     last_error: null,
+    last_error_code: null,
     updated_at: nowRfc3339(),
   };
   private running = false;
@@ -100,7 +102,7 @@ class MockSession implements WhatsAppSession {
         this.context.callbacks.onPairingCode({
           code: "MOCK2345",
           phone_number: `+${phone}`,
-          expires_at: new Date(Date.now() + 4 * 60_000).toISOString(),
+          expires_at: new Date(Date.now() + PAIRING_CODE_TTL_MS).toISOString(),
         });
       } catch (error) {
         this.logger.warn(
@@ -305,12 +307,14 @@ class MockSession implements WhatsAppSession {
     state: WhatsAppStatus["state"];
     phone_number: string | null;
     last_error: string | null;
+    last_error_code?: WhatsAppStatus["last_error_code"];
   }): void {
     this.statusValue = {
       state: next.state,
       connected: next.state === "connected",
       phone_number: next.phone_number,
       last_error: next.last_error,
+      last_error_code: next.last_error_code ?? null,
       updated_at: nowRfc3339(),
     };
     try {

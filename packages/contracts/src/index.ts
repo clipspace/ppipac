@@ -1167,6 +1167,11 @@ export interface WhatsAppStatus {
   /** E.164 phone number once paired. */
   phone_number: string | null;
   last_error: string | null;
+  /**
+   * Stable reason for `last_error` when the bridge names one, so a screen can
+   * map the failure to its own copy. Absent after a reload (it is transient).
+   */
+  last_error_code?: string | null;
   updated_at: string;
 }
 
