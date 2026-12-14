@@ -104,6 +104,15 @@ describe("message store", () => {
     expect(afterUpgrade.map((item) => item.status)).toEqual(["delivered", "delivered"]);
   });
 
+  it("lets a rejection override a tick and recovers on a real ack", () => {
+    const read = message({ id: "read", status: "read" });
+    expect(applyReceipt([read], ["read"], "failed")[0]?.status).toBe("failed");
+
+    // A resend that WhatsApp accepted recovers the bubble.
+    const failed = message({ id: "failed", status: "failed" });
+    expect(applyReceipt([failed], ["failed"], "delivered")[0]?.status).toBe("delivered");
+  });
+
   it("merges an older page without overwriting loaded messages", () => {
     const existing = message({ id: "new", timestamp: "2026-12-02T12:05:00.000Z", text: "new" });
     const duplicate = message({

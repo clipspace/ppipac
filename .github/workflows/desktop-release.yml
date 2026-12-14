@@ -1,0 +1,217 @@
+name: Desktop release
+
+# Builds the native desktop client for every supported platform and attaches the
+# archives to the GitHub release for the pushed tag. Each target is compiled on a
+# native runner: no cross toolchains, no emulation.
+#
+# The Linux x86_64 job deliberately runs on ubuntu-22.04, not ubuntu-24.04 or
+# ubuntu-latest (which is 24.04+). The binary links the runner's glibc, so the
+# oldest supported glibc is the one the runner ships: 2.35 on 22.04, which covers
+# Ubuntu 22.04+, Debian 12+, and Fedora 36+. A 24.04 runner would raise the floor
+# to glibc 2.39 and break every older distribution.
+#
+# aarch64 Linux runs on the native ubuntu-22.04-arm runner (same glibc 2.35), so
+# no `cross` or gcc-aarch64-linux-gnu setup is needed.
+#
+# macOS x86_64 uses macos-15-intel because the old `macos-13` label no longer
+# exists; `macos-15` is the arm64 image.
+#
+# Trigger: push a tag matching desktop-v* (for example desktop-v0.1.1), or run
+# this workflow by hand against a tag ref:
+#   gh workflow run desktop-release.yml --ref desktop-v0.1.1
+
+on:
+  push:
+    tags: ["desktop-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      # One broken platform must not hide the others; the summary reports which
+      # assets did get built.
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+          - platform: linux-aarch64
+            os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: tar.gz
+          - platform: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+          - platform: macos-arm64
+            os: macos-15
+            target: aarch64-apple-darwin
+            archive: tar.gz
+          - platform: macos-x86_64
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            archive: tar.gz
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Refuse to upload outside a tag
+        if: github.ref_type != 'tag'
+        shell: bash
+        run: |
+          echo "This workflow attaches assets to a desktop-v* release." >&2
+          echo "Run it against a tag: gh workflow run desktop-release.yml --ref <tag>" >&2
+          exit 1
+
+      - name: Install Linux window/render headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libx11-dev libxkbcommon-dev \
+            libwayland-dev libxrandr-dev libxi-dev libxcursor-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libfontconfig1-dev libfreetype6-dev
+
+      # Same toolchain as the root rust-toolchain.toml (channel 1.100) and the
+      # existing CI workflow.
+      - name: Install Rust 1.100
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop
+
+      - name: Build
+        working-directory: apps/desktop
+        run: cargo build --release -p ppipac-desktop-app --target ${{ matrix.target }}
+
+      # Unix packaging: binary + LICENSE + a short README, one tar.gz, one
+      # checksum file next to it.
+      - name: Package (unix)
+        if: runner.os != 'Windows'
+        working-directory: apps/desktop
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          # The self-updater compares the running binary with the newest
+          # desktop-v* tag, so a tag that does not match Cargo.toml would make
+          # every install think it is up to date forever. Fail before publishing.
+          test "desktop-v${version}" = "${GITHUB_REF_NAME}" || { echo "Cargo.toml ${version} != tag ${GITHUB_REF_NAME}"; exit 1; }
+          stage="dist/ppipac-desktop-${PLATFORM}"
+          mkdir -p "$stage"
+          cp "target/${TARGET}/release/ppipac-desktop" "$stage/ppipac-desktop"
+          cp ../../LICENSE "$stage/LICENSE"
+          cat > "$stage/README.txt" <<EOF
+          ppipac desktop ${version} (${PLATFORM})
+
+          A native Rust desktop client for ppipac (iced + wgpu). No webview, no
+          Electron. It talks to a ppipac server over HTTPS and WebSocket and does
+          the vault cryptography locally.
+
+          Run
+          ---
+            ./ppipac-desktop
+
+          On first launch enter the server origin (default
+          https://ppipac.solta.tech), then create an account or sign in. The
+          session token is stored in the platform config directory; the PIN and
+          the unwrapped data key are never written to disk.
+
+          Linux: needs glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+).
+          macOS: the binary is not notarized. If Gatekeeper blocks it, run
+            xattr -dr com.apple.quarantine ppipac-desktop
+          The notification chime is not compiled into this build.
+
+          License: AGPL-3.0-or-later (see LICENSE). Bundled fonts: SIL OFL 1.1.
+          Source: https://github.com/clipspace/ppipac
+          EOF
+          # YAML already stripped the block indentation, but trim defensively so
+          # the README never starts with stray spaces on a runner that differs.
+          sed -i.bak 's/^          //' "$stage/README.txt" && rm -f "$stage/README.txt.bak"
+          tarball="dist/ppipac-desktop-${PLATFORM}.tar.gz"
+          tar czf "$tarball" -C "$stage" .
+          # Checksum the bare file name so `sha256sum -c` works in the folder the
+          # user unpacked, not just in the CI checkout.
+          if command -v sha256sum >/dev/null; then
+            ( cd dist && sha256sum "ppipac-desktop-${PLATFORM}.tar.gz" \
+                > "ppipac-desktop-${PLATFORM}.tar.gz.sha256" )
+          else
+            ( cd dist && shasum -a 256 "ppipac-desktop-${PLATFORM}.tar.gz" \
+                > "ppipac-desktop-${PLATFORM}.tar.gz.sha256" )
+          fi
+          cat "dist/ppipac-desktop-${PLATFORM}.tar.gz.sha256"
+
+      - name: Package (windows)
+        if: runner.os == 'Windows'
+        working-directory: apps/desktop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $platform = "${{ matrix.platform }}"
+          $target = "${{ matrix.target }}"
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          # Same guard as the unix step: the tag must match Cargo.toml or the
+          # updater will never see a newer version.
+          if ("desktop-v$version" -ne $env:GITHUB_REF_NAME) { Write-Host "Cargo.toml $version != tag $env:GITHUB_REF_NAME"; exit 1 }
+          $stage = "dist/ppipac-desktop-${platform}"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/${target}/release/ppipac-desktop.exe" "${stage}/ppipac-desktop.exe"
+          Copy-Item "../../LICENSE" "${stage}/LICENSE"
+          $readme = @"
+          ppipac desktop $version ($platform)
+
+          A native Rust desktop client for ppipac (iced + wgpu). No webview, no
+          Electron. It talks to a ppipac server over HTTPS and WebSocket and does
+          the vault cryptography locally.
+
+          Run
+          ---
+            ppipac-desktop.exe
+
+          On first launch enter the server origin (default
+          https://ppipac.solta.tech), then create an account or sign in. The
+          session token is stored under %APPDATA%; the PIN and the unwrapped data
+          key are never written to disk.
+
+          This build is not code-signed. Windows SmartScreen may show an
+          "unknown publisher" prompt: choose More info, then Run anyway.
+
+          The notification chime is not compiled into this build.
+
+          License: AGPL-3.0-or-later (see LICENSE). Bundled fonts: SIL OFL 1.1.
+          Source: https://github.com/clipspace/ppipac
+          "@
+          # Strip the YAML indentation that PowerShell keeps in the here-string.
+          ($readme -split "`r?`n" | ForEach-Object { $_ -replace '^          ', '' }) -join "`r`n" |
+            Set-Content -Path "${stage}/README.txt" -Encoding utf8
+          $zip = "dist/ppipac-desktop-${platform}.zip"
+          Compress-Archive -Path "${stage}/*" -DestinationPath $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  ppipac-desktop-${platform}.zip" | Set-Content -Path "${zip}.sha256"
+
+      - name: Upload to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          files: |
+            apps/desktop/dist/ppipac-desktop-${{ matrix.platform }}.*
+          fail_on_unmatched_files: true

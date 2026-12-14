@@ -106,6 +106,10 @@ pub struct DesktopConfig {
     /// pre-appearance look, so it is the default for existing configs.
     #[serde(default = "default_true")]
     pub appearance_dark: bool,
+    /// Ask GitHub for a new release on launch. Only `api.github.com` (and the
+    /// asset it points at) is contacted, and only after the window is up.
+    #[serde(default = "default_true")]
+    pub check_updates: bool,
 }
 
 impl std::fmt::Debug for DesktopConfig {
@@ -119,6 +123,7 @@ impl std::fmt::Debug for DesktopConfig {
             .field("reduce_motion", &self.reduce_motion)
             .field("appearance", &self.appearance)
             .field("appearance_dark", &self.appearance_dark)
+            .field("check_updates", &self.check_updates)
             .finish()
     }
 }
@@ -134,6 +139,7 @@ impl Default for DesktopConfig {
             reduce_motion: false,
             appearance: AppearanceMode::default(),
             appearance_dark: true,
+            check_updates: true,
         }
     }
 }

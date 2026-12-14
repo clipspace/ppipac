@@ -17,22 +17,41 @@
  *
  * Values are approximations of real clients, checked for contrast; the
  * appearance modes in `appearance.ts` pin the palette they need.
+ *
+ * There are two tiers of palette, and the split is the point:
+ *
+ * - `USER_PALETTES` — the five the palette row offers in ppipac mode (plus
+ *   "custom", built in `palette-custom.ts`). These follow the user.
+ * - mode-only blocks — WhatsApp, Beeper and Instagram pin these by id so their
+ *   look owns its ground, bubbles and chrome. They are hidden from the row:
+ *   an app-named palette was exactly how ppipac could be made to look like
+ *   Instagram without switching mode.
  */
 
 import { File, Paths } from "expo-file-system";
 
-export type PaletteId =
-  | "graphite"
-  | "moss"
-  | "cobalt"
-  | "violet"
-  | "clay"
-  /* Palettes the appearance modes pin (see `appearance.ts`). */
+import {
+  CUSTOM_LINE_PREFIX,
+  CUSTOM_PALETTE_ID,
+  defaultCustomChoice,
+  deriveCustomPalette,
+  encodeCustomPalette,
+  parseCustomPalette,
+  type CustomPaletteChoice,
+  type UserPaletteId,
+} from "./palette-custom";
+
+export type { UserPaletteId };
+
+/** Palettes the appearance modes pin (see `appearance.ts`). */
+export type ModePaletteId =
   | "whatsapp-day"
   | "whatsapp-night"
   | "beeper"
   | "instagram-day"
   | "instagram-night";
+
+export type PaletteId = UserPaletteId | ModePaletteId | typeof CUSTOM_PALETTE_ID;
 
 export type PaletteScheme = "light" | "dark";
 
@@ -89,6 +108,12 @@ export interface Palette {
   name: string;
   note: string;
   scheme: PaletteScheme;
+  /**
+   * Painted by an appearance mode, not shoppable in ppipac mode. The mode
+   * pins it by id; the palette row hides it so the same look cannot be
+   * selected twice and read as "Instagram in ppipac mode".
+   */
+  modeOnly?: boolean;
   colors: PaletteColors;
 }
 
@@ -331,16 +356,20 @@ export const PALETTES: Palette[] = [
     },
   },
   /**
-   * WhatsApp-like light. Wall #EFEAE2, white incoming, #D9FDD3 outgoing and
-   * the #25D366 / #128C7E greens are the values WhatsApp Web ships. The link
-   * is #00745C rather than the shipped #008069 so one token stays readable on
-   * both the white and the green bubble (5.75:1 / 5.19:1).
+   * WhatsApp-like light ground. Wall #EFEAE2, white incoming, #D9FDD3 outgoing
+   * and the #25D366 / #128C7E greens are the values WhatsApp Web ships. The
+   * link is #00745C rather than the shipped #008069 so one token stays readable
+   * on both the white and the green bubble (5.75:1 / 5.19:1).
+   *
+   * Mode-only: WhatsApp mode pins this. The name describes the colour, not the
+   * other app, because it is not a choice in the ppipac palette row.
    */
   {
     id: "whatsapp-day",
-    name: "WhatsApp Day",
-    note: "Warm wall, white bubbles, green accent",
+    name: "Linen",
+    note: "Warm paper, white bubbles, green accent",
     scheme: "light",
+    modeOnly: true,
     colors: {
       ground: "#EFEAE2",
       sunk: "#E3DCD2",
@@ -379,14 +408,17 @@ export const PALETTES: Palette[] = [
   },
   {
     id: "whatsapp-night",
-    name: "WhatsApp Night",
-    note: "2026 dark wall, green accent — the WhatsApp look",
+    name: "Pine",
+    note: "Near-black pine ground, green accent",
     scheme: "dark",
+    modeOnly: true,
     colors: {
-      /* Measured in 2.26.48.78: #0A1014 wall (literal 6×), #111B21 list,
-       * #20272B incoming, #144D37 outgoing, #21C063 accent. The 2021 set
-       * (#0B141A / #202C33 / #005C4B / #00A884) is absent from that build. */
-      ground: "#0A1014",
+      /* Incoming, outgoing and the accent are measured in 2.26.48.78:
+       * #20272B / #144D37 / #21C063. The 2026 build samples its wall at
+       * #0A1014; Jáchym's brief pins the classic #0B141A next to the measured
+       * #111B21 list, and six steps of red cannot be seen, so the brief wins.
+       * The 2021 set's #202C33 / #005C4B / #00A884 still does not occur. */
+      ground: "#0B141A",
       sunk: "#060D12",
       surface: "#20272B",
       raised: "#20272B",
@@ -408,7 +440,7 @@ export const PALETTES: Palette[] = [
       highlight: "#21C0631F",
       bubbleInText: "#E9EDEF",
       bubbleOutText: "#E9EDEF",
-      wall: "#0A1014",
+      wall: "#0B141A",
       list: "#111B21",
       skeleton: "#FFFFFF12",
       /* The shipped read tick; 7.0:1 on the incoming fill, 4.7:1 on the
@@ -423,9 +455,10 @@ export const PALETTES: Palette[] = [
   },
   {
     id: "beeper",
-    name: "Beeper",
+    name: "Steel",
     note: "Near-black ground, neutral grey bubbles, blue accent",
     scheme: "dark",
+    modeOnly: true,
     colors: {
       ground: "#1F1F1F",
       sunk: "#171717",
@@ -463,9 +496,10 @@ export const PALETTES: Palette[] = [
   },
   {
     id: "instagram-day",
-    name: "Instagram Day",
+    name: "Paper",
     note: "White ground, grey bubbles, blue replies",
     scheme: "light",
+    modeOnly: true,
     colors: {
       ground: "#FFFFFF",
       sunk: "#FAFAFA",
@@ -504,9 +538,10 @@ export const PALETTES: Palette[] = [
   },
   {
     id: "instagram-night",
-    name: "Instagram Night",
+    name: "Ink",
     note: "Black ground, grey bubbles, blue replies",
     scheme: "dark",
+    modeOnly: true,
     colors: {
       ground: "#000000",
       sunk: "#000000",
@@ -544,6 +579,16 @@ export const PALETTES: Palette[] = [
   },
 ];
 
+/**
+ * The palettes a user may pick in ppipac mode. The mode-only blocks stay in
+ * `PALETTES` because the imitation modes pin them by id, but they are not a
+ * choice: showing "Ink" in the row would recreate the overlap this split
+ * removes. Custom is drawn separately (it is a tile, not a fixed palette).
+ */
+export const USER_PALETTES: Palette[] = PALETTES.filter(
+  (palette) => !palette.modeOnly,
+);
+
 const DEFAULT_PALETTE: PaletteId = "graphite";
 const PALETTE_FILE = "ppipac-palette.txt";
 
@@ -556,33 +601,111 @@ function paletteFile(): File | null {
   }
 }
 
-export function isPaletteId(value: string): value is PaletteId {
-  return PALETTES.some((palette) => palette.id === value);
+function storedLines(file: File): string[] {
+  try {
+    return file
+      .textSync()
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
-/** Read at module load; a missing or unreadable file falls back to graphite. */
+/**
+ * The stored file is line 1 = the selected id, plus an optional `custom|…`
+ * line. Keeping the custom line next to the selection is what lets a user try
+ * Moss and come back to their own palette without retyping four colours.
+ */
+function storedCustomLine(file: File): string | null {
+  return (
+    storedLines(file).find((line) => line.startsWith(CUSTOM_LINE_PREFIX)) ??
+    null
+  );
+}
+
+export function isPaletteId(value: string): value is PaletteId {
+  return value === CUSTOM_PALETTE_ID || PALETTES.some((palette) => palette.id === value);
+}
+
+/**
+ * Read at module load; a missing or unreadable file falls back to graphite.
+ *
+ * Migration: the five mode-only ids used to be selectable as ppipac palettes
+ * (`whatsapp-night` and friends). A device that stored one now reads graphite,
+ * the original warm-black and brass, because those ids are the *modes'* paint
+ * blocks and keeping them would leave ppipac looking like Instagram. The file
+ * is left alone until the next palette write; no id is deleted.
+ */
 export function readPaletteId(): PaletteId {
   try {
     const file = paletteFile();
     if (!file || !file.exists) return DEFAULT_PALETTE;
-    const stored = file.textSync().trim();
-    return isPaletteId(stored) ? stored : DEFAULT_PALETTE;
+    const [stored = ""] = storedLines(file);
+    if (stored === CUSTOM_PALETTE_ID || stored.startsWith(CUSTOM_LINE_PREFIX)) {
+      return readCustomPalette() ? CUSTOM_PALETTE_ID : DEFAULT_PALETTE;
+    }
+    if (!isPaletteId(stored)) return DEFAULT_PALETTE;
+    const palette = paletteById(stored);
+    return palette.modeOnly ? DEFAULT_PALETTE : palette.id;
   } catch {
     return DEFAULT_PALETTE;
   }
 }
 
+/** The four colours behind a stored `custom` choice, or `null`. */
+export function readCustomPalette(): CustomPaletteChoice | null {
+  try {
+    const file = paletteFile();
+    if (!file || !file.exists) return null;
+    const line = storedCustomLine(file);
+    return line ? parseCustomPalette(line) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Write the selected stock id. `custom` is refused here: only
+ * `writeCustomPalette` may write that line, because a bare `custom` has no
+ * colours to paint.
+ */
 export function writePaletteId(id: PaletteId): void {
+  if (id === CUSTOM_PALETTE_ID) return;
   try {
     const file = paletteFile();
     if (!file) return;
-    file.writeSync(id);
+    const custom = storedCustomLine(file);
+    file.writeSync(custom ? `${id}\n${custom}` : id);
   } catch {
     // A missing document directory only affects the web smoke build.
   }
 }
 
+/** Persist a custom choice and select it, keeping the four colours inline. */
+export function writeCustomPalette(choice: CustomPaletteChoice): void {
+  try {
+    const file = paletteFile();
+    if (!file) return;
+    file.writeSync(
+      `${CUSTOM_PALETTE_ID}\n${encodeCustomPalette(choice)}`,
+    );
+  } catch {
+    // A missing document directory only affects the web smoke build.
+  }
+}
+
+/**
+ * A palette by id. Mode-only ids resolve to their measured block (the modes
+ * pin them); `custom` reads the four stored colours and derives the rest.
+ */
 export function paletteById(id: PaletteId): Palette {
+  if (id === CUSTOM_PALETTE_ID) {
+    return deriveCustomPalette(
+      readCustomPalette() ?? defaultCustomChoice(PALETTES[0] as Palette),
+    );
+  }
   return PALETTES.find((palette) => palette.id === id) ?? (PALETTES[0] as Palette);
 }
 
@@ -608,5 +731,11 @@ export function reloadBundle(): void {
  */
 export function applyPalette(id: PaletteId): void {
   writePaletteId(id);
+  reloadBundle();
+}
+
+/** Save four colours through the same writer and repaint the whole app once. */
+export function applyCustomPalette(choice: CustomPaletteChoice): void {
+  writeCustomPalette(choice);
   reloadBundle();
 }

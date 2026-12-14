@@ -104,8 +104,11 @@ export function contrastRatio(a: string, b: string): number {
  * Push `ink` toward black (on a light surface) or white (on a dark one) until
  * it clears `target`. Deriving a scheme must not ship a pair the design would
  * reject; this is the smallest step that keeps the palette's hue.
+ *
+ * Exported because `palette-custom.ts` derives a user's four colours with the
+ * same rule; a second implementation would drift from this one.
  */
-function readableOn(ink: string, surface: string, target = 4.5): string {
+export function readableOn(ink: string, surface: string, target = 4.5): string {
   if (contrastRatio(ink, surface) >= target) return ink;
   const away = relativeLuminance(surface) > 0.35 ? "#000000" : "#FFFFFF";
   for (let step = 1; step <= 20; step += 1) {

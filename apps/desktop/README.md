@@ -30,6 +30,30 @@ tar xzf ppipac-desktop-linux-x86_64.tar.gz
 ./ppipac-desktop
 ```
 
+### Install once, update in place
+
+Put the binary in a directory you own, then it can replace itself:
+
+```sh
+mkdir -p ~/.local/bin
+tar xzf ppipac-desktop-linux-x86_64.tar.gz -C ~/.local/bin ./ppipac-desktop
+ppipac-desktop --check-update    # 0 = an update exists, 1 = up to date, 2 = could not check
+ppipac-desktop --self-update     # download, verify sha256, replace this binary
+```
+
+Both flags run without a display (they are handled before iced starts). The
+client also checks on launch — once, in the background, 10 s timeout — and shows
+"Update available — vX.Y.Z" in the conversation list header; the same state
+lives in Settings → Updates, including a "Check for updates automatically"
+switch (on by default). Only `api.github.com` and the release asset it points at
+are contacted: no telemetry, no update server of ours.
+
+The update refuses, with a readable error, when the binary sits in a root-owned
+directory (`/usr/local/bin` via `sudo`): a running binary can only be replaced
+in a directory the user can write to. Move it to `~/.local/bin` (or any
+directory you own and have on `PATH`) once, and every later release updates
+itself.
+
 The binaries are not code-signed. On macOS, Gatekeeper quarantines a
 browser-downloaded binary; clear the flag once with
 `xattr -dr com.apple.quarantine ppipac-desktop`. On Windows, SmartScreen shows
@@ -52,6 +76,7 @@ apps/desktop/
 │   ├── src/vault.rs           # Argon2id + XChaCha20-Poly1305 vault
 │   ├── src/cache.rs           # rusqlite (bundled) local cache + local organisation
 │   ├── src/config.rs          # 0600 desktop.json
+│   ├── src/update.rs          # self-update: GitHub releases, sha256, in-place swap
 │   ├── src/models.rs          # wire models (chats, messages, polls, accounts)
 │   ├── src/sources.rs         # capability matrix, credential forms, account helpers
 │   └── src/sync.rs            # idempotent merge + optimistic send
@@ -131,6 +156,13 @@ capability gating, poll validation/state, account forms, and API
 URL/header/status behavior against a local `wiremock` server. No real tokens are
 used; every new HTTP route is exercised with mock responses.
 
+The updater is covered without network access: version ordering (including
+`0.1.10` > `0.1.9` and pre-release suffixes), asset selection for all five
+targets plus the unknown-target error, refusal to replace a binary in a
+read-only directory, a sha256 mismatch, and tar.gz/zip unpacking (stored and
+deflated) against archives built in the test itself. `crates/core/tests/` parses
+a recorded `/releases` body instead of calling GitHub.
+
 ## What is implemented
 
 - Server setup with connection test.
@@ -174,7 +206,13 @@ used; every new HTTP route is exercised with mock responses.
 - Media: thumbnail first then full image; in-memory and on-disk cache;
   placeholders for video/audio/document/sticker; 410/Gone handling.
 - Settings: account, honest storage-mode explanation, lock behavior, reduce
-  motion, server URL, danger zone.
+  motion, appearance, updates, server URL, danger zone.
+- Self-update: one non-blocking check on launch (10 s timeout, switchable),
+  a single quiet line in the conversation list header, and the same state in
+  Settings → Updates. `--check-update` and `--self-update` do the same headless.
+  The archive is verified against its published sha256 before anything is
+  unpacked, then renamed over the running binary (on Windows the old one is
+  moved aside and removed on the next start).
 - Realtime: one WebSocket subscription with exponential backoff, 25 s keepalive,
   sync-on-reconnect, no polling. Account, poll, connection, and QR events are
   merged into the cache; initial cache hydration happens before bootstrap.
@@ -187,6 +225,11 @@ used; every new HTTP route is exercised with mock responses.
 - The desktop follows `docs/BETA-CONTRACT.md`. It does not invent a source
   that the server has not published. If `/sources` or `/accounts` is missing,
   the screen says so and falls back to the built-in capability matrix.
+- The self-update is verified on Linux only. The Windows path (rename the old
+  `.exe` aside, move the new one in, delete the old copy on the next start) and
+  macOS Gatekeeper behaviour for a replaced binary are not exercised here; the
+  code is in `crates/core/src/update.rs` and is a direct transcription of those
+  platform rules.
 - Instagram/Facebook need Meta apps, permissions, and app review; Discord,
   Slack, and Telegram need bot/app tokens; Matrix needs a homeserver token.
   The client never labels an account connected unless the server says so.

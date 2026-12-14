@@ -31,6 +31,7 @@ use ppipac_desktop_core::models::{
 };
 use ppipac_desktop_core::realtime::{RealtimeEvent, RealtimeHandle};
 use ppipac_desktop_core::sync;
+use ppipac_desktop_core::update;
 use ppipac_desktop_core::vault::{self, SecretDek, VaultError};
 
 use crate::qr::QrCanvas;
@@ -265,6 +266,24 @@ pub enum TestState {
     Idle,
     Testing,
     Ok(String),
+    Failed(String),
+}
+
+/// What the app knows about a newer release. Kept deliberately small: a check
+/// must never be the reason the window is busy.
+#[derive(Debug, Clone, Default)]
+pub enum UpdateUi {
+    /// No check has run, or the last one found nothing. Nothing is shown.
+    #[default]
+    Idle,
+    Checking,
+    /// A newer release exists; the affordance and the settings row offer it.
+    Available(update::Release),
+    Installing,
+    /// Installed on disk, waiting for a restart.
+    Ready {
+        version: update::Version,
+    },
     Failed(String),
 }
 
@@ -557,6 +576,13 @@ pub enum Message {
     SetReduceMotion(bool),
     SetAppearance(AppearanceMode),
     SetAppearanceDark(bool),
+    // Updates
+    UpdateChecked(Result<Option<update::Release>, String>),
+    CheckUpdatesNow,
+    SetCheckUpdates(bool),
+    InstallUpdate,
+    UpdateInstalled(Result<update::Version, String>),
+    RestartForUpdate,
     PreferencesLoaded(Result<UserPreferences, String>),
     SetPreference {
         key: String,
@@ -738,6 +764,8 @@ pub struct App {
     pub now: Instant,
     pub anim_origin: Instant,
     pub reduce_motion: bool,
+    /// The newest release, if a check found one. See [`UpdateUi`].
+    pub update: UpdateUi,
     pub rail: Animation<f32>,
     pub drawer: Animation<f32>,
     pub screen_fade: Animation<f32>,
@@ -880,6 +908,7 @@ impl App {
             now: Instant::now(),
             anim_origin: Instant::now(),
             reduce_motion,
+            update: UpdateUi::Idle,
             rail: Animation::new(0.0)
                 .easing(Easing::EaseOutCubic)
                 .duration(Duration::from_millis(240)),
@@ -910,6 +939,21 @@ impl App {
             }
         } else {
             Task::none()
+        };
+
+        // Leftovers from an interrupted replace (`*.new`, `*.old.exe`) go first;
+        // then, once, a non-blocking check. It is bounded by
+        // `update::CHECK_TIMEOUT` and only ever contacts api.github.com.
+        if let Ok(dir) = update::install_dir() {
+            update::cleanup_stale(&dir);
+        }
+        let task = if app.config.check_updates {
+            Task::batch([
+                task,
+                Task::perform(check_for_update(), Message::UpdateChecked),
+            ])
+        } else {
+            task
         };
 
         (app, task)
@@ -2898,6 +2942,51 @@ impl App {
                 theme::set_appearance(self.config.appearance, dark);
                 let _ = self.store.save(&self.config);
                 Task::none()
+            }
+            Message::SetCheckUpdates(value) => {
+                self.config.check_updates = value;
+                let _ = self.store.save(&self.config);
+                if value && matches!(self.update, UpdateUi::Idle) {
+                    self.update = UpdateUi::Checking;
+                    return Task::perform(check_for_update(), Message::UpdateChecked);
+                }
+                Task::none()
+            }
+            Message::CheckUpdatesNow => {
+                self.update = UpdateUi::Checking;
+                Task::perform(check_for_update(), Message::UpdateChecked)
+            }
+            Message::UpdateChecked(result) => {
+                self.update = match result {
+                    Ok(Some(release)) => UpdateUi::Available(release),
+                    Ok(None) => UpdateUi::Idle,
+                    // A failed check is not something to interrupt anyone with;
+                    // the settings row explains it when they look.
+                    Err(error) => UpdateUi::Failed(error),
+                };
+                Task::none()
+            }
+            Message::InstallUpdate => match &self.update {
+                UpdateUi::Available(release) => {
+                    let release = release.clone();
+                    self.update = UpdateUi::Installing;
+                    Task::perform(install_update(release), Message::UpdateInstalled)
+                }
+                _ => Task::none(),
+            },
+            Message::UpdateInstalled(result) => {
+                self.update = match result {
+                    Ok(version) => UpdateUi::Ready { version },
+                    Err(error) => UpdateUi::Failed(error),
+                };
+                Task::none()
+            }
+            Message::RestartForUpdate => {
+                // The new binary is already on disk; start it and step aside.
+                if let Ok(exe) = update::running_binary() {
+                    let _ = std::process::Command::new(exe).spawn();
+                }
+                std::process::exit(0);
             }
             Message::SetPreference { key, value } => {
                 if self.preferences.get(&key) == Some(&value) {
@@ -5168,6 +5257,23 @@ fn activity_key(entry: &ChatWithLastMessage) -> &str {
         .map(|message| message.timestamp.as_str())
         .or(entry.chat.last_message_at.as_deref())
         .unwrap_or("")
+}
+
+/// Ask GitHub for a newer desktop release. Bounded by [`update::CHECK_TIMEOUT`]
+/// so a slow or offline machine cannot hold anything up.
+async fn check_for_update() -> Result<Option<update::Release>, String> {
+    update::check(update::CHECK_TIMEOUT)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Download, verify, and swap in the release. The running process keeps its
+/// file handle; the caller then offers a restart.
+async fn install_update(release: update::Release) -> Result<update::Version, String> {
+    update::install(&release, update::host_target())
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(release.version)
 }
 
 /// Read a boolean preference from the flat server map, falling back to the

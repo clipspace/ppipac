@@ -28,7 +28,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::Value;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
 use crate::crypto::{self, UserKey};
@@ -572,6 +572,14 @@ pub fn validate_username(username: &str) -> Result<(), StorageError> {
 pub struct StorageManager {
     data_dir: PathBuf,
     cache: RwLock<HashMap<Uuid, Arc<UserStorage>>>,
+    /// One open lock per user id. [`StorageManager::open`] is check-then-act
+    /// (read the cache, migrate the SQLite file, insert), so two callers for
+    /// the same user — a retried unlock, the search prefetch, the scheduler —
+    /// would migrate the same file at once and the loser would fail with
+    /// `duplicate column name`. Locking per user id keeps different users
+    /// opening in parallel. Entries are never removed; the map is bounded by
+    /// the number of users on the instance.
+    opening: Mutex<HashMap<Uuid, Arc<Mutex<()>>>>,
 }
 
 impl StorageManager {
@@ -580,7 +588,19 @@ impl StorageManager {
         Self {
             data_dir,
             cache: RwLock::new(HashMap::new()),
+            opening: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The open lock for `user_id`, creating it on first use. The map lock is
+    /// held only for the lookup so unrelated users never wait on each other.
+    async fn open_lock(&self, user_id: Uuid) -> Arc<Mutex<()>> {
+        self.opening
+            .lock()
+            .await
+            .entry(user_id)
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
     }
 
     #[must_use]
@@ -600,6 +620,17 @@ impl StorageManager {
         if user.storage_mode == StorageMode::Encrypted && key.is_none() {
             return Err(AppError::locked("storage is locked"));
         }
+        if let Some(existing) = self.cache.read().await.get(&user.id).cloned() {
+            return Ok(existing);
+        }
+
+        // Serialise opening for this user only. A concurrent caller may be
+        // migrating the same file right now; waiting here means the second one
+        // gets the finished handle instead of re-running `ALTER TABLE`.
+        #[cfg(test)]
+        test_hooks::wait(&user.username).await;
+        let lock = self.open_lock(user.id).await;
+        let _open_guard = lock.lock().await;
         if let Some(existing) = self.cache.read().await.get(&user.id).cloned() {
             return Ok(existing);
         }
@@ -635,12 +666,75 @@ impl StorageManager {
 
     /// Drop the cached handle after lock/logout. The last clone dropping
     /// zeroizes the key and closes the pool.
+    ///
+    /// This is the same check-then-act as [`Self::open`]: an opening caller
+    /// inserts after its migration, so removing the entry without the open lock
+    /// could leave a freshly opened handle (with its key) cached after the
+    /// logout that meant to drop it. Same lock order as `open` — per-user lock
+    /// first, then the cache — so the two cannot deadlock.
     pub async fn invalidate(&self, user_id: Uuid) {
+        let lock = self.open_lock(user_id).await;
+        let _guard = lock.lock().await;
         self.cache.write().await.remove(&user_id);
     }
 
     pub async fn clear(&self) {
         self.cache.write().await.clear();
+    }
+}
+
+/// Test-only hooks for the open race.
+///
+/// [`StorageManager::open`] is check-then-act, so the race lives between the
+/// cache read and the migration. The gate lets a test make that race happen on
+/// *every* run instead of occasionally: the next two openers of a gated
+/// username park until both are past the cache check. The counter records how
+/// many times a database was actually opened (and therefore migrated), which is
+/// what "runs exactly once" means. Nothing here is compiled into a real build.
+#[cfg(test)]
+mod test_hooks {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+
+    use tokio::sync::Barrier;
+
+    static GATE: Mutex<Option<(&'static str, Arc<Barrier>)>> = Mutex::new(None);
+    static OPENS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// Make the next two `open` calls for `username` meet.
+    pub(super) fn arm(username: &'static str) {
+        *GATE.lock().expect("open gate") = Some((username, Arc::new(Barrier::new(2))));
+    }
+
+    pub(super) fn disarm() {
+        *GATE.lock().expect("open gate") = None;
+    }
+
+    /// Wait for the other opener when `username` is gated.
+    pub(super) async fn wait(username: &str) {
+        let barrier = {
+            let gate = GATE.lock().expect("open gate");
+            match gate.as_ref() {
+                Some((armed, barrier)) if *armed == username => Arc::clone(barrier),
+                _ => return,
+            }
+        };
+        barrier.wait().await;
+    }
+
+    /// Record one attempt at opening (and migrating) `path`.
+    pub(super) fn note_open(path: &Path) {
+        OPENS.lock().expect("open counter").push(path.to_path_buf());
+    }
+
+    /// How many times `path` was opened in this test process.
+    pub(super) fn opens(path: &Path) -> usize {
+        OPENS
+            .lock()
+            .expect("open counter")
+            .iter()
+            .filter(|seen| seen.as_path() == path)
+            .count()
     }
 }
 
@@ -1795,16 +1889,31 @@ impl UserStorage {
     /// Returns whether the row changed. A receipt can arrive twice, out of
     /// order, or from a second device; a `delivered` after a `read` must not
     /// clear the read state, and an equal status is a no-op.
+    ///
+    /// `failed` is the exception to the rank order. It means the bridge learned
+    /// WhatsApp rejected this device's send, so it outranks every optimistic
+    /// state we may already have recorded — the sender's own echo can show
+    /// `sent`, `delivered` or even `read` while nobody can decrypt the message.
+    /// It is not terminal either: WhatsApp can be asked to resend, and a later
+    /// `sent`/`delivered`/`read` means that retry reached the recipients, so it
+    /// may replace `failed`. A stale `pending` echo may not: only a real ack
+    /// clears "Not sent".
     pub async fn promote_status(&self, id: Uuid, status: DeliveryStatus) -> Result<bool, AppError> {
         let result = sqlx::query(
             "UPDATE messages SET status = ?, updated_at = ? WHERE id = ? AND (\
-             CASE status \
-               WHEN 'failed' THEN 0 WHEN 'pending' THEN 1 WHEN 'sent' THEN 2 \
-               WHEN 'delivered' THEN 3 WHEN 'read' THEN 4 ELSE 0 END) < ?",
+             (? = 'failed' AND status != 'failed') \
+             OR (status = 'failed' AND ? IN ('sent', 'delivered', 'read')) \
+             OR (? != 'failed' AND status != 'failed' AND (\
+               CASE status \
+                 WHEN 'pending' THEN 1 WHEN 'sent' THEN 2 \
+                 WHEN 'delivered' THEN 3 WHEN 'read' THEN 4 ELSE 0 END) < ?))",
         )
         .bind(status.as_str())
         .bind(now_ms())
         .bind(id.to_string())
+        .bind(status.as_str())
+        .bind(status.as_str())
+        .bind(status.as_str())
         .bind(status.rank())
         .execute(&self.pool)
         .await?;
@@ -3774,6 +3883,8 @@ fn is_unique_violation(error: &sqlx::Error) -> bool {
 }
 
 async fn open_messages_pool(path: &Path) -> Result<SqlitePool, AppError> {
+    #[cfg(test)]
+    test_hooks::note_open(path);
     let options = SqliteConnectOptions::new()
         .filename(path)
         .create_if_missing(true)
@@ -3933,13 +4044,44 @@ async fn ensure_column(
             .is_ok_and(|column| column == name)
     });
     if !exists {
-        sqlx::query(&format!(
-            "ALTER TABLE {table} ADD COLUMN {name} {definition}"
-        ))
-        .execute(pool)
-        .await?;
+        add_column(pool, table, name, definition).await?;
     }
     Ok(())
+}
+
+/// Add one column, treating "already there" as success.
+///
+/// [`ensure_column`] reads `PRAGMA table_info` and then alters, so two openers
+/// of the same file can both see the column missing. The per-user open lock
+/// prevents that inside one process; a second process (or a direct
+/// `open_messages_pool` call) can still lose the race, and losing it means the
+/// column is present, which is exactly the goal. Every other error is fatal.
+async fn add_column(
+    pool: &SqlitePool,
+    table: &str,
+    name: &str,
+    definition: &str,
+) -> Result<(), AppError> {
+    match sqlx::query(&format!(
+        "ALTER TABLE {table} ADD COLUMN {name} {definition}"
+    ))
+    .execute(pool)
+    .await
+    {
+        Ok(_) => Ok(()),
+        Err(error) if is_duplicate_column(&error) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// SQLite's `ALTER TABLE ... ADD COLUMN` on an existing column fails with
+/// `duplicate column name: <name>`. That specific failure is a completed
+/// migration, not an error.
+fn is_duplicate_column(error: &sqlx::Error) -> bool {
+    matches!(
+        error,
+        sqlx::Error::Database(database) if database.message().contains("duplicate column name")
+    )
 }
 
 fn verify_key_against_vault(
@@ -4375,6 +4517,106 @@ mod tests {
         );
     }
 
+    /// A rejection overrides an optimistic tick (even `read`), but a later
+    /// acknowledgement from a resend recovers it. Built from a fine-grained
+    /// receipt: WhatsApp rejected this device's send, so the sender's own echo
+    /// must not keep the message green.
+    #[tokio::test]
+    async fn failed_receipt_overrides_optimistic_ticks_and_recovers() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = make_chat(&storage, "jid-failed", "Failed").await;
+
+        for (index, optimistic) in [
+            DeliveryStatus::Pending,
+            DeliveryStatus::Sent,
+            DeliveryStatus::Delivered,
+            DeliveryStatus::Read,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let message = storage
+                .insert_message(NewMessage {
+                    direction: Direction::Outgoing,
+                    status: optimistic,
+                    ..new_message(chat.id, optimistic.as_str(), 1_000 + index as i64)
+                })
+                .await
+                .expect("message");
+            assert!(
+                storage
+                    .promote_status(message.id, DeliveryStatus::Failed)
+                    .await
+                    .expect("failed"),
+                "{optimistic:?} must accept a rejection"
+            );
+            assert_eq!(
+                storage
+                    .get_message(message.id)
+                    .await
+                    .expect("read")
+                    .expect("stored")
+                    .status,
+                DeliveryStatus::Failed
+            );
+        }
+
+        let message = storage
+            .insert_message(NewMessage {
+                direction: Direction::Outgoing,
+                status: DeliveryStatus::Read,
+                ..new_message(chat.id, "rejected", 2_000)
+            })
+            .await
+            .expect("message");
+        assert!(storage
+            .promote_status(message.id, DeliveryStatus::Failed)
+            .await
+            .expect("failed"));
+        // A duplicate rejection is a no-op.
+        assert!(!storage
+            .promote_status(message.id, DeliveryStatus::Failed)
+            .await
+            .expect("again"));
+        // A stale `pending` echo does not hide "Not sent" — only a real ack does.
+        assert!(!storage
+            .promote_status(message.id, DeliveryStatus::Pending)
+            .await
+            .expect("pending"));
+        assert_eq!(
+            storage
+                .get_message(message.id)
+                .await
+                .expect("read")
+                .expect("stored")
+                .status,
+            DeliveryStatus::Failed
+        );
+
+        // A resend's acknowledgement recovers the message, then moves normally.
+        assert!(storage
+            .promote_status(message.id, DeliveryStatus::Delivered)
+            .await
+            .expect("recovered"));
+        assert!(storage
+            .promote_status(message.id, DeliveryStatus::Read)
+            .await
+            .expect("read"));
+        assert!(!storage
+            .promote_status(message.id, DeliveryStatus::Delivered)
+            .await
+            .expect("late delivered"));
+        assert_eq!(
+            storage
+                .get_message(message.id)
+                .await
+                .expect("read")
+                .expect("stored")
+                .status,
+            DeliveryStatus::Read
+        );
+    }
+
     #[tokio::test]
     async fn encrypted_fields_and_media_are_not_plaintext_at_rest() {
         let (_dir, _manager, _user, _key, storage) = encrypted_storage().await;
@@ -4631,6 +4873,145 @@ mod tests {
         let user = test_user(StorageMode::Encrypted, "alice");
         let error = manager.open(&user, None).await.expect_err("locked");
         assert_eq!(error.code(), "locked");
+    }
+
+    /// Write a `messages.db` as an older release left it: no `mentions`, no
+    /// `source`/`account_id`, no `updated_at`. Upgrading it is what ran twice on
+    /// the failing unlock.
+    async fn legacy_user_database(dir: &Path, username: &str) {
+        let paths = UserPaths::new(dir, username).expect("paths");
+        paths.ensure().expect("dirs");
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(paths.messages_db())
+                    .create_if_missing(true),
+            )
+            .await
+            .expect("legacy db");
+        for statement in [
+            "CREATE TABLE chats (
+                id TEXT PRIMARY KEY,
+                remote_id TEXT,
+                title TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                avatar_url TEXT,
+                last_message_at INTEGER,
+                unread_count INTEGER NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0,
+                muted INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )",
+            "CREATE TABLE messages (
+                id TEXT PRIMARY KEY,
+                chat_id TEXT NOT NULL,
+                remote_id TEXT,
+                sender_id TEXT,
+                sender_name TEXT,
+                direction TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                text TEXT,
+                text_enc INTEGER NOT NULL DEFAULT 0,
+                timestamp INTEGER NOT NULL,
+                edited_at INTEGER,
+                deleted_at INTEGER,
+                deleted_reason TEXT,
+                view_once INTEGER NOT NULL DEFAULT 0,
+                viewed_at INTEGER,
+                reply_to TEXT,
+                reactions TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL,
+                raw_metadata TEXT,
+                raw_metadata_enc INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                media_id TEXT
+            )",
+            "CREATE TABLE media (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                file_name TEXT,
+                size_bytes INTEGER NOT NULL,
+                width INTEGER,
+                height INTEGER,
+                duration_ms INTEGER,
+                sha256 TEXT,
+                view_once INTEGER NOT NULL DEFAULT 0,
+                viewed_at INTEGER,
+                thumbnail_available INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            )",
+        ] {
+            sqlx::query(statement)
+                .execute(&pool)
+                .await
+                .expect("legacy schema");
+        }
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_open_migrates_the_user_database_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manager = StorageManager::new(dir.path().to_path_buf());
+        // A username no other test opens, so the gate cannot park a bystander.
+        let user = test_user(StorageMode::Plain, "openrace");
+        legacy_user_database(dir.path(), &user.username).await;
+
+        // Determinism: `test_hooks` makes both callers park *after* the cache
+        // miss, so both futures are inside the check-then-act window before
+        // either may migrate — every run, no OS scheduling. Without the
+        // per-user lock the loser re-runs the migration (and its 500 is only
+        // hidden by `open`'s single retry, which is exactly how the transient
+        // error reached a client in production).
+        test_hooks::arm("openrace");
+        let (first, second) = tokio::join!(manager.open(&user, None), manager.open(&user, None));
+        test_hooks::disarm();
+        let first = first.expect("first open");
+        let second = second.expect("second open");
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "both callers must share one handle"
+        );
+        let paths = UserPaths::new(dir.path(), &user.username).expect("paths");
+        assert_eq!(
+            test_hooks::opens(&paths.messages_db()),
+            1,
+            "the migration must run exactly once"
+        );
+
+        let columns = sqlx::query("PRAGMA table_info(messages)")
+            .fetch_all(first.pool())
+            .await
+            .expect("columns");
+        let mentions = columns
+            .iter()
+            .filter(|row| {
+                row.try_get::<String, _>("name")
+                    .is_ok_and(|name| name == "mentions")
+            })
+            .count();
+        assert_eq!(mentions, 1, "migration added `mentions` exactly once");
+    }
+
+    #[tokio::test]
+    async fn adding_an_existing_column_is_success_and_other_errors_are_not() {
+        // Belt-and-braces path, checked without any timing: a fresh database
+        // already has `mentions`, so this is exactly what a losing race does.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("messages.db");
+        let pool = open_messages_pool(&path).await.expect("fresh db");
+        add_column(&pool, "messages", "mentions", "TEXT")
+            .await
+            .expect("duplicate column is not an error");
+        add_column(&pool, "messages", "mentions", "TEXT")
+            .await
+            .expect("duplicate column is not an error");
+
+        let error = add_column(&pool, "no_such_table", "mentions", "TEXT").await;
+        assert!(error.is_err(), "unrelated failures must still surface");
     }
 
     #[tokio::test]

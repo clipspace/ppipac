@@ -1,12 +1,13 @@
 import { useState } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
 
 import { AppearanceCard } from "@/components/appearance-preview";
+import { PaletteEditor } from "@/components/settings/palette-editor";
+import { PaletteStrip } from "@/components/settings/palette-strip";
 import { RowList, SettingsRow } from "@/components/ui/settings-row";
 import { AppText } from "@/components/ui/app-text";
 import { Segmented } from "@/components/ui/field";
-import { Sheet } from "@/components/ui/sheet";
 import {
   APPEARANCES,
   applyAppearanceMode,
@@ -21,7 +22,7 @@ import {
   applyPalette,
   paletteById,
   readPaletteId,
-  PALETTES,
+  USER_PALETTES,
   type PaletteId,
 } from "@/lib/palettes";
 import type { SchemePreference } from "@/lib/scheme";
@@ -34,12 +35,19 @@ const SCHEME_OPTIONS: Array<{ value: SchemePreference; label: string }> = [
 ];
 
 /**
- * Appearance: the scheme control, a gallery of live mode previews, and the
- * palette row when the active mode leaves colour to the user.
+ * Appearance, in the order the question is actually asked:
  *
- * Tapping a card writes the mode and reloads once (the same path the old
- * picker used); the miniature above it already shows what that reload paints,
- * so nothing has to be imagined from a name.
+ * 1. the palette row — colour tiles, no names, custom last. It is the first
+ *    thing on screen because "which colours does ppipac paint" is the choice
+ *    most people came for, and because the named swatch list that used to sit
+ *    at the bottom is exactly what let ppipac look like Instagram.
+ * 2. the light/dark preference — it applies to every look.
+ * 3. the mode gallery — the four looks, each with its own live miniature.
+ * 4. the first-run picker, still reachable, as a look back.
+ *
+ * The palette row is disabled while an imitation mode owns the paint: those
+ * looks bring their own ground, bubbles and chrome, so tapping a swatch could
+ * otherwise silently repaint them as ppipac.
  */
 export function AppearanceSection() {
   const router = useRouter();
@@ -48,13 +56,38 @@ export function AppearanceSection() {
     () => readSchemePreference(),
   );
   const [paletteId, setPaletteId] = useState<PaletteId>(() => readPaletteId());
-  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [customOpen, setCustomOpen] = useState(false);
 
   const palette = paletteById(paletteId);
+  const customPalette = paletteById("custom");
   const overridesPalette = appearanceOverridesPalette(mode);
 
   return (
     <View style={styles.body}>
+      <View style={styles.block}>
+        <PaletteStrip
+          palettes={USER_PALETTES}
+          scheme={activeScheme}
+          paletteId={paletteId}
+          customPalette={customPalette}
+          disabled={overridesPalette}
+          onSelect={(entry) => {
+            if (overridesPalette) return;
+            setPaletteId(entry.id);
+            applyPalette(entry.id);
+          }}
+          onCustom={() => {
+            if (overridesPalette) return;
+            setCustomOpen(true);
+          }}
+        />
+        <AppText variant="micro" color={colors.moss}>
+          {overridesPalette
+            ? "This look brings its own colours — switch to ppipac to choose a palette."
+            : "Tap a colour to repaint every screen; the app restarts once. The + builds your own from a ground, a surface, an ink and an accent."}
+        </AppText>
+      </View>
+
       <View style={styles.block}>
         <Segmented
           label="Colour scheme"
@@ -75,8 +108,9 @@ export function AppearanceSection() {
       <View style={styles.block}>
         <AppText variant="micro" color={colors.moss}>
           Each mode approximates another chat app's wall, bubbles and shapes —
-          close, not a copy. Tap a card to switch; the app restarts once to
-          repaint every screen.
+          close, not a copy. Every mode paints its own background; ppipac is the
+          original and the only one that follows your palette. Tap a card to
+          switch; the app restarts once to repaint every screen.
         </AppText>
         <View
           style={styles.gallery}
@@ -104,25 +138,6 @@ export function AppearanceSection() {
         </View>
       </View>
 
-      {overridesPalette ? (
-        <AppText variant="micro" color={colors.moss}>
-          This mode brings its own colours. Switch to ppipac to pick a palette.
-        </AppText>
-      ) : (
-        <View style={styles.block}>
-          <RowList>
-            <SettingsRow
-              label="Colour palette"
-              value={palette.name}
-              onPress={() => setPaletteOpen(true)}
-            />
-          </RowList>
-          <AppText variant="micro" color={colors.moss}>
-            The app restarts once to repaint every screen.
-          </AppText>
-        </View>
-      )}
-
       {/*
         The first-run picker stays reachable: it is the one place that shows
         all four looks with System / Light / Dark at once. Opening it from here
@@ -144,60 +159,10 @@ export function AppearanceSection() {
         </RowList>
       </View>
 
-      <Sheet visible={paletteOpen} onClose={() => setPaletteOpen(false)}>
-        <AppText variant="section">Colour palette</AppText>
-        <AppText variant="micro" color={colors.moss}>
-          The app restarts once to repaint every screen.
-        </AppText>
-        <View style={styles.paletteList}>
-          {PALETTES.map((palette) => {
-            const active = palette.id === paletteId;
-            return (
-              <Pressable
-                key={palette.id}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-                accessibilityLabel={`${palette.name}. ${palette.note}`}
-                onPress={() => {
-                  setPaletteId(palette.id);
-                  setPaletteOpen(false);
-                  applyPalette(palette.id);
-                }}
-                style={({ pressed }) => [
-                  styles.paletteOption,
-                  active ? { borderColor: palette.colors.accent } : null,
-                  pressed ? styles.pressed : null,
-                ]}
-              >
-                <View style={styles.paletteSwatches} accessibilityElementsHidden>
-                  {[
-                    palette.colors.ground,
-                    palette.colors.raised,
-                    palette.colors.accent,
-                    palette.colors.text,
-                  ].map((swatch) => (
-                    <View
-                      key={swatch}
-                      style={[styles.paletteSwatch, { backgroundColor: swatch }]}
-                    />
-                  ))}
-                </View>
-                <View style={styles.preferenceCopy}>
-                  <AppText variant="body">{palette.name}</AppText>
-                  <AppText variant="micro" color={colors.moss}>
-                    {palette.note}
-                  </AppText>
-                </View>
-                {active ? (
-                  <AppText variant="micro" color={palette.colors.accent}>
-                    Now
-                  </AppText>
-                ) : null}
-              </Pressable>
-            );
-          })}
-        </View>
-      </Sheet>
+      <PaletteEditor
+        visible={customOpen}
+        onClose={() => setCustomOpen(false)}
+      />
     </View>
   );
 }
@@ -206,18 +171,4 @@ const styles = StyleSheet.create({
   body: { gap: 18 },
   block: { gap: 7 },
   gallery: { gap: 10 },
-  paletteList: { gap: 6, paddingTop: 6 },
-  paletteOption: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-    paddingVertical: 10,
-    paddingHorizontal: 10,
-    borderWidth: 1,
-    borderColor: colors.rule,
-  },
-  paletteSwatches: { flexDirection: "row", gap: 3 },
-  paletteSwatch: { width: 12, height: 28, borderRadius: 2 },
-  preferenceCopy: { flex: 1, gap: 2 },
-  pressed: { opacity: 0.7 },
 });
