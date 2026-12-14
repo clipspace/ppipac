@@ -77,7 +77,7 @@ marking, unread badges), the realtime socket, and vault unlock.
 | # | Feature | Status | Evidence / notes |
 | --- | --- | --- | --- |
 | 16 | Realtime socket | `ported` · 873294a | `Realtime.kt`: 25 s ping, `{"type","data"}` frames, jittered 500 ms–30 s backoff. Protocol only; events patch the open chat, no delta-sync merge. Beta 4ad0b26's `lib/realtime.tsx` diff only clears the pairing-code UI state on a status `error`; the socket protocol is unchanged, so this stays ported. |
-| 17 | Message cache + offline mode | `ported` · (this run) | `MessageCache.kt` + `CacheFile`: one private, versioned file (24 h ceiling, escaped line format) holding the last inbox and the pages this device has seen; written behind a 1 s debounce, cleared when corrupt, message bodies purged on `vault.locked`. `Offline.kt`: connectivity from request outcomes only (`status 0` + `network_error`/`timeout`), banner with last-sync stamp and a Retry probe, offline empty copy. Hydration runs after sign-in because the port still stores no session; react-query's retry timers are not mirrored (one attempt per action, as before). `lib/query.ts`, `lib/message-cache.ts` are the spec. |
+| 17 | Message cache + offline mode | `ported` · 08b4fd0 | `MessageCache.kt` + `CacheFile`: one private, versioned file (24 h ceiling, escaped line format) holding the last inbox and the pages this device has seen; written behind a 1 s debounce, cleared when corrupt, message bodies purged on `vault.locked`. `Offline.kt`: connectivity from request outcomes only (`status 0` + `network_error`/`timeout`), banner with last-sync stamp and a Retry probe, offline empty copy. Hydration runs after sign-in because the port still stores no session; react-query's retry timers are not mirrored (one attempt per action, as before). `lib/query.ts`, `lib/message-cache.ts` are the spec. |
 | 18 | Drafts | `not started` | Spike keeps composer text in memory only; `lib/local-prefs.ts` persists per-chat drafts. |
 | 19 | Media: image/video/file send + download | `not started` | `lib/media.ts`, `components/media-picker.tsx`, `media-view.tsx`; upload/download plumbing absent. Beta 5186234 adds `lib/media-picker.ts`, `lib/media-actions.ts`, `lib/media-preview.ts`; view-once media separates `open=1` (spends the view) from `reveal=1` (archived copy). |
 | 20 | Voice notes: record/encode/playback | `not started` | `components/composer.tsx` (expo-audio recorder), `voice-note.tsx`. |
@@ -227,7 +227,7 @@ got (or `—`). Build result is `unit+apk green` / `failed: <task>`.
 
 | Date | Beta sha | Slice | Commit | Build | Blocker |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-14 | 4ad0b26 | cache+offline: durable workspace, banner, offline empty (row 17) | (this run) | unit+apk green | — |
+| 2026-12-14 | 4ad0b26 | cache+offline: durable workspace, banner, offline empty (row 17) | 08b4fd0 | unit+apk green | — |
 | 2026-12-14 | 5186234 | chat: follow rules re-synced (row 5) | 62eada8 | unit+apk green | — |
 | 2026-12-14 | 5186234 | intake only: 651bc87, 5186234 mapped | — | — | — |
 | — | — | — | — | — | — |
@@ -266,7 +266,7 @@ Contract notes for the port, recorded even though no ported row speaks them yet:
   `last_error` survives. `POST /whatsapp/stop` returns 200 with the status when
   the account is connected, 202 when it stopped the session.
 
-Slice: row 17, message cache + offline mode. `MessageCache.kt`/`CacheFile`
+Slice: row 17, message cache + offline mode (`08b4fd0`). `MessageCache.kt`/`CacheFile`
 (versioned 24 h file, debounced writes, purge on lock) and `Offline.kt`
 (request-outcome connectivity, banner, offline empty copy), wired into the view
 model and both screens. No second row started; rows 1/2/5/26/30/31/37 untouched.
