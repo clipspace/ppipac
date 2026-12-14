@@ -3574,11 +3574,19 @@ async fn vote_message(
     let chat = load_chat(&storage, message.chat_id).await?;
     let (source, account, _capabilities) =
         chat_capabilities(&state, session.user.id, &chat).await?;
-    // A native poll only ever gets a network vote when a bridge can vote as the
-    // account that owns the poll. That is WhatsApp with a paired account; every
-    // other source keeps its local-only ballots (409 on a native poll).
+    // A native poll only gets a network vote when the bridge can cast it as this
+    // deployment's own WhatsApp identity: either the paired account that owns
+    // the chat (`/accounts/:id/vote`) or the legacy bridge session the chats
+    // belong to (`/sessions/:userId/messages/vote`). Both routes also need the
+    // chat and the poll to have reached the network; without remote ids there is
+    // nothing to attach a ballot to, so such a poll keeps the storage refusal.
     let native_poll = message.poll.as_ref().is_some_and(|poll| poll.native);
-    let native_vote_supported = native_poll && source.supports_bot_voting() && account.is_some();
+    let chat_remote_id = chat.remote_id.as_deref();
+    let message_remote_id = storage.get_remote_id(id).await?;
+    let native_vote_supported = native_poll
+        && source.supports_bot_voting()
+        && chat_remote_id.is_some()
+        && message_remote_id.is_some();
     let (message, poll) = storage
         .vote_poll(
             id,
@@ -3589,31 +3597,39 @@ async fn vote_message(
         )
         .await?;
 
-    if native_vote_supported {
-        match (
-            account.as_ref(),
-            chat.remote_id.as_deref(),
-            storage.get_remote_id(id).await?,
-        ) {
-            (Some(account), Some(remote_id), Some(message_remote_id)) => {
-                if let Err(error) = state
+    if let (Some(remote_id), Some(message_remote_id), true) = (
+        chat_remote_id,
+        message_remote_id.as_deref(),
+        native_vote_supported,
+    ) {
+        let result = match account.as_ref() {
+            Some(account) => {
+                state
                     .bridge_for(source)
-                    .vote_account(account.id, remote_id, &message_remote_id, &input.option_ids)
+                    .vote_account(account.id, remote_id, message_remote_id, &input.option_ids)
                     .await
-                {
-                    // The local ballot is already stored, so the request still
-                    // succeeds; the bridge is what could not reach the network.
-                    // Log it by code (the sidecar text can echo request data)
-                    // instead of dropping it silently.
-                    let error: AppError = error.into();
-                    tracing::warn!(code = error.code(), "bridge poll vote failed");
-                }
             }
-            _ => {
-                // A native poll without a remote id was never delivered (the
-                // send failed), so there is no ballot to cast on the network.
-                tracing::warn!(poll = %id, "native poll vote has no bridge target");
+            // Legacy WhatsApp chats have no account row; their ballot goes
+            // through the user's bridge session, like mute and reactions.
+            None => {
+                state
+                    .bridge
+                    .vote(
+                        session.user.id,
+                        remote_id,
+                        message_remote_id,
+                        &input.option_ids,
+                    )
+                    .await
             }
+        };
+        if let Err(error) = result {
+            // The local ballot is already stored, so the request still
+            // succeeds; the bridge is what could not reach the network. Log it
+            // by code (the sidecar text can echo request data) instead of
+            // dropping it silently.
+            let error: AppError = error.into();
+            tracing::warn!(code = error.code(), "bridge poll vote failed");
         }
     }
 
@@ -5343,6 +5359,9 @@ async fn list_gallery_media(
 #[derive(Debug, Deserialize)]
 struct MediaQuery {
     reveal: Option<String>,
+    /// `open=1` marks a request as the deliberate tap that spends the one
+    /// view. Without it an unopened view-once message yields no full file.
+    open: Option<String>,
 }
 
 async fn download_media(
@@ -5358,6 +5377,7 @@ async fn download_media(
         .ok_or_else(|| AppError::not_found("media not found"))?;
     let message = storage.find_message_by_media_id(id).await?;
     let reveal = parse_optional_flag(query.reveal.as_deref());
+    let open = parse_optional_flag(query.open.as_deref());
 
     let mut consume_view_once = false;
     if media.view_once && !reveal {
@@ -5365,6 +5385,16 @@ async fn download_media(
             if message.direction == Direction::Incoming {
                 if message.viewed_at.is_some() || media.viewed_at.is_some() {
                     return Err(AppError::gone("view-once media was already viewed"));
+                }
+                // A thumbnail preview must never escalate into the full file:
+                // the chat bubble blurs the thumbnail until the user commits,
+                // and that commit is this flag. Without it the bytes are not
+                // served at all, so an accidental full-size fetch in a preview
+                // path cannot spend the view or leak the image.
+                if !open {
+                    return Err(AppError::forbidden(
+                        "view-once media requires an explicit open",
+                    ));
                 }
                 consume_view_once = true;
             }
@@ -5389,20 +5419,13 @@ async fn media_thumbnail(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
     Path(id): Path<Uuid>,
-    Query(query): Query<MediaQuery>,
 ) -> Result<Response, AppError> {
     let storage = state.storage_for(&session.user).await?;
-    let media = storage
-        .get_media(id)
-        .await?
-        .ok_or_else(|| AppError::not_found("media not found"))?;
-    // Thumbnails must not bypass the one-time view. They are only served for
-    // view-once media after an explicit owner reveal.
-    if media.view_once && !parse_optional_flag(query.reveal.as_deref()) {
-        return Err(AppError::gone(
-            "view-once thumbnails require an explicit reveal",
-        ));
-    }
+    // A view-once photo may still be previewed: the app blurs this thumbnail
+    // until the user commits to spending the view, and this route never returns
+    // the full file. Push banners keep refusing view-once
+    // (`notify_message_picture`), because they render on a lock screen with no
+    // session behind them.
     let Some((mime_type, bytes)) = storage.read_media_thumbnail(id).await? else {
         return Err(AppError::not_found("thumbnail not available"));
     };
@@ -6703,7 +6726,7 @@ async fn handle_poll_event(
 /// A native tally is anonymous on the wire: the bridge counts encrypted
 /// ballots and reports totals only, so the incoming payload never carries this
 /// instance's own vote. Keep the locally recorded ballot (the UI shows the
-/// choice and refuses a second vote) while taking whatever the network knows
+/// choice, and a re-vote replaces it) while taking whatever the network knows
 /// about the counts and the poll body.
 fn merge_native_poll(existing: Option<&Poll>, incoming: Poll) -> Poll {
     match existing {
@@ -7691,6 +7714,8 @@ mod tests {
     struct PollBridgeCapture {
         sends: Vec<Value>,
         votes: Vec<Value>,
+        /// Session ballots, as `(user_id, body)` — legacy chats have no account.
+        session_votes: Vec<(String, Value)>,
     }
 
     /// Fake WhatsApp bridge for account-scoped sends and native poll ballots.
@@ -7718,13 +7743,26 @@ mod tests {
             }
         });
 
+        let session_vote_sink = Arc::clone(&captured);
+        let session_vote = post(
+            |Path(user): Path<String>, Json(body): Json<Value>| async move {
+                session_vote_sink
+                    .lock()
+                    .expect("capture session vote")
+                    .session_votes
+                    .push((user, body));
+                StatusCode::OK
+            },
+        );
+
         let app = Router::new()
             .route("/accounts/{account}/send", send)
             .route("/accounts/{account}/vote", vote)
             .route(
                 "/accounts/{account}/poll/close",
                 post(|| async { StatusCode::OK }),
-            );
+            )
+            .route("/sessions/{user}/messages/vote", session_vote);
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -8970,7 +9008,16 @@ mod tests {
             .expect("message");
 
         let uri = format!("/api/v1/media/{media_id}");
-        let (status, _headers, downloaded) = server.raw(get_request(&uri, &token)).await;
+
+        // Before the tap commits, the full file is not served at all: the chat
+        // bubble only has the thumbnail, and the preview must not spend the view.
+        let (status, body) = server.json(get_request(&uri, &token)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+        // `open=1` is the single deliberate view.
+        let (status, _headers, downloaded) = server
+            .raw(get_request(&format!("{uri}?open=1"), &token))
+            .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(downloaded, content);
 
@@ -8993,6 +9040,90 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["view_once"], true);
+    }
+
+    #[tokio::test]
+    async fn an_unopened_view_once_message_previews_the_thumbnail_only() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "gina").await;
+        let content = tiny_png();
+
+        let (status, body) = server
+            .json(upload_request("/api/v1/media", &token, &content, true))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["media"]["thumbnail_available"], true);
+        let media_id = body["media"]["id"].as_str().expect("media id").to_owned();
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Preview").await;
+        storage
+            .insert_message(NewMessage {
+                id: None,
+                chat_id: chat.id,
+                remote_id: Some("incoming-view-once-preview".to_owned()),
+                sender_id: Some("bob".to_owned()),
+                sender_name: Some("Bob".to_owned()),
+                direction: Direction::Incoming,
+                kind: MessageKind::Image,
+                text: None,
+                media_id: Some(Uuid::parse_str(&media_id).expect("media uuid")),
+                timestamp: now(),
+                view_once: true,
+                reply_to: None,
+                status: DeliveryStatus::Delivered,
+                raw_metadata: None,
+                poll: None,
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("message");
+
+        let thumbnail_uri = format!("/api/v1/media/{media_id}/thumbnail");
+        let full_uri = format!("/api/v1/media/{media_id}");
+
+        // Unopened: the bubble needs something to blur, so the thumbnail is
+        // served — a bounded JPEG, never the uploaded file.
+        let (status, headers, thumbnail) = server.raw(get_request(&thumbnail_uri, &token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[CONTENT_TYPE], "image/jpeg");
+        assert!(thumbnail.starts_with(&[0xff, 0xd8, 0xff]));
+        assert_ne!(thumbnail, content);
+
+        // Unopened: the full file stays behind the commit.
+        let (status, body) = server.json(get_request(&full_uri, &token)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+        // The preview deliberately did not spend the view.
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        assert!(storage
+            .get_media(Uuid::parse_str(&media_id).expect("uuid"))
+            .await
+            .expect("media")
+            .expect("row")
+            .viewed_at
+            .is_none());
+
+        // After the tap the full file is the archived copy: the thumbnail is
+        // still readable and the bytes need the explicit reveal.
+        let (status, _headers, downloaded) = server
+            .raw(get_request(&format!("{full_uri}?open=1"), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(downloaded, content);
+
+        let (status, _headers, _thumbnail) =
+            server.raw(get_request(&thumbnail_uri, &token)).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body) = server.json(get_request(&full_uri, &token)).await;
+        assert_eq!(status, StatusCode::GONE, "{body}");
+        let (status, _headers, revealed) = server
+            .raw(get_request(&format!("{full_uri}?reveal=1"), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(revealed, content);
     }
 
     #[tokio::test]
@@ -12393,7 +12524,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["totals"].as_array().expect("totals").len(), 2);
 
-        // Duplicate vote -> already_voted.
+        // A re-vote replaces the ballot; it is not a second vote.
         let (status, body) = server
             .json(json_request(
                 Method::POST,
@@ -12402,8 +12533,36 @@ mod tests {
                 Some(&token),
             ))
             .await;
-        assert_eq!(status, StatusCode::CONFLICT, "{body}");
-        assert_eq!(body["error"]["code"], "already_voted");
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["totals"][0]["count"], 0, "{body}");
+        assert_eq!(body["totals"][1]["count"], 1, "{body}");
+        assert_eq!(body["votes"].as_array().expect("votes").len(), 1, "{body}");
+
+        // An empty ballot is a retraction: no vote, zero totals, still open.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{message_id}/vote"),
+                &json!({"option_ids": []}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["totals"][0]["count"], 0, "{body}");
+        assert_eq!(body["totals"][1]["count"], 0, "{body}");
+        assert!(body["votes"].as_array().expect("votes").is_empty(), "{body}");
+
+        // An unknown option is still invalid, even as a change.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{message_id}/vote"),
+                &json!({"option_ids": ["nope"]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], "bad_request");
 
         // Close then vote -> poll_closed.
         let (status, body) = server
@@ -12582,6 +12741,207 @@ mod tests {
         assert!(poll_update.is_some(), "vote must broadcast poll.updated");
     }
 
+    /// A WhatsApp deployment without account rows keeps its chats on the bridge
+    /// session. A native poll received there must vote through
+    /// `/sessions/:userId/messages/vote` — the same path mute and reactions use.
+    #[tokio::test]
+    async fn session_backed_native_poll_vote_uses_the_whatsapp_session() {
+        let (bridge_url, captured) = mock_whatsapp_poll_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "wa-session-voter").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("1203630@g.us".to_owned()),
+                title: "Lunch".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let poll = Poll {
+            id: Uuid::new_v4(),
+            question: "Lunch?".to_owned(),
+            options: vec![
+                PollOption {
+                    id: "a".to_owned(),
+                    text: "Pizza".to_owned(),
+                },
+                PollOption {
+                    id: "b".to_owned(),
+                    text: "Sushi".to_owned(),
+                },
+            ],
+            multiple: false,
+            anonymous: true,
+            expires_at: None,
+            closed: false,
+            native: true,
+            counts_partial: false,
+            votes: Vec::new(),
+            totals: Vec::new(),
+        };
+        let message = storage
+            .insert_message(NewMessage {
+                id: None,
+                chat_id: chat.id,
+                remote_id: Some("wa-poll-1".to_owned()),
+                sender_id: Some("15550001111@s.whatsapp.net".to_owned()),
+                sender_name: Some("Anna".to_owned()),
+                direction: Direction::Incoming,
+                kind: MessageKind::Poll,
+                text: Some("Lunch?".to_owned()),
+                media_id: None,
+                timestamp: now(),
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Delivered,
+                raw_metadata: None,
+                poll: Some(poll),
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("message");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/vote", message.id),
+                &json!({"option_ids": ["b"]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // The ballot went through the session route, not the account route, and
+        // carries the WhatsApp ids the bridge needs to seal the poll update.
+        {
+            let captured = captured.lock().expect("capture");
+            assert!(captured.votes.is_empty(), "{:?}", captured.votes);
+            assert_eq!(
+                captured.session_votes.len(),
+                1,
+                "{:?}",
+                captured.session_votes
+            );
+            let (session_user, body) = &captured.session_votes[0];
+            assert_eq!(session_user, &user.id.to_string());
+            assert_eq!(body["remote_id"], "1203630@g.us");
+            assert_eq!(body["message_remote_id"], "wa-poll-1");
+            assert_eq!(body["option_ids"], json!(["b"]));
+        }
+
+        // The local ballot is stored so the card settles instead of offering a
+        // second tap; the network's tally is still the bridge's to publish.
+        let poll = storage
+            .get_poll(message.id)
+            .await
+            .expect("poll")
+            .expect("row");
+        assert_eq!(poll.votes.len(), 1, "{poll:?}");
+        assert_eq!(poll.votes[0].voter_id, user.id.to_string());
+        assert_eq!(poll.votes[0].option_id, "b");
+    }
+
+    /// A native poll that never reached WhatsApp has no remote target, so it
+    /// keeps the storage refusal instead of storing a phantom ballot.
+    #[tokio::test]
+    async fn native_poll_vote_without_remote_id_is_rejected() {
+        let (bridge_url, captured) = mock_whatsapp_poll_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "wa-undelivered").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("1203630@g.us".to_owned()),
+                title: "Lunch".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let poll = Poll {
+            id: Uuid::new_v4(),
+            question: "Lunch?".to_owned(),
+            options: vec![
+                PollOption {
+                    id: "a".to_owned(),
+                    text: "Pizza".to_owned(),
+                },
+                PollOption {
+                    id: "b".to_owned(),
+                    text: "Sushi".to_owned(),
+                },
+            ],
+            multiple: false,
+            anonymous: true,
+            expires_at: None,
+            closed: false,
+            native: true,
+            counts_partial: false,
+            votes: Vec::new(),
+            totals: Vec::new(),
+        };
+        let message = storage
+            .insert_message(NewMessage {
+                id: None,
+                chat_id: chat.id,
+                // The send failed, so the poll never got a WhatsApp message id.
+                remote_id: None,
+                sender_id: Some(user.id.to_string()),
+                sender_name: Some(user.username.clone()),
+                direction: Direction::Outgoing,
+                kind: MessageKind::Poll,
+                text: Some("Lunch?".to_owned()),
+                media_id: None,
+                timestamp: now(),
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Failed,
+                raw_metadata: None,
+                poll: Some(poll),
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("message");
+
+        assert_eq!(
+            storage.get_remote_id(message.id).await.expect("remote id"),
+            None,
+            "the fixture must not have a WhatsApp message id"
+        );
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/vote", message.id),
+                &json!({"option_ids": ["b"]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability");
+        assert!(
+            captured.lock().expect("capture").session_votes.is_empty(),
+            "no ballot may be sent without a remote message id"
+        );
+    }
+
     #[tokio::test]
     async fn native_poll_tally_from_the_bridge_is_stored_and_broadcast() {
         let server = TestServer::new().await;
@@ -12703,6 +13063,125 @@ mod tests {
         let broadcast = broadcast.expect("poll.updated broadcast");
         assert_eq!(broadcast["data"]["poll"]["totals"][0]["count"], 4);
         assert_eq!(broadcast["data"]["poll"]["totals"][1]["count"], 2);
+    }
+
+    /// A native poll whose tally this bridge could not count must be stored as
+    /// *unknown*, and `counts_partial` is the whole representation: zero totals
+    /// with the flag mean "we saw nothing", zero totals without it mean "nobody
+    /// voted". That is why no nullable count was added — the existing flag
+    /// already carries the distinction.
+    #[tokio::test]
+    async fn native_poll_unknown_tally_is_not_stored_as_a_confident_zero() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "wa-unknown").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("1203630@g.us".to_owned()),
+                title: "Lunch".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+
+        let poll = Poll {
+            id: Uuid::new_v4(),
+            question: "Lunch?".to_owned(),
+            options: vec![
+                PollOption {
+                    id: "a".to_owned(),
+                    text: "Pizza".to_owned(),
+                },
+                PollOption {
+                    id: "b".to_owned(),
+                    text: "Sushi".to_owned(),
+                },
+            ],
+            multiple: false,
+            anonymous: true,
+            expires_at: None,
+            closed: false,
+            native: true,
+            counts_partial: false,
+            votes: Vec::new(),
+            totals: Vec::new(),
+        };
+        let message = storage
+            .insert_message(NewMessage {
+                id: None,
+                chat_id: chat.id,
+                remote_id: Some("wa-poll-unknown".to_owned()),
+                sender_id: Some("15550001111@s.whatsapp.net".to_owned()),
+                sender_name: Some("Anna".to_owned()),
+                direction: Direction::Incoming,
+                kind: MessageKind::Poll,
+                text: Some("Lunch?".to_owned()),
+                media_id: None,
+                timestamp: now(),
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Delivered,
+                raw_metadata: None,
+                poll: Some(poll.clone()),
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("message");
+
+        // History imported the poll, but WhatsApp never sent this device the
+        // ballots: the bridge reports zero totals *and* the partial flag.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "poll_update",
+                user.id,
+                "evt-poll-unknown",
+                json!({
+                    "chat_remote_id": "1203630@g.us",
+                    "message_remote_id": "wa-poll-unknown",
+                    "poll": {
+                        "id": poll.id,
+                        "question": "Lunch?",
+                        "options": [
+                            {"id": "a", "text": "Pizza"},
+                            {"id": "b", "text": "Sushi"},
+                        ],
+                        "multiple": false,
+                        "anonymous": true,
+                        "expires_at": null,
+                        "closed": false,
+                        "native": true,
+                        "counts_partial": true,
+                        "votes": [],
+                        "totals": [
+                            {"option_id": "a", "count": 0},
+                            {"option_id": "b", "count": 0},
+                        ],
+                    },
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/messages/{}/poll", message.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["counts_partial"], true,
+            "an uncounted tally must stay marked: {body}"
+        );
+        assert_eq!(body["totals"][0]["count"], 0, "{body}");
+        assert_eq!(body["totals"][1]["count"], 0, "{body}");
     }
 
     #[tokio::test]

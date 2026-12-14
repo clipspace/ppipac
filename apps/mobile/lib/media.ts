@@ -4,10 +4,11 @@
  * cannot stream through expo-image is downloaded to the cache on demand.
  */
 
-import { Platform } from "react-native";
+import { Linking, Platform } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system/legacy";
 import * as ImagePicker from "expo-image-picker";
+import * as Sharing from "expo-sharing";
 import type { MediaKind, MediaRef } from "@ppipac/contracts";
 
 import { api } from "./api";
@@ -141,7 +142,7 @@ export async function uploadAsset(
 
 export function imageSource(
   mediaId: string,
-  options: { thumbnail?: boolean; reveal?: boolean } = {},
+  options: { thumbnail?: boolean; reveal?: boolean; open?: boolean } = {},
 ): { uri: string; headers: Record<string, string> } {
   return {
     uri: api.mediaUri(mediaId, options),
@@ -152,7 +153,7 @@ export function imageSource(
 /** Web cannot send headers from an <Image>; fetch an object URL instead. */
 export async function fetchMediaObjectUrl(
   mediaId: string,
-  options: { thumbnail?: boolean; reveal?: boolean } = {},
+  options: { thumbnail?: boolean; reveal?: boolean; open?: boolean } = {},
 ): Promise<string> {
   const response = await fetch(api.mediaUri(mediaId, options), {
     headers: api.mediaHeaders(),
@@ -176,6 +177,8 @@ export async function downloadMedia(
   media: MediaRef,
   options: {
     reveal?: boolean;
+    /** `true` spends a view-once message's single view; only the commit sends it. */
+    open?: boolean;
     /** Called with 0..1 while bytes land, so the card can show real progress. */
     onProgress?: (fraction: number) => void;
   } = {},
@@ -227,4 +230,147 @@ export async function downloadMedia(
   }
   options.onProgress?.(1);
   return result.uri;
+}
+
+/**
+ * Download an authenticated URL to the cache so another app can open it.
+ *
+ * `downloadMedia` does the same for bytes the server addresses by media id;
+ * a profile photo is addressed by chat (or sender) and sits behind the same
+ * bearer token, so the URL is the only thing that differs. A resized profile
+ * photo is small enough that the app's own photo route is the only endpoint
+ * needed — there is no separate "original" to ask for.
+ */
+export async function downloadAuthenticatedFile(
+  url: string,
+  fileName: string,
+  options: {
+    headers?: Record<string, string>;
+    /** Called with 0..1 while bytes land. */
+    onProgress?: (fraction: number) => void;
+    /** Re-download even if a cached copy exists (a photo can change). */
+    refresh?: boolean;
+  } = {},
+): Promise<string> {
+  if (Platform.OS === "web") {
+    options.onProgress?.(0);
+    const response = await fetch(url, { headers: options.headers });
+    if (!response.ok) {
+      throw new Error(
+        response.status === 404
+          ? "This photo is not available."
+          : "The photo could not be downloaded.",
+      );
+    }
+    const blob = await response.blob();
+    options.onProgress?.(1);
+    return URL.createObjectURL(blob);
+  }
+
+  const directory = FileSystem.cacheDirectory;
+  if (!directory) throw new Error("This device has no cache directory.");
+  const safeName = fileName
+    .replace(/[^a-zA-Z0-9._-]/g, "_")
+    .slice(-80);
+  const target = `${directory}${safeName}`;
+  if (options.refresh) {
+    await FileSystem.deleteAsync(target, { idempotent: true });
+  } else {
+    const info = await FileSystem.getInfoAsync(target);
+    if (info.exists) {
+      options.onProgress?.(1);
+      return target;
+    }
+  }
+
+  const resumable = FileSystem.createDownloadResumable(
+    url,
+    target,
+    { headers: options.headers ?? {} },
+    (progress) => {
+      if (progress.totalBytesExpectedToWrite > 0) {
+        options.onProgress?.(
+          Math.min(
+            1,
+            progress.totalBytesWritten / progress.totalBytesExpectedToWrite,
+          ),
+        );
+      }
+    },
+  );
+
+  const result = await resumable.downloadAsync();
+  if (!result) throw new Error("The download was interrupted.");
+  if (result.status !== 200) {
+    throw new Error(
+      result.status === 404
+        ? "This photo is not available."
+        : "The photo could not be downloaded.",
+    );
+  }
+  options.onProgress?.(1);
+  return result.uri;
+}
+
+/**
+ * Hand a local file to the platform: the system share sheet on a device, a new
+ * browser tab on the web (there is no share sheet there).
+ *
+ * The share sheet is also a real save path — iOS offers "Save Image", Android
+ * offers "Save to Files" / Drive — and the user's own picker decides where the
+ * copy lands. Callers must not claim a save happened when this resolves: it
+ * only means the sheet was shown.
+ */
+export async function shareFile(
+  uri: string,
+  options: { dialogTitle: string; mimeType?: string },
+): Promise<"shared" | "opened"> {
+  if (Platform.OS !== "web" && (await Sharing.isAvailableAsync())) {
+    await Sharing.shareAsync(uri, {
+      dialogTitle: options.dialogTitle,
+      ...(options.mimeType ? { mimeType: options.mimeType } : {}),
+    });
+    return "shared";
+  }
+  await Linking.openURL(uri);
+  return "opened";
+}
+
+export type SaveOutcome = "gallery" | "sheet" | "opened";
+
+/**
+ * Save a downloaded photo where the user will find it again.
+ *
+ * Android is the one place with a real gallery write: `expo-media-library` is a
+ * dependency of this app (it powers the in-app gallery picker), and the import
+ * is lazy so a build that predates the native module falls back to the share
+ * sheet instead of failing at startup. The request is write-only: ppipac never
+ * reads the camera roll from here.
+ *
+ * iOS keeps the platform's own path — the share sheet's "Save Image" — because
+ * that needs no extra Info.plist key and no photo-library read access.
+ *
+ * Only `"gallery"` means the photo is in the gallery. `"sheet"` means the sheet
+ * was shown and the user chose a destination (or dismissed it); callers must
+ * not report a save for it.
+ */
+export async function savePhotoFile(
+  uri: string,
+  options: { dialogTitle: string; mimeType?: string },
+): Promise<SaveOutcome> {
+  if (Platform.OS === "android") {
+    try {
+      const MediaLibrary = await import("expo-media-library");
+      const permission = await MediaLibrary.requestPermissionsAsync(true);
+      if (permission.granted) {
+        await MediaLibrary.Asset.create(uri);
+        return "gallery";
+      }
+    } catch {
+      // No native module in this build, or the phone refused: the share sheet
+      // below is still a real save target ("Save to Files").
+    }
+  }
+  const outcome = await shareFile(uri, options);
+  return outcome === "shared" ? "sheet" : "opened";
 }

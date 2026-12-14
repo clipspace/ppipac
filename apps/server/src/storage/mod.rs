@@ -1425,14 +1425,19 @@ impl UserStorage {
         Ok(())
     }
 
+    /// The network id of a delivered message, or `None` when it never reached
+    /// the source (a queued or failed send stores NULL). An empty id is treated
+    /// as "not delivered" so a caller never addresses a remote message as `""`.
     pub async fn get_remote_id(&self, id: Uuid) -> Result<Option<String>, AppError> {
         let row = sqlx::query("SELECT remote_id FROM messages WHERE id = ?")
             .bind(id.to_string())
             .fetch_optional(&self.pool)
             .await?;
-        row.map(|row| row.try_get("remote_id"))
-            .transpose()
-            .map_err(Into::into)
+        let remote_id: Option<String> = match row {
+            Some(row) => row.try_get("remote_id")?,
+            None => None,
+        };
+        Ok(remote_id.filter(|remote_id| !remote_id.is_empty()))
     }
 
     /// Remote ids for recent messages in one direction. Used to acknowledge
@@ -1691,8 +1696,13 @@ impl UserStorage {
             .ok_or_else(|| AppError::internal("message disappeared after poll update"))
     }
 
-    /// Record a local poll vote. Native polls are rejected unless the caller
-    /// explicitly says the network allows bot voting.
+    /// Record a poll vote, replacing the caller's previous ballot.
+    ///
+    /// Polls are not voted once: WhatsApp moves a ballot when the voter picks
+    /// another option and removes it when they tap the chosen one again, so a
+    /// second call overwrites the first instead of being refused. An empty
+    /// `option_ids` removes the caller's ballot. Native polls are rejected
+    /// unless the caller explicitly says the network allows bot voting.
     pub async fn vote_poll(
         &self,
         message_id: Uuid,
@@ -1718,18 +1728,11 @@ impl UserStorage {
                 "this source does not allow bot voting on native polls",
             ));
         }
-        if poll.votes.iter().any(|vote| vote.voter_id == voter_id) {
-            return Err(AppError::already_voted("you have already voted"));
-        }
-
         let mut unique = Vec::new();
         for option_id in option_ids {
             if !unique.contains(option_id) {
                 unique.push(option_id.clone());
             }
-        }
-        if unique.is_empty() {
-            return Err(AppError::bad_request("option_ids cannot be empty"));
         }
         if !poll.multiple && unique.len() > 1 {
             return Err(AppError::bad_request("this poll accepts a single option"));
@@ -1740,6 +1743,10 @@ impl UserStorage {
             }
         }
 
+        // A ballot is a replacement, not an addition: WhatsApp moves the
+        // voter's choice and lets them take it back. Keeping the old rows
+        // would count the same person twice. An empty list is a retraction.
+        poll.votes.retain(|vote| vote.voter_id != voter_id);
         for option_id in unique {
             poll.votes.push(PollVote {
                 option_id,

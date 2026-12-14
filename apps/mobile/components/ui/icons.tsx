@@ -32,6 +32,7 @@ export type IconName =
   | "document"
   | "play"
   | "download"
+  | "share"
   | "settings"
   | "server"
   | "user"
@@ -220,6 +221,13 @@ export function Icon({
         <>
           <Path d="M12 3v12m0 0 5-5m-5 5-5-5" {...stroke} />
           <Path d="M5 21h14" {...stroke} />
+        </>
+      ) : null}
+      {name === "share" ? (
+        <>
+          {/* A tray with the file leaving it: the system share sheet. */}
+          <Path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" {...stroke} />
+          <Path d="M12 15V3m0 0 4 4m-4-4-4 4" {...stroke} />
         </>
       ) : null}
       {name === "settings" ? (

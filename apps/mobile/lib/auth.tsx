@@ -35,6 +35,7 @@ import type {
 
 import { api, setApiBaseUrl, setApiStatusHandlers, setApiToken } from "./api";
 import { success, warn } from "./haptics";
+import { isNetworkFailure, offlineCopy } from "./offline";
 import { unregisterPushToken } from "./push";
 import {
   MAX_PIN_ATTEMPTS,
@@ -82,6 +83,8 @@ interface AuthContextValue {
   /** Device-local PIN / biometric unlock, null until the keystore is read. */
   quickUnlock: QuickUnlockState | null;
   restoreError: string | null;
+  /** A session is on this device, so its cache can be opened without the server. */
+  hasStoredSession: boolean;
   /** Base64 DEK for the current session. Kept in a ref-like closure. */
   sessionToken: string | null;
   signIn: (username: string, password: string) => Promise<void>;
@@ -104,6 +107,8 @@ interface AuthContextValue {
   lockFromServer: () => void;
   logout: () => Promise<void>;
   retryRestore: () => Promise<void>;
+  /** Open the app on the cached session when the server is unreachable. */
+  continueOffline: () => void;
   changeServer: (url: string) => Promise<void>;
 }
 
@@ -125,6 +130,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [serverUrl, setServerUrl] = useState<string | null>(null);
   const [kekSource, setKekSource] = useState<KekSource | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [hasStoredSession, setHasStoredSession] = useState(false);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [quickUnlock, setQuickUnlock] = useState<QuickUnlockState | null>(null);
 
@@ -217,6 +223,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSessionToken(null);
     setUser(null);
     setKekSource(null);
+    setHasStoredSession(false);
     void clearSession();
     void wipeQuickUnlock()
       .catch(() => undefined)
@@ -261,6 +268,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      setHasStoredSession(true);
       sessionRef.current = stored;
       setApiToken(stored.token);
       setSessionToken(stored.token);
@@ -515,8 +523,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       try {
         await api.unlock(bytesToBase64(dek));
-      } catch {
+      } catch (error) {
         zeroize(dek);
+        if (isNetworkFailure(error)) {
+          // A transport failure is not a rejected key: say what it is.
+          throw new Error(offlineCopy("unlock"));
+        }
         throw new VaultUnlockError(
           "wrong_pin",
           "The server did not accept the saved key. Unlock with your password.",
@@ -618,6 +630,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await api.unlock(bytesToBase64(dek));
       } catch (error) {
         zeroize(dek);
+        if (isNetworkFailure(error)) throw new Error(offlineCopy("unlock"));
         throw new VaultUnlockError(
           "wrong_pin",
           error instanceof Error
@@ -679,6 +692,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await restore();
   }, [restore]);
 
+  /**
+   * Enter the app on the stored session when the server is unreachable.
+   *
+   * The vault rules do not move: a plain account opens its inbox, an encrypted
+   * one still lands on the unlock screen. Unlocking stays a server conversation
+   * on purpose — the server is what rejects a key that went stale (signed out
+   * elsewhere, vault re-wrapped), and offline the app cannot ask. Cached chats
+   * in the inbox are all a locked account is allowed to see anyway.
+   */
+  const continueOffline = useCallback(() => {
+    const session = sessionRef.current;
+    if (!session) {
+      setAuthStatus("signed_out");
+      return;
+    }
+    setRestoreError(null);
+    if (session.user.storage_mode === "encrypted") {
+      if (!hasEncryptedVault(session.vault)) {
+        dropSession();
+        setAuthStatus("signed_out");
+        return;
+      }
+      setKekSource(vaultKekSource(session.vault));
+      setAuthStatus("locked");
+      return;
+    }
+    setAuthStatus("unlocked");
+  }, [dropSession, setAuthStatus]);
+
   const changeServer = useCallback(
     async (rawUrl: string) => {
       const normalized = await saveServerUrl(rawUrl);
@@ -704,6 +746,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       kekSource,
       quickUnlock,
       restoreError,
+      hasStoredSession,
       sessionToken,
       signIn,
       registerAccount,
@@ -719,14 +762,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       lockFromServer,
       logout,
       retryRestore,
+      continueOffline,
       changeServer,
     }),
     [
       changeServer,
+      continueOffline,
       disableQuickUnlock,
       enableQuickBio,
       enableQuickDevice,
       enableQuickPin,
+      hasStoredSession,
       lock,
       lockFromServer,
       logout,

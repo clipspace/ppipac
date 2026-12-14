@@ -6,6 +6,232 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.0: appearance variants, WhatsApp structure, gallery picker, photo viewer, honest polls, resumable updates (2026-12-14)
+
+Full matrix green on `beta`: server **228 passed + 1 ignored**, mobile **502
+across 38 files**, WhatsApp bridge **96 across 12**, chat bridge **112 across
+10**, web **209 across 19**, desktop **110**. Native release: **`versionCode`
+35 → 36**, **`runtimeVersion` `0.5.0` → `0.6.0`** (it is a literal in
+`app.json`, not a policy). The new APK ships `expo-media-library` and
+`expo-video-thumbnails` and the `READ_MEDIA_IMAGES` / `READ_MEDIA_VIDEO`
+permissions; **APK 35 devices are not offered the 0.6.0 JS** because their
+runtime version is `0.5.0` and the OTA manifest is served per runtime.
+
+- **Appearance is structural now, not just paint.** `lib/variant.ts` is one
+  flat object a component reads instead of testing `mode === "whatsapp"`; every
+  key has a ppipac default (bubble r16, 82 % width, pad 11/8/10, row 68 dp,
+  avatar 44 dp, chip 36 dp, composer 44/44) and a mode is a `Partial` merged
+  shallowly, so a mode that forgets a key renders ppipac, never a broken
+  hybrid. WhatsApp mode changes: bubble **r10, no tail** (the previous 4 pt
+  tail corner is `0`), padding **10/6/6**, **79 %** max width, line box **20**
+  (from 22), inline meta with `META_GUTTER` air, read ticks **`#53BDEB`**
+  (`MEASURED_READ_TICK`, literal from the shipped colour table — not the mode
+  accent), inbox row **77 dp** with a **49 dp** avatar, no dividers, sender
+  prefix on group rows, time painted in the accent while unread, **wordmark**
+  header instead of a search field, chips **32 dp**, composer **48 / 48**.
+  WhatsApp Night palette measured in 2.26.48.78: wall `#0A1014`, list
+  `#111B21`, incoming `#20272B`, outgoing `#144D37`, accent `#21C063`.
+- **Appearance settings have an index and subsections.** Mode, scheme and the
+  gallery are separate rows; `components/appearance-preview.tsx` shows four
+  live preview cards, one per mode, drawn from the same variant object the real
+  chat uses (it still hardcodes 10/8/11 bubble padding — see TODO).
+  `lib/scheme.ts` adds **System / Light / Dark** and every mode has a light
+  palette; the scheme is resolved once at bundle load, so the whole app
+  repaints together and a device theme flip lands on the next reload, not live.
+- **The chat scroll follows the newest message.** The list is inverted, so
+  `scrollToIndex(0)` is the bottom: sending while at the tail pins to the new
+  bubble, and only at the tail — reading history is never yanked. The composer
+  is docked *over* the list and its measured `onLayout` height (plus the
+  composer box's own banner/attachment strip) is the list's bottom padding
+  (`COMPOSER_TAIL = 8`, base 50), so nothing is guessed twice.
+- **Composer geometry comes from the variant:** one pill with attach and camera
+  inside, the round action button outside, WhatsApp-sized only in WhatsApp
+  mode. **Swipe-to-reply respects direction:** right in LTR, left in RTL; the
+  wrong side and a mostly-vertical drag never move the row or fire a reply.
+- **Gallery picker is in-app** (`app/(app)/picker.tsx`): 3-column newest-first
+  grid, numbered selection, album chooser, right-edge drag rail for fast
+  timeline scroll, permission state machine in `lib/media-picker.ts` and a
+  `MediaPicker` modal for the in-chat case. It resolves the composer's promise
+  with the same `UploadAsset[]` the system picker returned. **HD is omitted**:
+  `uploadAsset → api.uploadMedia` has no quality flag, and a button that cannot
+  change the file would lie.
+- **Photo viewer pinches, pans, double-taps** (`components/ui/zoomable-image.tsx`
+  over the worklet math in `lib/zoom.ts`, so the shipped gesture and the tested
+  gesture are one function). Save/Share is gated by `lib/media-actions.ts`:
+  before the one view is spent there is nothing to export; after it, export
+  follows `archive.keep_view_once`.
+- **Polls are honest about what they know.** Session-backed votes support
+  re-vote and cancel (single choice replaces, tapping the current one clears,
+  multi toggles; an empty ballot is a retraction that reaches WhatsApp), and a
+  tally the server did not fully see is `counts_partial: true` instead of a
+  confident number. The card says so. A poll with no message secret stays
+  **"Votes hidden"** — the vote is kept locally but cannot leave the server.
+- **Updates resume.** `lib/update-resume.ts` persists the byte offset keyed by
+  URL + `versionCode` + `sha256`, so a restart continues the same file and a
+  new build never appends into an old partial. Server `Range` support is what
+  makes it safe: `bytes=<offset>-` answers **206** with `Content-Range` and
+  `Accept-Ranges: bytes`; a server that ignored the header would hand back a
+  full `200` and the append would corrupt the APK — the client checks
+  `Accept-Ranges` first. The ring (`lib/update-ring.ts`) is clamped to 0..1 and
+  never prints `41.0 / 40.0 MB`.
+- **Server:** `Range` on `/downloads/*` (206/416, clamped, single-range only —
+  multi-range falls back to the whole file) and the view-once `?open=1` gate on
+  thumbnails, so a blurred preview costs no view and the deliberate tap does.
+  **Bridge:** poll updates handler, `counts_partial` for polls it cannot count,
+  empty-ballot retraction. Docs: `docs/WHATSAPP-REFERENCE.md`,
+  `docs/APPEARANCE-V2.md`, `docs/BEEPER-REFERENCE.md`.
+- **Honest limits in WhatsApp mode:** it is still colour-only for **links,
+  mentions, sender names, reactions, day chips, the FAB and the chat header**.
+  `"settings.rows"` is declared but no settings screen reads it yet.
+
+### 0.5.1d: votes that reach WhatsApp, tight bubbles, view-once previews, settings index (2026-12-14, in the tree)
+
+Verified on `beta` with the full matrix green: server 227 passed + 1 ignored,
+mobile 345 across 28 files, WhatsApp bridge 90, chat bridge 112, web 209,
+desktop 110. JavaScript and Rust only — no native module, permission or asset —
+so the shipped APK keeps working and only the OTA bundle changes. **One
+ordering rule:** the view-once gate needs server and bundle together (below).
+
+- **A ballot now reaches WhatsApp, not just ppipac's database.** The session
+  path in `vote_message` accepts WhatsApp when the source advertises
+  `supports_bot_voting()`, the chat has a `remote_id` and the message has a
+  `message_remote_id` — all three, no fallback. It calls the new
+  `BridgeClient::vote` (`POST /sessions/:userId/messages/vote`), which the
+  WhatsApp bridge forwards to Baileys' `pollUpdateMessage` under the poll's
+  original message secret. `storage.get_remote_id` no longer errors on a SQL
+  `NULL`: the row decodes to `None` and an empty string is treated the same,
+  so a local-only message simply skips the network branch. On the phone,
+  `lib/poll-error.ts` turns every rejection into one short sentence —
+  `unsupported_capability`, `poll_closed`, `already_voted`, `bad_request`,
+  `bridge_unavailable`, `account_not_found`, 401/423/502, offline and timeout —
+  and the card never prints the server's own message (5 tests). Two caveats
+  are real: polls **created** from ppipac are still local, not WhatsApp-native;
+  and a vote can still silently not leave the server when the bridge no longer
+  holds the message secret (reconnected session, poll from history). The
+  server keeps the ballot either way and marks a partial tally as before.
+- **The timestamp hugs the text.** `lib/bubble-meta.ts` decides, from the
+  measured last line (`onTextLayout`) and the measured meta row, whether the
+  time can sit at the right edge with `META_GAP = 4` px of air; three
+  placements cover the outcomes — `row` (single line, time on it), `float`
+  (multi-line, time in the empty bottom-right corner) and `stacked` (its own
+  line, the safe default). Everything unmeasured, empty or non-finite answers
+  `stacked`, so a bubble settles once from safe to tight and never overlaps;
+  RTL/centred last lines disqualify the float. 12 geometry tests; React Native
+  has no CSS float, so the row is absolutely positioned rather than flowed.
+- **View-once media previews before it is spent.** A new message can show a
+  blurred thumbnail (`expo-image`'s `blurRadius`, no new native dependency)
+  without spending the view; the full file is fetched only on the deliberate
+  tap. `lib/media-preview.ts` is the pure state machine behind that bubble
+  (`blurred` / `normal` / `consumed` / `placeholder`, 7 tests), and an opened
+  view that was kept renders as the archived copy. The server allows the
+  bounded thumbnail for an unopened incoming view-once, but `download_media`
+  answers **403** without `?open=1`; with it, the response marks the media and
+  message viewed, broadcasts `message.updated` and serves the bytes, and a
+  second attempt is **410**. Push banners still refuse view-once entirely
+  (`notify_message_picture`), and `apps/web` now passes `open=1`. Caveats: this
+  gate is server + app **together** — a phone on the old bundle gets 403 when
+  it opens a view-once message; and `archive.keep_view_once` defaults to `true`
+  in `prefs.rs`, so an opened view-once photo stays visible as the archived
+  copy unless the user turns that preference off.
+- **Settings is an index, not a 1 200-line screen.** `app/(app)/settings.tsx`
+  is now nine rows in three groups (Personal / App / Advanced), each opening
+  `app/(app)/settings/[section].tsx`; the mapping lives in
+  `lib/settings-sections.ts` (11 tests) so a row's summary cannot disagree with
+  the screen it opens, and `lib/use-settings-preferences.ts` holds the shared
+  preference state. The section components moved under
+  `components/settings/`. New titles are English literals where no translation
+  key existed; that is deliberate and listed as follow-up, not hidden.
+- **Group members are real rows.** New `components/member-sheet.tsx`, opened
+  from tappable rows in `details-sheet.tsx`, with **Copy number** and
+  **Copy handle** actions. There is deliberately **no "Message" action**: the
+  current stack cannot open a WhatsApp 1:1 from a member row, and a button that
+  pretends it can is worse than no button.
+- **The inbox avatar zooms.** `components/avatar-viewer.tsx` now does a
+  shared-element zoom with an optional source `rect`; `chat-avatar.tsx`
+  measures itself and the inbox passes `enlarge`. Chats that never pass a rect
+  still open the viewer, just without the shared transition.
+- **The APK download resumes instead of restarting.** `downloads.rs` answers
+  single byte ranges: `206` with `Content-Range`/`Content-Length`, `416` with
+  `Content-Range: bytes */<len>`, a 64 KiB streamed body that only seeks and
+  caps the read, and `Accept-Ranges: bytes` on every answer (multi-range is
+  ignored and served whole, per RFC 9110). On the phone
+  `lib/update-resume.ts` (21 tests) keys a partial by URL + `versionCode` +
+  `sha256`, stores the offset and file URI in SQLite, and `lib/app-update.ts`
+  adds a `paused` phase with a Resume button. Before continuing it sends a
+  `HEAD` and requires `Accept-Ranges: bytes`, distinguishing `missing` from
+  `unreachable`; a server that ignores `Range` would otherwise append the whole
+  file to the partial and produce a corrupt APK. No APK rebuild and no
+  `latest.json` bump were needed for this batch.
+- **Docs.** `docs/APPEARANCE-V2.md` audits what a mode actually reaches — 23 of
+  26 tokens are still dead in "Beeper" mode — and `docs/BEEPER-REFERENCE.md`
+  records Beeper Android 4.69.0 / versionCode 1744168596 measurements
+  (screens 1080×1920, split APKs) as the reference for closing that gap. No app
+  code changed for either.
+
+### 0.5.1c: a Material 3 ring, a thumb-sized menu, chat that stays put, and an app that opens offline (2026-12-13, in the tree)
+
+Verified on `beta` with the full matrix green: server 216 passed + 1 ignored,
+mobile 289 across 23 files, WhatsApp bridge 88, chat bridge 112, web 209,
+desktop 110. JavaScript only — no native module, permission or asset — so the
+shipped APK (versionCode 35) already carries it and only the OTA bundle changes.
+
+- **The progress ring is a real Material 3 wavy indicator now.** The updater's
+  ring draws a plain circular track cut back around the active arc, and a wavy
+  arc that travels one wavelength per second. The number of crests is quantised
+  to a whole number around the circumference (Material's
+  `max(5, round(2πr/λ))`), so they never crowd at the seam; the wavelength is
+  15/48 of the container and the amplitude 0.4× the stroke, both quoted from
+  `androidx`. Determinate progress eases in over 300 ms; indeterminate uses
+  Material's 6 s cycle — sweep 10 %→87 %, four eased 90° steps on top of three
+  turns — and lies still when the system asks for reduced motion. The path is
+  rebuilt inside `useAnimatedProps` from shared values, so it stays on the UI
+  thread at a capped 30 fps with no React render per frame.
+  - **Two honest deviations from M3:** the wave is a sampled sine, not a
+    `RoundedPolygon` star pushed through `Morph`; and the amplitude is tapered
+    to zero at both ends of the arc (ours) so the wave leaves and rejoins the
+    track tangentially, where Material keeps it uniform. The borrowed constants,
+    upstream URLs and the deviation list are in
+    [`docs/OSS-BORROW-PROVENANCE.md`](docs/OSS-BORROW-PROVENANCE.md), the file
+    the audit asked for.
+- **The FAB speed-dial is built to actual thumb sizes.** A 60 dp button in the
+  signal colour opens a stack of 48 dp action pills with 20 px icons and a body
+  label, a tinted shadow and a staggered spring that rises from the bottom,
+  nearest pill first; the paperclip crossfades and rotates into a cross as the
+  stack unfolds, and closing gets out of the way with a quick timing curve.
+  Reduced motion jumps straight to the end state. The two new strings
+  (`compose.open`, `compose.close`) exist in all 10 locales.
+- **Chat stops jumping away after a send.** Root cause was FlashList v2's
+  `applyOffsetCorrection`: in an inverted list it honours only
+  `maintainVisibleContentPosition.disabled`, so the default anchor kept the
+  *previous* first row in place and pushed the new bubble below the fold. The fix
+  is declarative — `autoscrollToTopThreshold: 48`, which keeps the anchor while
+  a reader is up the history but snaps to the newest message when they are
+  within about one bubble of it — plus an `onContentSizeChange` belt that
+  re-pins when the list actually grows. The old `requestAnimationFrame` →
+  `scrollToIndex` race is gone; sending from up the history still jumps to the
+  new bubble on purpose.
+- **The composer no longer hides under the keyboard.** React Native's
+  `checkForKeyboardEvents` reports `imeInsets.bottom - barInsets.bottom`, i.e. it
+  subtracts the navigation bar, so the app was short by exactly the bar under
+  edge-to-edge. `keyboardCoveredHeight()` recovers the true covered area from
+  `endCoordinates.screenY` (bounded so a stale value cannot pad a whole screen),
+  and `useKeyboardCoveredInset()` feeds it to the chat screen and composer. The
+  old `useKeyboardInset` remains for containers that already exclude the bars.
+- **The app opens offline instead of dead-ending.** A failed restore now offers
+  **Continue offline** (only when a stored session exists) and opens the cached
+  chats; the inbox and every open chat carry a calm
+  `Offline · last synced 14:32` banner with a Retry that probes first. Actions
+  that need the server say so where they were attempted ("You're offline.
+  Sending needs a connection."), the draft is preserved and nothing is queued for
+  later. Classification is an allowlist — only `network_error` / `timeout` mean
+  offline, never a 401 or a 503 — and there is no NetInfo dependency, so the
+  honest blind spot is that an idle app learns it is offline on the next request.
+- **Docs.** `docs/OSS-BORROW.md` records the audit behind all of this: what is
+  portable (tokens, geometry, HCT maths), what is a trap (any Compose library,
+  GPL/AGPL app source, whole design systems) and a gain ÷ effort shortlist.
+  `AGENTS.md` now says watermarks are for files outside `~/ai_slop` only; inside
+  the sandbox, new files carry none.
+
 ### 0.5.1b: appearance, polls that work, mute that works, and a Beeper-shaped banner (2026-12-13, in the tree)
 
 Verified on `beta` with the full matrix green: server 216 passed + 1 ignored,

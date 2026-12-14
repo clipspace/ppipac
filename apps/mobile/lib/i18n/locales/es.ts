@@ -191,6 +191,8 @@ export const es: Record<TranslationKey, string> = {
 
   "composer.writeMessage": "Escribe un mensaje",
   "composer.caption": "Añadir texto",
+  "compose.open": "Abrir el menú de acciones",
+  "compose.close": "Cerrar el menú de acciones",
   "composer.editMessage": "Editar el mensaje",
   "composer.messageText": "Texto del mensaje",
   "composer.editMessageText": "Editar el texto del mensaje",

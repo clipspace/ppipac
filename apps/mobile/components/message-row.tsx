@@ -1,20 +1,40 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { memo, useEffect, useRef } from "react";
-import { Linking, Pressable, StyleSheet, View } from "react-native";
-import ReanimatedSwipeable, {
-  type SwipeableMethods,
-} from "react-native-gesture-handler/ReanimatedSwipeable";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import {
+  I18nManager,
+  Linking,
+  Pressable,
+  StyleSheet,
+  View,
+  type LayoutChangeEvent,
+  type TextLayoutEvent,
+} from "react-native";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
   FadeIn,
+  runOnJS,
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
+  withSpring,
   withTiming,
   type SharedValue,
 } from "react-native-reanimated";
 import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
 import { ephemeralLabel, groupReactions, supports } from "@/lib/beta";
+import { metaFitsOnLastLine } from "@/lib/bubble-meta";
 import { createDoubleTapDetector } from "@/lib/double-tap";
+import { motion } from "@/lib/motion";
+import {
+  REPLY_SWIPE_GIVE,
+  REPLY_SWIPE_SLOP,
+  REPLY_SWIPE_THRESHOLD,
+  REPLY_SWIPE_VERTICAL_SLOP,
+  replySide,
+  replySwipeDecision,
+  replySwipeOffset,
+  type TextDirection,
+} from "@/lib/swipe";
 import {
   deliveryLabel,
   colorForKey,
@@ -24,7 +44,8 @@ import {
   messageSnippet,
 } from "@/lib/format";
 import { tapLight } from "@/lib/haptics";
-import { bubble, bubbleTint, colors, fonts } from "@/lib/theme";
+import { bubbleTokens, colors, fonts, variant } from "@/lib/theme";
+import { bubbleFrame, bubbleMetaInk, bubbleTextInk, tickInk } from "@/lib/variant-style";
 import { AppText } from "./ui/app-text";
 import { Icon } from "./ui/icons";
 import { TextButton } from "./ui/button";
@@ -70,14 +91,53 @@ const QUICK_REACTION_EMOJI = "❤️";
 /** One builder for every fresh bubble: a new one per render is a new prop identity. */
 const FRESH_BUBBLE_ENTRANCE = FadeIn.duration(180);
 
-function ReplyAction({ progress }: { progress: SharedValue<number> }) {
-  const style = useAnimatedStyle(() => ({
-    opacity: Math.min(1, Math.max(0, progress.value)),
-    transform: [{ translateX: (1 - Math.min(1, progress.value)) * 10 }],
-  }));
+/** Where the time/tick row sits relative to the text. */
+type TimePlacement = "stacked" | "row" | "float";
+
+/** Last-line and meta geometry for one message; see `lib/bubble-meta.ts`. */
+interface BubbleMeasure {
+  messageId: string;
+  lastLine: { count: number; width: number; x: number } | null;
+  textBoxWidth: number;
+  metaWidth: number;
+  /** Latched: a bubble with a single text line widens for the time. */
+  timeJoinsLine: boolean;
+}
+
+/** Nothing measured yet: the safe stacked bubble. */
+const EMPTY_MEASURE: Omit<BubbleMeasure, "messageId"> = {
+  lastLine: null,
+  textBoxWidth: 0,
+  metaWidth: 0,
+  timeJoinsLine: false,
+};
+
+function ReplyAction({
+  offset,
+  side,
+}: {
+  offset: SharedValue<number>;
+  side: 1 | -1;
+}) {
+  const style = useAnimatedStyle(() => {
+    // `offset` is already clamped to the reply side, so the arrow can never
+    // fade in for a drag in the other direction.
+    const progress = Math.min(
+      1,
+      Math.max(0, (offset.value * side) / REPLY_SWIPE_THRESHOLD),
+    );
+    return {
+      opacity: progress,
+      transform: [{ translateX: side * (1 - progress) * 10 }],
+    };
+  });
   return (
     <Animated.View
-      style={[styles.swipeAction, style]}
+      style={[
+        styles.swipeAction,
+        side === -1 ? styles.swipeActionRtl : null,
+        style,
+      ]}
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
     >
@@ -114,7 +174,6 @@ export const MessageRow = memo(function MessageRow({
   onToggleReaction,
 }: MessageRowProps) {
   const reduced = useReducedMotion();
-  const swipeRef = useRef<SwipeableMethods>(null);
   const outgoing = message.direction === "outgoing";
   const hidden = message.deleted && !message.text && !message.media;
   const canReply = supports(capabilities, "replies") && Boolean(onReply);
@@ -128,6 +187,92 @@ export const MessageRow = memo(function MessageRow({
       reaction.sender_id === userId && reaction.emoji === QUICK_REACTION_EMOJI,
   );
   const doubleTapRef = useRef(createDoubleTapDetector());
+  /** The reply side mirrors with the layout; nothing below hard-codes "right". */
+  const direction: TextDirection = I18nManager.isRTL ? "rtl" : "ltr";
+  const side = replySide(direction);
+  /** Physical px the row is drawn to the side of rest; always 0 off the reply side. */
+  const replyOffset = useSharedValue(0);
+  /** One buzz per gesture: crossing the threshold back and forth must not hum twice. */
+  const armedBuzzed = useSharedValue(false);
+  const clearDoubleTap = useCallback(() => doubleTapRef.current.reset(), []);
+  const fireReply = useCallback(() => onReply(message), [onReply, message]);
+  /**
+   * Where the time row goes. `stacked` keeps a line of its own under the text,
+   * `row` shares the single text line, `float` hangs in the empty corner right
+   * of the last line of a wrapped message. See `lib/bubble-meta.ts`.
+   *
+   * The numbers come from `onTextLayout`/`onLayout`, which run after the first
+   * layout, so a bubble starts stacked and settles once. They are kept for one
+   * message id because a virtualised list hands the same component a different
+   * message when it recycles a cell.
+   */
+  const [measured, setMeasured] = useState<BubbleMeasure>(() => ({
+    messageId: message.id,
+    ...EMPTY_MEASURE,
+  }));
+  const measure = measured.messageId === message.id ? measured : EMPTY_MEASURE;
+
+  const measureText = useCallback(
+    (event: TextLayoutEvent) => {
+      const lines = event.nativeEvent.lines;
+      const last = lines[lines.length - 1];
+      if (!last) return;
+      setMeasured((previous) => {
+        // A recycled cell keeps the old message's numbers; start clean.
+        const recycled = previous.messageId !== message.id;
+        const base = recycled ? EMPTY_MEASURE : previous;
+        const sameLine =
+          base.lastLine !== null &&
+          base.lastLine.count === lines.length &&
+          Math.abs(base.lastLine.width - last.width) < 0.5 &&
+          Math.abs(base.lastLine.x - last.x) < 0.5;
+        // A one-line bubble has no slack to measure: it has to grow for the
+        // time, and that switch can re-wrap the line, so latch it and never
+        // flip back.
+        const timeJoinsLine = base.timeJoinsLine || lines.length === 1;
+        if (!recycled && sameLine && timeJoinsLine === base.timeJoinsLine) {
+          return previous;
+        }
+        return {
+          messageId: message.id,
+          lastLine: sameLine
+            ? base.lastLine
+            : { count: lines.length, width: last.width, x: last.x },
+          textBoxWidth: base.textBoxWidth,
+          metaWidth: base.metaWidth,
+          timeJoinsLine,
+        };
+      });
+    },
+    [message.id],
+  );
+
+  const measureTextBox = useCallback(
+    (event: LayoutChangeEvent) => {
+      const width = event.nativeEvent.layout.width;
+      setMeasured((previous) => {
+        const recycled = previous.messageId !== message.id;
+        const base = recycled ? EMPTY_MEASURE : previous;
+        if (!recycled && base.textBoxWidth === width) return previous;
+        return { ...base, messageId: message.id, textBoxWidth: width };
+      });
+    },
+    [message.id],
+  );
+
+  const measureMeta = useCallback(
+    (event: LayoutChangeEvent) => {
+      const width = event.nativeEvent.layout.width;
+      setMeasured((previous) => {
+        const recycled = previous.messageId !== message.id;
+        const base = recycled ? EMPTY_MEASURE : previous;
+        if (!recycled && Math.abs(base.metaWidth - width) < 0.5) return previous;
+        return { ...base, messageId: message.id, metaWidth: width };
+      });
+    },
+    [message.id],
+  );
+
   const showPoll = Boolean(message.poll) && !message.deleted;
   const fresh = Date.now() - new Date(message.timestamp).getTime() < 4_000;
   const appear = useSharedValue(fresh && !reduced ? 0 : 1);
@@ -207,6 +352,107 @@ export const MessageRow = memo(function MessageRow({
   const reserveChipBand =
     message.reactions.length > 0 && (!hasMedia || timeInside);
 
+  const threadLink =
+    supports(capabilities, "threads") && Boolean(message.thread_id);
+  const ephemeral = Boolean(ephemeralLabel(message)) && !message.media;
+  // The time can only hug the text when the text is the last thing in the
+  // bubble: a media caption, poll card, thread link or retry button needs the
+  // row below it, and a failed send brings a button instead of a timestamp.
+  const timeCanHugText =
+    Boolean(message.text) &&
+    !showPoll &&
+    !hasMedia &&
+    !missingMedia &&
+    !hidden &&
+    !message.deleted &&
+    message.status !== "failed" &&
+    !threadLink &&
+    !ephemeral &&
+    supports(capabilities, "reactions");
+
+  const timePlacement: TimePlacement =
+    !variant["meta.inline"] || !timeInside || !timeCanHugText
+      ? "stacked"
+      : measure.timeJoinsLine
+        ? "row"
+        : measure.lastLine &&
+            measure.lastLine.count > 1 &&
+            metaFitsOnLastLine({
+              lastLineWidth: measure.lastLine.width,
+              containerWidth: measure.textBoxWidth,
+              metaWidth: measure.metaWidth,
+              gap: variant["meta.gutter"],
+              lastLineX: measure.lastLine.x,
+            })
+          ? "float"
+          : "stacked";
+
+  /** Body and timestamp ink for this side of the conversation, from the mode. */
+  const ink = bubbleTextInk(bubbleTokens, outgoing);
+  const metaInk = bubbleMetaInk(bubbleTokens, outgoing);
+  const readTick = tickInk(variant, colors.accent);
+
+  // The time, "edited", the ticks and the retry button. One node, three homes:
+  // its own row, the right of a single text line, or the empty corner after a
+  // wrapped last line.
+  const meta = timeInside ? (
+    <View
+      style={[
+        styles.timeRow,
+        timePlacement === "row" ? styles.timeRowOnLine : null,
+        timePlacement === "float" ? styles.timeRowFloating : null,
+      ]}
+      onLayout={measureMeta}
+    >
+      {message.edited_at ? (
+        <AppText variant="micro" color={metaInk}>
+          edited
+        </AppText>
+      ) : null}
+      {message.deleted && (message.text || message.media) ? (
+        <AppText variant="micro" color={colors.accent}>
+          archived
+        </AppText>
+      ) : null}
+      {message.status === "failed" ? (
+        <>
+          <View style={styles.failedDot} />
+          <AppText variant="micro" color={colors.danger}>
+            Not sent
+          </AppText>
+          {message.id.startsWith("local:") ? (
+            <TextButton onPress={() => onRetry(message)} color={colors.danger}>
+              Try again
+            </TextButton>
+          ) : null}
+        </>
+      ) : (
+        <>
+          <AppText variant="micro" color={metaInk} style={styles.time}>
+            {formatTime(message.timestamp)}
+          </AppText>
+          {outgoing ? (
+            <View
+              style={styles.delivery}
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+            >
+              {message.status === "read" ? (
+                <Icon name="checks" size={12} color={readTick} />
+              ) : message.status === "delivered" ? (
+                <Icon name="checks" size={12} color={metaInk} />
+              ) : message.status === "sent" ? (
+                <Icon name="check" size={12} color={metaInk} />
+              ) : (
+                <Icon name="clock" size={11} color={metaInk} />
+              )}
+            </View>
+          ) : null}
+        </>
+      )}
+    </View>
+  ) : null;
+
   const body = (
     <Pressable
       onLongPress={() => onActions(message)}
@@ -216,10 +462,10 @@ export const MessageRow = memo(function MessageRow({
       accessibilityHint={
         canQuickReact
           ? canReply
-            ? "Use the React action to add a heart. Swipe right to reply. Long press for message actions."
+            ? `Use the React action to add a heart. Swipe ${side === 1 ? "right" : "left"} to reply. Long press for message actions.`
             : "Use the React action to add a heart. Long press for message actions."
           : canReply
-            ? "Swipe right to reply. Long press for message actions."
+            ? `Swipe ${side === 1 ? "right" : "left"} to reply. Long press for message actions.`
             : "Long press for message actions."
       }
       accessibilityActions={[
@@ -311,7 +557,11 @@ export const MessageRow = memo(function MessageRow({
             style={[
               styles.bubble,
               outgoing ? styles.bubbleOut : styles.bubbleIn,
-              tail ? (outgoing ? styles.tailOut : styles.tailIn) : null,
+              tail && variant["bubble.tail"] === "corner"
+                ? outgoing
+                  ? styles.tailOut
+                  : styles.tailIn
+                : null,
               hasMedia ? styles.bubbleMedia : null,
               bareSticker ? styles.bubbleSticker : null,
               // Chips hang over the bottom edge, so the time needs breathing
@@ -404,37 +654,51 @@ export const MessageRow = memo(function MessageRow({
               Sending attachment…
             </AppText>
           ) : message.text && !showPoll ? (
-            <AppText variant="reading" style={styles.text}>
-              {linkify(message.text, mentionNames).map((part, index) =>
-                part.type === "link" ? (
-                  <AppText
-                    key={`${part.value}-${index}`}
-                    variant="reading"
-                    color={colors.accent}
-                    style={styles.link}
-                    onPress={() => {
-                      if (part.href) void Linking.openURL(part.href);
-                    }}
-                    accessibilityRole="link"
-                  >
-                    {part.value}
-                  </AppText>
-                ) : part.type === "mention" ? (
-                  <AppText
-                    key={`${part.value}-${index}`}
-                    variant="reading"
-                    color={colors.accent}
-                    style={styles.mention}
-                  >
-                    {part.value}
-                  </AppText>
-                ) : (
-                  <AppText key={`text-${index}`} variant="reading" style={styles.text}>
-                    {part.value}
-                  </AppText>
-                ),
-              )}
-            </AppText>
+            <View style={styles.textBlock}>
+              <AppText
+                variant="reading"
+                color={ink}
+                style={styles.text}
+                onTextLayout={measureText}
+                onLayout={measureTextBox}
+              >
+                {linkify(message.text, mentionNames).map((part, index) =>
+                  part.type === "link" ? (
+                    <AppText
+                      key={`${part.value}-${index}`}
+                      variant="reading"
+                      color={colors.accent}
+                      style={styles.link}
+                      onPress={() => {
+                        if (part.href) void Linking.openURL(part.href);
+                      }}
+                      accessibilityRole="link"
+                    >
+                      {part.value}
+                    </AppText>
+                  ) : part.type === "mention" ? (
+                    <AppText
+                      key={`${part.value}-${index}`}
+                      variant="reading"
+                      color={colors.accent}
+                      style={styles.mention}
+                    >
+                      {part.value}
+                    </AppText>
+                  ) : (
+                    <AppText
+                      key={`text-${index}`}
+                      variant="reading"
+                      color={ink}
+                      style={styles.text}
+                    >
+                      {part.value}
+                    </AppText>
+                  ),
+                )}
+              </AppText>
+              {timePlacement === "row" || timePlacement === "float" ? meta : null}
+            </View>
           ) : null}
 
           {showPoll && message.poll ? (
@@ -456,7 +720,7 @@ export const MessageRow = memo(function MessageRow({
             </AppText>
           ) : null}
 
-          {supports(capabilities, "threads") && Boolean(message.thread_id) ? (
+          {threadLink ? (
             <TextButton
               onPress={() => onOpenThread?.(message)}
               color={colors.muted}
@@ -473,62 +737,13 @@ export const MessageRow = memo(function MessageRow({
             </TextButton>
           ) : null}
 
-          {ephemeralLabel(message) && !message.media ? (
+          {ephemeral ? (
             <AppText variant="micro" color={colors.accent}>
               {ephemeralLabel(message)}
             </AppText>
           ) : null}
 
-          {timeInside ? (
-            <View style={styles.timeRow}>
-              {message.edited_at ? (
-                <AppText variant="micro" color={colors.muted}>
-                  edited
-                </AppText>
-              ) : null}
-              {message.deleted && (message.text || message.media) ? (
-                <AppText variant="micro" color={colors.accent}>
-                  archived
-                </AppText>
-              ) : null}
-              {message.status === "failed" ? (
-                <>
-                  <View style={styles.failedDot} />
-                  <AppText variant="micro" color={colors.danger}>
-                    Not sent
-                  </AppText>
-                  {message.id.startsWith("local:") ? (
-                    <TextButton onPress={() => onRetry(message)} color={colors.danger}>
-                      Try again
-                    </TextButton>
-                  ) : null}
-                </>
-              ) : (
-                <>
-                  <AppText variant="micro" color={colors.muted} style={styles.time}>
-                    {formatTime(message.timestamp)}
-                  </AppText>
-                  {outgoing ? (
-                    <View
-                      style={styles.delivery}
-                      accessibilityElementsHidden
-                      importantForAccessibility="no-hide-descendants"
-                    >
-                      {message.status === "read" ? (
-                        <Icon name="checks" size={12} color={colors.accent} />
-                      ) : message.status === "delivered" ? (
-                        <Icon name="checks" size={12} color={colors.muted} />
-                      ) : message.status === "sent" ? (
-                        <Icon name="check" size={12} color={colors.muted} />
-                      ) : (
-                        <Icon name="clock" size={11} color={colors.muted} />
-                      )}
-                    </View>
-                  ) : null}
-                </>
-              )}
-            </View>
-          ) : null}
+          {timePlacement === "stacked" ? meta : null}
         </View>
         </Pressable>
 
@@ -569,44 +784,99 @@ export const MessageRow = memo(function MessageRow({
     </Pressable>
   );
 
+  /**
+   * One gesture, one side.
+   *
+   * `activeOffsetX` only yields an activation offset on the reply side, so the
+   * opposite direction never even starts the pan: the bubble cannot be dragged
+   * the wrong way, cannot buzz and cannot reply. `failOffsetY` hands a mostly
+   * vertical drag straight back to the thread.
+   */
+  const replyGesture = Gesture.Pan()
+    .enabled(canReply)
+    .activeOffsetX(
+      side === 1
+        ? [-10_000, REPLY_SWIPE_SLOP]
+        : [-REPLY_SWIPE_SLOP, 10_000],
+    )
+    .failOffsetY([-REPLY_SWIPE_VERTICAL_SLOP, REPLY_SWIPE_VERTICAL_SLOP])
+    .onStart(() => {
+      // A horizontal drag is not a tap; drop any armed first tap so a drag
+      // followed by a tap cannot count as a double tap.
+      runOnJS(clearDoubleTap)();
+    })
+    .onUpdate((event) => {
+      const decision = replySwipeDecision(
+        event.translationX,
+        event.translationY,
+        REPLY_SWIPE_THRESHOLD,
+        direction,
+      );
+      if (decision === "arm" && !armedBuzzed.value) {
+        armedBuzzed.value = true;
+        runOnJS(tapLight)();
+      }
+      replyOffset.value = replySwipeOffset(
+        event.translationX,
+        event.translationY,
+        REPLY_SWIPE_THRESHOLD,
+        direction,
+      );
+    })
+    .onEnd((event) => {
+      const decision = replySwipeDecision(
+        event.translationX,
+        event.translationY,
+        REPLY_SWIPE_THRESHOLD,
+        direction,
+      );
+      // Release decides; the row always returns to rest either way.
+      if (decision === "arm") runOnJS(fireReply)();
+      replyOffset.value = reduced
+        ? 0
+        : withSpring(0, motion.spring.settle);
+    })
+    .onFinalize((_event, success) => {
+      // A cancelled pan never reached onEnd; put the row back either way.
+      if (!success) {
+        replyOffset.value = reduced ? 0 : withSpring(0, motion.spring.settle);
+      }
+      // Clear the arm latch so the next gesture can buzz again.
+      armedBuzzed.value = false;
+    });
+
+  const rowStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: replyOffset.value }],
+  }));
+
   return (
     <Animated.View
       entering={fresh && !reduced ? FRESH_BUBBLE_ENTRANCE : undefined}
     >
       <Animated.View style={appearStyle}>
-        <ReanimatedSwipeable
-          ref={swipeRef}
-          friction={2.2}
-          leftThreshold={56}
-          // A reply is a deliberate gesture: require ~24 px of horizontal
-          // travel before the swipe arms at all, so scrolling a long thread
-          // (or a slightly diagonal tap) no longer opens a reply.
-          dragOffsetFromLeft={24}
-          dragOffsetFromRight={-24}
-          overshootLeft={false}
-          enabled={canReply}
-          renderLeftActions={(progress) =>
-            canReply ? <ReplyAction progress={progress} /> : null
-          }
-          onSwipeableOpenStartDrag={() => {
-            // A horizontal drag is not a tap; drop any armed first tap so a
-            // drag followed by a tap cannot count as a double tap.
-            doubleTapRef.current.reset();
-          }}
-          onSwipeableWillOpen={() => {
-            if (!canReply) return;
-            tapLight();
-            onReply(message);
-            setTimeout(() => swipeRef.current?.close(), 120);
-          }}
-          containerStyle={styles.swipeContainer}
-        >
-          {body}
-        </ReanimatedSwipeable>
+        <GestureDetector gesture={replyGesture} touchAction="pan-y">
+          <View style={styles.swipeContainer}>
+            {canReply ? (
+              <View
+                style={[
+                  styles.swipeTrack,
+                  side === 1 ? styles.swipeTrackStart : styles.swipeTrackEnd,
+                ]}
+                pointerEvents="none"
+              >
+                <ReplyAction offset={replyOffset} side={side} />
+              </View>
+            ) : null}
+            <Animated.View style={rowStyle}>{body}</Animated.View>
+          </View>
+        </GestureDetector>
       </Animated.View>
     </Animated.View>
   );
 });
+
+/** The active mode's bubble box, resolved once for the style table below. */
+const frame = bubbleFrame(bubbleTokens, variant);
 
 const styles = StyleSheet.create({
   row: { paddingHorizontal: 12, paddingVertical: 1 },
@@ -616,7 +886,7 @@ const styles = StyleSheet.create({
   messageLine: {
     flexDirection: "row",
     alignItems: "flex-start",
-    maxWidth: "82%",
+    maxWidth: `${frame.maxWidthPercent}%`,
   },
   lineGroup: { maxWidth: "92%" },
   avatarGutter: { width: 28, marginRight: 8, marginTop: 1 },
@@ -625,17 +895,24 @@ const styles = StyleSheet.create({
   columnIn: { alignItems: "flex-start" },
   highlighted: {
     backgroundColor: colors.highlight,
-    borderRadius: bubble.radius,
+    borderRadius: variant["bubble.radius"],
   },
+  /**
+   * The measured box: padding and radius come from the mode's bubble tokens
+   * (`padX/padY/padBottom`, `bubbleRadius`) through the variant, so a mode that
+   * declares 10/6/6 actually draws 10/6/6. ppipac's defaults are byte-identical
+   * to the literals this table used to hold.
+   */
   bubble: {
-    paddingHorizontal: 11,
-    paddingVertical: 8,
-    borderRadius: bubble.radius,
+    paddingHorizontal: frame.paddingHorizontal,
+    paddingTop: frame.paddingTop,
+    paddingBottom: frame.paddingBottom,
+    borderRadius: frame.borderRadius,
     minWidth: 56,
     gap: 3,
   },
-  bubbleIn: { backgroundColor: colors.raised },
-  bubbleOut: { backgroundColor: bubbleTint },
+  bubbleIn: { backgroundColor: bubbleTokens.incomingColor },
+  bubbleOut: { backgroundColor: bubbleTokens.outgoingColor },
   // A chip hangs 12 pt over the bottom edge; lifting the time out of that band
   // keeps the two from ever touching, however narrow the bubble is.
   bubbleWithReactions: { paddingBottom: 16 },
@@ -665,25 +942,40 @@ const styles = StyleSheet.create({
   },
   missingMediaBody: { flexShrink: 1, gap: 1 },
   missingMediaTitle: { fontFamily: fonts.uiMedium },
-  tailIn: { borderBottomLeftRadius: bubble.tail },
-  tailOut: { borderBottomRightRadius: bubble.tail },
+  tailIn: { borderBottomLeftRadius: bubbleTokens.tailRadius },
+  tailOut: { borderBottomRightRadius: bubbleTokens.tailRadius },
   sender: {
     fontFamily: fonts.uiSemibold,
-    marginLeft: 11,
+    // Same gutter as the body, so the name sits on the text's left edge.
+    marginLeft: frame.paddingHorizontal,
     marginBottom: 2,
   },
   /** Message body reads on a tighter line box than the default reading style. */
-  text: { color: colors.text, lineHeight: 22 },
-  link: { textDecorationLine: "underline", lineHeight: 22 },
-  mention: { fontFamily: fonts.readingMedium, lineHeight: 22 },
+  text: { flexShrink: 1, lineHeight: frame.lineHeight },
+  link: {
+    textDecorationLine: "underline",
+    lineHeight: frame.lineHeight,
+  },
+  mention: {
+    fontFamily: fonts.readingMedium,
+    lineHeight: frame.lineHeight,
+  },
+  /**
+   * The text plus, when it fits, the time on the same line. `relative` is the
+   * anchor for the floating time row; `alignItems: flex-end` puts a shared-row
+   * time on the last line's baseline box.
+   */
+  textBlock: { position: "relative", flexDirection: "row", alignItems: "flex-end" },
   timeRow: {
     flexDirection: "row",
     alignItems: "center",
     alignSelf: "flex-end",
     gap: 4,
-    marginTop: 1,
-    paddingHorizontal: 2,
   },
+  /** Single text line: the bubble widens for the time instead of stacking it. */
+  timeRowOnLine: { marginStart: variant["meta.gutter"] },
+  /** Wrapped text: drawn in the empty corner right of the last line. */
+  timeRowFloating: { position: "absolute", right: 0, bottom: 0 },
   time: { fontVariant: ["tabular-nums"] },
   delivery: { marginLeft: 1 },
   failedDot: {
@@ -737,11 +1029,24 @@ const styles = StyleSheet.create({
   },
   systemRule: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: colors.rule },
   systemText: { textAlign: "center", color: colors.muted },
-  swipeContainer: { backgroundColor: colors.ground },
+  swipeContainer: { backgroundColor: bubbleTokens.wallColor, overflow: "hidden" },
+  // The cue sits under the bubble, aligned to the side the reply comes from.
+  swipeTrack: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+    left: 0,
+    right: 0,
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  swipeTrackStart: { justifyContent: "flex-start" },
+  swipeTrackEnd: { justifyContent: "flex-end" },
   swipeAction: {
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
     paddingLeft: 20,
   },
+  swipeActionRtl: { paddingLeft: 0, paddingRight: 20 },
 });

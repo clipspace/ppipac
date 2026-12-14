@@ -612,6 +612,25 @@ impl BridgeClient {
         .await
     }
 
+    /// Legacy WhatsApp session ballot (chats without a bridge account).
+    pub async fn vote(
+        &self,
+        user_id: Uuid,
+        remote_id: &str,
+        message_remote_id: &str,
+        option_ids: &[String],
+    ) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.session_path(user_id, "messages/vote"),
+            &VoteRequest {
+                remote_id,
+                message_remote_id,
+                option_ids,
+            },
+        )
+        .await
+    }
+
     pub async fn vote_account(
         &self,
         account_id: Uuid,

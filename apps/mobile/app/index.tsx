@@ -23,6 +23,14 @@ export default function Entry() {
   }
 
   if (auth.status === "restore_failed") {
+    /*
+     * A failed contact with the server is not a dead end: the vault, the
+     * session and the query cache are all local. "Continue offline" opens
+     * what the device already holds; the inbox and every open chat then carry
+     * a calm banner, and actions that need the server say so where they are
+     * attempted. It is only offered when a stored session exists — without
+     * one there is nothing cached to open.
+     */
     return (
       <Screen edges={["top", "bottom"]}>
         <View style={styles.wrap}>
@@ -43,8 +51,17 @@ export default function Entry() {
             <Notice tone="plain">
               Cached chats stay. Messages stay hidden until unlocked.
             </Notice>
+            {auth.hasStoredSession ? (
+              <Button
+                variant="signal"
+                onPress={auth.continueOffline}
+                accessibilityLabel="Open the app offline with the cached conversations"
+              >
+                Continue offline
+              </Button>
+            ) : null}
             <Button
-              variant="signal"
+              variant={auth.hasStoredSession ? "outline" : "signal"}
               onPress={() => void auth.retryRestore()}
               accessibilityLabel="Try reaching the server again"
             >

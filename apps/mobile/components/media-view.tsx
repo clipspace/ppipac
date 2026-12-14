@@ -1,6 +1,7 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  AccessibilityInfo,
   ActivityIndicator,
   Alert,
   Linking,
@@ -12,6 +13,7 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { Image } from "expo-image";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 import * as Sharing from "expo-sharing";
 import Animated, {
   runOnJS,
@@ -20,6 +22,7 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { BetaMessage } from "@/lib/types";
 import { ephemeralLabel } from "@/lib/beta";
@@ -27,7 +30,11 @@ import {
   downloadMedia,
   fetchMediaObjectUrl,
   imageSource,
+  savePhotoFile,
+  shareFile,
 } from "@/lib/media";
+import { canSave, canShare } from "@/lib/media-actions";
+import { mediaPreview, needsReveal } from "@/lib/media-preview";
 import {
   formatBytes,
   formatDuration,
@@ -36,11 +43,19 @@ import {
 } from "@/lib/format";
 import { colors, fonts } from "@/lib/theme";
 import { motion } from "@/lib/motion";
+import { usePreferences } from "@/lib/use-preferences";
 import { AppText } from "./ui/app-text";
 import { IconButton, TextButton } from "./ui/button";
 import { Icon, type IconName } from "./ui/icons";
+import { PhotoAction } from "./ui/photo-action";
 import { ProgressBar } from "./ui/progress-bar";
+import { ZoomableImage } from "./ui/zoomable-image";
 import { VoiceNote } from "./voice-note";
+
+/** How long the photo's chrome stays before the picture is left alone. */
+const CHROME_VISIBLE_MS = 4000;
+/** A save confirmation is an aside, not a dialog. */
+const NOTICE_MS = 2600;
 
 function kindIcon(kind: BetaMessage["kind"]): IconName {
   switch (kind) {
@@ -83,6 +98,72 @@ export function MediaView({
   const reduced = useReducedMotion();
   const [viewerMounted, setViewerMounted] = useState(false);
   const viewer = useSharedValue(0);
+  /** The one-time view was already reported for this mount. */
+  const recordedView = useRef(false);
+  const insets = useSafeAreaInsets();
+
+  /*
+   * The viewer's chrome (title, close, save, share) fades out after a few
+   * seconds so the photo is not framed by buttons, and a tap brings it back.
+   * None of this touches the zoom: the fade is one timing per toggle.
+   */
+  const [chrome, setChrome] = useState(true);
+  const [screenReader, setScreenReader] = useState(false);
+  const [exporting, setExporting] = useState<{
+    action: "save" | "share";
+    progress: number;
+  } | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const chromeOpacity = useSharedValue(1);
+
+  const chromeVisible =
+    chrome || Boolean(exporting) || Boolean(exportError) || Boolean(notice);
+
+  useEffect(() => {
+    let active = true;
+    void AccessibilityInfo.isScreenReaderEnabled().then((enabled) => {
+      if (active) setScreenReader(enabled);
+    });
+    const subscription = AccessibilityInfo.addEventListener(
+      "screenReaderChanged",
+      setScreenReader,
+    );
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  }, []);
+
+  // Nothing auto-hides under a screen reader: a magnifier user cannot "tap the
+  // photo to bring the buttons back" reliably.
+  useEffect(() => {
+    if (!fullOpen || screenReader || !chromeVisible) return;
+    const timer = setTimeout(() => setChrome(false), CHROME_VISIBLE_MS);
+    return () => clearTimeout(timer);
+  }, [chromeVisible, fullOpen, screenReader]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  useEffect(() => {
+    const target = chromeVisible ? 1 : 0;
+    chromeOpacity.value = reduced
+      ? target
+      : withTiming(target, {
+          duration: motion.duration.quick,
+          easing: motion.easing.out,
+        });
+  }, [chromeOpacity, chromeVisible, reduced]);
+
+  const chromeStyle = useAnimatedStyle(() => ({
+    opacity: chromeOpacity.value,
+  }));
+
+  const toggleChrome = () => setChrome((visible) => !visible);
 
   // Open in place: the backdrop and the photo settle together. `viewerMounted`
   // keeps the modal alive for the exit so closing is a fade, not a cut.
@@ -121,9 +202,35 @@ export function MediaView({
 
   const alreadyViewed = Boolean(message.viewed_at);
   const revealed = message.deleted && Boolean(message.text || message.media);
-  const waitingToOpen = Boolean(message.view_once) && !alreadyViewed && !opened;
-  const consumed =
-    Boolean(message.view_once) && (alreadyViewed || opened) && !revealed;
+  const viewOnce = Boolean(message.view_once);
+  // "Keep opened view-once media" turns a spent view into the archived copy
+  // instead of the placeholder, exactly like the reveal action does.
+  const keepViewOnce = usePreferences()["archive.keep_view_once"] !== false;
+  const previewState = mediaPreview({
+    viewOnce,
+    viewed: alreadyViewed,
+    opened,
+    revealed,
+    keepViewOnce,
+    thumbnailAvailable: Boolean(media?.thumbnail_available),
+  });
+  const blurred = previewState === "blurred";
+  const consumed = previewState === "consumed";
+  /** The archived copy is reachable: an explicit reveal, or the keep pref. */
+  const revealArchived = needsReveal({
+    viewOnce,
+    viewed: alreadyViewed,
+    opened,
+    revealed,
+    keepViewOnce,
+  });
+  /**
+   * This request is the deliberate tap that spends the one view. It stays a
+   * commit after the local `viewed_at` patch, because the bytes are fetched
+   * once and the server records the view from that same request.
+   */
+  const commitsView = viewOnce && (opened || !alreadyViewed);
+  const waitingToOpen = viewOnce && !alreadyViewed && !opened;
 
   useEffect(() => {
     setOpened(false);
@@ -134,7 +241,21 @@ export function MediaView({
     setPreferFull(false);
     setImageState("loading");
     setImageRetry(0);
+    setExporting(null);
+    setExportError(null);
+    setNotice(null);
+    setChrome(true);
+    recordedView.current = false;
   }, [message.id]);
+
+  // Every open starts with the chrome on and the photo whole; the zoom itself
+  // lives inside `ZoomableImage` and resets with the modal.
+  useEffect(() => {
+    if (!fullOpen) return;
+    setChrome(true);
+    setExportError(null);
+    setNotice(null);
+  }, [fullOpen]);
 
   // The server renders a poster frame for videos, so a video reads inline
   // exactly like a photo; tapping it hands the file to the system player.
@@ -145,20 +266,30 @@ export function MediaView({
       media.kind === "video");
   const posterIsVideo = media?.kind === "video";
   const isSticker = media?.kind === "sticker";
-  const useThumb = Boolean(media?.thumbnail_available) && !waitingToOpen;
-  /** A broken thumbnail falls back to the full file before giving up. */
+  const useThumb =
+    Boolean(media?.thumbnail_available) &&
+    (previewState === "blurred" || previewState === "normal");
+  /** A broken thumbnail falls back to the full file before giving up — but a
+   * view-once preview never escalates: only the thumbnail may be requested
+   * before the view is spent. */
+  const mayFallBackToFull = previewState === "normal" && !viewOnce;
   const thumbMode = useThumb && !preferFull;
   // Stickers get no JPEG thumbnail (that would flatten their transparency),
-  // so the webp itself is the preview.
-  const canPreview = Boolean(thumbSource) && (useThumb || isSticker);
+  // so the webp itself is the preview — but only for ordinary stickers, never
+  // for a view-once message that has not been opened.
+  const canPreview =
+    Boolean(thumbSource) &&
+    (useThumb || (isSticker && previewState === "normal"));
 
   useEffect(() => {
-    if (Platform.OS !== "web" || !media || !thumbSource || waitingToOpen) return;
+    if (Platform.OS !== "web" || !media || !thumbSource) return;
+    if (previewState !== "blurred" && previewState !== "normal") return;
     let active = true;
     let objectUrl: string | null = null;
     void fetchMediaObjectUrl(media.id, {
       thumbnail: thumbMode,
-      ...(message.deleted ? { reveal: true } : {}),
+      ...(thumbMode && revealArchived ? { reveal: true } : {}),
+      ...(!thumbMode ? { reveal: revealArchived, open: commitsView } : {}),
     })
       .then((uri) => {
         objectUrl = uri;
@@ -169,7 +300,7 @@ export function MediaView({
       })
       .catch(() => {
         if (!active) return;
-        if (thumbMode) {
+        if (thumbMode && mayFallBackToFull) {
           // The poster is missing or corrupt; the full photo usually is not.
           setImageState("loading-full");
           setPreferFull(true);
@@ -182,12 +313,15 @@ export function MediaView({
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [
+    commitsView,
     imageRetry,
     media,
     message.deleted,
+    mayFallBackToFull,
+    previewState,
+    revealArchived,
     thumbMode,
     thumbSource,
-    waitingToOpen,
   ]);
 
   useEffect(() => {
@@ -195,11 +329,16 @@ export function MediaView({
     let active = true;
     let objectUrl: string | null = null;
     void fetchMediaObjectUrl(media.id, {
-      ...(message.deleted ? { reveal: true } : {}),
+      reveal: revealArchived,
+      open: commitsView,
     })
       .then((uri) => {
         objectUrl = uri;
-        if (active) setFullUri(uri);
+        if (active) {
+          setFullUri(uri);
+          // The bytes are here: the one view is spent.
+          recordView();
+        }
       })
       .catch((cause: unknown) => {
         if (active) {
@@ -210,9 +349,25 @@ export function MediaView({
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [fullOpen, media, message.deleted, thumbSource]);
+  }, [commitsView, fullOpen, media, revealArchived, thumbSource]);
 
   if (!media) return null;
+
+  // Save and Share are gated by the same rule: nothing is exportable before a
+  // view-once view is spent, and nothing after it unless the archived copy is
+  // kept. `hasMedia` is true because of the guard above.
+  const exportInput = {
+    hasMedia: true,
+    kind: media.kind,
+    viewOnce,
+    viewed: alreadyViewed,
+    opened,
+    revealed,
+    deleted: message.deleted,
+    keepViewOnce,
+  };
+  const saveAllowed = canSave(exportInput);
+  const shareAllowed = canShare(exportInput);
 
   // Media bleeds to the bubble edge: the bubble leaves a 4 pt inset, and the
   // column caps at 82% of the screen. Clamp the aspect so one tall photo cannot
@@ -229,10 +384,19 @@ export function MediaView({
   const boxHeight = media.kind === "sticker" ? stickerSize : height;
 
   function markOpened() {
+    // Local only. The viewed receipt is sent once the media request has
+    // actually been served: reporting it first would make the server answer
+    // 410 to the very fetch that spends the view.
     if (message.view_once && !alreadyViewed && !opened) {
       setOpened(true);
-      void onViewed(message);
     }
+  }
+
+  /** The bytes were served, so the one view is spent. */
+  function recordView() {
+    if (!viewOnce || alreadyViewed || recordedView.current) return;
+    recordedView.current = true;
+    void onViewed(message);
   }
 
   function openImage() {
@@ -249,9 +413,11 @@ export function MediaView({
       try {
         markOpened();
         const uri = await downloadMedia(media!, {
-          reveal: message.deleted,
+          reveal: revealArchived,
+          open: commitsView,
           onProgress: setDownloadProgress,
         });
+        recordView();
         if (Platform.OS !== "web" && (await Sharing.isAvailableAsync())) {
           await Sharing.shareAsync(uri, { mimeType: media!.mime_type });
         } else {
@@ -295,11 +461,126 @@ export function MediaView({
     setImageRetry((count) => count + 1);
   }
 
+  /**
+   * Save or share the photo at full size.
+   *
+   * The bytes come from the same route the viewer uses — with `reveal=1` when
+   * the archived copy is the only copy — but never with `open=1`: exporting
+   * must not spend a second view-once view.
+   */
+  async function exportPhoto(action: "save" | "share") {
+    if (exporting) return;
+    setExportError(null);
+    setNotice(null);
+    setExporting({ action, progress: 0 });
+    try {
+      const uri = await downloadMedia(media!, {
+        reveal: revealArchived,
+        onProgress: (fraction) =>
+          setExporting((current) =>
+            current ? { ...current, progress: fraction } : current,
+          ),
+      });
+      if (action === "save") {
+        const outcome = await savePhotoFile(uri, {
+          dialogTitle: "Save photo",
+          mimeType: media!.mime_type,
+        });
+        if (outcome === "gallery") setNotice("Saved to Photos");
+        else if (outcome === "opened")
+          setNotice("The photo opened in a new tab — save it from there.");
+      } else {
+        await shareFile(uri, {
+          dialogTitle: "Share photo",
+          mimeType: media!.mime_type,
+        });
+      }
+    } catch (cause) {
+      setExportError(
+        cause instanceof Error && cause.message
+          ? cause.message
+          : action === "save"
+            ? "The photo could not be saved."
+            : "The photo could not be shared.",
+      );
+    } finally {
+      setExporting(null);
+    }
+  }
+
   const label = mediaKindLabel(media.kind);
 
   return (
     <>
-      {waitingToOpen ? (
+      {consumed ? (
+        <View style={styles.once}>
+          <Icon name="eye" size={18} color={colors.muted} />
+          <AppText variant="body" color={colors.muted} style={styles.onceTitle}>
+            Opened
+          </AppText>
+          <AppText variant="micro">Archived on your server</AppText>
+        </View>
+      ) : blurred && canPreview && imageState !== "error" ? (
+        <Pressable
+          onPress={openPoster}
+          accessibilityRole="button"
+          accessibilityLabel={`View-once ${label.toLowerCase()} from ${senderLabel}, ${formatBytes(media.size_bytes)}. Tap to open it once.`}
+          accessibilityHint={
+            posterIsVideo ? "Plays the video once" : "Opens the photo once"
+          }
+          style={({ pressed }) => [pressed ? { opacity: 0.9 } : null]}
+        >
+          <Image
+            key={`${media.id}:blur:${imageRetry}`}
+            source={
+              Platform.OS === "web"
+                ? thumbUri
+                  ? { uri: thumbUri }
+                  : undefined
+                : imageSource(media.id, { thumbnail: true })
+            }
+            style={[
+              styles.image,
+              { width: boxWidth, height: boxHeight },
+            ]}
+            contentFit="cover"
+            // The preview is the bounded thumbnail, blurred past legibility:
+            // the photo only becomes readable once the view is spent.
+            blurRadius={22}
+            transition={120}
+            // Do not persist an unopened view-once preview to disk.
+            cachePolicy={imageRetry > 0 ? "none" : "memory"}
+            onLoadStart={() => setImageState("loading")}
+            onLoad={() => setImageState("loaded")}
+            onError={() => setImageState("error")}
+            accessibilityIgnoresInvertColors
+          />
+          {imageState !== "loaded" ? (
+            <View style={styles.loading} pointerEvents="none">
+              <ActivityIndicator size="small" color={colors.text} />
+            </View>
+          ) : null}
+          <View style={styles.blurOverlay} pointerEvents="none">
+            <View style={styles.blurBadge}>
+              <Icon
+                name={posterIsVideo ? "play" : "eye"}
+                size={22}
+                color={colors.ground}
+              />
+            </View>
+            <AppText variant="micro" color={colors.text}>
+              Tap to view once
+            </AppText>
+          </View>
+          <View style={styles.durationPill}>
+            <AppText variant="micro" color={colors.text}>
+              {posterIsVideo && media.duration_ms
+                ? `${formatDuration(media.duration_ms)} · ${formatBytes(media.size_bytes)}`
+                : formatBytes(media.size_bytes)}
+            </AppText>
+          </View>
+        </Pressable>
+      ) : waitingToOpen ? (
         <Pressable
           onPress={() => {
             if (thumbSource && !posterIsVideo) openImage();
@@ -318,14 +599,6 @@ export function MediaView({
           </AppText>
           <AppText variant="micro">Tap to open</AppText>
         </Pressable>
-      ) : consumed ? (
-        <View style={styles.once}>
-          <Icon name="eye" size={18} color={colors.muted} />
-          <AppText variant="body" color={colors.muted} style={styles.onceTitle}>
-            Opened
-          </AppText>
-          <AppText variant="micro">Archived on your server</AppText>
-        </View>
       ) : thumbSource && canPreview ? (
         imageState === "error" ? (
           <Pressable
@@ -363,7 +636,7 @@ export function MediaView({
                     : undefined
                   : imageSource(media.id, {
                       thumbnail: thumbMode,
-                      reveal: message.deleted,
+                      reveal: revealArchived,
                     })
               }
               style={[
@@ -379,7 +652,7 @@ export function MediaView({
               }
               onLoad={() => setImageState("loaded")}
               onError={() => {
-                if (thumbMode) {
+                if (thumbMode && mayFallBackToFull) {
                   // Thumbnails are derived files; if one is missing, the full
                   // upload is often still readable.
                   setImageState("loading-full");
@@ -482,49 +755,145 @@ export function MediaView({
           statusBarTranslucent
           presentationStyle="overFullScreen"
         >
-          <Animated.View style={[styles.modal, viewerStyle]}>
-            <Animated.View style={[styles.viewerContent, viewerContentStyle]}>
-              <View style={styles.modalBar}>
-                <View style={styles.modalTitle}>
-                  <AppText variant="body" color={colors.text}>
-                    {label}
-                  </AppText>
-                  <AppText variant="micro" numberOfLines={1}>
-                    {senderLabel} · {formatFullTimestamp(message.timestamp)}
-                  </AppText>
+          {/*
+            A modal is its own native view hierarchy; the app root's gesture
+            handler does not reach inside it, so the pinch would never fire.
+          */}
+          <GestureHandlerRootView style={styles.modalRoot}>
+            <Animated.View style={[styles.modal, viewerStyle]}>
+              <Animated.View style={[styles.viewerContent, viewerContentStyle]}>
+                <View style={styles.modalImageWrap}>
+                  <ZoomableImage
+                    source={
+                      Platform.OS === "web"
+                        ? fullUri
+                          ? { uri: fullUri }
+                          : undefined
+                        : imageSource(media.id, {
+                            reveal: revealArchived,
+                            open: commitsView,
+                          })
+                    }
+                    imageSize={
+                      media.width && media.height
+                        ? { width: media.width, height: media.height }
+                        : null
+                    }
+                    resetKey={message.id}
+                    accessibilityLabel={`${label} from ${senderLabel}`}
+                    accessibilityHint="Pinch or double-tap to zoom. Drag with one finger while zoomed. Tap to show the buttons."
+                    // An opened view-once image is never persisted to disk.
+                    cachePolicy={viewOnce ? "memory" : "memory-disk"}
+                    onLoad={() => recordView()}
+                    onError={() => setError("The media could not be loaded.")}
+                    onTap={toggleChrome}
+                    onZoomedTap={toggleChrome}
+                    onZoomChange={(next) => setChrome(!next)}
+                  />
                 </View>
-                <IconButton
-                  icon="close"
-                  label="Close photo"
-                  color={colors.text}
-                  onPress={() => setFullOpen(false)}
-                />
-              </View>
-              <View style={styles.modalImageWrap}>
-                <Image
-                  source={
-                    Platform.OS === "web"
-                      ? fullUri
-                        ? { uri: fullUri }
-                        : undefined
-                      : imageSource(media.id, { reveal: message.deleted })
+
+                <Animated.View
+                  style={[styles.modalBar, chromeStyle]}
+                  pointerEvents={chromeVisible ? "auto" : "none"}
+                  accessibilityElementsHidden={!chromeVisible}
+                  importantForAccessibility={
+                    chromeVisible ? "auto" : "no-hide-descendants"
                   }
-                  style={styles.fullImage}
-                  contentFit="contain"
-                  transition={140}
-                  cachePolicy="memory-disk"
-                  onError={() => setError("The media could not be loaded.")}
-                  accessibilityLabel={`${label} from ${senderLabel}`}
-                />
-              </View>
-              <AppText variant="micro" style={styles.modalFooter}>
-                {formatBytes(media.size_bytes)}
-                {media.width && media.height
-                  ? ` · ${media.width} × ${media.height}`
-                  : ""}
-              </AppText>
+                >
+                  <View style={styles.modalTitle}>
+                    <AppText variant="body" color={colors.text}>
+                      {label}
+                    </AppText>
+                    <AppText variant="micro" numberOfLines={1}>
+                      {senderLabel} · {formatFullTimestamp(message.timestamp)}
+                    </AppText>
+                  </View>
+                  <IconButton
+                    icon="close"
+                    label="Close photo"
+                    color={colors.text}
+                    onPress={() => setFullOpen(false)}
+                  />
+                </Animated.View>
+
+                <Animated.View
+                  style={[
+                    styles.actionBar,
+                    { paddingBottom: 12 + insets.bottom },
+                    chromeStyle,
+                  ]}
+                  pointerEvents={chromeVisible ? "auto" : "none"}
+                  accessibilityElementsHidden={!chromeVisible}
+                  importantForAccessibility={
+                    chromeVisible ? "auto" : "no-hide-descendants"
+                  }
+                >
+                  {exportError ? (
+                    <AppText variant="micro" color={colors.danger}>
+                      {exportError}
+                    </AppText>
+                  ) : null}
+
+                  {exporting ? (
+                    <View style={styles.exportProgress}>
+                      <AppText variant="micro" color={colors.text}>
+                        {exporting.action === "save" ? "Saving" : "Preparing"} photo ·{" "}
+                        {Math.round(exporting.progress * 100)}%
+                      </AppText>
+                      <ProgressBar
+                        value={exporting.progress}
+                        height={3}
+                        live={exporting.progress === 0}
+                        label="Downloading the photo"
+                      />
+                    </View>
+                  ) : null}
+
+                  {notice ? (
+                    <AppText variant="micro" color={colors.accent}>
+                      {notice}
+                    </AppText>
+                  ) : null}
+
+                  <View style={styles.actionRow}>
+                    {saveAllowed ? (
+                      <PhotoAction
+                        icon="download"
+                        label="Save photo"
+                        text="Save"
+                        hint="Saves the photo to your gallery, or opens the system save sheet when this build has no gallery access."
+                        busy={exporting?.action === "save"}
+                        disabled={Boolean(exporting)}
+                        onPress={() => void exportPhoto("save")}
+                      />
+                    ) : null}
+                    {shareAllowed ? (
+                      <PhotoAction
+                        icon="share"
+                        label="Share photo"
+                        text="Share"
+                        hint="Opens the system share sheet"
+                        busy={exporting?.action === "share"}
+                        disabled={Boolean(exporting)}
+                        onPress={() => void exportPhoto("share")}
+                      />
+                    ) : null}
+                    <View style={styles.actionMeta}>
+                      <AppText variant="micro" numberOfLines={1}>
+                        {formatBytes(media.size_bytes)}
+                        {media.width && media.height
+                          ? ` · ${media.width} × ${media.height}`
+                          : ""}
+                      </AppText>
+                      <AppText variant="micro" numberOfLines={1}>
+                        Pinch or double-tap to zoom
+                      </AppText>
+                    </View>
+                  </View>
+                </Animated.View>
+              </Animated.View>
             </Animated.View>
-          </Animated.View>
+          </GestureHandlerRootView>
         </Modal>
       ) : null}
     </>
@@ -597,6 +966,27 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  // The unopened view-once preview: a blurred frame with one obvious action.
+  blurOverlay: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    borderRadius: 14,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    backgroundColor: "rgba(0,0,0,0.18)",
+  },
+  blurBadge: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: colors.tintSolid,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   file: {
     flexDirection: "row",
     alignItems: "center",
@@ -624,22 +1014,41 @@ const styles = StyleSheet.create({
     bottom: 0,
   },
   modal: { flex: 1, backgroundColor: colors.sunk, paddingTop: 44 },
+  modalRoot: { flex: 1 },
   viewerContent: { flex: 1 },
+  // The bars float over the photo so hiding the chrome really does leave the
+  // whole frame to the picture.
   modalBar: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     paddingHorizontal: 16,
-    paddingBottom: 8,
+    paddingTop: 4,
+    paddingBottom: 10,
     gap: 12,
+    backgroundColor: colors.scrim,
   },
   modalTitle: { flex: 1, gap: 2 },
   modalImageWrap: {
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    padding: 8,
   },
-  fullImage: { width: "100%", height: "100%" },
-  modalFooter: { paddingHorizontal: 20, paddingVertical: 14, textAlign: "center" },
+  actionBar: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    gap: 8,
+    backgroundColor: colors.scrim,
+  },
+  actionRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  actionMeta: { flex: 1, minWidth: 0, alignItems: "flex-end", gap: 2 },
+  exportProgress: { gap: 6 },
 });

@@ -194,6 +194,8 @@ export const pt: Record<TranslationKey, string> = {
 
   "composer.writeMessage": "Escreva uma mensagem",
   "composer.caption": "Adicionar legenda",
+  "compose.open": "Abrir o menu de ações",
+  "compose.close": "Fechar o menu de ações",
   "composer.editMessage": "Editar a mensagem",
   "composer.messageText": "Texto da mensagem",
   "composer.editMessageText": "Editar o texto da mensagem",

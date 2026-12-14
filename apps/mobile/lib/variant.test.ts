@@ -1,0 +1,206 @@
+//Co-created by ai DeepSeek V4.1 Flash 1017
+import { describe, expect, it, vi } from "vitest";
+
+/** `appearance.ts` reads the native file system at import; keep it inert. */
+vi.mock("expo-file-system", () => ({
+  Paths: { document: "/documents" },
+  File: class {
+    constructor(_directory: string, _name: string) {}
+    get exists() {
+      return false;
+    }
+    textSync() {
+      throw new Error("missing");
+    }
+    writeSync() {}
+  },
+}));
+vi.mock("expo-updates", () => ({ reloadAsync: () => Promise.resolve() }));
+
+import { appearanceById, type BubbleTokens } from "./appearance";
+import {
+  MODE_VARIANTS,
+  VARIANT_DEFAULTS,
+  VARIANT_KEYS,
+  variantFor,
+  type Variant,
+} from "./variant";
+import { bubbleFrame, MEASURED_READ_TICK, rowFrame, tickInk } from "./variant-style";
+
+/** The bubble geometry a mode declares, as the resolver receives it. */
+function geometry(id: "ppipac" | "beeper" | "instagram" | "whatsapp") {
+  const { bubble } = appearanceById(id);
+  return bubble;
+}
+
+/** `VARIANT_DEFAULTS` must name every key once; a rename then fails here. */
+const COVERAGE: Record<keyof Variant, true> = {
+  "bubble.radius": true,
+  "bubble.maxWidthPct": true,
+  "bubble.padding": true,
+  "bubble.tail": true,
+  "bubble.lineHeight": true,
+  "meta.inline": true,
+  "meta.gutter": true,
+  "meta.tickColor": true,
+  "row.height": true,
+  "row.avatar": true,
+  "row.inset": true,
+  "row.unread": true,
+  "row.divider": true,
+  "row.nameSize": true,
+  "row.previewSize": true,
+  "row.timeSize": true,
+  "row.unreadTime": true,
+  "row.senderPrefix": true,
+  "header.kind": true,
+  "chip.height": true,
+  "chip.gap": true,
+  "composer.shape": true,
+  "composer.pillHeight": true,
+  "composer.actionSize": true,
+  "composer.lineHeight": true,
+  "settings.rows": true,
+};
+
+describe("variant coverage", () => {
+  it("declares every key exactly once", () => {
+    expect(Object.keys(COVERAGE).sort()).toEqual([...VARIANT_KEYS].sort());
+  });
+
+  it("declares a variant for every mode, ppipac included", () => {
+    expect(Object.keys(MODE_VARIANTS).sort()).toEqual([
+      "beeper",
+      "instagram",
+      "ppipac",
+      "whatsapp",
+    ]);
+  });
+});
+
+describe("ppipac defaults are today's pixels", () => {
+  it("resolves ppipac to the defaults", () => {
+    expect(variantFor("ppipac", geometry("ppipac"))).toEqual(VARIANT_DEFAULTS);
+  });
+
+  it("keeps the inbox row on its 68 pt pitch", () => {
+    const frame = rowFrame(variantFor("ppipac", geometry("ppipac")));
+    expect(frame).toMatchObject({
+      minHeight: 68,
+      paddingVertical: 12,
+      inset: 16,
+      avatar: 44,
+      badge: 21,
+      nameSize: 16,
+      previewSize: 13.5,
+      timeSize: 11,
+    });
+    // 18 pt snippet box, 21 pt name box, 15.4 pt time box: the ratios the
+    // style table used to hardcode.
+    expect(frame.nameLineHeight).toBeCloseTo(21, 5);
+    expect(frame.previewLineHeight).toBeCloseTo(18, 5);
+    expect(frame.timeLineHeight).toBeCloseTo(15.4, 5);
+  });
+
+  it("keeps the bubble on its measured box", () => {
+    const frame = bubbleFrame(geometry("ppipac"), variantFor("ppipac", geometry("ppipac")));
+    expect(frame).toEqual({
+      paddingHorizontal: 11,
+      paddingTop: 8,
+      paddingBottom: 10,
+      borderRadius: 16,
+      maxWidthPercent: 82,
+      lineHeight: 22,
+    });
+  });
+
+  it("falls back to the defaults for an unknown mode", () => {
+    expect(variantFor("nope", geometry("ppipac"))).toEqual(VARIANT_DEFAULTS);
+  });
+});
+
+describe("whatsapp changes shape, not just paint", () => {
+  const tokens = geometry("whatsapp");
+  const variant = variantFor("whatsapp", tokens);
+
+  it("takes the bubble box from its own tokens", () => {
+    expect(bubbleFrame(tokens, variant)).toEqual({
+      paddingHorizontal: 10,
+      paddingTop: 6,
+      paddingBottom: 6,
+      borderRadius: 10,
+      maxWidthPercent: 79,
+      lineHeight: 20,
+    });
+    expect(variant["bubble.tail"]).toBe("none");
+  });
+
+  it("gives the inbox a 77 pt row with a 49 pt avatar", () => {
+    expect(rowFrame(variant)).toMatchObject({
+      minHeight: 77,
+      paddingVertical: 14,
+      inset: 14,
+      avatar: 49,
+      badge: 20,
+      nameSize: 17,
+      previewSize: 14,
+      timeSize: 12,
+    });
+  });
+
+  it("swaps the search field for a title header and shrinks the chips", () => {
+    expect(variant["header.kind"]).toBe("title");
+    expect(variant["row.inset"]).toBe(14);
+    expect(variant["chip.height"]).toBe(32);
+    expect(variant["chip.gap"]).toBe(10);
+    expect(variant["row.divider"]).toBe(false);
+  });
+
+  it("raises the composer to 48 dp and tightens its line box", () => {
+    expect(variant["composer.pillHeight"]).toBe(48);
+    expect(variant["composer.actionSize"]).toBe(48);
+    expect(variant["composer.lineHeight"]).toBe(20);
+  });
+
+  it("uses the measured receipt blue and an 11 pt gutter", () => {
+    expect(variant["meta.tickColor"]).toBe("read");
+    expect(tickInk(variant, "#21C063")).toBe(MEASURED_READ_TICK);
+    expect(MEASURED_READ_TICK).toBe("#53BDEB");
+    expect(variant["meta.gutter"]).toBeGreaterThan(VARIANT_DEFAULTS["meta.gutter"]);
+  });
+
+  it("marks unread rows and group senders", () => {
+    expect(variant["row.unreadTime"]).toBe(true);
+    expect(variant["row.senderPrefix"]).toBe(true);
+  });
+
+  it("leaves the other modes on the defaults and their own bubble box", () => {
+    for (const id of ["beeper", "instagram"] as const) {
+      expect(variantFor(id, geometry(id)), id).toEqual({
+        ...VARIANT_DEFAULTS,
+        // Their 18 pt corner always came from the bubble token; everything
+        // else about them is the default.
+        "bubble.radius": 18,
+      });
+    }
+  });
+});
+
+describe("resolver contract", () => {
+  const stacked: BubbleTokens = { ...geometry("ppipac"), timestamp: "stacked" };
+
+  it("derives inline metadata from the bubble token", () => {
+    expect(variantFor("ppipac", geometry("ppipac"))["meta.inline"]).toBe(true);
+    expect(variantFor("whatsapp", geometry("whatsapp"))["meta.inline"]).toBe(true);
+    expect(variantFor("ppipac", stacked)["meta.inline"]).toBe(false);
+  });
+
+  it("lets the token geometry win over a stale mode value", () => {
+    const variant = variantFor("whatsapp", { ...geometry("whatsapp"), bubbleRadius: 12 });
+    expect(variant["bubble.radius"]).toBe(12);
+  });
+
+  it("keeps the accent tick for the modes that declare it", () => {
+    expect(tickInk(variantFor("ppipac", geometry("ppipac")), "#D9A441")).toBe("#D9A441");
+  });
+});

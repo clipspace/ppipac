@@ -720,8 +720,9 @@ impl Source {
     ///
     /// Only WhatsApp: the linked device *is* the account owner's own client, so
     /// its ballot is a real vote from them. Every other source is a bot with no
-    /// vote endpoint. Even on WhatsApp the poll must belong to a paired account;
-    /// `vote_message` checks that before trusting this flag.
+    /// vote endpoint. Even on WhatsApp `vote_message` only trusts this flag when
+    /// the poll is reachable through the paired account or the legacy bridge
+    /// session that owns the chat.
     #[must_use]
     pub const fn supports_bot_voting(self) -> bool {
         matches!(self, Self::Whatsapp)

@@ -127,6 +127,10 @@ interface SessionInternals {
     contacts: never[];
     messages: WAMessage[];
   }): Promise<void>;
+  handleMessagesUpsert(event: {
+    messages: WAMessage[];
+    type: "append" | "notify";
+  }): Promise<void>;
 }
 
 /** Install a fake socket and a poll whose creation message the bridge cached. */
@@ -434,6 +438,138 @@ describe("native poll voting", () => {
     expect(pollEvent?.data.message.poll?.counts_partial).toBe(true);
     expect(pollEvent?.data.message.poll?.anonymous).toBe(true);
   });
+
+  it("takes the vote back when the empty ballot is relayed", async () => {
+    const { session, events } = makeSession();
+    const { state, sock } = seedPoll(session);
+
+    await session.vote({
+      remote_id: GROUP,
+      message_remote_id: POLL_ID,
+      option_ids: ["opt-2"],
+    });
+    await session.vote({
+      remote_id: GROUP,
+      message_remote_id: POLL_ID,
+      option_ids: [],
+    });
+
+    expect(sock.calls).toHaveLength(2);
+    // WhatsApp takes a vote back with a ballot that selects nothing.
+    const removed = decryptPollVote(sock.calls[1]!.message.pollUpdateMessage!.vote!, {
+      pollEncKey: state.encKey!,
+      pollCreatorJid: CREATOR,
+      pollMsgId: POLL_ID,
+      voterJid: ME,
+    });
+    expect(removed.selectedOptions).toHaveLength(0);
+    expect(state.ballots.has(ME)).toBe(false);
+    const updates = events.filter(
+      (event): event is EventEnvelope<"poll_update"> =>
+        event.type === "poll_update",
+    );
+    expect(updates.at(-1)?.data.poll.totals).toEqual([
+      { option_id: "opt-1", count: 0 },
+      { option_id: "opt-2", count: 0 },
+    ]);
+  });
+
+  it("moves the vote by relaying the new full selection", async () => {
+    const { session } = makeSession();
+    const { state, sock } = seedPoll(session);
+
+    await session.vote({
+      remote_id: GROUP,
+      message_remote_id: POLL_ID,
+      option_ids: ["opt-1"],
+    });
+    await session.vote({
+      remote_id: GROUP,
+      message_remote_id: POLL_ID,
+      option_ids: ["opt-2"],
+    });
+
+    const moved = decryptPollVote(sock.calls[1]!.message.pollUpdateMessage!.vote!, {
+      pollEncKey: state.encKey!,
+      pollCreatorJid: CREATOR,
+      pollMsgId: POLL_ID,
+      voterJid: ME,
+    });
+    expect(
+      moved.selectedOptions.map((hash) => Buffer.from(hash).toString("hex")),
+    ).toEqual([optionHash("Sushi")]);
+  });
+
+  it("recovers a poll's message secret from an incoming ballot", async () => {
+    // A poll imported from history can arrive without its secret. WA Web
+    // repeats the secret on the ballot envelope, so the vote is still readable
+    // and every ballot after it is too.
+    const { session } = makeSession();
+    const { state } = seedPoll(session, { encKey: null });
+    const secret = new Uint8Array(createHash("sha256").update("recovered").digest());
+    const voter = "15550004444@s.whatsapp.net";
+
+    await (session as unknown as SessionInternals).handleMessagesUpsert({
+      type: "notify",
+      messages: [liveVote(voter, ["Sushi"], secret, secret)],
+    });
+
+    expect(state.encKey).toEqual(secret);
+    expect(state.ballots.get(voter)).toEqual(["opt-2"]);
+    expect(state.poll.totals).toEqual([
+      { option_id: "opt-1", count: 0 },
+      { option_id: "opt-2", count: 1 },
+    ]);
+  });
+
+  it("degrades to an unknown tally when no secret ever arrives", async () => {
+    // Nothing can open this ballot, so the bridge must not publish zeros as if
+    // it had counted the poll: the tally stays a lower bound.
+    const { session, events } = makeSession();
+    const { state } = seedPoll(session, { encKey: null, partial: true });
+    const voter = "15550005555@s.whatsapp.net";
+
+    await (session as unknown as SessionInternals).handleMessagesUpsert({
+      type: "notify",
+      messages: [liveVote(voter, ["Sushi"], new Uint8Array(32), null)],
+    });
+
+    expect(state.ballots.size).toBe(0);
+    expect(state.poll.counts_partial).toBe(true);
+    expect(state.poll.totals).toEqual([
+      { option_id: "opt-1", count: 0 },
+      { option_id: "opt-2", count: 0 },
+    ]);
+    expect(
+      events.some((event) => event.type === "poll_update"),
+    ).toBe(false);
+  });
+
+  it("marks a history poll without a secret as unknown, never a complete zero", async () => {
+    const { session, events } = makeSession();
+    (session as unknown as SessionInternals).sock = fakeSocket();
+    await (session as unknown as SessionInternals).handleHistory({
+      chats: [],
+      contacts: [],
+      messages: [pollWithoutSecret()],
+    });
+
+    const pollEvent = events.find(
+      (
+        event,
+      ): event is EventEnvelope<"message"> & {
+        data: { message: { poll?: BridgePoll } };
+      } => event.type === "message",
+    );
+    const poll = pollEvent?.data.message.poll;
+    expect(poll?.totals).toEqual([
+      { option_id: "opt-1", count: 0 },
+      { option_id: "opt-2", count: 0 },
+    ]);
+    // The zeros are only honest together with this flag; without it the card
+    // would print "0 votes" about a poll the group has already answered.
+    expect(poll?.counts_partial).toBe(true);
+  });
 });
 
 function historyPoll(messageSecret: Uint8Array): WAMessage {
@@ -484,5 +620,67 @@ function historyVote(messageSecret: Uint8Array, voterJid: string): WAMessage {
       },
     },
     messageTimestamp: 1_700_000_100,
+  };
+}
+
+/** A poll creation message WhatsApp sent without its message secret. */
+function pollWithoutSecret(): WAMessage {
+  return {
+    key: {
+      remoteJid: GROUP,
+      fromMe: false,
+      id: POLL_ID,
+      participant: CREATOR,
+    },
+    message: {
+      pollCreationMessage: {
+        name: "Lunch?",
+        options: [{ optionName: "Pizza" }, { optionName: "Sushi" }],
+        selectableOptionsCount: 1,
+      },
+    },
+    messageTimestamp: 1_700_000_000,
+  };
+}
+
+/**
+ * A ballot as it arrives live in `messages.upsert`: still sealed, with the poll
+ * secret optionally repeated in the envelope's context.
+ */
+function liveVote(
+  voterJid: string,
+  optionTexts: string[],
+  secret: Uint8Array,
+  envelopeSecret: Uint8Array | null,
+): WAMessage {
+  const ballot = encryptPollBallot({
+    optionTexts,
+    pollMessageId: POLL_ID,
+    pollCreatorJid: CREATOR,
+    voterJid,
+    messageSecret: secret,
+  });
+  return {
+    key: {
+      remoteJid: GROUP,
+      fromMe: false,
+      id: `wa-live-${voterJid}`,
+      participant: voterJid,
+    },
+    message: {
+      pollUpdateMessage: {
+        pollCreationMessageKey: {
+          remoteJid: GROUP,
+          fromMe: false,
+          id: POLL_ID,
+          participant: CREATOR,
+        },
+        vote: { encPayload: ballot.encPayload, encIv: ballot.encIv },
+      },
+      ...(envelopeSecret === null
+        ? {}
+        : { messageContextInfo: { messageSecret: envelopeSecret } }),
+    },
+    messageTimestamp: 1_700_000_200,
   };
 }

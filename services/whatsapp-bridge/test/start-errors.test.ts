@@ -4,7 +4,7 @@ import type { FastifyInstance } from "fastify";
 import { BridgeUnavailableError, LockedError } from "../src/errors.js";
 import { buildServer } from "../src/server.js";
 import type { ServerClient } from "../src/server-client.js";
-import type { ReactRequest } from "../src/types.js";
+import type { ReactRequest, VoteRequest } from "../src/types.js";
 import type {
   WhatsAppAdapter,
   WhatsAppSession,
@@ -183,5 +183,109 @@ describe("start credential handling", () => {
         remove: false,
       },
     ]);
+  });
+
+  it("forwards a native poll ballot to the adapter", async () => {
+    const seen: VoteRequest[] = [];
+    const session: WhatsAppSession = {
+      ...fakeSession(),
+      vote: async (request) => {
+        seen.push(request);
+      },
+    };
+    const app = buildServer(testConfig(), {
+      server: fakeServer(async () => null),
+      adapter: { name: "baileys", createSession: () => session },
+    });
+    apps.push(app);
+
+    const start = await app.inject({
+      method: "POST",
+      url: `/sessions/${USER_ID}/start`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: START_BODY,
+    });
+    expect(start.statusCode).toBe(200);
+
+    const vote = await app.inject({
+      method: "POST",
+      url: `/sessions/${USER_ID}/messages/vote`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: {
+        remote_id: "1203630@g.us",
+        message_remote_id: "wa-poll-1",
+        option_ids: ["opt-2"],
+      },
+    });
+    expect(vote.statusCode).toBe(200);
+    expect(vote.json()).toEqual({ status: "ok" });
+
+    // An empty ballot is a retraction, and it reaches the adapter unchanged.
+    const remove = await app.inject({
+      method: "POST",
+      url: `/sessions/${USER_ID}/messages/vote`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: {
+        remote_id: "1203630@g.us",
+        message_remote_id: "wa-poll-1",
+        option_ids: [],
+      },
+    });
+    expect(remove.statusCode).toBe(200);
+
+    expect(seen).toEqual([
+      {
+        remote_id: "1203630@g.us",
+        message_remote_id: "wa-poll-1",
+        option_ids: ["opt-2"],
+        poll_id: null,
+      },
+      {
+        remote_id: "1203630@g.us",
+        message_remote_id: "wa-poll-1",
+        option_ids: [],
+        poll_id: null,
+      },
+    ]);
+  });
+
+  it("rejects malformed native poll ballots before reaching the adapter", async () => {
+    const app = buildServer(testConfig());
+    apps.push(app);
+    const payloads = [
+      {
+        remote_id: "1203630@g.us",
+        message_remote_id: "wa-poll-1",
+        option_ids: [""],
+      },
+      {
+        remote_id: "1203630@g.us",
+        message_remote_id: "wa-poll-1",
+        option_ids: [""],
+      },
+      {
+        remote_id: "1203630@g.us",
+        message_remote_id: "wa-poll-1",
+        option_ids: [1, 2],
+      },
+      {
+        message_remote_id: "wa-poll-1",
+        option_ids: ["opt-1"],
+      },
+      {
+        remote_id: "1203630@g.us",
+        option_ids: ["opt-1"],
+      },
+    ];
+    for (const payload of payloads) {
+      const vote = await app.inject({
+        method: "POST",
+        url: `/sessions/${USER_ID}/messages/vote`,
+        headers: { "x-bridge-token": TOKEN },
+        payload,
+      });
+      expect(vote.statusCode, JSON.stringify(payload)).toBe(400);
+      expect(vote.json().error.code).toBe("bad_request");
+    }
   });
 });

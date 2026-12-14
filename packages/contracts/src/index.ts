@@ -873,9 +873,14 @@ export interface Poll {
   votes: PollVote[];
   totals: PollTotal[];
   /**
-   * True when `totals` only cover votes this device has seen (native WhatsApp):
-   * votes cast while the bridge was offline are unrecoverable. False or absent
-   * means the tally is complete; local polls are always complete.
+   * True when `totals` only cover votes this device has seen (native
+   * WhatsApp): votes cast while the bridge was offline, or before it was
+   * linked, are unrecoverable. False or absent means the tally is complete;
+   * local polls are always complete.
+   *
+   * A partial tally with every count at zero is *unknown*, not "no votes": the
+   * network's own tally may be anything. Clients must render a dash or
+   * "Votes hidden" for it and never claim `0 votes`.
    */
   counts_partial?: boolean;
 }

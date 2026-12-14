@@ -44,9 +44,9 @@ import {
   safeErrorMessage,
 } from "../errors.js";
 import {
+  applyDecryptedBallot,
   normalizePollInput,
   emptyPoll,
-  optionIdsFromHashes,
   pollWithTotals,
   totalsFromBallots,
   withCountsPartial,
@@ -158,9 +158,10 @@ interface SerializedAuthState {
  * session). `key` is the creation message key a ballot must point at.
  *
  * `partial` records whether this bridge could have missed a ballot: the poll
- * was replayed from history, or the socket dropped while it was live. WhatsApp
- * never resends a vote, so the sum of `ballots` is then a lower bound and the
- * payload says so instead of presenting it as the poll's real tally.
+ * was replayed from history, made by someone else, arrived without its message
+ * secret, or the socket dropped while it was live. WhatsApp never resends a
+ * vote, so the sum of `ballots` is then a lower bound and the payload says so
+ * instead of presenting it as the poll's real tally.
  */
 interface PollSessionState {
   poll: BridgePoll;
@@ -562,6 +563,11 @@ class BaileysSession implements WhatsAppSession {
    * encrypted `pollUpdateMessage` (see `poll-vote.ts`). Baileys ships the
    * crypto and the decryptor but no send path, so the envelope is relayed
    * directly — `sendMessage` cannot generate an addon message.
+   *
+   * `option_ids` is the voter's *full* new selection: WhatsApp moves a ballot
+   * when a device sends a different set, and takes it back when it sends an
+   * empty one (the same shape WA Web uses when you tap your chosen option
+   * again), so a re-vote and a removal are both plain ballots.
    */
   async vote(request: VoteRequest): Promise<void> {
     const sock = this.requireSocket();
@@ -578,9 +584,6 @@ class BaileysSession implements WhatsAppSession {
     }
 
     const optionIds = [...new Set(request.option_ids)];
-    if (optionIds.length === 0) {
-      throw new BadRequestError("option_ids cannot be empty");
-    }
     const optionTexts: string[] = [];
     for (const optionId of optionIds) {
       const option = state.poll.options.find(
@@ -1210,7 +1213,24 @@ class BaileysSession implements WhatsAppSession {
       );
       return;
     }
+    // A poll imported from history may arrive without its message secret, and
+    // WhatsApp never resends the creation message. WA Web repeats the poll
+    // secret on every ballot envelope so a device that lost the parent can
+    // still open the vote; take it from the ballot and keep it for the ones
+    // that follow.
     if (state.encKey === null) {
+      const recovered = extractPollSecret(message.message);
+      if (recovered !== null) {
+        state.encKey = recovered;
+        this.logger.debug(
+          { pollMessageId: update.pollMessageId },
+          "recovered the poll message secret from a ballot",
+        );
+      }
+    }
+    if (state.encKey === null) {
+      // Best effort: with no secret the tally cannot be counted, so it stays a
+      // lower bound (the poll's `counts_partial` flag) instead of a guess.
       this.logger.warn(
         { pollMessageId: update.pollMessageId },
         "poll vote cannot be decrypted without the poll message secret",
@@ -1239,11 +1259,7 @@ class BaileysSession implements WhatsAppSession {
       return;
     }
 
-    const optionIds = optionIdsFromHashes(
-      state.poll.options,
-      extractPollVoteHashes(vote),
-    );
-    this.applyBallot(state, voterJid, optionIds);
+    this.applyBallotHashes(state, voterJid, extractPollVoteHashes(vote));
   }
 
   /** Apply poll updates delivered through `messages.update`. */
@@ -1265,12 +1281,27 @@ class BaileysSession implements WhatsAppSession {
     for (const update of updates) {
       const voter = getKeyAuthor(update.pollUpdateMessageKey, this.meId());
       if (voter === "") continue;
-      const hashes = extractPollVoteHashes({
-        selectedOptions: update.vote?.selectedOptions ?? [],
-      });
-      const optionIds = optionIdsFromHashes(state.poll.options, hashes);
-      this.applyBallot(state, voter, optionIds);
+      this.applyBallotHashes(
+        state,
+        voter,
+        extractPollVoteHashes({
+          selectedOptions: update.vote?.selectedOptions ?? [],
+        }),
+      );
     }
+  }
+
+  /** One decrypted ballot: replace the voter's selection, or take it back. */
+  private applyBallotHashes(
+    state: PollSessionState,
+    voterJid: string,
+    hashes: string[],
+  ): void {
+    if (voterJid === "") return;
+    this.publishBallots(
+      state,
+      applyDecryptedBallot(state.poll.options, state.ballots, voterJid, hashes),
+    );
   }
 
   private applyBallot(
@@ -1279,14 +1310,23 @@ class BaileysSession implements WhatsAppSession {
     optionIds: string[],
   ): void {
     if (voterJid === "") return;
+    const ballots = new Map(state.ballots);
     if (optionIds.length === 0) {
-      state.ballots.delete(voterJid);
+      ballots.delete(voterJid);
     } else {
-      state.ballots.set(voterJid, optionIds);
+      ballots.set(voterJid, optionIds);
     }
+    this.publishBallots(state, ballots);
+  }
+
+  private publishBallots(
+    state: PollSessionState,
+    ballots: Map<string, string[]>,
+  ): void {
+    state.ballots = ballots;
     const poll = pollWithTotals(
       state.poll,
-      totalsFromBallots(state.poll.options, state.ballots),
+      totalsFromBallots(state.poll.options, ballots),
     );
     state.poll = poll;
     this.emit({
@@ -1958,10 +1998,18 @@ class BaileysSession implements WhatsAppSession {
         known === undefined
           ? extractedPoll
           : withKnownOptionIds(extractedPoll, known.poll.options);
+      // The secret WhatsApp seals every ballot of this poll with. Capture it
+      // here, before any ballot can arrive: without it a vote can never be
+      // opened.
+      const secret =
+        getMessageSecret(message.message) ??
+        extractPollSecret(message.message) ??
+        known?.encKey ??
+        null;
       // Ballots are one-per-voter. Start from what this session already
       // counted, then fold in the updates riding on this message and the
       // votes decrypted from the history batch being imported.
-      const ballots =
+      let ballots =
         known === undefined
           ? new Map<string, string[]>()
           : new Map(known.ballots);
@@ -1974,15 +2022,20 @@ class BaileysSession implements WhatsAppSession {
       const history = this.historyBallots?.get(messageId);
       if (history !== undefined) {
         for (const [voter, hashes] of history) {
-          const optionIds = optionIdsFromHashes(poll.options, hashes);
-          if (optionIds.length === 0) {
-            ballots.delete(voter);
-          } else {
-            ballots.set(voter, optionIds);
-          }
+          ballots = applyDecryptedBallot(poll.options, ballots, voter, hashes);
         }
       }
-      const partial = options.historical || known?.partial === true;
+      // WhatsApp never hands a device a tally it did not count itself. Only a
+      // poll this session created has a complete count; a poll first seen here
+      // (history replay, or one made by someone else) may already carry votes
+      // this bridge never received, and with no secret not even the next
+      // ballot can be counted. Both cases are a lower bound, never a confident
+      // zero.
+      const partial =
+        options.historical ||
+        known === undefined ||
+        known.partial ||
+        secret === null;
       pollState = withCountsPartial(
         pollWithTotals(poll, totalsFromBallots(poll.options, ballots)),
         partial,
@@ -1993,10 +2046,7 @@ class BaileysSession implements WhatsAppSession {
         chatId,
         creatorJid: getKeyAuthor(message.key, this.meId()) || this.meId(),
         key: message.key,
-        encKey:
-          getMessageSecret(message.message) ??
-          extractPollSecret(message.message) ??
-          null,
+        encKey: secret,
         // A replayed poll may predate votes this device never received.
         partial,
         ballots,
@@ -2056,19 +2106,18 @@ class BaileysSession implements WhatsAppSession {
     poll: BridgePoll,
     updates: proto.IPollUpdate[],
   ): Map<string, string[]> {
-    const ballots = new Map<string, string[]>();
+    let ballots = new Map<string, string[]>();
     for (const update of updates) {
       const voter = getKeyAuthor(update.pollUpdateMessageKey, this.meId());
       if (voter === "") continue;
-      const hashes = extractPollVoteHashes({
-        selectedOptions: update.vote?.selectedOptions ?? [],
-      });
-      const optionIds = optionIdsFromHashes(poll.options, hashes);
-      if (optionIds.length === 0) {
-        ballots.delete(voter);
-      } else {
-        ballots.set(voter, optionIds);
-      }
+      ballots = applyDecryptedBallot(
+        poll.options,
+        ballots,
+        voter,
+        extractPollVoteHashes({
+          selectedOptions: update.vote?.selectedOptions ?? [],
+        }),
+      );
     }
     return ballots;
   }

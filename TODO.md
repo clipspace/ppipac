@@ -1,7 +1,7 @@
 # ppipac project status
 
-Last updated: 2026-12-13
-Branch: `beta` (0.5.0 native push via FCM, queued messages for a locked vault)
+Last updated: 2026-12-14
+Branch: `beta` (0.6.0: structural appearance variants, gallery picker, resumable updates)
 
 ## What ppipac is
 
@@ -21,56 +21,24 @@ License: AGPL-3.0. Public repo: <https://github.com/clipspace/ppipac>.
 
 ## Current state
 
-### Requested next (open)
+Shipped batches live in [DONE.md](DONE.md). Only real remainders:
 
-The 2026-12-13 batch shipped: appearance modes, native poll voting, effective
-mute, Beeper-shaped notifications and the chat polish are in
-[DONE.md](DONE.md) §"0.5.1b". What is still open, messaging only:
-
-1. **Chat parity — implementation pass.** The research is done in
-   `docs/CHAT-PARITY.md` (WhatsApp) and
-   `docs/CHAT-PARITY-DISCORD-INSTAGRAM.md` (Discord, Instagram). Implement
-   the rows those documents mark **P0**, starting with the ones that lose
-   data or endanger an account: WhatsApp on-demand history backfill,
-   disappearing-message expiry, group admin actions and the web mention
-   picker; Discord's DM list at startup, history paging, rate-limit queue,
-   own-message echo and multi-attachment; Instagram's MQTT realtime, modern
-   attachment items, pending inbox, thread history and spam-block handling.
-2. **Migrate from Beeper.** `docs/BEEPER-MIGRATION.md` explains why "scan one
-   QR and adopt the setup" does not exist on either side (Beeper has no QR
-   login) and what a per-network reconnect wizard would have to do instead.
-   No code yet.
-3. Anything else `docs/CHAT-PARITY*.md` lists as **P0** and is not named
-   above.
-
-## What is already done
-
-Shipped batches moved to [DONE.md](DONE.md) so this file stays a list of what is
-still open. The short version: the WhatsApp MVP, every 0.4.x release, and
-`0.5.0`–`0.5.0c` are all done and described there.
-
-## Next steps
-
-1. `system.auto_update` is still inert for mobile: forced vs. voluntary now
-   comes from the manifest's `required` flag (0.4.13), not from a preference.
-   Decide whether the setting should mirror the manifest or be retired.
-2. Finish 0.5.0: desktop voice recorder (cpal + opus), Web Push (VAPID) next
-   to ntfy, restore verification, and enforcement for the remaining pending
-   preferences (`archive.keep_*`, `media.*`, `notifications.sound`,
-   `notifications.vibration`, `system.auto_update`,
-   `system.update_channel`).
-3. Close the security-audit run pinned to `38e003f` (findings + report under
-   `~/ai_slop/security-audit/ppipac/run-1`) and fix what it confirms.
-4. Get the real “Clip Space” page URL/source from Jachym; then merge its
-   promises and add release notes, update feed and APK/build links to that page.
-5. Keep `latest.json` and `ppipac-mobile-latest.apk` current on every mobile
-   release (`/dl` already redirects to the latter).
-6. Give the desktop client a preferences panel; it renders none of the 18
-   keys today, so auto-lock there follows the server default until one exists.
-7. Continue the improvement sweep (see `docs/FEATURE-IDEAS.md`).
-8. Resolve public IPv4 for `ppipac.solta.tech` (ISP public IPv4/port
-   forwarding or a Cloudflare named tunnel). CGNAT blocks external IPv4;
-   IPv6 works today.
+1. **WhatsApp pass 2.** WhatsApp mode is still colour-only for links,
+   mentions, sender names, reactions, day chips, the FAB and the chat header.
+   `components/appearance-preview.tsx` still hardcodes the 10/8/11 bubble
+   padding instead of reading the variant, and `"settings.rows"` is declared in
+   `lib/variant.ts` but no settings screen reads it yet.
+2. **Incoming-message anchor.** Sending at the tail pins to the newest bubble;
+   a message *arriving* while the reader is scrolled up has no such guard.
+3. **`autoResumedRef` re-arm.** `components/update-gate.tsx` sets it once and
+   never clears it, so a second update in the same session does not
+   auto-resume.
+4. **Beeper / Instagram structural pass.** Both modes still only paint; see
+   `docs/APPEARANCE-V2.md` and `docs/BEEPER-REFERENCE.md`.
+5. **Clip Pal profile picture** for a ppipac user — needs user avatars, and the
+   server has none.
+6. **Kotlin vs. React Native** for mobile — open decision; the `kotlin-spike`
+   worktree is an experiment, not a plan.
 
 ## Deployment notes
 

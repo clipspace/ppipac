@@ -24,12 +24,14 @@ import {
   pickAudio,
   pickCameraImage,
   pickDocument,
-  pickImages,
   uploadAsset,
 } from "@/lib/media";
+import { openGalleryPicker } from "@/lib/media-picker-route";
+import { composerAction } from "@/lib/composer-action";
 import { formatBytes, formatDuration, messageSnippet } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
-import { colors, fonts, layout } from "@/lib/theme";
+import { offlineCopy, isOfflineNotice } from "@/lib/offline";
+import { chromeTokens, colors, fonts, variant } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { Icon, type IconName } from "./ui/icons";
 import { IconButton, TextButton } from "./ui/button";
@@ -38,7 +40,8 @@ import { ProgressBar } from "./ui/progress-bar";
 import { ScheduleSheet } from "./schedule-sheet";
 import { MediaPicker } from "./media-picker";
 import type { BetaMessage, BetaMessageCreate } from "@/lib/types";
-import { useKeyboardInset } from "@/lib/use-keyboard";
+import { useKeyboardCoveredInset } from "@/lib/use-keyboard";
+import { useOffline } from "@/lib/use-offline";
 import { usePreferences } from "@/lib/use-preferences";
 
 interface ComposerProps {
@@ -74,6 +77,9 @@ interface Staged {
 /** The same ceiling WhatsApp uses for one photo message. */
 const MAX_PHOTOS = 10;
 
+/** Air under the input row while the IME covers the screen (it is not a gap). */
+const KEYBOARD_TAIL = 8;
+
 /**
  * Memoised because it is a sibling of the message list: every re-render of the
  * conversation screen (the "Latest" pill appearing, an IME inset, a typing
@@ -99,9 +105,14 @@ export const Composer = memo(function Composer({
   onTextChange,
 }: ComposerProps) {
   const insets = useSafeAreaInsets();
-  /** Non-zero while Android's keyboard is up; the screen already pads for it. */
-  const keyboardInset = useKeyboardInset();
+  /**
+   * Non-zero while Android's keyboard is up. The chat screen pads the whole
+   * column (list and composer) by this, so the composer must not add it again —
+   * it only swaps its own navigation-bar padding for a small tail above the IME.
+   */
+  const keyboardInset = useKeyboardCoveredInset(insets.bottom);
   const { t } = useI18n();
+  const { offline } = useOffline();
   const preferences = usePreferences();
   const voiceNotesAllowed = preferences["messaging.send_voice_notes"] !== false;
   const [text, setText] = useState("");
@@ -148,6 +159,17 @@ export const Composer = memo(function Composer({
   const canPhoto = supports(capabilities, "media");
   const canFile = supports(capabilities, "attachments");
   const canVoice = supports(capabilities, "voice") && voiceNotesAllowed;
+  /**
+   * The one round button beside the pill: a microphone on an empty field, send
+   * (or the edit check) otherwise. A running take keeps it as the microphone so
+   * a tap stops it; the recording bar carries discard and stop as well.
+   */
+  const action = composerAction({
+    hasContent: text.trim().length > 0 || staged.length > 0,
+    canVoice,
+    editing: Boolean(editing),
+    recording,
+  });
   const canAttach = canPhoto || canFile || canVoice;
   const canPoll = canCreatePoll(capabilities) && !editing;
   /** WhatsApp leaves room for a caption beside ten photos; match that ceiling. */
@@ -212,6 +234,10 @@ export const Composer = memo(function Composer({
   /** Upload photos one by one so the bar reports real, per-file progress. */
   async function uploadPhotos(assets: UploadAsset[]) {
     if (assets.length === 0) return;
+    if (offline) {
+      setError(offlineCopy("send-media"));
+      return;
+    }
     setError(null);
     setUploading(true);
     setUploadTotal(assets.length);
@@ -258,6 +284,12 @@ export const Composer = memo(function Composer({
       setPickerOpen(true);
       return;
     }
+    if (offline) {
+      // A file or a voice note has to be uploaded before it can be sent, so
+      // say it here rather than after the picker has already cost a detour.
+      setError(offlineCopy("send-media"));
+      return;
+    }
     setUploading(true);
     setProgress(0);
     try {
@@ -282,13 +314,17 @@ export const Composer = memo(function Composer({
     setStaged([next]);
   }
 
-  /** Several photos from the system gallery, uploaded in order. */
+  /** Several photos from the gallery, uploaded in order. */
   async function attachDevicePhotos() {
     setPickerOpen(false);
     setError(null);
     if (photoRoom <= 0) return;
+    if (offline) {
+      setError(offlineCopy("send-media"));
+      return;
+    }
     try {
-      const assets = await pickImages(photoRoom);
+      const assets = await openGalleryPicker(photoRoom);
       await uploadPhotos(assets);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("composer.attachFailed"));
@@ -300,6 +336,10 @@ export const Composer = memo(function Composer({
     setPickerOpen(false);
     setError(null);
     if (photoRoom <= 0) return;
+    if (offline) {
+      setError(offlineCopy("send-media"));
+      return;
+    }
     try {
       const asset = await pickCameraImage();
       if (!asset) return;
@@ -332,6 +372,12 @@ export const Composer = memo(function Composer({
   async function startRecording() {
     setAttachMenu(false);
     setError(null);
+    if (offline) {
+      // Recording is local, but the note cannot leave the phone; better to say
+      // so now than to discard a take that cannot be sent.
+      setError(offlineCopy("send-media"));
+      return;
+    }
     try {
       const permission = await requestRecordingPermissionsAsync();
       if (!permission.granted) {
@@ -420,6 +466,16 @@ export const Composer = memo(function Composer({
 
   async function submit() {
     if (!canSend) return;
+    /*
+     * Keeping the draft is the point: nothing is cleared and nothing is queued
+     * for later. A queued send would need conflict handling (the message may
+     * be edited or deleted before it ever leaves), which is deliberately out of
+     * scope — the text simply stays in the composer where it was typed.
+     */
+    if (offline) {
+      setError(offlineCopy(editing ? "edit-message" : "send-message"));
+      return;
+    }
     const trimmed = text.trim();
     if (editing) {
       if (!trimmed) return;
@@ -438,6 +494,10 @@ export const Composer = memo(function Composer({
 
   async function schedule(at: Date) {
     if (!canSend || !onSchedule) return;
+    if (offline) {
+      setError(offlineCopy("send-message"));
+      return;
+    }
     const bodies = buildBodies();
     clearDraft();
     for (const body of bodies) {
@@ -451,13 +511,16 @@ export const Composer = memo(function Composer({
     <View
       style={[
         styles.root,
-        // While the keyboard is up the screen pads by its height, so the nav
-        // bar inset would just be a gap between the field and the keys.
-        { paddingBottom: keyboardInset > 0 ? 8 : Math.max(insets.bottom, 8) },
+        // While the keyboard is up the screen pads by everything the IME covers
+        // (system bars included), so the nav-bar inset here would double it: the
+        // field keeps just a tail of air above the keys. Closed, the bar clears
+        // the navigation bar/gesture area itself.
+        {
+          paddingBottom:
+            keyboardInset > 0 ? KEYBOARD_TAIL : Math.max(insets.bottom, KEYBOARD_TAIL),
+        },
       ]}
     >
-      <View style={styles.rule} />
-
       {serverLocal ? (
         <View style={styles.localNote}>
           <AppText variant="micro">
@@ -688,27 +751,14 @@ export const Composer = memo(function Composer({
       ) : null}
 
       <View style={styles.inputRow}>
-        {canPhoto ? (
-          <IconButton
-            icon="camera"
-            label="Camera or photos"
-            color={colors.mutedStrong}
-            disabled={uploading || Boolean(editing) || photoRoom <= 0}
-            onPress={() => {
-              setAttachMenu(false);
-              setPickerOpen(true);
-            }}
-          />
-        ) : null}
-        {canAttach ? (
-          <IconButton
-            icon="attach"
-            label={t("composer.attachFile")}
-            color={colors.mutedStrong}
-            disabled={uploading || Boolean(editing)}
-            onPress={() => setAttachMenu((value) => !value)}
-          />
-        ) : null}
+        {/*
+         * One capsule, full remaining width, holding the field and — at its own
+         * right edge — the paperclip and the camera. Nothing sits left of it.
+         * The glyph boxes are a full 44 pt so the touch target stays legal
+         * while the drawing inside them stays small; they are plain siblings of
+         * the field (no absolute layer, no hitSlop), so a tap on the middle of
+         * the pill always reaches the TextInput.
+         */}
         <View style={styles.inputPill}>
           <TextInput
             value={text}
@@ -736,8 +786,46 @@ export const Composer = memo(function Composer({
             selectionColor={colors.accent}
             editable={!uploading && !recording}
           />
+          {canAttach ? (
+            <Pressable
+              onPress={() => setAttachMenu((value) => !value)}
+              disabled={uploading || Boolean(editing)}
+              accessibilityRole="button"
+              accessibilityLabel={t("composer.attachFile")}
+              accessibilityState={{ disabled: uploading || Boolean(editing) }}
+              style={({ pressed }) => [
+                styles.pillGlyph,
+                pressed ? { opacity: 0.6 } : null,
+                uploading || editing ? { opacity: 0.35 } : null,
+              ]}
+            >
+              <Icon name="attach" size={20} color={colors.mutedStrong} />
+            </Pressable>
+          ) : null}
+          {canPhoto ? (
+            <Pressable
+              onPress={() => {
+                setAttachMenu(false);
+                setPickerOpen(true);
+              }}
+              disabled={uploading || Boolean(editing) || photoRoom <= 0}
+              accessibilityRole="button"
+              accessibilityLabel="Camera or photos"
+              accessibilityState={{
+                disabled: uploading || Boolean(editing) || photoRoom <= 0,
+              }}
+              style={({ pressed }) => [
+                styles.pillGlyph,
+                pressed ? { opacity: 0.6 } : null,
+                uploading || editing || photoRoom <= 0 ? { opacity: 0.35 } : null,
+              ]}
+            >
+              <Icon name="camera" size={20} color={colors.mutedStrong} />
+            </Pressable>
+          ) : null}
         </View>
-        {canVoice && !canSend && !editing ? (
+
+        {action === "mic" ? (
           <Pressable
             onPress={() =>
               recording ? void stopRecording(false) : void startRecording()
@@ -747,16 +835,17 @@ export const Composer = memo(function Composer({
             accessibilityLabel={
               recording ? t("composer.stopRecording") : t("composer.voiceNote")
             }
+            accessibilityState={{ disabled: uploading }}
             style={({ pressed }) => [
-              styles.send,
-              recording ? styles.sendRecording : styles.sendIdle,
+              styles.action,
+              uploading ? styles.actionIdle : styles.actionLive,
               pressed ? { opacity: 0.8 } : null,
             ]}
           >
             <Icon
               name="mic"
               size={19}
-              color={recording ? colors.accentInk : colors.muted}
+              color={uploading ? colors.muted : chromeTokens.sendInk}
             />
           </Pressable>
         ) : (
@@ -770,15 +859,15 @@ export const Composer = memo(function Composer({
             accessibilityState={{ disabled: !canSend }}
             hitSlop={4}
             style={({ pressed }) => [
-              styles.send,
-              canSend ? styles.sendEnabled : styles.sendIdle,
+              styles.action,
+              canSend ? styles.actionLive : styles.actionIdle,
               pressed && canSend ? { opacity: 0.85 } : null,
             ]}
           >
             <Icon
               name={editing ? "check" : "arrowUp"}
               size={19}
-              color={canSend ? colors.accentInk : colors.muted}
+              color={canSend ? chromeTokens.sendInk : colors.muted}
             />
           </Pressable>
         )}
@@ -803,7 +892,7 @@ export const Composer = memo(function Composer({
 
       {error ? (
         <View style={styles.error}>
-          <Notice tone="danger">{error}</Notice>
+          <Notice tone={isOfflineNotice(error) ? "offline" : "danger"}>{error}</Notice>
         </View>
       ) : null}
 
@@ -828,12 +917,16 @@ export const Composer = memo(function Composer({
 });
 
 const styles = StyleSheet.create({
+  /**
+   * The bar sits on the thread's own plane: no lighter strip and no hairline
+   * above it, because the chrome tokens describe no composer background
+   * separate from the wall. The pill is the only lifted surface here.
+   */
   root: {
-    backgroundColor: colors.surface,
+    backgroundColor: colors.ground,
     paddingTop: 0,
     gap: 4,
   },
-  rule: { height: StyleSheet.hairlineWidth, backgroundColor: colors.rule },
   localNote: { paddingHorizontal: 20, paddingTop: 7 },
   localTitle: { fontFamily: fonts.uiMedium },
   context: {
@@ -958,43 +1051,63 @@ const styles = StyleSheet.create({
   },
   inputRow: {
     flexDirection: "row",
+    // Anchored to the bottom: a growing field pushes the pill up and the round
+    // action stays level with the pill's last line, never floating mid-bar.
     alignItems: "flex-end",
-    gap: 6,
-    paddingLeft: 8,
-    paddingRight: 10,
+    gap: 8,
+    paddingHorizontal: 8,
     paddingTop: 6,
   },
   inputPill: {
     flex: 1,
-    borderRadius: 22,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.ruleStrong,
-    backgroundColor: colors.bubbleIn,
-    paddingHorizontal: 14,
-    minHeight: layout.touch,
-    justifyContent: "center",
+    flexDirection: "row",
+    alignItems: "flex-end",
+    minHeight: variant["composer.pillHeight"],
+    // The mode's own capsule radius and input surface; no border (token).
+    borderRadius:
+      variant["composer.shape"] === "box" ? 12 : chromeTokens.composerRadius,
+    backgroundColor: chromeTokens.composerColor,
+    // Logical padding so RTL mirrors: the text keeps its air on the reading
+    // edge and the glyphs stay flush against the pill's trailing edge.
+    paddingStart: 12,
   },
   input: {
-    minHeight: 42,
+    flex: 1,
+    minWidth: 0,
+    minHeight: variant["composer.pillHeight"],
     maxHeight: 120,
-    paddingTop: 11,
-    paddingBottom: 10,
+    paddingHorizontal: 0,
+    paddingTop:
+      (variant["composer.pillHeight"] - variant["composer.lineHeight"]) / 2,
+    paddingBottom:
+      (variant["composer.pillHeight"] - variant["composer.lineHeight"]) / 2,
     color: colors.text,
     fontFamily: fonts.ui,
     fontSize: 16,
-    lineHeight: 22,
+    lineHeight: variant["composer.lineHeight"],
   },
-  send: {
-    width: layout.touch,
-    height: layout.touch,
-    borderRadius: layout.touch / 2,
+  /**
+   * Paperclip and camera inside the pill: a full touch target around a 20 pt
+   * glyph. Siblings of the field, never overlays, so they cannot eat a tap
+   * meant for the text.
+   */
+  pillGlyph: {
+    width: variant["composer.actionSize"],
+    height: variant["composer.actionSize"],
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 2,
   },
-  sendEnabled: { backgroundColor: colors.accent },
-  sendIdle: { backgroundColor: colors.raised },
-  sendRecording: { backgroundColor: colors.accent },
+  /** Same diameter as the pill's single-line height, so the bar reads level. */
+  action: {
+    width: variant["composer.actionSize"],
+    height: variant["composer.actionSize"],
+    borderRadius: variant["composer.actionSize"] / 2,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  /** The active mode's accent, never a hard-coded network green. */
+  actionLive: { backgroundColor: chromeTokens.sendColor },
+  actionIdle: { backgroundColor: colors.raised },
   onceRow: {
     flexDirection: "row",
     alignItems: "center",

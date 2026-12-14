@@ -17,11 +17,15 @@ import { useCachedAccounts } from "@/lib/use-beta";
 import { useRealtime } from "@/lib/realtime";
 import { useChatPrefs } from "@/lib/local-prefs";
 import { api } from "@/lib/api";
+import { offlineCopy } from "@/lib/offline";
+import { useOffline } from "@/lib/use-offline";
 import { colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { IconButton, TextButton } from "./ui/button";
 import { ChatAvatar, SenderAvatar } from "./chat-avatar";
 import { Icon, type IconName } from "./ui/icons";
+import { MemberSheet, memberName, memberRoleLabel } from "./member-sheet";
+import { Notice } from "./ui/notice";
 import { Rule } from "./ui/rule";
 import { Sheet } from "./ui/sheet";
 
@@ -85,10 +89,16 @@ export function DetailsSheet({
   const pinned = Boolean(local.pinned || chat?.pinned);
   const [labelDraft, setLabelDraft] = useState<string | null>(null);
   const [tab, setTab] = useState<DetailsTab>("members");
+  const [actionError, setActionError] = useState<string | null>(null);
+  /** The member whose contact sheet is open, if any. */
+  const [member, setMember] = useState<ChatParticipant | null>(null);
+  const { offline } = useOffline();
 
   useEffect(() => {
     setLabelDraft(null);
     setTab("members");
+    setActionError(null);
+    setMember(null);
   }, [chat?.id, open]);
 
   const contact = chat
@@ -145,6 +155,13 @@ export function DetailsSheet({
 
   function toggleMute() {
     if (!chat) return;
+    // The server owns the mute flag; the line appears under the actions, in
+    // this sheet, instead of a silent no-op.
+    if (offline) {
+      setActionError(offlineCopy("mute"));
+      return;
+    }
+    setActionError(null);
     void api.updateChat(chat.id, { muted: !chat.muted }).catch(() => {
       // The sheet stays usable offline; the next sync corrects the flag.
     });
@@ -191,6 +208,12 @@ export function DetailsSheet({
           ) : null}
         </View>
 
+        {actionError ? (
+          <View style={styles.actionNotice}>
+            <Notice tone="offline">{actionError}</Notice>
+          </View>
+        ) : null}
+
         {showMembers ? (
           <View style={styles.tabs}>
             {(
@@ -233,18 +256,25 @@ export function DetailsSheet({
         {activeTab === "members" && chat ? (
           <View style={styles.memberList}>
             {sortedParticipants.map((participant) => {
-              const name =
-                participant.name?.trim() ||
-                (participant.phone_number
-                  ? formatPhone(participant.phone_number)
-                  : participant.id);
+              const name = memberName(participant);
+              const role = memberRoleLabel(participant.admin);
               return (
-                <View key={participant.id} style={styles.memberRow}>
+                <Pressable
+                  key={participant.id}
+                  onPress={() => setMember(participant)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${name}, ${role.toLowerCase()}. Opens contact actions.`}
+                  style={({ pressed }) => [
+                    styles.memberRow,
+                    pressed ? { backgroundColor: colors.wash } : null,
+                  ]}
+                >
                   <SenderAvatar
                     chatId={chat.id}
                     senderId={participant.id}
                     title={name}
                     size={44}
+                    enlarge={false}
                   />
                   <View style={styles.memberBody}>
                     <AppText variant="body" numberOfLines={1}>
@@ -259,13 +289,11 @@ export function DetailsSheet({
                   {participant.admin ? (
                     <View style={styles.adminBadge}>
                       <AppText variant="micro" color={colors.accent}>
-                        {participant.admin === "superadmin"
-                          ? "Super admin"
-                          : "Group admin"}
+                        {role}
                       </AppText>
                     </View>
                   ) : null}
-                </View>
+                </Pressable>
               );
             })}
           </View>
@@ -491,6 +519,14 @@ export function DetailsSheet({
             </TextButton>
           </>
         )}
+
+        {chat ? (
+          <MemberSheet
+            chatId={chat.id}
+            participant={member}
+            onClose={() => setMember(null)}
+          />
+        ) : null}
       </View>
     </Sheet>
   );
@@ -509,6 +545,7 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   action: { alignItems: "center", gap: 6, width: 74 },
+  actionNotice: { paddingHorizontal: 18, paddingTop: 10 },
   actionCircle: {
     width: 52,
     height: 52,
@@ -535,6 +572,10 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 12,
     paddingVertical: 7,
+    paddingHorizontal: 6,
+    marginHorizontal: -6,
+    borderRadius: 8,
+    minHeight: 52,
   },
   memberBody: { flex: 1, minWidth: 0, gap: 1 },
   adminBadge: {

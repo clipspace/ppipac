@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppState, View } from "react-native";
+import { AppState } from "react-native";
 
 import { UpdateScreen } from "@/components/update-screen";
 import {
@@ -7,21 +7,22 @@ import {
   currentAppVersion,
   downloadAndInstall,
   openPackageInstaller,
+  partialDownload,
   type MobileUpdate,
   type UpdateDownload,
+  type UpdateOutcome,
 } from "@/lib/app-update";
+import { getConnectivity, subscribeConnectivity } from "@/lib/api";
 import { kv } from "@/lib/kv";
 import { applyJsUpdate, downloadJsUpdate } from "@/lib/ota";
 import { getCachedServerUrl, loadServerUrl } from "@/lib/settings";
 import { isSnoozed, snoozeRecord } from "@/lib/update-snooze";
-import {
-  bytesPair,
-  downloadProgress,
-  type DownloadProgress,
-} from "@/lib/update-progress";
+import { downloadProgress, type DownloadProgress } from "@/lib/update-progress";
+import { ringState } from "@/lib/update-ring";
+import { pausedCopy, type PauseReason } from "@/lib/update-resume";
 
 /** `prompt` is the voluntary update waiting for Install or Later. */
-type Phase = "prompt" | "downloading" | "done" | "error";
+type Phase = "prompt" | "downloading" | "paused" | "done" | "error";
 
 /** Give up on a download that has not moved a byte in this long. */
 const STALL_MS = 45_000;
@@ -30,6 +31,9 @@ const STALL_CHECK_MS = 5_000;
 const JS_UPDATE_POLL_MS = 60 * 60 * 1000;
 
 const SNOOZE_KEY = "ppipac.update.later";
+
+const RESTARTED_NOTICE =
+  "This server cannot continue a download, so ppipac started over.";
 
 /**
  * Checks the server's `/downloads/latest.json` at launch and whenever the app
@@ -50,6 +54,11 @@ const SNOOZE_KEY = "ppipac.update.later";
  * instead. Nothing is downloaded until Install is tapped, Later is honoured
  * for three days, and the sheet behaves like every other sheet.
  *
+ * The APK download is resumable. Losing the network, backgrounding the app or a
+ * stalled socket pauses it with the bytes kept on disk; the screen then shows
+ * real progress and a Resume button, and a foreground or a proven connection
+ * resumes it automatically.
+ *
  * The manifest never comes from a third party: only the user's own server is
  * asked, and the APK URL must be absolute http(s) or same-origin. Expo Go and
  * the web preview skip this entirely.
@@ -61,6 +70,9 @@ export function UpdateGate() {
     downloadProgress(0, 0),
   );
   const [error, setError] = useState<string | null>(null);
+  const [pauseReason, setPauseReason] = useState<PauseReason | null>(null);
+  /** A one-line explanation for this attempt (e.g. a forced clean restart). */
+  const [notice, setNotice] = useState<string | null>(null);
   const [apkUri, setApkUri] = useState<string | null>(null);
   /** True once a JavaScript bundle is downloaded and waiting for a restart. */
   const [jsReady, setJsReady] = useState(false);
@@ -73,42 +85,90 @@ export function UpdateGate() {
   const activeCodeRef = useRef(0);
   const installedCodeRef = useRef(0);
   const skippedCodeRef = useRef(0);
+  /** The build `progress` belongs to, so a resume keeps it and a new build drops it. */
+  const progressCodeRef = useRef(0);
   const lastProgressRef = useRef(0);
+  /** At most one automatic resume per paused episode; the button always works. */
+  const autoResumedRef = useRef(false);
+  /** The latest phase/update for listeners that outlive a render. */
+  const stateRef = useRef<{
+    phase: Phase;
+    update: MobileUpdate | null;
+    reason: PauseReason | null;
+  }>({ phase: "prompt", update: null, reason: null });
 
-  const start = useCallback((next: MobileUpdate) => {
-    activeCodeRef.current = next.versionCode;
-    lastProgressRef.current = Date.now();
-    setUpdate(next);
-    setError(null);
-    setApkUri(null);
-    setProgress(downloadProgress(0, 0));
-    setPhase("downloading");
-
-    const download = downloadAndInstall(next, ({ written, total }) => {
+  const start = useCallback(
+    (next: MobileUpdate, origin: "manual" | "auto" = "manual") => {
+      if (origin === "manual") autoResumedRef.current = false;
+      activeCodeRef.current = next.versionCode;
       lastProgressRef.current = Date.now();
-      setProgress(downloadProgress(written, total));
-    });
-    downloadRef.current = download;
-    void download.done
-      .then((uri) => {
-        if (downloadRef.current !== download) return;
-        downloadRef.current = null;
-        installedCodeRef.current = next.versionCode;
-        setApkUri(uri);
-        setProgress((current) =>
-          current.measurable ? downloadProgress(current.total, current.total) : current,
-        );
-        setPhase("done");
-      })
-      .catch((cause: unknown) => {
-        if (downloadRef.current !== download) return;
-        downloadRef.current = null;
-        setPhase("error");
-        setError(
-          cause instanceof Error ? cause.message : "The update could not be installed.",
-        );
-      });
-  }, []);
+      setUpdate(next);
+      setError(null);
+      setNotice(null);
+      setPauseReason(null);
+      setApkUri(null);
+      // A resume must not reset the ring: the offset arrives with the first
+      // progress event, and dropping to 0 % first made the ring collapse and
+      // re-inflate on every foreground or network recovery. Only a different
+      // build (whose bytes are not this build's) starts from zero.
+      if (progressCodeRef.current !== next.versionCode) {
+        progressCodeRef.current = next.versionCode;
+        setProgress(downloadProgress(0, 0));
+      }
+      setPhase("downloading");
+
+      const download = downloadAndInstall(
+        next,
+        ({ written, total }) => {
+          lastProgressRef.current = Date.now();
+          setProgress(downloadProgress(written, total));
+        },
+        {
+          onRestarted: () => {
+            if (mountedRef.current) setNotice(RESTARTED_NOTICE);
+          },
+        },
+      );
+      downloadRef.current = download;
+      void download.done
+        .then((outcome: UpdateOutcome) => {
+          if (downloadRef.current !== download) return;
+          downloadRef.current = null;
+          if (outcome.status === "paused") {
+            setProgress(downloadProgress(outcome.written, outcome.total));
+            setPauseReason(outcome.reason);
+            setPhase("paused");
+            return;
+          }
+          installedCodeRef.current = next.versionCode;
+          setApkUri(outcome.uri);
+          setProgress((current) =>
+            current.measurable
+              ? downloadProgress(current.total, current.total)
+              : current,
+          );
+          setPhase("done");
+        })
+        .catch((cause: unknown) => {
+          if (downloadRef.current !== download) return;
+          downloadRef.current = null;
+          setPhase("error");
+          setError(
+            cause instanceof Error ? cause.message : "The update could not be installed.",
+          );
+        });
+    },
+    [],
+  );
+
+  /** Resume a paused download automatically, once per pause. */
+  const tryAutoResume = useCallback(() => {
+    const current = stateRef.current;
+    if (current.phase !== "paused" || !current.update) return;
+    if (autoResumedRef.current) return;
+    autoResumedRef.current = true;
+    start(current.update, "auto");
+  }, [start]);
 
   /** Hide a voluntary update for this session and for the snooze window. */
   const dismiss = useCallback(() => {
@@ -124,6 +184,8 @@ export function UpdateGate() {
     setUpdate(null);
     setPhase("prompt");
     setError(null);
+    setNotice(null);
+    setPauseReason(null);
     setApkUri(null);
   }, [update]);
 
@@ -136,13 +198,25 @@ export function UpdateGate() {
       if (!next) return;
       if (next.versionCode === installedCodeRef.current) return;
       if (next.versionCode === activeCodeRef.current) return;
+      // A partial that survived a restart is shown as paused, with real numbers,
+      // instead of pretending the download never happened.
+      const partial = await partialDownload(next);
       if (!next.required) {
         if (next.versionCode === skippedCodeRef.current) return;
         if (await snoozed(next.versionCode)) return;
         setUpdate(next);
         setError(null);
+        setNotice(null);
         setApkUri(null);
-        setPhase("prompt");
+        if (partial) {
+          progressCodeRef.current = next.versionCode;
+          setProgress(downloadProgress(partial.written, partial.total));
+          setPauseReason("restart");
+          setPhase("paused");
+        } else {
+          setPauseReason(null);
+          setPhase("prompt");
+        }
         return;
       }
       start(next);
@@ -184,6 +258,10 @@ export function UpdateGate() {
   }, []);
 
   useEffect(() => {
+    stateRef.current = { phase, update, reason: pauseReason };
+  }, [phase, update, pauseReason]);
+
+  useEffect(() => {
     void check();
     // Ask immediately as well: `expo-updates` checks on launch by itself
     // (checkAutomatically: ON_LOAD), but a build whose embedded bundle has just
@@ -192,26 +270,46 @@ export function UpdateGate() {
     void pullJsUpdate();
     const timer = setInterval(() => void pullJsUpdate(), JS_UPDATE_POLL_MS);
     const subscription = AppState.addEventListener("change", (state) => {
-      if (state !== "active") return;
+      if (state !== "active") {
+        // Android may freeze or kill a backgrounded app mid-write. Stopping at
+        // a byte boundary keeps the partial resumable; letting it run risks a
+        // half-written file and a lost download.
+        if (stateRef.current.phase === "downloading") {
+          void downloadRef.current?.pause("background");
+        }
+        return;
+      }
       void check();
       void pullJsUpdate();
+      const current = stateRef.current;
+      if (current.phase === "paused" && current.reason !== "manual") {
+        tryAutoResume();
+      }
     });
     return () => {
       subscription.remove();
       clearInterval(timer);
     };
-  }, [check, pullJsUpdate]);
+  }, [check, pullJsUpdate, tryAutoResume]);
 
-  // A stalled TCP connection must not leave the sheet hanging forever.
+  // A background request anywhere in the app proving the network is back is the
+  // cue to continue a download that paused because the connection dropped.
+  useEffect(() => {
+    return subscribeConnectivity(() => {
+      if (getConnectivity().state !== "online") return;
+      if (stateRef.current.reason !== "offline") return;
+      tryAutoResume();
+    });
+  }, [tryAutoResume]);
+
+  // A stalled TCP connection must not hang the sheet forever. Keep the bytes:
+  // a stall is a pause, not a lost download.
   useEffect(() => {
     if (phase !== "downloading") return;
     const timer = setInterval(() => {
       if (Date.now() - lastProgressRef.current < STALL_MS) return;
-      const download = downloadRef.current;
-      downloadRef.current = null;
-      void download?.cancel();
-      setPhase("error");
-      setError("The download stalled. Check the connection and try again.");
+      lastProgressRef.current = Date.now();
+      void downloadRef.current?.pause("stalled");
     }, STALL_CHECK_MS);
     return () => clearInterval(timer);
   }, [phase]);
@@ -262,53 +360,42 @@ export function UpdateGate() {
   if (!update) return null;
 
   const voluntary = !update.required;
-  const ringProgress =
-    phase === "done"
-      ? 1
-      : phase === "downloading" || phase === "error"
-        ? progress.fraction
-        : 0;
+  // One mapping for mode, value and both lines. Nothing else in this file is
+  // allowed to guess what the ring shows.
+  const ring = ringState(phase, progress.written, progress.total);
   const big =
-    phase === "prompt"
-      ? `v${update.version}`
-      : phase === "done"
-        ? "100%"
-        : `${progress.percent}%`;
-  const small =
-    phase === "downloading"
-      ? progress.measurable
-        ? bytesPair(progress)
-        : "Starting…"
-      : phase === "done"
-        ? "Download complete"
-        : phase === "error"
-          ? "Stopped"
-          : "Ready to download";
+    phase === "prompt" ? `v${update.version}` : (ring.big ?? undefined);
+  const small = ring.small;
   const message =
     phase === "prompt"
       ? `ppipac ${update.version} is available. Install it now, or keep using ${currentAppVersion()}.`
       : phase === "downloading"
-        ? voluntary
-          ? "You can keep using ppipac while it downloads."
-          : "ppipac stays locked until this build is installed."
-        : phase === "done"
-          ? "The APK is on this device. Finish in Android's installer; ppipac reopens on the new version."
-          : error;
+        ? (notice ??
+          (voluntary
+            ? "You can keep using ppipac while it downloads."
+            : "ppipac stays locked until this build is installed."))
+        : phase === "paused"
+          ? pausedCopy(pauseReason ?? "restart")
+          : phase === "done"
+            ? "The APK is on this device. Finish in Android's installer; ppipac reopens on the new version."
+            : error;
   const primary =
     phase === "prompt"
       ? { label: "Install update", onPress: () => start(update) }
-      : phase === "error"
-        ? { label: "Try again", onPress: () => start(update) }
-        : phase === "done" && apkUri
-          ? {
-              label: "Open installer again",
-              onPress: () => {
-                void openPackageInstaller(apkUri).catch(() => {
-                  setError("Android could not open the installer. Try again.");
-                });
-              },
-            }
-          : null;
+      : phase === "paused"
+        ? { label: "Resume", onPress: () => start(update) }
+        : phase === "error"
+          ? { label: "Try again", onPress: () => start(update) }
+          : phase === "done" && apkUri
+            ? {
+                label: "Open installer again",
+                onPress: () => {
+                  void openPackageInstaller(apkUri).catch(() => {
+                    setError("Android could not open the installer. Try again.");
+                  });
+                },
+              }
+            : null;
 
   return (
     <UpdateScreen
@@ -318,7 +405,8 @@ export function UpdateGate() {
       small={small}
       message={message}
       notes={update.notes}
-      progress={ringProgress}
+      progress={ring.value}
+      indeterminate={ring.mode === "indeterminate"}
       closeLabel={phase === "downloading" ? "Cancel" : "Later"}
       primary={primary}
       onClose={voluntary ? dismiss : null}

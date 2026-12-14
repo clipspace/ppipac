@@ -9,7 +9,8 @@ import Svg, { Path } from "react-native-svg";
 import type { ChatRow, ChatSource } from "@/lib/types";
 import { chatPreview, formatRelativeTime, truncate } from "@/lib/format";
 import { formatDueTime, isSnoozed } from "@/lib/scheduling";
-import { colors, fonts } from "@/lib/theme";
+import { chromeTokens, colors, fonts, variant } from "@/lib/theme";
+import { rowFrame } from "@/lib/variant-style";
 import { AppText } from "./ui/app-text";
 import { ChatAvatar } from "./chat-avatar";
 import { Icon } from "./ui/icons";
@@ -81,9 +82,19 @@ export const ChatRowItem = memo(function ChatRowItem({
     };
   });
   const snoozed = isSnoozed(chat, Date.now());
+  const senderPrefix =
+    variant["row.senderPrefix"] &&
+    chat.kind === "group" &&
+    last_message?.direction === "incoming" &&
+    last_message.sender_name?.trim()
+      ? `${last_message.sender_name.trim()}: `
+      : "";
   const preview = draft
     ? truncate(`Draft: ${draft}`, 90)
-    : truncate(chatPreview(chat.last_message_preview, last_message), 90);
+    : `${senderPrefix}${truncate(
+        chatPreview(chat.last_message_preview, last_message),
+        90,
+      )}`;
   const time = formatRelativeTime(chat.last_message_at ?? last_message?.timestamp ?? "");
   const context = [
     accountName ?? null,
@@ -113,14 +124,22 @@ export const ChatRowItem = memo(function ChatRowItem({
         containerStyle={styles.rowWrap}
         style={({ pressed }) => [styles.row, pressed ? styles.pressed : null]}
       >
-        <View style={styles.avatarWrap} accessibilityElementsHidden importantForAccessibility="no">
+        {/* Not `accessibilityElementsHidden`: the photo is its own button now. */}
+        <View style={styles.avatarWrap}>
           <ChatAvatar
             chatId={chat.id}
             title={chat.title}
+            size={frame.avatar}
             enabled={chat.source === "whatsapp"}
+            enlarge
           />
           {showSource ? (
             <View
+              // The badge sits on the photo; without this it would swallow the
+              // tap instead of opening the photo.
+              pointerEvents="none"
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
               style={[
                 styles.sourceTag,
                 chat.source === "whatsapp" ? styles.sourceTagWhatsapp : null,
@@ -155,7 +174,14 @@ export const ChatRowItem = memo(function ChatRowItem({
             {snoozed ? <Icon name="clock" size={12} color={colors.accent} /> : null}
             {starred ? <Icon name="star" size={12} color={colors.accent} /> : null}
             {time ? (
-              <AppText variant="micro" style={styles.time} numberOfLines={1}>
+              <AppText
+                variant="micro"
+                numberOfLines={1}
+                style={[
+                  styles.time,
+                  unread && variant["row.unreadTime"] ? styles.timeUnread : null,
+                ]}
+              >
                 {time}
               </AppText>
             ) : null}
@@ -198,21 +224,23 @@ export const ChatRowItem = memo(function ChatRowItem({
   );
 });
 
+const frame = rowFrame(variant);
+
 const styles = StyleSheet.create({
   rowWrap: { alignSelf: "stretch" },
   row: {
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 11,
-    minHeight: 68,
-    backgroundColor: colors.ground,
+    paddingHorizontal: frame.inset,
+    paddingVertical: frame.paddingVertical,
+    minHeight: frame.minHeight,
+    backgroundColor: chromeTokens.listColor,
   },
-  pressed: { backgroundColor: colors.raised },
+  pressed: { backgroundColor: chromeTokens.listPressed },
   avatarWrap: {
-    width: 44,
-    height: 44,
+    width: frame.avatar,
+    height: frame.avatar,
   },
   sourceTag: {
     position: "absolute",
@@ -223,7 +251,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 3,
     borderRadius: 9,
     borderWidth: 2,
-    borderColor: colors.ground,
+    borderColor: chromeTokens.listColor,
     backgroundColor: colors.edge,
     alignItems: "center",
     justifyContent: "center",
@@ -240,32 +268,45 @@ const styles = StyleSheet.create({
   },
   body: { flex: 1, gap: 4, minWidth: 0 },
   top: { flexDirection: "row", alignItems: "center", gap: 5 },
-  title: { flex: 1, fontFamily: fonts.ui, fontSize: 16, lineHeight: 21, color: colors.text },
+  title: {
+    flex: 1,
+    fontFamily: fonts.ui,
+    fontSize: frame.nameSize,
+    lineHeight: frame.nameLineHeight,
+    color: colors.text,
+  },
   titleUnread: { fontFamily: fonts.uiSemibold },
-  time: { flexShrink: 0, marginLeft: 2 },
+  time: {
+    flexShrink: 0,
+    marginLeft: 2,
+    fontSize: frame.timeSize,
+    lineHeight: frame.timeLineHeight,
+  },
+  /** WhatsApp paints the time with the brand green while the row is unread. */
+  timeUnread: { color: chromeTokens.unreadBadge },
   bottom: { flexDirection: "row", alignItems: "center", gap: 8 },
   preview: {
     flex: 1,
     minWidth: 0,
-    fontSize: 13.5,
-    lineHeight: 18,
+    fontSize: frame.previewSize,
+    lineHeight: frame.previewLineHeight,
     color: colors.muted,
   },
   draft: { color: colors.accent },
   label: { flexShrink: 0, fontSize: 10.5, lineHeight: 14 },
   unread: {
-    minWidth: 21,
-    height: 21,
+    minWidth: frame.badge,
+    height: frame.badge,
     paddingHorizontal: 6,
-    backgroundColor: colors.accent,
+    backgroundColor: chromeTokens.unreadBadge,
     alignItems: "center",
     justifyContent: "center",
-    borderRadius: 11,
+    borderRadius: frame.badge / 2,
   },
   unreadText: {
     fontFamily: fonts.uiSemibold,
     fontSize: 11,
     lineHeight: 15,
-    color: colors.accentInk,
+    color: chromeTokens.unreadBadgeText,
   },
 });

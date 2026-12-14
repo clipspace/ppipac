@@ -7,17 +7,22 @@
  * migrate to the semantic tokens; new code should use the semantic names.
  *
  * Appearance modes sit on top of the palette: a mode can pin a palette and add
- * bubble/chrome tokens measured from the real client. Both files are read
- * exactly once here, before `colors` is built, so the bundle stays consistent.
+ * bubble/chrome tokens measured from the real client. A device-local scheme
+ * choice (System / Light / Dark) selects which side of the palette is painted;
+ * a mode with only one measured side gets the other mirrored from its roles.
+ * All three files are read exactly once here, before `colors` is built, so the
+ * bundle stays consistent.
  */
 
-import { StyleSheet } from "react-native";
+import { Appearance, StyleSheet } from "react-native";
 
 import {
   appearanceById,
   bubbleTokensFor,
   chromeTokensFor,
+  paletteForAppearance,
   readAppearanceMode,
+  readSchemePreference,
 } from "./appearance";
 import {
   paletteById,
@@ -25,14 +30,27 @@ import {
   senderNameColor as senderNameFor,
   type PaletteScheme,
 } from "./palettes";
+import { resolveScheme } from "./scheme";
+import { variantFor, type Variant } from "./variant";
 
 const mode = appearanceById(readAppearanceMode());
 /**
- * An imitation mode pins its palette; `ppipac` keeps whatever the user picked.
- * This is the single place that resolves the two, so no screen has to.
+ * The scheme is a device-local display choice, resolved here once because the
+ * palette is baked into every `StyleSheet.create` at module load. An explicit
+ * Light/Dark wins; `system` reads the OS now and a later OS flip only repaints
+ * at the next reload — the caller is told so in the Appearance screen.
  */
-const palette = paletteById(
-  mode.inkFromPalette ? readPaletteId() : mode.paletteId,
+const schemePreference = readSchemePreference();
+const resolvedScheme = resolveScheme(schemePreference, Appearance.getColorScheme());
+/**
+ * A mode pins its palette (imitations), `ppipac` keeps whatever the user
+ * picked; either way the palette is mirrored to the resolved scheme, so Light
+ * and Dark both produce a usable palette for every mode.
+ */
+const palette = paletteForAppearance(
+  mode.id,
+  resolvedScheme,
+  paletteById(readPaletteId()),
 );
 const paletteColors = palette.colors;
 
@@ -59,10 +77,13 @@ export const appearanceMode = {
   id: mode.id,
   name: mode.name,
   note: mode.note,
-  scheme: mode.scheme,
+  scheme: resolvedScheme,
 } as const;
 
-export const scheme: PaletteScheme = palette.scheme;
+export const scheme: PaletteScheme = resolvedScheme;
+
+/** The stored choice (`system` | `light` | `dark`); `scheme` is what it resolved to. */
+export const activeSchemePreference = schemePreference;
 
 /**
  * Ink on a light brand fill. The #25D366 network tag in `chat-row.tsx` used
@@ -70,13 +91,26 @@ export const scheme: PaletteScheme = palette.scheme;
  */
 export const brandInk = "#0B141A";
 
-/** Bubbles: geometry and ink for the active mode. */
-export const bubbleTokens = bubbleTokensFor(mode.id, palette);
+/** Bubbles: geometry and ink for the active mode and scheme. */
+export const bubbleTokens = bubbleTokensFor(mode.id, palette, resolvedScheme);
 
-/** Inbox row, unread badge and composer pill for the active mode. */
-export const chromeTokens = chromeTokensFor(mode.id, palette);
+/** Inbox row, unread badge and composer pill for the active mode and scheme. */
+export const chromeTokens = chromeTokensFor(mode.id, palette, resolvedScheme);
 
-/** Bubbles are 16 pt in ppipac and 7.5–18 pt in the imitation modes. */
+/**
+ * What the mode changes besides paint: row pitch, bubble shape, where the time
+ * sits, the composer height. Resolved once, like `colors` — a mode switch
+ * reloads the bundle, so every `StyleSheet.create` table below stays at module
+ * scope. `useVariant()` is the hook components should import, so a future live
+ * switch only touches this file.
+ */
+export const variant: Variant = variantFor(mode.id, bubbleTokens);
+
+export function useVariant(): Variant {
+  return variant;
+}
+
+/** Bubbles are 16 pt in ppipac and 10–18 pt in the imitation modes. */
 export const bubble = {
   radius: bubbleTokens.bubbleRadius,
   tail: bubbleTokens.tailRadius,

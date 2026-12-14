@@ -44,7 +44,9 @@ decision that changes scope, anything that blocks a release.
 - Work on `beta`; `main` is the stable WhatsApp MVP.
 - Do not commit secrets (`deploy/.env` stays `0600`).
 - Run the full test matrix before pushing; update `TODO.md` with the batch.
-- New files get `#Co-created by ai <model>` / `//Co-created by ai <model>`.
+- Watermarks are for files outside the sandbox: anything created or edited
+  outside `~/ai_slop` gets `#Co-created by ai <model>` / `//Co-created by ai <model>`.
+- Inside `~/ai_slop` — this repo included — new files get no watermark.
 
 ## Navigation: use `pp`, never a long `cd`
 

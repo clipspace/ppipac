@@ -50,7 +50,11 @@ export const POLL_VOTE_IV_BYTES = 12;
 export const POLL_VOTE_USE_CASE = "Poll Vote";
 
 export interface PollBallotInput {
-  /** Option labels exactly as they appear in the poll creation message. */
+  /**
+   * The voter's full new selection, exactly as the poll labels them. An empty
+   * list is a retraction: WhatsApp takes the vote back when the sealed
+   * `PollVoteMessage` selects nothing.
+   */
   optionTexts: string[];
   /** WhatsApp message id of the poll creation message (the addon stanza id). */
   pollMessageId: string;

@@ -1087,13 +1087,15 @@ export const api = {
 
   async mediaBlob(
     mediaId: string,
-    options: { thumbnail?: boolean; reveal?: boolean } = {},
+    options: { thumbnail?: boolean; reveal?: boolean; open?: boolean } = {},
   ): Promise<Blob> {
     const path = options.thumbnail
       ? `/media/${encodeURIComponent(mediaId)}/thumbnail`
       : `/media/${encodeURIComponent(mediaId)}`;
     const params = new URLSearchParams();
     if (options.reveal) params.set("reveal", "1");
+    // `open=1` is the deliberate tap that spends a view-once message's view.
+    if (options.open) params.set("open", "1");
     const suffix = params.toString() ? `?${params.toString()}` : "";
 
     const token = authToken();
