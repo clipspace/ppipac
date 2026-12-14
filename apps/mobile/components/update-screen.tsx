@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText } from "@/components/ui/app-text";
 import { ProgressRing } from "@/components/ui/progress-ring";
+import { ringInnerRadius } from "@/lib/progress-ring";
 import { colors, fonts } from "@/lib/theme";
 
 export type UpdateScreenPhase =
@@ -81,12 +82,12 @@ export function UpdateScreen({
   const { width } = useWindowDimensions();
   const size = Math.max(180, Math.min(width - 104, 300));
   /**
-   * The ring's clear inner radius: the centreline sits at
-   * `size / 2 - stroke / 2 - peak` and the stroke plus the wave eat
-   * another `stroke / 2 + peak`, which is `1.8 × stroke` in total. Copy wider
-   * than this runs under the gold arc.
+   * The ring's clear inner radius, straight from the geometry: the centreline
+   * less the stroke and the wave. Copy wider than this family of circles sits
+   * under the gold — and the copy is painted *after* the ring, so it would cover
+   * the wave's troughs instead of the other way round.
    */
-  const inner = Math.max(60, size / 2 - RING_STROKE * 1.8 - 6);
+  const inner = Math.max(48, ringInnerRadius(size, RING_STROKE) - 6);
   /**
    * A percentage is four glyphs and can be big; `v0.4.25` is seven and would
    * overrun the ring at the same size, so the prompt gets a smaller face.

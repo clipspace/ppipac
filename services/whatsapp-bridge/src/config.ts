@@ -15,7 +15,10 @@ export interface BridgeConfig {
   downloadHistoryMedia: boolean;
   /** Emit text messages found during history sync. */
   importHistoryMessages: boolean;
-  /** Maximum concurrent event deliveries. */
+  /**
+   * Maximum concurrent event deliveries. Keep at 1 for ordered delivery: a
+   * receipt must not overtake the message event that stores its row.
+   */
   eventConcurrency: number;
   /** Maximum queued + in-flight events before new events are dropped. */
   eventQueueLimit: number;
@@ -100,7 +103,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
     ),
     downloadHistoryMedia: parseBoolean(env["DOWNLOAD_HISTORY_MEDIA"], false),
     importHistoryMessages: parseBoolean(env["IMPORT_HISTORY_MESSAGES"], true),
-    eventConcurrency: parseInteger("EVENT_CONCURRENCY", env["EVENT_CONCURRENCY"], 4, 1, 32),
+    eventConcurrency: parseInteger("EVENT_CONCURRENCY", env["EVENT_CONCURRENCY"], 1, 1, 32),
     eventQueueLimit: parseInteger("EVENT_QUEUE_LIMIT", env["EVENT_QUEUE_LIMIT"], 1000, 1, 100_000),
     bodyLimitBytes: DEFAULT_BODY_LIMIT_BYTES,
     serverRequestTimeoutMs: parseInteger(

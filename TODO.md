@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-14
-Branch: `beta` (0.6.0: structural appearance variants, gallery picker, resumable updates)
+Branch: `beta` (0.6.1: bridge events and ticks, pairing code UX, clipboard paste, bolder ring)
 
 ## What ppipac is
 
@@ -26,18 +26,22 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
 1. **WhatsApp pass 2.** WhatsApp mode is still colour-only for links,
    mentions, sender names, reactions, day chips, the FAB and the chat header.
    `components/appearance-preview.tsx` still hardcodes the 10/8/11 bubble
-   padding instead of reading the variant, and `"settings.rows"` is declared in
-   `lib/variant.ts` but no settings screen reads it yet.
+   padding instead of reading the variant.
 2. **Incoming-message anchor.** Sending at the tail pins to the newest bubble;
    a message *arriving* while the reader is scrolled up has no such guard.
 3. **`autoResumedRef` re-arm.** `components/update-gate.tsx` sets it once and
    never clears it, so a second update in the same session does not
    auto-resume.
-4. **Beeper / Instagram structural pass.** Both modes still only paint; see
-   `docs/APPEARANCE-V2.md` and `docs/BEEPER-REFERENCE.md`.
-5. **Clip Pal profile picture** for a ppipac user — needs user avatars, and the
+4. **LID vs. phone-JID chat duplication.** One WhatsApp account stored 39
+   `@lid` chats, 8 duplicate 1:1 pairs and one history split 272/44; the
+   canonicalisation in 0.6.1 keeps events attached but does not merge the rows.
+5. **Instagram.** It cannot be linked at all: `instagram-private-api` 1.46.1 is
+   the last release and its `qe/sync` login returns 404. Replace the private
+   library or expose the Graph path that exists in the bridge but is not offered
+   in the UI.
+6. **Clip Pal profile picture** for a ppipac user — needs user avatars, and the
    server has none.
-6. **Kotlin vs. React Native** for mobile — open decision; the `kotlin-spike`
+7. **Kotlin vs. React Native** for mobile — open decision; the `kotlin-spike`
    worktree is an experiment, not a plan.
 
 ## Deployment notes

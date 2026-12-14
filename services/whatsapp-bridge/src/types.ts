@@ -4,6 +4,8 @@
  * objects can be serialized without transformation.
  */
 
+import type { WhatsAppErrorCode } from "./whatsapp/pairing.js";
+
 export const SERVICE_NAME = "whatsapp-bridge";
 export const SERVICE_VERSION = "0.1.0";
 
@@ -22,6 +24,11 @@ export interface WhatsAppStatus {
   connected: boolean;
   phone_number: string | null;
   last_error: string | null;
+  /**
+   * Stable reason for `last_error` (see `WhatsAppErrorCode`), so a client maps
+   * the failure to its own copy instead of matching our sentences.
+   */
+  last_error_code: WhatsAppErrorCode | null;
   updated_at: string;
 }
 
@@ -330,6 +337,8 @@ export interface ConnectionEventData {
   state: WhatsAppConnectionState;
   phone_number?: string;
   last_error?: string;
+  /** See `WhatsAppErrorCode`; absent on ordinary state changes. */
+  last_error_code?: WhatsAppErrorCode;
 }
 
 export interface QrEventData {

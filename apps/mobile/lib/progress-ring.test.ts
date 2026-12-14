@@ -13,10 +13,12 @@ import {
   M3_WAVE,
   progressPath,
   quantiseWave,
+  ringInnerRadius,
   ringPaths,
   ringRadius,
   taperEnvelope,
   trackPath,
+  WAVE_LIMITS,
   waveAmplitude,
 } from "./progress-ring";
 
@@ -106,16 +108,28 @@ describe("quantiseWave", () => {
 });
 
 describe("waveAmplitude", () => {
-  it("is Material's ActiveWaveAmplitude ratio of the stroke", () => {
-    // 1.6dp on a 4dp stroke.
-    expect(waveAmplitude(10, 1)).toBeCloseTo(4, 6);
-    expect(M3_WAVE.amplitudeRatio).toBeCloseTo(1.6 / 4, 6);
+  it("is 0.8 of the stroke, so the two limbs of the wave stay apart", () => {
+    // Material's 1.6dp/4dp token is a 48dp-container figure; at our 10dp stroke
+    // it fused the crest and trough bands into one blob.
+    expect(waveAmplitude(10, 1)).toBeCloseTo(8, 6);
+    expect(M3_WAVE.amplitudeRatio).toBeCloseTo(1.6 / 2, 6);
+  });
+
+  it("clears the minimum the wave needs to read", () => {
+    for (const stroke of [2, 4, 10, 16]) {
+      // `2 × A > stroke`: otherwise the crest's and the trough's stroke bands
+      // overlap radially and the wave has no visible gap between its limbs.
+      expect(2 * waveAmplitude(stroke, 1)).toBeGreaterThan(stroke);
+      expect(M3_WAVE.amplitudeRatio).toBeGreaterThan(
+        WAVE_LIMITS.minAmplitudePerStroke,
+      );
+    }
   });
 
   it("scales with the amplitude factor and clamps it", () => {
-    expect(waveAmplitude(10, 0.5)).toBeCloseTo(2, 6);
+    expect(waveAmplitude(10, 0.5)).toBeCloseTo(4, 6);
     expect(waveAmplitude(10, 0)).toBe(0);
-    expect(waveAmplitude(10, 4)).toBeCloseTo(4, 6);
+    expect(waveAmplitude(10, 4)).toBeCloseTo(8, 6);
     expect(waveAmplitude(0, 1)).toBe(0);
   });
 });
@@ -149,7 +163,7 @@ describe("progressPath", () => {
     expect(peak).toBeLessThanOrEqual(waveAmplitude(GEOMETRY.stroke, 1) + 0.02);
   });
 
-  it("rises to full amplitude only after the taper", () => {
+  it("reaches full height within the first quarter wavelength", () => {
     const path = progressPath({
       ...GEOMETRY,
       sweep: 0.5,
@@ -159,8 +173,12 @@ describe("progressPath", () => {
     const wave = offsets(path, GEOMETRY.radius);
     const arcLength = 0.5 * TAU * GEOMETRY.radius;
     const { wavelength } = quantiseWave(GEOMETRY.radius, 50);
-    const taper = Math.min(wavelength * 0.5, arcLength / 2);
-    // Every sample within one taper length of an end is damped.
+    const taper = Math.min(wavelength * 0.25, arcLength / 2);
+    // A half-wavelength taper only let the first crest reach 50 % of its
+    // height, which read as the wave being wiped out; a quarter wavelength
+    // leaves the first crest at full amplitude.
+    expect(taperEnvelope(taper, arcLength, taper)).toBe(1);
+    // Every sample within half a taper of an end is still damped.
     points.forEach((_, index) => {
       const s = (arcLength * index) / (points.length - 1);
       const distance = Math.min(s, arcLength - s);
@@ -172,16 +190,21 @@ describe("progressPath", () => {
     });
   });
 
-  it("closes the ring at 100% even with the taper", () => {
+  it("closes the ring at 100% with no seam", () => {
+    // A closed ring has no ends, so it is drawn at full amplitude all the way
+    // round: the crest count is a whole number, so the last sample lands back on
+    // the first one. Tapering it used to leave a flat notch at twelve o'clock.
     const path = progressPath({ ...GEOMETRY, sweep: 1, phase: 0.3 });
     const points = pathPoints(path);
     const first = points[0] as { x: number; y: number };
     const last = points.at(-1) as { x: number; y: number };
     expect(last.x).toBeCloseTo(first.x, 2);
     expect(last.y).toBeCloseTo(first.y, 2);
-    // Twelve o'clock, on the centreline.
-    expect(first.x).toBeCloseTo(100, 2);
-    expect(first.y).toBeCloseTo(20, 2);
+    // ...and the seam is a crest, not a flat spot on the centreline.
+    const wave = offsets(path, GEOMETRY.radius);
+    expect(Math.abs(wave[0] as number)).toBeGreaterThan(
+      waveAmplitude(GEOMETRY.stroke, 1) * 0.5,
+    );
   });
 
   it("draws nothing at 0%", () => {
@@ -279,6 +302,102 @@ describe("trackPath", () => {
   it("disappears once the active arc covers the ring", () => {
     expect(trackPath({ ...GEOMETRY, sweep: 1 })).toBe("");
     expect(trackPath({ ...GEOMETRY, sweep: 0.99 })).toBe("");
+  });
+});
+
+describe("wave guards", () => {
+  it("keeps at least one crest apart: minimum wavelength per stroke", () => {
+    const stroke = 10;
+    const minimum = stroke * WAVE_LIMITS.minWavelengthPerStroke;
+    const radius = 137;
+    // Ask for absurdly short waves; the guard must floor the wavelength.
+    for (const requested of [1, 5, 12, 39]) {
+      const { wavelength, waves } = quantiseWave(radius, requested, minimum);
+      expect(wavelength).toBeGreaterThanOrEqual(minimum);
+      expect(waves).toBeLessThanOrEqual(Math.floor((TAU * radius) / minimum));
+      expect(Number.isInteger(waves)).toBe(true);
+    }
+  });
+
+  it("keeps the crests whole at the update ring's size", () => {
+    // 300 dp ring, 10 dp stroke: the wave must be a whole number of crests
+    // with at least four stroke widths between them.
+    const radius = ringRadius(300, 10);
+    const { waves, wavelength } = quantiseWave(
+      radius,
+      300 * M3_WAVE.wavelengthRatio,
+      10 * WAVE_LIMITS.minWavelengthPerStroke,
+    );
+    expect(waves).toBe(9);
+    expect(wavelength / 10).toBeGreaterThanOrEqual(
+      WAVE_LIMITS.minWavelengthPerStroke,
+    );
+  });
+
+  it("never lets the wave travel steeper than 45°", () => {
+    const radius = 80;
+    // A wavelength of 20 pt with the full amplitude would be a saw blade.
+    const options = {
+      cx: 100,
+      cy: 100,
+      radius,
+      sweep: 1,
+      stroke: 10,
+      wavelength: 20,
+      amplitude: 1,
+    };
+    const path = progressPath(options);
+    const { wavelength } = quantiseWave(radius, 20, 40);
+    const slopeLimit = (wavelength * WAVE_LIMITS.maxSlope) / TAU;
+    const wave = offsets(path, radius);
+    expect(Math.max(...wave.map(Math.abs))).toBeLessThanOrEqual(
+      slopeLimit + 0.02,
+    );
+    expect(Math.max(...wave.map(Math.abs))).toBeLessThan(
+      waveAmplitude(10, 1),
+    );
+  });
+});
+
+describe("ringInnerRadius", () => {
+  it("is inside every trough, so no text is ever painted over the wave", () => {
+    for (const size of [180, 240, 300]) {
+      for (const stroke of [4, 10]) {
+        const inner = ringInnerRadius(size, stroke);
+        expect(inner).toBeLessThan(
+          ringRadius(size, stroke) - waveAmplitude(stroke, 1),
+        );
+        expect(inner).toBeGreaterThan(0);
+      }
+    }
+    // The update ring: 300 dp, 10 dp stroke.
+    expect(ringInnerRadius(300, 10)).toBeCloseTo(137 - 8 - 5, 6);
+  });
+
+  it("keeps the drawn wave outside the text's circle", () => {
+    const size = 300;
+    const stroke = 10;
+    const radius = ringRadius(size, stroke);
+    const inner = ringInnerRadius(size, stroke);
+    for (const fraction of [0.15, 0.4, 0.62, 0.9]) {
+      for (const phase of [0, 0.25, 0.5, 0.75]) {
+        const path = progressPath({
+          cx: size / 2,
+          cy: size / 2,
+          radius,
+          sweep: fraction,
+          phase,
+          amplitude: 1,
+          stroke,
+          gap: stroke,
+          wavelength: size * M3_WAVE.wavelengthRatio,
+        });
+        for (const r of radii(path, size / 2, size / 2)) {
+          // Path coordinates are rounded to 1/100 pt, so allow a hair.
+          expect(r - stroke / 2).toBeGreaterThanOrEqual(inner - 0.01);
+        }
+      }
+    }
   });
 });
 

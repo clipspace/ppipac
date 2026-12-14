@@ -164,8 +164,17 @@ All rule routes return `423` while the vault is locked.
 | --- | --- | --- | --- |
 | POST | `/api/v1/whatsapp/session` | yes | Start/resume pairing; optional `{ "phone_number": "420777123456" }` asks for a code instead of a QR |
 | GET | `/api/v1/whatsapp/status` | yes | Connection state |
+| POST | `/api/v1/whatsapp/stop` | yes | Abandon an unfinished pairing attempt (never stops a connected account) |
 | POST | `/api/v1/whatsapp/logout` | yes | Unlink and delete credentials |
 | GET | `/api/v1/whatsapp/contacts` | yes | Synced contacts |
+
+The pairing code is valid for about a minute (`PAIRING_CODE_TTL_MS` in the
+bridge); `whatsapp.pairing_code` carries `expires_at`, and the screen asks for a
+new code before that runs out. A failed attempt reports `last_error` (a full
+sentence with the next step) plus `last_error_code`, one of `pairing_expired`,
+`pairing_rejected`, `pairing_wrong_number`, `pairing_rate_limited`,
+`pairing_unavailable`, `device_removed`, `logged_out`, `network`. The code is
+transient: after a reload only `last_error` survives.
 
 ### Self-update downloads
 

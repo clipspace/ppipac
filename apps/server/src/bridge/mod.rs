@@ -197,6 +197,9 @@ pub struct BridgeStatus {
     pub capabilities: Option<crate::models::Capabilities>,
     #[serde(default)]
     pub last_error: Option<String>,
+    /// Stable reason for `last_error` when the bridge names one.
+    #[serde(default)]
+    pub last_error_code: Option<String>,
     #[serde(default)]
     pub updated_at: String,
 }

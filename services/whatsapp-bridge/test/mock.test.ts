@@ -337,6 +337,9 @@ describe("mock adapter voice notes", () => {
       headers: { "x-bridge-token": TOKEN },
     });
     expect(status.statusCode).toBe(200);
+    // The status carries the machine reason next to the sentence so the app can
+    // map a failure instead of matching our wording.
+    expect(status.json().last_error_code).toBeNull();
 
     await app.inject({
       method: "POST",

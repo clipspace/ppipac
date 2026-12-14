@@ -219,6 +219,7 @@ export function ProgressRing({
           stroke={track}
           strokeWidth={stroke}
           strokeLinecap="round"
+          strokeLinejoin="round"
           fill="none"
         />
         <AnimatedPath
@@ -226,6 +227,7 @@ export function ProgressRing({
           stroke={color}
           strokeWidth={stroke}
           strokeLinecap="round"
+          strokeLinejoin="round"
           fill="none"
         />
       </Svg>

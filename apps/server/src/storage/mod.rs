@@ -1331,6 +1331,36 @@ impl UserStorage {
             .transpose()
     }
 
+    /// Find a message by its network id without knowing which chat it landed in.
+    ///
+    /// A receipt, reaction or edit may name the same conversation with a
+    /// different JID form than the row that stored it (WhatsApp addresses a
+    /// self chat by LID while the send was keyed by the phone JID, and some
+    /// keys carry a `:device` suffix). The remote id of the message itself is
+    /// stable, so this is the fallback that keeps the update attached instead
+    /// of rejecting the event as "chat not found".
+    pub async fn find_message_by_remote_id_any_chat(
+        &self,
+        remote_id: &str,
+        source: Source,
+        account_id: Option<Uuid>,
+    ) -> Result<Option<Message>, AppError> {
+        let query = format!(
+            "{MESSAGE_SELECT} WHERE m.remote_id = ? AND m.source = ? \
+             AND COALESCE(m.account_id, '') = COALESCE(?, '') \
+             ORDER BY m.timestamp DESC, m.id DESC LIMIT 1"
+        );
+        let row = sqlx::query(&query)
+            .bind(remote_id)
+            .bind(source.as_str())
+            .bind(account_id.map(|id| id.to_string()))
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref()
+            .map(|row| self.message_from_row(row))
+            .transpose()
+    }
+
     pub async fn find_message_by_media_id(
         &self,
         media_id: Uuid,
@@ -1494,6 +1524,27 @@ impl UserStorage {
             return Err(AppError::not_found("message not found"));
         }
         Ok(())
+    }
+
+    /// Move a message's delivery status forward, never back.
+    ///
+    /// Returns whether the row changed. A receipt can arrive twice, out of
+    /// order, or from a second device; a `delivered` after a `read` must not
+    /// clear the read state, and an equal status is a no-op.
+    pub async fn promote_status(&self, id: Uuid, status: DeliveryStatus) -> Result<bool, AppError> {
+        let result = sqlx::query(
+            "UPDATE messages SET status = ?, updated_at = ? WHERE id = ? AND (\
+             CASE status \
+               WHEN 'failed' THEN 0 WHEN 'pending' THEN 1 WHEN 'sent' THEN 2 \
+               WHEN 'delivered' THEN 3 WHEN 'read' THEN 4 ELSE 0 END) < ?",
+        )
+        .bind(status.as_str())
+        .bind(now_ms())
+        .bind(id.to_string())
+        .bind(status.rank())
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
     }
 
     pub async fn set_reactions(&self, id: Uuid, reactions: &Value) -> Result<(), AppError> {

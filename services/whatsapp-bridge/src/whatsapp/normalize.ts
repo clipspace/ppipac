@@ -588,6 +588,66 @@ export function isNewsletterJid(jid: string): boolean {
   return jid.endsWith("@newsletter");
 }
 
+/**
+ * Drop the `:device` suffix Baileys keeps on some JIDs
+ * (`420792266256:61@s.whatsapp.net`). The server stores chats under the bare
+ * user JID, so a raw key never matches a stored chat row.
+ */
+export function normalizeUserJid(jid: string): string {
+  const trimmed = jid.trim();
+  const at = trimmed.indexOf("@");
+  if (at < 0) return trimmed;
+  const user = trimmed.slice(0, at);
+  const colon = user.indexOf(":");
+  return `${colon < 0 ? user : user.slice(0, colon)}${trimmed.slice(at)}`;
+}
+
+/**
+ * Canonical chat id for an outgoing bridge event.
+ *
+ * WhatsApp is migrating 1:1 chats to LID addressing. A Baileys key carries the
+ * form the stanza used in `remoteJid` and the twin in `remoteJidAlt`, so a
+ * receipt or reaction can name `7818…@lid` while the message (and its chat
+ * row) were keyed by `420792…@s.whatsapp.net`. Prefer the phone-number form
+ * whenever Baileys gives us one, and always strip the device suffix. Without
+ * this the server looks up a chat that does not exist and answers 404, which
+ * the dispatcher treats as final — that is how receipts were lost.
+ */
+export function canonicalChatId(
+  jid: string,
+  alt?: string | null,
+): string {
+  const primary = normalizeUserJid(jid);
+  if (!primary.endsWith("@lid")) return primary;
+  if (typeof alt !== "string" || alt.trim() === "") return primary;
+  const twin = normalizeUserJid(alt);
+  return twin.endsWith("@lid") ? primary : twin;
+}
+
+/** Canonical participant id: same as a chat id, but never swaps to the twin. */
+export function canonicalUserId(jid: string): string {
+  return normalizeUserJid(jid);
+}
+
+/**
+ * Canonical chat id for a Baileys message key.
+ *
+ * `remoteJidAlt` is only the *chat's* twin for an incoming 1:1 message. On an
+ * outgoing stanza Baileys fills it from `senderAlt`, which is our own JID — using
+ * it there would rewrite a peer's LID chat into our phone number. So the twin is
+ * only consulted when the key explicitly says the message is incoming.
+ */
+export function canonicalChatIdForKey(key: {
+  remoteJid?: string | null;
+  remoteJidAlt?: string | null;
+  fromMe?: boolean | null;
+}): string {
+  return canonicalChatId(
+    key.remoteJid ?? "",
+    key.fromMe === false ? key.remoteJidAlt : undefined,
+  );
+}
+
 export function mapMessageStatus(status: unknown): DeliveryStatus | undefined {
   switch (status) {
     case 0:
