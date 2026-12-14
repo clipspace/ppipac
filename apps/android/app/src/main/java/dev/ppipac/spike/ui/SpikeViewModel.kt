@@ -36,7 +36,7 @@ import dev.ppipac.spike.data.messageBodies
 import dev.ppipac.spike.data.needsReveal
 import dev.ppipac.spike.data.offlineCopy
 import dev.ppipac.spike.data.parseInstant
-import dev.ppipac.spike.data.previewOf
+import dev.ppipac.spike.data.chatPreview
 import dev.ppipac.spike.data.seedLastContact
 import dev.ppipac.spike.data.toChat
 import dev.ppipac.spike.data.toMessage
@@ -785,7 +785,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         val chats = state.chats.map { chat ->
             if (chat.id != chatId) chat
             else chat.copy(
-                preview = previewOf(message),
+                preview = chatPreview(chat.preview, message),
                 lastMessageAt = message.timestamp,
                 lastMessageId = message.id,
                 lastDirection = message.direction,

@@ -41,6 +41,16 @@ data class Message(
     val viewOnce: Boolean = false,
     /** The server recorded the single view of view-once media. */
     val viewedAt: String? = null,
+    /**
+     * Resolved `@` mentions stored with the message. Only the inbox preview
+     * reads them for now; the chat text and composer are row 49.
+     */
+    val mentions: List<MentionRef> = emptyList(),
+    /**
+     * The poll's question, for the inbox preview's `Poll: …` label. The poll
+     * itself (totals, votes, capability flags) is row 21.
+     */
+    val pollQuestion: String? = null,
     /** Set locally for the optimistic bubble until the server answers. */
     val pending: Boolean = false,
     val failed: Boolean = false,
@@ -102,6 +112,17 @@ internal fun JSONObject.toMessage(): Message = Message(
     media = optJSONObject("media")?.toMediaRef(),
     viewOnce = optBoolean("view_once", false),
     viewedAt = optStringOrNull("viewed_at"),
+    mentions = optJSONArray("mentions")?.let { array ->
+        buildList {
+            for (index in 0 until array.length()) {
+                val ref = array.optJSONObject(index) ?: continue
+                val token = ref.optStringOrNull("token") ?: continue
+                val name = ref.optStringOrNull("name") ?: continue
+                add(MentionRef(token, name))
+            }
+        }
+    } ?: emptyList(),
+    pollQuestion = optJSONObject("poll")?.optStringOrNull("question"),
 )
 
 internal fun JSONObject.toChat(): Chat = Chat(
@@ -175,18 +196,76 @@ internal fun isWhatsAppPlaceholder(text: String?): Boolean {
     return normalized in WHATSAPP_PLACEHOLDER_TEXTS
 }
 
-/** `messageSnippet()` from the RN client: what the inbox preview shows. */
+/**
+ * Old bridges turned WhatsApp's duplicate reaction copies into `system` rows,
+ * so those rows can be just an emoji and a timestamp. From `format.ts`: a real
+ * system notice is a sentence, an emoji-only row is noise.
+ */
+internal fun isReactionOnlyText(text: String?): Boolean {
+    if (text == null) return false
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return false
+    val points = trimmed.codePoints().toArray()
+    if (points.size > 8) return false
+    var hasEmoji = false
+    for (point in points) {
+        val emoji = point in 0x1f000..0x1faff ||
+            point in 0x2600..0x27bf ||
+            point in 0x2b00..0x2bff ||
+            point == 0x2764 ||
+            point == 0x00a9 ||
+            point == 0x00ae
+        val joiner = point == 0xfe0f ||
+            point == 0xfe0e ||
+            point == 0x200d ||
+            point == 0x20e3 ||
+            point in 0x1f3fb..0x1f3ff ||
+            point in 0xe0020..0xe007f
+        if (emoji) {
+            hasEmoji = true
+        } else if (!joiner) {
+            return false
+        }
+    }
+    return hasEmoji
+}
+
+/**
+ * `messageSnippet()` from the RN client: what the inbox preview shows.
+ *
+ * Null means "no snippet" (RN returns an empty string); the caller falls back
+ * to the server's stored preview through [chatPreview].
+ */
 internal fun previewOf(message: Message?): String? {
     if (message == null) return null
     if (message.deleted) return "Message deleted"
-    val text = message.text?.trim()
-    if (!text.isNullOrEmpty()) return text
-    return when (message.kind) {
-        "image", "sticker" -> "Photo"
-        "video" -> "Video"
-        "audio", "voice" -> "Audio"
-        "document", "file" -> "Document"
-        "poll" -> "Poll"
-        else -> null
+    val text = message.text
+    if (message.kind == "system") {
+        if (text.isNullOrEmpty()) return ""
+        if (isReactionOnlyText(text)) return ""
+        return if (isWhatsAppPlaceholder(text)) "Message hasn't arrived" else text
     }
+    if (!text.isNullOrEmpty() && isWhatsAppPlaceholder(text)) return "Message hasn't arrived"
+    message.pollQuestion?.let { return "Poll: $it" }
+    val media = message.media?.let { mediaKindLabel(it.kind) }
+    if (message.viewOnce && media != null) return "View-once ${media.lowercase()}"
+    // Persisted mention names resolve the preview even when the member list is
+    // not loaded; an unknown token degrades to a short honest form.
+    val names = mentionIndexFromRefs(message.mentions)
+    if (!text.isNullOrEmpty() && media != null) {
+        return "$media: ${mentionSnippet(text, names)}"
+    }
+    if (!text.isNullOrEmpty()) return mentionSnippet(text, names)
+    return media ?: "Message"
+}
+
+/**
+ * `chatPreview()` from the RN client: the computed snippet wins, the server's
+ * stored preview is the fallback, and an old reaction-only preview is noise.
+ */
+internal fun chatPreview(preview: String?, last: Message?): String {
+    val snippet = previewOf(last)
+    if (!snippet.isNullOrEmpty()) return snippet
+    if (!preview.isNullOrEmpty() && !isReactionOnlyText(preview)) return preview
+    return "No messages yet"
 }

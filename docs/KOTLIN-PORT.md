@@ -17,8 +17,8 @@ it, one slice at a time.
 ## Sync state
 
 ```yaml
-last_synced_beta: f8715e3a608255b87fb3fa8535e99bacf4f48a22
-synced_at: 2026-12-14T21:05:00+01:00
+last_synced_beta: ab1dc9dd70ae7afbca19846abfa56720b32616f9
+synced_at: 2026-12-14T22:12:00+01:00
 branch_synced: origin/beta
 ```
 
@@ -30,12 +30,11 @@ git -C /home/jachym/ai_slop/ppipac-kotlin rev-parse origin/beta
 ```
 
 At the time of writing `origin/beta` was
-`f8715e3a608255b87fb3fa8535e99bacf4f48a22` — *chore(desktop): downloads
-section and hide the Windows console window*, one desktop commit on top of
-`fea896e` *0.6.2: correct senders, real media, mentions by name, design picker,
-no lost messages*. The scheduled worker also merges `origin/beta` into `kotlin`
-at the start of each run (see below), so the RN spec is readable in this
-worktree.
+`ab1dc9dd70ae7afbca19846abfa56720b32616f9` — *feat(0.6.3): group sends that
+decrypt, honest failed ticks, colour palettes, per-look wallpapers, video
+playback*, one commit on top of `f8715e3`. The scheduled worker also merges
+`origin/beta` into `kotlin` at the start of each run (see below), so the RN spec
+is readable in this worktree.
 
 ## Inventory
 
@@ -61,11 +60,11 @@ marking, unread badges), the realtime socket, and vault unlock.
 | 1 | Connect / login | `ported` · 873294a | `ConnectScreen.kt`, `Api.login()`; `GET /health`, `POST /auth/login`. |
 | 2 | Unlock (vault) | `ported` · 873294a | `VaultCrypto.kt`, `POST /auth/unlock`; Argon2id → XChaCha20-Poly1305, tested against client-core vectors. |
 | 3 | Register | `not started` | `app/(auth)/register.tsx`; server `/auth/register` flow not wired. |
-| 4 | Inbox | `stale` · 873294a | `InboxScreen.kt`, `GET /bootstrap`; chat rows, unread badges, muted chip. Filters/accounts/search are separate rows. Flipped by beta fea896e: `lib/format.ts`'s `messageSnippet()` now maps a WhatsApp placeholder to "Message hasn't arrived" and resolves persisted mention names, and `previewOf()` in the port is that function's preview. The `chat-row.tsx` group sender prefix is `row.senderPrefix`-gated, which is `false` in ppipac dark, so no pixel changes there. Re-sync is the next run's candidate. |
+| 4 | Inbox | `ported` · 873294a, SLICE_SHA | `InboxScreen.kt`, `GET /bootstrap`; chat rows, unread badges, muted chip. Filters/accounts/search are separate rows. Re-synced to beta ab1dc9d: `previewOf()` is `messageSnippet()` (deleted copy, system rows, the WhatsApp placeholder as "Message hasn't arrived", `Poll: …`, `View-once …`, `Photo: caption`, `Message` fallback), `chatPreview()` prefers the message snippet over the server's stored preview and rejects an old reaction-only preview, and `Mentions.kt` carries the preview half of `lib/mentions.ts` (persisted `mentions` resolve to names, a multi-word `@Jakub Sixta` stays one run, an unknown numeric token is shortened). The `chat-row.tsx` group sender prefix is `row.senderPrefix`-gated, which is `false` in ppipac dark, so no pixel changes there. |
 | 5 | Chat | `ported` · 873294a, 84066de, 62eada8, 34e89ec | `ChatScreen.kt`; message pages, send, ticks, day separators, bottom-anchored reverse list, IME insets. Follow rules re-synced to beta 5186234 in `ChatScroll.kt`. Re-synced to beta fea896e: `SenderLabel.kt` carries `lib/sender-label.ts` (`UNKNOWN_MEMBER`, `senderLabel`, `senderKey`), grouping is keyed by the resolved author instead of the stored id, the name sits on the oldest row of a block (RN `showMeta`) and only in group chats, and a stored WhatsApp placeholder draws the "A message hasn't arrived from WhatsApp" system rule instead of a bubble. Still open: reply quotes (row 23), mentions (row 49), appearance-variant bubble/row tokens (row 34), `lib/bubble-meta.ts` last-line timestamp, and RN's reply/media/poll grouping boundaries (the model has no `reply_to`/`poll` yet). |
 | 6 | Chat details | `not started` | `components/details-sheet.tsx` (members, media, mute/pin/archive actions). Beta 5186234/651bc87 add `components/member-sheet.tsx` for per-member actions. |
 | 7 | Message actions | `not started` | `components/message-actions-sheet.tsx`; long-press action surface absent. |
-| 8 | Settings | `not started` | `app/(app)/settings.tsx`; account, preferences, language, notifications, danger zone, backup. Beta 651bc87 splits the screen into `app/(app)/settings/[section].tsx` plus `components/settings/*` sections, indexed by `lib/settings-sections.ts`. Beta fea896e adds `components/settings/appearance-section.tsx` and moves the design picker preview behind it (row 34). |
+| 8 | Settings | `not started` | `app/(app)/settings.tsx`; account, preferences, language, notifications, danger zone, backup. Beta 651bc87 splits the screen into `app/(app)/settings/[section].tsx` plus `components/settings/*` sections, indexed by `lib/settings-sections.ts`. Beta fea896e adds `components/settings/appearance-section.tsx` and moves the design picker preview behind it (row 34). Beta ab1dc9d reorders that section: the palette strip is now first (the named swatch list is gone), then the light/dark preference, then the mode gallery, with the first-run picker still reachable below and the custom editor behind the `+` tile (row 51). |
 | 9 | Accounts / add apps | `not started` | `app/(app)/accounts.tsx`, `components/add-apps.tsx`, `account-qr-sheet.tsx`; multi-source accounts and bridge pairing. Beta 4ad0b26 adds the pairing-code UX: `lib/pairing.ts` turns a 60 s code into a countdown that renews at 15 s, `POST /whatsapp/stop` abandons a dead attempt, `last_error_code` maps failures to their own copy, and `lib/realtime.tsx` drops a code when the status turns `error`. All of it belongs here, not to the realtime protocol. Beta fea896e (`connect.tsx`, `lib/pairing-notice.ts`, `lib/pairing-deeplink.ts`) adds the shade notice: every live code is copied to the clipboard automatically, the Android notification carries the code and the steps (dismissed when the screen goes or the link lands), "Open WhatsApp" falls back to the store or WhatsApp Web with its own copy, and a `pairing → connected` transition clears the code and lands in the inbox. |
 | 10 | Search screen | `not started` | `app/(app)/search.tsx`; query UI and filters. |
 | 11 | Reminders screen | `not started` | `app/(app)/reminders.tsx`. |
@@ -79,9 +78,9 @@ marking, unread badges), the realtime socket, and vault unlock.
 | # | Feature | Status | Evidence / notes |
 | --- | --- | --- | --- |
 | 16 | Realtime socket | `ported` · 873294a | `Realtime.kt`: 25 s ping, `{"type","data"}` frames, jittered 500 ms–30 s backoff. Protocol only; events patch the open chat, no delta-sync merge. Beta 4ad0b26's `lib/realtime.tsx` diff only clears the pairing-code UI state on a status `error`; the socket protocol is unchanged, so this stays ported. |
-| 17 | Message cache + offline mode | `ported` · 08b4fd0 | `MessageCache.kt` + `CacheFile`: one private, versioned file (24 h ceiling, escaped line format) holding the last inbox and the pages this device has seen; written behind a 1 s debounce, cleared when corrupt, message bodies purged on `vault.locked`. `Offline.kt`: connectivity from request outcomes only (`status 0` + `network_error`/`timeout`), banner with last-sync stamp and a Retry probe, offline empty copy. Hydration runs after sign-in because the port still stores no session; react-query's retry timers are not mirrored (one attempt per action, as before). `lib/query.ts`, `lib/message-cache.ts` are the spec. |
+| 17 | Message cache + offline mode | `stale` · 08b4fd0 | `MessageCache.kt` + `CacheFile`: one private, versioned file (24 h ceiling, escaped line format) holding the last inbox and the pages this device has seen; written behind a 1 s debounce, cleared when corrupt, message bodies purged on `vault.locked`. `Offline.kt`: connectivity from request outcomes only (`status 0` + `network_error`/`timeout`), banner with last-sync stamp and a Retry probe, offline empty copy. Hydration runs after sign-in because the port still stores no session; react-query's retry timers are not mirrored (one attempt per action, as before). `lib/query.ts`, `lib/message-cache.ts` are the spec. Flipped by beta ab1dc9d: `applyReceipt()` now lets `failed` override an optimistic tick, a later `sent`/`delivered`/`read` recovers a failed row, and a stale `pending` echo never does; the port's receipt patch and its cached rows do not know that rule yet. |
 | 18 | Drafts | `not started` | Spike keeps composer text in memory only; `lib/local-prefs.ts` persists per-chat drafts. Beta fea896e adds `lib/composer-draft.ts`: the store keeps the text verbatim (trailing space and newlines included, `storedDraft`), only the send path trims (`sendText`), and a draft may seed the field only on a new owner (`chat:<id>` / `edit:<message id>`) or before the first keystroke (`draftSeed`), so a late store echo cannot roll back what the user typed. |
-| 19 | Media: image/video/file send + download | `ported` · b3f12cb | `Media.kt` (`MediaRef`, labels, bytes/duration), `MediaPreview.kt` (view-once policy), `Api.uploadMedia()` (multipart with progress), `Api.downloadMedia()`/`mediaUri()` (`open=1` spends a view, `reveal=1` reads the archive), composer attach (photo/file pickers, staged chip, upload bar), `messageBodies()` (one body per attachment, caption on the first), `POST /chats/:id/messages` with `media_ids`, bubble file card with download/open. Cache format bumped to v2 to keep media refs. Still open here: inline thumbnails/previews (row 38), zoomable viewer and save/share (row 46), in-app gallery picker (row 45), voice notes (row 20), clipboard paste (row 48). |
+| 19 | Media: image/video/file send + download | `stale` · b3f12cb | `Media.kt` (`MediaRef`, labels, bytes/duration), `MediaPreview.kt` (view-once policy), `Api.uploadMedia()` (multipart with progress), `Api.downloadMedia()`/`mediaUri()` (`open=1` spends a view, `reveal=1` reads the archive), composer attach (photo/file pickers, staged chip, upload bar), `messageBodies()` (one body per attachment, caption on the first), `POST /chats/:id/messages` with `media_ids`, bubble file card with download/open. Cache format bumped to v2 to keep media refs. Still open here: inline thumbnails/previews (row 38), zoomable viewer and save/share (row 46), in-app gallery picker (row 45), voice notes (row 20), clipboard paste (row 48). Flipped by beta ab1dc9d: a video tap now downloads and hands the cached copy to the platform player (`playMediaFile()`, an Android `VIEW` intent on the `content://` URI), the poster shows a determinate "Loading video · n%" overlay while it fetches, and a build with no player says so instead of silently opening the share sheet; the port still shares the file. Upload, download, the view-once policy and the file card are untouched by that commit. |
 | 20 | Voice notes: record/encode/playback | `not started` | `components/composer.tsx` (expo-audio recorder), `voice-note.tsx`. |
 | 21 | Polls (native + local) | `not started` | `components/poll-card.tsx`, `poll-composer.tsx`, `lib/poll-text.ts`; capability-gated. Beta 5186234 changes the contract: a vote replaces the caller's ballot, empty `option_ids` takes it back, and `counts_partial` with every count at zero means *unknown*, never "0 votes". `lib/poll-select.ts`, `lib/poll-error.ts`. |
 | 22 | Reactions | `not started` | `components/message-row.tsx`, `message-actions-sheet.tsx`; emoji reaction row absent. Beta fea896e adds `lib/reaction-burst.ts` + `components/reaction-burst.tsx` (the double-tap heart animates out of the bubble, mounted in the workspace layout). |
@@ -91,12 +90,12 @@ marking, unread badges), the realtime socket, and vault unlock.
 | 26 | Mark read | `ported` · 873294a | `POST /chats/:id/read` on chat open; clears local unread count. |
 | 27 | Mute | `not started` | Inbox renders a muted chip but there is no mute/unmute action. |
 | 28 | Pin / archive / star | `not started` | Chat prefs and filter actions (`lib/local-prefs.ts`, `lib/quick-pin.ts`). |
-| 29 | Read receipts / ticks | `ported` · 873294a | `ChatScreen.kt` draws pending/sent/delivered/read ticks; read tint uses accent. Rechecked against beta 5186234: `message-row.tsx` moved the tick ink behind `tickInk(variant, …)`, which is the accent for ppipac dark — no change. Beta 4ad0b26 changes only the server and bridge: delivery is promoted forward (`pending` never overwrites `read`), an unknown receipt is a 200 no-op, and the port already patches only ids it knows, so no Kotlin change. |
+| 29 | Read receipts / ticks | `stale` · 873294a | `ChatScreen.kt` draws pending/sent/delivered/read ticks; read tint uses accent. Rechecked against beta 5186234: `message-row.tsx` moved the tick ink behind `tickInk(variant, …)`, which is the accent for ppipac dark — no change. Beta 4ad0b26 changes only the server and bridge: delivery is promoted forward (`pending` never overwrites `read`), an unknown receipt is a 200 no-op, and the port already patches only ids it knows, so no Kotlin change. Flipped by beta ab1dc9d: `ReceiptEvent.status` is now `sent\|delivered\|read\|failed` in `packages/contracts` and `openapi.yaml`, the bridge reports a WhatsApp-rejected stanza as `failed`, the server's `promote_status` lets `failed` override an optimistic read and a later ack recover it, and RN's `applyReceipt()`/`deliveryLabel()` render it as "Not sent". The port's `RowTokens` only knows sent/delivered/read, so a failed row currently draws no tick. |
 | 30 | Day separators | `ported` · 873294a | `dayKey`/`dayLabel` rows between messages. Unchanged by beta 5186234. |
 | 31 | Unread badges | `ported` · 873294a | `InboxScreen.kt` badge, suppressed when muted. Unchanged by beta 5186234 (badge chrome is a variant token, equal in ppipac dark). |
 | 32 | Notifications (FCM) | `not started` | `lib/push.ts`, `components/push-bridge.tsx`; no FCM service, channel or deep-link handling. Beta fea896e shortens an unresolved `@` mention token in the notification text server-side (`mentions::shorten_unresolved`), so the shade never shows a 15-digit wall; no client shape change. |
 | 33 | OTA updater | `not started` | `lib/ota.ts`, `lib/ota-state.ts`, `update-gate.tsx`, `update-screen.tsx`; native version gate. Beta 651bc87/5186234 add resumable APK downloads: `lib/update-resume.ts`, `lib/update-ring.ts`, `lib/app-update.ts`. Beta 4ad0b26 thickens the wave ring (36 samples, tapered ends, `ringInnerRadius()` in `lib/progress-ring.ts`, used by `update-screen.tsx`). |
-| 34 | Appearance modes | `not started` | `lib/appearance.ts`, `appearance-picker.tsx`; spike is fixed to the dark ppipac palette. Beta 5186234 replaces the picker with `appearance-preview.tsx` + `lib/appearance-preview.ts`, adds device scheme (`lib/scheme.ts`) and the variant layer (`lib/variant.ts`, `lib/variant-style.ts`) that `theme.ts` resolves. Beta fea896e turns the preview into the design picker itself (`welcome.tsx`, row 50): `hasStoredAppearanceMode()` separates "never chose" from the default `ppipac`, `applyAppearanceMode` no longer writes an imitation mode's pinned palette into `ppipac-palette.txt`, and the preview draws the bubble through `variantFor`/`bubbleFrame` instead of literals. |
+| 34 | Appearance modes | `not started` | `lib/appearance.ts`, `appearance-picker.tsx`; spike is fixed to the dark ppipac palette. Beta 5186234 replaces the picker with `appearance-preview.tsx` + `lib/appearance-preview.ts`, adds device scheme (`lib/scheme.ts`) and the variant layer (`lib/variant.ts`, `lib/variant-style.ts`) that `theme.ts` resolves. Beta fea896e turns the preview into the design picker itself (`welcome.tsx`, row 50): `hasStoredAppearanceMode()` separates "never chose" from the default `ppipac`, `applyAppearanceMode` no longer writes an imitation mode's pinned palette into `ppipac-palette.txt`, and the preview draws the bubble through `variantFor`/`bubbleFrame` instead of literals. Beta ab1dc9d gives every look its own wall: `components/ui/screen.tsx` paints `colors.wall` instead of `paper` (equal in ppipac, so byte-identical there), a mode resolves its ground/wall/bubbles through `paletteForAppearance()` whatever the user palette is, and the WhatsApp-night wall is pinned to the classic `#0B141A` next to the measured `#111B21` list. |
 | 35 | i18n (10 locales) | `not started` | `lib/i18n`; Kotlin strings are English only (allowed until this row starts). |
 | 36 | Deep links | `not started` | `app.json` scheme `ppipac`; `lib/push.ts` maps notification taps to chat ids. |
 | 37 | Vault / encryption | `ported` · 873294a | Same Argon2id/XChaCha20-Poly1305 format as `client-core/src/vault.ts`; JVM test against client-core output. |
@@ -111,8 +110,9 @@ marking, unread badges), the realtime socket, and vault unlock.
 | 46 | Photo viewer / zoom | `not started` | `components/ui/zoomable-image.tsx`, `lib/zoom.ts`, `components/avatar-viewer.tsx`, `components/ui/photo-action.tsx`. New in beta 5186234/651bc87: media and avatar taps open a zoomable viewer with save/share. |
 | 47 | Message swipe gesture | `not started` | `lib/swipe.ts` used by `components/message-row.tsx` (swipe-to-reply); new in beta 5186234. |
 | 48 | Clipboard photo paste | `not started` | `lib/clipboard-image.ts` plus the composer chip/sheet row: probe with `hasImageAsync`, decode with `getImageAsync`, 16 MiB decoded ceiling, send through the gallery path; a `content://` entry is explained instead of dropped. New in beta 4ad0b26; depends on media (row 19). |
-| 49 | Mentions by name | `not started` | New in beta fea896e: `lib/mentions.ts` (index from participant ids, phone numbers, stored names and each message's own `mentions`), the composer's `activeMentions` plus `insertMentionText` completion, `mentionSnippet` in previews and reply quotes, `linkify` cut over to `mentionSegments` so an unknown token is shortened and an `@` inside a URL is never a mention. Contract: `Message.mentions: MentionRef[] \| null` (`{token, name}`, resolved at ingest) was added to `packages/contracts` and `openapi.yaml`; the Kotlin `Message` does not parse it yet. Affects rows 5 (chat text), 4 (preview) and 23 (reply quotes). |
+| 49 | Mentions by name | `not started` | New in beta fea896e: `lib/mentions.ts` (index from participant ids, phone numbers, stored names and each message's own `mentions`), the composer's `activeMentions` plus `insertMentionText` completion, `mentionSnippet` in previews and reply quotes, `linkify` cut over to `mentionSegments` so an unknown token is shortened and an `@` inside a URL is never a mention. Contract: `Message.mentions: MentionRef[] \| null` (`{token, name}`, resolved at ingest) was added to `packages/contracts` and `openapi.yaml`; the Kotlin `Message` does not parse it yet. Affects rows 5 (chat text), 4 (preview) and 23 (reply quotes). The preview half shipped with row 4 in `Mentions.kt` (`mentionToken`, `mentionIndexFromRefs`, `mentionSegments`, `mentionSnippet`) and `Message.mentions` is now parsed; the composer completion, chat text accent runs and reply quotes are still open. Beta ab1dc9d adds tests only: a persisted multi-word name keeps one span in `linkify` and in a quote. |
 | 50 | Welcome / onboarding | `not started` | New in beta fea896e: `app/(auth)/welcome.tsx` is the first-run design picker, reached from `app/(app)/_layout.tsx` when `lib/onboarding.ts` says the device never chose; `app/(auth)/_layout.tsx` exempts the route from the signed-in redirect. It hosts the appearance preview (row 34) and a Skip that writes the one-time flag. |
+| 51 | Colour palettes + custom palette editor | `not started` | New in beta ab1dc9d: the palette choice splits into five user palettes (`USER_PALETTES`: graphite, moss, cobalt, violet, clay) and `modeOnly` blocks the imitation modes pin by id and the row hides; a device that stored a mode-only id falls back to graphite. `lib/palette-custom.ts` builds a sixth "custom" palette from four colours (ground, surface, ink, accent), derives every other token with the shared `readableOn`/`contrastRatio` (body ink ≥4.5:1, bubble/link/meta/badge pushed against their fills), and stores `custom\|<base>\|#ground\|#surface\|#ink\|#accent` on line 2 of `ppipac-palette.txt` so trying a stock palette does not retype four colours. `components/settings/palette-strip.tsx` (colour tiles, no names, custom last, disabled while an imitation mode owns the paint) and `palette-editor.tsx` (roles, ± tone steps, accent hue rotation) are the UI. |
 
 ### Backlog, ordered by what unblocks the most
 
@@ -231,12 +231,87 @@ got (or `—`). Build result is `unit+apk green` / `failed: <task>`.
 
 | Date | Beta sha | Slice | Commit | Build | Blocker |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-14 | ab1dc9d | inbox: preview snippet, persisted mentions, reaction-only rows (row 4) | SLICE_SHA | unit+apk green | — |
 | 2026-12-14 | f8715e3 | chat: sender identity + WhatsApp placeholder waits (row 5) | 34e89ec | unit+apk green | — |
 | 2026-12-14 | 4ad0b26 | media: upload/download plumbing, composer attach, media bubbles (row 19) | b3f12cb | unit+apk green | — |
 | 2026-12-14 | 4ad0b26 | cache+offline: durable workspace, banner, offline empty (row 17) | 08b4fd0 | unit+apk green | — |
 | 2026-12-14 | 5186234 | chat: follow rules re-synced (row 5) | 62eada8 | unit+apk green | — |
 | 2026-12-14 | 5186234 | intake only: 651bc87, 5186234 mapped | — | — | — |
 | — | — | — | — | — | — |
+
+### 2026-12-14 — intake, `f8715e3..ab1dc9d`, then row 4
+
+`origin/beta` moved from `f8715e3` to `ab1dc9d` (one commit, 48 files) and was
+merged into `kotlin` this run with no conflicts.
+
+- `ab1dc9d` *feat(0.6.3): group sends that decrypt, honest failed ticks, colour
+  palettes, per-look wallpapers, video playback*. The mapping:
+  - `packages/contracts/src/index.ts` + `openapi.yaml` (`ReceiptEvent.status`
+    gains `failed`), `services/whatsapp-bridge/src/types.ts`,
+    `services/whatsapp-bridge/src/whatsapp/baileys.ts` (a WhatsApp-rejected
+    stanza emits a `failed` receipt), `apps/server/src/api/mod.rs` +
+    `storage/mod.rs` (`failed` is a valid receipt and `promote_status` lets it
+    override an optimistic tick while a later ack recovers it), and
+    `apps/mobile/lib/message-cache.ts` (`applyReceipt` mirrors that rank rule)
+    → **rows 29 and 17**, both flipped to `stale`. The port's `RowTokens`
+    knows only sent/delivered/read, so a failed row draws no tick yet.
+  - `apps/mobile/lib/realtime.tsx` widens its receipt event type to include
+    `failed`; the socket protocol is otherwise unchanged → **row 16** stays
+    `ported` (a receipt event is rendered by row 29's semantics).
+  - `apps/mobile/lib/media.ts` (`playMediaFile`, `PlaybackTarget`) and
+    `components/media-view.tsx` (video tap hands the downloaded copy to the
+    platform player, "Loading video · n%" overlay, honest share-sheet hint)
+    → **row 19**, flipped to `stale`. The upload/download path, the view-once
+    policy and the file card are unchanged by it.
+  - `apps/mobile/lib/palettes.ts` (`USER_PALETTES` vs `modeOnly` blocks, the
+    custom line, `paletteForAppearance`, migration of stored mode-only ids to
+    graphite), `lib/palette-custom.ts` (new; four-colour derivation and
+    `custom|<base>|#…` encoding), `lib/scheme.ts` (`readableOn` exported),
+    `components/settings/palette-strip.tsx` + `palette-editor.tsx` (new) →
+    **row 51** (new, colour palettes + custom palette editor) and **row 8**
+    (appearance section order). `lib/appearance.ts` (WhatsApp-night wall
+    `#0B141A`), `components/ui/screen.tsx` (`colors.wall` instead of `paper`)
+    and `appearance.test.ts` → **row 34** (every look owns its wall).
+  - `lib/format.test.ts`, `lib/mentions.test.ts` add cases only (a persisted
+    multi-word name keeps one span in `linkify` and in a quote); no source
+    change → **row 49** note.
+  - `apps/web/**` (install landing page, `message-store.ts` mirroring the
+    failed receipt), `apps/desktop/**`, the release workflow, `DONE.md`,
+    `TODO.md`, `docs/API.md` and the bridge group-send fix
+    (`cachedGroupMetadata` removal) → no Kotlin row; the web/desktop clients
+    are not port targets and the bridge fix is server-side.
+
+Contract notes for the port, recorded even though no ported code sends them:
+
+- `ReceiptEvent.data.status` is now `"sent" | "delivered" | "read" |
+  "failed"`. `failed` is not terminal: `promote_status` lets a later real ack
+  replace it, and a stale `pending` echo may not. The Kotlin `Message.status`
+  is an open string, so it parses, but ticks must render the failed state.
+- `WhatsApp-night`'s wall is now `#0B141A` (was `#0A1014`); `components/ui/
+  screen.tsx` paints `colors.wall`, which equals `paper` in every shipped
+  palette, so ppipac dark is unchanged.
+
+Slice: row 4, inbox preview (`SLICE_SHA`).
+
+- `previewOf()` is now `format.ts`'s `messageSnippet()`: deleted copy, a
+  `system` row that is a sentence (and an empty reaction-only system row),
+  the WhatsApp placeholder as "Message hasn't arrived", `Poll: <question>`,
+  `View-once <kind>`, `<Kind>: <caption>`, the media label alone, and
+  "Message" as the last resort. `Message` gained `pollQuestion` for that one
+  label, parsed from the contract's `poll.question`; the poll itself is row 21.
+- `chatPreview()` prefers the message snippet over the server's stored preview
+  (RN's order), rejects an old reaction-only preview and says "No messages yet"
+  when both are empty. `Api.inbox()` and the realtime preview patch use it.
+- `Mentions.kt` carries the preview half of `lib/mentions.ts`: `mentionToken`,
+  `mentionIndexFromRefs` (now parsed from `Message.mentions`), token spans with
+  RN's e-mail/URL guard, the longest-name match so `@Jakub Sixta` stays one
+  run, `mentionFallback` (`+<phone>` for 9–13 digits, `@<first4>…` otherwise)
+  and `mentionSnippet` (single line). The composer completion, chat-text accent
+  runs and reply quotes stay row 49/5/23.
+- Deliberately not in this slice: the inbox group sender prefix (row 5 note,
+  variant-gated off), drafts, filters and accounts rows. No new pixels.
+
+No response shape the port already speaks changed for the inbox.
 
 ### 2026-12-14 — intake, `4ad0b26..f8715e3`, then row 5
 

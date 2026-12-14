@@ -107,7 +107,7 @@ class Api {
             val last = row.optJSONObject("last_message")?.toMessage()
             rows.add(
                 chat.copy(
-                    preview = chat.preview ?: previewOf(last),
+                    preview = chatPreview(chat.preview, last),
                     lastMessageId = last?.id,
                     lastDirection = last?.direction,
                 ) to last,
