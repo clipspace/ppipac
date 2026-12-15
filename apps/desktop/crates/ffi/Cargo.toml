@@ -1,0 +1,26 @@
+[package]
+name = "ppipac-core-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "UniFFI surface for ppipac desktop core (Swift/Kotlin bindings)"
+
+[lib]
+name = "ppipac_core_ffi"
+# staticlib: linked into the iOS app. cdylib: host build, used by
+# uniffi-bindgen to read the interface metadata. rlib: tests.
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+ppipac-desktop-core = { path = "../core" }
+uniffi = "0.33"
+
+[features]
+cli = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["cli"]

@@ -3,9 +3,10 @@ import SwiftUI
 
 /// First screen of the native iPhone client.
 ///
-/// This is a scaffold: it only checks that the ppipac server answers
-/// `GET /api/v1/health`. The unlock form is a placeholder and does no vault
-/// cryptography yet.
+/// This is a scaffold: it checks that the ppipac server answers
+/// `GET /api/v1/health` and calls the shared Rust core through UniFFI
+/// (`coreVersion()` / `coreInfo()`). The unlock form is a placeholder: the
+/// vault cryptography lives in the Rust core, not in Swift.
 struct ContentView: View {
     @State private var serverURL = "https://ppipac.solta.tech"
     @State private var username = ""
@@ -53,6 +54,12 @@ struct ContentView: View {
                     .disabled(connection == .checking || healthURL == nil)
 
                     statusRow
+
+                    // Proves the Swift <-> Rust link: both values come from
+                    // the UniFFI bindings of the shared core.
+                    Text("Rust core \(coreVersion()) · PIN min \(coreInfo().pinMinLength)")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("ppipac")
