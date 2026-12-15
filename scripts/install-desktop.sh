@@ -37,17 +37,45 @@ else
     die "need sha256sum or shasum to verify the download"
 fi
 
-# Newest desktop-v* tag, from the API; the feed is the fallback when GitHub
-# rate-limits an anonymous client (60 requests an hour per address).
+# Decide where the binary goes before downloading anything: a missing HOME must
+# not abort the script after the install has already happened.
+if [ -z "${XDG_BIN_HOME:-}" ] && [ -z "${HOME:-}" ]; then
+    die "neither XDG_BIN_HOME nor HOME is set; cannot choose an install directory"
+fi
+bin_dir=${XDG_BIN_HOME:-${HOME:?HOME is not set}/.local/bin}
+
+# Newest *published* desktop-v* tag, from the API; the feed is the fallback when
+# GitHub rate-limits an anonymous client (60 requests an hour per address).
+# The API returns pretty-printed JSON, one field per line and newest first, so
+# walk the lines: remember the tag, then accept it only when that release turns
+# out to be neither a draft nor a pre-release (the same two things the in-app
+# updater skips).
 tag=$(curl -fsSL "$API" 2>/dev/null |
-    tr '{' '\n' |
-    sed -n 's/.*"tag_name": *"\(desktop-v[^"]*\)".*/\1/p' |
-    head -1) || tag=""
+    awk '
+        /"tag_name"/ {
+            if ($0 ~ /"tag_name": *"desktop-v/) {
+                tag = $0
+                sub(/.*"tag_name": *"/, "", tag)
+                sub(/".*/, "", tag)
+            } else {
+                tag = ""
+            }
+            next
+        }
+        /"draft": *true/ { tag = "" }
+        /"prerelease": *true/ { tag = "" }
+        /"prerelease": *false/ {
+            if (tag != "") { print tag; exit }
+        }
+    ') || tag=""
 if [ -z "$tag" ]; then
     say "github api unavailable, falling back to the release feed"
+    # The atom feed does not flag pre-releases. Requiring the tag to end right
+    # after the patch digits anchors it: `desktop-v0.2.0-rc.1` has a suffix and
+    # no longer matches, so it is skipped instead of truncated to 0.2.0.
     tag=$(curl -fsSL "$FEED" 2>/dev/null |
-        grep -o 'releases/tag/desktop-v[0-9.]*' |
-        head -1 | sed 's|.*/||') || tag=""
+        grep -Eo 'releases/tag/desktop-v[0-9]+(\.[0-9]+)*"' |
+        head -1 | sed 's|.*/||; s|"$||') || tag=""
 fi
 [ -n "$tag" ] || die "no desktop-v* release found at https://github.com/$REPO/releases"
 
@@ -66,22 +94,27 @@ got=$(sha "$tmp/dl.tar.gz")
 
 member=$(tar -tzf "$tmp/dl.tar.gz" | grep -E '(^|/)ppipac-desktop$' | head -1)
 [ -n "$member" ] || die "the archive contains no ppipac-desktop binary"
-tar -xzf "$tmp/dl.tar.gz" -C "$tmp" "$member" || die "cannot extract $member"
+# Stream that one member to stdout: nothing from the archive is ever created on
+# disk, so a symlink listed before the real file cannot redirect the write.
+tar -xzOf "$tmp/dl.tar.gz" "$member" > "$tmp/ppipac-desktop" ||
+    die "cannot extract $member"
+[ -s "$tmp/ppipac-desktop" ] || die "extracting $member produced an empty file"
 
-bin_dir=${XDG_BIN_HOME:-$HOME/.local/bin}
 install -d -m 0755 "$bin_dir" || die "cannot create $bin_dir"
 # Write beside the target and move it in, so an already running ppipac keeps
 # its old inode instead of failing with "text file busy".
-install -m 0755 "$tmp/$member" "$bin_dir/.ppipac-desktop.$$" || die "cannot install into $bin_dir"
-mv -f "$bin_dir/.ppipac-desktop.$$" "$bin_dir/ppipac-desktop"
+install -m 0755 "$tmp/ppipac-desktop" "$bin_dir/.ppipac-desktop.$$" ||
+    die "cannot install into $bin_dir"
+mv -f "$bin_dir/.ppipac-desktop.$$" "$bin_dir/ppipac-desktop" ||
+    die "cannot install into $bin_dir"
 
 case ":$PATH:" in
     *":$bin_dir:"*) launch=ppipac-desktop ;;
     *)
-        case "${SHELL##*/}" in
-            fish) say "add to ~/.config/fish/config.fish:  fish_add_path $bin_dir" ;;
-            bash) say "add to ~/.bashrc:  export PATH=\"$bin_dir:\$PATH\"" ;;
-            zsh) say "add to ~/.zshrc:  export PATH=\"$bin_dir:\$PATH\"" ;;
+        case "${SHELL:-}" in
+            *fish) say "add to ~/.config/fish/config.fish:  fish_add_path $bin_dir" ;;
+            *bash) say "add to ~/.bashrc:  export PATH=\"$bin_dir:\$PATH\"" ;;
+            *zsh) say "add to ~/.zshrc:  export PATH=\"$bin_dir:\$PATH\"" ;;
             *) say "add to your shell profile:  export PATH=\"$bin_dir:\$PATH\"" ;;
         esac
         launch="$bin_dir/ppipac-desktop"

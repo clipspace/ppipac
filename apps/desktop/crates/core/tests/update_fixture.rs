@@ -93,6 +93,27 @@ fn a_release_without_its_checksum_is_refused() {
 }
 
 #[test]
+fn a_platform_missing_from_the_newest_release_falls_back_to_the_older_one() {
+    // 0.1.10 shipped Linux only (the Windows and macOS matrix jobs failed);
+    // a Windows machine must get 0.1.9 instead of "no asset for this platform".
+    let releases = update::parse_all_releases(FIXTURE.as_bytes()).expect("the feed parses");
+
+    let chosen = update::installable(&releases, "x86_64-pc-windows-msvc").expect("fallback");
+    assert_eq!(chosen.tag, "desktop-v0.1.9");
+
+    let chosen = update::installable(&releases, "x86_64-unknown-linux-gnu").expect("linux");
+    assert_eq!(chosen.tag, "desktop-v0.1.10");
+
+    // The prerelease and the draft are never candidates.
+    assert!(releases
+        .iter()
+        .all(|release| !release.version.is_prerelease()));
+    assert!(releases
+        .iter()
+        .all(|release| release.tag != "desktop-v0.2.0"));
+}
+
+#[test]
 fn the_platform_map_matches_the_release_workflow() {
     // These are the platform labels `.github/workflows/desktop-release.yml`
     // bakes into `ppipac-desktop-<platform>.<ext>`.
