@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-15
-Branch: `beta` (0.6.7: background update download, Morphe-tuned progress wave)
+Branch: `beta` (0.6.8: share any file into ppipac)
 
 ## What ppipac is
 
@@ -45,6 +45,11 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
    covers the decisions, but WorkManager's real cadence (Doze, battery saver,
    OEM task killers), the "Update ready to install" tap, and the same OTA
    bundle running on APK 37 without the two modules are unverified on device.
+10. **Text and URL sharing.** The share screen shows shared text but only
+   files are sent; pasting into the composer is still the workaround.
+11. **Share on a real phone.** The `content://` copy and the SEND /
+   SEND_MULTIPLE filters are covered by unit tests only; try a few real
+   files with APK 39.
 
 ## Deployment notes
 

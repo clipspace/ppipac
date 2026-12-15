@@ -54,6 +54,7 @@ import { formatBytes, formatDuration, messageSnippet } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
 import { offlineCopy, isOfflineNotice } from "@/lib/offline";
+import { initialUploadQueue, stagedGlyph } from "@/lib/share-intent";
 import { appearanceMode, chromeTokens, colors, fonts, scheme, variant } from "@/lib/theme";
 import { modeChromeOverrides } from "@/lib/variant-style";
 import { AppText } from "./ui/app-text";
@@ -104,6 +105,8 @@ interface ComposerProps {
   /** Identity of that draft's owner (the chat); a change reseeds the field. */
   draftKey?: string;
   onTextChange?: (text: string) => void;
+  /** Files handed over by the share sheet (or a parent), uploaded on mount. */
+  initialAssets?: UploadAsset[];
 }
 
 interface Staged {
@@ -190,6 +193,7 @@ export const Composer = memo(function Composer({
   initialText = "",
   draftKey = "",
   onTextChange,
+  initialAssets,
 }: ComposerProps) {
   const insets = useSafeAreaInsets();
   /**
@@ -417,6 +421,24 @@ export const Composer = memo(function Composer({
       subscription?.remove();
     };
   }, []);
+
+  /*
+   * A file shared into this chat uploads once, through the same loop the
+   * picker uses. The stash is taken here, not during render, so a re-render
+   * cannot replay it; the ref guards a double effect in strict mode. While
+   * offline nothing is taken: the stash waits for the chat to retry when the
+   * connection returns.
+   */
+  const sharedUploaded = useRef(false);
+  useEffect(() => {
+    if (sharedUploaded.current || offline) return;
+    const queued = initialUploadQueue(initialAssets, draftKey);
+    if (queued.length === 0) return;
+    sharedUploaded.current = true;
+    void uploadPhotos(queued);
+    // Mount, and again when connectivity returns.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [offline]);
 
   const canMention =
     supports(capabilities, "mentions") && participants.length > 0 && !editing;
@@ -785,7 +807,7 @@ export const Composer = memo(function Composer({
     }
   }
 
-  const stagedIcon: IconName = staged[0]?.media.kind === "video" ? "video" : "image";
+  const stagedIcon: IconName = stagedGlyph(staged[0]?.media.kind);
 
   /** The clipboard chip lives in the staged strip, as Android's own preview does. */
   const showPasteChip =
