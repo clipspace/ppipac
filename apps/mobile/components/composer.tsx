@@ -9,6 +9,15 @@ import {
 } from "react-native";
 import { Image } from "expo-image";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import Animated, {
+  FadeIn,
+  FadeOut,
+  LinearTransition,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 import {
   RecordingPresets,
   requestRecordingPermissionsAsync,
@@ -43,13 +52,16 @@ import {
 } from "@/lib/clipboard-image";
 import { formatBytes, formatDuration, messageSnippet } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
+import { motion } from "@/lib/motion";
 import { offlineCopy, isOfflineNotice } from "@/lib/offline";
-import { chromeTokens, colors, fonts, variant } from "@/lib/theme";
+import { appearanceMode, chromeTokens, colors, fonts, scheme, variant } from "@/lib/theme";
+import { modeChromeOverrides } from "@/lib/variant-style";
 import { AppText } from "./ui/app-text";
 import { Checkbox } from "./ui/checkbox";
 import { Icon, type IconName } from "./ui/icons";
 import { IconButton, TextButton } from "./ui/button";
 import { Notice } from "./ui/notice";
+import { PressableScale } from "./ui/pressable-scale";
 import { ProgressBar } from "./ui/progress-bar";
 import { Sheet } from "./ui/sheet";
 import { ScheduleSheet } from "./schedule-sheet";
@@ -58,6 +70,16 @@ import type { BetaMessage, BetaMessageCreate } from "@/lib/types";
 import { useKeyboardCoveredInset } from "@/lib/use-keyboard";
 import { useOffline } from "@/lib/use-offline";
 import { usePreferences } from "@/lib/use-preferences";
+
+/**
+ * WhatsApp chrome over the measured tokens. Every other mode resolves to the
+ * tokens it always used, so this is a no-op there.
+ */
+const modeChrome = modeChromeOverrides(appearanceMode.id, scheme);
+const composerSurface = modeChrome.composerSurface ?? chromeTokens.composerColor;
+const composerPlaceholder = modeChrome.composerPlaceholder ?? colors.muted;
+const sendColor = modeChrome.sendColor ?? chromeTokens.sendColor;
+const sendInk = modeChrome.sendInk ?? chromeTokens.sendInk;
 
 interface ComposerProps {
   replyTo: BetaMessage | null;
@@ -99,6 +121,11 @@ const KEYBOARD_TAIL = 8;
 
 /** The attach sheet's close animation; another modal waits it out. */
 const SHEET_CLOSE_MS = 220;
+
+/** The composer's small arrivals: a banner, a tray, the action swap. */
+const FADE_IN_FAST = FadeIn.duration(motion.duration.press);
+const FADE_OUT_FAST = FadeOut.duration(motion.duration.press);
+const LAYOUT_SETTLE = LinearTransition.duration(motion.duration.quick);
 
 /**
  * One square in the attachment sheet: a 48 dp raised tile with a glyph, and a
@@ -171,6 +198,23 @@ export const Composer = memo(function Composer({
    * it only swaps its own navigation-bar padding for a small tail above the IME.
    */
   const keyboardInset = useKeyboardCoveredInset(insets.bottom);
+  /**
+   * The bar's bottom air follows the keyboard instead of snapping: the IME
+   * slides, so the padding eases to its new value. The measured height of the
+   * composer itself is untouched.
+   */
+  const reduced = useReducedMotion();
+  const bottomInset =
+    keyboardInset > 0 ? KEYBOARD_TAIL : Math.max(insets.bottom, KEYBOARD_TAIL);
+  const bottomPadding = useSharedValue(bottomInset);
+  useEffect(() => {
+    bottomPadding.value = reduced
+      ? bottomInset
+      : withTiming(bottomInset, { duration: motion.duration.base });
+  }, [bottomInset, bottomPadding, reduced]);
+  const rootStyle = useAnimatedStyle(() => ({
+    paddingBottom: bottomPadding.value,
+  }));
   const { t } = useI18n();
   const { offline } = useOffline();
   const preferences = usePreferences();
@@ -259,6 +303,20 @@ export const Composer = memo(function Composer({
     editing: Boolean(editing),
     recording,
   });
+  /**
+   * The mic and the send arrow share one slot and crossfade: the round button
+   * never jumps to a different position when the field gains its first
+   * character.
+   */
+  const sendProgress = useSharedValue(action === "send" ? 1 : 0);
+  useEffect(() => {
+    const target = action === "send" ? 1 : 0;
+    sendProgress.value = reduced
+      ? target
+      : withTiming(target, { duration: motion.duration.press });
+  }, [action, reduced, sendProgress]);
+  const micStyle = useAnimatedStyle(() => ({ opacity: 1 - sendProgress.value }));
+  const sendStyle = useAnimatedStyle(() => ({ opacity: sendProgress.value }));
   const canAttach = canPhoto || canFile || canVoice;
   const canPoll = canCreatePoll(capabilities) && !editing;
   /** WhatsApp leaves room for a caption beside ten photos; match that ceiling. */
@@ -734,19 +792,7 @@ export const Composer = memo(function Composer({
     pasteOffer === "paste" && !pasteDismissed && !editing && photoRoom > 0;
 
   return (
-    <View
-      style={[
-        styles.root,
-        // While the keyboard is up the screen pads by everything the IME covers
-        // (system bars included), so the nav-bar inset here would double it: the
-        // field keeps just a tail of air above the keys. Closed, the bar clears
-        // the navigation bar/gesture area itself.
-        {
-          paddingBottom:
-            keyboardInset > 0 ? KEYBOARD_TAIL : Math.max(insets.bottom, KEYBOARD_TAIL),
-        },
-      ]}
-    >
+    <Animated.View style={[styles.root, rootStyle]}>
       {serverLocal ? (
         <View style={styles.localNote}>
           <AppText variant="micro">
@@ -759,23 +805,29 @@ export const Composer = memo(function Composer({
       ) : null}
 
       {replyTo ? (
-        <View style={styles.context}>
-          <View style={styles.contextBody}>
-            <AppText variant="micro" color={colors.ink} style={styles.contextTitle}>
-              Reply to {replyTo.direction === "outgoing" ? "your message" : chatTitle}
-            </AppText>
-            <AppText variant="micro" numberOfLines={1}>
-              {messageSnippet(replyTo)}
-            </AppText>
+        <Animated.View
+          layout={reduced ? undefined : LAYOUT_SETTLE}
+          entering={reduced ? undefined : FADE_IN_FAST}
+          exiting={reduced ? undefined : FADE_OUT_FAST}
+        >
+          <View style={styles.context}>
+            <View style={styles.contextBody}>
+              <AppText variant="micro" color={colors.ink} style={styles.contextTitle}>
+                Reply to {replyTo.direction === "outgoing" ? "your message" : chatTitle}
+              </AppText>
+              <AppText variant="micro" numberOfLines={1}>
+                {messageSnippet(replyTo)}
+              </AppText>
+            </View>
+            <IconButton
+              icon="close"
+              label={t("composer.cancelReply")}
+              size={16}
+              color={colors.moss}
+              onPress={onCancelReply}
+            />
           </View>
-          <IconButton
-            icon="close"
-            label={t("composer.cancelReply")}
-            size={16}
-            color={colors.moss}
-            onPress={onCancelReply}
-          />
-        </View>
+        </Animated.View>
       ) : null}
 
       {editing ? (
@@ -802,12 +854,17 @@ export const Composer = memo(function Composer({
       ) : null}
 
       {staged.length > 0 || showPasteChip ? (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.stagedRow}
-          style={styles.stagedScroll}
+        <Animated.View
+          layout={reduced ? undefined : LAYOUT_SETTLE}
+          entering={reduced ? undefined : FADE_IN_FAST}
+          exiting={reduced ? undefined : FADE_OUT_FAST}
         >
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.stagedRow}
+            style={styles.stagedScroll}
+          >
           {showPasteChip ? (
             <View style={styles.pasteTile}>
               <Pressable
@@ -905,7 +962,8 @@ export const Composer = memo(function Composer({
               <Icon name="image" size={20} color={colors.mutedStrong} />
             </Pressable>
           ) : null}
-        </ScrollView>
+          </ScrollView>
+        </Animated.View>
       ) : null}
 
       {uploading ? (
@@ -1051,7 +1109,7 @@ export const Composer = memo(function Composer({
                   ? t("composer.caption")
                   : t("composer.writeMessage")
             }
-            placeholderTextColor={colors.muted}
+            placeholderTextColor={composerPlaceholder}
             accessibilityLabel={
               editing ? t("composer.editMessageText") : t("composer.messageText")
             }
@@ -1099,52 +1157,69 @@ export const Composer = memo(function Composer({
           ) : null}
         </View>
 
-        {action === "mic" ? (
-          <Pressable
-            onPress={() =>
-              recording ? void stopRecording(false) : void startRecording()
+        <View style={styles.actionSlot}>
+          <Animated.View
+            style={[styles.actionLayer, micStyle]}
+            pointerEvents={action === "mic" ? "auto" : "none"}
+            accessibilityElementsHidden={action !== "mic"}
+            importantForAccessibility={
+              action === "mic" ? "auto" : "no-hide-descendants"
             }
-            disabled={uploading}
-            accessibilityRole="button"
-            accessibilityLabel={
-              recording ? t("composer.stopRecording") : t("composer.voiceNote")
-            }
-            accessibilityState={{ disabled: uploading }}
-            style={({ pressed }) => [
-              styles.action,
-              uploading ? styles.actionIdle : styles.actionLive,
-              pressed ? { opacity: 0.8 } : null,
-            ]}
           >
-            <Icon
-              name="mic"
-              size={19}
-              color={uploading ? colors.muted : chromeTokens.sendInk}
-            />
-          </Pressable>
-        ) : (
-          <Pressable
-            onPress={submit}
-            disabled={!canSend}
-            accessibilityRole="button"
-            accessibilityLabel={
-              editing ? t("composer.saveEdit") : t("composer.sendMessage")
+            <Pressable
+              onPress={() =>
+                recording ? void stopRecording(false) : void startRecording()
+              }
+              disabled={uploading}
+              accessibilityRole="button"
+              accessibilityLabel={
+                recording ? t("composer.stopRecording") : t("composer.voiceNote")
+              }
+              accessibilityState={{ disabled: uploading }}
+              style={({ pressed }) => [
+                styles.action,
+                uploading ? styles.actionIdle : styles.actionLive,
+                pressed ? { opacity: 0.8 } : null,
+              ]}
+            >
+              <Icon
+                name="mic"
+                size={19}
+                color={uploading ? colors.muted : sendInk}
+              />
+            </Pressable>
+          </Animated.View>
+          <Animated.View
+            style={[styles.actionLayer, sendStyle]}
+            pointerEvents={action === "send" ? "auto" : "none"}
+            accessibilityElementsHidden={action !== "send"}
+            importantForAccessibility={
+              action === "send" ? "auto" : "no-hide-descendants"
             }
-            accessibilityState={{ disabled: !canSend }}
-            hitSlop={4}
-            style={({ pressed }) => [
-              styles.action,
-              canSend ? styles.actionLive : styles.actionIdle,
-              pressed && canSend ? { opacity: 0.85 } : null,
-            ]}
           >
-            <Icon
-              name={editing ? "check" : "arrowUp"}
-              size={19}
-              color={canSend ? chromeTokens.sendInk : colors.muted}
-            />
-          </Pressable>
-        )}
+            <PressableScale
+              onPress={submit}
+              disabled={!canSend}
+              accessibilityRole="button"
+              accessibilityLabel={
+                editing ? t("composer.saveEdit") : t("composer.sendMessage")
+              }
+              accessibilityState={{ disabled: !canSend }}
+              hitSlop={4}
+              pressedScale={0.88}
+              style={[
+                styles.action,
+                canSend ? styles.actionLive : styles.actionIdle,
+              ]}
+            >
+              <Icon
+                name={editing ? "check" : "arrowUp"}
+                size={19}
+                color={canSend ? sendInk : colors.muted}
+              />
+            </PressableScale>
+          </Animated.View>
+        </View>
       </View>
 
       {staged.length > 0 && !editing && viewOnceAllowed ? (
@@ -1182,7 +1257,7 @@ export const Composer = memo(function Composer({
         subtitle={`${chatTitle} · the message stays encrypted until it is due.`}
         onPick={schedule}
       />
-    </View>
+    </Animated.View>
   );
 });
 
@@ -1371,7 +1446,7 @@ const styles = StyleSheet.create({
     // The mode's own capsule radius and input surface; no border (token).
     borderRadius:
       variant["composer.shape"] === "box" ? 12 : chromeTokens.composerRadius,
-    backgroundColor: chromeTokens.composerColor,
+    backgroundColor: composerSurface,
     // Logical padding so RTL mirrors: the text keeps its air on the reading
     // edge and the glyphs stay flush against the pill's trailing edge.
     paddingStart: 12,
@@ -1410,8 +1485,22 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  /** One round slot; the mic and the send arrow crossfade inside it. */
+  actionSlot: {
+    width: variant["composer.actionSize"],
+    height: variant["composer.actionSize"],
+  },
+  actionLayer: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   /** The active mode's accent, never a hard-coded network green. */
-  actionLive: { backgroundColor: chromeTokens.sendColor },
+  actionLive: { backgroundColor: sendColor },
   actionIdle: { backgroundColor: colors.raised },
   onceRow: {
     alignItems: "center",

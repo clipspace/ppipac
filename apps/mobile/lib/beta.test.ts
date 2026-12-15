@@ -18,10 +18,13 @@ import {
   EMPTY_LOGIN_FLOW,
   expiryIso,
   firstMissingCredential,
+  formatMediaSize,
   groupReactions,
   loginAcceptsInput,
   loginErrorText,
+  loginPanelFor,
   loginRequestFor,
+  mediaUnavailableText,
   normalizeAccount,
   normalizeChat,
   normalizeCredentialFields,
@@ -37,7 +40,7 @@ import {
   qrAcceptsScan,
   qrPhaseFor,
   qrSecondsLeft,
-  requiresRiskAcknowledgement,
+  reconnectNeedsLogin,
   signInModeFor,
   sourceFromRouteParam,
   startedQrFlow,
@@ -52,6 +55,7 @@ import {
   validatePollDraft,
   votersForOption,
   waveformBars,
+  type AccountLoginFlow,
   type AccountQrFlow,
 } from "./beta";
 import type { BetaChat, BetaMessage, Poll } from "./types";
@@ -615,10 +619,6 @@ describe("connections", () => {
   });
 
   it("asks for a login code where the network sends one", () => {
-    expect(requiresRiskAcknowledgement("discord")).toBe(false);
-    expect(requiresRiskAcknowledgement("slack")).toBe(true);
-    expect(requiresRiskAcknowledgement("telegram")).toBe(false);
-    expect(requiresRiskAcknowledgement("instagram")).toBe(false);
     expect(supportsInteractiveLogin("telegram")).toBe(true);
     expect(supportsInteractiveLogin("instagram")).toBe(true);
     expect(supportsInteractiveLogin("discord")).toBe(true);
@@ -759,6 +759,27 @@ describe("interactive login", () => {
     expect(loginErrorText("other", 409, "conflict")).toBe("conflict");
     expect(loginErrorText("other", 500, "boom")).toBeNull();
   });
+
+  it("decides what the login panel offers per phase", () => {
+    const panel = (phase: AccountLoginFlow["phase"]) =>
+      loginPanelFor({ phase, detail: null, error: null });
+
+    // A 404 is terminal: no code prompt, no retry that would repeat it, but
+    // the Graph API path stays on offer.
+    expect(panel("error")).toEqual({
+      heading: "failed",
+      input: null,
+      resend: false,
+      graph: true,
+    });
+    expect(panel("code")).toMatchObject({ heading: "code", input: "code" });
+    expect(panel("password")).toMatchObject({
+      heading: "password",
+      input: "password",
+    });
+    // The first step has nothing to type yet; it only sends the code.
+    expect(panel("start")).toMatchObject({ heading: null, input: null, resend: true });
+  });
 });
 
 describe("QR login", () => {
@@ -855,5 +876,86 @@ describe("QR login", () => {
     // A ticket whose scan already landed is never offered again.
     const done: AccountQrFlow = { ...flow, phase: "connected", qr: null };
     expect(qrAcceptsScan(done, 2_000)).toBe(false);
+  });
+});
+
+describe("reconnect", () => {
+  it("signs a Discord user account in again instead of replaying its token", () => {
+    expect(reconnectNeedsLogin({ source: "discord", mode: "user" })).toBe(true);
+    expect(reconnectNeedsLogin({ source: "discord", mode: null })).toBe(true);
+    // A bot token is not a person's session and has no QR sign-in.
+    expect(reconnectNeedsLogin({ source: "discord", mode: "bot" })).toBe(false);
+  });
+
+  it("keeps the plain start where a stored session can work", () => {
+    expect(reconnectNeedsLogin({ source: "whatsapp", mode: null })).toBe(false);
+    expect(reconnectNeedsLogin({ source: "telegram", mode: "user" })).toBe(false);
+    expect(reconnectNeedsLogin({ source: "slack", mode: "user" })).toBe(false);
+  });
+});
+
+describe("missing media placeholder", () => {
+  it("formats the stanza size", () => {
+    expect(formatMediaSize(512)).toBe("512 B");
+    expect(formatMediaSize(1536)).toBe("1.5 KB");
+    expect(formatMediaSize(2048)).toBe("2.0 KB");
+    expect(formatMediaSize(640 * 1024)).toBe("640 KB");
+    expect(formatMediaSize(12 * 1024 * 1024)).toBe("12 MB");
+    expect(formatMediaSize(Number.NaN)).toBeNull();
+  });
+
+  it("says a too-large document was too large, with its size", () => {
+    expect(
+      mediaUnavailableText("document", {
+        media_unavailable: true,
+        media_unavailable_reason: "upload_failed(413)",
+        media_unavailable_size: 12 * 1024 * 1024,
+      }),
+    ).toEqual({
+      title: "Document (12 MB)",
+      detail: "Too large to archive on your server.",
+    });
+  });
+
+  it("separates expired media from media WhatsApp never provided", () => {
+    expect(
+      mediaUnavailableText("video", {
+        media_unavailable: true,
+        media_unavailable_reason: "fetch_failed(404)",
+      })?.detail,
+    ).toBe("Expired on WhatsApp.");
+    expect(
+      mediaUnavailableText("video", {
+        media_unavailable: true,
+        media_unavailable_reason: "no_media_url",
+      })?.detail,
+    ).toBe("WhatsApp didn't provide this file.");
+  });
+
+  it("names a locked vault and skipped history", () => {
+    expect(
+      mediaUnavailableText("document", {
+        media_unavailable: true,
+        media_unavailable_reason: "upload_failed(423)",
+      })?.detail,
+    ).toBe("Your vault was locked when it arrived.");
+    expect(
+      mediaUnavailableText("image", {
+        media_unavailable: true,
+        media_unavailable_reason: "history_skipped",
+        media_unavailable_size: 2048,
+      }),
+    ).toEqual({
+      title: "Photo (2.0 KB)",
+      detail: "Older history media was not downloaded.",
+    });
+  });
+
+  it("keeps the old generic line when a row predates the reason", () => {
+    expect(mediaUnavailableText("document", null)).toEqual({
+      title: "Document unavailable",
+      detail: "This attachment was not archived.",
+    });
+    expect(mediaUnavailableText("text", null)).toBeNull();
   });
 });

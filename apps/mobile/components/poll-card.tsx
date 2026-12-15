@@ -1,6 +1,12 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
+import Animated, {
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 
 import type { Capabilities, ChatSource, Poll } from "@/lib/types";
 import {
@@ -20,6 +26,7 @@ import {
   pollVoteAffordance,
 } from "@/lib/poll-text";
 import { isOfflineNotice } from "@/lib/offline";
+import { motion } from "@/lib/motion";
 import { colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
@@ -147,9 +154,7 @@ export function PollCard({
                 pressed && acceptingVotes ? { opacity: 0.75 } : null,
               ]}
             >
-              <View style={styles.barTrack} pointerEvents="none">
-                <View style={[styles.barFill, { width: `${percent}%` }]} />
-              </View>
+              <PollBar percent={percent} />
               <View style={styles.optionTop}>
                 <View
                   style={[
@@ -252,6 +257,35 @@ export function PollCard({
   );
 }
 
+/**
+ * The result bar grows with a transform instead of a width change, so a vote
+ * never re-lays-out the option row. It is anchored left and settles quickly.
+ */
+function PollBar({ percent }: { percent: number }) {
+  const reduced = useReducedMotion();
+  const scale = useSharedValue(percent / 100);
+
+  useEffect(() => {
+    const next = percent / 100;
+    scale.value = reduced
+      ? next
+      : withTiming(next, {
+          duration: motion.duration.base,
+          easing: motion.easing.out,
+        });
+  }, [percent, reduced, scale]);
+
+  const fillStyle = useAnimatedStyle(() => ({
+    transform: [{ scaleX: scale.value }],
+  }));
+
+  return (
+    <View style={styles.barTrack} pointerEvents="none">
+      <Animated.View style={[styles.barFill, fillStyle]} />
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   poll: { gap: 5, paddingTop: 1 },
   question: { fontFamily: fonts.uiMedium, fontSize: 16, lineHeight: 21 },
@@ -274,7 +308,12 @@ const styles = StyleSheet.create({
   },
   // A white wash has to read on the raised incoming bubble and the tinted
   // outgoing one, so it cannot be a palette surface colour.
-  barFill: { height: "100%", backgroundColor: colors.rule },
+  barFill: {
+    width: "100%",
+    height: "100%",
+    backgroundColor: colors.rule,
+    transformOrigin: "left",
+  },
   optionTop: {
     flexDirection: "row",
     alignItems: "center",

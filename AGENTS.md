@@ -39,6 +39,22 @@ mail routine progress, test results, or commits. Examples that warrant a mail:
 DNS/TLS changes, credentials or tokens, destructive operations, a feature
 decision that changes scope, anything that blocks a release.
 
+### ppipac inbox (agent-notify)
+
+Stejná otázka může rovnou přistát v Jáchymově ppipacu jako DM od clip pala
+(s push notifikací na telefon):
+
+```sh
+node scripts/agent-notify.mjs "Otázka: ... + doporučená varianta"
+```
+
+- Čte `AGENT_TOKEN` a port z `deploy/.env`; server musí běžet (loopback only).
+- Používej to pro totéž co mail/telefon: rozhodnutí, souhlas nebo údaj, bez
+  kterého nemůžeš pokračovat. Ne na routine progress, testy ani commity.
+- `--key <idempotency>` dělá retry bezpečným, `--user <name>` vybere účet
+  (netřeba, dokud je na instanci jen jeden člověk).
+- Exit 0 = zpráva přijata; vypíše id chatu. Non-zero = nepodařilo se.
+
 ## Repo conventions
 
 - Work on `beta`; `main` is the stable WhatsApp MVP.

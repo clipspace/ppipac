@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Alert, Linking, StyleSheet, View } from "react-native";
+import { Linking, StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
 import Constants from "expo-constants";
 import * as Updates from "expo-updates";
@@ -7,6 +7,7 @@ import * as Updates from "expo-updates";
 import { LanguagePicker } from "@/components/language-picker";
 import { RowList, SettingsRow } from "@/components/ui/settings-row";
 import { AppText } from "@/components/ui/app-text";
+import { useDialog } from "@/components/ui/dialog";
 import { PreferenceGroupRows } from "@/components/settings/preference-rows";
 import { currentBuildNumber, latestApkRelease } from "@/lib/app-update";
 import { useAuth } from "@/lib/auth";
@@ -37,6 +38,7 @@ import { useSettingsPreferences } from "@/lib/use-settings-preferences";
 export function DeviceSection() {
   const auth = useAuth();
   const router = useRouter();
+  const dialog = useDialog();
   const { t } = useI18n();
   const { offline } = useOffline();
   const updateState = Updates.useUpdates();
@@ -148,78 +150,86 @@ export function DeviceSection() {
       });
 
       if (result.status === "downloaded") {
-        Alert.alert(
-          "Update downloaded",
-          "Restart ppipac now to use it. If you wait, it starts on the next launch by itself.",
-          [
-            { text: "Later", style: "cancel" },
+        dialog.show({
+          title: "Update downloaded",
+          message:
+            "Restart ppipac now to use it. If you wait, it starts on the next launch by itself.",
+          actions: [
+            { label: "Later", cancel: true },
             {
-              text: "Restart now",
+              label: "Restart now",
               onPress: () => {
                 void applyJsUpdate();
               },
             },
           ],
-        );
+        });
       } else if (result.status === "error") {
         const message = `Could not check: ${result.message}`;
         setUpdateError(message);
-        Alert.alert("Update check failed", message);
+        dialog.show({ title: "Update check failed", message, actions: [] });
       } else if (result.status === "unavailable") {
-        Alert.alert(
-          "No JavaScript update",
-          "This build only changes with a new APK from the download page.",
-        );
+        dialog.show({
+          title: "No JavaScript update",
+          message: "This build only changes with a new APK from the download page.",
+          actions: [],
+        });
       } else if (fresh) {
         // The honest answer this screen used to be missing: no JavaScript is
         // served to a runtime older than the newest APK, so "up to date" was
         // never true.
-        Alert.alert("This build is too old", runtimeGapCopy(fresh), [
-          { text: "Later", style: "cancel" },
-          {
-            text: "Download page",
-            onPress: () => {
-              void openDownloads();
-            },
-          },
-        ]);
-      } else if (updateState.isUpdatePending) {
-        Alert.alert(
-          "Update downloaded",
-          "A JavaScript update is already on this device. Restart to use it.",
-          [
-            { text: "Later", style: "cancel" },
+        dialog.show({
+          title: "This build is too old",
+          message: runtimeGapCopy(fresh),
+          actions: [
+            { label: "Later", cancel: true },
             {
-              text: "Restart now",
+              label: "Download page",
+              onPress: () => {
+                void openDownloads();
+              },
+            },
+          ],
+        });
+      } else if (updateState.isUpdatePending) {
+        dialog.show({
+          title: "Update downloaded",
+          message: "A JavaScript update is already on this device. Restart to use it.",
+          actions: [
+            { label: "Later", cancel: true },
+            {
+              label: "Restart now",
               onPress: () => {
                 void applyJsUpdate();
               },
             },
           ],
-        );
+        });
       } else if (!release) {
-        Alert.alert(
-          "No JavaScript update",
-          "No newer JavaScript for this build. The newest app build could not be read, so a newer build is still possible.",
-          [
-            { text: "OK", style: "cancel" },
-            { text: "Download page", onPress: () => void openDownloads() },
+        dialog.show({
+          title: "No JavaScript update",
+          message:
+            "No newer JavaScript for this build. The newest app build could not be read, so a newer build is still possible.",
+          actions: [
+            { label: "OK", cancel: true },
+            { label: "Download page", onPress: () => void openDownloads() },
           ],
-        );
+        });
       } else if (release.versionCode > build) {
-        Alert.alert(
-          "New app build available",
-          `${release.version}${release.versionCode > 0 ? ` (${release.versionCode})` : ""} is the newest app build. Install it from the download page.`,
-          [
-            { text: "Later", style: "cancel" },
-            { text: "Download page", onPress: () => void openDownloads() },
+        dialog.show({
+          title: "New app build available",
+          message: `${release.version}${release.versionCode > 0 ? ` (${release.versionCode})` : ""} is the newest app build. Install it from the download page.`,
+          actions: [
+            { label: "Later", cancel: true },
+            { label: "Download page", onPress: () => void openDownloads() },
           ],
-        );
+        });
       } else {
-        Alert.alert(
-          "Up to date",
-          `No newer JavaScript, and ${release.version}${release.versionCode > 0 ? ` (${release.versionCode})` : ""} is the newest app build.`,
-        );
+        dialog.show({
+          title: "Up to date",
+          message: `No newer JavaScript, and ${release.version}${release.versionCode > 0 ? ` (${release.versionCode})` : ""} is the newest app build.`,
+          actions: [],
+        });
       }
     } catch (cause) {
       // Keep the honest reason: "Unable to resolve host…" is more useful than
@@ -229,7 +239,7 @@ export function DeviceSection() {
           ? `Could not check: ${cause.message}`
           : "Could not check for an update. Try again.";
       setUpdateError(message);
-      Alert.alert("Update check failed", message);
+      dialog.show({ title: "Update check failed", message, actions: [] });
     } finally {
       setCheckingUpdate(false);
     }

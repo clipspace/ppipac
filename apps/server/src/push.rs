@@ -227,6 +227,21 @@ impl Fcm {
     }
 }
 
+/// Who wrote the message, for a `MessagingStyle` banner.
+///
+/// Every field is optional because a locked vault or an older bridge may not
+/// know all of it; the phone falls back to the plain title/body layout.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Sender<'a> {
+    pub name: Option<&'a str>,
+    pub id: Option<&'a str>,
+    pub kind: Option<&'a str>,
+    /// Epoch milliseconds, as a string (FCM only carries strings).
+    pub timestamp: Option<&'a str>,
+    /// The sender's photo, a session-free signed URL like `avatar`.
+    pub avatar: Option<&'a str>,
+}
+
 /// The content of one message banner.
 ///
 /// `title`/`body` are already human-readable the way the shade should show
@@ -244,6 +259,10 @@ pub struct Banner<'a> {
     pub avatar: Option<&'a str>,
     /// A message image, drawn as the promoted big picture (right thumbnail).
     pub picture: Option<&'a str>,
+    /// The message text without the `Sender: ` prefix the body carries, so a
+    /// `MessagingStyle` bubble does not print the name twice.
+    pub text: Option<&'a str>,
+    pub sender: Sender<'a>,
 }
 
 /// Build the FCM HTTP v1 body.
@@ -261,6 +280,12 @@ fn payload(token: &str, banner: &Banner<'_>) -> Value {
         ("message_id", banner.message_id),
         ("avatar", banner.avatar),
         ("picture", banner.picture),
+        ("text", banner.text),
+        ("sender_name", banner.sender.name),
+        ("sender_id", banner.sender.id),
+        ("kind", banner.sender.kind),
+        ("timestamp", banner.sender.timestamp),
+        ("sender_avatar", banner.sender.avatar),
     ] {
         if let Some(value) = value {
             data.insert(key.to_owned(), text(value));
@@ -332,6 +357,14 @@ mod tests {
             message_id: Some("message-1"),
             avatar: Some("https://ppipac.test/api/v1/notify/avatar/u/c/t"),
             picture: Some("https://ppipac.test/api/v1/notify/media/u/m/t"),
+            text: Some("see you at six"),
+            sender: Sender {
+                name: Some("Anna"),
+                id: Some("anna@s.whatsapp.net"),
+                kind: Some("text"),
+                timestamp: Some("1765000000000"),
+                avatar: Some("https://ppipac.test/api/v1/notify/sender/u/c/616e6e61/t"),
+            },
         };
         let message = payload("device-token", &banner);
         let body = &message["message"];
@@ -348,6 +381,12 @@ mod tests {
         assert_eq!(data["message_id"], "message-1");
         assert_eq!(data["avatar"], banner.avatar.unwrap());
         assert_eq!(data["picture"], banner.picture.unwrap());
+        assert_eq!(data["text"], "see you at six");
+        assert_eq!(data["sender_name"], "Anna");
+        assert_eq!(data["sender_id"], "anna@s.whatsapp.net");
+        assert_eq!(data["kind"], "text");
+        assert_eq!(data["timestamp"], "1765000000000");
+        assert_eq!(data["sender_avatar"], banner.sender.avatar.unwrap());
         // Every value FCM receives must be a string.
         for value in data.as_object().unwrap().values() {
             assert!(value.is_string(), "{value}");

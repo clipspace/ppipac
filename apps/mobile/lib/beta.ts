@@ -403,13 +403,6 @@ export function signInModeFor(
   return "user";
 }
 
-/** Sources that sign in as the person's own account through an unofficial API.
- * Discord deliberately stays out: it is still a self-bot underneath, but the
- * sign-in itself is a normal password + 2FA or QR approval, so the app asks
- * for credentials instead of a ban-risk checkbox. Instagram stays out too:
- * its private API is gone, and the official Graph mode has no ban risk. */
-const UNOFFICIAL_SOURCES: ReadonlySet<Source> = new Set<Source>(["slack"]);
-
 /** Sources whose sign-in finishes with a code or password conversation. */
 const INTERACTIVE_LOGIN_SOURCES: ReadonlySet<Source> = new Set<Source>([
   "telegram",
@@ -454,10 +447,6 @@ export function buildAccountCredentials(
   }
   credentials.mode = mode;
   return credentials;
-}
-
-export function requiresRiskAcknowledgement(source: Source): boolean {
-  return UNOFFICIAL_SOURCES.has(source);
 }
 
 /**
@@ -545,6 +534,43 @@ export function applyLoginResult(
 
 export function loginAcceptsInput(flow: AccountLoginFlow): boolean {
   return flow.phase === "code" || flow.phase === "password";
+}
+
+/** What the login panel offers for the current phase. */
+export interface LoginPanel {
+  /** Heading above the input; `failed` replaces the code prompt on error. */
+  heading: "code" | "password" | "failed" | null;
+  /** Which input the phase accepts, if any. */
+  input: "code" | "password" | null;
+  /** Offer sending (or resending) a code. */
+  resend: boolean;
+  /** Offer switching to the Graph API sign-in instead. */
+  graph: boolean;
+}
+
+/**
+ * A terminal `error` can never send a code (Instagram's private API answers
+ * 404), so a retry would repeat the same failure. Offer the Graph API path
+ * instead; the screen drops the half-created account before switching.
+ */
+export function loginPanelFor(flow: AccountLoginFlow): LoginPanel {
+  switch (flow.phase) {
+    case "code":
+      return { heading: "code", input: "code", resend: false, graph: false };
+    case "password":
+      return {
+        heading: "password",
+        input: "password",
+        resend: false,
+        graph: false,
+      };
+    case "error":
+      return { heading: "failed", input: null, resend: false, graph: true };
+    case "start":
+      return { heading: null, input: null, resend: true, graph: false };
+    default:
+      return { heading: null, input: null, resend: false, graph: false };
+  }
 }
 
 /** Build the `login/verify` body, or null when the step has no usable input. */
@@ -1032,6 +1058,19 @@ export function accountsForSource(
 }
 
 /**
+ * Whether Reconnect must open a sign-in instead of restarting the stored
+ * session. A Discord user account's blob is a session token: once Discord
+ * rejects it, starting the account again replays the same dead token forever.
+ * Signing in again (the QR flow) mints a fresh one. Every other source can
+ * meaningfully retry what it has stored.
+ */
+export function reconnectNeedsLogin(
+  account: Pick<BridgeAccount, "source" | "mode">,
+): boolean {
+  return account.source === "discord" && account.mode !== "bot";
+}
+
+/**
  * Capabilities for a chat: the account's advertised set first, then the
  * source metadata (server-provided or the contract fallback). Pre-beta
  * WhatsApp chats have `account_id: null` and still get WhatsApp capabilities.
@@ -1471,4 +1510,114 @@ export function messageSource(
   const value = (message as BetaMessage | null | undefined)?.source;
   if (value) return normalizeSource(value);
   return chat?.source ?? "local";
+}
+
+/* -------------------------------------------------------------------------- */
+/* Missing media                                                              */
+/* -------------------------------------------------------------------------- */
+
+const MEDIA_KIND_LABELS: Record<string, string> = {
+  image: "Photo",
+  sticker: "Sticker",
+  video: "Video",
+  audio: "Audio",
+  document: "Document",
+};
+
+/** Human size for a media placeholder, e.g. `12 MB` or `640 KB`. */
+export function formatMediaSize(bytes: number): string | null {
+  if (!Number.isFinite(bytes) || bytes < 0) return null;
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  // Same rule as `formatBytes`: one decimal below 10, none above.
+  if (kb < 1024) return `${kb.toFixed(kb >= 10 ? 0 : 1)} KB`;
+  const mb = kb / 1024;
+  return `${mb.toFixed(mb >= 10 ? 0 : 1)} MB`;
+}
+
+/** `upload_failed(413)` → `{ reason: "upload_failed", status: 413 }`. */
+function parseMediaReason(value: string): {
+  reason: string;
+  status: number | null;
+} {
+  const match = /^([a-z_]+)(?:\((\d+)\))?$/.exec(value.trim());
+  if (match === null) return { reason: value.trim(), status: null };
+  return {
+    reason: match[1] ?? value.trim(),
+    status: match[2] === undefined ? null : Number(match[2]),
+  };
+}
+
+export interface MediaUnavailableText {
+  title: string;
+  detail: string;
+}
+
+/**
+ * What the placeholder for an unarchived media message says.
+ *
+ * The bridge stores why it failed (`media_unavailable_reason`) and the stanza
+ * size when it knows them; older rows only carry the boolean. The app must not
+ * collapse every case into "not archived" when the reason is right there.
+ */
+export function mediaUnavailableText(
+  kind: string,
+  rawMetadata: Record<string, unknown> | null | undefined,
+): MediaUnavailableText | null {
+  const label = MEDIA_KIND_LABELS[kind];
+  if (label === undefined) return null;
+  const raw = rawMetadata ?? {};
+  const rawReason =
+    typeof raw.media_unavailable_reason === "string"
+      ? raw.media_unavailable_reason
+      : null;
+  const rawSize =
+    typeof raw.media_unavailable_size === "number"
+      ? raw.media_unavailable_size
+      : null;
+  const size = rawSize === null ? null : formatMediaSize(rawSize);
+  const subject = size === null ? label : `${label} (${size})`;
+  if (rawReason === null) {
+    return {
+      title: `${label} unavailable`,
+      detail: "This attachment was not archived.",
+    };
+  }
+  const { reason, status } = parseMediaReason(rawReason);
+  switch (reason) {
+    case "history_skipped":
+      return {
+        title: subject,
+        detail: "Older history media was not downloaded.",
+      };
+    case "upload_failed":
+      if (status === 413) {
+        return { title: subject, detail: "Too large to archive on your server." };
+      }
+      if (status === 423) {
+        return {
+          title: subject,
+          detail: "Your vault was locked when it arrived.",
+        };
+      }
+      return {
+        title: subject,
+        detail:
+          status === null
+            ? "Your server rejected it."
+            : `Your server rejected it (${status}).`,
+      };
+    case "fetch_failed":
+      if (status === 403 || status === 404 || status === 410) {
+        return { title: subject, detail: "Expired on WhatsApp." };
+      }
+      return { title: subject, detail: "WhatsApp didn't provide this file." };
+    case "no_media_url":
+    case "no_media_key":
+      return { title: subject, detail: "WhatsApp didn't provide this file." };
+    case "unreadable":
+      return { title: subject, detail: "It couldn't be decrypted." };
+    default:
+      return { title: subject, detail: "This attachment was not archived." };
+  }
 }

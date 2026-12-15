@@ -101,3 +101,48 @@ export function shouldFollowTail({
   const slack = Number.isFinite(threshold) ? Math.max(0, threshold) : 0;
   return offsetFromBottom <= slack;
 }
+
+/** How long a tail pin keeps re-asserting offset 0 after a send or arrival. */
+export const TAIL_PIN_MS = 600;
+
+/** True while the deadline-based tail pin still has time left. */
+export function tailPinActive(now: number, until: number): boolean {
+  return Number.isFinite(until) && until > now;
+}
+
+export type TailPinEvent =
+  | { type: "content"; now: number; offsetFromBottom: number; threshold: number }
+  | { type: "drag"; now: number; offsetFromBottom: number; threshold: number }
+  | { type: "tick"; now: number };
+
+/**
+ * Next deadline for the tail pin, or 0 when it is done.
+ *
+ * `content` keeps an armed pin even when the offset is past the slack:
+ * FlashList's own correction moves the list by the new row's height right
+ * after an insert, and reading that scroll as "the reader left" is exactly
+ * how the one-shot pin used to disarm itself. With no pin armed it arms only
+ * at the tail, so an incoming message follows but a reader up the history is
+ * never yanked down. `drag` is the finger: inside the slack it keeps the
+ * deadline, past it the reader owns the list. `tick` is the timer.
+ */
+export function nextTailPin(
+  until: number,
+  event: TailPinEvent,
+  window = TAIL_PIN_MS,
+): number {
+  switch (event.type) {
+    case "content": {
+      if (tailPinActive(event.now, until)) return until;
+      if (!shouldFollowTail(event)) return 0;
+      const span = Number.isFinite(window) ? Math.max(0, window) : 0;
+      return event.now + span;
+    }
+    case "drag":
+      return tailPinActive(event.now, until) && shouldFollowTail(event)
+        ? until
+        : 0;
+    case "tick":
+      return tailPinActive(event.now, until) ? until : 0;
+  }
+}

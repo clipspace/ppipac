@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-15
-Branch: `beta` (0.6.5: native polls, LID duplicates merged, design pass, honest Instagram errors)
+Branch: `beta` (0.6.6: Beeper-style notifications, LID merge, native polls, morphing Add-apps window, one motion system)
 
 ## What ppipac is
 
@@ -23,38 +23,24 @@ License: AGPL-3.0. Public repo: <https://github.com/clipspace/ppipac>.
 
 Shipped batches live in [DONE.md](DONE.md). Only real remainders:
 
-1. **A wallpaper image.** A per-look wall is a plain tinted colour; an uploaded
-   image (global, plus a per-chat override) is the next step. The `wall` token
-   in `lib/palettes.ts` is the hook — `Screen`/`Pane` already paint it.
-2. **Structural parity, in `docs/PARITY.md` order.** §10 ranks the remaining
-   batches by visible impact: **B1** WhatsApp chat header (avatar 40,
-   participants, video/call/⋮) · **B2** IG inbox row tokens · **B3** IG light
-   block · **B4** IG bubble geometry · **B5** WhatsApp day separator + sender
-   inside the bubble · **B6** IG composer · **B7** IG inbox header and no FAB ·
-   **B8** settings rows (`settings.rows` is still a dead key) · **B9** IG
-   `Seen by` + centred separators · **B10** Beeper inbox · **B11** IG chat
-   details · **B12** IG long-press · **B13** IG media + reactions · **B14**
-   Beeper composer toolbar · **B15** motion. B3, B5, B8 and B15 are pure token
-   work and need no device; the other nine each wait for one reference
-   screenshot (PARITY.md §11).
-3. **Incoming-message anchor.** Sending at the tail pins to the newest bubble;
-   a message *arriving* while the reader is scrolled up has no such guard.
+1. **Per-message media retry.** A failed media download or upload has no retry
+   of its own; the message stays failed until the whole chat resyncs.
+2. **Wallpaper images (global + per-chat).** A per-look wall is still a plain
+   tinted colour; an uploaded image is the next step. The `wall` token in
+   `lib/palettes.ts` is the hook.
+3. **The remaining parity batches** in `docs/PARITY.md` §10 (B1–B15), in rank
+   order; most wait for one reference screenshot each.
 4. **`autoResumedRef` re-arm.** `components/update-gate.tsx` sets it once and
    never clears it, so a second update in the same session does not auto-resume.
-5. **Review "fix soon" items** (`docs/REVIEW-3-VERDICT.md`). Fix now: **#2**
-   `expires_at` in `raw_metadata` + read-time scrub, **#4**
-   `sleep_until(expires_at)` arm in the WS handler. Fix soon: **#3** voice notes
-   (`ptt` + ogg/opus), **#10** scheduler error classification and backoff, **#6**
-   per-message mutex in the three read-modify-write sites, the WS token in the
-   query string (desktop + native), **#9** `sync` hint on `Lagged`, **#12**
-   limiter sweep, **#11** call the pruners.
-6. **Clip Pal profile picture** for a ppipac user — needs user avatars, and the
-   server has none.
+5. **Clip Pal avatars** for a ppipac user — needs user avatars, and the server
+   has none.
+6. **Review the "fix soon" items** in `docs/REVIEW-3-VERDICT.md` (#2, #4 and
+   the rest of the list).
 7. **Outgoing bubble alignment.** Bubbles are right-aligned today, while
    `docs/DESIGN-LANGUAGE.md` rejects right-aligned outgoing messages. Decide
    one way and make the client and the doc agree.
-8. **Mobile LID collapse** only if a duplicate still appears after the server
-   merge.
+8. **SMS source.** Blocked on a real number and gateway; reading the SMS OTP
+   would additionally need a native module.
 
 ## Deployment notes
 

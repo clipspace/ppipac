@@ -173,6 +173,7 @@ const MESSAGES_SCHEMA: &[&str] = &[
         edited_at INTEGER,
         deleted_at INTEGER,
         deleted_reason TEXT,
+        hidden_at INTEGER,
         view_once INTEGER NOT NULL DEFAULT 0,
         viewed_at INTEGER,
         reply_to TEXT,
@@ -1367,7 +1368,7 @@ impl UserStorage {
             };
             let cursor_timestamp: i64 = cursor.try_get("timestamp")?;
             let query = format!(
-                "{MESSAGE_SELECT} WHERE m.chat_id = ? AND \
+                "{MESSAGE_SELECT} WHERE m.chat_id = ? AND m.hidden_at IS NULL AND \
                  (m.timestamp < ? OR (m.timestamp = ? AND m.id < ?)){thread_clause} \
                  ORDER BY m.timestamp DESC, m.id DESC LIMIT ?"
             );
@@ -1382,7 +1383,7 @@ impl UserStorage {
             query.bind(fetch_limit).fetch_all(&self.pool).await?
         } else {
             let query = format!(
-                "{MESSAGE_SELECT} WHERE m.chat_id = ?{thread_clause} \
+                "{MESSAGE_SELECT} WHERE m.chat_id = ? AND m.hidden_at IS NULL{thread_clause} \
                  ORDER BY m.timestamp DESC, m.id DESC LIMIT ?"
             );
             let mut query = sqlx::query(&query).bind(chat_id.to_string());
@@ -1446,7 +1447,7 @@ impl UserStorage {
     ) -> Result<Vec<Message>, AppError> {
         let limit = i64::from(limit.clamp(1, 1000));
         let query = format!(
-            "{MESSAGE_SELECT} WHERE m.updated_at >= ? \
+            "{MESSAGE_SELECT} WHERE m.updated_at >= ? AND m.hidden_at IS NULL \
              ORDER BY m.updated_at ASC, m.id ASC LIMIT ?"
         );
         let rows = sqlx::query(&query)
@@ -1647,6 +1648,26 @@ impl UserStorage {
         self.get_message(id)
             .await?
             .ok_or_else(|| AppError::internal("message disappeared after delete"))
+    }
+
+    /// Hide an already-deleted tombstone from this user's lists.
+    ///
+    /// The delete metadata is left exactly as it was: the row is still a
+    /// tombstone for everyone, and a later reveal can still read it. Only the
+    /// per-user `hidden_at` marker is set, and every listing filters it out.
+    pub async fn mark_hidden(&self, id: Uuid) -> Result<Message, AppError> {
+        let result = sqlx::query("UPDATE messages SET hidden_at = ?, updated_at = ? WHERE id = ?")
+            .bind(now_ms())
+            .bind(now_ms())
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("message not found"));
+        }
+        self.get_message(id)
+            .await?
+            .ok_or_else(|| AppError::internal("message disappeared after hiding"))
     }
 
     pub async fn mark_viewed(
@@ -2370,6 +2391,9 @@ impl UserStorage {
         }
         let limit = i64::from(limit.clamp(1, 200));
         let mut sql = format!("{MESSAGE_SELECT} LEFT JOIN chats c ON c.id = m.chat_id WHERE 1 = 1");
+        // Hidden tombstones never come back through search, even when the
+        // caller asked for deleted rows.
+        sql.push_str(" AND m.hidden_at IS NULL");
         if !include_deleted {
             sql.push_str(" AND m.deleted_at IS NULL");
         }
@@ -4612,6 +4636,8 @@ async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
         // Names the server resolved for `@` mentions at ingest.
         ("mentions", "TEXT"),
         ("mentions_enc", "INTEGER NOT NULL DEFAULT 0"),
+        // A tombstone hidden for this user only; see `mark_hidden`.
+        ("hidden_at", "INTEGER"),
     ] {
         ensure_column(pool, "messages", name, definition).await?;
     }

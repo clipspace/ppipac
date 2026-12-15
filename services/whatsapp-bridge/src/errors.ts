@@ -67,6 +67,24 @@ export class BridgeUnavailableError extends BridgeError {
   }
 }
 
+/**
+ * The ppipac server refused a media upload.
+ *
+ * Keeps the real HTTP status (413 too large, 423 locked, 400 bad MIME, ...)
+ * and the server's short reason instead of collapsing everything into a 502,
+ * so the log and the message metadata can say why the file was lost.
+ */
+export class MediaUploadError extends Error {
+  constructor(
+    readonly status: number,
+    readonly reason: string,
+    readonly sizeBytes: number,
+  ) {
+    super(`media upload rejected (${status}): ${reason}`);
+    this.name = "MediaUploadError";
+  }
+}
+
 export class InternalError extends BridgeError {
   constructor(message = "internal bridge error") {
     super("internal_error", message, 500);

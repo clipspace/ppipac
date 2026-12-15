@@ -21,6 +21,7 @@ const {
 } = require("@expo/config-plugins");
 
 const SERVICE = "dev.ppipac.mobile.push.MessageNotificationService";
+const RECEIVER = "dev.ppipac.mobile.push.NotificationDeleteReceiver";
 const EXPO_SERVICE = "expo.modules.notifications.service.ExpoFirebaseMessagingService";
 const SOUND = "blub.mp3";
 const MESSAGING_EVENT = "com.google.firebase.MESSAGING_EVENT";
@@ -118,6 +119,16 @@ function withMessageNotifications(config) {
     });
 
     application.service = services;
+
+    // Swiping a banner away must also drop its line from the group summary.
+    // The PendingIntent targets this receiver explicitly, so no intent filter.
+    const receivers = (application.receiver ?? []).filter(
+      (receiver) => receiver.$?.["android:name"] !== RECEIVER,
+    );
+    receivers.push({
+      $: { "android:name": RECEIVER, "android:exported": "false" },
+    });
+    application.receiver = receivers;
     return mod;
   });
 

@@ -47,7 +47,8 @@ import { useAccounts } from "@/lib/use-beta";
 import { useOffline } from "@/lib/use-offline";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { useKeyboardInset } from "@/lib/use-keyboard";
-import { appearanceMode, chromeTokens, colors, fonts, variant } from "@/lib/theme";
+import { appearanceMode, chromeTokens, colors, fonts, scheme, variant } from "@/lib/theme";
+import { modeChromeOverrides } from "@/lib/variant-style";
 import { motion } from "@/lib/motion";
 import type { ChatRow, ChatSource, Source } from "@/lib/types";
 import type { WhatsAppStatus } from "@ppipac/contracts";
@@ -107,6 +108,11 @@ const rowKey = (item: ChatRow) => item.chat.id;
  * chat at once.
  */
 const NO_LABELS: string[] = [];
+
+/** WhatsApp's own chrome over the measured tokens; empty in every other mode. */
+const modeChrome = modeChromeOverrides(appearanceMode.id, scheme);
+const chipInk = chromeTokens.chipInk;
+const chipActiveInk = modeChrome.chipActiveInk ?? chromeTokens.chipActiveInk;
 
 export default function ChatListScreen() {
   const router = useRouter();
@@ -213,6 +219,22 @@ export default function ChatListScreen() {
     if (seen.has("local")) ordered.push("local");
     return ordered;
   }, [accounts, rows]);
+
+  /** Sources with an actual chat; a mode hides the rail when it repeats one. */
+  const activeSourceCount = useMemo(() => {
+    const seen = new Set<ChatSource>();
+    for (const row of rows ?? []) seen.add(row.chat.source);
+    return seen.size;
+  }, [rows]);
+
+  /**
+   * WhatsApp's inbox has no network rail: keep it only when it can actually
+   * switch between sources that have chats, not when a second account exists
+   * with an empty list.
+   */
+  const showSourceRail =
+    availableSources.length > 1 &&
+    (appearanceMode.id !== "whatsapp" || activeSourceCount > 1);
 
   const unreadTotal = useMemo(
     () =>
@@ -571,7 +593,7 @@ export default function ChatListScreen() {
             >
               <AppText
                 variant="body"
-                color={active ? chromeTokens.chipActiveInk : chromeTokens.chipInk}
+                color={active ? chipActiveInk : chipInk}
                 style={styles.filterLabel}
               >
                 {t(FILTER_LABELS[value])}
@@ -589,7 +611,7 @@ export default function ChatListScreen() {
         })}
       </ScrollView>
 
-      {availableSources.length > 1 ? (
+      {showSourceRail ? (
         <SourceRail
           sources={availableSources}
           activeSource={sourceFilter}
@@ -741,6 +763,37 @@ export default function ChatListScreen() {
       />
     );
   };
+
+  /** One list for both FAB shapes: the speed dial and the WhatsApp pencil menu. */
+  const fabItems = [
+    {
+      key: "assistant",
+      label: "clip pal",
+      icon: "attach" as const,
+      onPress: () => {
+        setFabOpen(false);
+        void openAssistant();
+      },
+    },
+    {
+      key: "direct",
+      label: t("chat.newDirect"),
+      icon: "chat" as const,
+      onPress: () => {
+        setFabOpen(false);
+        setDirectOpen(true);
+      },
+    },
+    {
+      key: "apps",
+      label: t("chat.connectSource"),
+      icon: "server" as const,
+      onPress: () => {
+        setFabOpen(false);
+        setAddAppsOpen(true);
+      },
+    },
+  ];
 
   return (
     <Screen edges={["top"]} style={styles.inbox}>
@@ -937,44 +990,58 @@ export default function ChatListScreen() {
           if (row) void snooze(row, at);
         }}
       />
-      {/* One round button in the bottom-right. Tap it and the paperclip turns
-          into a cross while the actions pop out of it as bubbles. While the IME
-          is up it covers that corner, so the button steps aside instead of
-          leaving a dead target under the keys. */}
-      {keyboardInset > 0 ? null : (
+      {/* One action button in the bottom-right. WhatsApp mode draws its own
+          pencil FAB (green, rounded square) over a short action stack; every
+          other mode keeps the brass speed dial. While the IME is up the corner
+          is covered, so the button steps aside instead of leaving a dead
+          target under the keys. */}
+      {keyboardInset > 0 ? null : appearanceMode.id === "whatsapp" ? (
+        <View
+          style={[styles.waFabWrap, { bottom: insets.bottom + 18 }]}
+          pointerEvents="box-none"
+        >
+          {fabOpen ? (
+            <View style={styles.waFabMenu}>
+              {fabItems.map((item) => (
+                <Pressable
+                  key={item.key}
+                  accessibilityRole="button"
+                  accessibilityLabel={item.label}
+                  onPress={item.onPress}
+                  style={({ pressed }) => [
+                    styles.waFabItem,
+                    pressed ? { opacity: 0.75 } : null,
+                  ]}
+                >
+                  <Icon name={item.icon} size={18} color={colors.text} />
+                  <AppText variant="body">{item.label}</AppText>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={fabOpen ? t("compose.close") : t("compose.open")}
+            accessibilityState={{ expanded: fabOpen }}
+            onPress={() => setFabOpen((value) => !value)}
+            style={({ pressed }) => [
+              styles.waFab,
+              pressed ? { opacity: 0.88 } : null,
+            ]}
+          >
+            <Icon
+              name={fabOpen ? "close" : "edit"}
+              size={24}
+              color={modeChrome.fabInk ?? colors.accentInk}
+            />
+          </Pressable>
+        </View>
+      ) : (
         <FabMenu
           open={fabOpen}
           bottom={insets.bottom + 18}
           onToggle={() => setFabOpen((v) => !v)}
-          items={[
-            {
-              key: "assistant",
-              label: "clip pal",
-              icon: "attach",
-              onPress: () => {
-                setFabOpen(false);
-                void openAssistant();
-              },
-            },
-            {
-              key: "direct",
-              label: t("chat.newDirect"),
-              icon: "chat",
-              onPress: () => {
-                setFabOpen(false);
-                setDirectOpen(true);
-              },
-            },
-            {
-              key: "apps",
-              label: t("chat.connectSource"),
-              icon: "server",
-              onPress: () => {
-                setFabOpen(false);
-                setAddAppsOpen(true);
-              },
-            },
-          ]}
+          items={fabItems}
         />
       )}
     </Screen>
@@ -988,7 +1055,7 @@ const styles = StyleSheet.create({
     paddingTop: 6,
     paddingBottom: 4,
   },
-  /** WhatsApp's wordmark row: green title left, two icons right, 14 dp inset. */
+  /** WhatsApp's wordmark row: title left, two icons right, 14 dp inset. */
   titleRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -1002,7 +1069,8 @@ const styles = StyleSheet.create({
     fontSize: 22,
     lineHeight: 27,
     letterSpacing: -0.2,
-    color: colors.accent,
+    /* WhatsApp dark paints it white; every other mode keeps its accent. */
+    color: modeChrome.titleInk ?? colors.accent,
   },
   titleActions: { flexDirection: "row", alignItems: "center", gap: 4 },
   titleButton: { width: 44, height: 44 },
@@ -1049,6 +1117,38 @@ const styles = StyleSheet.create({
     minHeight: 52,
     paddingHorizontal: 4,
   },
+  /** WhatsApp's pencil FAB: 56 dp, 16 dp corners, brand green. */
+  waFabWrap: {
+    position: "absolute",
+    right: 16,
+    alignItems: "flex-end",
+    gap: 10,
+  },
+  waFabMenu: { alignItems: "flex-end", gap: 8 },
+  waFabItem: {
+    minHeight: 44,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 16,
+    borderRadius: 22,
+    backgroundColor: "#1F2C34",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.rule,
+  },
+  waFab: {
+    width: 56,
+    height: 56,
+    borderRadius: 16,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: modeChrome.fabColor ?? colors.signal,
+    shadowColor: "#000",
+    shadowOpacity: 0.3,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 6,
+  },
   filter: {
     minHeight: variant["chip.height"],
     flexDirection: "row",
@@ -1057,10 +1157,12 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 14,
     borderRadius: variant["chip.height"] / 2,
-    backgroundColor: chromeTokens.chipColor,
+    backgroundColor: modeChrome.chipColor ?? chromeTokens.chipColor,
   },
   filterLabel: { fontSize: 14, lineHeight: 18 },
-  filterActive: { backgroundColor: chromeTokens.chipActive },
+  filterActive: {
+    backgroundColor: modeChrome.chipActive ?? chromeTokens.chipActive,
+  },
   separator: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: colors.rule,

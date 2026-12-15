@@ -12,6 +12,7 @@ import {
 import { colors, fonts, layout, radius } from "@/lib/theme";
 import { AppText } from "./app-text";
 import { Icon, type IconName } from "./icons";
+import { PressableScale } from "./pressable-scale";
 
 export type ButtonVariant = "solid" | "signal" | "outline" | "quiet" | "danger";
 
@@ -64,19 +65,19 @@ export function Button({
     );
 
   return (
-    <Pressable
+    <PressableScale
+      containerStyle={style}
+      pressedScale={0.97}
       accessibilityRole="button"
       accessibilityState={{ disabled: Boolean(disabled) || loading, busy: loading }}
       disabled={disabled || loading}
       hitSlop={4}
       {...rest}
-      style={({ pressed }) => [
+      style={[
         styles.base,
         fills[variant],
         { minHeight: height, paddingHorizontal: size === "sm" ? 14 : 18 },
-        pressed ? { opacity: 0.78 } : null,
-        disabled ? { opacity: 0.45 } : null,
-        style,
+        disabled ? styles.disabled : null,
       ]}
     >
       {loading ? (
@@ -88,7 +89,7 @@ export function Button({
           {iconRight ? <Icon name={iconRight} size={17} color={textColor} /> : null}
         </View>
       )}
-    </Pressable>
+    </PressableScale>
   );
 }
 
@@ -177,6 +178,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     flexDirection: "row",
   },
+  disabled: { opacity: 0.45 },
   content: {
     flexDirection: "row",
     alignItems: "center",

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert,
   Platform,
   Pressable,
   ScrollView,
@@ -23,6 +22,7 @@ import type { Rule as RuleModel } from "@ppipac/contracts";
 
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
+import { useDialog } from "@/components/ui/dialog";
 import { Field, Segmented } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Reveal } from "@/components/ui/reveal";
@@ -302,6 +302,7 @@ function ChipRow<T extends string>({
 
 export default function RulesScreen() {
   const router = useRouter();
+  const dialog = useDialog();
   /** Android needs the IME height by hand; see `useKeyboardInset`. */
   const keyboardInset = useKeyboardInset();
   const [rules, setRules] = useState<RuleModel[]>([]);
@@ -375,14 +376,14 @@ export default function RulesScreen() {
   }
 
   function confirmDelete(rule: RuleModel) {
-    Alert.alert(
-      "Delete rule?",
-      `“${rule.name}” and its run history are removed from this server.`,
-      [
-        { text: "Cancel", style: "cancel" },
+    dialog.show({
+      title: "Delete rule?",
+      message: `“${rule.name}” and its run history are removed from this server.`,
+      actions: [
+        { label: "Cancel", cancel: true },
         {
-          text: "Delete",
-          style: "destructive",
+          label: "Delete",
+          destructive: true,
           onPress: () => {
             setBusyId(rule.id);
             void api
@@ -396,7 +397,7 @@ export default function RulesScreen() {
           },
         },
       ],
-    );
+    });
   }
 
   async function showRuns(rule: RuleModel) {

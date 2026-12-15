@@ -29,9 +29,14 @@ pub enum BridgeError {
     #[error("bridge returned HTTP {status}")]
     Status { status: u16 },
     /// The bridge returned a structured rejection (for example
-    /// `login_not_supported`); `code` is copied from its error envelope.
+    /// `login_not_supported`); `code` and `message` are copied from its error
+    /// envelope. The bridge writes messages that never contain credentials.
     #[error("bridge rejected the request with HTTP {status}")]
-    Rejected { status: u16, code: Option<String> },
+    Rejected {
+        status: u16,
+        code: Option<String>,
+        message: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -335,11 +340,8 @@ impl BridgeClient {
             .query(&[("remote_id", remote_id)])
             .send()
             .await?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(BridgeError::Status {
-                status: status.as_u16(),
-            });
+        if !response.status().is_success() {
+            return Err(response_error(response).await);
         }
         let avatar = response
             .json::<Avatar>()
@@ -727,11 +729,8 @@ impl BridgeClient {
         R: DeserializeOwned,
     {
         let response = self.http.get(url).send().await?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(BridgeError::Status {
-                status: status.as_u16(),
-            });
+        if !response.status().is_success() {
+            return Err(response_error(response).await);
         }
         response.json::<R>().await.map_err(BridgeError::Transport)
     }
@@ -742,11 +741,8 @@ impl BridgeClient {
         R: DeserializeOwned,
     {
         let response = self.http.post(url).json(body).send().await?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(BridgeError::Status {
-                status: status.as_u16(),
-            });
+        if !response.status().is_success() {
+            return Err(response_error(response).await);
         }
         response.json::<R>().await.map_err(BridgeError::Transport)
     }
@@ -760,18 +756,8 @@ impl BridgeClient {
         R: DeserializeOwned,
     {
         let response = self.http.post(url).json(body).send().await?;
-        let status = response.status();
-        if !status.is_success() {
-            let code = response.json::<Value>().await.ok().and_then(|body| {
-                body.get("error")
-                    .and_then(|error| error.get("code"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            });
-            return Err(BridgeError::Rejected {
-                status: status.as_u16(),
-                code,
-            });
+        if !response.status().is_success() {
+            return Err(response_error(response).await);
         }
         response.json::<R>().await.map_err(BridgeError::Transport)
     }
@@ -781,13 +767,35 @@ impl BridgeClient {
         B: Serialize + ?Sized,
     {
         let response = self.http.post(url).json(body).send().await?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(BridgeError::Status {
-                status: status.as_u16(),
-            });
+        if !response.status().is_success() {
+            return Err(response_error(response).await);
         }
         Ok(())
+    }
+}
+
+/// Turn a failed response into a typed error, keeping the bridge's
+/// `{error:{code,message}}` envelope. A body that is not an envelope (a proxy
+/// page, an empty reply) still becomes `Status` with just the HTTP code.
+async fn response_error(response: reqwest::Response) -> BridgeError {
+    let status = response.status().as_u16();
+    let envelope = response.json::<Value>().await.ok();
+    let error = envelope.as_ref().and_then(|body| body.get("error"));
+    let code = error
+        .and_then(|error| error.get("code"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let message = error
+        .and_then(|error| error.get("message"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if code.is_none() && message.is_none() {
+        return BridgeError::Status { status };
+    }
+    BridgeError::Rejected {
+        status,
+        code,
+        message,
     }
 }
 

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
+import { RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
 import type { ScheduledMessage } from "@ppipac/contracts";
 
 import { ScheduleSheet } from "@/components/schedule-sheet";
 import { AppText } from "@/components/ui/app-text";
 import { IconButton, TextButton } from "@/components/ui/button";
+import { useDialog } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Notice } from "@/components/ui/notice";
 import { Reveal } from "@/components/ui/reveal";
@@ -34,6 +35,7 @@ const ACTIVE_STATUSES: ScheduledMessage["status"][] = [
 
 export default function ScheduledScreen() {
   const router = useRouter();
+  const dialog = useDialog();
   const cached = useCachedData<ScheduledMessage[]>(queryKeys.scheduled);
   const [loading, setLoading] = useState(cached === undefined);
   const [refreshing, setRefreshing] = useState(false);
@@ -115,19 +117,19 @@ export default function ScheduledScreen() {
               <TextButton onPress={() => setRescheduleId(item.id)}>Reschedule</TextButton>
               <TextButton
                 onPress={() =>
-                  Alert.alert(
-                    "Cancel scheduled message?",
-                    "The text will be discarded.",
-                    [
-                      { text: "Keep", style: "cancel" },
+                  dialog.show({
+                    title: "Cancel scheduled message?",
+                    message: "The text will be discarded.",
+                    actions: [
+                      { label: "Keep", cancel: true },
                       {
-                        text: "Cancel message",
-                        style: "destructive",
+                        label: "Cancel message",
+                        destructive: true,
                         onPress: () =>
                           void mutate(item.id, () => api.cancelScheduled(item.id)),
                       },
                     ],
-                  )
+                  })
                 }
                 color={colors.danger}
               >

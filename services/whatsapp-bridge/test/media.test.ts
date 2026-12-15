@@ -19,6 +19,10 @@ let baseUrl = "";
 /** Waveform the fake server returns; null simulates the legacy drop. */
 let serverWaveform: number[] | null = [1, 2, 3];
 
+/** Next upload response: 201 normally, or an error envelope for a rejection. */
+let uploadStatus = 201;
+let uploadError: unknown = null;
+
 let server: ReturnType<typeof createServer> | undefined;
 
 beforeAll(async () => {
@@ -33,26 +37,30 @@ beforeAll(async () => {
         authorization: request.headers.authorization,
         body,
       });
-      response.writeHead(201, { "content-type": "application/json" });
+      response.writeHead(uploadStatus, { "content-type": "application/json" });
       response.end(
-        JSON.stringify({
-          media: {
-            id: "2f1c0000-0000-4000-8000-000000000060",
-            kind: "audio",
-            mime_type: "audio/ogg",
-            file_name: null,
-            size_bytes: 4,
-            width: null,
-            height: null,
-            duration_ms: 7_000,
-            thumbnail_available: false,
-            view_once: false,
-            ephemeral: false,
-            waveform: serverWaveform,
-            transcription: null,
-            transcription_status: null,
-          },
-        }),
+        JSON.stringify(
+          uploadStatus >= 400
+            ? uploadError
+            : {
+                media: {
+                  id: "2f1c0000-0000-4000-8000-000000000060",
+                  kind: "audio",
+                  mime_type: "audio/ogg",
+                  file_name: null,
+                  size_bytes: 4,
+                  width: null,
+                  height: null,
+                  duration_ms: 7_000,
+                  thumbnail_available: false,
+                  view_once: false,
+                  ephemeral: false,
+                  waveform: serverWaveform,
+                  transcription: null,
+                  transcription_status: null,
+                },
+              },
+        ),
       );
     });
   });
@@ -173,5 +181,37 @@ describe("voice note waveform", () => {
     expect(request.body).not.toContain('name="waveform"');
     expect(request.body).toContain('name="voice_note"');
     expect(request.body).toContain("false");
+  });
+
+  it("keeps the server's status and reason when an upload is rejected", async () => {
+    uploadStatus = 413;
+    uploadError = {
+      error: { code: "payload_too_large", message: "upload is too large" },
+    };
+    try {
+      const client = new HttpServerClient({ token: TOKEN });
+      await expect(
+        uploadIncomingMedia(client, baseUrl, USER_ID, {
+          buffer: Buffer.from([1, 2, 3, 4]),
+          info: {
+            kind: "document",
+            mimeType: "application/pdf",
+            fileName: "big.pdf",
+            width: null,
+            height: null,
+            durationMs: null,
+          },
+          viewOnce: false,
+        }),
+      ).rejects.toMatchObject({
+        name: "MediaUploadError",
+        status: 413,
+        reason: "upload is too large",
+        sizeBytes: 4,
+      });
+    } finally {
+      uploadStatus = 201;
+      uploadError = null;
+    }
   });
 });

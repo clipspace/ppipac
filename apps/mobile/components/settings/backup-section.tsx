@@ -1,14 +1,16 @@
 import { useState } from "react";
-import { Alert, StyleSheet, View } from "react-native";
+import { StyleSheet, View } from "react-native";
 import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
 
 import { AppText } from "@/components/ui/app-text";
 import { Button } from "@/components/ui/button";
+import { useDialog } from "@/components/ui/dialog";
 import { api } from "@/lib/api";
 import { colors } from "@/lib/theme";
 
 export function BackupSection() {
+  const dialog = useDialog();
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
 
@@ -36,7 +38,11 @@ export function BackupSection() {
           dialogTitle: "ppipac backup",
         });
       } else {
-        Alert.alert("Backup ready", `Saved to ${target}`);
+        dialog.show({
+          title: "Backup ready",
+          message: `Saved to ${target}`,
+          actions: [],
+        });
       }
     } catch (cause) {
       setExportError(

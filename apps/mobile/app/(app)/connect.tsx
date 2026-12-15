@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert,
   Platform,
   Pressable,
   ScrollView,
@@ -17,6 +16,7 @@ import type { WhatsAppStatus } from "@ppipac/contracts";
 
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
+import { useDialog } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
@@ -71,6 +71,7 @@ function statusWord(status: WhatsAppStatus | null): string {
 
 export default function ConnectScreen() {
   const router = useRouter();
+  const dialog = useDialog();
   const realtime = useRealtime();
   const reduced = useReducedMotion();
   const { width } = useWindowDimensions();
@@ -402,14 +403,14 @@ export default function ConnectScreen() {
   }
 
   const unlink = useCallback(() => {
-    Alert.alert(
-      "Unlink WhatsApp?",
-      "Removes WhatsApp credentials from your server. Stored chats stay.",
-      [
-        { text: "Cancel", style: "cancel" },
+    dialog.show({
+      title: "Unlink WhatsApp?",
+      message: "Removes WhatsApp credentials from your server. Stored chats stay.",
+      actions: [
+        { label: "Cancel", cancel: true },
         {
-          text: "Unlink",
-          style: "destructive",
+          label: "Unlink",
+          destructive: true,
           onPress: () => {
             setUnlinking(true);
             setError(null);
@@ -426,8 +427,8 @@ export default function ConnectScreen() {
           },
         },
       ],
-    );
-  }, [clearPairingCode, clearQr, setWhatsapp]);
+    });
+  }, [clearPairingCode, clearQr, dialog, setWhatsapp]);
 
   const connected = whatsapp?.state === "connected";
   const pairing = whatsapp?.state === "pairing";

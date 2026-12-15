@@ -190,12 +190,27 @@ export interface ExtractedMediaInfo {
   width: number | null;
   height: number | null;
   durationMs: number | null;
+  /** Encoded size from the stanza, when WhatsApp sent it. */
+  fileLength?: number | null;
   voiceNote?: boolean;
   waveform?: string | null;
 }
 
 function numberOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** Protobuf uint64 may arrive as a number or a Long; both mean bytes. */
+function fileLengthOrNull(value: unknown): number | null {
+  const direct = numberOrNull(value);
+  if (direct !== null) return direct;
+  if (isRecord(value)) {
+    const toNumber = value["toNumber"];
+    if (typeof toNumber === "function") {
+      return numberOrNull((toNumber as () => unknown).call(value));
+    }
+  }
+  return null;
 }
 
 function durationMsOrNull(seconds: unknown): number | null {
@@ -237,6 +252,7 @@ export function extractMediaInfo(content: unknown): ExtractedMediaInfo | null {
         }
       : {};
 
+  const fileLength = fileLengthOrNull(inner["fileLength"]);
   return {
     kind,
     mimeType,
@@ -244,6 +260,7 @@ export function extractMediaInfo(content: unknown): ExtractedMediaInfo | null {
     width: numberOrNull(inner["width"]),
     height: numberOrNull(inner["height"]),
     durationMs: durationMsOrNull(inner["seconds"]),
+    ...(fileLength !== null ? { fileLength } : {}),
     ...audio,
   };
 }

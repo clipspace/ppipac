@@ -1,21 +1,27 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Alert,
   Pressable,
   StyleSheet,
   TextInput,
   View,
 } from "react-native";
 import * as Clipboard from "expo-clipboard";
+import Animated, {
+  FadeInDown,
+  useReducedMotion,
+  ZoomIn,
+} from "react-native-reanimated";
 import type { BetaMessage, Capabilities } from "@/lib/types";
 import { supports } from "@/lib/beta";
 
+import { motion } from "@/lib/motion";
 import { colors, fonts } from "@/lib/theme";
 import { tapLight } from "@/lib/haptics";
 import { messageSnippet } from "@/lib/format";
 import { isOfflineNotice } from "@/lib/offline";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
+import { useDialog } from "./ui/dialog";
 import { Icon, type IconName } from "./ui/icons";
 import { Notice } from "./ui/notice";
 import { Rule } from "./ui/rule";
@@ -23,35 +29,62 @@ import { Sheet } from "./ui/sheet";
 
 const QUICK_REACTIONS = ["👍", "❤️", "😂", "🎉", "👀", "🙏"];
 
+/** Rows arrive in reading order, 20 ms apart, and the stagger stops at six. */
+const ROW_STAGGER_MS = 20;
+const MAX_STAGGERED_ROWS = 6;
+
+/**
+ * The reaction strip is the one thing that pops: it is a row of finger targets,
+ * not list content, so the bouncy spring is allowed here. Action rows only
+ * fade down.
+ */
+const REACTION_POP = ZoomIn.springify()
+  .damping(motion.spring.bouncy.damping)
+  .stiffness(motion.spring.bouncy.stiffness)
+  .mass(motion.spring.bouncy.mass);
+
 function ActionRow({
   icon,
   label,
   danger,
   onPress,
+  index = 0,
 }: {
   icon: IconName;
   label: string;
   danger?: boolean;
   onPress: () => void;
+  /** Position in the sheet; drives the entrance stagger. */
+  index?: number;
 }) {
+  const reduced = useReducedMotion();
+  const delay = Math.min(index, MAX_STAGGERED_ROWS - 1) * ROW_STAGGER_MS;
   return (
-    <View>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={label}
-        onPress={onPress}
-        style={({ pressed }) => [
-          styles.action,
-          pressed ? { backgroundColor: colors.wash } : null,
-        ]}
-      >
-        <Icon name={icon} size={19} color={danger ? colors.danger : colors.ink} />
-        <AppText variant="body" color={danger ? colors.danger : colors.ink}>
-          {label}
-        </AppText>
-      </Pressable>
-      <Rule />
-    </View>
+    <Animated.View
+      entering={
+        reduced
+          ? undefined
+          : FadeInDown.duration(motion.duration.quick).delay(delay)
+      }
+    >
+      <View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          onPress={onPress}
+          style={({ pressed }) => [
+            styles.action,
+            pressed ? { backgroundColor: colors.wash } : null,
+          ]}
+        >
+          <Icon name={icon} size={19} color={danger ? colors.danger : colors.ink} />
+          <AppText variant="body" color={danger ? colors.danger : colors.ink}>
+            {label}
+          </AppText>
+        </Pressable>
+        <Rule />
+      </View>
+    </Animated.View>
   );
 }
 
@@ -84,6 +117,8 @@ export function MessageActionsSheet({
   const lastMessage = useRef<BetaMessage | null>(null);
   if (message) lastMessage.current = message;
   const active = message ?? lastMessage.current;
+  const dialog = useDialog();
+  const reduced = useReducedMotion();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [customOpen, setCustomOpen] = useState(false);
@@ -107,7 +142,10 @@ export function MessageActionsSheet({
     Boolean(active.text) &&
     !active.deleted;
   const canReveal = active.deleted && !active.text && !active.media;
-  const canDelete = supports(capabilities, "deletes") && !active.deleted;
+  const canDelete = supports(capabilities, "deletes");
+  // A tombstone can still be hidden for me; deleting it for everyone again
+  // would re-delete something the network already buried.
+  const canDeleteForEveryone = canDelete && !active.deleted;
   const canReact = supports(capabilities, "reactions") && Boolean(onReact) && !active.deleted;
   const canThread = supports(capabilities, "threads") && Boolean(onThread) && Boolean(active.thread_id);
   const canMore =
@@ -124,16 +162,16 @@ export function MessageActionsSheet({
   function askDelete(forEveryone: boolean) {
     if (!active) return;
     const target = active;
-    Alert.alert(
-      forEveryone ? "Delete for everyone?" : "Delete for me?",
-      forEveryone
+    dialog.show({
+      title: forEveryone ? "Delete for everyone?" : "Delete for me?",
+      message: forEveryone
         ? "It disappears for other people too. A copy stays encrypted on your server."
         : "It is hidden from your view here. A copy stays encrypted on your server.",
-      [
-        { text: "Cancel", style: "cancel" },
+      actions: [
+        { label: "Cancel", cancel: true },
         {
-          text: forEveryone ? "Delete for everyone" : "Delete for me",
-          style: "destructive",
+          label: forEveryone ? "Delete for everyone" : "Delete for me",
+          destructive: true,
           onPress: () => {
             void (async () => {
               setBusy(true);
@@ -152,7 +190,7 @@ export function MessageActionsSheet({
           },
         },
       ],
-    );
+    });
   }
 
   async function reveal() {
@@ -223,7 +261,11 @@ export function MessageActionsSheet({
 
         {canReact ? (
           <>
-            <View style={styles.reactionRow} accessibilityLabel="Quick reactions">
+            <Animated.View
+              entering={reduced ? undefined : REACTION_POP}
+              style={styles.reactionRow}
+              accessibilityLabel="Quick reactions"
+            >
               {QUICK_REACTIONS.map((emoji) => (
                 <Pressable
                   key={emoji}
@@ -255,7 +297,7 @@ export function MessageActionsSheet({
                   {customOpen ? "×" : "＋"}
                 </AppText>
               </Pressable>
-            </View>
+            </Animated.View>
             {customOpen ? (
               <View style={styles.customRow}>
                 <TextInput
@@ -288,6 +330,7 @@ export function MessageActionsSheet({
           <ActionRow
             icon="reply"
             label="Reply"
+            index={0}
             onPress={() => {
               onReply(active);
               onClose();
@@ -296,13 +339,14 @@ export function MessageActionsSheet({
         ) : null}
 
         {active.text ? (
-          <ActionRow icon="copy" label="Copy" onPress={() => void copy()} />
+          <ActionRow icon="copy" label="Copy" index={1} onPress={() => void copy()} />
         ) : null}
 
         {onStar ? (
           <ActionRow
             icon="star"
             label={active.starred ? "Saved" : "Save"}
+            index={2}
             onPress={() => void star()}
           />
         ) : null}
@@ -311,6 +355,7 @@ export function MessageActionsSheet({
           <ActionRow
             icon="more"
             label={moreOpen ? "Less" : "More"}
+            index={3}
             onPress={() => setMoreOpen((open) => !open)}
           />
         ) : null}
@@ -321,6 +366,7 @@ export function MessageActionsSheet({
               <ActionRow
                 icon="thread"
                 label="Thread"
+                index={4}
                 onPress={() => {
                   onThread?.(active);
                   onClose();
@@ -331,6 +377,7 @@ export function MessageActionsSheet({
               <ActionRow
                 icon="edit"
                 label="Edit"
+                index={5}
                 onPress={() => {
                   onEdit(active);
                   onClose();
@@ -341,6 +388,7 @@ export function MessageActionsSheet({
               <ActionRow
                 icon="bell"
                 label="Remind"
+                index={6}
                 onPress={() => {
                   onRemind(active);
                   onClose();
@@ -351,6 +399,7 @@ export function MessageActionsSheet({
               <ActionRow
                 icon="eye"
                 label={busy ? "Revealing…" : "Reveal"}
+                index={7}
                 onPress={() => void reveal()}
               />
             ) : null}
@@ -358,21 +407,21 @@ export function MessageActionsSheet({
         ) : null}
 
         {canDelete ? (
-          <>
-            <ActionRow
-              icon="trash"
-              label="Delete for me"
-              onPress={() => askDelete(false)}
-            />
-            {active.direction === "outgoing" ? (
-              <ActionRow
-                icon="trash"
-                label="Delete for everyone"
-                danger
-                onPress={() => askDelete(true)}
-              />
-            ) : null}
-          </>
+          <ActionRow
+            icon="trash"
+            label="Delete for me"
+            index={8}
+            onPress={() => askDelete(false)}
+          />
+        ) : null}
+        {canDeleteForEveryone && active.direction === "outgoing" ? (
+          <ActionRow
+            icon="trash"
+            label="Delete for everyone"
+            danger
+            index={9}
+            onPress={() => askDelete(true)}
+          />
         ) : null}
 
         {error ? (

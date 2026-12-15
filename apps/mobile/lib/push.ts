@@ -4,6 +4,8 @@ import * as Notifications from "expo-notifications";
 import * as SecureStore from "expo-secure-store";
 
 import { api } from "./api";
+import { kv } from "./kv";
+import { shouldNotifyUpdate, updateNoticeBody } from "./update-notice";
 
 const TOKEN_KEY = "ppipac.push.token";
 
@@ -18,12 +20,30 @@ const RETIRED_CHANNEL_ID = "messages";
 /** `res/raw/blub`, copied at prebuild by `plugins/with-message-notifications`. */
 const SOUND = "blub";
 
+/**
+ * The buttons the native builder attaches to a message banner. The ids are
+ * shared with `plugins/android/MessageNotificationService.kt`; the category is
+ * registered for locally presented notifications too.
+ */
+export const NOTIFICATION_ACTIONS = {
+  reply: "ppipac-reply",
+  markRead: "ppipac-mark-read",
+  mute: "ppipac-mute",
+} as const;
+
+const CATEGORY_ID = "ppipac-message";
+
 let currentToken: string | null = null;
 let activeChatId: string | null = null;
 
 /** Remember which chat is on screen so its own notifications stay quiet. */
 export function setActiveChatForNotifications(chatId: string | null): void {
   activeChatId = chatId;
+}
+
+/** The chat the reader is looking at, for inline replies. */
+export function getActiveChatForNotifications(): string | null {
+  return activeChatId;
 }
 
 /** Show ppipac banners while the app is open, except for the open chat. */
@@ -82,6 +102,21 @@ export async function registerPushToken(): Promise<void> {
       () => {},
     );
 
+    // Same three buttons the native builder attaches; a local notification
+    // that names this category gets them without any Kotlin.
+    await Notifications.setNotificationCategoryAsync(CATEGORY_ID, [
+      {
+        identifier: NOTIFICATION_ACTIONS.reply,
+        buttonTitle: "Reply",
+        textInput: { submitButtonTitle: "Send", placeholder: "Message" },
+      },
+      {
+        identifier: NOTIFICATION_ACTIONS.markRead,
+        buttonTitle: "Mark as Read",
+      },
+      { identifier: NOTIFICATION_ACTIONS.mute, buttonTitle: "Mute" },
+    ]).catch(() => {});
+
     const token = await Notifications.getDevicePushTokenAsync();
     const value = typeof token.data === "string" ? token.data : null;
     if (!value) return;
@@ -116,6 +151,73 @@ export function chatIdFromNotification(
     | undefined;
   const chatId = data?.chat_id;
   return typeof chatId === "string" && chatId.length > 0 ? chatId : null;
+}
+
+/* ---------------------------------------------------------------- updates */
+
+/** Quiet channel for update notices; never the message channel. */
+const UPDATE_CHANNEL_ID = "updates";
+/** The last announced update id, so a dismissal is not re-posted. */
+const UPDATE_NOTIFIED_KEY = "ppipac.update.notified";
+
+let lastNotified: string | null | undefined;
+let noticeQueue: Promise<void> = Promise.resolve();
+
+/**
+ * Post one short local notice for an update, at most once per update id.
+ *
+ * `autoUpdate` mirrors the "Automatic updates" preference: when it is off
+ * nothing is posted, and the in-app sheet still shows the state. The id is
+ * persisted in the key-value store, so neither a restart nor a dismissed
+ * banner brings the same notice back; a newer update has a new id.
+ */
+export function notifyUpdate(
+  kind: "available" | "ready",
+  id: string | null,
+  autoUpdate: boolean,
+): Promise<void> {
+  // Serialized: the APK check and the OTA check can finish in the same tick,
+  // and both read-modify-write the same remembered id.
+  noticeQueue = noticeQueue.then(
+    () => postUpdateNotice(kind, id, autoUpdate),
+    () => postUpdateNotice(kind, id, autoUpdate),
+  );
+  return noticeQueue;
+}
+
+async function postUpdateNotice(
+  kind: "available" | "ready",
+  id: string | null,
+  autoUpdate: boolean,
+): Promise<void> {
+  try {
+    if (lastNotified === undefined) lastNotified = await kv.getItem(UPDATE_NOTIFIED_KEY);
+    if (!shouldNotifyUpdate({ autoUpdate, id, lastNotified })) return;
+    await Notifications.setNotificationChannelAsync(UPDATE_CHANNEL_ID, {
+      name: "Updates",
+      importance: Notifications.AndroidImportance.LOW,
+      sound: null,
+      enableVibrate: false,
+      vibrationPattern: null,
+      lightColor: "#C9A227",
+    });
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: "ppipac",
+        body: updateNoticeBody(kind),
+        // The response listener opens Settings → This device on a tap.
+        data: { route: "updates" },
+      },
+      // Channel-aware trigger: deliver immediately on the quiet channel.
+      trigger: { channelId: UPDATE_CHANNEL_ID },
+    });
+    if (id) {
+      lastNotified = id;
+      await kv.setItem(UPDATE_NOTIFIED_KEY, id).catch(() => {});
+    }
+  } catch {
+    // No permission or no storage: the update check itself must keep working.
+  }
 }
 
 export { CHANNEL_ID };

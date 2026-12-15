@@ -276,15 +276,21 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
             deleted_reason: string | null;
           } | null;
           if (!event?.message_id) return;
+          // A tombstone hidden for me is removed, not re-tombstoned: it must
+          // not come back as "Message deleted" on the next render.
+          const hidden = event.deleted_reason === "hidden_locally";
           const cache = readMessagePages(
             queryClient.getQueryData(queryKeys.messages(event.chat_id)),
           );
           if (cache) {
             queryClient.setQueryData(
               queryKeys.messages(event.chat_id),
-              applyDeleted(cache, event),
+              hidden
+                ? removeMessage(cache, event.message_id)
+                : applyDeleted(cache, event),
             );
           }
+          if (hidden) return;
           const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
           queryClient.setQueryData(
             queryKeys.chats,

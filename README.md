@@ -378,3 +378,6 @@ license; see [CONTRIBUTING.md](CONTRIBUTING.md).
 Operators publishing an instance should also adapt the legal templates in
 [`docs/legal/`](docs/legal/): privacy, terms, storage, AGPL guidance, and the
 generated third-party licence list. They are templates, not legal advice.
+
+The software comes with no warranty and the maintainer accepts no liability
+for its use; see [DISCLAIMER.md](DISCLAIMER.md).
