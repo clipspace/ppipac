@@ -62,6 +62,9 @@ pub struct SendMessageRequest {
     pub reply_to_remote_id: Option<String>,
     pub view_once: bool,
     pub media: Option<BridgeMedia>,
+    /// Native poll to create instead of a plain text message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poll: Option<Poll>,
     /// JIDs the text mentions; `WhatsApp` draws them as tappable names.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<String>,

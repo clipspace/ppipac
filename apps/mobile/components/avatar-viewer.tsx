@@ -29,6 +29,7 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { api } from "@/lib/api";
+import { allowsBackdropClose, closeDecision } from "@/lib/close-guard";
 import {
   downloadAuthenticatedFile,
   savePhotoFile,
@@ -129,6 +130,12 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
   const phase = useRef<Phase>("idle");
   /** The pinch/double-tap layer inside the photo; reset before the shrink. */
   const zoomRef = useRef<ZoomableImageHandle>(null);
+  /** Fingers on the photo, written from the pinch worklets. */
+  const pointers = useSharedValue(0);
+  /** A close asked for mid-pinch, to run once the pinch finalizes. */
+  const pendingClose = useRef(false);
+  /** The most fingers the backdrop saw in this touch sequence. */
+  const backdropPointers = useRef(0);
 
   /** Save/Share state. The photo is whole before either starts. */
   const [exporting, setExporting] = useState<{
@@ -155,13 +162,16 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
         phase.current = "measuring";
         zooming.value = 0;
         progress.value = 0;
+        pointers.value = 0;
+        pendingClose.current = false;
+        backdropPointers.current = 0;
         setExporting(null);
         setExportError(null);
         setNotice(null);
         setRequest(next);
       },
     }),
-    [progress, zooming],
+    [pointers, progress, zooming],
   );
 
   const finishClose = useCallback(() => {
@@ -170,14 +180,29 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
     // and not from the last frame of the previous close.
     zooming.value = 0;
     progress.value = 0;
+    pointers.value = 0;
+    pendingClose.current = false;
+    backdropPointers.current = 0;
     setExporting(null);
     setExportError(null);
     setNotice(null);
     setRequest(null);
-  }, [progress, zooming]);
+  }, [pointers, progress, zooming]);
 
   const close = useCallback(() => {
-    if (phase.current === "idle" || phase.current === "closing") return;
+    if (phase.current === "idle") return;
+    const decision = closeDecision(
+      pointers.value,
+      phase.current === "closing",
+    );
+    if (decision === "ignore") return;
+    if (decision === "defer") {
+      // Unmounting the gesture handler mid-pinch is the Android crash: wait
+      // for `onPinchEnd` instead of closing under the fingers.
+      pendingClose.current = true;
+      return;
+    }
+    pendingClose.current = false;
     // If the photo was pinched, put it back before it shrinks into the avatar;
     // shrinking a cropped frame would look like a different photo leaving.
     zoomRef.current?.reset();
@@ -195,7 +220,12 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
         if (finished) runOnJS(finishClose)();
       },
     );
-  }, [finishClose, progress]);
+  }, [finishClose, pointers, progress]);
+
+  /** A queued close runs only once the pinch is over and the fingers settle. */
+  const handlePinchEnd = useCallback(() => {
+    if (pendingClose.current) close();
+  }, [close]);
 
   useEffect(() => {
     if (!notice) return;
@@ -415,7 +445,23 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
                 pinch can never dismiss the viewer by accident. */}
             <Pressable
               style={StyleSheet.absoluteFill}
-              onPress={close}
+              onPress={() => {
+                // A stray finger anywhere outside the photo must not dismiss
+                // the viewer mid-pinch: only a genuine one-finger tap closes.
+                if (
+                  !allowsBackdropClose(
+                    pointers.value,
+                    backdropPointers.current,
+                  )
+                )
+                  return;
+                close();
+              }}
+              onTouchStart={(event) => {
+                const count = event.nativeEvent.touches.length;
+                backdropPointers.current =
+                  count <= 1 ? 1 : Math.max(backdropPointers.current, count);
+              }}
               accessible={false}
               importantForAccessibility="no"
             />
@@ -437,6 +483,8 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
                     resetKey={request.uri}
                     accessibilityLabel={`Profile photo of ${request.title}`}
                     accessibilityHint="Pinch or double-tap to zoom. Tap to close at rest."
+                    pointers={pointers}
+                    onPinchEnd={handlePinchEnd}
                     onTap={close}
                     onZoomedTap={() => zoomRef.current?.reset()}
                   />

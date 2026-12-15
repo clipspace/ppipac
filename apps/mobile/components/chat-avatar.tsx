@@ -150,7 +150,13 @@ export const ChatAvatar = memo(function ChatAvatar({
   );
 });
 
-/** A group participant's photo, shown next to the first message of a run. */
+/**
+ * A group participant's photo, shown next to the first message of a run.
+ *
+ * With `onPress` the whole circle becomes the person's profile button and the
+ * photo viewer stays out of the way; without it the photo keeps its own
+ * full-screen behaviour (the profile sheet opens it from there).
+ */
 export const SenderAvatar = memo(function SenderAvatar({
   chatId,
   senderId,
@@ -158,6 +164,7 @@ export const SenderAvatar = memo(function SenderAvatar({
   size = 28,
   enabled = true,
   enlarge = true,
+  onPress,
 }: {
   chatId: string;
   senderId: string;
@@ -166,8 +173,10 @@ export const SenderAvatar = memo(function SenderAvatar({
   enabled?: boolean;
   /** A group sender's photo opens full screen, like WhatsApp. */
   enlarge?: boolean;
+  /** Tapping the avatar opens the sender's profile instead of the photo. */
+  onPress?: () => void;
 }) {
-  return (
+  const photo = (
     <Avatar
       cacheKey={`sender:${chatId}:${senderId}`}
       colorKey={senderId || title}
@@ -175,8 +184,20 @@ export const SenderAvatar = memo(function SenderAvatar({
       title={title}
       size={size}
       enabled={enabled && senderId.includes("@")}
-      enlarge={enlarge}
+      enlarge={onPress ? false : enlarge}
     />
+  );
+  if (!onPress) return photo;
+  return (
+    <Pressable
+      accessibilityRole="imagebutton"
+      accessibilityLabel={`${title}. Open profile`}
+      accessibilityHint="Opens this member's profile and number"
+      onPress={onPress}
+      hitSlop={4}
+    >
+      {photo}
+    </Pressable>
   );
 });
 

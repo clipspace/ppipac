@@ -12,7 +12,10 @@ This is an early client, not a messenger yet:
   UniFFI. Login, Argon2id, XChaCha20-Poly1305 and the bootstrap request all run
   in Rust (`apps/desktop/crates/core`); Swift shows a spinner, a typed error
   (`PpipacError`) or the bootstrap chat list with unread counts;
-- read-only: there is no chat detail, no composer and no message sending yet;
+- chat detail with text sending and live updates through the same core;
+- media: a photo or document is staged above the composer, uploaded by the
+  core and shown in the chat. Images render inline; other kinds open a share
+  sheet. There is no camera capture and no in-app preview yet;
 - there is no signing, no device install and no TestFlight setup.
 
 ## Why CI builds it on macOS

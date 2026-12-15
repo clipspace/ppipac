@@ -24,6 +24,7 @@ import Animated, {
   useReducedMotion,
   useSharedValue,
   withTiming,
+  type SharedValue,
 } from "react-native-reanimated";
 
 import { motion } from "@/lib/motion";
@@ -60,6 +61,14 @@ export interface ZoomableImageProps {
   onZoomedTap?: () => void;
   /** Fires when the photo crosses the 1× boundary, never per frame. */
   onZoomChange?: (zoomed: boolean) => void;
+  /**
+   * The number of fingers currently on the photo, written on the UI thread.
+   * The owner reads it synchronously to keep a viewer from unmounting a live
+   * gesture handler.
+   */
+  pointers?: SharedValue<number>;
+  /** Fires on the JS thread after a pinch finishes, once its fingers settle. */
+  onPinchEnd?: () => void;
   /** Changing this returns the photo to 1× — pass the media id. */
   resetKey?: string | number;
   cachePolicy?: "none" | "memory" | "memory-disk";
@@ -90,6 +99,8 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
       onTap,
       onZoomedTap,
       onZoomChange,
+      pointers,
+      onPinchEnd,
       resetKey,
       cachePolicy,
       onLoad,
@@ -342,10 +353,35 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
         translateX.value = target.translate.x;
         translateY.value = target.translate.y;
       })
+      .onTouchesDown((event) => {
+        "worklet";
+        if (pointers) pointers.value = event.numberOfTouches;
+      })
+      .onTouchesUp((event, state) => {
+        "worklet";
+        if (pointers) pointers.value = event.numberOfTouches;
+        // RNGH can keep a pinch active with a stale two-pointer count after
+        // one finger lifts (#3435): the focal point jumps and the handler
+        // stays live long enough to be torn down mid-gesture. End it here.
+        if (event.numberOfTouches < 2) state.end();
+      })
+      .onTouchesCancelled(() => {
+        "worklet";
+        if (pointers) pointers.value = 0;
+      })
       .onEnd(() => {
         "worklet";
         // Crossing back under 2× means the next drag belongs to the viewer.
         runOnJS(reportZoom)(isZoomed(scale.value));
+      })
+      .onFinalize(() => {
+        "worklet";
+        // A forced end can skip `onStart`: start the next pinch from where the
+        // photo actually is, never from a stale origin.
+        startScale.value = scale.value;
+        startX.value = translateX.value;
+        startY.value = translateY.value;
+        if (onPinchEnd) runOnJS(onPinchEnd)();
       });
 
     const gesture = Gesture.Simultaneous(

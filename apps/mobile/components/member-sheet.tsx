@@ -6,7 +6,7 @@ import type { ChatParticipant } from "@ppipac/contracts";
 
 import { formatPhone } from "@/lib/format";
 import { tapLight } from "@/lib/haptics";
-import { colors } from "@/lib/theme";
+import { colors, radius } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { IconButton } from "./ui/button";
 import { SenderAvatar } from "./chat-avatar";
@@ -215,7 +215,7 @@ const styles = StyleSheet.create({
     gap: 5,
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: 6,
+    borderRadius: radius.pill,
   },
   roleBadge: { backgroundColor: colors.highlight },
   roleBadgeQuiet: {

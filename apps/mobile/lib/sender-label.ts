@@ -30,18 +30,34 @@ export function isPersonJid(value: string): boolean {
   return PERSON_JID.test(value.trim());
 }
 
-/** Participant id → the best label group metadata offers, name first. */
+/**
+ * Participant id → member name, from group metadata.
+ *
+ * Names only. Group metadata rarely carries a name for every member, and a
+ * number used as a *name* would outrank the push name the bridge stored with
+ * each message, which is the best label older messages have.
+ */
 export function participantLabels(
   participants: readonly ChatParticipant[],
 ): ReadonlyMap<string, string> {
   const labels = new Map<string, string>();
   for (const participant of participants) {
     const name = participant.name?.trim() ?? "";
-    const phone = participant.phone_number?.trim() ?? "";
-    const label = name !== "" ? name : phone !== "" ? formatPhone(phone) : "";
-    if (label !== "") labels.set(participant.id, label);
+    if (name !== "") labels.set(participant.id, name);
   }
   return labels;
+}
+
+/** Participant id → readable phone number, for the last-resort label. */
+export function participantPhones(
+  participants: readonly ChatParticipant[],
+): ReadonlyMap<string, string> {
+  const phones = new Map<string, string>();
+  for (const participant of participants) {
+    const phone = participant.phone_number?.trim() ?? "";
+    if (phone !== "") phones.set(participant.id, formatPhone(phone));
+  }
+  return phones;
 }
 
 export interface SenderContext {
@@ -49,8 +65,10 @@ export interface SenderContext {
   chatTitle: string;
   /** 1:1 chats know exactly who the other side is. */
   direct: boolean;
-  /** Participant id → label, from group metadata. */
+  /** Participant id → member name, from group metadata. */
   names?: ReadonlyMap<string, string>;
+  /** Participant id → readable phone, used only after every name. */
+  phones?: ReadonlyMap<string, string>;
 }
 
 /**
@@ -67,7 +85,13 @@ function storedName(message: BetaMessage, context: SenderContext): string {
   return name;
 }
 
-/** The name printed above a group bubble. */
+/**
+ * The name printed above a group bubble.
+ *
+ * Order: member name from metadata, the push name stored with the message, the
+ * member's phone number, then an honest placeholder. The id itself is never a
+ * label: a LID is unreadable and a group JID is not a person.
+ */
 export function senderLabel(
   message: BetaMessage,
   context: SenderContext,
@@ -78,10 +102,100 @@ export function senderLabel(
   if (known !== "") return known;
   const stored = storedName(message, context);
   if (stored !== "") return stored;
-  if (!isPersonJid(senderId)) return context.direct ? context.chatTitle : UNKNOWN_MEMBER;
-  // A person id with no name at all: the id is still a better answer than a
-  // group title, but it is unreadable, so stay generic.
+  const phone = context.phones?.get(senderId)?.trim() ?? "";
+  if (phone !== "") return phone;
   return context.direct ? context.chatTitle : UNKNOWN_MEMBER;
+}
+
+/** Digits only, so `+420 606…` and `420606…` compare equal. */
+function digits(value: string): string {
+  return value.replace(/\D/g, "");
+}
+
+/** The digits before `@` in a JID, or the whole value when there is none. */
+function jidUserDigits(value: string): string {
+  const at = value.indexOf("@");
+  return digits(at >= 0 ? value.slice(0, at) : value);
+}
+
+/**
+ * The number a sender actually shared, formatted, or `null`.
+ *
+ * A LID is a privacy id, not a phone number. Contact rows for LIDs often store
+ * the LID itself in `phone_number` (the sync copies whatever WhatsApp sent), so
+ * that value is only used when it is not just the LID digits: printing it would
+ * dress an opaque id up as a dialable number.
+ */
+export function senderPhone(
+  senderId: string,
+  participant?: ChatParticipant | null,
+  contactPhone?: string | null,
+): string | null {
+  const id = senderId.trim();
+  if (id === "") return null;
+  // A phone-number JID already carries the number in its user part.
+  if (/@(s\.whatsapp\.net|c\.us)$/i.test(id)) {
+    const user = jidUserDigits(id);
+    return user !== "" ? formatPhone(`+${user}`) : null;
+  }
+  const shared = participant?.phone_number?.trim() ?? "";
+  const fallback = contactPhone?.trim() ?? "";
+  if (/@lid$/i.test(id)) {
+    const lid = jidUserDigits(id);
+    if (shared !== "" && digits(shared) !== lid) return formatPhone(shared);
+    if (fallback !== "" && digits(fallback) !== lid) return formatPhone(fallback);
+    return null;
+  }
+  if (shared !== "") return formatPhone(shared);
+  return fallback !== "" ? formatPhone(fallback) : null;
+}
+
+export interface SenderProfile {
+  /** What the contact sheet calls this sender. */
+  name: string;
+  /** Readable number, or `null` when the sender shared none. */
+  phone: string | null;
+  admin: ChatParticipant["admin"];
+}
+
+/**
+ * Everything the sender profile sheet can honestly say about one author.
+ *
+ * Same precedence as the bubble label, with the contact book first: a saved
+ * contact is the name the reader gave this person. The stored push name is
+ * skipped when it is really the group's own subject or a LID echoed as a name.
+ */
+export function senderProfile(input: {
+  senderId: string;
+  senderName?: string | null;
+  chatTitle: string;
+  participant?: ChatParticipant | null;
+  contactName?: string | null;
+  contactPhone?: string | null;
+}): SenderProfile {
+  const senderId = input.senderId.trim();
+  const phone = senderPhone(senderId, input.participant, input.contactPhone);
+  const contactName = input.contactName?.trim() ?? "";
+  const participantName = input.participant?.name?.trim() ?? "";
+  let stored = input.senderName?.trim() ?? "";
+  if (stored !== "" && stored === input.chatTitle.trim()) stored = "";
+  if (
+    stored !== "" &&
+    /@lid$/i.test(senderId) &&
+    digits(stored) === jidUserDigits(senderId)
+  ) {
+    stored = "";
+  }
+  return {
+    name:
+      contactName ||
+      participantName ||
+      stored ||
+      phone ||
+      UNKNOWN_MEMBER,
+    phone,
+    admin: input.participant?.admin ?? null,
+  };
 }
 
 /**

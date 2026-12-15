@@ -30,7 +30,7 @@ import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError } from "@/lib/api";
 import { useKeyboardInset } from "@/lib/use-keyboard";
-import { colors, fonts } from "@/lib/theme";
+import { colors, fonts, radius } from "@/lib/theme";
 
 const FIELDS: { value: RuleField; label: string }[] = [
   { value: "source", label: "Source" },
@@ -974,7 +974,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     borderWidth: 1,
     borderColor: colors.edge,
-    borderRadius: 2,
+    borderRadius: radius.pill,
     paddingHorizontal: 10,
     paddingVertical: 5,
   },

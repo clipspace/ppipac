@@ -8,12 +8,12 @@ import {
 } from "react-native";
 
 import { checkboxNext } from "@/lib/checkbox";
-import { colors } from "@/lib/theme";
+import { colors, radius } from "@/lib/theme";
 import { AppText } from "./app-text";
 import { Icon } from "./icons";
 
 /**
- * The one checkbox: an 18 dp square, 2 dp corner, accent fill and a check when
+ * The one checkbox: an 18 dp square, 6 dp corner, accent fill and a check when
  * on. It was three different shapes before (composer 15 dp, accounts 18 dp,
  * both glyphless) while the rest of the composer drew a check.
  */
@@ -73,7 +73,7 @@ const styles = StyleSheet.create({
   box: {
     width: 18,
     height: 18,
-    borderRadius: 2,
+    borderRadius: radius.compact,
     borderWidth: 1,
     borderColor: colors.edge,
     alignItems: "center",

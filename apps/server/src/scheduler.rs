@@ -279,6 +279,7 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
                     reply_to_remote_id,
                     view_once: message.view_once,
                     media: media_payload,
+                    poll: None,
                     mentions: Vec::new(),
                 },
             )

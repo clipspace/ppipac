@@ -31,6 +31,7 @@ import {
   modeChromeOverrides,
   rowFrame,
   showsSourceBadge,
+  showsSourceTag,
   tickInk,
 } from "./variant-style";
 
@@ -316,5 +317,33 @@ describe("whatsapp chrome, wallpaper and badges", () => {
     expect(showsSourceBadge("ppipac", "whatsapp", true)).toBe(true);
     expect(showsSourceBadge("instagram", "instagram", true)).toBe(true);
     expect(showsSourceBadge("whatsapp", "whatsapp", false)).toBe(false);
+  });
+
+  it("keeps the source tag on a single-source inbox outside whatsapp mode", () => {
+    // One source used to hide the whole tag; the default mode still wants it,
+    // because the tag is the only network mark a whatsapp-only list has.
+    expect(showsSourceTag("ppipac", 1)).toBe(true);
+    expect(showsSourceTag("whatsapp", 1)).toBe(false);
+    expect(showsSourceTag("ppipac", 2)).toBe(true);
+    expect(showsSourceTag("whatsapp", 2)).toBe(true);
+  });
+
+  it("shows every source badge outside whatsapp mode", () => {
+    // The badge is a brand mark for whatsapp and a monogram for the rest; no
+    // source loses its badge just because of the active mode.
+    for (const source of [
+      "whatsapp",
+      "telegram",
+      "discord",
+      "slack",
+      "matrix",
+      "instagram",
+      "facebook",
+      "local",
+    ]) {
+      expect(showsSourceBadge("ppipac", source, true)).toBe(true);
+      expect(showsSourceBadge("whatsapp", source, true)).toBe(source !== "whatsapp");
+      expect(showsSourceBadge("ppipac", source, false)).toBe(false);
+    }
   });
 });

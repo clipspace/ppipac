@@ -51,6 +51,34 @@ export function addAppsClose(): AddAppsState {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Header                                                                     */
+/* -------------------------------------------------------------------------- */
+
+export interface AddAppsHeader {
+  /** The launcher title owns the header slot at rest. */
+  launcher: boolean;
+  /** The source whose glyph and name own the header slot at rest. */
+  detail: Source | null;
+}
+
+/**
+ * Which header title is visible at rest.
+ *
+ * The two labels share one slot and crossfade, so both are mounted mid-flight,
+ * but at rest exactly one is opaque: "Add app" in the launcher, the picked
+ * source in a login/manage body. Nothing in the window is open when closed.
+ */
+export function addAppsHeader(
+  phase: AddAppsPhase,
+  source: Source | null,
+): AddAppsHeader {
+  if ((phase === "login" || phase === "manage") && source !== null) {
+    return { launcher: false, detail: source };
+  }
+  return { launcher: phase === "launcher", detail: null };
+}
+
+/* -------------------------------------------------------------------------- */
 /* Classification                                                             */
 /* -------------------------------------------------------------------------- */
 

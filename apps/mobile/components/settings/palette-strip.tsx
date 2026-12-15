@@ -20,7 +20,7 @@ import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 
 import type { Palette, PaletteScheme } from "@/lib/palettes";
 import { schemePalette } from "@/lib/scheme";
-import { colors } from "@/lib/theme";
+import { colors, radius } from "@/lib/theme";
 
 const TILE = 56;
 
@@ -210,7 +210,7 @@ export function PaletteStrip({
 const styles = StyleSheet.create({
   row: { flexDirection: "row", gap: 8, paddingVertical: 2 },
   tile: {
-    borderRadius: 2,
+    borderRadius: radius.card,
     overflow: "hidden",
     borderWidth: 2,
     borderColor: colors.rule,

@@ -15,7 +15,7 @@ import type { BetaMessage, Capabilities } from "@/lib/types";
 import { supports } from "@/lib/beta";
 
 import { motion } from "@/lib/motion";
-import { colors, fonts } from "@/lib/theme";
+import { colors, fonts, radius } from "@/lib/theme";
 import { tapLight } from "@/lib/haptics";
 import { messageSnippet } from "@/lib/format";
 import { isOfflineNotice } from "@/lib/offline";
@@ -448,7 +448,7 @@ const styles = StyleSheet.create({
     height: 44,
     alignItems: "center",
     justifyContent: "center",
-    borderRadius: 2,
+    borderRadius: radius.control,
   },
   reactionEmoji: { fontSize: 21, lineHeight: 28 },
   customRow: {

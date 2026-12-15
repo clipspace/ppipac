@@ -7,7 +7,7 @@ import {
   type TextInputProps,
 } from "react-native";
 
-import { colors, fonts, layout, type as scale } from "@/lib/theme";
+import { colors, fonts, layout, radius, type as scale } from "@/lib/theme";
 import { AppText } from "./app-text";
 
 interface FieldProps extends TextInputProps {
@@ -170,7 +170,7 @@ const styles = StyleSheet.create({
   rowFilled: {
     alignItems: "center",
     minHeight: 48,
-    borderRadius: 12,
+    borderRadius: radius.card,
     borderWidth: 1,
     borderColor: "transparent",
     backgroundColor: colors.raised,
@@ -201,14 +201,14 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     borderWidth: 1,
     borderColor: colors.edge,
-    borderRadius: 6,
+    borderRadius: radius.control,
     overflow: "hidden",
   },
   segmentedPill: {
     borderWidth: 0,
     backgroundColor: colors.raised,
     padding: 2,
-    borderRadius: 24,
+    borderRadius: radius.pill,
   },
   segment: {
     flex: 1,
@@ -216,8 +216,10 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 10,
+    // One step tighter than the track so the thumb sits concentrically.
+    borderRadius: radius.control - 2,
   },
-  segmentPill: { borderRadius: 22 },
+  segmentPill: { borderRadius: radius.pill },
   segmentActive: {
     backgroundColor: colors.ink,
   },

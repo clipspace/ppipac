@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-15
-Branch: `beta` (0.6.8: share any file into ppipac)
+Branch: `beta` (0.6.9: native WhatsApp polls, Instagram session import, real sender names)
 
 ## What ppipac is
 
@@ -23,33 +23,25 @@ License: AGPL-3.0. Public repo: <https://github.com/clipspace/ppipac>.
 
 Shipped batches live in [DONE.md](DONE.md). Only real remainders:
 
-1. **Per-message media retry.** A failed media download or upload has no retry
-   of its own; the message stays failed until the whole chat resyncs.
-2. **Wallpaper images (global + per-chat).** A per-look wall is still a plain
+1. **Raw Instagram cookie import.** A plain `sessionid` cookie is not
+   supported: the bridge would have to build the cookie jar, device data and
+   the `IGT` authorization header from it. Importing the serialized
+   `instagram-private-api` session already works.
+2. **Instagram web login.** Sign in on the web client instead of pasting a
+   session; the private API no longer accepts a password.
+3. **SMS source.** Blocked on a real number and gateway; reading the SMS OTP
+   would additionally need a native module.
+4. **Clip pal replies and avatar.** Replies are still one-shot, and clip pal
+   has no avatar of its own.
+5. **Wallpaper images (global + per-chat).** A per-look wall is still a plain
    tinted colour; an uploaded image is the next step. The `wall` token in
    `lib/palettes.ts` is the hook.
-3. **The remaining parity batches** in `docs/PARITY.md` §10 (B1–B15), in rank
+6. **The remaining parity batches** in `docs/PARITY.md` §10 (B1–B15), in rank
    order; most wait for one reference screenshot each.
-4. **`autoResumedRef` re-arm.** `components/update-gate.tsx` sets it once and
+7. **`autoResumedRef` re-arm.** `components/update-gate.tsx` sets it once and
    never clears it, so a second update in the same session does not auto-resume.
-5. **Clip Pal avatars** for a ppipac user — needs user avatars, and the server
-   has none.
-6. **Review the "fix soon" items** in `docs/REVIEW-3-VERDICT.md` (#2, #4 and
+8. **Review the "fix soon" items** in `docs/REVIEW-3-VERDICT.md` (#2, #4 and
    the rest of the list).
-7. **Outgoing bubble alignment.** Bubbles are right-aligned today, while
-   `docs/DESIGN-LANGUAGE.md` rejects right-aligned outgoing messages. Decide
-   one way and make the client and the doc agree.
-8. **SMS source.** Blocked on a real number and gateway; reading the SMS OTP
-   would additionally need a native module.
-9. **Background update on a real phone.** `lib/update-background.test.ts`
-   covers the decisions, but WorkManager's real cadence (Doze, battery saver,
-   OEM task killers), the "Update ready to install" tap, and the same OTA
-   bundle running on APK 37 without the two modules are unverified on device.
-10. **Text and URL sharing.** The share screen shows shared text but only
-   files are sent; pasting into the composer is still the workaround.
-11. **Share on a real phone.** The `content://` copy and the SEND /
-   SEND_MULTIPLE filters are covered by unit tests only; try a few real
-   files with APK 39.
 
 ## Deployment notes
 

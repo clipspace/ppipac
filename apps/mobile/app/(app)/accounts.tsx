@@ -13,7 +13,7 @@ import { AddAppsWindow } from "@/components/add-apps-window";
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
 import { useDialog } from "@/components/ui/dialog";
-import { Field, Segmented } from "@/components/ui/field";
+import { Field } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
 import { PressableScale } from "@/components/ui/pressable-scale";
@@ -52,7 +52,7 @@ import {
 import { formatPhone } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { useRealtime } from "@/lib/realtime";
-import { colors, fonts } from "@/lib/theme";
+import { colors, fonts, radius } from "@/lib/theme";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 import {
   removeAccountCache,
@@ -60,12 +60,7 @@ import {
   useSources,
   upsertAccountCache,
 } from "@/lib/use-beta";
-import type {
-  BridgeAccount,
-  CredentialField,
-  SignInMode,
-  Source,
-} from "@/lib/types";
+import type { BridgeAccount, CredentialField, Source } from "@/lib/types";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -101,7 +96,6 @@ export default function AccountsScreen() {
     error: sourcesError,
   } = useSources();
   const [selected, setSelected] = useState<Source | null>(null);
-  const [chosenMode, setChosenMode] = useState<SignInMode | null>(null);
   const [credentials, setCredentials] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [formBusy, setFormBusy] = useState(false);
@@ -142,10 +136,10 @@ export default function AccountsScreen() {
   const appliedRouteSource = useRef<Source | null>(null);
 
   /**
-   * The mode is only a real choice for Instagram: the private password login
-   * or Meta's official Graph API. Everything else keeps its one mode.
+   * The bridge still understands both Instagram modes, but the app only offers
+   * the personal path now: Jachym does not want the Graph API pushed.
    */
-  const activeMode = selected ? signInModeFor(selected, chosenMode) : "user";
+  const activeMode = selected ? signInModeFor(selected) : "user";
 
   const fields = selectedInfo
     ? credentialFields(selectedInfo.credential_fields, activeMode)
@@ -165,7 +159,6 @@ export default function AccountsScreen() {
 
   function clearForm() {
     setSelected(null);
-    setChosenMode(null);
     setCredentials({});
     setError(null);
     resetLogin();
@@ -174,7 +167,6 @@ export default function AccountsScreen() {
   /** Set the form up for a source without the old grid's tap-to-toggle. */
   function prepareSource(source: Source) {
     setSelected(source);
-    setChosenMode(null);
     setCredentials(
       Object.fromEntries(
         sourceMeta(source).credential_fields.map((field) => [field.name, ""]),
@@ -269,7 +261,11 @@ export default function AccountsScreen() {
     if (!selected || !selectedInfo) return;
     const missing = firstMissingCredential(fields, credentials);
     if (missing) {
-      setError(`${missing.label} required.`);
+      setError(
+        selected === "instagram" && missing.name === "password"
+          ? "Enter your password or import a session."
+          : `${missing.label} required.`,
+      );
       return;
     }
     const phone = (credentials.phone ?? "").trim();
@@ -287,12 +283,23 @@ export default function AccountsScreen() {
         ),
       });
       upsertAccountCache(account);
+      const importedSession = (credentials.session ?? "").trim().length > 0;
       setCredentials({});
       if (
         supportsInteractiveLogin(selected) &&
         activeMode === "user" &&
         (account.status === "connecting" || account.status === "error")
       ) {
+        // A rejected imported session cannot be repaired by the password
+        // login (Instagram's private API is gone), so keep the failed panel
+        // and let the person import a fresh one instead.
+        if (importedSession) {
+          setLoginAccount(account);
+          setLogin({ phase: "error", detail: account.last_error, error: account.last_error });
+          setLoginError(account.last_error ?? t("connections.login.failed"));
+          refetch();
+          return;
+        }
         // The account exists but still needs a code (Telegram) or the 2FA code
         // Discord/Instagram asks for. An `error` lands here too: the failed
         // start must not hide the step that can still finish the sign-in.
@@ -384,21 +391,25 @@ export default function AccountsScreen() {
   }
 
   /**
-   * Instagram's private API is gone for good (it answers 404), so the failed
-   * password login moves to the Graph API form. The half-created account is
-   * deleted first; nothing is left to reconnect.
+   * Instagram's private API is gone for good (it answers 404), so a failed
+   * password login cannot be retried. Import a saved session instead: the
+   * half-created account is deleted and the form reopens with the session
+   * field, keeping the username that was already typed.
    */
-  function switchToGraphApi() {
+  function switchToSessionImport() {
+    const username = credentials.username ?? "";
     cancelLogin();
     setSelected("instagram");
-    setChosenMode("bot");
-    setCredentials(
-      Object.fromEntries(
-        sourceMeta("instagram").credential_fields.map((field) => [field.name, ""]),
-      ),
-    );
+    // Drop the password: keeping it would make Continue retry the dead
+    // login instead of waiting for the session.
+    setCredentials((current) => ({
+      ...current,
+      username,
+      password: "",
+      session: "",
+    }));
     setError(null);
-    setNotice(null);
+    setNotice("Paste the session from a logged-in Instagram account.");
   }
 
   async function beginLogin(account: BridgeAccount) {
@@ -522,6 +533,8 @@ export default function AccountsScreen() {
   const whatsapp = realtime.whatsapp;
   const whatsappOn = whatsapp?.state === "connected";
   const panel = loginPanelFor(login);
+  /** The server advertises a session field: importing one can actually work. */
+  const canImportSession = fields.some((field) => field.name === "session");
 
   /** One account row, shared by the page list and the manage body. */
   function renderAccount(account: BridgeAccount, index: number) {
@@ -680,12 +693,29 @@ export default function AccountsScreen() {
                 </Button>
               </Reveal>
             </View>
-          ) : panel.graph ? (
-            <Button variant="signal" onPress={switchToGraphApi}>
-              <AppText variant="button" color={colors.accentInk}>
-                Use Graph API
-              </AppText>
-            </Button>
+          ) : panel.importSession ? (
+            <View style={styles.fieldGroup}>
+              {canImportSession ? (
+                <>
+                  <AppText variant="micro">
+                    Instagram's password sign-in no longer works. If you have a
+                    saved session from a logged-in Instagram account, import it
+                    instead.
+                  </AppText>
+                  <Button variant="signal" onPress={switchToSessionImport}>
+                    <AppText variant="button" color={colors.accentInk}>
+                      Import session
+                    </AppText>
+                  </Button>
+                </>
+              ) : (
+                <AppText variant="micro">
+                  Instagram cannot be linked right now: its private API is
+                  gone, and this server does not support importing a session
+                  yet.
+                </AppText>
+              )}
+            </View>
           ) : panel.resend ? (
             <Button
               variant="signal"
@@ -719,23 +749,10 @@ export default function AccountsScreen() {
           {selected === "instagram" ? (
             <Reveal distance={4}>
               <View style={styles.modeGroup}>
-                <Segmented
-                  label="Sign-in method"
-                  variant="pill"
-                  value={activeMode}
-                  options={[
-                    { value: "user" as const, label: "Password" },
-                    { value: "bot" as const, label: "Graph API" },
-                  ]}
-                  onChange={(option) => {
-                    setChosenMode(option);
-                    setError(null);
-                  }}
-                />
                 <AppText variant="micro">
-                  {activeMode === "user"
-                    ? "Unsupported: Instagram's private API no longer signs in."
-                    : "Needs a Meta app and a professional Instagram account."}
+                  {canImportSession
+                    ? "Password sign-in no longer works: Instagram's private API is gone. Import a saved session from a logged-in Instagram account instead."
+                    : "Instagram cannot be linked right now: its private API is gone, and this server does not support importing a session yet."}
                 </AppText>
               </View>
             </Reveal>
@@ -1068,7 +1085,7 @@ const styles = StyleSheet.create({
   addAppWell: {
     width: 40,
     height: 40,
-    borderRadius: 10,
+    borderRadius: radius.card,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: colors.paper,

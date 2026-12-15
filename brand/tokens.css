@@ -135,9 +135,11 @@
   --pp-measure-form: 44ch;
 
   --pp-radius-none: 0;
-  --pp-radius-control: 6px;
+  --pp-radius-compact: 6px;
+  --pp-radius-control: 12px;
   --pp-radius-card: 12px;
-  --pp-radius-dialog: 12px;
+  --pp-radius-sheet: 16px;
+  --pp-radius-pill: 999px;
 
   --pp-border-hairline: 1px;
   --pp-border-strong: 2px;

@@ -3138,13 +3138,30 @@ impl UserStorage {
         Ok(())
     }
 
+    /// Read-time names for the member list.
+    ///
+    /// Group metadata often carries no participant names at all, while the
+    /// contact book already knows them under the same LID. The join fills a
+    /// missing name/phone on read only: a full metadata sync replaces the
+    /// `chat_participants` rows, so writing the names there would be wiped.
     pub async fn list_chat_participants(
         &self,
         chat_id: Uuid,
     ) -> Result<Vec<ChatParticipant>, AppError> {
         let rows = sqlx::query(
-            "SELECT remote_id, name, phone_number, admin FROM chat_participants \
-             WHERE chat_id = ? ORDER BY name COLLATE NOCASE, remote_id",
+            "SELECT p.remote_id AS remote_id, \
+                 COALESCE(NULLIF(TRIM(p.name), ''), c.name, \
+                   (SELECT c2.name FROM contacts c2 \
+                     WHERE c2.name IS NOT NULL AND TRIM(c2.name) <> '' \
+                       AND c2.phone_number IS NOT NULL AND p.phone_number IS NOT NULL \
+                       AND REPLACE(REPLACE(REPLACE(c2.phone_number, ' ', ''), '-', ''), '+', '') = \
+                           REPLACE(REPLACE(REPLACE(p.phone_number, ' ', ''), '-', ''), '+', '') \
+                     LIMIT 1)) AS name, \
+                 COALESCE(NULLIF(TRIM(p.phone_number), ''), c.phone_number) AS phone_number, \
+                 p.admin AS admin \
+             FROM chat_participants p \
+             LEFT JOIN contacts c ON c.remote_id = p.remote_id \
+             WHERE p.chat_id = ? ORDER BY name COLLATE NOCASE, p.remote_id",
         )
         .bind(chat_id.to_string())
         .fetch_all(&self.pool)

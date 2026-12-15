@@ -359,8 +359,18 @@ fn message_preview(message: &Message) -> Option<String> {
 /// capability resolution as the poll endpoints instead of re-deriving it from
 /// `account_id`.
 async fn chat_native_polls(state: &AppState, user_id: Uuid, chat: &Chat) -> Result<bool, AppError> {
-    let (_, account, capabilities) = chat_capabilities(state, user_id, chat).await?;
-    Ok(capabilities.native_polls && account.is_some())
+    let (source, account, capabilities) = chat_capabilities(state, user_id, chat).await?;
+    if !capabilities.native_polls {
+        return Ok(false);
+    }
+    if account.is_some() {
+        return Ok(true);
+    }
+    // Legacy WhatsApp chats have no account row; their sends go through the
+    // user's bridge session, so trust it only while it is connected.
+    Ok(source == Source::Whatsapp
+        && current_whatsapp_status(state, user_id).await?.state
+            == WhatsAppConnectionState::Connected)
 }
 
 async fn chat_dto(
@@ -2287,9 +2297,10 @@ async fn send_message(
         None => None,
     };
 
-    // Native polls are only possible when a real bridge account owns the chat.
-    // Legacy WhatsApp chats and sources without a poll API get local polls.
-    let native = capabilities.native_polls && account.is_some();
+    // Native polls need something that can carry them: a bridge account or a
+    // connected legacy WhatsApp session. Sources without a poll API get local
+    // polls.
+    let native = chat_native_polls(&state, session.user.id, &chat).await?;
     let poll = input
         .poll
         .as_ref()
@@ -2401,6 +2412,7 @@ async fn send_message(
             reply_to_remote_id,
             view_once: message.view_once,
             media: media_payload,
+            poll: poll_payload,
             mentions: mention_jids.clone(),
         };
         state.bridge.send_message(session.user.id, &request).await
@@ -2809,11 +2821,20 @@ fn validate_credentials(source: Source, credentials: &Value) -> Result<(), AppEr
     // Instagram carries one field set per sign-in mode; only the fields for the
     // chosen mode are required.
     let mode = credential_mode(credentials)?;
+    // Instagram's private API no longer accepts password logins, so a saved
+    // session is the remaining personal path. A session replaces the password
+    // (the username is still needed to label and drive it).
+    let has_session = object
+        .get("session")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty());
     for field in source.credential_fields() {
         if field.when.is_some_and(|when| when != mode) {
             continue;
         }
+        let satisfied_by_session = field.name == "password" && has_session;
         if field.required
+            && !satisfied_by_session
             && object
                 .get(field.name)
                 .and_then(Value::as_str)
@@ -3951,7 +3972,7 @@ async fn create_chat_poll(
             "polls are turned off in this account's settings",
         ));
     }
-    let native = capabilities.native_polls && account.is_some();
+    let native = chat_native_polls(&state, session.user.id, &chat).await?;
     let poll = build_poll(draft, native);
 
     let message = storage
@@ -4011,6 +4032,7 @@ async fn create_chat_poll(
             reply_to_remote_id: None,
             view_once: false,
             media: None,
+            poll: poll.native.then(|| poll.clone()),
             mentions: Vec::new(),
         };
         state.bridge.send_message(session.user.id, &request).await
@@ -5177,6 +5199,7 @@ async fn forward_message(
                 reply_to_remote_id: None,
                 view_once: false,
                 media: media_payload,
+                poll: None,
                 mentions: Vec::new(),
             };
             state.bridge.send_message(session.user.id, &request).await
@@ -7918,7 +7941,7 @@ mod tests {
         let slack = serde_json::json!({"user_token": "xoxc-1", "cookie": "d-value"});
         validate_credentials(Source::Slack, &slack).expect("slack credentials");
 
-        // Instagram is the official Meta path: account id + token.
+        // Instagram's official path: account id + token.
         let instagram = serde_json::json!({"ig_user_id": "17841400000000000"});
         assert!(validate_credentials(Source::Instagram, &instagram).is_err());
         let instagram = serde_json::json!({
@@ -7926,6 +7949,23 @@ mod tests {
             "access_token": "EAAG...",
         });
         validate_credentials(Source::Instagram, &instagram).expect("instagram credentials");
+
+        // The personal path: a password, or an imported session in its
+        // place. The username is required either way.
+        let personal = serde_json::json!({"mode": "user", "username": "me"});
+        assert!(validate_credentials(Source::Instagram, &personal).is_err());
+        let personal = serde_json::json!({
+            "mode": "user", "username": "me", "password": "secret"
+        });
+        validate_credentials(Source::Instagram, &personal).expect("password login");
+        let personal = serde_json::json!({
+            "mode": "user", "username": "me", "session": "{\"cookies\":\"...\"}"
+        });
+        validate_credentials(Source::Instagram, &personal).expect("imported session");
+        let personal = serde_json::json!({
+            "mode": "user", "session": "{\"cookies\":\"...\"}"
+        });
+        assert!(validate_credentials(Source::Instagram, &personal).is_err());
     }
 
     struct TestServer {
@@ -8864,6 +8904,8 @@ mod tests {
     #[derive(Debug, Default)]
     struct PollBridgeCapture {
         sends: Vec<Value>,
+        /// Session sends, as `(user_id, body)` — legacy chats have no account.
+        session_sends: Vec<(String, Value)>,
         votes: Vec<Value>,
         /// Session ballots, as `(user_id, body)` — legacy chats have no account.
         session_votes: Vec<(String, Value)>,
@@ -8906,6 +8948,21 @@ mod tests {
             },
         );
 
+        let session_send_sink = Arc::clone(&captured);
+        let session_send = post(
+            |Path(user): Path<String>, Json(body): Json<Value>| async move {
+                session_send_sink
+                    .lock()
+                    .expect("capture session send")
+                    .session_sends
+                    .push((user, body));
+                Json(json!({
+                    "remote_message_id": "wa-session-poll-1",
+                    "timestamp": "2026-12-02T18:00:00Z",
+                }))
+            },
+        );
+
         let app = Router::new()
             .route("/accounts/{account}/send", send)
             .route("/accounts/{account}/vote", vote)
@@ -8913,6 +8970,7 @@ mod tests {
                 "/accounts/{account}/poll/close",
                 post(|| async { StatusCode::OK }),
             )
+            .route("/sessions/{user}/send", session_send)
             .route("/sessions/{user}/messages/vote", session_vote);
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -14779,6 +14837,130 @@ mod tests {
         let (status, body) = server.json(get_request(&uri, &token)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["native_polls"], false, "{body}");
+    }
+
+    #[tokio::test]
+    async fn legacy_whatsapp_chat_with_a_connected_session_reports_native_polls() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "poll-session").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("legacy-session-poll".to_owned()),
+                title: "Legacy session poll".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let uri = format!("/api/v1/chats/{}", chat.id);
+
+        // No stored status: the legacy session counts as disconnected.
+        let (status, body) = server.json(get_request(&uri, &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["native_polls"], false, "{body}");
+
+        // The same legacy session the vote path trusts makes polls native.
+        server
+            .state
+            .db
+            .upsert_whatsapp_status(
+                user.id,
+                WhatsAppConnectionState::Connected,
+                Some("+15551234567"),
+                None,
+                now().timestamp_millis(),
+            )
+            .await
+            .expect("whatsapp status");
+        let (status, body) = server.json(get_request(&uri, &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["native_polls"], true, "{body}");
+
+        // A disconnected session goes back to local polls.
+        server
+            .state
+            .db
+            .upsert_whatsapp_status(
+                user.id,
+                WhatsAppConnectionState::Disconnected,
+                None,
+                None,
+                now().timestamp_millis(),
+            )
+            .await
+            .expect("whatsapp status");
+        let (status, body) = server.json(get_request(&uri, &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["native_polls"], false, "{body}");
+    }
+
+    #[tokio::test]
+    async fn legacy_whatsapp_poll_send_carries_the_poll_payload() {
+        let (bridge_url, captured) = mock_whatsapp_poll_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "poll-legacy-send").await;
+        server
+            .state
+            .db
+            .upsert_whatsapp_status(
+                user.id,
+                WhatsAppConnectionState::Connected,
+                None,
+                None,
+                now().timestamp_millis(),
+            )
+            .await
+            .expect("whatsapp status");
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("legacy-send-poll".to_owned()),
+                title: "Legacy send poll".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/polls", chat.id),
+                &json!({"question": "Lunch?", "options": ["a", "b"]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["poll"]["native"], true, "{body}");
+
+        let sends = captured.lock().expect("capture lock").session_sends.clone();
+        assert_eq!(sends.len(), 1, "one poll should reach the legacy session");
+        assert_eq!(sends[0].0, user.id.to_string());
+        assert_eq!(sends[0].1["poll"]["question"], "Lunch?", "{sends:?}");
+
+        // A plain text message on the same path must not grow a poll field.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &json!({"text": "hello"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let sends = captured.lock().expect("capture lock").session_sends.clone();
+        assert_eq!(sends.len(), 2);
+        assert!(sends[1].1.get("poll").is_none(), "{sends:?}");
     }
 
     #[tokio::test]
