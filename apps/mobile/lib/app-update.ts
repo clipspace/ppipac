@@ -77,6 +77,24 @@ export function currentAppVersion(): string {
 export async function checkForMobileUpdate(
   serverUrl: string,
 ): Promise<MobileUpdate | null> {
+  const manifest = await latestApkRelease(serverUrl);
+  return manifest
+    ? selectUpdate(manifest, {
+        currentCode: currentBuildNumber(),
+        currentVersion: currentAppVersion(),
+      })
+    : null;
+}
+
+/**
+ * The newest release the server advertises, even when this build already runs
+ * it. `checkForMobileUpdate` filters this down to "strictly newer than me";
+ * diagnostics need the unfiltered answer to tell a build on an old runtime
+ * that a newer APK exists, instead of printing "up to date".
+ */
+export async function latestApkRelease(
+  serverUrl: string,
+): Promise<MobileUpdate | null> {
   if (!isStandaloneAndroid()) return null;
 
   const base = serverUrl.replace(/\/+$/, "");
@@ -104,14 +122,10 @@ export async function checkForMobileUpdate(
   if (!response.ok) return null;
 
   const manifest = parseUpdateManifest(await response.json());
-  const update = selectUpdate(manifest, {
-    currentCode: currentBuildNumber(),
-    currentVersion: currentAppVersion(),
-  });
-  if (!update) return null;
+  if (!manifest) return null;
   // The manifest is served by this same server, so a relative path keeps
   // working on LAN, Tailscale, a tunnel or the public domain.
-  return { ...update, apk_url: resolveApkUrl(update.apk_url, base) };
+  return { ...manifest, apk_url: resolveApkUrl(manifest.apk_url, base) };
 }
 
 /** Where the APK lands (and where a partial keeps growing). */

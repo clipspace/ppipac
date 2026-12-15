@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
+import * as Updates from "expo-updates";
 
 import { UpdateScreen } from "@/components/update-screen";
 import {
@@ -14,7 +15,7 @@ import {
 } from "@/lib/app-update";
 import { getConnectivity, subscribeConnectivity } from "@/lib/api";
 import { kv } from "@/lib/kv";
-import { applyJsUpdate, downloadJsUpdate } from "@/lib/ota";
+import { applyJsUpdate, downloadJsUpdate, recordOtaFailure } from "@/lib/ota";
 import { getCachedServerUrl, loadServerUrl } from "@/lib/settings";
 import { isSnoozed, snoozeRecord } from "@/lib/update-snooze";
 import { downloadProgress, type DownloadProgress } from "@/lib/update-progress";
@@ -65,6 +66,14 @@ const RESTARTED_NOTICE =
  */
 export function UpdateGate() {
   const [update, setUpdate] = useState<MobileUpdate | null>(null);
+  /**
+   * The native state machine, the only honest source for "a bundle is on disk
+   * and waiting for a restart". `pullJsUpdate` cannot see that state when
+   * expo-updates downloaded the bundle during launch, before this screen
+   * mounted — which is exactly the case that looked like the app refusing to
+   * update.
+   */
+  const native = Updates.useUpdates();
   const [phase, setPhase] = useState<Phase>("prompt");
   const [progress, setProgress] = useState<DownloadProgress>(() =>
     downloadProgress(0, 0),
@@ -261,6 +270,16 @@ export function UpdateGate() {
     stateRef.current = { phase, update, reason: pauseReason };
   }, [phase, update, pauseReason]);
 
+  /**
+   * A bundle can already be on disk when this screen mounts (the launch check
+   * fetched it before React rendered) or arrive from the hourly/foreground
+   * poll. Either way it only applies on a restart, so surface it instead of
+   * waiting for Android to eventually kill the process.
+   */
+  useEffect(() => {
+    if (native.isUpdatePending && !jsDismissedRef.current) setJsReady(true);
+  }, [native.isUpdatePending]);
+
   useEffect(() => {
     void check();
     // Ask immediately as well: `expo-updates` checks on launch by itself
@@ -319,15 +338,19 @@ export function UpdateGate() {
       jsDismissedRef.current = true;
       setJsDownloading(false);
     };
+    // expo-updates reports a 0..1 fraction while fetching; before the first
+    // byte it is 0 and the ring must spin rather than pretend to be at 0 %.
+    const fraction = Math.min(1, Math.max(0, native.downloadProgress ?? 0));
     return (
       <UpdateScreen
         phase="downloading"
         version={currentAppVersion()}
         subtitle="ppipac · JavaScript update"
+        big={fraction > 0 ? `${Math.round(fraction * 100)}%` : undefined}
         small="Downloading"
-        message="A small update is arriving. It installs itself the next time ppipac starts."
-        progress={0}
-        indeterminate
+        message="A small update is arriving. When it finishes you can restart into it, or it starts the next time ppipac opens."
+        progress={fraction}
+        indeterminate={fraction <= 0}
         closeLabel="Later"
         onClose={later}
         onDismiss={later}
@@ -350,7 +373,16 @@ export function UpdateGate() {
         message="The new version is already on this device. Restart to use it, or it starts by itself the next time you open ppipac."
         progress={1}
         closeLabel="Later"
-        primary={{ label: "Restart now", onPress: () => void applyJsUpdate() }}
+        primary={{
+          label: "Restart now",
+          onPress: () => {
+            void applyJsUpdate().catch(() => {
+              // Leave a trace for Settings: a reload that refuses is the one
+              // failure that would still look like "nothing happened".
+              void recordOtaFailure("Restarting into the downloaded update failed.");
+            });
+          },
+        }}
         onClose={later}
         onDismiss={later}
       />
