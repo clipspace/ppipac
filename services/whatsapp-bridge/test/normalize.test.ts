@@ -100,6 +100,27 @@ describe("content normalization", () => {
     });
   });
 
+  it("keeps the stanza file length for the missing-media placeholder", () => {
+    expect(
+      extractMediaInfo({
+        documentMessage: {
+          mimetype: "application/zip",
+          fileName: "x.zip",
+          fileLength: 1234,
+        },
+      }),
+    ).toMatchObject({ kind: "document", fileLength: 1234 });
+    // protobufjs may hand back a Long instead of a plain number.
+    expect(
+      extractMediaInfo({
+        documentMessage: {
+          mimetype: "application/zip",
+          fileLength: { toNumber: () => 2048 },
+        },
+      }),
+    ).toMatchObject({ fileLength: 2048 });
+  });
+
   it("extracts protocol metadata for revokes and edits", () => {
     const content = {
       protocolMessage: {

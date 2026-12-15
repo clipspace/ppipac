@@ -6,6 +6,68 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.6: Beeper-style notifications, LID duplicates merged, native polls, a morphing Add-apps window, one motion system (2026-12-15)
+
+Full matrix green on `beta`: server **285 passed + 1 ignored**, mobile **818
+across 58 files**, WhatsApp bridge **165 across 18**, chat bridge **112 across
+10**, Meta bridge **64 across 8**, web **214 across 20**. The desktop suite was
+not run: another batch was mid-edit in `apps/desktop`. JavaScript-only; runtime
+stays `0.6.0` and the next APK moves `versionCode` to `37`.
+
+- **Notifications that behave like a messenger.** `lib/push.ts` and
+  `components/push-bridge.tsx` post `MessagingStyle` notifications with the
+  sender's name, **Reply**, **Mark as Read** and **Mute** actions, and an update
+  notice when a message is edited or a chat changes. The native side lives in
+  `plugins/android/MessageNotificationService.kt`; no new native module was
+  added.
+- **One motion system.** `lib/motion.ts` defines the presets (durations,
+  easings, enter/exit) and waves 1–3 moved the screens, sheets, bubbles and
+  dialogs onto them. `lib/motion.test.ts` guards the presets.
+- **A morphing Add-apps window.** Accounts now opens a full-screen window
+  (`components/add-apps-window.tsx`, `lib/add-apps.ts`) that morphs out of the
+  tapped row and lists Connected / Not-connected tiles per source. "Add apps"
+  deep-links straight to the tapped source; Instagram has a Graph mode, an
+  honest error panel, and the ban-risk warning is gone.
+- **Native polls where the network can own them.** The poll composer was
+  redesigned, and the server resolves the poll capability (account fallback
+  included) into `ChatDto.native_polls`, so a chat whose account cannot send
+  native polls gets a ppipac-owned card instead of a failed send.
+- **Duplicate LID chats are merged.** `chat_aliases` records LID → canonical
+  phone JID; the merge runs in one transaction per pair, unions duplicate
+  messages (status, reactions, poll votes, stars, deletes, edits), moves the
+  rest, verifies the counts and leaves the redirect. The bridge maps LID → PN
+  where WhatsApp states the number and canonicalises events.
+- **Media uploads tell the truth.** The server accepts 50 MiB internally and
+  arbitrary document MIME types, stores the failure reason and size, and
+  returns the real status instead of a generic 500. The WhatsApp bridge
+  propagates the error envelope instead of swallowing it.
+- **Tombstones and agent notices.** `hidden_at` hides deleted rows without
+  losing them, and `POST /internal/agent/notify` (guarded by `AGENT_TOKEN`)
+  lets a local agent deliver a DM into ppipac.
+- **The rest of the polish.** Two design batches (bubbles/media/separators/
+  header/albums; inbox/composer/settings/appearance/checkbox/radius), every
+  native `Alert` replaced by the in-app dialog (`components/ui/dialog.tsx`),
+  an OTP paste chip with autofill hints, Discord reconnect routing, and the
+  Kotlin notification service under `plugins/`.
+
+Honest limits:
+
+- **Inline Reply needs the new APK.** The notification actions live in the
+  Kotlin service (`versionCode` 37); the OTA bundle keeps everything else
+  working on build 36.
+- **Image notifications lose the big picture when sender info exists.**
+  `MessagingStyle` shows the sender name as text, so the large image cannot
+  also be the expanded content.
+- **Old WhatsApp media cannot be recovered.** The upload fixes apply to new
+  sends only; already-failed messages stay failed.
+- **LID-only chats stay separate until a mapping is learned.** The merge only
+  covers pairs proven from the deployment snapshot; title matching is never
+  used as a rule.
+- **Instagram Graph API needs a Meta app** and its credentials; the private
+  password login still cannot succeed against the current endpoint.
+- **Desktop updater fixes are a separate commit** by another batch, not part
+  of 0.6.6.
+
 ### 0.6.5: native polls, LID duplicate chats merged, a design pass that matches the references, honest Instagram errors (2026-12-15)
 
 Full matrix green on `beta`: server **270 passed + 1 ignored**, mobile **742

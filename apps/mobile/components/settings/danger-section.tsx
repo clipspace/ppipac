@@ -1,28 +1,34 @@
 import { useState } from "react";
-import { Alert, StyleSheet, View } from "react-native";
+import { StyleSheet, View } from "react-native";
 
 import { AppText } from "@/components/ui/app-text";
 import { Button } from "@/components/ui/button";
+import { useDialog } from "@/components/ui/dialog";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
 
 export function DangerSection() {
   const auth = useAuth();
   const { t } = useI18n();
+  const dialog = useDialog();
   const [busy, setBusy] = useState(false);
 
   function confirmSignOut() {
-    Alert.alert(t("settings.logoutTitle"), t("settings.logoutDetail"), [
-      { text: t("common.cancel"), style: "cancel" },
-      {
-        text: t("settings.logOut"),
-        style: "destructive",
-        onPress: () => {
-          setBusy(true);
-          void auth.logout().finally(() => setBusy(false));
+    dialog.show({
+      title: t("settings.logoutTitle"),
+      message: t("settings.logoutDetail"),
+      actions: [
+        { label: t("common.cancel"), cancel: true },
+        {
+          label: t("settings.logOut"),
+          destructive: true,
+          onPress: () => {
+            setBusy(true);
+            void auth.logout().finally(() => setBusy(false));
+          },
         },
-      },
-    ]);
+      ],
+    });
   }
 
   return (

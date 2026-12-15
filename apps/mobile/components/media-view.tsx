@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from "react";
 import {
   AccessibilityInfo,
   ActivityIndicator,
-  Alert,
   Linking,
   Modal,
   Platform,
@@ -21,6 +20,7 @@ import Animated, {
   useReducedMotion,
   useSharedValue,
   withRepeat,
+  withSpring,
   withTiming,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -49,6 +49,7 @@ import { motion } from "@/lib/motion";
 import { usePreferences } from "@/lib/use-preferences";
 import { AppText } from "./ui/app-text";
 import { IconButton, TextButton } from "./ui/button";
+import { useDialog } from "./ui/dialog";
 import { Icon, type IconName } from "./ui/icons";
 import { PhotoAction } from "./ui/photo-action";
 import { ProgressBar } from "./ui/progress-bar";
@@ -96,14 +97,7 @@ function MediaLoading({ kind }: { kind: BetaMessage["kind"] }) {
   );
 }
 
-export function MediaView({
-  message,
-  senderLabel,
-  onViewed,
-  width,
-  fixedHeight,
-  gutter = 0,
-}: {
+interface MediaViewProps {
   message: BetaMessage;
   senderLabel: string;
   onViewed: (message: BetaMessage) => void;
@@ -113,9 +107,28 @@ export function MediaView({
   fixedHeight?: number;
   /** Avatar gutter the row leaves; group incoming rows reserve 36 dp. */
   gutter?: number;
-}) {
+}
+
+/**
+ * A virtualised list hands one cell a different message. Keying the body by
+ * id remounts it in the same render, so the recycled cell never paints the
+ * previous message's loaded/loading overlay for a frame.
+ */
+export function MediaView(props: MediaViewProps) {
+  return <MediaViewBody key={props.message.id} {...props} />;
+}
+
+function MediaViewBody({
+  message,
+  senderLabel,
+  onViewed,
+  width,
+  fixedHeight,
+  gutter = 0,
+}: MediaViewProps) {
   const media = message.media;
   const { width: screenWidth } = useWindowDimensions();
+  const dialog = useDialog();
   const [opened, setOpened] = useState(false);
   const [fullOpen, setFullOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -133,6 +146,8 @@ export function MediaView({
   const reduced = useReducedMotion();
   const [viewerMounted, setViewerMounted] = useState(false);
   const viewer = useSharedValue(0);
+  /** The photo's own scale: a spring, while the backdrop stays a timing fade. */
+  const viewerScale = useSharedValue(0.985);
   /** The one-time view was already reported for this mount. */
   const recordedView = useRef(false);
   const insets = useSafeAreaInsets();
@@ -200,26 +215,35 @@ export function MediaView({
 
   const toggleChrome = () => setChrome((visible) => !visible);
 
-  // Open in place: the backdrop and the photo settle together. `viewerMounted`
-  // keeps the modal alive for the exit so closing is a fade, not a cut.
+  // Open in place: the backdrop fades while the photo springs to size.
+  // `viewerMounted` keeps the modal alive for the exit so closing is a fade,
+  // not a cut.
   useEffect(() => {
     if (!fullOpen) return;
     setViewerMounted(true);
-    viewer.value = reduced
-      ? 1
-      : withTiming(1, {
-          duration: motion.duration.base,
-          easing: motion.easing.out,
-        });
-  }, [fullOpen, reduced, viewer]);
+    if (reduced) {
+      viewer.value = 1;
+      viewerScale.value = 1;
+      return;
+    }
+    viewer.value = withTiming(1, {
+      duration: motion.duration.base,
+      easing: motion.easing.out,
+    });
+    viewerScale.value = withSpring(1, motion.spring.snap);
+  }, [fullOpen, reduced, viewer, viewerScale]);
 
   useEffect(() => {
     if (fullOpen || !viewerMounted) return;
     if (reduced) {
       viewer.value = 0;
+      viewerScale.value = 0.985;
       setViewerMounted(false);
       return;
     }
+    // The scale snaps back under the fade; the fade alone decides when the
+    // modal may unmount.
+    viewerScale.value = withSpring(0.985, motion.spring.snap);
     viewer.value = withTiming(
       0,
       { duration: motion.duration.quick, easing: motion.easing.in },
@@ -227,12 +251,12 @@ export function MediaView({
         if (finished) runOnJS(setViewerMounted)(false);
       },
     );
-  }, [fullOpen, reduced, viewer, viewerMounted]);
+  }, [fullOpen, reduced, viewer, viewerScale, viewerMounted]);
 
   const viewerStyle = useAnimatedStyle(() => ({ opacity: viewer.value }));
   const viewerContentStyle = useAnimatedStyle(() => ({
     opacity: viewer.value,
-    transform: [{ scale: 0.985 + viewer.value * 0.015 }],
+    transform: [{ scale: viewerScale.value }],
   }));
 
   const alreadyViewed = Boolean(message.viewed_at);
@@ -269,23 +293,6 @@ export function MediaView({
    */
   const commitsView = viewOnce && (opened || !alreadyViewed);
   const waitingToOpen = viewOnce && !alreadyViewed && !opened;
-
-  useEffect(() => {
-    setOpened(false);
-    setFullOpen(false);
-    setError(null);
-    setVideoHint(null);
-    setThumbUri(null);
-    setFullUri(null);
-    setPreferFull(false);
-    setImageState("loading");
-    setImageRetry(0);
-    setExporting(null);
-    setExportError(null);
-    setNotice(null);
-    setChrome(true);
-    recordedView.current = false;
-  }, [message.id]);
 
   // Every open starts with the chrome on and the photo whole; the zoom itself
   // lives inside `ZoomableImage` and resets with the modal.
@@ -510,14 +517,15 @@ export function MediaView({
     };
 
     if (message.view_once && waitingToOpen) {
-      Alert.alert(
-        "Open this once?",
-        "View-once media can only be opened once. Screenshots cannot be prevented.",
-        [
-          { text: "Cancel", style: "cancel" },
-          { text: "Open", onPress: () => void proceed() },
+      dialog.show({
+        title: "Open this once?",
+        message:
+          "View-once media can only be opened once. Screenshots cannot be prevented.",
+        actions: [
+          { label: "Cancel", cancel: true },
+          { label: "Open", onPress: () => void proceed() },
         ],
-      );
+      });
       return;
     }
     await proceed();

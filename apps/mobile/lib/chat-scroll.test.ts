@@ -4,8 +4,11 @@ import {
   COMPOSER_BASE_HEIGHT,
   COMPOSER_TAIL,
   listBottomInset,
+  nextTailPin,
   REPLY_BANNER_HEIGHT,
   shouldFollowTail,
+  tailPinActive,
+  TAIL_PIN_MS,
 } from "./chat-scroll";
 
 /** The composer box: input row + its own bottom padding (nav bar or IME tail). */
@@ -135,5 +138,73 @@ describe("shouldFollowTail", () => {
     expect(shouldFollowTail({ offsetFromBottom: 1, threshold: Number.NaN })).toBe(
       false,
     );
+  });
+});
+
+describe("tail pin", () => {
+  const threshold = 48;
+  const now = 1_000;
+
+  it("arms a fresh window for an incoming message at the tail", () => {
+    expect(
+      nextTailPin(0, { type: "content", now, offsetFromBottom: 0, threshold }),
+    ).toBe(now + TAIL_PIN_MS);
+  });
+
+  it("does not arm for content that grew while the reader is up the history", () => {
+    expect(
+      nextTailPin(0, { type: "content", now, offsetFromBottom: 312, threshold }),
+    ).toBe(0);
+  });
+
+  it("stays active until the deadline, then expires", () => {
+    expect(tailPinActive(now, now + TAIL_PIN_MS)).toBe(true);
+    expect(
+      nextTailPin(now + TAIL_PIN_MS, { type: "tick", now: now + TAIL_PIN_MS - 1 }),
+    ).toBe(now + TAIL_PIN_MS);
+    expect(
+      nextTailPin(now + TAIL_PIN_MS, { type: "tick", now: now + TAIL_PIN_MS }),
+    ).toBe(0);
+    expect(tailPinActive(now + TAIL_PIN_MS + 1, now + TAIL_PIN_MS)).toBe(false);
+  });
+
+  it("keeps an armed pin through FlashList's correction scroll", () => {
+    // The offset is past the slack because the anchor correction moved it;
+    // the send pin must survive that, or the newest bubble slips under the
+    // composer exactly when two sends overlap.
+    expect(
+      nextTailPin(now + TAIL_PIN_MS, {
+        type: "content",
+        now: now + 100,
+        offsetFromBottom: 120,
+        threshold,
+      }),
+    ).toBe(now + TAIL_PIN_MS);
+  });
+
+  it("clears when a drag leaves the slack and keeps it inside", () => {
+    expect(
+      nextTailPin(now + TAIL_PIN_MS, {
+        type: "drag",
+        now,
+        offsetFromBottom: threshold,
+        threshold,
+      }),
+    ).toBe(now + TAIL_PIN_MS);
+    expect(
+      nextTailPin(now + TAIL_PIN_MS, {
+        type: "drag",
+        now,
+        offsetFromBottom: threshold + 1,
+        threshold,
+      }),
+    ).toBe(0);
+  });
+
+  it("treats a broken deadline as inactive", () => {
+    expect(tailPinActive(now, Number.NaN)).toBe(false);
+    expect(
+      nextTailPin(Number.NaN, { type: "content", now, offsetFromBottom: 0, threshold }),
+    ).toBe(now + TAIL_PIN_MS);
   });
 });

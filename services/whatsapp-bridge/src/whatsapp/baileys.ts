@@ -2113,6 +2113,10 @@ class BaileysSession implements WhatsAppSession {
     let media: MediaRef | undefined;
     /** The stanza carries media but this bridge has no file for it. */
     let mediaUnavailable = false;
+    /** Why it is missing, kept for the app's honest placeholder. */
+    let mediaUnavailableReason: string | null = null;
+    /** Size in bytes when the stanza or the download knows it. */
+    let mediaUnavailableSize: number | null = null;
 
     if (mediaInfo !== null) {
       // A backfill target must archive its media even when the message came
@@ -2131,14 +2135,17 @@ class BaileysSession implements WhatsAppSession {
       if (!shouldDownload) {
         // Never a silent drop: count it, and say which flag would fix it.
         mediaUnavailable = true;
+        mediaUnavailableReason = "history_skipped";
+        mediaUnavailableSize = mediaInfo.fileLength ?? null;
         this.noteMediaSkippedHistory();
         this.logger.debug(
           { chatId, messageId, mediaKind: mediaInfo.kind },
           "skipping history media; DOWNLOAD_HISTORY_MEDIA is not enabled",
         );
       } else {
+        let buffer: Buffer | null = null;
         try {
-          const buffer = await this.downloadMediaBuffer(message);
+          buffer = await this.downloadMediaBuffer(message);
           media = await uploadIncomingMedia(
             this.context.server,
             this.context.internalBaseUrl,
@@ -2156,13 +2163,18 @@ class BaileysSession implements WhatsAppSession {
             error instanceof MediaFailureError
               ? error.failure
               : classifyMediaFailure(error);
+          mediaUnavailableReason = describeMediaFailure(failure);
+          mediaUnavailableSize =
+            buffer?.length ?? mediaInfo.fileLength ?? null;
           this.noteMediaFailed(failure);
           this.logger.warn(
             {
               chatId,
               messageId,
               mediaKind: mediaInfo.kind,
+              status: failure.status,
               reason: describeMediaFailure(failure),
+              size: mediaUnavailableSize,
               historical: options.historical,
               error: safeErrorMessage(error),
             },
@@ -2171,8 +2183,14 @@ class BaileysSession implements WhatsAppSession {
           // Live media is often lost only because the vault is locked and the
           // server cannot encrypt the upload yet. Keep the message in memory
           // and retry after the owner unlocks, instead of leaving an empty
-          // bubble forever. A stanza with no mediaKey can never work.
-          if (!options.historical && failure.reason !== "no_media_key") {
+          // bubble forever. A stanza with no mediaKey can never work, and a
+          // hard rejection (too large, bad MIME) will not fix itself.
+          if (
+            !options.historical &&
+            failure.reason !== "no_media_key" &&
+            !(failure.reason === "upload_failed" &&
+              !isRetriableMediaFailure(failure))
+          ) {
             this.enqueuePendingMedia(
               message,
               chatId,
@@ -2302,6 +2320,12 @@ class BaileysSession implements WhatsAppSession {
         source: "baileys",
         content_type: contentType,
         ...(mediaUnavailable ? { media_unavailable: true } : {}),
+        ...(mediaUnavailableReason !== null
+          ? { media_unavailable_reason: mediaUnavailableReason }
+          : {}),
+        ...(mediaUnavailableSize !== null
+          ? { media_unavailable_size: mediaUnavailableSize }
+          : {}),
         ...(ephemeral.durationSeconds !== null
           ? { ephemeral_seconds: ephemeral.durationSeconds }
           : {}),
@@ -2877,10 +2901,18 @@ class BaileysSession implements WhatsAppSession {
           pending.attempts += 1;
           if (pending.attempts >= PENDING_MEDIA_MAX_ATTEMPTS) {
             this.pendingMedia.delete(pending.messageId);
+            const failure =
+              error instanceof MediaFailureError
+                ? error.failure
+                : classifyMediaFailure(error);
             this.logger.warn(
               {
                 chatId: pending.chatId,
                 messageId: pending.messageId,
+                mediaKind: pending.mediaInfo.kind,
+                status: failure.status,
+                reason: describeMediaFailure(failure),
+                size: pending.mediaInfo.fileLength ?? null,
                 error: safeErrorMessage(error),
               },
               "giving up on retried WhatsApp media",

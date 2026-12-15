@@ -1,39 +1,50 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from "react";
 import {
-  Alert,
   ScrollView,
   StyleSheet,
   View,
 } from "react-native";
+import * as Clipboard from "expo-clipboard";
 import { useLocalSearchParams, useRouter } from "expo-router";
 
 import { AccountQrSheet } from "@/components/account-qr-sheet";
+import { AddAppsWindow } from "@/components/add-apps-window";
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
+import { useDialog } from "@/components/ui/dialog";
 import { Field, Segmented } from "@/components/ui/field";
+import { Icon } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
 import { PressableScale } from "@/components/ui/pressable-scale";
 import { Reveal } from "@/components/ui/reveal";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
+import {
+  ADD_APPS_CLOSED,
+  addAppsLauncher,
+  addAppsPick,
+  fieldDelay,
+  otpPasteOffer,
+  type AddAppsState,
+  type Rect,
+} from "@/lib/add-apps";
 import { api, describeError } from "@/lib/api";
 import {
   accountStatusLabel,
+  accountsForSource,
   applyLoginResult,
   buildAccountCredentials,
   credentialFields,
   EMPTY_LOGIN_FLOW,
   firstMissingCredential,
-  loginAcceptsInput,
+  loginPanelFor,
   loginRequestFor,
-  requiresRiskAcknowledgement,
+  reconnectNeedsLogin,
   signInModeFor,
   sourceFromRouteParam,
   sourceLabel,
   sourceMeta,
-  SOURCE_IDS,
   supportsInteractiveLogin,
   supportsQrLogin,
   type AccountLoginFlow,
@@ -54,7 +65,6 @@ import type {
   CredentialField,
   SignInMode,
   Source,
-  SourceInfo,
 } from "@/lib/types";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -75,6 +85,7 @@ function statusTone(status: BridgeAccount["status"]): string {
 
 export default function AccountsScreen() {
   const router = useRouter();
+  const dialog = useDialog();
   const params = useLocalSearchParams<{ source?: string }>();
   const realtime = useRealtime();
   const { t } = useI18n();
@@ -92,7 +103,6 @@ export default function AccountsScreen() {
   const [selected, setSelected] = useState<Source | null>(null);
   const [chosenMode, setChosenMode] = useState<SignInMode | null>(null);
   const [credentials, setCredentials] = useState<Record<string, string>>({});
-  const [riskAccepted, setRiskAccepted] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [formBusy, setFormBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -100,11 +110,22 @@ export default function AccountsScreen() {
   const [loginAccount, setLoginAccount] = useState<BridgeAccount | null>(null);
   const [login, setLogin] = useState<AccountLoginFlow>(EMPTY_LOGIN_FLOW);
   const [loginCode, setLoginCode] = useState("");
+  /** A code found on the clipboard while the code field is empty. */
+  const [otpOffer, setOtpOffer] = useState<string | null>(null);
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [loginPhone, setLoginPhone] = useState("");
   /** A QR sign-in needs an account first; it stays here while the sheet polls. */
   const [qrAccount, setQrAccount] = useState<BridgeAccount | null>(null);
+  /** Reconnecting an existing account: cancelling keeps it instead of deleting. */
+  const [qrReconnect, setQrReconnect] = useState(false);
+  /** The full-screen window: closed → launcher → login/manage → back. */
+  const [addApps, setAddApps] = useState<AddAppsState>(ADD_APPS_CLOSED);
+  const [addAppsAnchor, setAddAppsAnchor] = useState<Rect | null>(null);
+  /** A `?source=` deep link fades in; a button press morphs. */
+  const [addAppsDirect, setAddAppsDirect] = useState(false);
+  const [addAppsNotice, setAddAppsNotice] = useState<string | null>(null);
+  const addAppsTrigger = useRef<ComponentRef<typeof View>>(null);
   /** Android edge-to-edge does not resize for the IME; see `useKeyboardInset`. */
   const keyboardInset = useKeyboardInset();
 
@@ -131,12 +152,12 @@ export default function AccountsScreen() {
     : [];
   const requiredFields = fields.filter((field) => field.required);
   const optionalFields = fields.filter((field) => !field.required);
-  const needsRisk = selected !== null && requiresRiskAcknowledgement(selected);
 
   function resetLogin() {
     setLoginAccount(null);
     setLogin(EMPTY_LOGIN_FLOW);
     setLoginCode("");
+    setOtpOffer(null);
     setLoginBusy(false);
     setLoginError(null);
     setLoginPhone("");
@@ -146,16 +167,12 @@ export default function AccountsScreen() {
     setSelected(null);
     setChosenMode(null);
     setCredentials({});
-    setRiskAccepted(false);
     setError(null);
     resetLogin();
   }
 
-  function chooseSource(source: Source) {
-    if (selected === source) {
-      clearForm();
-      return;
-    }
+  /** Set the form up for a source without the old grid's tap-to-toggle. */
+  function prepareSource(source: Source) {
     setSelected(source);
     setChosenMode(null);
     setCredentials(
@@ -163,26 +180,93 @@ export default function AccountsScreen() {
         sourceMeta(source).credential_fields.map((field) => [field.name, ""]),
       ),
     );
-    setRiskAccepted(false);
     setError(null);
     setNotice(null);
     resetLogin();
   }
 
-  // Selecting the source from the route reuses `chooseSource`, so the form
-  // (fields, mode, login state) is set up exactly as a grid tap would.
+  // Selecting the source from the route reuses `prepareSource`, so the form
+  // (fields, mode, login state) is set up exactly as a tile tap would.
   useEffect(() => {
     if (!routeSource || appliedRouteSource.current === routeSource) return;
     appliedRouteSource.current = routeSource;
-    if (selected !== routeSource) chooseSource(routeSource);
-  }, [routeSource, selected]);
+    if (routeSource === "whatsapp") {
+      setAddApps(ADD_APPS_CLOSED);
+      router.push("/(app)/connect");
+      return;
+    }
+    prepareSource(routeSource);
+    setAddAppsAnchor(null);
+    setAddAppsDirect(true);
+    setAddAppsNotice(null);
+    setAddApps({ phase: "login", source: routeSource });
+  }, [routeSource]);
+
+  function openAddApps() {
+    setAddAppsNotice(null);
+    // The window grows out of the button, so the button's window rect is the
+    // start of the morph. A failed measurement falls back to a plain fade.
+    addAppsTrigger.current?.measureInWindow((x, y, width, height) => {
+      if (width > 0 && height > 0) {
+        setAddAppsAnchor({ x, y, width, height });
+        setAddAppsDirect(false);
+      } else {
+        setAddAppsAnchor(null);
+        setAddAppsDirect(true);
+      }
+      setAddApps(addAppsLauncher());
+    });
+  }
+
+  function pickSource(source: Source) {
+    const available =
+      supported && sources.some((entry) => entry.id === source);
+    if (!available) {
+      setAddAppsNotice(`${sourceLabel(source)} is not available on this server.`);
+      return;
+    }
+    setAddAppsNotice(null);
+    prepareSource(source);
+    const connected = accountsForSource(accounts, source).length > 0;
+    setAddApps(addAppsPick(source, connected));
+  }
+
+  function closeAddApps() {
+    if (formBusy || loginBusy) return;
+    if (qrAccount) cancelQrLogin();
+    else if (loginAccount) cancelLogin();
+    else clearForm();
+    setAddAppsNotice(null);
+    setAddApps(ADD_APPS_CLOSED);
+  }
+
+  function backAddApps() {
+    if (formBusy || loginBusy) return;
+    if (addApps.phase === "login") {
+      // A half-finished sign-in is dropped on the way out, exactly like the
+      // old cancel: the launcher has no place for an account that can never
+      // connect.
+      if (qrAccount) cancelQrLogin();
+      else if (loginAccount) cancelLogin();
+      else clearForm();
+      setAddAppsNotice(null);
+      setAddApps(addAppsLauncher());
+      return;
+    }
+    if (addApps.phase === "manage") {
+      setAddApps(addAppsLauncher());
+      return;
+    }
+    closeAddApps();
+  }
+
+  function openLoginFromManage(source: Source) {
+    prepareSource(source);
+    setAddApps({ phase: "login", source });
+  }
 
   async function connect() {
     if (!selected || !selectedInfo) return;
-    if (needsRisk && !riskAccepted) {
-      setError(t("connections.acknowledgeRequired"));
-      return;
-    }
     const missing = firstMissingCredential(fields, credentials);
     if (missing) {
       setError(`${missing.label} required.`);
@@ -204,15 +288,14 @@ export default function AccountsScreen() {
       });
       upsertAccountCache(account);
       setCredentials({});
-      setRiskAccepted(false);
       if (
         supportsInteractiveLogin(selected) &&
         activeMode === "user" &&
-        account.status === "connecting"
+        (account.status === "connecting" || account.status === "error")
       ) {
         // The account exists but still needs a code (Telegram) or the 2FA code
-        // Instagram asks for. Ask for it right away instead of making the
-        // person press a second button.
+        // Discord/Instagram asks for. An `error` lands here too: the failed
+        // start must not hide the step that can still finish the sign-in.
         setLoginAccount(account);
         setLoginPhone(phone);
         refetch();
@@ -221,6 +304,7 @@ export default function AccountsScreen() {
       }
       clearForm();
       setNotice(`${account.display_name} added.`);
+      setAddApps(ADD_APPS_CLOSED);
       refetch();
     } catch (cause) {
       setError(describeError(cause));
@@ -233,6 +317,7 @@ export default function AccountsScreen() {
     setSelected(null);
     resetLogin();
     setNotice(t("connections.login.connected"));
+    setAddApps(ADD_APPS_CLOSED);
     refetch();
   }
 
@@ -253,6 +338,7 @@ export default function AccountsScreen() {
         credentials: { mode: activeMode },
       });
       upsertAccountCache(account);
+      setQrReconnect(false);
       setQrAccount(account);
       refetch();
     } catch (cause) {
@@ -265,16 +351,22 @@ export default function AccountsScreen() {
   /** The scan landed: the account is real now, so only the list needs a refill. */
   function finishQrLogin() {
     setQrAccount(null);
+    setQrReconnect(false);
     setSelected(null);
     setCredentials({});
+    setAddApps(ADD_APPS_CLOSED);
     refetch();
   }
 
   function cancelQrLogin() {
     const pending = qrAccount;
+    const reconnecting = qrReconnect;
     setQrAccount(null);
-    // A scan that never landed leaves an account that can never connect.
-    if (pending) {
+    setQrReconnect(false);
+    // A scan that never landed leaves a *new* account that can never connect.
+    // An account that was already in the list is kept: cancelling a reconnect
+    // must not delete it.
+    if (pending && !reconnecting) {
       removeAccountCache(pending.id);
       void api.deleteAccount(pending.id).then(refetch).catch(refetch);
     }
@@ -289,6 +381,24 @@ export default function AccountsScreen() {
     // instead of parking it in the list.
     if (pending) void api.deleteAccount(pending.id).then(refetch).catch(refetch);
     refetch();
+  }
+
+  /**
+   * Instagram's private API is gone for good (it answers 404), so the failed
+   * password login moves to the Graph API form. The half-created account is
+   * deleted first; nothing is left to reconnect.
+   */
+  function switchToGraphApi() {
+    cancelLogin();
+    setSelected("instagram");
+    setChosenMode("bot");
+    setCredentials(
+      Object.fromEntries(
+        sourceMeta("instagram").credential_fields.map((field) => [field.name, ""]),
+      ),
+    );
+    setError(null);
+    setNotice(null);
   }
 
   async function beginLogin(account: BridgeAccount) {
@@ -348,6 +458,24 @@ export default function AccountsScreen() {
     }
   }
 
+  /**
+   * Reconnect. A Discord user account is not restarted: its stored blob is a
+   * session token, and once Discord rejects it a start would replay the same
+   * dead token. The QR sign-in mints a fresh one for the same account. Every
+   * other source keeps the plain start, which is meaningful for a stored
+   * session (WhatsApp) or a code login.
+   */
+  function reconnect(account: BridgeAccount) {
+    if (reconnectNeedsLogin(account)) {
+      // The QR sheet lives on the screen, so the window must close first.
+      setAddApps(ADD_APPS_CLOSED);
+      setQrReconnect(true);
+      setQrAccount(account);
+      return;
+    }
+    void act(account, "start");
+  }
+
   async function act(account: BridgeAccount, action: "start" | "logout") {
     setBusy(`${account.id}:${action}`);
     setError(null);
@@ -366,14 +494,14 @@ export default function AccountsScreen() {
   }
 
   function confirmDelete(account: BridgeAccount) {
-    Alert.alert(
-      `Delete ${account.display_name}?`,
-      "Removes its chats and files from this server.",
-      [
-        { text: "Cancel", style: "cancel" },
+    dialog.show({
+      title: `Delete ${account.display_name}?`,
+      message: "Removes its chats and files from this server.",
+      actions: [
+        { label: "Cancel", cancel: true },
         {
-          text: "Delete",
-          style: "destructive",
+          label: "Delete",
+          destructive: true,
           onPress: () => {
             setBusy(`${account.id}:delete`);
             setError(null);
@@ -388,11 +516,339 @@ export default function AccountsScreen() {
           },
         },
       ],
-    );
+    });
   }
 
   const whatsapp = realtime.whatsapp;
   const whatsappOn = whatsapp?.state === "connected";
+  const panel = loginPanelFor(login);
+
+  /** One account row, shared by the page list and the manage body. */
+  function renderAccount(account: BridgeAccount, index: number) {
+    const working = busy?.startsWith(account.id) ?? false;
+    const connected = account.status === "connected";
+    return (
+      <Reveal
+        key={account.id}
+        delay={Math.min(index, 4) * 35}
+        distance={6}
+        style={styles.account}
+      >
+        <View style={styles.accountTop}>
+          <View
+            style={[styles.dot, { backgroundColor: statusTone(account.status) }]}
+          />
+          <View style={styles.accountBody}>
+            <AppText variant="body" style={styles.accountName}>
+              {account.display_name}
+            </AppText>
+            <AppText variant="micro">
+              {sourceLabel(account.source)}
+              {connected ? "" : ` · ${accountStatusLabel(account.status)}`}
+            </AppText>
+          </View>
+        </View>
+        {account.last_error ? (
+          <AppText variant="micro" color={colors.danger}>
+            {account.last_error}
+          </AppText>
+        ) : null}
+        <View style={styles.actions}>
+          {connected ? (
+            <TextButton
+              onPress={() => void act(account, "logout")}
+              disabled={working}
+              color={colors.moss}
+            >
+              Log out
+            </TextButton>
+          ) : (
+            <TextButton
+              onPress={() => reconnect(account)}
+              disabled={working || account.status === "connecting"}
+            >
+              Reconnect
+            </TextButton>
+          )}
+          <TextButton
+            onPress={() => confirmDelete(account)}
+            disabled={working}
+            color={colors.danger}
+          >
+            {working ? "Working…" : "Delete"}
+          </TextButton>
+        </View>
+      </Reveal>
+    );
+  }
+
+  /**
+   * The login body: the same panels the inline form used, unchanged. A login
+   * that already has an account shows the code/password step; otherwise the
+   * credential form (with Instagram's mode switch and Discord's QR link).
+   */
+  const loginBody =
+    addApps.phase === "login" && selected && selectedInfo ? (
+      loginAccount ? (
+        <Reveal key={`login-${loginAccount.id}`} style={styles.form} distance={6}>
+          {panel.heading ? (
+            <AppText variant="section">
+              {panel.heading === "password"
+                ? t("connections.login.password")
+                : panel.heading === "failed"
+                  ? "Sign-in failed"
+                  : t("connections.login.code")}
+            </AppText>
+          ) : null}
+          {login.phase !== "error" && login.detail ? (
+            <AppText variant="meta">{login.detail}</AppText>
+          ) : login.phase !== "error" &&
+            loginPhone &&
+            loginAccount.source === "telegram" ? (
+            <AppText variant="meta">
+              {t("connections.login.codeHint", { phone: formatPhone(loginPhone) })}
+            </AppText>
+          ) : null}
+
+          {panel.input ? (
+            <View style={styles.loginForm}>
+              {otpOffer && loginCode.length === 0 && login.phase !== "password" ? (
+                <Reveal distance={4}>
+                  <PressableScale
+                    onPress={() => {
+                      setLoginCode(otpOffer);
+                      setOtpOffer(null);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Paste ${otpOffer}`}
+                    containerStyle={styles.otpChipWrap}
+                  >
+                    <View style={styles.otpChip}>
+                      <AppText variant="micro" color={colors.moss}>
+                        Paste {otpOffer}
+                      </AppText>
+                    </View>
+                  </PressableScale>
+                </Reveal>
+              ) : null}
+              <Reveal distance={4}>
+                <Field
+                  label={
+                    login.phase === "password"
+                      ? t("connections.login.passwordHint")
+                      : "Code"
+                  }
+                  appearance="filled"
+                  value={loginCode}
+                  onChangeText={(value) => {
+                    setLoginCode(value);
+                    // A typed code is never replaced by the chip.
+                    if (value.length > 0) setOtpOffer(null);
+                  }}
+                  onFocus={() => {
+                    if (login.phase === "password") return;
+                    // No permission is involved; Android 12+ shows its own
+                    // clipboard toast when the text is read.
+                    void Clipboard.getStringAsync()
+                      .then((text) => setOtpOffer(otpPasteOffer(text, loginCode)))
+                      .catch(() => setOtpOffer(null));
+                  }}
+                  autoComplete={
+                    login.phase === "password" ? "current-password" : "sms-otp"
+                  }
+                  textContentType={
+                    login.phase === "password" ? "password" : "oneTimeCode"
+                  }
+                  keyboardType={
+                    login.phase === "password" ? "default" : "number-pad"
+                  }
+                  secureTextEntry={login.phase === "password"}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  editable={!loginBusy}
+                />
+              </Reveal>
+              <Reveal delay={fieldDelay(1)} distance={4}>
+                <Button
+                  variant="signal"
+                  onPress={() => void verifyLogin()}
+                  loading={loginBusy}
+                >
+                  <AppText variant="button" color={colors.accentInk}>
+                    {t("connections.login.verify")}
+                  </AppText>
+                </Button>
+              </Reveal>
+            </View>
+          ) : panel.graph ? (
+            <Button variant="signal" onPress={switchToGraphApi}>
+              <AppText variant="button" color={colors.accentInk}>
+                Use Graph API
+              </AppText>
+            </Button>
+          ) : panel.resend ? (
+            <Button
+              variant="signal"
+              onPress={() => void startLogin()}
+              loading={loginBusy}
+            >
+              <AppText variant="button" color={colors.accentInk}>
+                {t("connections.login.sendCode")}
+              </AppText>
+            </Button>
+          ) : null}
+
+          {loginError ? <Notice tone="danger">{loginError}</Notice> : null}
+
+          <TextButton
+            onPress={backAddApps}
+            disabled={loginBusy}
+            color={colors.moss}
+          >
+            {t("connections.login.cancel")}
+          </TextButton>
+        </Reveal>
+      ) : (
+        <Reveal
+          key={`source-${selected}`}
+          style={styles.form}
+          delay={120}
+          distance={8}
+          duration={260}
+        >
+          {selected === "instagram" ? (
+            <Reveal distance={4}>
+              <View style={styles.modeGroup}>
+                <Segmented
+                  label="Sign-in method"
+                  variant="pill"
+                  value={activeMode}
+                  options={[
+                    { value: "user" as const, label: "Password" },
+                    { value: "bot" as const, label: "Graph API" },
+                  ]}
+                  onChange={(option) => {
+                    setChosenMode(option);
+                    setError(null);
+                  }}
+                />
+                <AppText variant="micro">
+                  {activeMode === "user"
+                    ? "Unsupported: Instagram's private API no longer signs in."
+                    : "Needs a Meta app and a professional Instagram account."}
+                </AppText>
+              </View>
+            </Reveal>
+          ) : null}
+
+          <Reveal delay={fieldDelay(0)} distance={4}>
+            <AppText variant="micro">{sourceMeta(selected).limit}</AppText>
+          </Reveal>
+
+          {requiredFields.length > 0 ? (
+            <View style={styles.fieldGroup}>
+              <AppText variant="label">Required</AppText>
+              {requiredFields.map((field, index) => (
+                <Reveal key={field.name} delay={fieldDelay(index)} distance={4}>
+                  <CredentialInput
+                    field={field}
+                    value={credentials[field.name] ?? ""}
+                    onChange={(value) =>
+                      setCredentials((current) => ({
+                        ...current,
+                        [field.name]: value,
+                      }))
+                    }
+                    editable={!formBusy}
+                  />
+                </Reveal>
+              ))}
+            </View>
+          ) : null}
+
+          {optionalFields.length > 0 ? (
+            <View style={styles.fieldGroup}>
+              <AppText variant="label">Optional</AppText>
+              {optionalFields.map((field, index) => (
+                <Reveal
+                  key={field.name}
+                  delay={fieldDelay(requiredFields.length + index)}
+                  distance={4}
+                >
+                  <CredentialInput
+                    field={field}
+                    value={credentials[field.name] ?? ""}
+                    onChange={(value) =>
+                      setCredentials((current) => ({
+                        ...current,
+                        [field.name]: value,
+                      }))
+                    }
+                    editable={!formBusy}
+                  />
+                </Reveal>
+              ))}
+            </View>
+          ) : null}
+
+          {error ? <Notice tone="danger">{error}</Notice> : null}
+
+          {supportsQrLogin(selected) ? (
+            <TextButton
+              onPress={() => void connectWithQr()}
+              disabled={formBusy}
+              color={colors.moss}
+            >
+              Connect with a QR code
+            </TextButton>
+          ) : null}
+          <TextButton
+            onPress={backAddApps}
+            disabled={formBusy}
+            color={colors.moss}
+          >
+            {t("connections.login.cancel")}
+          </TextButton>
+        </Reveal>
+      )
+    ) : null;
+
+  /** The manage body: the accounts already on a source, plus "Add another". */
+  const manageBody =
+    addApps.phase === "manage" && addApps.source ? (
+      <View style={styles.form}>
+        {accountsForSource(accounts, addApps.source).length === 0 ? (
+          <AppText variant="meta">Nothing connected yet.</AppText>
+        ) : (
+          accountsForSource(accounts, addApps.source).map((account, index) =>
+            renderAccount(account, index),
+          )
+        )}
+        {error ? <Notice tone="danger">{error}</Notice> : null}
+        <Button
+          variant="signal"
+          onPress={() => openLoginFromManage(addApps.source as Source)}
+        >
+          <AppText variant="button" color={colors.accentInk}>
+            Add another
+          </AppText>
+        </Button>
+      </View>
+    ) : null;
+
+  const windowFooter =
+    addApps.phase === "login" && selected && selectedInfo && !loginAccount ? (
+      <Button
+        variant="signal"
+        onPress={() => void connect()}
+        loading={formBusy}
+        disabled={!supported}
+      >
+        <AppText variant="button" color={colors.accentInk}>
+          {t("connections.login.continue")}
+        </AppText>
+      </Button>
+    ) : null;
 
   return (
     <Screen edges={["top"]}>
@@ -457,258 +913,40 @@ export default function AccountsScreen() {
           {accounts.length === 0 ? (
             <AppText variant="meta">Nothing connected yet.</AppText>
           ) : (
-            accounts.map((account, index) => {
-              const working = busy?.startsWith(account.id) ?? false;
-              const connected = account.status === "connected";
-              return (
-                <Reveal
-                  key={account.id}
-                  delay={Math.min(index, 4) * 35}
-                  distance={6}
-                  style={styles.account}
-                >
-                  <View style={styles.accountTop}>
-                    <View
-                      style={[styles.dot, { backgroundColor: statusTone(account.status) }]}
-                    />
-                    <View style={styles.accountBody}>
-                      <AppText variant="body" style={styles.accountName}>
-                        {account.display_name}
-                      </AppText>
-                      <AppText variant="micro">
-                        {sourceLabel(account.source)}
-                        {connected ? "" : ` · ${accountStatusLabel(account.status)}`}
-                      </AppText>
-                    </View>
-                  </View>
-                  {account.last_error ? (
-                    <AppText variant="micro" color={colors.danger}>
-                      {account.last_error}
-                    </AppText>
-                  ) : null}
-                  <View style={styles.actions}>
-                    {connected ? (
-                      <TextButton
-                        onPress={() => void act(account, "logout")}
-                        disabled={working}
-                        color={colors.moss}
-                      >
-                        Log out
-                      </TextButton>
-                    ) : (
-                      <TextButton
-                        onPress={() => void act(account, "start")}
-                        disabled={working || account.status === "connecting"}
-                      >
-                        Reconnect
-                      </TextButton>
-                    )}
-                    <TextButton
-                      onPress={() => confirmDelete(account)}
-                      disabled={working}
-                      color={colors.danger}
-                    >
-                      {working ? "Working…" : "Delete"}
-                    </TextButton>
-                  </View>
-                </Reveal>
-              );
-            })
+            accounts.map((account, index) => renderAccount(account, index))
           )}
         </Section>
 
         <Rule />
 
         <Section title={t("chat.connectSource")}>
-          <View style={styles.sourceGrid}>
-            {(selected
-              ? [selected]
-              : SOURCE_IDS.filter((source) => source !== "whatsapp")
-            ).map((source) => (
-              <SourceButton
-                key={source}
-                source={source}
-                info={sources.find((entry) => entry.id === source)}
-                active={selected === source}
-                onPress={() => chooseSource(source)}
-              />
-            ))}
-          </View>
-
-          {selected && selectedInfo ? (
-            loginAccount ? (
-              <Reveal
-                key={`login-${loginAccount.id}`}
-                style={styles.form}
-                distance={6}
-              >
-                <AppText variant="section">
-                  {login.phase === "password"
-                    ? t("connections.login.password")
-                    : t("connections.login.code")}
-                </AppText>
-                {login.detail ? (
-                  <AppText variant="meta">{login.detail}</AppText>
-                ) : loginPhone && loginAccount.source === "telegram" ? (
-                  <AppText variant="meta">
-                    {t("connections.login.codeHint", { phone: formatPhone(loginPhone) })}
+          {/*
+           * One trigger instead of the old inline grid: the button is measured
+           * in the window and morphs into the full-screen Add-apps launcher.
+           */}
+          <View ref={addAppsTrigger} collapsable={false}>
+            <PressableScale
+              onPress={openAddApps}
+              accessibilityRole="button"
+              accessibilityLabel="Add app"
+              containerStyle={styles.addAppWrap}
+            >
+              <View style={styles.addApp}>
+                <View style={styles.addAppWell}>
+                  <AppText style={styles.addAppPlus}>+</AppText>
+                </View>
+                <View style={styles.addAppCopy}>
+                  <AppText variant="body" style={styles.addAppTitle}>
+                    Add app
                   </AppText>
-                ) : null}
-
-                {loginAcceptsInput(login) ? (
-                  <Reveal style={styles.loginForm} distance={4}>
-                    <Field
-                      label={
-                        login.phase === "password"
-                          ? t("connections.login.passwordHint")
-                          : "Code"
-                      }
-                      appearance="filled"
-                      value={loginCode}
-                      onChangeText={setLoginCode}
-                      keyboardType={
-                        login.phase === "password" ? "default" : "number-pad"
-                      }
-                      secureTextEntry={login.phase === "password"}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      editable={!loginBusy}
-                    />
-                    <Button
-                      variant="signal"
-                      onPress={() => void verifyLogin()}
-                      loading={loginBusy}
-                    >
-                      <AppText variant="button" color={colors.accentInk}>
-                        {t("connections.login.verify")}
-                      </AppText>
-                    </Button>
-                  </Reveal>
-                ) : (
-                  <Button
-                    variant="signal"
-                    onPress={() => void startLogin()}
-                    loading={loginBusy}
-                  >
-                    <AppText variant="button" color={colors.accentInk}>
-                      {login.phase === "error"
-                        ? t("connections.login.retry")
-                        : t("connections.login.sendCode")}
-                    </AppText>
-                  </Button>
-                )}
-
-                {loginError ? <Notice tone="danger">{loginError}</Notice> : null}
-
-                <TextButton
-                  onPress={cancelLogin}
-                  disabled={loginBusy}
-                  color={colors.moss}
-                >
-                  {t("connections.login.cancel")}
-                </TextButton>
-              </Reveal>
-            ) : (
-              <Reveal key={`source-${selected}`} style={styles.form} distance={6}>
-                {selected === "instagram" ? (
-                  <View style={styles.modeGroup}>
-                    <Segmented
-                      label="Sign-in method"
-                      variant="pill"
-                      value={activeMode}
-                      options={[
-                        { value: "user" as const, label: "Password" },
-                        { value: "bot" as const, label: "Graph API" },
-                      ]}
-                      onChange={(option) => {
-                        setChosenMode(option);
-                        setError(null);
-                      }}
-                    />
-                    <AppText variant="micro">
-                      {activeMode === "user"
-                        ? "Unsupported: Instagram's private API no longer signs in."
-                        : "Needs a Meta app and a professional Instagram account."}
-                    </AppText>
-                  </View>
-                ) : null}
-
-                <AppText variant="micro">{sourceMeta(selected).limit}</AppText>
-
-                {requiredFields.length > 0 ? (
-                  <View style={styles.fieldGroup}>
-                    <AppText variant="label">Required</AppText>
-                    {requiredFields.map((field) => (
-                      <CredentialInput
-                        key={field.name}
-                        field={field}
-                        value={credentials[field.name] ?? ""}
-                        onChange={(value) =>
-                          setCredentials((current) => ({
-                            ...current,
-                            [field.name]: value,
-                          }))
-                        }
-                        editable={!formBusy}
-                      />
-                    ))}
-                  </View>
-                ) : null}
-
-                {optionalFields.length > 0 ? (
-                  <View style={styles.fieldGroup}>
-                    <AppText variant="label">Optional</AppText>
-                    {optionalFields.map((field) => (
-                      <CredentialInput
-                        key={field.name}
-                        field={field}
-                        value={credentials[field.name] ?? ""}
-                        onChange={(value) =>
-                          setCredentials((current) => ({
-                            ...current,
-                            [field.name]: value,
-                          }))
-                        }
-                        editable={!formBusy}
-                      />
-                    ))}
-                  </View>
-                ) : null}
-
-                {needsRisk ? (
-                  <Checkbox
-                    checked={riskAccepted}
-                    onChange={(next) => {
-                      setRiskAccepted(next);
-                      setError(null);
-                    }}
-                    label={t("connections.unofficialAcknowledge")}
-                  >
-                    <AppText variant="micro">
-                      {t("connections.unofficialAcknowledge")}
-                    </AppText>
-                  </Checkbox>
-                ) : null}
-
-                {supportsQrLogin(selected) ? (
-                  <TextButton
-                    onPress={() => void connectWithQr()}
-                    disabled={formBusy}
-                    color={colors.moss}
-                  >
-                    Connect with a QR code
-                  </TextButton>
-                ) : null}
-                <TextButton
-                  onPress={clearForm}
-                  disabled={formBusy}
-                  color={colors.moss}
-                >
-                  {t("connections.login.cancel")}
-                </TextButton>
-              </Reveal>
-            )
-          ) : null}
+                  <AppText variant="micro" numberOfLines={1}>
+                    Telegram, Discord, Slack, Matrix, Instagram, Facebook
+                  </AppText>
+                </View>
+                <Icon name="chevronRight" size={16} color={colors.moss} />
+              </View>
+            </PressableScale>
+          </View>
         </Section>
 
         <View style={styles.footer}>
@@ -718,25 +956,23 @@ export default function AccountsScreen() {
         </View>
       </ScrollView>
 
-      {selected && selectedInfo && !loginAccount ? (
-        <View
-          style={[
-            styles.stickyBar,
-            { paddingBottom: Math.max(keyboardInset, 24) },
-          ]}
-        >
-          <Button
-            variant="signal"
-            onPress={() => void connect()}
-            loading={formBusy}
-            disabled={!supported || (needsRisk && !riskAccepted)}
-          >
-            <AppText variant="button" color={colors.accentInk}>
-              {t("connections.login.continue")}
-            </AppText>
-          </Button>
-        </View>
-      ) : null}
+      <AddAppsWindow
+        phase={addApps.phase}
+        source={addApps.source}
+        anchor={addAppsAnchor}
+        direct={addAppsDirect}
+        accounts={accounts}
+        sources={sources}
+        supported={supported}
+        notice={addAppsNotice}
+        busy={formBusy || loginBusy}
+        onClose={closeAddApps}
+        onBack={backAddApps}
+        onPick={pickSource}
+        footer={windowFooter}
+      >
+        {manageBody ?? loginBody}
+      </AddAppsWindow>
 
       <AccountQrSheet
         account={qrAccount}
@@ -744,41 +980,6 @@ export default function AccountsScreen() {
         onCancel={cancelQrLogin}
       />
     </Screen>
-  );
-}
-
-function SourceButton({
-  source,
-  info,
-  active,
-  onPress,
-}: {
-  source: Source;
-  info: SourceInfo | undefined;
-  active: boolean;
-  onPress: () => void;
-}) {
-  return (
-    <PressableScale
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityState={{ selected: active }}
-      accessibilityLabel={`${active ? "Cancel" : "Add"} ${info?.label ?? sourceLabel(source)}`}
-      containerStyle={styles.sourceButtonWrap}
-      style={({ pressed }) => [
-        styles.sourceButton,
-        active ? styles.sourceButtonActive : null,
-        pressed ? { opacity: 0.7 } : null,
-      ]}
-    >
-      <AppText
-        variant="body"
-        color={active ? colors.accentInk : colors.ink}
-        style={styles.sourceLabel}
-      >
-        {info?.label ?? sourceLabel(source)}
-      </AppText>
-    </PressableScale>
   );
 }
 
@@ -838,33 +1039,48 @@ const styles = StyleSheet.create({
   accountName: { fontFamily: fonts.uiMedium },
   dot: { width: 7, height: 7, borderRadius: 4, marginTop: 5 },
   actions: { flexDirection: "row", gap: 18, alignItems: "center" },
-  sourceGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
-  sourceButtonWrap: { width: "48%", flexGrow: 1 },
-  sourceButton: {
-    width: "100%",
-    minHeight: 52,
-    justifyContent: "center",
-    paddingHorizontal: 14,
-    borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.edge,
-  },
-  sourceButtonActive: {
-    backgroundColor: colors.signal,
-    borderColor: colors.signal,
-  },
-  sourceLabel: { fontFamily: fonts.uiMedium },
   form: { gap: 16, paddingTop: 6 },
   fieldGroup: { gap: 12 },
   loginForm: { gap: 16 },
-  modeGroup: { gap: 8 },
-  stickyBar: {
-    gap: 8,
-    paddingHorizontal: 20,
-    paddingTop: 10,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.rule,
-    backgroundColor: colors.ground,
+  otpChipWrap: { alignSelf: "flex-start" },
+  otpChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.edge,
+    backgroundColor: colors.raised,
   },
+  modeGroup: { gap: 8 },
   footer: { paddingTop: 4 },
+  addAppWrap: { width: "100%" },
+  addApp: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.edge,
+    backgroundColor: colors.raised,
+  },
+  addAppWell: {
+    width: 40,
+    height: 40,
+    borderRadius: 10,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.paper,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.edge,
+  },
+  addAppPlus: {
+    fontFamily: fonts.display,
+    fontSize: 24,
+    lineHeight: 28,
+    color: colors.moss,
+  },
+  addAppCopy: { flex: 1, gap: 2 },
+  addAppTitle: { fontFamily: fonts.uiMedium },
 });

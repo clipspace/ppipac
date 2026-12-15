@@ -1,9 +1,49 @@
+import { useEffect } from "react";
 import { Pressable, ScrollView, StyleSheet, View } from "react-native";
+import Animated, {
+  interpolateColor,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 
 import { accountStatusLabel, accountsForSource, sourceLabel } from "@/lib/beta";
 import { AppText } from "@/components/ui/app-text";
+import { motion } from "@/lib/motion";
 import { colors, fonts } from "@/lib/theme";
 import type { BridgeAccount, ChatSource } from "@/lib/types";
+
+/**
+ * The active chip eases its wash and border in over one press duration instead
+ * of snapping. Colour and scale only, so it never re-lays-out the rail.
+ */
+function useActiveChip(active: boolean) {
+  const reduced = useReducedMotion();
+  const progress = useSharedValue(active ? 1 : 0);
+
+  useEffect(() => {
+    const next = active ? 1 : 0;
+    progress.value = reduced
+      ? next
+      : withTiming(next, {
+          duration: motion.duration.press,
+          easing: motion.easing.out,
+        });
+  }, [active, progress, reduced]);
+
+  return useAnimatedStyle(() => ({
+    backgroundColor: interpolateColor(progress.value, [0, 1], [
+      "rgba(0,0,0,0)",
+      colors.wash,
+    ]),
+    borderColor: interpolateColor(progress.value, [0, 1], [
+      colors.rule,
+      colors.edge,
+    ]),
+    transform: [{ scale: 1 + progress.value * 0.02 }],
+  }));
+}
 
 interface SourceRailProps {
   sources: ChatSource[];
@@ -83,25 +123,24 @@ function RailChip({
   active: boolean;
   onPress: () => void;
 }) {
+  const activeStyle = useActiveChip(active);
   return (
     <Pressable
       accessibilityRole="tab"
       accessibilityState={{ selected: active }}
       accessibilityLabel={`${label} conversations`}
       onPress={onPress}
-      style={({ pressed }) => [
-        styles.chip,
-        active ? styles.chipActive : null,
-        pressed ? { opacity: 0.6 } : null,
-      ]}
+      style={({ pressed }) => (pressed ? styles.pressed : null)}
     >
-      <AppText
-        variant="body"
-        color={active ? colors.ink : colors.moss}
-        style={[styles.chipText, active ? styles.chipTextActive : null]}
-      >
-        {label}
-      </AppText>
+      <Animated.View style={[styles.chip, activeStyle]}>
+        <AppText
+          variant="body"
+          color={active ? colors.ink : colors.moss}
+          style={[styles.chipText, active ? styles.chipTextActive : null]}
+        >
+          {label}
+        </AppText>
+      </Animated.View>
     </Pressable>
   );
 }
@@ -119,6 +158,7 @@ function AccountChip({
 }) {
   const connected = status === "connected";
   const attention = status === "error" || status === "connecting";
+  const activeStyle = useActiveChip(active);
   return (
     <Pressable
       accessibilityRole="button"
@@ -127,27 +167,25 @@ function AccountChip({
         status ? `${label}, ${accountStatusLabel(status)}` : label
       }
       onPress={onPress}
-      style={({ pressed }) => [
-        styles.accountChip,
-        active ? styles.accountChipActive : null,
-        pressed ? { opacity: 0.6 } : null,
-      ]}
+      style={({ pressed }) => (pressed ? styles.pressed : null)}
     >
-      {status ? (
-        <View
-          style={[
-            styles.dot,
-            connected
-              ? styles.dotOn
-              : attention
-                ? styles.dotAttention
-                : styles.dotOff,
-          ]}
-        />
-      ) : null}
-      <AppText variant="micro" color={active ? colors.ink : colors.moss}>
-        {label}
-      </AppText>
+      <Animated.View style={[styles.accountChip, activeStyle]}>
+        {status ? (
+          <View
+            style={[
+              styles.dot,
+              connected
+                ? styles.dotOn
+                : attention
+                  ? styles.dotAttention
+                  : styles.dotOff,
+            ]}
+          />
+        ) : null}
+        <AppText variant="micro" color={active ? colors.ink : colors.moss}>
+          {label}
+        </AppText>
+      </Animated.View>
     </Pressable>
   );
 }
@@ -168,10 +206,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.rule,
   },
-  chipActive: {
-    borderColor: colors.edge,
-    backgroundColor: colors.wash,
-  },
+  pressed: { opacity: 0.6 },
   chipText: { fontSize: 13, lineHeight: 18 },
   chipTextActive: { fontFamily: fonts.uiMedium },
   accounts: {
@@ -190,10 +225,6 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.rule,
     borderRadius: 14,
-  },
-  accountChipActive: {
-    borderColor: colors.edge,
-    backgroundColor: colors.wash,
   },
   dot: { width: 5, height: 5, borderRadius: 3, borderWidth: 1 },
   dotOn: { backgroundColor: colors.ink, borderColor: colors.ink },

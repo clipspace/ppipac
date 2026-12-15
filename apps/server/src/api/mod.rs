@@ -4,7 +4,9 @@
 //! handshake requires a bearer session token. `/internal/*` is authenticated
 //! with the shared bridge token and must never be exposed by a reverse proxy.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use axum::body::Body;
 use axum::extract::multipart::Multipart;
@@ -25,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
+use tokio::sync::Mutex as AsyncMutex;
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::trace::TraceLayer;
@@ -54,7 +57,6 @@ use crate::storage::{atomic_write_private, UserPaths, UserStorage};
 use crate::ws;
 
 const DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
-const INTERNAL_BODY_LIMIT: usize = 5 * 1024 * 1024;
 const CREDS_MAX_BYTES: usize = 2 * 1024 * 1024;
 const BRIDGE_READ_LIMIT: u32 = 200;
 /// Bootstrap is the first chat-list page; clients use `/chats` for more.
@@ -88,6 +90,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route(
             "/notify/avatar/{user_id}/{chat_id}/{token}",
             get(notify_chat_avatar),
+        )
+        .route(
+            "/notify/sender/{user_id}/{chat_id}/{sender}/{token}",
+            get(notify_sender_avatar),
         )
         .route(
             "/notify/media/{user_id}/{media_id}/{token}",
@@ -197,7 +203,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/whatsapp/logout", post(logout_whatsapp))
         .route("/whatsapp/contacts", get(whatsapp_contacts));
 
-    let internal = Router::new()
+    let bridge_internal = Router::new()
         .route("/bridge/events", post(bridge_events))
         .route(
             "/users/{user_id}/whatsapp/creds",
@@ -221,7 +227,21 @@ pub fn router(state: Arc<AppState>) -> Router {
             state.clone(),
             require_bridge_token,
         ))
-        .layer(DefaultBodyLimit::max(INTERNAL_BODY_LIMIT));
+        .layer(DefaultBodyLimit::max(
+            state.config.internal_max_upload_bytes,
+        ));
+
+    // Local agents post questions into Jachym's inbox with their own token, so
+    // this route must not sit behind the bridge token.
+    let agent_internal = Router::new()
+        .route("/agent/notify", post(agent_notify))
+        .layer(Extension(Arc::new(AgentNotifyState::default())))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_agent_token,
+        ));
+
+    let internal = bridge_internal.merge(agent_internal);
 
     Router::new()
         .nest("/api/v1", public)
@@ -741,6 +761,258 @@ async fn require_bridge_token(
     Ok(next.run(request).await)
 }
 
+/// True when the listener itself can only be reached over loopback.
+fn is_loopback_bind(bind_addr: &str) -> bool {
+    bind_addr.eq_ignore_ascii_case("localhost")
+        || bind_addr
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|addr| addr.is_loopback())
+}
+
+/// Auth for the local agent-notify CLI.
+///
+/// The token is separate from every bridge token, and the route is refused
+/// from a non-loopback peer whenever the server listens beyond loopback. With
+/// a loopback bind the socket already guarantees the peer, which is also why
+/// no `ConnectInfo` plumbing is required for the normal deployment.
+async fn require_agent_token(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+    next: Next,
+) -> Result<Response, AppError> {
+    if !is_loopback_bind(&state.config.bind_addr) {
+        let peer = request
+            .extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|info| info.0);
+        if !peer.is_some_and(|addr| addr.ip().is_loopback()) {
+            return Err(AppError::forbidden(
+                "agent notify is only reachable from loopback",
+            ));
+        }
+    }
+    let provided = request
+        .headers()
+        .get("x-agent-token")
+        .or_else(|| request.headers().get(AUTHORIZATION))
+        .and_then(|value| value.to_str().ok())
+        .map_or("", |value| value.strip_prefix("Bearer ").unwrap_or(value));
+    if !bridge_token_matches(&state.config.agent_token, provided) {
+        return Err(AppError::unauthorized("invalid agent token"));
+    }
+    Ok(next.run(request).await)
+}
+
+/// Spam control for the agent notify route, one bucket per target account.
+#[derive(Debug, Default)]
+struct AgentNotifyState {
+    targets: Mutex<HashMap<Uuid, Arc<AsyncMutex<AgentTargetState>>>>,
+}
+
+#[derive(Debug)]
+struct AgentTargetState {
+    tokens: f64,
+    last_refill: Option<Instant>,
+    /// `sha256(text)` -> `(when, chat id, message id)` for the 10-minute dedupe.
+    recent: HashMap<[u8; 32], (Instant, Uuid, Uuid)>,
+}
+
+impl Default for AgentTargetState {
+    fn default() -> Self {
+        Self {
+            tokens: AGENT_BURST,
+            last_refill: None,
+            recent: HashMap::new(),
+        }
+    }
+}
+
+/// Burst of 5, then one more request every 5 seconds.
+const AGENT_BURST: f64 = 5.0;
+const AGENT_REFILL_SECS: f64 = 5.0;
+/// Identical text inside this window is answered with the first delivery.
+const AGENT_DEDUPE: std::time::Duration = std::time::Duration::from_secs(600);
+const AGENT_MAX_TEXT_CHARS: usize = 10_000;
+const AGENT_MAX_KEY_CHARS: usize = 200;
+
+fn take_agent_token(gate: &mut AgentTargetState, at: Instant) -> bool {
+    let last = gate.last_refill.unwrap_or(at);
+    let elapsed = at.saturating_duration_since(last).as_secs_f64();
+    gate.tokens = (gate.tokens + elapsed / AGENT_REFILL_SECS).min(AGENT_BURST);
+    gate.last_refill = Some(at);
+    if gate.tokens >= 1.0 {
+        gate.tokens -= 1.0;
+        true
+    } else {
+        false
+    }
+}
+
+/// Pick the account an agent notification goes to.
+///
+/// clip pal is the sender, never a target, so the reserved seat is filtered
+/// out before the "only account" default is decided.
+async fn resolve_agent_target(state: &AppState, requested: Option<&str>) -> Result<User, AppError> {
+    let humans: Vec<User> = state
+        .db
+        .list_users()
+        .await?
+        .into_iter()
+        .filter(|user| !crate::assistant::is_reserved(&user.username))
+        .collect();
+    if let Some(requested) = requested.map(str::trim).filter(|name| !name.is_empty()) {
+        if crate::assistant::is_reserved(requested) {
+            return Err(AppError::bad_request(
+                "clip pal cannot be a notification target",
+            ));
+        }
+        return humans
+            .into_iter()
+            .find(|user| user.username == requested)
+            .ok_or_else(|| AppError::not_found("no such user on this instance"));
+    }
+    match humans.as_slice() {
+        [only] => Ok(only.clone()),
+        [] => Err(AppError::not_found("no user to notify")),
+        _ => Err(AppError::bad_request(
+            "user is required when the instance has more than one account",
+        )),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct AgentNotifyInput {
+    /// Target username; may be omitted when exactly one human account exists.
+    #[serde(default)]
+    user: Option<String>,
+    text: String,
+    /// Makes a retry return the first delivery instead of posting again.
+    #[serde(default)]
+    idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct AgentNotifyResponse {
+    /// False when the target's vault was locked and the copy was queued.
+    delivered: bool,
+    chat_id: Uuid,
+    message_id: Uuid,
+}
+
+/// `POST /internal/agent/notify`: an agent's question lands in the target's
+/// inbox as a DM from clip pal, with the usual push notification.
+async fn agent_notify(
+    State(state): State<Arc<AppState>>,
+    Extension(limits): Extension<Arc<AgentNotifyState>>,
+    Json(input): Json<AgentNotifyInput>,
+) -> Result<Json<AgentNotifyResponse>, AppError> {
+    let text = input.text.trim();
+    if text.is_empty() {
+        return Err(AppError::bad_request("text cannot be empty"));
+    }
+    if text.chars().count() > AGENT_MAX_TEXT_CHARS {
+        return Err(AppError::bad_request("text is too long"));
+    }
+    let idempotency_key = input
+        .idempotency_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty());
+    if idempotency_key.is_some_and(|key| key.chars().count() > AGENT_MAX_KEY_CHARS) {
+        return Err(AppError::bad_request("idempotency_key is too long"));
+    }
+
+    let target = resolve_agent_target(&state, input.user.as_deref()).await?;
+    let assistant = crate::assistant::ensure_user(&state).await?;
+
+    // One lock per target serialises concurrent retries, so two identical
+    // requests cannot both pass the dedupe and double-notify.
+    let gate = {
+        let mut targets = limits.targets.lock().expect("agent notify lock");
+        Arc::clone(targets.entry(target.id).or_default())
+    };
+    let mut gate = gate.lock().await;
+
+    let text_hash = crypto::sha256(text.as_bytes());
+    let at = Instant::now();
+    gate.recent
+        .retain(|_, (when, _, _)| at.duration_since(*when) < AGENT_DEDUPE);
+    if let Some((_, chat_id, message_id)) = gate.recent.get(&text_hash) {
+        return Ok(Json(AgentNotifyResponse {
+            delivered: true,
+            chat_id: *chat_id,
+            message_id: *message_id,
+        }));
+    }
+    if !take_agent_token(&mut gate, at) {
+        return Err(AppError::too_many_requests(
+            "agent notify is rate limited; retry in a few seconds",
+        ));
+    }
+
+    let chat = crate::local::ensure_dm(&state, &assistant, &target, &target.username).await?;
+    let storage = state.storage_for(&assistant).await?;
+    let remote_id = idempotency_key.map(|key| format!("ppipac:agent:{key}"));
+    if let Some(remote_id) = remote_id.as_deref() {
+        if let Some(existing) = storage
+            .find_message_by_remote_id(chat.id, remote_id)
+            .await?
+        {
+            gate.recent.insert(text_hash, (at, chat.id, existing.id));
+            return Ok(Json(AgentNotifyResponse {
+                delivered: true,
+                chat_id: chat.id,
+                message_id: existing.id,
+            }));
+        }
+    }
+
+    let message = storage
+        .insert_message(NewMessage {
+            id: None,
+            chat_id: chat.id,
+            remote_id,
+            sender_id: Some(assistant.id.to_string()),
+            sender_name: Some(crate::assistant::TITLE.to_owned()),
+            direction: Direction::Outgoing,
+            kind: MessageKind::Text,
+            text: Some(text.to_owned()),
+            media_id: None,
+            timestamp: now(),
+            view_once: false,
+            reply_to: None,
+            status: DeliveryStatus::Sent,
+            raw_metadata: None,
+            poll: None,
+            thread_id: None,
+            source: Source::Whatsapp,
+            account_id: None,
+        })
+        .await?;
+
+    let delivered = state.storage_for(&target).await.is_ok();
+    if let Err(error) = crate::local::deliver_local_message_as(
+        &state,
+        &assistant,
+        crate::assistant::TITLE,
+        &chat,
+        &message,
+    )
+    .await
+    {
+        tracing::debug!(
+            code = error.code(),
+            "could not fan out an agent notification"
+        );
+    }
+    gate.recent.insert(text_hash, (at, chat.id, message.id));
+    Ok(Json(AgentNotifyResponse {
+        delivered,
+        chat_id: chat.id,
+        message_id: message.id,
+    }))
+}
+
 /* ------------------------------------------------------------------------- */
 /* System and auth                                                           */
 /* ------------------------------------------------------------------------- */
@@ -914,6 +1186,21 @@ fn media_body(kind: MediaKind) -> &'static str {
     }
 }
 
+/// The message line on its own, without the `Sender: ` prefix: what a
+/// `MessagingStyle` bubble shows under the sender's name.
+fn notification_content(text: Option<&str>, media: Option<&MediaRef>) -> String {
+    if let Some(value) = text.filter(|value| !value.trim().is_empty()) {
+        // A mention whose name was not known at ingest must never reach the
+        // shade as a fifteen-digit wall.
+        let readable = crate::mentions::shorten_unresolved(value);
+        crate::notify::preview(Some(&readable))
+    } else if let Some(media) = media {
+        media_body(media.kind).to_owned()
+    } else {
+        "New message".to_owned()
+    }
+}
+
 /// Title/body shared by live and locked-vault notifications.
 ///
 /// Beeper-shaped: the conversation name is the title and the sender lives in
@@ -932,16 +1219,7 @@ fn notification_text(
     } else {
         conversation.to_owned()
     };
-    let content = if let Some(value) = text.filter(|value| !value.trim().is_empty()) {
-        // A mention whose name was not known at ingest must never reach the
-        // shade as a fifteen-digit wall.
-        let readable = crate::mentions::shorten_unresolved(value);
-        crate::notify::preview(Some(&readable))
-    } else if let Some(media) = media {
-        media_body(media.kind).to_owned()
-    } else {
-        "New message".to_owned()
-    };
+    let content = notification_content(text, media);
     let body = match sender {
         Some(name) if !name.eq_ignore_ascii_case(&title) => format!("{name}: {content}"),
         _ => content,
@@ -955,22 +1233,22 @@ pub(crate) async fn notify_incoming(
     state: &AppState,
     user: &User,
     chat_id: Uuid,
-    message_id: Uuid,
+    message: &Message,
     chat_title: &str,
     sender_name: Option<&str>,
-    text: Option<&str>,
-    media: Option<&MediaRef>,
 ) {
     // Muted chats stay silent, and this happens before either transport is
     // touched so ntfy and FCM are suppressed together. `notifications.mode` is
     // a separate account-wide switch and is still honoured in `deliver_push`.
+    let mut chat: Option<Chat> = None;
     match state.storage_for(user).await {
         Ok(storage) => match storage.get_chat(chat_id).await {
-            Ok(Some(chat)) if chat.is_muted() => {
+            Ok(Some(found)) if found.is_muted() => {
                 tracing::debug!(%chat_id, "muted chat: notification suppressed");
                 return;
             }
-            Ok(_) => {}
+            Ok(Some(found)) => chat = Some(found),
+            Ok(None) => {}
             Err(error) => {
                 tracing::debug!(code = error.code(), "could not read chat to check mute");
             }
@@ -979,21 +1257,86 @@ pub(crate) async fn notify_incoming(
             tracing::debug!(code = error.code(), "could not open storage to check mute");
         }
     }
+    let text = message.text.as_deref();
+    let media = message.media.as_ref();
     let (title, body) = notification_text(chat_title, sender_name, text, media);
+    let content = notification_content(text, media);
     let avatar = notification_avatar_url(state, user, chat_id);
     let picture = media.and_then(|media| notification_picture_url(state, user, media));
+    // Only a WhatsApp chat has a bridge that can answer for a participant's
+    // photo; a ppipac-to-ppipac sender id is a local UUID with no image route.
+    let sender_avatar = match (&chat, message.sender_id.as_str()) {
+        (Some(chat), sender) if chat.source == Source::Whatsapp && !sender.is_empty() => {
+            notification_sender_avatar_url(state, user, chat_id, sender)
+        }
+        _ => None,
+    };
     deliver_push(
         state,
         user,
         Some(chat_id),
-        Some(message_id),
+        Some(message.id),
         title,
         body,
         text,
         avatar,
         picture,
+        BannerMeta {
+            text: Some(content),
+            sender_name: sender_name.map(str::to_owned),
+            sender_id: Some(message.sender_id.clone()),
+            kind: Some(message.kind.as_str().to_owned()),
+            timestamp: Some(message.timestamp.timestamp_millis().to_string()),
+            sender_avatar,
+        },
     )
     .await;
+}
+
+/// Wake the phone for a local copy that has to wait for a locked vault.
+///
+/// Mirrors [`queue_locked_event`]: the text is readable in the envelope, but
+/// no chat or message ids are sent because the signed routes resolve through
+/// storage that is not open. The queued copy is replayed with notifications
+/// off after unlock, so this is the only banner for it.
+pub(crate) async fn notify_locked_local(
+    state: &AppState,
+    user: &User,
+    pending: &crate::local::PendingLocal,
+) {
+    let (title, body) = locked_local_notification(pending);
+    let content = notification_content(pending.text.as_deref(), None);
+    deliver_push(
+        state,
+        user,
+        None,
+        None,
+        title,
+        body,
+        pending.text.as_deref(),
+        None,
+        None,
+        BannerMeta {
+            text: Some(content),
+            sender_name: Some(pending.sender_name.clone()),
+            sender_id: Some(pending.sender_id.to_string()),
+            kind: Some(pending.kind.as_str().to_owned()),
+            timestamp: Some(pending.timestamp.timestamp_millis().to_string()),
+            sender_avatar: None,
+        },
+    )
+    .await;
+}
+
+/// Title/body selection for [`notify_locked_local`], split out so it can be
+/// tested without a push transport.
+fn locked_local_notification(pending: &crate::local::PendingLocal) -> (String, String) {
+    notification_text(
+        &pending.chat_title,
+        Some(&pending.sender_name),
+        pending.text.as_deref(),
+        None,
+    )
 }
 
 /// A message that arrived while the vault was locked: park it for replay and
@@ -1063,6 +1406,7 @@ async fn queue_locked_event(
             text.as_deref(),
             media.as_ref(),
         );
+        let content = notification_content(text.as_deref(), media.as_ref());
         // No chat or message ids while the vault is locked, and no picture:
         // the signed media route resolves through storage that is not open.
         deliver_push(
@@ -1075,6 +1419,14 @@ async fn queue_locked_event(
             text.as_deref(),
             None,
             None,
+            BannerMeta {
+                text: Some(content),
+                sender_name,
+                sender_id: event.message.sender_remote_id.clone(),
+                kind: Some(event.message.kind.as_str().to_owned()),
+                timestamp: Some(timestamp_ms.to_string()),
+                sender_avatar: None,
+            },
         )
         .await;
     }
@@ -1133,8 +1485,21 @@ pub(crate) async fn flush_pending_bridge(state: &AppState, user: &User) {
     }
 }
 
+/// Message fields the phone needs for a `MessagingStyle` banner, owned so the
+/// delivery task can outlive the request that produced them.
+#[derive(Debug, Default)]
+struct BannerMeta {
+    text: Option<String>,
+    sender_name: Option<String>,
+    sender_id: Option<String>,
+    kind: Option<String>,
+    timestamp: Option<String>,
+    sender_avatar: Option<String>,
+}
+
 /// One notification to ntfy and every registered phone, after
 /// `notifications.mode` says the account wants it.
+#[allow(clippy::too_many_arguments)]
 async fn deliver_push(
     state: &AppState,
     user: &User,
@@ -1145,6 +1510,7 @@ async fn deliver_push(
     text: Option<&str>,
     avatar: Option<String>,
     picture: Option<String>,
+    meta: BannerMeta,
 ) {
     let ntfy = state.config.ntfy_topic.is_some();
     let fcm = state.fcm.as_ref();
@@ -1204,6 +1570,14 @@ async fn deliver_push(
             message_id: message.as_deref(),
             avatar: avatar.as_deref(),
             picture: picture.as_deref(),
+            text: meta.text.as_deref(),
+            sender: crate::push::Sender {
+                name: meta.sender_name.as_deref(),
+                id: meta.sender_id.as_deref(),
+                kind: meta.kind.as_deref(),
+                timestamp: meta.timestamp.as_deref(),
+                avatar: meta.sender_avatar.as_deref(),
+            },
         };
         for token in tokens {
             match fcm.send(&token, &banner).await {
@@ -2176,6 +2550,34 @@ async fn delete_message(
             "this source does not support deleting for everyone",
         ));
     }
+    if message.deleted {
+        if for_everyone {
+            // Already a tombstone: re-deleting it for everyone would touch
+            // the network copy again for nothing.
+            return Err(AppError::conflict("message is already deleted"));
+        }
+        // "Delete for me" on a tombstone hides it: the row keeps its delete
+        // metadata for everyone, and every listing filters the hidden marker.
+        let mut hidden = storage.mark_hidden(id).await?;
+        state.search.set_deleted(session.user.id, id, true).await;
+        let deleted_at = hidden.deleted_at;
+        hidden.text = None;
+        hidden.media = None;
+        state.ws.broadcast(
+            session.user.id,
+            json!({
+                "type": "message.deleted",
+                "data": {
+                    "message_id": hidden.id,
+                    "chat_id": hidden.chat_id,
+                    "deleted_at": deleted_at,
+                    "deleted_reason": "hidden_locally",
+                }
+            }),
+        );
+        broadcast_chat(&state, &storage, session.user.id, chat).await?;
+        return Ok(Json(hidden));
+    }
     let local = crate::local::is_local_chat(&chat);
     if !local && for_everyone && message.direction == Direction::Outgoing {
         if let (Some(remote_id), Some(message_remote_id)) =
@@ -2460,7 +2862,7 @@ async fn start_account_bridge(
     {
         Ok(status) => refresh_account_status(state, user.id, account, &status).await,
         Err(error) => {
-            let kind = match error {
+            let kind = match &error {
                 crate::bridge::BridgeError::Config(_) => "config",
                 crate::bridge::BridgeError::Transport(_) => "transport",
                 crate::bridge::BridgeError::Status { .. } => "status",
@@ -2474,7 +2876,7 @@ async fn start_account_bridge(
                     account.id,
                     BridgeAccountUpdate {
                         status: Some(AccountStatus::Error),
-                        last_error: Some(Some("bridge unavailable".to_owned())),
+                        last_error: Some(Some(bridge_start_error_detail(account.source, &error))),
                         ..BridgeAccountUpdate::default()
                     },
                 )
@@ -2483,6 +2885,45 @@ async fn start_account_bridge(
             Ok(updated)
         }
     }
+}
+
+/// Longest bridge message kept in `last_error`; the column feeds the account
+/// row, so a stack trace or an HTML error page must not land there whole.
+const BRIDGE_ERROR_DETAIL_MAX: usize = 300;
+
+/// One-line reason for a failed bridge start, prefixed with the source so a
+/// multi-account list stays readable. The bridge writes credential-free
+/// messages; anything longer than `BRIDGE_ERROR_DETAIL_MAX` is truncated.
+fn bridge_start_error_detail(source: Source, error: &crate::bridge::BridgeError) -> String {
+    use crate::bridge::BridgeError;
+    let detail = match error {
+        BridgeError::Config(_) => "bridge configuration is invalid".to_owned(),
+        BridgeError::Transport(_) => "bridge unavailable".to_owned(),
+        BridgeError::Status { status } => format!("bridge returned HTTP {status}"),
+        BridgeError::Rejected {
+            status,
+            code,
+            message,
+        } => message
+            .clone()
+            .filter(|message| !message.trim().is_empty())
+            .or_else(|| code.clone())
+            .unwrap_or_else(|| format!("bridge returned HTTP {status}")),
+    };
+    format!("{}: {}", source.label(), one_line_detail(&detail))
+}
+
+/// Collapse a bridge message to one line and cap it at
+/// `BRIDGE_ERROR_DETAIL_MAX`, so a stack trace or a wrapped HTML error page
+/// cannot bloat the `last_error` column.
+fn one_line_detail(detail: &str) -> String {
+    let one_line = detail.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.chars().count() <= BRIDGE_ERROR_DETAIL_MAX {
+        return one_line;
+    }
+    let mut truncated: String = one_line.chars().take(BRIDGE_ERROR_DETAIL_MAX - 3).collect();
+    truncated.push_str("...");
+    truncated
 }
 
 /// Reconnect a user's bridge accounts when their vault opens. Beeper-style user
@@ -2751,6 +3192,29 @@ async fn run_account_login(
         persist_login_credentials(&storage, &account, result.credentials.as_ref())?;
         let updated = start_account_bridge(state, user, &account).await?;
         broadcast_account(state, user.id, &updated);
+    } else if result.state == "error" {
+        // A refused sign-in is terminal: leaving the row `connecting` keeps
+        // Reconnect disabled and makes resume restarts and the account list
+        // lie about a sign-in that will never finish on its own.
+        let detail = result.detail.trim();
+        let detail = if detail.is_empty() {
+            "the bridge could not sign in"
+        } else {
+            detail
+        };
+        let updated = state
+            .db
+            .update_bridge_account(
+                user.id,
+                account.id,
+                BridgeAccountUpdate {
+                    status: Some(AccountStatus::Error),
+                    last_error: Some(Some(one_line_detail(detail))),
+                    ..BridgeAccountUpdate::default()
+                },
+            )
+            .await?;
+        broadcast_account(state, user.id, &updated);
     }
 
     Ok(Json(AccountLoginResponse {
@@ -2862,14 +3326,12 @@ async fn account_login_qr_status(
 
 fn login_bridge_error(error: crate::bridge::BridgeError) -> AppError {
     match error {
-        crate::bridge::BridgeError::Rejected { status: _, code }
-            if code.as_deref() == Some("login_not_supported") =>
-        {
-            AppError::conflict_code(
-                "login_not_supported",
-                "this source has no interactive login",
-            )
-        }
+        crate::bridge::BridgeError::Rejected {
+            status: _, code, ..
+        } if code.as_deref() == Some("login_not_supported") => AppError::conflict_code(
+            "login_not_supported",
+            "this source has no interactive login",
+        ),
         crate::bridge::BridgeError::Rejected { status: 423, .. }
         | crate::bridge::BridgeError::Status { status: 423 } => {
             AppError::locked("the bridge session is locked")
@@ -4940,10 +5402,56 @@ async fn notify_chat_avatar(
     ))
 }
 
+/// The sender's photo behind a notification banner.
+///
+/// Same contract as [`notify_chat_avatar`]: no session, an HMAC over the user,
+/// the conversation and the sender, and a 404 whenever the vault is locked or
+/// the photo is unavailable. The sender id is hex-encoded because a JID is not
+/// guaranteed to be a safe path segment.
+async fn notify_sender_avatar(
+    State(state): State<Arc<AppState>>,
+    Path((user_id, chat_id, sender, token)): Path<(Uuid, Uuid, String, String)>,
+) -> Result<Response, AppError> {
+    let unavailable = || AppError::not_found("avatar not available");
+    let sender = hex_decode(&sender).ok_or_else(unavailable)?;
+    let expected = notification_sender_token(&state.config.bridge_token, user_id, chat_id, &sender);
+    if token.len() != expected.len() || !bool::from(token.as_bytes().ct_eq(expected.as_bytes())) {
+        return Err(unavailable());
+    }
+    let user = state
+        .db
+        .find_user_by_id(user_id)
+        .await?
+        .ok_or_else(unavailable)?;
+    let storage = state.storage_for(&user).await?;
+    let chat = storage.get_chat(chat_id).await?.ok_or_else(unavailable)?;
+    Ok(avatar_response(
+        resolve_sender_avatar(&state, &user, &storage, &chat, &sender).await?,
+    ))
+}
+
 /// 24 hex characters (96 bits) of an HMAC over both ids: long enough that a
 /// stranger cannot walk the space, short enough to keep the notification small.
 fn notification_avatar_token(secret: &str, user_id: Uuid, chat_id: Uuid) -> String {
     notification_token(secret, b"ppipac-notify-avatar-v1", user_id, chat_id)
+}
+
+/// The same scheme for one sender, bound to the conversation it was minted
+/// for so a token cannot be replayed in another chat.
+fn notification_sender_token(secret: &str, user_id: Uuid, chat_id: Uuid, sender: &str) -> String {
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(secret.as_bytes())
+        .expect("HMAC accepts a key of any length");
+    mac.update(b"ppipac-notify-sender-v1");
+    mac.update(user_id.as_bytes());
+    mac.update(chat_id.as_bytes());
+    mac.update(sender.as_bytes());
+    let digest = mac.finalize().into_bytes();
+    let mut token = String::with_capacity(24);
+    for byte in &digest[..12] {
+        use std::fmt::Write as _;
+        let _ = write!(token, "{byte:02x}");
+    }
+    token
 }
 
 /// The same scheme for one message image, domain-separated from the chat
@@ -4979,6 +5487,46 @@ fn notification_avatar_url(state: &AppState, user: &User, chat_id: Uuid) -> Opti
         "{base}/api/v1/notify/avatar/{}/{chat_id}/{token}",
         user.id
     ))
+}
+
+/// The sender's photo for a push banner, when a chat and a sender are known.
+fn notification_sender_avatar_url(
+    state: &AppState,
+    user: &User,
+    chat_id: Uuid,
+    sender: &str,
+) -> Option<String> {
+    let base = state.config.public_url.trim_end_matches('/');
+    if base.is_empty() {
+        return None;
+    }
+    let token = notification_sender_token(&state.config.bridge_token, user.id, chat_id, sender);
+    Some(format!(
+        "{base}/api/v1/notify/sender/{}/{chat_id}/{}/{token}",
+        user.id,
+        hex_encode(sender)
+    ))
+}
+
+/// Hex keeps a network sender id (a JID, a LID, ...) inside one path segment.
+fn hex_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() * 2);
+    for byte in value.as_bytes() {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn hex_decode(value: &str) -> Option<String> {
+    if value.len() % 2 != 0 || !value.is_ascii() {
+        return None;
+    }
+    let bytes = (0..value.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&value[index..index + 2], 16).ok())
+        .collect::<Option<Vec<_>>>()?;
+    String::from_utf8(bytes).ok()
 }
 
 /// The thumbnail a push banner can show for this message, when that is safe to
@@ -5071,23 +5619,36 @@ async fn sender_avatar(
         .get_chat(id)
         .await?
         .ok_or_else(|| AppError::not_found("chat not found"))?;
+    Ok(avatar_response(
+        resolve_sender_avatar(&state, &session.user, &storage, &chat, &sender).await?,
+    ))
+}
+
+/// The bytes behind [`sender_avatar`], cached on disk like the chat photo.
+async fn resolve_sender_avatar(
+    state: &Arc<AppState>,
+    user: &User,
+    storage: &UserStorage,
+    chat: &Chat,
+    sender: &str,
+) -> Result<Vec<u8>, AppError> {
     if chat.source != Source::Whatsapp {
         return Err(AppError::not_found("avatar not available"));
     }
-    if let Some(bytes) = storage.cached_sender_avatar(&sender) {
-        return Ok(avatar_response(bytes));
+    if let Some(bytes) = storage.cached_sender_avatar(sender) {
+        return Ok(bytes);
     }
-    if storage.sender_avatar_known_missing(&sender) {
+    if storage.sender_avatar_known_missing(sender) {
         return Err(AppError::not_found("avatar not available"));
     }
     let url = match state
         .bridge_for(chat.source)
-        .profile_picture(session.user.id, &sender)
+        .profile_picture(user.id, sender)
         .await
     {
         Ok(Some(url)) => url,
         Ok(None) => {
-            storage.mark_sender_avatar_missing(&sender);
+            storage.mark_sender_avatar_missing(sender);
             return Err(AppError::not_found("avatar not available"));
         }
         Err(error) => {
@@ -5097,13 +5658,13 @@ async fn sender_avatar(
     };
     let client = avatar_client()?;
     let Some(bytes) = download_avatar(&client, vec![url]).await else {
-        storage.mark_sender_avatar_missing(&sender);
+        storage.mark_sender_avatar_missing(sender);
         return Err(AppError::not_found("avatar not available"));
     };
-    if let Err(error) = storage.store_sender_avatar(&sender, &bytes) {
+    if let Err(error) = storage.store_sender_avatar(sender, &bytes) {
         tracing::debug!(%error, "could not cache the sender avatar");
     }
-    Ok(avatar_response(bytes.to_vec()))
+    Ok(bytes.to_vec())
 }
 
 /* ------------------------------------------------------------------------- */
@@ -5297,8 +5858,48 @@ async fn parse_upload(mut multipart: Multipart) -> Result<UploadParts, AppError>
     Ok(parts)
 }
 
+/// MIME types that are dangerous to serve back even as a document.
+///
+/// `bytes_response` serves `image/*` inline, and SVG is the one image format a
+/// browser executes script in. Everything else is either a plain download
+/// (`content-disposition: attachment`) or a non-scriptable media type.
+fn is_unsafe_inline_mime(mime: &str) -> bool {
+    mime.starts_with("image/svg")
+}
+
 fn resolve_kind(parts: &mut UploadParts) -> Result<MediaKind, AppError> {
+    resolve_kind_with(parts, false)
+}
+
+/// Kind resolution for the internal bridge route.
+///
+/// WhatsApp documents carry whatever MIME the sender's file had: docx, zip,
+/// apk, or even `image/jpeg` when a photo was sent "as document". The stanza
+/// type already says document, so the MIME is metadata, not a reason to reject
+/// the archive.
+fn resolve_kind_internal(parts: &mut UploadParts) -> Result<MediaKind, AppError> {
+    resolve_kind_with(parts, true)
+}
+
+fn resolve_kind_with(
+    parts: &mut UploadParts,
+    allow_any_document: bool,
+) -> Result<MediaKind, AppError> {
     let mime = parts.mime_type.trim().to_ascii_lowercase();
+    let requested_kind = parts.kind.as_deref().map(str::trim);
+    if allow_any_document && requested_kind == Some("document") {
+        if is_unsafe_inline_mime(&mime) {
+            return Err(AppError::bad_request(
+                "svg documents are not accepted; they can run script when served",
+            ));
+        }
+        parts.mime_type = if mime.is_empty() {
+            "application/octet-stream".to_owned()
+        } else {
+            mime
+        };
+        return Ok(MediaKind::Document);
+    }
     let (kind, mime) = match mime.as_str() {
         "image/jpeg" | "image/png" | "image/gif" => {
             let sniffed = crate::storage::sniff_image_mime(&parts.bytes)
@@ -5322,6 +5923,21 @@ fn resolve_kind(parts: &mut UploadParts) -> Result<MediaKind, AppError> {
         "audio/mpeg" | "audio/ogg" | "audio/opus" | "audio/wav" | "audio/webm"
         | "audio/mp4" | "audio/x-m4a" | "audio/aac" => (MediaKind::Audio, mime),
         "application/pdf" | "text/plain" => (MediaKind::Document, mime),
+        _ if allow_any_document => {
+            if is_unsafe_inline_mime(&mime) {
+                return Err(AppError::bad_request(
+                    "svg documents are not accepted; they can run script when served",
+                ));
+            }
+            (
+                MediaKind::Document,
+                if mime.is_empty() {
+                    "application/octet-stream".to_owned()
+                } else {
+                    mime
+                },
+            )
+        }
         _ => {
             return Err(AppError::bad_request(
                 "unsupported media type; allowed: jpeg/png/gif/webp, mp4/webm/mov, mp3/ogg/opus/wav/m4a/aac, pdf, text",
@@ -6652,17 +7268,7 @@ async fn handle_bridge_message(
             .as_ref()
             .and_then(|value| value.get("sender_name"))
             .and_then(Value::as_str);
-        notify_incoming(
-            state,
-            user,
-            chat.id,
-            message.id,
-            &chat.title,
-            sender_name,
-            message.text.as_deref(),
-            message.media.as_ref(),
-        )
-        .await;
+        notify_incoming(state, user, chat.id, &message, &chat.title, sender_name).await;
     }
     Ok(())
 }
@@ -7126,7 +7732,7 @@ async fn internal_upload_media(
     let user = internal_user(&state, user_id).await?;
     let storage = state.storage_for(&user).await?;
     let mut parts = parse_upload(multipart).await?;
-    let kind = resolve_kind(&mut parts)?;
+    let kind = resolve_kind_internal(&mut parts)?;
     let media = storage
         .insert_media(
             NewMedia {
@@ -7236,7 +7842,7 @@ async fn internal_account_upload_media(
     let user = internal_user(&state, user_id).await?;
     let storage = state.storage_for(&user).await?;
     let mut parts = parse_upload(multipart).await?;
-    let kind = resolve_kind(&mut parts)?;
+    let kind = resolve_kind_internal(&mut parts)?;
     let media = storage
         .insert_media(
             NewMedia {
@@ -7687,6 +8293,74 @@ mod tests {
         assert!(url.contains(&sig), "{url}");
     }
 
+    #[tokio::test]
+    async fn a_sender_notification_avatar_is_bound_to_the_conversation() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "sender-notified").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Team").await;
+        let sender = "15550001111@s.whatsapp.net";
+        storage
+            .store_sender_avatar(sender, &tiny_png())
+            .expect("sender avatar");
+
+        let sig =
+            notification_sender_token(&server.state.config.bridge_token, user.id, chat.id, sender);
+        let uri = format!(
+            "/api/v1/notify/sender/{}/{}/{}/{sig}",
+            user.id,
+            chat.id,
+            hex_encode(sender)
+        );
+        let (status, headers, bytes) = server
+            .raw(
+                Request::builder()
+                    .uri(&uri)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get(CONTENT_TYPE).expect("content type"),
+            "image/jpeg"
+        );
+        assert_eq!(bytes, tiny_png());
+
+        // The token is bound to this sender and this chat.
+        let other_chat = seed_chat(&storage, "Other").await;
+        let wrong_chat = format!(
+            "/api/v1/notify/sender/{}/{}/{}/{sig}",
+            user.id,
+            other_chat.id,
+            hex_encode(sender)
+        );
+        let wrong_sender = format!(
+            "/api/v1/notify/sender/{}/{}/{}/{sig}",
+            user.id,
+            chat.id,
+            hex_encode("someone-else@s.whatsapp.net")
+        );
+        for uri in [wrong_chat, wrong_sender] {
+            let (status, _, _) = server
+                .raw(
+                    Request::builder()
+                        .uri(&uri)
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        }
+
+        // The URL the push carries is the same route, with the sender hexed.
+        let url =
+            notification_sender_avatar_url(&server.state, &user, chat.id, sender).expect("url");
+        assert!(url.starts_with(&server.state.config.public_url), "{url}");
+        assert!(url.contains(&sig), "{url}");
+        assert!(url.contains(&hex_encode(sender)), "{url}");
+    }
+
     fn plain_image() -> MediaRef {
         MediaRef {
             id: Uuid::nil(),
@@ -8070,6 +8744,34 @@ mod tests {
         format!("http://{addr}")
     }
 
+    /// Bridge stub whose account start fails with the structured envelope
+    /// bridge-chat sends for provider errors.
+    async fn mock_bridge_start_error(status: StatusCode, code: &str, message: &str) -> String {
+        let code = code.to_owned();
+        let message = message.to_owned();
+        let app = Router::new().route(
+            "/accounts/{id}/start",
+            post(move || {
+                let code = code.clone();
+                let message = message.clone();
+                async move {
+                    (
+                        status,
+                        Json(json!({"error": {"code": code, "message": message}})),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{addr}")
+    }
+
     /// Bridge stub that records mute requests, so the test can assert on the
     /// exact body ppipac sends.
     async fn mock_bridge_capturing_mute() -> (String, Arc<std::sync::Mutex<Vec<Value>>>) {
@@ -8356,16 +9058,21 @@ mod tests {
             .route(
                 "/accounts/{id}/login/start",
                 post(|Json(body): Json<Value>| async move {
-                    if body.get("source").and_then(Value::as_str) == Some("discord") {
-                        Json(json!({
+                    match body.get("source").and_then(Value::as_str) {
+                        // The real bridge gives up on Instagram's private API
+                        // with a terminal error, not another pending state.
+                        Some("instagram") => Json(json!({
+                            "state": "error",
+                            "detail": "Instagram refused the sign-in (HTTP 404)",
+                        })),
+                        Some("discord") => Json(json!({
                             "state": "code_sent",
                             "detail": "Discord wants your 6-digit 2FA code.",
-                        }))
-                    } else {
-                        Json(json!({
+                        })),
+                        _ => Json(json!({
                             "state": "code_sent",
                             "detail": "Telegram sent a code to +42…89",
-                        }))
+                        })),
                     }
                 }),
             )
@@ -8538,6 +9245,78 @@ mod tests {
             transcription_status: None,
         };
         assert!(resolve_kind(&mut parts).is_err());
+    }
+
+    #[test]
+    fn internal_uploads_accept_any_document_mime() {
+        // WhatsApp documents are whatever the sender attached: docx, zip, apk,
+        // or a photo sent "as document" with an image MIME.
+        for mime in [
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/zip",
+            "application/vnd.android.package-archive",
+            "application/octet-stream",
+            "image/jpeg",
+        ] {
+            let mut parts = UploadParts {
+                bytes: vec![0u8; 4],
+                file_name: Some("file.bin".to_owned()),
+                mime_type: mime.to_owned(),
+                kind: Some("document".to_owned()),
+                width: None,
+                height: None,
+                duration_ms: None,
+                view_once: false,
+                ephemeral: false,
+                expires_at: None,
+                waveform: None,
+                transcription: None,
+                transcription_status: None,
+            };
+            assert_eq!(
+                resolve_kind_internal(&mut parts).expect("document is accepted"),
+                MediaKind::Document,
+                "{mime}"
+            );
+            assert_eq!(parts.mime_type, mime);
+        }
+
+        // The public route keeps its narrow whitelist.
+        let mut parts = UploadParts {
+            bytes: vec![0u8; 4],
+            file_name: None,
+            mime_type: "application/zip".to_owned(),
+            kind: Some("document".to_owned()),
+            width: None,
+            height: None,
+            duration_ms: None,
+            view_once: false,
+            ephemeral: false,
+            expires_at: None,
+            waveform: None,
+            transcription: None,
+            transcription_status: None,
+        };
+        assert!(resolve_kind(&mut parts).is_err());
+
+        // SVG can run script when served inline, so even the internal route
+        // refuses it.
+        let mut parts = UploadParts {
+            bytes: b"<svg/>".to_vec(),
+            file_name: Some("x.svg".to_owned()),
+            mime_type: "image/svg+xml".to_owned(),
+            kind: Some("document".to_owned()),
+            width: None,
+            height: None,
+            duration_ms: None,
+            view_once: false,
+            ephemeral: false,
+            expires_at: None,
+            waveform: None,
+            transcription: None,
+            transcription_status: None,
+        };
+        assert!(resolve_kind_internal(&mut parts).is_err());
     }
 
     #[tokio::test]
@@ -9039,6 +9818,96 @@ mod tests {
         assert!(body["media"].is_null());
     }
 
+    /// A tombstone can be hidden for me, and that must not re-delete it for
+    /// everyone: the row keeps its delete metadata, while the list drops it.
+    #[tokio::test]
+    async fn hiding_a_tombstone_keeps_it_deleted_for_everyone() {
+        let bridge_url = mock_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "tombhide").await;
+        let chat_remote = "120363-tomb@s.whatsapp.net";
+        let (status, _body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-chat",
+                json!({"remote_id": chat_remote, "title": "Tombstones", "kind": "direct"}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "delete me twice"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let message_id = body["id"].as_str().expect("message id").to_owned();
+
+        let delete = |for_everyone: bool| {
+            let uri = if for_everyone {
+                format!("/api/v1/messages/{message_id}?for_everyone=true")
+            } else {
+                format!("/api/v1/messages/{message_id}")
+            };
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(uri)
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .expect("request")
+        };
+
+        // First delete leaves the tombstone in the list.
+        let (status, body) = server.json(delete(true)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["deleted"], true);
+        let (_, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(body["messages"].as_array().expect("messages").len(), 1);
+
+        // Deleting it for everyone again is refused.
+        let (status, _body) = server.json(delete(true)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        // Deleting it for me hides it from the list.
+        let (status, body) = server.json(delete(false)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["deleted"], true);
+        let (_, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert!(body["messages"].as_array().expect("messages").is_empty());
+
+        // The tombstone itself is untouched: the reveal still reports the
+        // original "deleted for everyone" reason.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{message_id}/reveal"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["deleted_reason"], "deleted_for_everyone");
+    }
+
     /// The bridge states the mute on every chat event. A future instant is a
     /// mute, a past one is not, and the timestamp is stored either way so the
     /// client can show when it lapses.
@@ -9328,6 +10197,326 @@ mod tests {
         let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
         assert_eq!(body["chats"][0]["muted"], false);
         assert!(body["chats"][0]["muted_until"].is_null());
+    }
+
+    fn agent_notify_request(body: &Value, token: Option<&str>) -> Request<Body> {
+        let mut request = json_request(Method::POST, "/internal/agent/notify", body, None);
+        if let Some(token) = token {
+            request.headers_mut().insert(
+                "x-agent-token",
+                HeaderValue::from_str(token).expect("token header"),
+            );
+        }
+        request
+    }
+
+    #[tokio::test]
+    async fn agent_notify_requires_its_own_token() {
+        let server = TestServer::new().await;
+        register_plain(&server, "agent1").await;
+        let body = json!({"text": "Question?"});
+
+        let (status, _) = server.json(agent_notify_request(&body, None)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = server
+            .json(agent_notify_request(&body, Some("wrong")))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // The bridge token is a different trust domain.
+        let (status, _) = server
+            .json(agent_notify_request(
+                &body,
+                Some(&server.state.config.bridge_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, response) = server
+            .json(agent_notify_request(
+                &body,
+                Some(&server.state.config.agent_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(response["delivered"], true);
+    }
+
+    #[tokio::test]
+    async fn agent_notify_lands_as_a_clip_pal_dm() {
+        let server = TestServer::new().await;
+        let (token, _user) = register_plain(&server, "agent2").await;
+        let (status, response) = server
+            .json(agent_notify_request(
+                &json!({"user": "agent2", "text": "Deploy now?"}),
+                Some(&server.state.config.agent_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+
+        // The human's inbox: one DM titled after clip pal, with the question.
+        let (_, chats) = server.json(get_request("/api/v1/chats", &token)).await;
+        let chat = chats["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|chat| chat["title"] == "clip pal" && chat["kind"] == "direct")
+            .unwrap_or_else(|| panic!("clip pal dm missing from {chats}"));
+        assert_eq!(chat["title"], "clip pal");
+        let chat_id = chat["id"].as_str().expect("chat id");
+        let (_, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        let message = &page["messages"][0];
+        assert_eq!(message["text"], "Deploy now?");
+        assert_eq!(message["sender_name"], "clip pal");
+        assert_eq!(message["direction"], "incoming");
+
+        // clip pal's own copy is outgoing, so the DM is not one-sided.
+        let assistant = crate::assistant::ensure_user(&server.state)
+            .await
+            .expect("assistant");
+        let storage = server.state.storage_for(&assistant).await.expect("storage");
+        let source = storage
+            .get_message(
+                Uuid::parse_str(response["message_id"].as_str().expect("message id"))
+                    .expect("uuid"),
+            )
+            .await
+            .expect("source lookup")
+            .expect("source message");
+        assert_eq!(source.direction, Direction::Outgoing);
+        assert_eq!(source.sender_name.as_deref(), Some("clip pal"));
+    }
+
+    #[tokio::test]
+    async fn agent_notify_defaults_to_the_only_human_and_rejects_unknown_users() {
+        let server = TestServer::new().await;
+        register_plain(&server, "agent3").await;
+        let token = &server.state.config.agent_token;
+
+        // No `user`: the instance has exactly one human account.
+        let (status, response) = server
+            .json(agent_notify_request(
+                &json!({"text": "no user"}),
+                Some(token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        // clip pal now exists, but the default is still unambiguous.
+        let (status, response) = server
+            .json(agent_notify_request(
+                &json!({"text": "explicit", "user": "agent3"}),
+                Some(token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+
+        let (status, _) = server
+            .json(agent_notify_request(
+                &json!({"text": "hidden", "user": "nobody"}),
+                Some(token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        // clip pal is the sender, never a target.
+        let (status, _) = server
+            .json(agent_notify_request(
+                &json!({"text": "loop", "user": "clippal"}),
+                Some(token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn agent_notify_dedupes_text_and_honours_idempotency_keys() {
+        let server = TestServer::new().await;
+        register_plain(&server, "agent4").await;
+        let token = &server.state.config.agent_token;
+
+        let (status, first) = server
+            .json(agent_notify_request(
+                &json!({"text": "same text"}),
+                Some(token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        let (status, second) = server
+            .json(agent_notify_request(
+                &json!({"text": "same text"}),
+                Some(token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{second}");
+        assert_eq!(first["message_id"], second["message_id"]);
+
+        let (status, key1) = server
+            .json(agent_notify_request(
+                &json!({"text": "first", "idempotency_key": "retry-1"}),
+                Some(token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{key1}");
+        let (status, key2) = server
+            .json(agent_notify_request(
+                &json!({"text": "second", "idempotency_key": "retry-1"}),
+                Some(token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{key2}");
+        assert_eq!(key1["message_id"], key2["message_id"]);
+
+        // Only two messages exist: neither the repeated text nor the retried
+        // key posted a second copy.
+        let user = server
+            .state
+            .db
+            .find_user_by_username("agent4")
+            .await
+            .expect("user lookup")
+            .expect("user");
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chats = storage
+            .list_chats_with_last_message_filtered(None, None, false)
+            .await
+            .expect("chats");
+        let dm = chats
+            .into_iter()
+            .find(|entry| {
+                entry
+                    .chat
+                    .remote_id
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("ppipac:dm:"))
+            })
+            .expect("dm")
+            .chat;
+        let page = storage
+            .list_messages(dm.id, None, 50, false, None)
+            .await
+            .expect("messages");
+        assert_eq!(page.messages.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn agent_notify_rate_limits_per_target() {
+        let server = TestServer::new().await;
+        register_plain(&server, "agent5").await;
+        let token = &server.state.config.agent_token;
+
+        for index in 0..5 {
+            let (status, response) = server
+                .json(agent_notify_request(
+                    &json!({"text": format!("burst {index}")}),
+                    Some(token),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{response}");
+        }
+        let (status, _) = server
+            .json(agent_notify_request(
+                &json!({"text": "over the burst"}),
+                Some(token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        // A retry of an already delivered text is answered from the dedupe
+        // cache even though the bucket is empty.
+        let (status, _) = server
+            .json(agent_notify_request(
+                &json!({"text": "burst 0"}),
+                Some(token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn agent_notify_is_refused_when_bound_beyond_loopback() {
+        let server = TestServer::with_config(|config| {
+            config.bind_addr = "0.0.0.0".to_owned();
+        })
+        .await;
+        register_plain(&server, "agent6").await;
+        let (status, _) = server
+            .json(agent_notify_request(
+                &json!({"text": "not from loopback"}),
+                Some(&server.state.config.agent_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn agent_notify_wakes_a_locked_vault_and_queues_the_copy() {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ntfy_url = mock_ntfy(Arc::clone(&hits)).await;
+        let server = TestServer::with_config(|config| {
+            config.ntfy_url = Some(ntfy_url);
+            config.ntfy_topic = Some("ppipac-test".to_owned());
+        })
+        .await;
+        let (_token, user, _key) = register_encrypted(&server, "agent7").await;
+
+        let (status, response) = server
+            .json(agent_notify_request(
+                &json!({"text": "locked question"}),
+                Some(&server.state.config.agent_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(response["delivered"], false);
+
+        for _ in 0..80 {
+            if hits.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "a locked vault still wakes the phone once"
+        );
+
+        // The copy waits for unlock; it was not written into a locked vault.
+        let queued = server.state.local.take(user.id).await;
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].text.as_deref(), Some("locked question"));
+        for item in queued {
+            server.state.local.push(user.id, item).await;
+        }
+    }
+
+    #[test]
+    fn locked_local_notification_names_the_conversation_once() {
+        let pending = crate::local::PendingLocal {
+            room: "ppipac:dm:00000000-0000-0000-0000-000000000001:00000000-0000-0000-0000-000000000002".to_owned(),
+            chat_title: "clip pal".to_owned(),
+            source_message_id: Uuid::new_v4(),
+            sender_id: Uuid::new_v4(),
+            sender_name: "clip pal".to_owned(),
+            text: Some("Deploy now?".to_owned()),
+            kind: MessageKind::Text,
+            timestamp: now(),
+        };
+        assert_eq!(
+            locked_local_notification(&pending),
+            ("clip pal".to_owned(), "Deploy now?".to_owned())
+        );
+
+        let group = crate::local::PendingLocal {
+            chat_title: "ppipac lobby".to_owned(),
+            sender_name: "anna".to_owned(),
+            ..pending
+        };
+        assert_eq!(
+            locked_local_notification(&group),
+            ("ppipac lobby".to_owned(), "anna: Deploy now?".to_owned())
+        );
     }
 
     #[tokio::test]
@@ -10903,6 +12092,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn internal_media_upload_accepts_document_mime_types() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "archivist").await;
+        let bridge_token = server.state.config.bridge_token.clone();
+        let mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+        let (status, body) = server
+            .json(upload_form(
+                &format!("/internal/users/{}/media", user.id),
+                &bridge_token,
+                b"PK\x03\x04 not really a docx",
+                mime,
+                Some("document"),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["media"]["kind"], "document");
+        assert_eq!(body["media"]["mime_type"], mime);
+    }
+
+    #[tokio::test]
+    async fn internal_media_upload_is_not_capped_at_five_mib() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "bigsender").await;
+        let bridge_token = server.state.config.bridge_token.clone();
+        // The old internal limit was 5 MiB for the whole multipart body, which
+        // silently dropped every WhatsApp document above it.
+        let bytes = vec![7u8; 5 * 1024 * 1024 + 64 * 1024];
+
+        let (status, body) = server
+            .json(upload_form(
+                &format!("/internal/users/{}/media", user.id),
+                &bridge_token,
+                &bytes,
+                "application/zip",
+                Some("document"),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["media"]["size_bytes"], bytes.len());
+    }
+
+    #[tokio::test]
     async fn json_responses_are_compressed_when_requested() {
         let server = TestServer::new().await;
         let (token, _user) = register_plain(&server, "sam").await;
@@ -11348,6 +12580,94 @@ mod tests {
         let start = captured.start.as_ref().expect("bridge start body");
         assert_eq!(start["credentials"]["mode"], "user");
         assert_eq!(start["credentials"]["user_token"], "discord-user-token");
+    }
+
+    #[tokio::test]
+    async fn instagram_login_error_marks_the_account_error() {
+        let (bridge_url, _captured) = mock_account_bridge().await;
+        let server = TestServer::with_config(|config| {
+            // Instagram is served by the Meta sidecar.
+            config.bridge_meta_url = bridge_url;
+        })
+        .await;
+        let (token, _user) = register_encrypted_unlocked(&server, "ivy").await;
+
+        let (status, created) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({
+                    "source": "instagram",
+                    "credentials": {
+                        "mode": "user",
+                        "username": "ivy",
+                        "password": "correct horse",
+                    },
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["status"], "connecting", "{created}");
+        let account_id = Uuid::parse_str(created["id"].as_str().expect("id")).expect("uuid");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/start"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "error", "{body}");
+
+        // A terminal sign-in failure must not leave the row `connecting`:
+        // Reconnect stays disabled and the list would keep promising progress.
+        let (status, account) = server
+            .json(get_request(
+                &format!("/api/v1/accounts/{account_id}"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{account}");
+        assert_eq!(account["status"], "error", "{account}");
+        assert_eq!(
+            account["last_error"],
+            "Instagram refused the sign-in (HTTP 404)"
+        );
+    }
+
+    #[tokio::test]
+    async fn bridge_start_failure_keeps_the_bridges_message() {
+        let bridge_url = mock_bridge_start_error(
+            StatusCode::UNAUTHORIZED,
+            "discord_auth_failed",
+            "Discord API error: HTTP 401 (invalid token)",
+        )
+        .await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_chat_url = bridge_url;
+        })
+        .await;
+        let (token, _user) = register_encrypted_unlocked(&server, "bob").await;
+
+        let (status, created) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({"source": "discord", "credentials": {"mode": "user"}}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["status"], "error", "{created}");
+        let last_error = created["last_error"].as_str().expect("last_error");
+        assert!(
+            last_error.contains("Discord API error: HTTP 401"),
+            "{last_error}"
+        );
+        assert!(!last_error.contains("bridge unavailable"), "{last_error}");
     }
 
     #[tokio::test]

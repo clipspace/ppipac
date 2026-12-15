@@ -23,6 +23,7 @@ import {
 import { AuthProvider } from "@/lib/auth";
 import { I18nProvider } from "@/lib/i18n";
 import { AutoLock } from "@/components/auto-lock";
+import { DialogProvider } from "@/components/ui/dialog";
 import { PushBridge } from "@/components/push-bridge";
 import { markActivity } from "@/lib/auto-lock";
 import { configureNotificationHandling } from "@/lib/push";
@@ -80,36 +81,38 @@ export default function RootLayout() {
           <I18nProvider>
             <AuthProvider>
               <RealtimeProvider>
-                <StatusBar style="light" />
-                <View
-                  style={{ flex: 1, backgroundColor: colors.paper }}
-                  onStartShouldSetResponderCapture={() => {
-                    // Any touch keeps the idle lock from firing; returning
-                    // false leaves the touch for the child that owns it.
-                    markActivity();
-                    return false;
-                  }}
-                >
-                  <Stack
-                    screenOptions={{
-                      headerShown: false,
-                      contentStyle: { backgroundColor: colors.paper },
-                      animation: "fade",
-                      animationDuration: 180,
+                <DialogProvider>
+                  <StatusBar style="light" />
+                  <View
+                    style={{ flex: 1, backgroundColor: colors.paper }}
+                    onStartShouldSetResponderCapture={() => {
+                      // Any touch keeps the idle lock from firing; returning
+                      // false leaves the touch for the child that owns it.
+                      markActivity();
+                      return false;
                     }}
                   >
-                    <Stack.Screen name="index" />
-                    <Stack.Screen
-                      name="setup"
-                      options={{ animation: "slide_from_right" }}
-                    />
-                    <Stack.Screen name="(auth)" />
-                    <Stack.Screen name="(app)" />
-                  </Stack>
-                </View>
-                <AutoLock />
-                <UpdateGate />
-                <PushBridge />
+                    <Stack
+                      screenOptions={{
+                        headerShown: false,
+                        contentStyle: { backgroundColor: colors.paper },
+                        animation: "fade",
+                        animationDuration: 180,
+                      }}
+                    >
+                      <Stack.Screen name="index" />
+                      <Stack.Screen
+                        name="setup"
+                        options={{ animation: "slide_from_right" }}
+                      />
+                      <Stack.Screen name="(auth)" />
+                      <Stack.Screen name="(app)" />
+                    </Stack>
+                  </View>
+                  <AutoLock />
+                  <UpdateGate />
+                  <PushBridge />
+                </DialogProvider>
               </RealtimeProvider>
             </AuthProvider>
           </I18nProvider>

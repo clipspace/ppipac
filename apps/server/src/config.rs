@@ -47,12 +47,19 @@ pub struct Config {
     /// token and vice versa.
     pub bridge_token_chat: String,
     pub bridge_token_meta: String,
+    /// Bearer token for the local agent-notify CLI. Empty disables the route.
+    pub agent_token: String,
     pub session_ttl_days: u32,
     pub unlock_idle_minutes: u32,
     /// Run the in-process scheduled-message/reminder worker. Tests disable it
     /// where they drive [`crate::scheduler::tick`] directly.
     pub scheduler_enabled: bool,
     pub max_upload_bytes: usize,
+    /// Body limit for the internal bridge routes. Media archived from WhatsApp
+    /// is uploaded here, so it must not be smaller than the public media limit;
+    /// defaults to `max_upload_bytes` and can be set with
+    /// `INTERNAL_MAX_UPLOAD_BYTES`.
+    pub internal_max_upload_bytes: usize,
     /// Hard budget for inline rule evaluation, in milliseconds.
     pub rules_timeout_ms: u64,
     /// Upper bound on messages loaded into a user's in-memory search index.
@@ -106,6 +113,7 @@ impl Config {
         // and defeat the token-group isolation in `bridge_group_for_token`.
         let bridge_token_chat = env::var("BRIDGE_TOKEN_CHAT").unwrap_or_default();
         let bridge_token_meta = env::var("BRIDGE_TOKEN_META").unwrap_or_default();
+        let agent_token = env::var("AGENT_TOKEN").unwrap_or_default();
         if !bridge_token_chat.is_empty() && bridge_token_chat == bridge_token {
             anyhow::bail!("BRIDGE_TOKEN_CHAT must differ from BRIDGE_TOKEN");
         }
@@ -118,6 +126,11 @@ impl Config {
         let session_ttl_days = parse_env("SESSION_TTL_DAYS", 30_u32)?;
         let unlock_idle_minutes = parse_env("UNLOCK_IDLE_MINUTES", 15_u32)?;
         let max_upload_bytes = parse_env("MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES)?;
+        // The bridge uploads the same media the public route accepts, so the
+        // internal limit follows the public one unless set explicitly. A smaller
+        // internal limit silently loses WhatsApp documents that the public route
+        // would have stored.
+        let internal_max_upload_bytes = parse_env("INTERNAL_MAX_UPLOAD_BYTES", max_upload_bytes)?;
         let rules_timeout_ms = parse_env("RULES_TIMEOUT_MS", 1_500_u64)?;
         if !(100..=10_000).contains(&rules_timeout_ms) {
             anyhow::bail!("RULES_TIMEOUT_MS must be between 100 and 10000");
@@ -157,6 +170,11 @@ impl Config {
                 "BRIDGE_TOKEN_META is empty; Instagram/Facebook bridge events will be rejected"
             );
         }
+        if agent_token.is_empty() {
+            tracing::warn!(
+                "AGENT_TOKEN is empty; /internal/agent/notify will reject requests until it is configured"
+            );
+        }
 
         if public_url.starts_with("http://")
             && !bind_addr.starts_with("127.")
@@ -181,10 +199,12 @@ impl Config {
             bridge_token,
             bridge_token_chat,
             bridge_token_meta,
+            agent_token,
             session_ttl_days,
             unlock_idle_minutes,
             scheduler_enabled: true,
             max_upload_bytes,
+            internal_max_upload_bytes,
             rules_timeout_ms,
             search_index_max_messages,
             rust_log,
@@ -257,10 +277,12 @@ impl Config {
             bridge_token: "test-bridge-token".to_owned(),
             bridge_token_chat: "test-chat-token".to_owned(),
             bridge_token_meta: "test-meta-token".to_owned(),
+            agent_token: "test-agent-token".to_owned(),
             session_ttl_days: 30,
             unlock_idle_minutes: 15,
             scheduler_enabled: true,
             max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
+            internal_max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
             rules_timeout_ms: 1_500,
             search_index_max_messages: 200_000,
             rust_log: "info".to_owned(),
@@ -288,10 +310,12 @@ impl fmt::Debug for Config {
             .field("bridge_token", &"<redacted>")
             .field("bridge_token_chat", &"<redacted>")
             .field("bridge_token_meta", &"<redacted>")
+            .field("agent_token", &"<redacted>")
             .field("session_ttl_days", &self.session_ttl_days)
             .field("unlock_idle_minutes", &self.unlock_idle_minutes)
             .field("scheduler_enabled", &self.scheduler_enabled)
             .field("max_upload_bytes", &self.max_upload_bytes)
+            .field("internal_max_upload_bytes", &self.internal_max_upload_bytes)
             .field("rules_timeout_ms", &self.rules_timeout_ms)
             .field("search_index_max_messages", &self.search_index_max_messages)
             .field("rust_log", &self.rust_log)

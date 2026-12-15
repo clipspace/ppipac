@@ -1,4 +1,4 @@
-import { BridgeUnavailableError, InternalError, LockedError } from "./errors.js";
+import { BridgeUnavailableError, InternalError, LockedError, MediaUploadError } from "./errors.js";
 import type { MediaKind, MediaRef } from "./types.js";
 import { isAllowedBridgeUrl } from "./urls.js";
 import { isRecord } from "./validation.js";
@@ -229,7 +229,11 @@ export class HttpServerClient implements ServerClient {
       "upload media",
     );
     if (!response.ok) {
-      throw new BridgeUnavailableError("failed to upload media", 502);
+      throw new MediaUploadError(
+        response.status,
+        await uploadRejectionReason(response),
+        input.buffer.length,
+      );
     }
 
     const body = await this.readJson(response, "upload media");
@@ -281,6 +285,29 @@ export class HttpServerClient implements ServerClient {
 
 function trimBase(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, "");
+}
+
+/**
+ * Short, log-safe reason from the server's error envelope.
+ *
+ * Reads only `error.message` (never the raw body) and caps it, so a hostile or
+ * huge response cannot flood the log or leak key material.
+ */
+async function uploadRejectionReason(response: Response): Promise<string> {
+  let message = response.statusText.trim() || "upload rejected";
+  try {
+    const body = (await response.json()) as unknown;
+    if (isRecord(body)) {
+      const error = body["error"];
+      if (isRecord(error)) {
+        const detail = error["message"];
+        if (typeof detail === "string" && detail.trim() !== "") message = detail;
+      }
+    }
+  } catch {
+    // Non-JSON error body: keep the status text.
+  }
+  return message.replace(/\s+/g, " ").trim().slice(0, 200);
 }
 
 function decodeCreds(value: unknown): unknown {

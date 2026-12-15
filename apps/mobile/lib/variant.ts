@@ -69,6 +69,9 @@ export interface Variant {
   "meta.everyBubble": boolean;
   /* Separators */
   "separator.style": SeparatorStyle;
+  /* Chat */
+  /** Draw the mode's own wallpaper behind the thread (WhatsApp's doodle). */
+  "chat.wallpaper": boolean;
   /* Inbox row */
   "row.height": number;
   "row.avatar": number;
@@ -86,6 +89,8 @@ export interface Variant {
   "row.unreadTime": boolean;
   /** Prefix a group row's snippet with the sender's name. */
   "row.senderPrefix": boolean;
+  /** Stagger-and-rise entrance on the first inbox paint; WhatsApp has none. */
+  "row.entrance": boolean;
   /* Inbox header and filters */
   "header.kind": InboxHeader;
   "chip.height": number;
@@ -110,6 +115,7 @@ export const VARIANT_DEFAULTS: Variant = {
   "meta.tickColor": "accent",
   "meta.everyBubble": false,
   "separator.style": "rules",
+  "chat.wallpaper": false,
   "row.height": 72,
   "row.avatar": 48,
   "row.inset": 16,
@@ -121,6 +127,7 @@ export const VARIANT_DEFAULTS: Variant = {
   "row.timeSize": 11,
   "row.unreadTime": false,
   "row.senderPrefix": false,
+  "row.entrance": true,
   "header.kind": "search",
   "chip.height": 36,
   "chip.gap": 8,
@@ -157,6 +164,7 @@ export const MODE_VARIANTS: Record<AppearanceMode, Partial<Variant>> = {
     "meta.tickColor": "read",
     "meta.everyBubble": true,
     "separator.style": "chip",
+    "chat.wallpaper": true,
     "row.height": 77,
     "row.avatar": 49,
     "row.inset": 14,
@@ -168,6 +176,7 @@ export const MODE_VARIANTS: Record<AppearanceMode, Partial<Variant>> = {
     "row.timeSize": 12,
     "row.unreadTime": true,
     "row.senderPrefix": true,
+    "row.entrance": false,
     "header.kind": "title",
     "chip.height": 32,
     "chip.gap": 10,
