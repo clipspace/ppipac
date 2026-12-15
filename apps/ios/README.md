@@ -4,16 +4,15 @@ Native iPhone client for ppipac, written in SwiftUI (iOS 17+).
 
 ## Honest state
 
-This is a **scaffold**. It is not a usable client yet:
+This is an early client, not a messenger yet:
 
-- one screen: a server URL field (default `https://ppipac.solta.tech`), an
-  unlock form (username + password placeholders) and a **Connect** button that
-  performs `GET /api/v1/health` with `URLSession` and shows the result;
-- it links the shared Rust core (`apps/desktop/crates/core`) through UniFFI
-  bindings (`apps/desktop/crates/ffi`) and displays `coreVersion()` /
-  `coreInfo()`, which proves the Swift ↔ Rust link in CI;
-- the unlock form does **no vault cryptography** yet and talks to no auth
-  endpoint: the vault crypto stays in Rust and will be exposed next;
+- one screen: server URL (default `https://ppipac.solta.tech`), username,
+  password and an optional vault PIN;
+- **Unlock** calls `PpipacSession.unlock(...)` in the shared Rust core through
+  UniFFI. Login, Argon2id, XChaCha20-Poly1305 and the bootstrap request all run
+  in Rust (`apps/desktop/crates/core`); Swift shows a spinner, a typed error
+  (`PpipacError`) or the bootstrap chat list with unread counts;
+- read-only: there is no chat detail, no composer and no message sending yet;
 - there is no signing, no device install and no TestFlight setup.
 
 ## Why CI builds it on macOS
@@ -31,7 +30,7 @@ apps/ios/
   project.yml          XcodeGen spec (bundle id dev.ppipac.ios, iOS 17)
   PpipacApp/
     PpipacApp.swift    @main App entry
-    ContentView.swift  first screen: server URL, unlock placeholders, health check
+    ContentView.swift  unlock form + bootstrap chat list (Rust core via UniFFI)
     Generated/         ppipac.swift from uniffi-bindgen (CI only, gitignored)
   Rust/                libppipac_core_ffi.a + header/modulemap (CI only)
 ```
