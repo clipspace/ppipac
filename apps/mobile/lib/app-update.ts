@@ -263,12 +263,37 @@ async function probeRanges(url: string): Promise<RangeSupport> {
 /** What a finished (or paused) attempt hands back to the updater screen. */
 export type UpdateOutcome =
   | { status: "installed"; uri: string }
+  /**
+   * Background run: the APK is downloaded and verified, and Android's
+   * installer is the only step left (it always needs a person).
+   */
+  | { status: "ready"; uri: string }
   | {
       status: "paused";
       reason: PauseReason;
       written: number;
       total: number;
     };
+
+/** Options shared by the screen and the headless background task. */
+export interface DownloadOptions {
+  /**
+   * A partial existed but the server does not support ranges, so it had to be
+   * thrown away. The UI says so once instead of silently starting over.
+   */
+  onRestarted?: () => void;
+  /**
+   * Hand the APK to Android's installer after verification. The background
+   * task passes false: a headless run cannot confirm the installer intent, so
+   * it only notifies that the update is ready.
+   */
+  install?: boolean;
+  /**
+   * Epoch ms after which the download pauses at a byte boundary. Used by the
+   * background task to stay inside WorkManager's time budget.
+   */
+  deadline?: number;
+}
 
 /** A running download that the UI can pause without losing the bytes. */
 export interface UpdateDownload {
@@ -290,13 +315,7 @@ export interface UpdateDownload {
 export function downloadAndInstall(
   update: MobileUpdate,
   onProgress: (progress: { written: number; total: number }) => void,
-  options: {
-    /**
-     * A partial existed but the server does not support ranges, so it had to be
-     * thrown away. The UI says so once instead of silently starting over.
-     */
-    onRestarted?: () => void;
-  } = {},
+  options: DownloadOptions = {},
 ): UpdateDownload {
   let canceled = false;
   let pauseRequested: PauseReason | null = null;
@@ -306,6 +325,8 @@ export function downloadAndInstall(
   /** Last offset persisted to storage, so progress saves are throttled. */
   let savedAt = 0;
   let savedTime = 0;
+  /** Fires when the background run runs out of time; cleared when it ends. */
+  let budgetTimer: ReturnType<typeof setTimeout> | null = null;
 
   const target = targetFor(update);
   const key = partialKey(update);
@@ -347,6 +368,14 @@ export function downloadAndInstall(
           "The downloaded update failed verification. Try again.",
         );
       }
+    }
+
+    if (options.install === false) {
+      // Keep the record complete: the next foreground check finds every byte
+      // on disk and opens the installer without downloading anything again.
+      await rememberPartial(update, info.size, info.size);
+      reportNetworkContact();
+      return { status: "ready", uri };
     }
 
     await forgetPartial();
@@ -404,6 +433,20 @@ export function downloadAndInstall(
 
     if (pauseRequested) return paused(pauseRequested);
     if (canceled) return paused("manual");
+
+    if (options.deadline !== undefined) {
+      if (Date.now() >= options.deadline) {
+        // Out of time before the first byte: keep the offset for the next run.
+        await rememberPartial(update, written, total);
+        return paused("unknown");
+      }
+      // WorkManager stops the worker at its own limit; pausing first lets the
+      // native module close the file and the offset be written.
+      budgetTimer = setTimeout(
+        () => void pause("unknown"),
+        Math.max(0, options.deadline - Date.now()),
+      );
+    }
 
     const download = FileSystem.createDownloadResumable(
       update.apk_url,
@@ -484,7 +527,12 @@ export function downloadAndInstall(
   })();
 
   return {
-    done,
+    done: done.finally(() => {
+      if (budgetTimer !== null) {
+        clearTimeout(budgetTimer);
+        budgetTimer = null;
+      }
+    }),
     pause,
     cancel: async () => {
       canceled = true;

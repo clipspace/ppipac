@@ -334,6 +334,45 @@ describe("wave guards", () => {
     );
   });
 
+  it("matches Morphe's fixed 40 dp wavelength on the update ring", () => {
+    // Morphe's patcher ring asks for a flat 40 dp wavelength even on a large
+    // ring (~22 crests). Ours used to scale it with the size, which stretched
+    // a 300 dp ring out to 9 crests.
+    const size = 300;
+    const stroke = 10;
+    const radius = ringRadius(size, stroke);
+    const { waves, wavelength } = quantiseWave(
+      radius,
+      40,
+      stroke * WAVE_LIMITS.minWavelengthPerStroke,
+    );
+    // 2π × 137 ≈ 860.8 pt: 21.5 waves fit at 40 dp, and the four-stroke floor
+    // (40 dp) caps it at floor(860.8 / 40) = 21 instead of rounding to 22.
+    expect(waves).toBe(21);
+    expect(wavelength).toBeGreaterThanOrEqual(40);
+
+    // At that wavelength the slope clamp, not `amplitudeRatio`, sets the
+    // height: 8 dp would travel at 2π × 8 / 41 > 1.
+    const centre = size / 2;
+    const path = progressPath({
+      cx: centre,
+      cy: centre,
+      radius,
+      sweep: 1,
+      phase: 0.25,
+      amplitude: 1,
+      stroke,
+      gap: stroke,
+      wavelength: 40,
+    });
+    const slopeLimit = (wavelength * WAVE_LIMITS.maxSlope) / TAU;
+    expect(slopeLimit).toBeLessThan(waveAmplitude(stroke, 1));
+    const peak = Math.max(
+      ...radii(path, centre, centre).map((r) => Math.abs(r - radius)),
+    );
+    expect(peak).toBeLessThanOrEqual(slopeLimit + 0.02);
+  });
+
   it("never lets the wave travel steeper than 45°", () => {
     const radius = 80;
     // A wavelength of 20 pt with the full amplitude would be a saw blade.
