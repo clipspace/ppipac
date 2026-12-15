@@ -18,6 +18,14 @@ export type ConversationItem =
       kind: "day";
       key: string;
       label: string;
+    }
+  | {
+      kind: "album";
+      key: string;
+      /** Oldest first: the grid reads in send order. */
+      messages: BetaMessage[];
+      showMeta: boolean;
+      showTime: boolean;
     };
 
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
@@ -31,9 +39,10 @@ function timeValue(message: BetaMessage): number {
 export type SenderKey = (message: BetaMessage) => string;
 
 /**
- * Two messages share a bubble group only when they are the same person on the
- * same day, close in time, and neither starts a new subject (a reply, media or
- * poll always gets its own group). Bubbles read as one block only then.
+ * Two messages share a bubble group when they are the same person on the same
+ * day and close in time. A reply, a photo or a poll does not start a new run:
+ * WhatsApp keeps one name + avatar across all of them, and the newest bubble
+ * still owns the tail. A deleted placeholder always stands alone.
  */
 function sameGroup(
   older: BetaMessage,
@@ -46,10 +55,34 @@ function sameGroup(
   if (Math.abs(timeValue(older) - timeValue(newer)) > GROUP_WINDOW_MS) {
     return false;
   }
-  if (older.reply_to || newer.reply_to) return false;
-  if (older.media || newer.media || older.poll || newer.poll) return false;
   if (older.deleted || newer.deleted) return false;
   return true;
+}
+
+/**
+ * A photo or clip that may join an album. A sticker, a view-once item, a
+ * caption or a reply stays its own bubble: each needs its own chrome.
+ */
+function albumEligible(message: BetaMessage): boolean {
+  return Boolean(
+    message.media &&
+      (message.kind === "image" || message.kind === "video") &&
+      !message.view_once &&
+      !message.deleted &&
+      !message.text &&
+      !message.reply_to &&
+      !message.poll,
+  );
+}
+
+function sameAlbum(
+  older: BetaMessage,
+  newer: BetaMessage,
+  senderKey: SenderKey,
+): boolean {
+  return (
+    albumEligible(older) && albumEligible(newer) && sameGroup(older, newer, senderKey)
+  );
 }
 
 /**
@@ -69,7 +102,8 @@ export function buildConversationItems(
   let currentDay: string | null = null;
   let dayAnchor: string | null = null;
 
-  messagesNewestFirst.forEach((message, index) => {
+  for (let index = 0; index < messagesNewestFirst.length; index += 1) {
+    const message = messagesNewestFirst[index]!;
     const day = dayKey(message.timestamp);
     if (currentDay && day !== currentDay) {
       items.push({
@@ -83,6 +117,36 @@ export function buildConversationItems(
       dayAnchor = message.timestamp;
     }
 
+    // Consecutive photos/clips from one sender in one window are one grid
+    // bubble. The album stays inside a day (sameAlbum checks it), so no day
+    // separator can be skipped by consuming the run.
+    if (albumEligible(message)) {
+      let end = index + 1;
+      while (
+        end < messagesNewestFirst.length &&
+        sameAlbum(messagesNewestFirst[end]!, messagesNewestFirst[end - 1]!, senderKey)
+      ) {
+        end += 1;
+      }
+      if (end - index > 1) {
+        const run = messagesNewestFirst.slice(index, end);
+        const newest = run[0]!;
+        const oldest = run[run.length - 1]!;
+        const older = messagesNewestFirst[end];
+        const newer = messagesNewestFirst[index - 1];
+        items.push({
+          kind: "album",
+          // The oldest id is stable while newer photos join the same album.
+          key: `album-${oldest.id}`,
+          messages: run.reverse(),
+          showMeta: !(older && sameGroup(older, oldest, senderKey)),
+          showTime: !(newer && sameGroup(newest, newer, senderKey)),
+        });
+        index = end - 1;
+        continue;
+      }
+    }
+
     const older = messagesNewestFirst[index + 1];
     const newer = messagesNewestFirst[index - 1];
     items.push({
@@ -92,7 +156,7 @@ export function buildConversationItems(
       showMeta: !(older && sameGroup(older, message, senderKey)),
       showTime: !(newer && sameGroup(message, newer, senderKey)),
     });
-  });
+  }
 
   if (currentDay) {
     items.push({

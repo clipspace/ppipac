@@ -1,18 +1,18 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Alert,
-  Pressable,
   ScrollView,
   StyleSheet,
   View,
 } from "react-native";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 
 import { AccountQrSheet } from "@/components/account-qr-sheet";
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
-import { Field } from "@/components/ui/field";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Field, Segmented } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { PressableScale } from "@/components/ui/pressable-scale";
 import { Reveal } from "@/components/ui/reveal";
@@ -30,6 +30,7 @@ import {
   loginRequestFor,
   requiresRiskAcknowledgement,
   signInModeFor,
+  sourceFromRouteParam,
   sourceLabel,
   sourceMeta,
   SOURCE_IDS,
@@ -51,6 +52,7 @@ import {
 import type {
   BridgeAccount,
   CredentialField,
+  SignInMode,
   Source,
   SourceInfo,
 } from "@/lib/types";
@@ -73,6 +75,7 @@ function statusTone(status: BridgeAccount["status"]): string {
 
 export default function AccountsScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ source?: string }>();
   const realtime = useRealtime();
   const { t } = useI18n();
   const {
@@ -87,6 +90,7 @@ export default function AccountsScreen() {
     error: sourcesError,
   } = useSources();
   const [selected, setSelected] = useState<Source | null>(null);
+  const [chosenMode, setChosenMode] = useState<SignInMode | null>(null);
   const [credentials, setCredentials] = useState<Record<string, string>>({});
   const [riskAccepted, setRiskAccepted] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -109,12 +113,24 @@ export default function AccountsScreen() {
     [selected, sources],
   );
 
+  /** "Add apps" opens this screen with the tapped source in the route. */
+  const routeSource = sourceFromRouteParam(
+    params.source,
+    sources.map((source) => source.id),
+  );
+  const appliedRouteSource = useRef<Source | null>(null);
+
+  /**
+   * The mode is only a real choice for Instagram: the private password login
+   * or Meta's official Graph API. Everything else keeps its one mode.
+   */
+  const activeMode = selected ? signInModeFor(selected, chosenMode) : "user";
+
   const fields = selectedInfo
-    ? credentialFields(
-        selectedInfo.credential_fields,
-        selected ? signInModeFor(selected) : undefined,
-      )
+    ? credentialFields(selectedInfo.credential_fields, activeMode)
     : [];
+  const requiredFields = fields.filter((field) => field.required);
+  const optionalFields = fields.filter((field) => !field.required);
   const needsRisk = selected !== null && requiresRiskAcknowledgement(selected);
 
   function resetLogin() {
@@ -128,6 +144,7 @@ export default function AccountsScreen() {
 
   function clearForm() {
     setSelected(null);
+    setChosenMode(null);
     setCredentials({});
     setRiskAccepted(false);
     setError(null);
@@ -140,6 +157,7 @@ export default function AccountsScreen() {
       return;
     }
     setSelected(source);
+    setChosenMode(null);
     setCredentials(
       Object.fromEntries(
         sourceMeta(source).credential_fields.map((field) => [field.name, ""]),
@@ -150,6 +168,14 @@ export default function AccountsScreen() {
     setNotice(null);
     resetLogin();
   }
+
+  // Selecting the source from the route reuses `chooseSource`, so the form
+  // (fields, mode, login state) is set up exactly as a grid tap would.
+  useEffect(() => {
+    if (!routeSource || appliedRouteSource.current === routeSource) return;
+    appliedRouteSource.current = routeSource;
+    if (selected !== routeSource) chooseSource(routeSource);
+  }, [routeSource, selected]);
 
   async function connect() {
     if (!selected || !selectedInfo) return;
@@ -173,7 +199,7 @@ export default function AccountsScreen() {
         credentials: buildAccountCredentials(
           selectedInfo.credential_fields,
           credentials,
-          signInModeFor(selected),
+          activeMode,
         ),
       });
       upsertAccountCache(account);
@@ -181,6 +207,7 @@ export default function AccountsScreen() {
       setRiskAccepted(false);
       if (
         supportsInteractiveLogin(selected) &&
+        activeMode === "user" &&
         account.status === "connecting"
       ) {
         // The account exists but still needs a code (Telegram) or the 2FA code
@@ -223,7 +250,7 @@ export default function AccountsScreen() {
       const account = await api.createAccount({
         source: selected,
         display_name: selectedInfo.label,
-        credentials: { mode: signInModeFor(selected) },
+        credentials: { mode: activeMode },
       });
       upsertAccountCache(account);
       setQrAccount(account);
@@ -418,7 +445,9 @@ export default function AccountsScreen() {
                 : "Not linked"}
           </AppText>
           <Button variant="signal" onPress={() => router.push("/(app)/connect")}>
-            {whatsappOn ? "Manage WhatsApp" : "Pair WhatsApp"}
+            <AppText variant="button" color={colors.accentInk}>
+              {whatsappOn ? "Manage WhatsApp" : "Pair WhatsApp"}
+            </AppText>
           </Button>
         </Section>
 
@@ -492,7 +521,10 @@ export default function AccountsScreen() {
 
         <Section title={t("chat.connectSource")}>
           <View style={styles.sourceGrid}>
-            {SOURCE_IDS.filter((source) => source !== "whatsapp").map((source) => (
+            {(selected
+              ? [selected]
+              : SOURCE_IDS.filter((source) => source !== "whatsapp")
+            ).map((source) => (
               <SourceButton
                 key={source}
                 source={source}
@@ -531,6 +563,7 @@ export default function AccountsScreen() {
                           ? t("connections.login.passwordHint")
                           : "Code"
                       }
+                      appearance="filled"
                       value={loginCode}
                       onChangeText={setLoginCode}
                       keyboardType={
@@ -546,7 +579,9 @@ export default function AccountsScreen() {
                       onPress={() => void verifyLogin()}
                       loading={loginBusy}
                     >
-                      {t("connections.login.verify")}
+                      <AppText variant="button" color={colors.accentInk}>
+                        {t("connections.login.verify")}
+                      </AppText>
                     </Button>
                   </Reveal>
                 ) : (
@@ -555,9 +590,11 @@ export default function AccountsScreen() {
                     onPress={() => void startLogin()}
                     loading={loginBusy}
                   >
-                    {login.phase === "error"
-                      ? t("connections.login.retry")
-                      : t("connections.login.sendCode")}
+                    <AppText variant="button" color={colors.accentInk}>
+                      {login.phase === "error"
+                        ? t("connections.login.retry")
+                        : t("connections.login.sendCode")}
+                    </AppText>
                   </Button>
                 )}
 
@@ -573,54 +610,86 @@ export default function AccountsScreen() {
               </Reveal>
             ) : (
               <Reveal key={`source-${selected}`} style={styles.form} distance={6}>
-                <AppText variant="section">{selectedInfo.label}</AppText>
-
-                {fields.map((field) => (
-                  <CredentialInput
-                    key={field.name}
-                    field={field}
-                    value={credentials[field.name] ?? ""}
-                    onChange={(value) =>
-                      setCredentials((current) => ({
-                        ...current,
-                        [field.name]: value,
-                      }))
-                    }
-                    editable={!formBusy}
-                  />
-                ))}
-
-                {needsRisk ? (
-                  <Pressable
-                    onPress={() => {
-                      setRiskAccepted((current) => !current);
-                      setError(null);
-                    }}
-                    accessibilityRole="checkbox"
-                    accessibilityState={{ checked: riskAccepted }}
-                    accessibilityLabel={t("connections.unofficialAcknowledge")}
-                    style={({ pressed }) => [
-                      styles.ack,
-                      pressed ? { opacity: 0.7 } : null,
-                    ]}
-                  >
-                    <View
-                      style={[styles.checkbox, riskAccepted ? styles.checkboxOn : null]}
+                {selected === "instagram" ? (
+                  <View style={styles.modeGroup}>
+                    <Segmented
+                      label="Sign-in method"
+                      variant="pill"
+                      value={activeMode}
+                      options={[
+                        { value: "user" as const, label: "Password" },
+                        { value: "bot" as const, label: "Graph API" },
+                      ]}
+                      onChange={(option) => {
+                        setChosenMode(option);
+                        setError(null);
+                      }}
                     />
-                    <AppText variant="micro" style={styles.ackText}>
-                      {t("connections.unofficialAcknowledge")}
+                    <AppText variant="micro">
+                      {activeMode === "user"
+                        ? "Unsupported: Instagram's private API no longer signs in."
+                        : "Needs a Meta app and a professional Instagram account."}
                     </AppText>
-                  </Pressable>
+                  </View>
                 ) : null}
 
-                <Button
-                  variant="signal"
-                  onPress={() => void connect()}
-                  loading={formBusy}
-                  disabled={!supported || (needsRisk && !riskAccepted)}
-                >
-                  {t("connections.login.continue")}
-                </Button>
+                <AppText variant="micro">{sourceMeta(selected).limit}</AppText>
+
+                {requiredFields.length > 0 ? (
+                  <View style={styles.fieldGroup}>
+                    <AppText variant="label">Required</AppText>
+                    {requiredFields.map((field) => (
+                      <CredentialInput
+                        key={field.name}
+                        field={field}
+                        value={credentials[field.name] ?? ""}
+                        onChange={(value) =>
+                          setCredentials((current) => ({
+                            ...current,
+                            [field.name]: value,
+                          }))
+                        }
+                        editable={!formBusy}
+                      />
+                    ))}
+                  </View>
+                ) : null}
+
+                {optionalFields.length > 0 ? (
+                  <View style={styles.fieldGroup}>
+                    <AppText variant="label">Optional</AppText>
+                    {optionalFields.map((field) => (
+                      <CredentialInput
+                        key={field.name}
+                        field={field}
+                        value={credentials[field.name] ?? ""}
+                        onChange={(value) =>
+                          setCredentials((current) => ({
+                            ...current,
+                            [field.name]: value,
+                          }))
+                        }
+                        editable={!formBusy}
+                      />
+                    ))}
+                  </View>
+                ) : null}
+
+                {needsRisk ? (
+                  <Checkbox
+                    checked={riskAccepted}
+                    onChange={(next) => {
+                      setRiskAccepted(next);
+                      setError(null);
+                    }}
+                    label={t("connections.unofficialAcknowledge")}
+                  >
+                    <AppText variant="micro">
+                      {t("connections.unofficialAcknowledge")}
+                    </AppText>
+                  </Checkbox>
+                ) : null}
+
                 {supportsQrLogin(selected) ? (
                   <TextButton
                     onPress={() => void connectWithQr()}
@@ -648,6 +717,26 @@ export default function AccountsScreen() {
           </TextButton>
         </View>
       </ScrollView>
+
+      {selected && selectedInfo && !loginAccount ? (
+        <View
+          style={[
+            styles.stickyBar,
+            { paddingBottom: Math.max(keyboardInset, 24) },
+          ]}
+        >
+          <Button
+            variant="signal"
+            onPress={() => void connect()}
+            loading={formBusy}
+            disabled={!supported || (needsRisk && !riskAccepted)}
+          >
+            <AppText variant="button" color={colors.accentInk}>
+              {t("connections.login.continue")}
+            </AppText>
+          </Button>
+        </View>
+      ) : null}
 
       <AccountQrSheet
         account={qrAccount}
@@ -684,7 +773,7 @@ function SourceButton({
     >
       <AppText
         variant="body"
-        color={active ? colors.paper : colors.ink}
+        color={active ? colors.accentInk : colors.ink}
         style={styles.sourceLabel}
       >
         {info?.label ?? sourceLabel(source)}
@@ -708,6 +797,7 @@ function CredentialInput({
   return (
     <Field
       label={field.label}
+      appearance="filled"
       value={value}
       onChangeText={onChange}
       placeholder={field.placeholder ?? undefined}
@@ -755,7 +845,7 @@ const styles = StyleSheet.create({
     minHeight: 52,
     justifyContent: "center",
     paddingHorizontal: 14,
-    borderRadius: 10,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.edge,
   },
@@ -765,20 +855,16 @@ const styles = StyleSheet.create({
   },
   sourceLabel: { fontFamily: fonts.uiMedium },
   form: { gap: 16, paddingTop: 6 },
+  fieldGroup: { gap: 12 },
   loginForm: { gap: 16 },
-  ack: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
-  ackText: { flex: 1, paddingTop: 1 },
-  checkbox: {
-    width: 18,
-    height: 18,
-    borderRadius: 4,
-    borderWidth: 1,
-    borderColor: colors.edge,
-    marginTop: 1,
-  },
-  checkboxOn: {
-    backgroundColor: colors.signal,
-    borderColor: colors.signal,
+  modeGroup: { gap: 8 },
+  stickyBar: {
+    gap: 8,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.rule,
+    backgroundColor: colors.ground,
   },
   footer: { paddingTop: 4 },
 });

@@ -1,7 +1,7 @@
 # ppipac project status
 
-Last updated: 2026-12-14
-Branch: `beta` (0.6.4: updates that actually apply, plus a diagnostics line that says why)
+Last updated: 2026-12-15
+Branch: `beta` (0.6.5: native polls, LID duplicates merged, design pass, honest Instagram errors)
 
 ## What ppipac is
 
@@ -26,41 +26,35 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
 1. **A wallpaper image.** A per-look wall is a plain tinted colour; an uploaded
    image (global, plus a per-chat override) is the next step. The `wall` token
    in `lib/palettes.ts` is the hook — `Screen`/`Pane` already paint it.
-2. **Structural parity, in `docs/PARITY.md` order.** §10 ranks 15 batches by
-   visible impact: **B1** WhatsApp chat header (avatar 40, participants,
-   video/call/⋮) · **B2** IG inbox row tokens · **B3** IG light block · **B4**
-   IG bubble geometry · **B5** WhatsApp day separator + sender inside the bubble
-   · **B6** IG composer · **B7** IG inbox header and no FAB · **B8** settings
-   rows (`settings.rows` is still a dead key) · **B9** IG `Seen by` + centred
-   separators · **B10** Beeper inbox · **B11** IG chat details · **B12** IG
-   long-press · **B13** IG media + reactions · **B14** Beeper composer toolbar ·
-   **B15** motion. B3, B5, B8 and B15 are pure token work and need no device;
-   the other nine each wait for one reference screenshot (PARITY.md §11).
-3. **LID merge.** Duplicate `@lid` chats are still two rows (39 `@lid` chats,
-   8 duplicate 1:1 pairs, one history split 272/44). 0.6.1 only keeps new
-   events attached to the canonical row; the plan is `docs/LID-MERGE-PLAN.md`.
-4. **Incoming-message anchor.** Sending at the tail pins to the newest bubble;
+2. **Structural parity, in `docs/PARITY.md` order.** §10 ranks the remaining
+   batches by visible impact: **B1** WhatsApp chat header (avatar 40,
+   participants, video/call/⋮) · **B2** IG inbox row tokens · **B3** IG light
+   block · **B4** IG bubble geometry · **B5** WhatsApp day separator + sender
+   inside the bubble · **B6** IG composer · **B7** IG inbox header and no FAB ·
+   **B8** settings rows (`settings.rows` is still a dead key) · **B9** IG
+   `Seen by` + centred separators · **B10** Beeper inbox · **B11** IG chat
+   details · **B12** IG long-press · **B13** IG media + reactions · **B14**
+   Beeper composer toolbar · **B15** motion. B3, B5, B8 and B15 are pure token
+   work and need no device; the other nine each wait for one reference
+   screenshot (PARITY.md §11).
+3. **Incoming-message anchor.** Sending at the tail pins to the newest bubble;
    a message *arriving* while the reader is scrolled up has no such guard.
-5. **`autoResumedRef` re-arm.** `components/update-gate.tsx` sets it once and
+4. **`autoResumedRef` re-arm.** `components/update-gate.tsx` sets it once and
    never clears it, so a second update in the same session does not auto-resume.
-6. **Review 3 remainders** (`docs/REVIEW-3-VERDICT.md`; #1 and #7 are fixed).
-   Fix now: **#2** `expires_at` in `raw_metadata` + read-time scrub, **#4**
-   `sleep_until(expires_at)` arm in the WS handler. Fix soon: **#3** voice notes (`ptt` + ogg/opus), **#10** scheduler error
-   classification and backoff, **#6** per-message mutex in the three
-   read-modify-write sites, the WS token in the query string (desktop + native),
-   **#9** `sync` hint on `Lagged`, **#12** limiter sweep, **#11** call the
-   pruners. Accepted, not to build: **#5** per-user ntfy topic — document the
-   `MAX_USERS>1` interaction instead; WhatsApp `starred` import — ppipac's
-   "Saved" is intentional. (#1 and #7 were closed in 0.6.2; #8's LID/echo race
-   is closed, #2 and #4 are still open.)
-7. **Instagram cannot be linked at all.** `instagram-private-api` 1.46.1 is the
-   last release and its `qe/sync` login returns 404; the Graph path exists in
-   the bridge but is not offered in the UI. Either replace the private library
-   or expose Graph.
-8. **Clip Pal profile picture** for a ppipac user — needs user avatars, and the
+5. **Review "fix soon" items** (`docs/REVIEW-3-VERDICT.md`). Fix now: **#2**
+   `expires_at` in `raw_metadata` + read-time scrub, **#4**
+   `sleep_until(expires_at)` arm in the WS handler. Fix soon: **#3** voice notes
+   (`ptt` + ogg/opus), **#10** scheduler error classification and backoff, **#6**
+   per-message mutex in the three read-modify-write sites, the WS token in the
+   query string (desktop + native), **#9** `sync` hint on `Lagged`, **#12**
+   limiter sweep, **#11** call the pruners.
+6. **Clip Pal profile picture** for a ppipac user — needs user avatars, and the
    server has none.
-9. **Kotlin spike** — an experiment in the sibling `ppipac-kotlin` worktree, not
-   a plan; the React Native client is still the shipping one.
+7. **Outgoing bubble alignment.** Bubbles are right-aligned today, while
+   `docs/DESIGN-LANGUAGE.md` rejects right-aligned outgoing messages. Decide
+   one way and make the client and the doc agree.
+8. **Mobile LID collapse** only if a duplicate still appears after the server
+   merge.
 
 ## Deployment notes
 

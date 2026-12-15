@@ -556,6 +556,22 @@ export function toE164(jid: string | null | undefined): string | null {
 }
 
 /**
+ * The phone JID a WhatsApp `phoneNumber` field names, if it names one.
+ *
+ * Baileys documents `Contact.phoneNumber` as a PN JID, but deployments have
+ * also stored `+420…` there. Both are a statement from WhatsApp about the
+ * person's number; anything else stays unresolved rather than guessed.
+ */
+export function pnJidFromPhone(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (trimmed === "") return null;
+  if (trimmed.endsWith("@s.whatsapp.net")) return normalizeUserJid(trimmed);
+  const digits = trimmed.replace(/\D/g, "");
+  return digits === "" ? null : `${digits}@s.whatsapp.net`;
+}
+
+/**
  * The title for a chat whose real name is not known.
  *
  * Only a direct chat may fall back to a phone number. A group JID is digits
@@ -576,8 +592,38 @@ export function chatTitleFallback(
 export function chatKindFromJid(jid: string): ChatKind {
   if (jid.endsWith("@g.us")) return "group";
   if (jid.endsWith("@newsletter")) return "channel";
-  if (jid.endsWith("@s.whatsapp.net") || jid.endsWith("@lid")) return "direct";
+  if (
+    jid.endsWith("@s.whatsapp.net") ||
+    jid.endsWith("@lid") ||
+    // A hosted user is a person too: WhatsApp uses `@hosted` for the phone
+    // form and `@hosted.lid` for the privacy form. Without this a hosted
+    // contact would be stored as an "unknown" chat.
+    jid.endsWith("@hosted") ||
+    jid.endsWith("@hosted.lid")
+  ) {
+    return "direct";
+  }
   return "unknown";
+}
+
+/** True for both LID domains WhatsApp uses (`@lid`, `@hosted.lid`). */
+export function isLidJid(jid: string): boolean {
+  return jid.endsWith("@lid") || jid.endsWith("@hosted.lid");
+}
+
+/**
+ * The `@lid` form Baileys' LID mapping store accepts.
+ *
+ * `LIDMappingStore.getPNForLID` starts with `isLidUser(lid)`, which is
+ * `jid.endsWith('@lid')`; a `@hosted.lid` id fails that check and the lookup
+ * silently returns null. Only the domain is rewritten for the lookup, the
+ * stored id keeps its original form.
+ */
+export function lidLookupJid(jid: string): string {
+  const normalized = normalizeUserJid(jid);
+  return normalized.endsWith("@hosted.lid")
+    ? `${normalized.slice(0, -"@hosted.lid".length)}@lid`
+    : normalized;
 }
 
 export function isStatusBroadcast(jid: string): boolean {
@@ -618,10 +664,10 @@ export function canonicalChatId(
   alt?: string | null,
 ): string {
   const primary = normalizeUserJid(jid);
-  if (!primary.endsWith("@lid")) return primary;
+  if (!isLidJid(primary)) return primary;
   if (typeof alt !== "string" || alt.trim() === "") return primary;
   const twin = normalizeUserJid(alt);
-  return twin.endsWith("@lid") ? primary : twin;
+  return isLidJid(twin) ? primary : twin;
 }
 
 /** Canonical participant id: same as a chat id, but never swaps to the twin. */
@@ -749,6 +795,95 @@ export function canonicalChatIdForKey(key: {
   return canonicalChatId(
     key.remoteJid ?? "",
     key.fromMe === false ? key.remoteJidAlt : undefined,
+  );
+}
+
+/* ------------------------------------------------------------------------- */
+/* LID → phone-number resolution                                             */
+/* ------------------------------------------------------------------------- */
+
+/** Our own identity, as the socket knows it without a lookup. */
+export interface SelfIdentity {
+  lid?: string | null;
+  pn?: string | null;
+}
+
+/**
+ * Looks a LID up in the socket's mapping store. Resolves `null` when the pair
+ * is unknown; it must never invent a phone number.
+ */
+export type LidResolver = (lid: string) => Promise<string | null>;
+
+export interface ResolvedChatId {
+  /** Canonical id to put on the wire. */
+  remoteId: string;
+  /**
+   * The LID form when `remoteId` was rewritten to a phone JID, so the server
+   * can keep it as an alias for late traffic. Absent when nothing changed.
+   */
+  lidRemoteId?: string;
+}
+
+/** User part of a JID, without the device suffix. */
+function jidUser(jid: string): string {
+  return normalizeUserJid(jid).split("@")[0]?.split(":")[0] ?? "";
+}
+
+/**
+ * Our own LID needs no lookup: `Sock.user` carries both forms. This is the
+ * self-chat duplicate (`781835067549@lid` ↔ `420792266256@s.whatsapp.net`).
+ */
+function selfPnForLid(lid: string, self?: SelfIdentity | null): string | null {
+  if (self?.lid === undefined || self.lid === null || self.lid === "") return null;
+  if (self.pn === undefined || self.pn === null || self.pn === "") return null;
+  const user = jidUser(lid);
+  return user !== "" && user === jidUser(self.lid) ? normalizeUserJid(self.pn) : null;
+}
+
+/**
+ * Mapping-aware [`canonicalChatId`].
+ *
+ * Applies the same alt-twin rule first, then asks the socket's LID mapping
+ * store when the result is still a LID. `null` from the resolver (or no
+ * resolver at all) keeps the LID: two chat rows are recoverable, a dropped
+ * message is not. A resolver answer that is itself a LID is ignored so an
+ * alias can never point at another alias.
+ */
+export async function resolveChatId(
+  jid: string,
+  alt: string | null | undefined,
+  resolve: LidResolver | null,
+  self?: SelfIdentity | null,
+): Promise<ResolvedChatId> {
+  const primary = canonicalChatId(jid, alt);
+  if (!isLidJid(primary)) return { remoteId: primary };
+
+  const own = selfPnForLid(primary, self);
+  if (own !== null) return { remoteId: own, lidRemoteId: primary };
+  if (resolve === null) return { remoteId: primary };
+
+  const pn = await resolve(lidLookupJid(primary));
+  if (pn === null) return { remoteId: primary };
+  const canonical = normalizeUserJid(pn);
+  if (!canonical.endsWith("@s.whatsapp.net")) return { remoteId: primary };
+  return { remoteId: canonical, lidRemoteId: primary };
+}
+
+/** [`resolveChatId`] for a Baileys message key (same `fromMe` rule as above). */
+export async function resolveChatIdForKey(
+  key: {
+    remoteJid?: string | null;
+    remoteJidAlt?: string | null;
+    fromMe?: boolean | null;
+  },
+  resolve: LidResolver | null,
+  self?: SelfIdentity | null,
+): Promise<ResolvedChatId> {
+  return resolveChatId(
+    key.remoteJid ?? "",
+    key.fromMe === false ? key.remoteJidAlt : undefined,
+    resolve,
+    self,
   );
 }
 

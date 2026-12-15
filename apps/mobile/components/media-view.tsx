@@ -20,6 +20,7 @@ import Animated, {
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
+  withRepeat,
   withTiming,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -42,7 +43,8 @@ import {
   formatFullTimestamp,
   mediaKindLabel,
 } from "@/lib/format";
-import { colors, fonts } from "@/lib/theme";
+import { fitMediaBox, mediaBoxWidth } from "@/lib/bubble-meta";
+import { bubbleTokens, colors, fonts, variant } from "@/lib/theme";
 import { motion } from "@/lib/motion";
 import { usePreferences } from "@/lib/use-preferences";
 import { AppText } from "./ui/app-text";
@@ -73,14 +75,44 @@ function kindIcon(kind: BetaMessage["kind"]): IconName {
   }
 }
 
+/**
+ * The placeholder while an image loads: the bubble's own fill and the kind
+ * icon at 12 %, breathing instead of a black wash over a raised grey box.
+ */
+function MediaLoading({ kind }: { kind: BetaMessage["kind"] }) {
+  const reduced = useReducedMotion();
+  const pulse = useSharedValue(0.12);
+  useEffect(() => {
+    if (reduced) return;
+    pulse.value = withRepeat(withTiming(0.18, { duration: 900 }), -1, true);
+  }, [pulse, reduced]);
+  const style = useAnimatedStyle(() => ({ opacity: pulse.value }));
+  return (
+    <View style={styles.loading} pointerEvents="none">
+      <Animated.View style={style}>
+        <Icon name={kindIcon(kind)} size={30} color={colors.text} />
+      </Animated.View>
+    </View>
+  );
+}
+
 export function MediaView({
   message,
   senderLabel,
   onViewed,
+  width,
+  fixedHeight,
+  gutter = 0,
 }: {
   message: BetaMessage;
   senderLabel: string;
   onViewed: (message: BetaMessage) => void;
+  /** Cell width when the media sits in an album grid. */
+  width?: number;
+  /** Uniform album tile height; the thumbnail crops, the viewer does not. */
+  fixedHeight?: number;
+  /** Avatar gutter the row leaves; group incoming rows reserve 36 dp. */
+  gutter?: number;
 }) {
   const media = message.media;
   const { width: screenWidth } = useWindowDimensions();
@@ -377,15 +409,22 @@ export function MediaView({
   const saveAllowed = canSave(exportInput);
   const shareAllowed = canShare(exportInput);
 
-  // Media bleeds to the bubble edge: the bubble leaves a 4 pt inset, and the
-  // column caps at 82% of the screen. Clamp the aspect so one tall photo cannot
-  // fill the whole thread.
-  const width = Math.min(Math.round((screenWidth - 24) * 0.82) - 8, 340);
+  // Media bleeds to the bubble edge: the bubble leaves a 4 pt inset, the row
+  // 12 pt on each side and a group incoming row a 36 pt avatar gutter. The
+  // width comes from the mode's own max-width key, so WhatsApp's 79 % column
+  // is never overrun (the old fixed 82 % clipped the right edge).
+  const photoWidth =
+    width ?? mediaBoxWidth(screenWidth, variant["bubble.maxWidthPct"], gutter);
   const ratio =
     media.width && media.height && media.height > 0
       ? media.width / media.height
       : 1;
-  const height = Math.max(120, Math.min(340, Math.round(width / ratio)));
+  // Fit, do not crop: cap the height, then let the width shrink to the ratio.
+  // An album cell is the exception: a uniform tile keeps the grid even, and
+  // the full photo is one tap away in the viewer.
+  const photo = fixedHeight
+    ? { width: photoWidth, height: fixedHeight }
+    : fitMediaBox(photoWidth, ratio);
   // A sticker keeps its own aspect but never takes a photo's place in the
   // thread: cap the long edge at the sticker size.
   const stickerMax = Math.min(148, Math.round(screenWidth * 0.34));
@@ -397,8 +436,13 @@ export function MediaView({
     stickerRatio >= 1 ? stickerMax : Math.max(48, Math.round(stickerMax * stickerRatio));
   const stickerHeight =
     stickerRatio <= 1 ? stickerMax : Math.max(48, Math.round(stickerMax / stickerRatio));
-  const boxWidth = media.kind === "sticker" ? stickerWidth : width;
-  const boxHeight = media.kind === "sticker" ? stickerHeight : height;
+  const boxWidth = media.kind === "sticker" ? stickerWidth : photo.width;
+  const boxHeight = media.kind === "sticker" ? stickerHeight : photo.height;
+  /** Loading and error paint the bubble, never a raised grey box. */
+  const bubbleFill =
+    message.direction === "outgoing"
+      ? bubbleTokens.outgoingColor
+      : bubbleTokens.incomingColor;
 
   function markOpened() {
     // Local only. The viewed receipt is sent once the media request has
@@ -494,6 +538,34 @@ export function MediaView({
   }
 
   /**
+   * Fetch an ordinary voice note for inline playback and hand back its local
+   * URI. Never `open`s it, so a view-once clip keeps the confirmed `openFile`
+   * path; this is only wired when the message is not view-once.
+   */
+  async function prepareAudio(): Promise<string | null> {
+    if (downloading) return null;
+    setDownloading(true);
+    setError(null);
+    setDownloadProgress(0);
+    try {
+      return await downloadMedia(media!, {
+        reveal: revealArchived,
+        onProgress: setDownloadProgress,
+      });
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : "The voice note could not be loaded.",
+      );
+      return null;
+    } finally {
+      setDownloading(false);
+      setDownloadProgress(null);
+    }
+  }
+
+  /**
    * Save or share the photo at full size.
    *
    * The bytes come from the same route the viewer uses — with `reveal=1` when
@@ -573,7 +645,7 @@ export function MediaView({
             }
             style={[
               styles.image,
-              { width: boxWidth, height: boxHeight },
+              { width: boxWidth, height: boxHeight, backgroundColor: bubbleFill },
             ]}
             contentFit="cover"
             // The preview is the bounded thumbnail, blurred past legibility:
@@ -587,11 +659,7 @@ export function MediaView({
             onError={() => setImageState("error")}
             accessibilityIgnoresInvertColors
           />
-          {imageState !== "loaded" ? (
-            <View style={styles.loading} pointerEvents="none">
-              <ActivityIndicator size="small" color={colors.text} />
-            </View>
-          ) : null}
+          {imageState !== "loaded" ? <MediaLoading kind={media.kind} /> : null}
           <View style={styles.blurOverlay} pointerEvents="none">
             <View style={styles.blurBadge}>
               <Icon
@@ -654,21 +722,24 @@ export function MediaView({
               </View>
             </Pressable>
           ) : (
+            // Not a photo-sized hole: the same compact retry card a sticker
+            // gets, so a broken thumbnail reads as a failed file.
             <Pressable
               onPress={retryImage}
               accessibilityRole="button"
               accessibilityLabel={`${label} could not be loaded. Retry.`}
               style={({ pressed }) => [
-                styles.unavailable,
-                { width: boxWidth, height: boxHeight },
+                styles.mediaUnavailable,
                 pressed ? { opacity: 0.8 } : null,
               ]}
             >
-              <Icon name={kindIcon(media.kind)} size={22} color={colors.muted} />
-              <AppText variant="body" color={colors.text}>
-                {label} didn’t load
-              </AppText>
-              <AppText variant="micro">Tap to retry</AppText>
+              <Icon name={kindIcon(media.kind)} size={18} color={colors.muted} />
+              <View style={styles.stickerUnavailableBody}>
+                <AppText variant="body" color={colors.text} numberOfLines={1}>
+                  {label} didn’t load
+                </AppText>
+                <AppText variant="micro">Tap to retry</AppText>
+              </View>
             </Pressable>
           )
         ) : (
@@ -701,8 +772,8 @@ export function MediaView({
               }
               style={[
                 styles.image,
+                { width: boxWidth, height: boxHeight, backgroundColor: bubbleFill },
                 isSticker ? styles.stickerImage : null,
-                { width: boxWidth, height: boxHeight },
               ]}
               contentFit={isSticker ? "contain" : "cover"}
               transition={120}
@@ -723,11 +794,7 @@ export function MediaView({
               }}
               accessibilityIgnoresInvertColors
             />
-            {imageState !== "loaded" ? (
-              <View style={styles.loading} pointerEvents="none">
-                <ActivityIndicator size="small" color={colors.text} />
-              </View>
-            ) : null}
+            {imageState !== "loaded" ? <MediaLoading kind={media.kind} /> : null}
             {posterIsVideo && downloading ? (
               <View style={styles.videoProgress} pointerEvents="none">
                 <ActivityIndicator size="small" color={colors.text} />
@@ -770,6 +837,10 @@ export function MediaView({
           message={message}
           downloading={downloading}
           onOpen={() => void openFile()}
+          // Inline playback needs the authenticated bytes on disk first. A
+          // view-once clip keeps the existing open flow: playing it inline
+          // would spend the one view behind the confirmation.
+          onPrepare={message.view_once ? undefined : prepareAudio}
         />
       ) : (
         <Pressable
@@ -801,7 +872,13 @@ export function MediaView({
           {downloading ? (
             <ActivityIndicator size="small" color={colors.muted} />
           ) : (
-            <Icon name="download" size={18} color={colors.muted} />
+            // A video without a poster is still a clip: offer play, not a
+            // generic download glyph on an empty frame.
+            <Icon
+              name={media.kind === "video" ? "play" : "download"}
+              size={18}
+              color={colors.muted}
+            />
           )}
           {downloading ? (
             <View style={styles.fileProgress}>
@@ -1000,7 +1077,6 @@ const styles = StyleSheet.create({
   onceTitle: { fontFamily: fonts.uiMedium },
   image: {
     borderRadius: 14,
-    backgroundColor: colors.raised,
   },
   // A sticker keeps its own transparency and corners, like WhatsApp.
   stickerImage: { borderRadius: 0, backgroundColor: "transparent" },
@@ -1013,15 +1089,17 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "rgba(0,0,0,0.12)",
   },
-  unavailable: {
-    borderRadius: 14,
-    backgroundColor: colors.raised,
+  // A broken photo is a file that failed, not a photo-shaped grey box.
+  mediaUnavailable: {
+    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    gap: 6,
-    paddingHorizontal: 16,
+    gap: 8,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    alignSelf: "flex-start",
+    backgroundColor: bubbleTokens.chipColor,
   },
   playBadge: {
     position: "absolute",

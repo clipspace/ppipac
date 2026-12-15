@@ -3,7 +3,11 @@ import { describe, expect, it } from "vitest";
 import {
   canonicalChatId,
   canonicalChatIdForKey,
+  isLidJid,
   isWhatsAppPlaceholder,
+  lidLookupJid,
+  resolveChatId,
+  resolveChatIdForKey,
   resolveMessageSender,
   canonicalUserId,
   chatKindFromJid,
@@ -210,6 +214,13 @@ describe("canonical JIDs for bridge events", () => {
     expect(normalizeUserJid("125413296730353:4@lid")).toBe(
       "125413296730353@lid",
     );
+    // Hosted users use a separate domain; the device suffix still goes.
+    expect(normalizeUserJid("125413296730353:4@hosted.lid")).toBe(
+      "125413296730353@hosted.lid",
+    );
+    expect(normalizeUserJid("125413296730353:4@hosted")).toBe(
+      "125413296730353@hosted",
+    );
   });
 
   it("prefers the phone-number twin when the primary is a LID", () => {
@@ -263,6 +274,99 @@ describe("canonical JIDs for bridge events", () => {
         fromMe: true,
       }),
     ).toBe("420792266256@s.whatsapp.net");
+  });
+});
+
+describe("LID mapping-aware chat ids", () => {
+  const mapping = (pn: string | null) => async (_lid: string) => pn;
+
+  it("rewrites a LID when the socket knows the PN, stripping the device suffix", async () => {
+    await expect(
+      resolveChatId("125413296730353@lid", null, mapping("420602051566:0@s.whatsapp.net")),
+    ).resolves.toEqual({
+      remoteId: "420602051566@s.whatsapp.net",
+      lidRemoteId: "125413296730353@lid",
+    });
+  });
+
+  it("keeps the LID when the mapping is unknown (never drops the event)", async () => {
+    await expect(
+      resolveChatId("125413296730353@lid", null, mapping(null)),
+    ).resolves.toEqual({ remoteId: "125413296730353@lid" });
+    // No resolver at all is the same as a miss.
+    await expect(
+      resolveChatId("125413296730353@lid", null, null),
+    ).resolves.toEqual({ remoteId: "125413296730353@lid" });
+  });
+
+  it("passes @hosted.lid to the store as @lid", async () => {
+    const seen: string[] = [];
+    const resolve = async (lid: string) => {
+      seen.push(lid);
+      return "420602051566@s.whatsapp.net";
+    };
+    const result = await resolveChatId(
+      "125413296730353:4@hosted.lid",
+      null,
+      resolve,
+    );
+    expect(seen).toEqual(["125413296730353@lid"]);
+    expect(result).toEqual({
+      remoteId: "420602051566@s.whatsapp.net",
+      lidRemoteId: "125413296730353@hosted.lid",
+    });
+  });
+
+  it("uses Sock.user for our own LID without a lookup", async () => {
+    let asked = false;
+    const result = await resolveChatId(
+      "781835067549@lid",
+      null,
+      async () => {
+        asked = true;
+        return null;
+      },
+      { lid: "781835067549@lid", pn: "420792266256:61@s.whatsapp.net" },
+    );
+    expect(asked).toBe(false);
+    expect(result).toEqual({
+      remoteId: "420792266256@s.whatsapp.net",
+      lidRemoteId: "781835067549@lid",
+    });
+  });
+
+  it("ignores a resolver answer that is another LID (no alias loops)", async () => {
+    await expect(
+      resolveChatId("125413296730353@lid", null, mapping("999999@lid")),
+    ).resolves.toEqual({ remoteId: "125413296730353@lid" });
+  });
+
+  it("never uses the alt twin on our own outgoing echo", async () => {
+    let asked = false;
+    const result = await resolveChatIdForKey(
+      {
+        remoteJid: "125413296730353@lid",
+        remoteJidAlt: "420792266256@s.whatsapp.net",
+        fromMe: true,
+      },
+      async () => {
+        asked = true;
+        return null;
+      },
+    );
+    expect(asked).toBe(true); // the mapping is consulted, the alt is not
+    expect(result.remoteId).toBe("125413296730353@lid");
+  });
+
+  it("recognises both LID domains and hosted phone users", () => {
+    expect(isLidJid("125413296730353@lid")).toBe(true);
+    expect(isLidJid("125413296730353@hosted.lid")).toBe(true);
+    expect(isLidJid("420602051566@s.whatsapp.net")).toBe(false);
+    expect(lidLookupJid("125413296730353:4@hosted.lid")).toBe(
+      "125413296730353@lid",
+    );
+    expect(chatKindFromJid("125413296730353@hosted.lid")).toBe("direct");
+    expect(chatKindFromJid("125413296730353@hosted")).toBe("direct");
   });
 });
 

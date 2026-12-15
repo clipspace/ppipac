@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
+import { useAudioPlayer, useAudioPlayerStatus } from "expo-audio";
 
 import type { BetaMessage } from "@/lib/types";
 import { waveformBars } from "@/lib/beta";
@@ -10,68 +11,149 @@ import { TextButton } from "./ui/button";
 import { Icon } from "./ui/icons";
 
 /**
- * Voice-note card. The app has no audio decoding dependency, so playback,
- * seeking and speed are not simulated. The duration, filename, transcript and
- * download path are real; opening hands the file to the system audio app.
+ * Voice-note card.
+ *
+ * `expo-audio` is a real dependency (the composer records with it), so an
+ * ordinary voice note plays inline: the first tap downloads the authenticated
+ * bytes through `onPrepare`, hands them to a local player, and the waveform
+ * becomes the progress track. A view-once clip has no `onPrepare` on purpose
+ * (playing it would spend the one view behind the confirmation) and keeps the
+ * honest external card instead of a play button that does nothing.
  */
 export function VoiceNote({
   message,
   downloading,
   onOpen,
+  onPrepare,
 }: {
   message: BetaMessage;
   downloading: boolean;
   onOpen: () => void;
+  /** Downloads the clip and returns its local URI; absent for view-once. */
+  onPrepare?: () => Promise<string | null>;
 }) {
   const [showTranscript, setShowTranscript] = useState(false);
+  const [localUri, setLocalUri] = useState<string | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const player = useAudioPlayer(null, { updateInterval: 250 });
+  const status = useAudioPlayerStatus(player);
+
+  useEffect(() => {
+    if (!status.didJustFinish) return;
+    player.pause();
+    void player.seekTo(0);
+  }, [player, status.didJustFinish]);
+
   const media = message.media;
   if (!media) return null;
   const bars = waveformBars(media.id, 24);
   const duration = formatDuration(media.duration_ms);
   const transcript = message.transcript?.trim();
+  const inline = Boolean(onPrepare);
+  const busy = downloading || preparing;
+  const progress =
+    status.duration > 0
+      ? Math.min(1, Math.max(0, status.currentTime / status.duration))
+      : 0;
+  const playedBars = Math.round(progress * bars.length);
+  const elapsed = formatDuration(Math.round(status.currentTime * 1000));
+  const timeLabel = status.currentTime > 0 ? elapsed : duration || "Audio";
+
+  async function toggle() {
+    if (!onPrepare) {
+      onOpen();
+      return;
+    }
+    if (status.playing) {
+      player.pause();
+      return;
+    }
+    if (localUri) {
+      player.play();
+      return;
+    }
+    if (busy) return;
+    setPreparing(true);
+    const uri = await onPrepare();
+    setPreparing(false);
+    if (!uri) return;
+    setLocalUri(uri);
+    player.replace({ uri });
+    player.play();
+  }
 
   return (
     <View style={styles.card}>
       <View style={styles.row}>
         <Pressable
-          onPress={onOpen}
-          disabled={downloading}
+          onPress={() => void toggle()}
+          disabled={busy}
           accessibilityRole="button"
-          accessibilityLabel={`Voice message${duration ? `, ${duration}` : ""}. Opens in your audio app.`}
+          accessibilityLabel={
+            inline
+              ? `Voice message${duration ? `, ${duration}` : ""}. ${
+                  status.playing ? "Playing. Tap to pause." : "Tap to play."
+                }`
+              : `Voice message${duration ? `, ${duration}` : ""}. Opens in your audio app.`
+          }
           style={({ pressed }) => [
             styles.play,
             pressed ? { opacity: 0.7 } : null,
           ]}
         >
-          {downloading ? (
+          {busy ? (
             <ActivityIndicator size="small" color={colors.accentInk} />
+          ) : status.playing ? (
+            <View style={styles.pauseGlyph}>
+              <View style={styles.pauseBar} />
+              <View style={styles.pauseBar} />
+            </View>
           ) : (
-            <Icon name="play" size={15} color={colors.accentInk} />
+            // A play triangle promises playback; without a player the tap
+            // hands the file to the audio app, so show the audio glyph.
+            <Icon
+              name={inline ? "play" : "audio"}
+              size={15}
+              color={colors.accentInk}
+            />
           )}
         </Pressable>
 
-        <View
-          style={styles.wave}
-          accessibilityLabel="Audio waveform preview"
-          accessibilityElementsHidden
-          importantForAccessibility="no"
-        >
-          {bars.map((height, index) => (
-            <View
-              key={index}
-              style={[
-                styles.bar,
-                {
-                  height: Math.max(3, Math.round(height * 26)),
-                  opacity: index < 6 ? 1 : 0.55,
-                },
-              ]}
-            />
-          ))}
-        </View>
+        {inline ? (
+          <View
+            style={styles.wave}
+            accessibilityLabel="Playback progress"
+            accessibilityElementsHidden
+            importantForAccessibility="no"
+          >
+            {bars.map((height, index) => (
+              <View
+                key={index}
+                style={[
+                  styles.bar,
+                  {
+                    height: Math.max(3, Math.round(height * 26)),
+                    opacity: index < playedBars ? 1 : 0.4,
+                  },
+                ]}
+              />
+            ))}
+          </View>
+        ) : (
+          // No player: say what the tap actually does instead of drawing a
+          // waveform and a play triangle that never play anything.
+          <View style={styles.openBody}>
+            <AppText variant="body" color={colors.text} numberOfLines={1}>
+              Voice message
+            </AppText>
+            <AppText variant="micro">
+              Open in audio app{duration ? ` · ${duration}` : ""}
+            </AppText>
+          </View>
+        )}
 
         <AppText variant="micro" color={colors.mutedStrong} style={styles.duration}>
-          {duration || "Audio"}
+          {timeLabel}
         </AppText>
       </View>
 
@@ -120,6 +202,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  pauseGlyph: { flexDirection: "row", gap: 3 },
+  pauseBar: {
+    width: 3,
+    height: 12,
+    borderRadius: 1,
+    backgroundColor: colors.accentInk,
+  },
   wave: {
     flex: 1,
     minWidth: 60,
@@ -130,6 +219,7 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   bar: { width: 2, borderRadius: 1, backgroundColor: colors.muted },
+  openBody: { flex: 1, minWidth: 60, gap: 1 },
   duration: {
     fontFamily: fonts.uiMedium,
     minWidth: 34,

@@ -6,6 +6,7 @@ import {
   Pressable,
   StyleSheet,
   View,
+  useWindowDimensions,
   type LayoutChangeEvent,
   type TextLayoutEvent,
 } from "react-native";
@@ -22,7 +23,14 @@ import Animated, {
 } from "react-native-reanimated";
 import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
 import { ephemeralLabel, groupReactions, supports } from "@/lib/beta";
-import { metaFitsOnLastLine } from "@/lib/bubble-meta";
+import {
+  createMeasureCache,
+  GROUP_GUTTER,
+  mediaBoxWidth,
+  metaFitsOnLastLine,
+  metaReserve,
+  type CachedBubbleMeasure,
+} from "@/lib/bubble-meta";
 import { createDoubleTapDetector } from "@/lib/double-tap";
 import { motion } from "@/lib/motion";
 import {
@@ -37,7 +45,6 @@ import {
 } from "@/lib/swipe";
 import {
   deliveryLabel,
-  colorForKey,
   formatTime,
   isReactionOnlyText,
   isWhatsAppPlaceholder,
@@ -120,6 +127,48 @@ const EMPTY_MEASURE: Omit<BubbleMeasure, "messageId"> = {
   metaWidth: 0,
   timeJoinsLine: false,
 };
+
+/**
+ * Survives cell recycling: a row scrolled away and back starts from the last
+ * measurement instead of drawing stacked and jumping inline again.
+ */
+const measureCache = createMeasureCache();
+
+/** The active mode's separator shape, resolved once for the notice below. */
+const separatorStyle = variant["separator.style"];
+
+/** A day/system notice in the mode's own shape: rules, chip or plain text. */
+function SystemNotice({ text }: { text: string }) {
+  if (separatorStyle === "text") {
+    return (
+      <View style={styles.systemTextRow}>
+        <AppText variant="micro" style={styles.systemPlainText}>
+          {text}
+        </AppText>
+      </View>
+    );
+  }
+  if (separatorStyle === "chip") {
+    return (
+      <View style={styles.systemChipRow}>
+        <View style={styles.systemChip}>
+          <AppText variant="micro" style={styles.systemChipText}>
+            {text}
+          </AppText>
+        </View>
+      </View>
+    );
+  }
+  return (
+    <View style={styles.systemRow}>
+      <View style={styles.systemRule} />
+      <AppText variant="micro" style={styles.systemText}>
+        {text}
+      </AppText>
+      <View style={styles.systemRule} />
+    </View>
+  );
+}
 
 function ReplyAction({
   offset,
@@ -219,9 +268,24 @@ export const MessageRow = memo(function MessageRow({
    */
   const [measured, setMeasured] = useState<BubbleMeasure>(() => ({
     messageId: message.id,
-    ...EMPTY_MEASURE,
+    ...(measureCache.get(message.id) ?? EMPTY_MEASURE),
   }));
-  const measure = measured.messageId === message.id ? measured : EMPTY_MEASURE;
+  // A recycled cell may already have measured this message on an earlier pass.
+  const cached = measured.messageId === message.id ? null : measureCache.get(message.id);
+  const measure =
+    measured.messageId === message.id ? measured : (cached ?? EMPTY_MEASURE);
+
+  // Write through only once the row has real geometry: the first render's
+  // empty measure must not overwrite a good cached entry.
+  useEffect(() => {
+    if (measured.messageId !== message.id || measured.textBoxWidth <= 0) return;
+    measureCache.set(message.id, {
+      lastLine: measured.lastLine,
+      textBoxWidth: measured.textBoxWidth,
+      metaWidth: measured.metaWidth,
+      timeJoinsLine: measured.timeJoinsLine,
+    } satisfies CachedBubbleMeasure);
+  }, [measured, message.id]);
 
   const measureText = useCallback(
     (event: TextLayoutEvent) => {
@@ -231,7 +295,9 @@ export const MessageRow = memo(function MessageRow({
       setMeasured((previous) => {
         // A recycled cell keeps the old message's numbers; start clean.
         const recycled = previous.messageId !== message.id;
-        const base = recycled ? EMPTY_MEASURE : previous;
+        const base = recycled
+          ? (measureCache.get(message.id) ?? EMPTY_MEASURE)
+          : previous;
         const sameLine =
           base.lastLine !== null &&
           base.lastLine.count === lines.length &&
@@ -263,9 +329,18 @@ export const MessageRow = memo(function MessageRow({
       const width = event.nativeEvent.layout.width;
       setMeasured((previous) => {
         const recycled = previous.messageId !== message.id;
-        const base = recycled ? EMPTY_MEASURE : previous;
+        const base = recycled
+          ? (measureCache.get(message.id) ?? EMPTY_MEASURE)
+          : previous;
         if (!recycled && base.textBoxWidth === width) return previous;
-        return { ...base, messageId: message.id, textBoxWidth: width };
+        // A cached measurement from another width (rotation, split screen) is
+        // not valid here: drop the line and the latch, keep the message id.
+        const resized = base.textBoxWidth > 0 && base.textBoxWidth !== width;
+        return {
+          ...(resized ? EMPTY_MEASURE : base),
+          messageId: message.id,
+          textBoxWidth: width,
+        };
       });
     },
     [message.id],
@@ -276,7 +351,9 @@ export const MessageRow = memo(function MessageRow({
       const width = event.nativeEvent.layout.width;
       setMeasured((previous) => {
         const recycled = previous.messageId !== message.id;
-        const base = recycled ? EMPTY_MEASURE : previous;
+        const base = recycled
+          ? (measureCache.get(message.id) ?? EMPTY_MEASURE)
+          : previous;
         if (!recycled && Math.abs(base.metaWidth - width) < 0.5) return previous;
         return { ...base, messageId: message.id, metaWidth: width };
       });
@@ -315,13 +392,9 @@ export const MessageRow = memo(function MessageRow({
     // are noise; skip them (new rows are no longer stored at all).
     if (!message.text || isReactionOnlyText(message.text)) return null;
     return (
-      <View style={styles.systemRow}>
-        <View style={styles.systemRule} />
-        <AppText variant="micro" style={styles.systemText}>
-          {message.text ?? "System notice"} · {formatTime(message.timestamp)}
-        </AppText>
-        <View style={styles.systemRule} />
-      </View>
+      <SystemNotice
+        text={`${message.text ?? "System notice"} · ${formatTime(message.timestamp)}`}
+      />
     );
   }
 
@@ -330,13 +403,9 @@ export const MessageRow = memo(function MessageRow({
   // quote of it) misrepresents someone as having said it.
   if (!message.media && isWhatsAppPlaceholder(message.text)) {
     return (
-      <View style={styles.systemRow}>
-        <View style={styles.systemRule} />
-        <AppText variant="micro" style={styles.systemText}>
-          A message hasn’t arrived from WhatsApp · {formatTime(message.timestamp)}
-        </AppText>
-        <View style={styles.systemRule} />
-      </View>
+      <SystemNotice
+        text={`A message hasn’t arrived from WhatsApp · ${formatTime(message.timestamp)}`}
+      />
     );
   }
 
@@ -377,7 +446,9 @@ export const MessageRow = memo(function MessageRow({
   // The last bubble of a group carries the tail corner; the others stay round
   // so a stack reads as one block.
   const tail = showTime;
-  const timeInside = showTime || message.status === "failed";
+  // WhatsApp stamps every bubble; the default mode keeps one stamp per run.
+  const timeInside =
+    showTime || variant["meta.everyBubble"] || message.status === "failed";
   // Reaction chips hang over the bubble's bottom edge. A text bubble reserves a
   // band for them so the last line and the time keep their distance; media and
   // stickers without a time row let the chip sit on their own art instead.
@@ -419,10 +490,17 @@ export const MessageRow = memo(function MessageRow({
           ? "float"
           : "stacked";
 
-  /** Body and timestamp ink for this side of the conversation, from the mode. */
+  /** Body, link and timestamp ink for this side of the conversation. */
   const ink = bubbleTextInk(bubbleTokens, outgoing);
+  const linkInk = outgoing
+    ? bubbleTokens.outgoingLink
+    : bubbleTokens.incomingLink;
   const metaInk = bubbleMetaInk(bubbleTokens, outgoing);
   const readTick = tickInk(variant, colors.accent);
+  // A latched single line reserves the meta box before it joins the line, so
+  // the text is not laid out twice.
+  const reservedMeta =
+    timePlacement === "row" ? metaReserve(measure, variant["meta.gutter"]) : 0;
 
   // The time, "edited", the ticks and the retry button. One node, three homes:
   // its own row, the right of a single text line, or the empty corner after a
@@ -431,8 +509,13 @@ export const MessageRow = memo(function MessageRow({
     <View
       style={[
         styles.timeRow,
-        timePlacement === "row" ? styles.timeRowOnLine : null,
-        timePlacement === "float" ? styles.timeRowFloating : null,
+        timePlacement === "row"
+          ? reservedMeta > 0
+            ? styles.timeRowFloating
+            : styles.timeRowOnLine
+          : timePlacement === "float"
+            ? styles.timeRowFloating
+            : null,
       ]}
       onLayout={measureMeta}
     >
@@ -558,7 +641,7 @@ export const MessageRow = memo(function MessageRow({
         {showMeta && !direct && !outgoing ? (
           <AppText
             variant="micro"
-            color={colorForKey(message.sender_id || senderName)}
+            color={bubbleTokens.senderNameColor}
             style={styles.sender}
           >
             {senderName}
@@ -629,6 +712,7 @@ export const MessageRow = memo(function MessageRow({
               message={message}
               senderLabel={senderName}
               onViewed={onViewed}
+              gutter={!direct && !outgoing ? GROUP_GUTTER : 0}
             />
           ) : null}
 
@@ -696,7 +780,12 @@ export const MessageRow = memo(function MessageRow({
               Sending attachment…
             </AppText>
           ) : message.text && !showPoll ? (
-            <View style={styles.textBlock}>
+            <View
+              style={[
+                styles.textBlock,
+                reservedMeta > 0 ? { paddingRight: reservedMeta } : null,
+              ]}
+            >
               <AppText
                 variant="reading"
                 color={ink}
@@ -709,7 +798,7 @@ export const MessageRow = memo(function MessageRow({
                     <AppText
                       key={`${part.value}-${index}`}
                       variant="reading"
-                      color={colors.accent}
+                      color={linkInk}
                       style={styles.link}
                       onPress={() => {
                         if (part.href) void Linking.openURL(part.href);
@@ -722,7 +811,7 @@ export const MessageRow = memo(function MessageRow({
                     <AppText
                       key={`${part.value}-${index}`}
                       variant="reading"
-                      color={colors.accent}
+                      color={linkInk}
                       style={styles.mention}
                     >
                       {part.value}
@@ -813,7 +902,7 @@ export const MessageRow = memo(function MessageRow({
                   ]}
                 >
                   <AppText style={styles.reactionEmoji}>{group.emoji}</AppText>
-                  <AppText variant="micro" color={colors.mutedStrong}>
+                  <AppText variant="micro" color={bubbleTokens.chipText}>
                     {group.count}
                   </AppText>
                 </Pressable>
@@ -917,6 +1006,162 @@ export const MessageRow = memo(function MessageRow({
   );
 });
 
+/** Gap between album cells; the bubble's own 4 pt inset frames the grid. */
+const ALBUM_GAP = 2;
+
+/**
+ * One grid bubble for a sender's consecutive photos/clips. `conversation.ts`
+ * decides the run; this only draws it, so the composer keeps sending one body
+ * per photo and each photo keeps its own viewer.
+ */
+export function AlbumRow({
+  messages,
+  showMeta,
+  showTime,
+  direct = false,
+  senderName,
+  source,
+  onViewed,
+  onActions,
+}: {
+  /** Oldest first. */
+  messages: BetaMessage[];
+  showMeta: boolean;
+  showTime: boolean;
+  direct?: boolean;
+  senderName: string;
+  source: ChatSource;
+  onViewed: (message: BetaMessage) => void;
+  onActions: (message: BetaMessage) => void;
+}) {
+  const { width: screenWidth } = useWindowDimensions();
+  const oldest = messages[0]!;
+  const newest = messages[messages.length - 1]!;
+  const outgoing = oldest.direction === "outgoing";
+  const gutter = !direct && !outgoing ? GROUP_GUTTER : 0;
+  const boxWidth = mediaBoxWidth(
+    screenWidth,
+    variant["bubble.maxWidthPct"],
+    gutter,
+  );
+  const cell = Math.max(0, Math.floor((boxWidth - ALBUM_GAP) / 2));
+  // One tile height for every cell, so a mixed album still reads as a grid;
+  // the thumbnail crops and the viewer shows the whole photo.
+  const tileHeight = Math.max(64, Math.round(cell * 0.8));
+  const metaInk = bubbleMetaInk(bubbleTokens, outgoing);
+  const readTick = tickInk(variant, colors.accent);
+  const stamp = showTime || variant["meta.everyBubble"];
+
+  return (
+    <View
+      style={[
+        styles.row,
+        outgoing ? styles.rowOut : styles.rowIn,
+        showMeta ? styles.groupStart : null,
+      ]}
+    >
+      <View
+        style={[
+          styles.messageLine,
+          !direct && !outgoing ? styles.lineGroup : null,
+        ]}
+      >
+        {!direct && !outgoing ? (
+          <View style={styles.avatarGutter}>
+            {showMeta && hasSenderIdentity(oldest) ? (
+              <SenderAvatar
+                chatId={oldest.chat_id}
+                senderId={oldest.sender_id}
+                title={senderName}
+                size={28}
+                enabled={source === "whatsapp"}
+              />
+            ) : null}
+          </View>
+        ) : null}
+        <View
+          style={[
+            styles.column,
+            outgoing ? styles.columnOut : styles.columnIn,
+          ]}
+        >
+          {showMeta && !direct && !outgoing ? (
+            <AppText
+              variant="micro"
+              color={bubbleTokens.senderNameColor}
+              style={styles.sender}
+            >
+              {senderName}
+            </AppText>
+          ) : null}
+          <Pressable
+            onLongPress={() => onActions(newest)}
+            delayLongPress={350}
+            // Each photo keeps its own viewer and label; the wrapper is only
+            // the long-press target for actions.
+            accessible={false}
+          >
+            <View
+              style={[
+                styles.bubble,
+                outgoing ? styles.bubbleOut : styles.bubbleIn,
+                variant["bubble.tail"] === "corner"
+                  ? outgoing
+                    ? styles.tailOut
+                    : styles.tailIn
+                  : null,
+                styles.bubbleMedia,
+              ]}
+            >
+              <View style={styles.albumGrid}>
+                {messages.map((item) => (
+                  <View key={item.id} style={[styles.albumCell, { width: cell }]}>
+                    <MediaView
+                      message={item}
+                      senderLabel={senderName}
+                      onViewed={onViewed}
+                      width={cell}
+                      fixedHeight={tileHeight}
+                    />
+                  </View>
+                ))}
+              </View>
+              {stamp ? (
+                <View style={styles.albumMeta}>
+                  <AppText
+                    variant="micro"
+                    color={metaInk}
+                    style={styles.time}
+                  >
+                    {formatTime(newest.timestamp)}
+                  </AppText>
+                  {outgoing ? (
+                    <View
+                      style={styles.delivery}
+                      accessibilityElementsHidden
+                      importantForAccessibility="no-hide-descendants"
+                    >
+                      {newest.status === "read" ? (
+                        <Icon name="checks" size={12} color={readTick} />
+                      ) : newest.status === "delivered" ? (
+                        <Icon name="checks" size={12} color={metaInk} />
+                      ) : newest.status === "sent" ? (
+                        <Icon name="check" size={12} color={metaInk} />
+                      ) : (
+                        <Icon name="clock" size={11} color={metaInk} />
+                      )}
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
+          </Pressable>
+        </View>
+      </View>
+    </View>
+  );
+}
+
 /** The active mode's bubble box, resolved once for the style table below. */
 const frame = bubbleFrame(bubbleTokens, variant);
 
@@ -984,6 +1229,15 @@ const styles = StyleSheet.create({
   },
   missingMediaBody: { flexShrink: 1, gap: 1 },
   missingMediaTitle: { fontFamily: fonts.uiMedium },
+  albumGrid: { flexDirection: "row", flexWrap: "wrap", gap: ALBUM_GAP },
+  albumCell: { borderRadius: 10, overflow: "hidden" },
+  albumMeta: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-end",
+    gap: 4,
+    paddingTop: 2,
+  },
   tailIn: { borderBottomLeftRadius: bubbleTokens.tailRadius },
   tailOut: { borderBottomRightRadius: bubbleTokens.tailRadius },
   sender: {
@@ -1053,12 +1307,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 7,
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.ruleStrong,
-    backgroundColor: colors.ground,
+    borderColor: "transparent",
+    backgroundColor: bubbleTokens.chipColor,
   },
+  // The mode accent marks your own reaction; no brass is hard-coded.
   reactionMine: {
-    backgroundColor: "#D9A44114",
-    borderColor: "#D9A44166",
+    borderColor: colors.accent,
   },
   reactionEmoji: { fontSize: 12 },
   threadLink: { alignSelf: "flex-start", marginTop: 2 },
@@ -1071,6 +1325,18 @@ const styles = StyleSheet.create({
   },
   systemRule: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: colors.rule },
   systemText: { textAlign: "center", color: colors.muted },
+  // Instagram: one centred line, no rules and no chip.
+  systemTextRow: { alignItems: "center", paddingHorizontal: 24, paddingVertical: 10 },
+  systemPlainText: { textAlign: "center", color: colors.muted, fontSize: 12 },
+  // WhatsApp: a tinted card, like its encryption notice.
+  systemChipRow: { alignItems: "center", paddingHorizontal: 24, paddingVertical: 6 },
+  systemChip: {
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    backgroundColor: bubbleTokens.chipColor,
+  },
+  systemChipText: { textAlign: "center", color: bubbleTokens.chipText },
   swipeContainer: { backgroundColor: bubbleTokens.wallColor, overflow: "hidden" },
   // The cue sits under the bubble, aligned to the side the reply comes from.
   swipeTrack: {

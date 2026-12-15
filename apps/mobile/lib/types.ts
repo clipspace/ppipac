@@ -162,6 +162,8 @@ export interface PollVoteRequest {
 export type BetaChat = Omit<Chat, "source"> & {
   source: ChatSource;
   account_id?: string | null;
+  /** Server-resolved: a poll created here goes native (older servers omit it). */
+  native_polls?: boolean;
 };
 
 /**

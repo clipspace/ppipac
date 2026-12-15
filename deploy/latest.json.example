@@ -1,7 +1,8 @@
 {
   "version": "0.1.2",
   "versionCode": 3,
-  "apk_url": "https://chat.example.com/downloads/ppipac-mobile-0.1.2.apk",
+  "apk_url": "https://github.com/OWNER/ppipac/releases/download/mobile-v0.1.2/ppipac-mobile-0.1.2.apk",
   "sha256": "replace-with-sha256",
-  "notes": "What changed in this build."
+  "notes": "What changed in this build.",
+  "_comment": "apk_url may be absolute or a path relative to this server. Prefer the absolute GitHub release asset URL: publish every APK to a mobile-v* GitHub release (assets: ppipac-mobile-<version>.apk plus .sha256) and only keep this latest.json on the server. The JavaScript OTA bundle stays on the server; the manifest URL is baked into the APK."
 }

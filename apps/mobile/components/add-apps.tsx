@@ -50,17 +50,14 @@ export function AddApps({
             ]}
           >
             <View
-              style={[
-                styles.dot,
-                { backgroundColor: connected ? colors.moss : colors.signal },
-              ]}
+              style={[styles.port, connected ? styles.portOn : styles.portOff]}
             />
             <AppText variant="body" style={styles.label} numberOfLines={1}>
               {sourceLabel(source)}
             </AppText>
             <AppText
               variant="micro"
-              color={connected ? colors.moss : colors.signal}
+              color={connected ? colors.success : colors.moss}
             >
               {state}
             </AppText>
@@ -83,6 +80,16 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.rule,
   },
-  dot: { width: 7, height: 7, borderRadius: 4 },
+  port: {
+    width: 9,
+    height: 9,
+    borderRadius: 4.5,
+    borderWidth: 1.5,
+    backgroundColor: "transparent",
+  },
+  /** A closed port is hollow moss, not an alarm. */
+  portOff: { borderColor: colors.moss },
+  /** A live line is a filled ok port. */
+  portOn: { borderColor: colors.success, backgroundColor: colors.success },
   label: { flex: 1, fontFamily: fonts.uiMedium, lineHeight: 20 },
 });

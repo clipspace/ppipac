@@ -41,6 +41,17 @@ export const SOURCE_IDS: Source[] = [
   "facebook",
 ];
 
+/** A route param is a string (or a repeated string); keep it only when it
+ * names a source the screen actually has. */
+export function sourceFromRouteParam(
+  value: string | string[] | undefined,
+  sources: readonly Source[] = SOURCE_IDS,
+): Source | null {
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (!raw) return null;
+  return sources.find((source) => source === raw) ?? null;
+}
+
 const CAPABILITY_DEFAULTS: Capabilities = {
   text: true,
   media: false,
@@ -378,25 +389,26 @@ export const DEFAULT_SOURCES: SourceInfo[] = SOURCE_IDS.map((id) => {
 /* -------------------------------------------------------------------------- */
 
 /**
- * Every network has exactly one way in, so the app never asks the person to
- * choose a "bot" or "user" mode. Meta's Instagram Messaging API only accepts a
- * professional account token, so that one source keeps the token mode
- * internally while the UI shows a single form.
+ * The bridge's sign-in mode. Instagram is the one source with a real choice:
+ * the private password login (which no longer works) or Meta's official Graph
+ * API. Everything else has exactly one way in.
  */
-export function signInModeFor(source: Source): SignInMode {
-  // Instagram defaults to the person's own account (username, password, 2FA);
+export function signInModeFor(
+  source: Source,
+  chosen?: SignInMode | null,
+): SignInMode {
   // Facebook has no vetted password client, so it stays on the Graph token.
-  return source === "facebook" ? "bot" : "user";
+  if (source === "facebook") return "bot";
+  if (source === "instagram") return chosen ?? "user";
+  return "user";
 }
 
 /** Sources that sign in as the person's own account through an unofficial API.
  * Discord deliberately stays out: it is still a self-bot underneath, but the
  * sign-in itself is a normal password + 2FA or QR approval, so the app asks
- * for credentials instead of a ban-risk checkbox. */
-const UNOFFICIAL_SOURCES: ReadonlySet<Source> = new Set<Source>([
-  "slack",
-  "instagram",
-]);
+ * for credentials instead of a ban-risk checkbox. Instagram stays out too:
+ * its private API is gone, and the official Graph mode has no ban risk. */
+const UNOFFICIAL_SOURCES: ReadonlySet<Source> = new Set<Source>(["slack"]);
 
 /** Sources whose sign-in finishes with a code or password conversation. */
 const INTERACTIVE_LOGIN_SOURCES: ReadonlySet<Source> = new Set<Source>([

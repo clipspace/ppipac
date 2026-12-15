@@ -1,9 +1,13 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { describe, expect, it, vi } from "vitest";
 import {
+  IgActionSpamError,
   IgCheckpointError,
   IgLoginBadPasswordError,
   IgLoginTwoFactorRequiredError,
+  IgNetworkError,
+  IgNotFoundError,
+  IgResponseError,
 } from "instagram-private-api";
 
 import { parseCredentials } from "../src/credentials.js";
@@ -25,13 +29,20 @@ const logger = {
 };
 
 /** Minimal shape `IgResponseError` expects; see its constructor. */
-function fakeResponse(body: Json): never {
+function fakeResponse(
+  body: Json,
+  overrides: {
+    statusCode?: number;
+    statusMessage?: string;
+    headers?: Record<string, string>;
+  } = {},
+): never {
   return {
     request: { method: "POST", uri: { path: "/api/v1/accounts/login/" } },
-    statusCode: 400,
-    statusMessage: "Bad Request",
+    statusCode: overrides.statusCode ?? 400,
+    statusMessage: overrides.statusMessage ?? "Bad Request",
     body,
-    headers: {},
+    headers: overrides.headers ?? {},
   } as never;
 }
 
@@ -316,6 +327,129 @@ describe("InstagramLoginManager", () => {
     });
     expect(result.state).toBe("error");
     expect(result.detail).not.toContain("secret");
+  });
+
+  it("explains a 404 instead of the generic retry sentence", async () => {
+    const client = new FakeInstagram();
+    client.account.login.mockRejectedValueOnce(
+      new IgNotFoundError(
+        fakeResponse(
+          { message: "Not found" },
+          { statusCode: 404, statusMessage: "Not Found" },
+        ),
+      ),
+    );
+    const manager = new InstagramLoginManager({
+      logger,
+      clientFactory: () => client.asClient(),
+    });
+    const result = await manager.start("acc", {
+      mode: "user",
+      username: "me",
+      password: "secret",
+    });
+    expect(result.state).toBe("error");
+    expect(result.detail).toBe(
+      "Instagram refused the sign-in (HTTP 404). The private Instagram API this app uses no longer accepts logins.",
+    );
+    expect(result.detail).not.toBe(
+      "Instagram sign-in failed. Try again in a minute.",
+    );
+  });
+
+  it("includes retry-after when Instagram rate-limits the sign-in", async () => {
+    const client = new FakeInstagram();
+    client.account.login.mockRejectedValueOnce(
+      new IgActionSpamError(
+        fakeResponse(
+          { message: "Please wait a few minutes before you try again." },
+          {
+            statusCode: 429,
+            statusMessage: "Too Many Requests",
+            headers: { "retry-after": "60" },
+          },
+        ),
+      ),
+    );
+    const manager = new InstagramLoginManager({
+      logger,
+      clientFactory: () => client.asClient(),
+    });
+    const result = await manager.start("acc", {
+      mode: "user",
+      username: "me",
+      password: "secret",
+    });
+    expect(result.state).toBe("error");
+    expect(result.detail).toBe("Rate-limited by Instagram. Retry in 60s.");
+  });
+
+  it("treats a bare 429 as rate limiting", async () => {
+    const client = new FakeInstagram();
+    client.account.login.mockRejectedValueOnce(
+      new IgResponseError(
+        fakeResponse(
+          { message: "Too many requests" },
+          { statusCode: 429, statusMessage: "Too Many Requests" },
+        ),
+      ),
+    );
+    const manager = new InstagramLoginManager({
+      logger,
+      clientFactory: () => client.asClient(),
+    });
+    const result = await manager.start("acc", {
+      mode: "user",
+      username: "me",
+      password: "secret",
+    });
+    expect(result.state).toBe("error");
+    expect(result.detail).toBe("Rate-limited by Instagram.");
+  });
+
+  it("tells the user when Instagram cannot be reached", async () => {
+    const client = new FakeInstagram();
+    client.account.login.mockRejectedValueOnce(
+      new IgNetworkError(new Error("ECONNREFUSED")),
+    );
+    const manager = new InstagramLoginManager({
+      logger,
+      clientFactory: () => client.asClient(),
+    });
+    const result = await manager.start("acc", {
+      mode: "user",
+      username: "me",
+      password: "secret",
+    });
+    expect(result.state).toBe("error");
+    expect(result.detail).toBe(
+      "Could not reach Instagram. Check your connection.",
+    );
+  });
+
+  it("names an unknown failure and its HTTP status", async () => {
+    const client = new FakeInstagram();
+    client.account.login.mockRejectedValueOnce(
+      new IgResponseError(
+        fakeResponse(
+          { message: "Something broke" },
+          { statusCode: 500, statusMessage: "Internal Server Error" },
+        ),
+      ),
+    );
+    const manager = new InstagramLoginManager({
+      logger,
+      clientFactory: () => client.asClient(),
+    });
+    const result = await manager.start("acc", {
+      mode: "user",
+      username: "me",
+      password: "secret",
+    });
+    expect(result.state).toBe("error");
+    expect(result.detail).toBe(
+      "Instagram sign-in failed (IgResponseError, HTTP 500).",
+    );
   });
 });
 

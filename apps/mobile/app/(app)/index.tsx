@@ -341,7 +341,11 @@ export default function ChatListScreen() {
 
   const openSource = useCallback(
     (source: Source) => {
-      router.push(source === "whatsapp" ? "/(app)/connect" : "/(app)/accounts");
+      router.push(
+        source === "whatsapp"
+          ? "/(app)/connect"
+          : { pathname: "/(app)/accounts", params: { source } },
+      );
     },
     [router],
   );
