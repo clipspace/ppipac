@@ -89,7 +89,7 @@ marking, unread badges), the realtime socket, and vault unlock.
 | 26 | Mark read | `ported` · 873294a | `POST /chats/:id/read` on chat open; clears local unread count. |
 | 27 | Mute | `not started` | Inbox renders a muted chip but there is no mute/unmute action. |
 | 28 | Pin / archive / star | `not started` | Chat prefs and filter actions (`lib/local-prefs.ts`, `lib/quick-pin.ts`). |
-| 29 | Read receipts / ticks | `stale` · 873294a | `ChatScreen.kt` draws pending/sent/delivered/read ticks; read tint uses accent. Rechecked against beta 5186234: `message-row.tsx` moved the tick ink behind `tickInk(variant, …)`, which is the accent for ppipac dark — no change. Beta 4ad0b26 changes only the server and bridge: delivery is promoted forward (`pending` never overwrites `read`), an unknown receipt is a 200 no-op, and the port already patches only ids it knows, so no Kotlin change. Flipped by beta ab1dc9d: `ReceiptEvent.status` is now `sent\|delivered\|read\|failed` in `packages/contracts` and `openapi.yaml`, the bridge reports a WhatsApp-rejected stanza as `failed`, the server's `promote_status` lets `failed` override an optimistic read and a later ack recover it, and RN's `applyReceipt()`/`deliveryLabel()` render it as "Not sent". The port's `RowTokens` only knows sent/delivered/read, so a failed row currently draws no tick. |
+| 29 | Read receipts / ticks | `ported` · 873294a, f055df6 | `ChatScreen.kt` draws pending/sent/delivered/read ticks; read tint uses accent; the time comes before the icon, as `message-row.tsx`. Rechecked against beta 5186234: `message-row.tsx` moved the tick ink behind `tickInk(variant, …)`, which is the accent for ppipac dark — no change. Beta 4ad0b26 changes only the server and bridge: delivery is promoted forward (`pending` never overwrites `read`), an unknown receipt is a 200 no-op, and the port already patches only ids it knows. Re-synced to the `failed` receipt from beta ab1dc9d: a failed row (server status through `applyReceipt`, or the local send flag) draws the 6 dp danger dot and "Not sent" instead of time+ticks, and a local row offers RN's per-row "Try again"; a server `failed` row has no retry, exactly RN's `local:` check. Pending/unknown states draw a dot because material-icons-core has no clock. |
 | 30 | Day separators | `ported` · 873294a | `dayKey`/`dayLabel` rows between messages. Unchanged by beta 5186234. |
 | 31 | Unread badges | `ported` · 873294a | `InboxScreen.kt` badge, suppressed when muted. Unchanged by beta 5186234 (badge chrome is a variant token, equal in ppipac dark). |
 | 32 | Notifications (FCM) | `not started` | `lib/push.ts`, `components/push-bridge.tsx`; no FCM service, channel or deep-link handling. Beta fea896e shortens an unresolved `@` mention token in the notification text server-side (`mentions::shorten_unresolved`), so the shade never shows a 15-digit wall; no client shape change. |
@@ -230,6 +230,7 @@ got (or `—`). Build result is `unit+apk green` / `failed: <task>`.
 
 | Date | Beta sha | Slice | Commit | Build | Blocker |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | 655995a | ticks: failed row + per-row retry (row 29) | f055df6 | unit+apk green | — |
 | 2026-12-15 | 655995a | media: video playback + loading label (row 19) | a4775ea | unit+apk green | — |
 | 2026-12-15 | 655995a | intake: 655995a mapped; cache+offline: applyReceipt rank rule (row 17) | 2b16d49 | unit+apk green | — |
 | 2026-12-14 | ab1dc9d | inbox: preview snippet, persisted mentions, reaction-only rows (row 4) | 351a4df | unit+apk green | — |
@@ -239,6 +240,26 @@ got (or `—`). Build result is `unit+apk green` / `failed: <task>`.
 | 2026-12-14 | 5186234 | chat: follow rules re-synced (row 5) | 62eada8 | unit+apk green | — |
 | 2026-12-14 | 5186234 | intake only: 651bc87, 5186234 mapped | — | — | — |
 | — | — | — | — | — | — |
+
+### 2026-12-15 — intake, `655995a..655995a` (no client changes), then row 29
+
+`origin/beta` is still `655995a`, so the scoped log is empty: nothing to map,
+nothing flipped to `stale`, no new row. `last_synced_beta` stays at `655995a`.
+
+Slice: row 29, read receipts / ticks (`f055df6`), re-synced to the `failed`
+receipt from beta ab1dc9d.
+
+- A failed row renders RN's failure meta instead of a tick: a 6 dp danger dot
+  and "Not sent", with the time and ticks suppressed. `failed` can be the
+  server status (a WhatsApp-rejected stanza through `applyReceipt`) or the
+  local send flag.
+- A local failed row offers "Try again" next to it and retries that row only;
+  the old below-bubble "Not sent · tap to retry", which retried every failed
+  row, is gone. A server `failed` row has no retry, because RN only retries a
+  `local:` id.
+- Tick order is time then icon, as `message-row.tsx`: read is a double tick in
+  accent, delivered a double and sent a single in meta ink, and pending or an
+  unknown status draws the stand-in dot (material-icons-core has no clock).
 
 ### 2026-12-15 — intake, `655995a..655995a` (no client changes), then row 19
 

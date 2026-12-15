@@ -1,6 +1,6 @@
 {
   "last_synced_beta": "655995a35281d49de0d8b1bc36bfd03acd791058",
-  "updated_at": "2026-12-15T04:12:00+01:00",
+  "updated_at": "2026-12-15T07:11:43+01:00",
   "slices": [
     { "id": "screen.connect", "title": "Connect / login", "status": "ported", "commit": "873294a", "notes": "Health, login, unlock screen in ConnectScreen.kt" },
     { "id": "screen.unlock", "title": "Unlock (vault)", "status": "ported", "commit": "873294a", "notes": "Argon2id/XChaCha20-Poly1305, POST /auth/unlock" },
@@ -30,7 +30,7 @@
     { "id": "core.mark-read", "title": "Mark read", "status": "ported", "commit": "873294a", "notes": "POST /chats/:id/read on open" },
     { "id": "core.mute", "title": "Mute", "status": "not started", "commit": null, "notes": "Chip rendered only" },
     { "id": "core.pin-archive-star", "title": "Pin / archive / star", "status": "not started", "commit": null, "notes": "Chat prefs and filters" },
-    { "id": "core.read-receipts", "title": "Read receipts / ticks", "status": "stale", "commit": "873294a", "notes": "pending/sent/delivered/read ticks; tickInk resolves to accent in ppipac dark; beta 4ad0b26 makes receipt delivery monotonic on the server only. Stale at beta ab1dc9d: ReceiptEvent.status gains failed (contracts + openapi), the bridge reports a rejected stanza as failed, promote_status lets it override an optimistic read and a later ack recover it; RN renders \"Not sent\". RowTokens does not know failed yet" },
+    { "id": "core.read-receipts", "title": "Read receipts / ticks", "status": "ported", "commit": "873294a, f055df6", "notes": "pending/sent/delivered/read ticks, time then icon as message-row.tsx; read tint uses accent, delivered double and sent single use meta ink. Re-synced to beta ab1dc9d's failed receipt: a failed row (server status via applyReceipt or the local send flag) draws the 6 dp danger dot + \"Not sent\" with no time, and a local row offers per-row \"Try again\" while a server failed row does not (RN's local: check). Pending/unknown draws the dot stand-in for RN's clock" },
     { "id": "core.day-separators", "title": "Day separators", "status": "ported", "commit": "873294a", "notes": "dayKey/dayLabel rows" },
     { "id": "core.unread-badges", "title": "Unread badges", "status": "ported", "commit": "873294a", "notes": "Suppressed when muted" },
     { "id": "core.notifications-fcm", "title": "Notifications (FCM)", "status": "not started", "commit": null, "notes": "push.ts, push-bridge.tsx; beta fea896e shortens unresolved mention tokens in notification text server-side" },
