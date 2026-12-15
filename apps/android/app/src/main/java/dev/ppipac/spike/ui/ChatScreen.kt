@@ -61,8 +61,10 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,6 +97,8 @@ import dev.ppipac.spike.data.parseInstant
 import dev.ppipac.spike.data.senderKey
 import dev.ppipac.spike.data.senderLabel
 import dev.ppipac.spike.data.videoLoadingLabel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private enum class Tick { Single, Double }
 
@@ -134,33 +138,71 @@ fun ChatScreen(
      */
     val listState = rememberLazyListState()
     val followTailSlack = with(LocalDensity.current) { FOLLOW_TAIL_SLACK_DP.dp.roundToPx() }
-    /** A sent row is about to land and must end up at the newest message. */
-    var pinOnContentGrow by remember { mutableStateOf(false) }
-    /** Sent from the tail: do not move. Sent from the history: jump, animated. */
-    var pinAnimated by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     /**
-     * Only a finger may disarm the pin. The scroll that lands the new row is
-     * programmatic, and treating it as "the reader moved up" is the way a pin
-     * disarms itself in the exact frame it was armed for.
+     * Deadline (epoch ms) of the tail pin, 0 when idle, as `nextTailPin()` in
+     * `lib/chat-scroll.ts`. A send from the bottom arms it, and every content
+     * change or 50 ms tick re-asserts the newest row until it expires, so two
+     * overlapping sends cannot lose the newest bubble. Only a finger past the
+     * slack clears it early: the list's own offset correction right after an
+     * insert is programmatic, and reading that scroll as "the reader moved up"
+     * is how a one-shot pin disarms itself in the exact frame it was armed for.
      */
+    var pinUntil by remember { mutableLongStateOf(0L) }
+    var pinRunning by remember { mutableStateOf(false) }
+    /** The content effect must not fire on first composition, only on growth. */
+    var contentSeen by remember { mutableStateOf(false) }
+
+    fun holdTailPin(event: TailPinEvent) {
+        val until = nextTailPin(pinUntil, event)
+        pinUntil = until
+        pinRunning = until != 0L
+    }
+
+    LaunchedEffect(pinRunning) {
+        while (pinRunning) {
+            if (!tailPinActive(System.currentTimeMillis(), pinUntil)) {
+                pinUntil = 0L
+                pinRunning = false
+                break
+            }
+            listState.scrollToItem(0)
+            delay(50)
+            pinUntil = nextTailPin(pinUntil, TailPinEvent.Tick(System.currentTimeMillis()))
+        }
+    }
+
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect { interaction ->
-            if (interaction is DragInteraction.Start) pinOnContentGrow = false
+            if (interaction is DragInteraction.Start) {
+                holdTailPin(
+                    TailPinEvent.Drag(
+                        now = System.currentTimeMillis(),
+                        offsetFromBottom = listState.offsetFromBottom(),
+                        threshold = followTailSlack,
+                    ),
+                )
+            }
         }
     }
 
     LaunchedEffect(state.messages.lastOrNull()?.id) {
-        when {
-            pinOnContentGrow -> {
-                pinOnContentGrow = false
-                if (pinAnimated) listState.animateScrollToItem(0) else listState.scrollToItem(0)
-                pinAnimated = false
-            }
-            // An arriving message keeps a reader at the tail glued to the bottom
-            // and must not pull a reader who is up the history back down.
-            listState.isFollowingTail(followTailSlack) -> listState.scrollToItem(0)
+        if (!contentSeen) {
+            contentSeen = true
+            return@LaunchedEffect
         }
+        // Content grew. An armed pin survives the list's own correction, and a
+        // reader already at the tail arms a fresh window: an arriving message
+        // follows, a reader up the history is never yanked down.
+        holdTailPin(
+            TailPinEvent.Content(
+                now = System.currentTimeMillis(),
+                offsetFromBottom = listState.offsetFromBottom(),
+                threshold = followTailSlack,
+            ),
+        )
+        if (tailPinActive(System.currentTimeMillis(), pinUntil)) listState.scrollToItem(0)
     }
 
     Scaffold(
@@ -266,10 +308,23 @@ fun ChatScreen(
                     onDraft = onDraft,
                     onSend = {
                         // The pin belongs to the sender: from the tail the newest
-                        // bubble is already in place, from up the history the new
-                        // one is out of view and the list has to follow it.
-                        pinAnimated = !listState.isFollowingTail(followTailSlack)
-                        pinOnContentGrow = true
+                        // bubble is already in place and the deadline holds it
+                        // there; from up the history the new one is out of view
+                        // and the list has to follow it, animated.
+                        if (listState.isFollowingTail(followTailSlack)) {
+                            holdTailPin(
+                                TailPinEvent.Content(
+                                    now = System.currentTimeMillis(),
+                                    offsetFromBottom = listState.offsetFromBottom(),
+                                    threshold = followTailSlack,
+                                ),
+                            )
+                            scope.launch { listState.scrollToItem(0) }
+                        } else {
+                            pinUntil = 0L
+                            pinRunning = false
+                            scope.launch { listState.animateScrollToItem(0) }
+                        }
                         onSend()
                     },
                     onAttachPhotos = onAttachPhotos,
