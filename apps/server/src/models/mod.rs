@@ -922,12 +922,13 @@ const MATRIX_CREDENTIALS: [CredentialField; 3] = [
     },
 ];
 
-/// Instagram's private mobile API no longer answers (`i.instagram.com` returns
-/// 404 for this client), so the only working sign-in is Meta's official
-/// Instagram Messaging API. It needs a professional account linked to a Page.
-const INSTAGRAM_CREDENTIALS: [CredentialField; 4] = [
-    // The path most people take: their own account, like the phone app. 2FA is
-    // expected, so the login asks for the code Instagram sends.
+/// Instagram's private mobile API no longer accepts password logins
+/// (`i.instagram.com` returns 404 for the login call), so a personal account
+/// can only be linked by importing a saved session from a logged-in Instagram
+/// session. Meta's official Instagram Messaging API remains the other path; it
+/// needs a professional account linked to a Page.
+const INSTAGRAM_CREDENTIALS: [CredentialField; 5] = [
+    // The path most people take: their own account, like the phone app.
     CredentialField {
         name: "username",
         label: "Instagram username",
@@ -944,6 +945,17 @@ const INSTAGRAM_CREDENTIALS: [CredentialField; 4] = [
         required: true,
         secret: true,
         help: Some("Used once to sign in; the session is stored encrypted instead."),
+        when: Some("user"),
+    },
+    // The private API no longer signs in, but a session saved by a logged-in
+    // client still authenticates: it replaces the password.
+    CredentialField {
+        name: "session",
+        label: "Session",
+        kind: "secret",
+        required: false,
+        secret: true,
+        help: Some("Import the saved session from a logged-in Instagram account."),
         when: Some("user"),
     },
     // The official Graph path for a professional account.
@@ -1285,15 +1297,22 @@ mod tests {
         let names: Vec<&str> = fields.iter().map(|field| field.name).collect();
         assert_eq!(
             names,
-            vec!["username", "password", "ig_user_id", "access_token"]
+            vec![
+                "username",
+                "password",
+                "session",
+                "ig_user_id",
+                "access_token"
+            ]
         );
         // Each field belongs to exactly one sign-in mode, so a form can show
-        // the personal login (username, password, 2FA) and the Graph token
-        // without mixing them.
+        // the personal login (username, password or an imported session) and
+        // the Graph token without mixing them.
         assert_eq!(fields[0].when, Some("user"));
         assert_eq!(fields[1].when, Some("user"));
-        assert_eq!(fields[2].when, Some("bot"));
+        assert_eq!(fields[2].when, Some("user"));
         assert_eq!(fields[3].when, Some("bot"));
+        assert_eq!(fields[4].when, Some("bot"));
 
         // No source advertises the old bot/user switch any more.
         for source in [

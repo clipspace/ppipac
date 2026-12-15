@@ -1,5 +1,5 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -27,6 +27,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { BetaMessage } from "@/lib/types";
 import { ephemeralLabel } from "@/lib/beta";
+import { closeDecision } from "@/lib/close-guard";
 import {
   downloadMedia,
   fetchMediaObjectUrl,
@@ -150,6 +151,10 @@ function MediaViewBody({
   const viewerScale = useSharedValue(0.985);
   /** The one-time view was already reported for this mount. */
   const recordedView = useRef(false);
+  /** Fingers on the photo, written from the pinch worklets. */
+  const pointers = useSharedValue(0);
+  /** A close asked for mid-pinch, to run once the pinch finalizes. */
+  const pendingClose = useRef(false);
   const insets = useSafeAreaInsets();
 
   /*
@@ -220,6 +225,8 @@ function MediaViewBody({
   // not a cut.
   useEffect(() => {
     if (!fullOpen) return;
+    pointers.value = 0;
+    pendingClose.current = false;
     setViewerMounted(true);
     if (reduced) {
       viewer.value = 1;
@@ -231,7 +238,7 @@ function MediaViewBody({
       easing: motion.easing.out,
     });
     viewerScale.value = withSpring(1, motion.spring.snap);
-  }, [fullOpen, reduced, viewer, viewerScale]);
+  }, [fullOpen, pointers, reduced, viewer, viewerScale]);
 
   useEffect(() => {
     if (fullOpen || !viewerMounted) return;
@@ -258,6 +265,25 @@ function MediaViewBody({
     opacity: viewer.value,
     transform: [{ scale: viewerScale.value }],
   }));
+
+  /**
+   * Close the viewer, but never unmount the gesture handler mid-pinch: a
+   * close requested while two fingers are down waits for the pinch to end.
+   */
+  const closeViewer = useCallback(() => {
+    const decision = closeDecision(pointers.value, !fullOpen);
+    if (decision === "ignore") return;
+    if (decision === "defer") {
+      pendingClose.current = true;
+      return;
+    }
+    pendingClose.current = false;
+    setFullOpen(false);
+  }, [fullOpen, pointers]);
+
+  const handlePinchEnd = useCallback(() => {
+    if (pendingClose.current) closeViewer();
+  }, [closeViewer]);
 
   const alreadyViewed = Boolean(message.viewed_at);
   const revealed = message.deleted && Boolean(message.text || message.media);
@@ -924,7 +950,7 @@ function MediaViewBody({
           visible={viewerMounted}
           transparent
           animationType="none"
-          onRequestClose={() => setFullOpen(false)}
+          onRequestClose={closeViewer}
           statusBarTranslucent
           presentationStyle="overFullScreen"
         >
@@ -957,6 +983,8 @@ function MediaViewBody({
                     accessibilityHint="Pinch or double-tap to zoom. Drag with one finger while zoomed. Tap to show the buttons."
                     // An opened view-once image is never persisted to disk.
                     cachePolicy={viewOnce ? "memory" : "memory-disk"}
+                    pointers={pointers}
+                    onPinchEnd={handlePinchEnd}
                     onLoad={() => recordView()}
                     onError={() => setError("The media could not be loaded.")}
                     onTap={toggleChrome}
@@ -985,7 +1013,7 @@ function MediaViewBody({
                     icon="close"
                     label="Close photo"
                     color={colors.text}
-                    onPress={() => setFullOpen(false)}
+                    onPress={closeViewer}
                   />
                 </Animated.View>
 

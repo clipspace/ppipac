@@ -561,6 +561,7 @@ impl RuleEngine {
                         reply_to_remote_id: None,
                         view_once: false,
                         media: media_payload,
+                        poll: None,
                         mentions: Vec::new(),
                     },
                 )

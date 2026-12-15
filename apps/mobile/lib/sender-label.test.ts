@@ -9,8 +9,11 @@ import {
   isGroupJid,
   isPersonJid,
   participantLabels,
+  participantPhones,
   senderKey,
   senderLabel,
+  senderPhone,
+  senderProfile,
   UNKNOWN_MEMBER,
 } from "./sender-label";
 
@@ -53,15 +56,26 @@ describe("jid helpers", () => {
 });
 
 describe("participantLabels", () => {
-  it("prefers the member name and falls back to a readable phone", () => {
+  it("returns names only, never a phone dressed up as a name", () => {
     const labels = participantLabels([
       participant({ id: "1@lid", name: "Lucie", phone_number: "+420606666758" }),
       participant({ id: "2@lid", phone_number: "+420606666759" }),
       participant({ id: "3@lid" }),
     ]);
     expect(labels.get("1@lid")).toBe("Lucie");
-    expect(labels.get("2@lid")).toBe("+420 606 666 759");
+    expect(labels.has("2@lid")).toBe(false);
     expect(labels.has("3@lid")).toBe(false);
+  });
+});
+
+describe("participantPhones", () => {
+  it("keeps readable numbers under their own map", () => {
+    const phones = participantPhones([
+      participant({ id: "1@lid", phone_number: "+420606666758" }),
+      participant({ id: "2@lid" }),
+    ]);
+    expect(phones.get("1@lid")).toBe("+420 606 666 758");
+    expect(phones.has("2@lid")).toBe(false);
   });
 });
 
@@ -96,6 +110,33 @@ describe("senderLabel", () => {
     ).toBe("Honza");
   });
 
+  it("shows the stored push name before a member's phone number", () => {
+    const phones = participantPhones([
+      participant({ id: "127186916925630@lid", phone_number: "+420606666758" }),
+    ]);
+    expect(
+      senderLabel(
+        message({
+          sender_id: "127186916925630@lid",
+          sender_name: "Matyas Forejtek",
+        }),
+        { ...group, phones },
+      ),
+    ).toBe("Matyas Forejtek");
+  });
+
+  it("falls back to the member's number when no name exists anywhere", () => {
+    const phones = participantPhones([
+      participant({ id: "127186916925630@lid", phone_number: "+420606666758" }),
+    ]);
+    expect(
+      senderLabel(
+        message({ sender_id: "127186916925630@lid", sender_name: null }),
+        { ...group, phones },
+      ),
+    ).toBe("+420 606 666 758");
+  });
+
   it("still labels a 1:1 chat with the chat title", () => {
     expect(
       senderLabel(
@@ -112,6 +153,97 @@ describe("senderLabel", () => {
     expect(
       senderLabel(message({ direction: "outgoing", sender_id: "me" }), group),
     ).toBe("You");
+  });
+});
+
+describe("senderPhone", () => {
+  it("reads the number out of a phone-number JID", () => {
+    expect(senderPhone("420776123456@s.whatsapp.net")).toBe(
+      "+420 776 123 456",
+    );
+  });
+
+  it("uses a LID member's shared number", () => {
+    expect(
+      senderPhone(
+        "247570538430587@lid",
+        participant({ id: "247570538430587@lid", phone_number: "+420606666758" }),
+      ),
+    ).toBe("+420 606 666 758");
+  });
+
+  it("never prints a LID that a contact row stored as the number", () => {
+    expect(
+      senderPhone("247570538430587@lid", null, "247570538430587"),
+    ).toBeNull();
+    expect(
+      senderPhone("247570538430587@lid", null, "+420 606 666 758"),
+    ).toBe("+420 606 666 758");
+  });
+
+  it("never prints a LID echoed as the participant's number either", () => {
+    expect(
+      senderPhone(
+        "247570538430587@lid",
+        participant({ id: "247570538430587@lid", phone_number: "247570538430587" }),
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("senderProfile", () => {
+  const base = {
+    senderId: "247570538430587@lid",
+    senderName: "Daniel Černý",
+    chatTitle: "Bachy",
+  };
+
+  it("prefers the saved contact name, then the member name", () => {
+    expect(
+      senderProfile({
+        ...base,
+        contactName: "Daniel",
+        participant: participant({ id: base.senderId, name: "Dan" }),
+      }).name,
+    ).toBe("Daniel");
+    expect(
+      senderProfile({
+        ...base,
+        participant: participant({ id: base.senderId, name: "Dan" }),
+      }).name,
+    ).toBe("Dan");
+  });
+
+  it("falls back to the stored push name and then the number", () => {
+    expect(senderProfile(base).name).toBe("Daniel Černý");
+    expect(
+      senderProfile({
+        ...base,
+        senderName: null,
+        participant: participant({ id: base.senderId, phone_number: "+420606666758" }),
+      }).name,
+    ).toBe("+420 606 666 758");
+  });
+
+  it("stays honest when a LID shared nothing", () => {
+    const profile = senderProfile({ ...base, senderId: "247570538430587@lid", senderName: null });
+    expect(profile.name).toBe(UNKNOWN_MEMBER);
+    expect(profile.phone).toBeNull();
+  });
+
+  it("never repeats the group title as the person's name", () => {
+    expect(senderProfile({ ...base, senderName: "Bachy" }).name).toBe(
+      UNKNOWN_MEMBER,
+    );
+  });
+
+  it("carries the admin role from the member list", () => {
+    expect(
+      senderProfile({
+        ...base,
+        participant: participant({ id: base.senderId, admin: "admin" }),
+      }).admin,
+    ).toBe("admin");
   });
 });
 

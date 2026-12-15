@@ -55,7 +55,7 @@ import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
 import { offlineCopy, isOfflineNotice } from "@/lib/offline";
 import { initialUploadQueue, stagedGlyph } from "@/lib/share-intent";
-import { appearanceMode, chromeTokens, colors, fonts, scheme, variant } from "@/lib/theme";
+import { appearanceMode, chromeTokens, colors, fonts, radius, scheme, variant } from "@/lib/theme";
 import { modeChromeOverrides } from "@/lib/variant-style";
 import { AppText } from "./ui/app-text";
 import { Checkbox } from "./ui/checkbox";
@@ -1382,7 +1382,7 @@ const styles = StyleSheet.create({
     left: 4,
     bottom: 4,
     paddingHorizontal: 5,
-    borderRadius: 6,
+    borderRadius: radius.pill,
     backgroundColor: colors.scrim,
   },
   stagedChip: {
@@ -1399,7 +1399,7 @@ const styles = StyleSheet.create({
   stagedTile: {
     width: 32,
     height: 32,
-    borderRadius: 6,
+    borderRadius: radius.control,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: "rgba(255,255,255,0.06)",

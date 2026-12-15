@@ -64,7 +64,7 @@ import {
   type GallerySelection,
 } from "@/lib/media-picker";
 import { takePickerResult } from "@/lib/media-picker-route";
-import { colors } from "@/lib/theme";
+import { colors, radius } from "@/lib/theme";
 import type { UploadAsset } from "@/lib/types";
 
 const COLUMNS = 3;
@@ -755,7 +755,7 @@ const styles = StyleSheet.create({
     bottom: 4,
     paddingHorizontal: 5,
     paddingVertical: 2,
-    borderRadius: 5,
+    borderRadius: radius.pill,
     backgroundColor: "rgba(0,0,0,0.55)",
   },
   hint: { position: "absolute", left: 12, right: 12 },

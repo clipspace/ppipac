@@ -81,6 +81,8 @@ interface MessageRowProps {
   mentionNames?: ReadonlyMap<string, string>;
   /** Participant id to label, so a group bubble can name its sender. */
   participantNames?: ReadonlyMap<string, string>;
+  /** Participant id to readable phone, the last label before "unknown". */
+  participantPhones?: ReadonlyMap<string, string>;
   replyMessage: BetaMessage | null;
   capabilities: Capabilities;
   source: ChatSource;
@@ -91,6 +93,8 @@ interface MessageRowProps {
   highlighted?: boolean;
   onReply: (message: BetaMessage) => void;
   onActions: (message: BetaMessage) => void;
+  /** Tapping a group sender's avatar opens that person's profile. */
+  onSenderPress?: (message: BetaMessage) => void;
   onRetry: (message: BetaMessage) => void;
   onViewed: (message: BetaMessage) => void;
   onReveal: (message: BetaMessage) => void;
@@ -219,6 +223,7 @@ export const MessageRow = memo(function MessageRow({
   direct = false,
   mentionNames,
   participantNames,
+  participantPhones,
   replyMessage,
   capabilities,
   source,
@@ -228,6 +233,7 @@ export const MessageRow = memo(function MessageRow({
   highlighted = false,
   onReply,
   onActions,
+  onSenderPress,
   onRetry,
   onViewed,
   onReveal,
@@ -423,6 +429,7 @@ export const MessageRow = memo(function MessageRow({
     chatTitle,
     direct,
     names: participantNames,
+    phones: participantPhones,
   };
   const replyAuthor = replyMessage
     ? replyMessage.direction === "outgoing"
@@ -634,6 +641,7 @@ export const MessageRow = memo(function MessageRow({
                 title={senderName}
                 size={28}
                 enabled={source === "whatsapp"}
+                onPress={onSenderPress ? () => onSenderPress(message) : undefined}
               />
             ) : null}
           </View>
@@ -1023,6 +1031,7 @@ export function AlbumRow({
   source,
   onViewed,
   onActions,
+  onSenderPress,
 }: {
   /** Oldest first. */
   messages: BetaMessage[];
@@ -1033,6 +1042,8 @@ export function AlbumRow({
   source: ChatSource;
   onViewed: (message: BetaMessage) => void;
   onActions: (message: BetaMessage) => void;
+  /** Tapping the sender's avatar opens that person's profile. */
+  onSenderPress?: (message: BetaMessage) => void;
 }) {
   const { width: screenWidth } = useWindowDimensions();
   const oldest = messages[0]!;
@@ -1075,6 +1086,9 @@ export function AlbumRow({
                 title={senderName}
                 size={28}
                 enabled={source === "whatsapp"}
+                onPress={
+                  onSenderPress ? () => onSenderPress(oldest) : undefined
+                }
               />
             ) : null}
           </View>

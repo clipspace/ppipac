@@ -5,6 +5,7 @@ import {
   ADD_APP_SOURCES,
   addAppsBack,
   addAppsClose,
+  addAppsHeader,
   addAppsLauncher,
   addAppsPick,
   connectedSources,
@@ -59,6 +60,44 @@ describe("add-apps state machine", () => {
 
   it("closes from every phase without keeping a source", () => {
     expect(addAppsClose()).toEqual(ADD_APPS_CLOSED);
+  });
+});
+
+describe("add-apps header", () => {
+  it("shows exactly one title at rest in every open state", () => {
+    const states = [
+      addAppsLauncher(),
+      addAppsPick("instagram", false),
+      addAppsPick("discord", true),
+    ];
+    for (const state of states) {
+      const header = addAppsHeader(state.phase, state.source);
+      const visible =
+        Number(header.launcher) + Number(header.detail !== null);
+      expect(visible).toBe(1);
+    }
+  });
+
+  it("names the picked source in a body and the launcher title otherwise", () => {
+    expect(addAppsHeader("launcher", null)).toEqual({
+      launcher: true,
+      detail: null,
+    });
+    expect(addAppsHeader("login", "instagram")).toEqual({
+      launcher: false,
+      detail: "instagram",
+    });
+    expect(addAppsHeader("manage", "telegram")).toEqual({
+      launcher: false,
+      detail: "telegram",
+    });
+  });
+
+  it("has no title when the window is closed", () => {
+    expect(addAppsHeader("closed", null)).toEqual({
+      launcher: false,
+      detail: null,
+    });
   });
 });
 

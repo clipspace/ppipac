@@ -20,7 +20,7 @@ import {
   type PreferenceOptionValue,
 } from "@/lib/preferences";
 import { useI18n } from "@/lib/i18n";
-import { colors, fonts } from "@/lib/theme";
+import { colors, fonts, radius } from "@/lib/theme";
 
 interface ControlProps {
   preferences: UserPreferences;
@@ -259,6 +259,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     borderWidth: 1,
     borderColor: colors.edge,
+    borderRadius: radius.control,
   },
   stepperInput: {
     minWidth: 64,
@@ -266,6 +267,7 @@ const styles = StyleSheet.create({
     textAlign: "center",
     borderWidth: 1,
     borderColor: colors.edge,
+    borderRadius: radius.control,
     color: colors.ink,
     fontFamily: fonts.ui,
     fontSize: 15,

@@ -6,6 +6,23 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.9: native WhatsApp polls, Instagram session import, real sender names, a contact profile, a pinch that cannot crash (2026-12-15)
+
+Mobile **887 across 63 files**, server **287 passed + 1 ignored**, WhatsApp bridge **165 across 18 files**, chat bridge **112 across 10**, Meta bridge **64 across 8**, web **214 across 20** and desktop **162** on `beta`. `runtimeVersion` stays `0.6.0`; `react-native-gesture-handler` moves to `~3.4.0`, which is native code, so this one needs APK `versionCode` `40`.
+
+- **Native WhatsApp polls.** `SendMessageRequest.poll` carries the poll, legacy WhatsApp chats with a connected session store it in `chat_native_polls`, and the legacy send path builds the poll payload (`apps/server/src/bridge/mod.rs`, `api/mod.rs`).
+- **Instagram without Graph.** The failed-login panel offers **Import session** (the serialized `instagram-private-api` state JSON) instead of Graph; the server accepts `session` as a credential (`accounts.tsx`, `lib/beta.ts`, i18n).
+- **Real sender names in groups.** A sender is labelled member → stored `sender_name` → phone → `Unknown member`, and `list_chat_participants` joins contacts at read time (`lib/sender-label.ts`, `chat/[id].tsx`, `message-row.tsx`, `apps/server/src/storage/mod.rs`).
+- **Contact profile sheet.** Tapping a sender avatar in a group opens the profile sheet (`components/contact-profile-sheet.tsx`, `chat-avatar.tsx`, `member-sheet.tsx`).
+- **A pinch that cannot crash.** RNGH `~3.4.0` (native), the pinch is bounded to two pointers, the close is deferred and the backdrop is guarded (`zoomable-image.tsx`, `avatar-viewer.tsx`, `media-view.tsx`, `lib/close-guard.ts`).
+- **Details sheet fullscreen.** Snap points `[0.5, 0.9, 1]` (`components/ui/sheet.tsx`, `details-sheet.tsx`, `lib/sheet-snap.ts`).
+- **Add-apps header crossfade and review fixes.** The header crossfades, the WhatsApp badge shows even with one source, the detail unmounts on back, the radius ladder lives in `brand/tokens.css`, `DESIGN-LANGUAGE.md` is corrected, `chat-row` uses the pill token, the `saved` control radius is fixed and the poll card is reverted; the WhatsApp logo badge is restored.
+
+Honest limits:
+
+- **The APK matters this time.** `react-native-gesture-handler` is a native module: the JavaScript is guarded so the same OTA bundle still runs on older APKs, but the gesture-handler fix itself only lands with APK 40.
+- **Instagram still needs a session.** Password login is gone; importing the serialized session works, a raw `sessionid` cookie and web login do not (see TODO).
+
 ### 0.6.8: share any file into ppipac (2026-12-15)
 
 Mobile **851 across 60 files** and server **285 passed + 1 ignored** on `beta`.

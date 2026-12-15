@@ -35,7 +35,7 @@ import {
   USER_PALETTES,
   type Palette,
 } from "@/lib/palettes";
-import { colors, fonts } from "@/lib/theme";
+import { colors, fonts, radius } from "@/lib/theme";
 
 const ROLE_LABELS: Record<CustomRole, string> = {
   ground: "Ground",
@@ -246,18 +246,18 @@ const styles = StyleSheet.create({
     padding: 6,
     borderWidth: 1,
     borderColor: colors.rule,
-    borderRadius: 2,
+    borderRadius: radius.card,
   },
   baseChipActive: { borderColor: colors.text },
   baseSwatch: {
     width: 30,
     height: 30,
-    borderRadius: 1,
+    borderRadius: radius.compact,
     overflow: "hidden",
   },
   preview: {
     height: 92,
-    borderRadius: 2,
+    borderRadius: radius.card,
     padding: 10,
     justifyContent: "space-between",
   },
@@ -267,7 +267,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: 10,
     paddingVertical: 7,
-    borderRadius: 3,
+    borderRadius: radius.compact,
   },
   previewInk: { fontFamily: fonts.uiSemibold, fontSize: 16 },
   previewAccent: { width: 26, height: 8, borderRadius: 4 },
@@ -283,7 +283,7 @@ const styles = StyleSheet.create({
   roleSwatch: {
     width: 30,
     height: 30,
-    borderRadius: 2,
+    borderRadius: radius.compact,
     borderWidth: 1,
     borderColor: colors.ruleStrong,
   },
@@ -291,7 +291,7 @@ const styles = StyleSheet.create({
   step: {
     width: 34,
     height: 34,
-    borderRadius: 2,
+    borderRadius: radius.control,
     borderWidth: 1,
     borderColor: colors.ruleStrong,
     alignItems: "center",

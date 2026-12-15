@@ -23,7 +23,7 @@ import { formatBytes } from "@/lib/format";
 import { queryKeys, useCachedData } from "@/lib/query";
 import { shareIntentAvailable, materializeSharedAssets, useShareIntentValue } from "@/lib/share-intent-native";
 import { sharedAssetsFromFiles, stashSharedAssets } from "@/lib/share-intent";
-import { colors } from "@/lib/theme";
+import { colors, radius } from "@/lib/theme";
 import type { ChatRow } from "@/lib/types";
 
 /** A file's first glyph: the MIME is all the share sheet gives us. */
@@ -266,7 +266,7 @@ const styles = StyleSheet.create({
   fileGlyph: {
     width: 36,
     height: 36,
-    borderRadius: 8,
+    borderRadius: radius.control,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: "rgba(255,255,255,0.06)",

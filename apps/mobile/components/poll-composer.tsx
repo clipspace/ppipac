@@ -9,7 +9,7 @@ import {
   type PollExpiryChoice,
 } from "@/lib/beta";
 import { pollComposerPresentation } from "@/lib/poll-composer";
-import { colors, fonts, layout } from "@/lib/theme";
+import { colors, fonts, layout, radius } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { Button, IconButton, TextButton } from "./ui/button";
 import { Field } from "./ui/field";
@@ -331,7 +331,7 @@ const styles = StyleSheet.create({
     height: 16,
     borderWidth: 1,
     borderColor: colors.edge,
-    borderRadius: 1,
+    borderRadius: radius.compact,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -344,7 +344,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     borderWidth: 1,
     borderColor: colors.edge,
-    borderRadius: 2,
+    borderRadius: radius.pill,
   },
   expiryChipActive: { backgroundColor: colors.ink, borderColor: colors.ink },
 });

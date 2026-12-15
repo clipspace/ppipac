@@ -105,6 +105,18 @@ export function showsSourceBadge(
   return !(modeId === "whatsapp" && source === "whatsapp");
 }
 
+/**
+ * Whether the inbox should hand rows a source tag at all. One source leaves
+ * nothing to compare, except in WhatsApp mode: there the mode hides WhatsApp's
+ * own badge, so a WhatsApp-only list would lose it entirely.
+ */
+export function showsSourceTag(
+  modeId: string,
+  availableSources: number,
+): boolean {
+  return availableSources > 1 || modeId !== "whatsapp";
+}
+
 export interface BubbleFrame {
   paddingHorizontal: number;
   paddingTop: number;
