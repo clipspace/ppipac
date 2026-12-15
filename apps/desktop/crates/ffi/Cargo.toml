@@ -15,6 +15,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
 ppipac-desktop-core = { path = "../core" }
+chrono.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 uniffi = { version = "0.33", features = ["tokio"] }
