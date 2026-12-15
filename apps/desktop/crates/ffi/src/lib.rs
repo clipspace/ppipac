@@ -9,12 +9,14 @@
 //! client, unwraps the vault DEK with the core vault code, unlocks the server
 //! session and returns the bootstrap inbox as small Swift-friendly records.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use ppipac_desktop_core::api::ApiClient;
 use ppipac_desktop_core::error::CoreError;
-use ppipac_desktop_core::models::{ChatWithLastMessage, Message, MessageCreate, Vault};
+use ppipac_desktop_core::models::{ChatWithLastMessage, Message, MessageCreate, Vault, WsEvent};
+use ppipac_desktop_core::realtime::{self, RealtimeEvent};
 use ppipac_desktop_core::vault::{self, VaultError};
+use tokio::sync::mpsc::UnboundedReceiver;
 
 uniffi::setup_scaffolding!("ppipac");
 
@@ -76,6 +78,32 @@ pub struct MessageSummary {
     pub timestamp_millis: i64,
     pub outgoing: bool,
     pub status: String,
+}
+
+/// One realtime update for a subscribed chat, already filtered by chat and
+/// flattened to the same small records the rest of the FFI returns.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ChatEvent {
+    /// A message arrived (incoming or the stored copy of a sent one).
+    MessageAdded { message: MessageSummary },
+    /// An existing message changed (edited, delivered, read, ...).
+    MessageUpdated { message: MessageSummary },
+    /// A message was deleted for everyone.
+    MessageDeleted { message_id: String },
+    /// Chat metadata changed (title, unread count, ...).
+    ChatUpdated { chat: ChatSummary },
+    /// The socket dropped and connected again. Events are hints, not a
+    /// durable log, so the app should reload the chat when this arrives.
+    Reconnected,
+}
+
+/// Callback the app implements to receive [`ChatEvent`]s.
+///
+/// UniFFI calls it from a tokio worker thread, never the main thread, so the
+/// app-side implementation must hop to the main actor before touching UI.
+#[uniffi::export(callback_interface)]
+pub trait ChatListener: Send + Sync {
+    fn on_event(&self, event: ChatEvent);
 }
 
 /// The account and inbox returned by a successful unlock.
@@ -243,6 +271,127 @@ impl PpipacSession {
             .await
             .map_err(PpipacError::from_core)?;
         Ok(message_summary(message))
+    }
+
+    /// Listen to realtime events for one chat.
+    ///
+    /// Runs the core WebSocket client on the tokio runtime, filters the
+    /// stream down to `chat_id` and calls `listener` for every mapped event.
+    /// The returned handle stops the socket and the callback when it is
+    /// closed or dropped. Requires a session that has been unlocked.
+    pub async fn subscribe_chat(
+        &self,
+        chat_id: String,
+        listener: Box<dyn ChatListener>,
+    ) -> Result<Arc<ChatSubscription>, PpipacError> {
+        let token = self.api.token().ok_or_else(|| PpipacError::Locked {
+            message: "Unlock the vault before subscribing to a chat.".to_owned(),
+        })?;
+        let base_url = self.api.base_url().to_string();
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let handle = realtime::spawn(base_url, token, sender);
+        let task = tokio::spawn(forward_events(receiver, chat_id, listener));
+        Ok(Arc::new(ChatSubscription {
+            inner: Mutex::new(Some(SubscriptionInner { handle, task })),
+        }))
+    }
+}
+
+/// Live realtime subscription for one chat.
+///
+/// `close()` is idempotent; the socket and the callback stop either way.
+#[derive(uniffi::Object)]
+pub struct ChatSubscription {
+    inner: Mutex<Option<SubscriptionInner>>,
+}
+
+struct SubscriptionInner {
+    handle: realtime::RealtimeHandle,
+    task: tokio::task::JoinHandle<()>,
+}
+
+#[uniffi::export]
+impl ChatSubscription {
+    /// Stop the socket and the listener callback.
+    pub fn close(&self) {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(inner) = inner {
+            inner.handle.stop();
+            inner.task.abort();
+        }
+    }
+}
+
+impl Drop for ChatSubscription {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// Drain the realtime stream until the socket stops, mapping and filtering
+/// each event for one chat before handing it to the app.
+async fn forward_events(
+    mut receiver: UnboundedReceiver<RealtimeEvent>,
+    chat_id: String,
+    listener: Box<dyn ChatListener>,
+) {
+    let mut connected_before = false;
+    while let Some(event) = receiver.recv().await {
+        if let Some(event) = chat_event(event, &chat_id, &mut connected_before) {
+            listener.on_event(event);
+        }
+    }
+}
+
+fn chat_event(
+    event: RealtimeEvent,
+    chat_id: &str,
+    connected_before: &mut bool,
+) -> Option<ChatEvent> {
+    match event {
+        RealtimeEvent::Connected => {
+            if *connected_before {
+                Some(ChatEvent::Reconnected)
+            } else {
+                *connected_before = true;
+                None
+            }
+        }
+        RealtimeEvent::Event(event) => ws_chat_event(*event, chat_id),
+        _ => None,
+    }
+}
+
+/// Map a server event to a [`ChatEvent`], ignoring every other chat and every
+/// event type this slice does not surface.
+fn ws_chat_event(event: WsEvent, chat_id: &str) -> Option<ChatEvent> {
+    match event {
+        WsEvent::MessageNew(message) if message.chat_id == chat_id => {
+            Some(ChatEvent::MessageAdded {
+                message: message_summary(message),
+            })
+        }
+        WsEvent::MessageUpdated(message) if message.chat_id == chat_id => {
+            Some(ChatEvent::MessageUpdated {
+                message: message_summary(message),
+            })
+        }
+        WsEvent::MessageDeleted {
+            message_id,
+            chat_id: deleted_chat,
+            ..
+        } if deleted_chat == chat_id => Some(ChatEvent::MessageDeleted { message_id }),
+        WsEvent::ChatUpdated(chat) if chat.id == chat_id => Some(ChatEvent::ChatUpdated {
+            chat: chat_summary(ChatWithLastMessage {
+                chat,
+                last_message: None,
+            }),
+        }),
+        _ => None,
     }
 }
 
@@ -471,6 +620,207 @@ mod tests {
         assert_eq!(sent.id, "m3");
         assert!(sent.outgoing);
         assert_eq!(sent.text.as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn message_events_map_for_the_subscribed_chat() {
+        let added = ws_chat_event(
+            WsEvent::MessageNew(message(
+                "m1",
+                "c1",
+                "alice",
+                "incoming",
+                Some("hi"),
+                "2026-12-15T10:30:00Z",
+                "sent",
+            )),
+            "c1",
+        );
+        assert_eq!(
+            added,
+            Some(ChatEvent::MessageAdded {
+                message: MessageSummary {
+                    id: "m1".to_owned(),
+                    chat_id: "c1".to_owned(),
+                    sender: "alice".to_owned(),
+                    text: Some("hi".to_owned()),
+                    timestamp_millis: 1_797_330_600_000,
+                    outgoing: false,
+                    status: "sent".to_owned(),
+                },
+            })
+        );
+
+        let updated = ws_chat_event(
+            WsEvent::MessageUpdated(message(
+                "m1",
+                "c1",
+                "me",
+                "outgoing",
+                Some("edited"),
+                "2026-12-15T10:31:00Z",
+                "sent",
+            )),
+            "c1",
+        );
+        assert!(matches!(
+            updated,
+            Some(ChatEvent::MessageUpdated { message }) if message.outgoing
+        ));
+    }
+
+    #[test]
+    fn other_chats_and_unrelated_events_are_filtered_out() {
+        assert_eq!(
+            ws_chat_event(
+                WsEvent::MessageNew(message(
+                    "m2",
+                    "c2",
+                    "bob",
+                    "incoming",
+                    Some("not mine"),
+                    "2026-12-15T10:30:00Z",
+                    "sent",
+                )),
+                "c1",
+            ),
+            None
+        );
+        assert_eq!(
+            ws_chat_event(
+                WsEvent::MessageDeleted {
+                    message_id: "m3".to_owned(),
+                    chat_id: "c2".to_owned(),
+                    deleted_at: "2026-12-15T10:32:00Z".to_owned(),
+                    deleted_reason: None,
+                },
+                "c1",
+            ),
+            None
+        );
+        assert_eq!(ws_chat_event(WsEvent::Pong, "c1"), None);
+    }
+
+    #[test]
+    fn deleted_and_updated_chats_keep_their_ids() {
+        assert_eq!(
+            ws_chat_event(
+                WsEvent::MessageDeleted {
+                    message_id: "m3".to_owned(),
+                    chat_id: "c1".to_owned(),
+                    deleted_at: "2026-12-15T10:32:00Z".to_owned(),
+                    deleted_reason: Some("gone".to_owned()),
+                },
+                "c1",
+            ),
+            Some(ChatEvent::MessageDeleted {
+                message_id: "m3".to_owned(),
+            })
+        );
+        assert_eq!(
+            ws_chat_event(WsEvent::ChatUpdated(chat("c1", "Alice", 4)), "c1"),
+            Some(ChatEvent::ChatUpdated {
+                chat: ChatSummary {
+                    id: "c1".to_owned(),
+                    title: "Alice".to_owned(),
+                    unread: 4,
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn the_first_connect_is_silent_and_a_reconnect_is_not() {
+        let mut connected_before = false;
+        assert_eq!(
+            chat_event(RealtimeEvent::Connected, "c1", &mut connected_before),
+            None
+        );
+        assert_eq!(
+            chat_event(
+                RealtimeEvent::Disconnected {
+                    reason: "closed".to_owned(),
+                },
+                "c1",
+                &mut connected_before,
+            ),
+            None
+        );
+        assert_eq!(
+            chat_event(RealtimeEvent::Connected, "c1", &mut connected_before),
+            Some(ChatEvent::Reconnected)
+        );
+    }
+
+    #[derive(Clone, Default)]
+    struct RecordingListener {
+        events: Arc<Mutex<Vec<ChatEvent>>>,
+    }
+
+    impl ChatListener for RecordingListener {
+        fn on_event(&self, event: ChatEvent) {
+            self.events.lock().expect("events lock").push(event);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_listener_receives_only_events_for_its_chat() {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let listener = RecordingListener::default();
+        let task = tokio::spawn(forward_events(
+            receiver,
+            "c1".to_owned(),
+            Box::new(listener.clone()),
+        ));
+
+        sender.send(RealtimeEvent::Connected).expect("send");
+        sender
+            .send(RealtimeEvent::Event(Box::new(WsEvent::MessageNew(
+                message(
+                    "m1",
+                    "c1",
+                    "alice",
+                    "incoming",
+                    Some("hi"),
+                    "2026-12-15T10:30:00Z",
+                    "sent",
+                ),
+            ))))
+            .expect("send");
+        sender
+            .send(RealtimeEvent::Event(Box::new(WsEvent::MessageNew(
+                message(
+                    "m2",
+                    "c2",
+                    "bob",
+                    "incoming",
+                    Some("other chat"),
+                    "2026-12-15T10:31:00Z",
+                    "sent",
+                ),
+            ))))
+            .expect("send");
+        sender.send(RealtimeEvent::Connected).expect("send");
+        drop(sender);
+        task.await.expect("forwarder");
+
+        let events = listener.events.lock().expect("events lock").clone();
+        assert_eq!(events.len(), 2);
+        assert!(matches!(
+            &events[0],
+            ChatEvent::MessageAdded { message } if message.id == "m1"
+        ));
+        assert_eq!(events[1], ChatEvent::Reconnected);
+    }
+
+    #[tokio::test]
+    async fn subscribing_before_unlock_stays_locked() {
+        let server = MockServer::start().await;
+        let session = PpipacSession::new(server.uri()).expect("session");
+        let result = session
+            .subscribe_chat("c1".to_owned(), Box::new(RecordingListener::default()))
+            .await;
+        assert!(matches!(result, Err(PpipacError::Locked { .. })));
     }
 
     #[test]
