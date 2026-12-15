@@ -3,7 +3,7 @@
     "name": "ppipac",
     "slug": "ppipac",
     "scheme": "ppipac",
-    "version": "0.6.6",
+    "version": "0.6.7",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -31,7 +31,7 @@
         "foregroundImage": "./assets/android-icon-foreground.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "versionCode": 37,
+      "versionCode": 38,
       "permissions": [
         "REQUEST_INSTALL_PACKAGES",
         "READ_MEDIA_IMAGES",
@@ -70,7 +70,8 @@
       "expo-updates",
       "expo-notifications",
       "./plugins/with-firebase",
-      "./plugins/with-message-notifications"
+      "./plugins/with-message-notifications",
+      "expo-background-task"
     ],
     "newArchEnabled": true
   }

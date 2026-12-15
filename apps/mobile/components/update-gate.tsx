@@ -24,6 +24,7 @@ import { isSnoozed, snoozeRecord } from "@/lib/update-snooze";
 import { downloadProgress, type DownloadProgress } from "@/lib/update-progress";
 import { ringState } from "@/lib/update-ring";
 import { pausedCopy, type PauseReason } from "@/lib/update-resume";
+import { syncUpdateBackgroundTask } from "@/lib/update-task";
 
 /** `prompt` is the voluntary update waiting for Install or Later. */
 type Phase = "prompt" | "downloading" | "paused" | "done" | "error";
@@ -86,6 +87,12 @@ export function UpdateGate() {
   const autoUpdateRef = useRef(autoUpdate);
   useEffect(() => {
     autoUpdateRef.current = autoUpdate;
+  }, [autoUpdate]);
+  // Keep the headless APK download in step with the preference. The task
+  // re-reads the preference itself, but registering only while it is on avoids
+  // wakeups that would do nothing.
+  useEffect(() => {
+    void syncUpdateBackgroundTask(autoUpdate);
   }, [autoUpdate]);
   const [phase, setPhase] = useState<Phase>("prompt");
   const [progress, setProgress] = useState<DownloadProgress>(() =>

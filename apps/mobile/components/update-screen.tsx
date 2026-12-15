@@ -31,6 +31,14 @@ const TITLES: Record<UpdateScreenPhase, string> = {
 const RING_STROKE = 10;
 
 /**
+ * The ring's wavelength in points. Morphe's patcher screen draws its ring with
+ * a fixed `RingWavelength` of 40.dp (morphe-manager,
+ * PatchingProgressIndicator.kt), not a fraction of the ring's size: the crests
+ * stay tight on a big ring instead of stretching out with it.
+ */
+const RING_WAVELENGTH = 40;
+
+/**
  * The updater as a room of its own: app mark, one line of what is happening,
  * a big ring with the percentage inside it, and one quiet way out.
  *
@@ -140,6 +148,7 @@ export function UpdateScreen({
             <ProgressRing
               size={size}
               stroke={RING_STROKE}
+              wavelength={RING_WAVELENGTH}
               fraction={progress}
               indeterminate={indeterminate}
             />

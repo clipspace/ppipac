@@ -6,6 +6,37 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.7: updates that download themselves in the background, and a wave that matches Morphe (2026-12-15)
+
+Mobile **836 across 59 files** on `beta`; the other suites were not re-run
+because no server, bridge or web file changed (the root `package-lock.json`
+diff is only the mobile dependency sync). JavaScript-only: runtime stays
+`0.6.0`, `versionCode` moves to `38`.
+
+- **The APK update keeps going while the app is closed.** `lib/update-task.ts`
+  defines a headless `expo-background-task` worker, registered from
+  `components/update-gate.tsx` only while "Automatic updates" is on and
+  notifications are permitted, and `index.js` imports it at bundle scope
+  because a WorkManager run mounts no components. Each run checks the feed,
+  resumes the download from the bytes already on disk (`lib/update-background.ts`
+  decides skip / download / verify), stays inside an eight-minute budget
+  (WorkManager stops at ten), verifies the sha256 and posts "Update ready to
+  install". Android can never install an APK silently, so the installer still
+  needs a person.
+- **Older APKs keep working.** Both modules load behind
+  `requireOptionalNativeModule`, so the same OTA bundle runs on APK 37 without
+  them and the foreground updater stays the fallback.
+- **The update ring matches Morphe.** `components/update-screen.tsx` passes
+  Morphe's fixed 40 dp `RingWavelength` instead of scaling the wave with the
+  ring's size, so the crests stay tight on a big ring;
+  `lib/progress-ring.test.ts` guards the crest count and the slope clamp.
+
+Honest limits:
+
+- **Background cadence belongs to Android.** The interval floor is 15 minutes
+  and Doze / battery saver can delay a run for hours; the task is best effort,
+  never a guarantee.
+
 ### 0.6.6: Beeper-style notifications, LID duplicates merged, native polls, a morphing Add-apps window, one motion system (2026-12-15)
 
 Full matrix green on `beta`: server **285 passed + 1 ignored**, mobile **818
