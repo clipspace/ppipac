@@ -76,7 +76,7 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
     runtime.block_on(future)
 }
 
-/// `--check-update`: print the newest version, or say we are current.
+/// `--check-update`: print the newest installable version, or say we are current.
 fn check_update() -> i32 {
     let current = match update::Version::parse(update::CURRENT_VERSION) {
         Ok(version) => version,
@@ -87,13 +87,22 @@ fn check_update() -> i32 {
     };
     println!("ppipac-desktop {current} ({})", update::host_target());
 
-    match block_on(update::latest(update::CHECK_TIMEOUT)) {
+    let releases = match block_on(update::releases(update::CHECK_TIMEOUT)) {
+        Ok(releases) => releases,
+        Err(error) => {
+            eprintln!("could not check for updates: {error}");
+            return 2;
+        }
+    };
+    // The newest release that actually ships this platform; a release missing
+    // our archive must not hide an older one that has it.
+    match update::installable(&releases, update::host_target()) {
         Ok(release) if release.version > current => {
             println!("update available: {} ({})", release.tag, release.version);
             0
         }
         Ok(release) => {
-            println!("up to date (newest release is {})", release.tag);
+            println!("up to date (newest installable release is {})", release.tag);
             1
         }
         Err(error) => {
@@ -139,15 +148,24 @@ fn self_update() -> i32 {
         }
     };
     println!("checking github.com/clipspace/ppipac for a desktop release…");
-    let release = match block_on(update::latest_with(&client)) {
-        Ok(release) => release,
+    let releases = match block_on(update::releases_with(&client)) {
+        Ok(releases) => releases,
         Err(error) => {
             eprintln!("could not check for updates: {error}");
             return 1;
         }
     };
+    // The newest release that actually ships this platform: a release missing
+    // our archive must not hide an older one that has it.
+    let release = match update::installable(&releases, target) {
+        Ok(release) => release,
+        Err(error) => {
+            eprintln!("could not choose an update: {error}");
+            return 1;
+        }
+    };
     if release.version <= current {
-        println!("up to date: {current} is the newest release");
+        println!("up to date: {current} is the newest release for {target}");
         return 0;
     }
     let (asset, _) = match release.asset_for(target) {
@@ -164,7 +182,7 @@ fn self_update() -> i32 {
         asset.name,
         asset.size as f64 / 1_000_000.0
     );
-    let staged = match block_on(update::download_and_verify(&client, &release, target, &dir)) {
+    let staged = match block_on(update::download_and_verify(&client, release, target, &dir)) {
         Ok(staged) => staged,
         Err(error) => {
             eprintln!("download failed: {error}");
@@ -173,21 +191,17 @@ fn self_update() -> i32 {
     };
     println!("sha256 verified, binary unpacked");
 
-    let running = match update::running_binary() {
-        Ok(path) => path,
-        Err(error) => {
-            eprintln!("ppipac-desktop: {error}");
-            return 1;
-        }
-    };
-    if let Err(error) = update::apply(&staged.binary, &running) {
-        eprintln!("could not replace {}: {error}", running.display());
+    // Replace the installed path, not `current_exe()`: the running inode is the
+    // one being replaced, and a second update in one process would otherwise
+    // target a name that reads "… (deleted)".
+    if let Err(error) = update::apply(&staged.binary, &staged.target) {
+        eprintln!("could not replace {}: {error}", staged.target.display());
         return 1;
     }
     println!(
         "installed {} to {}\nrestart ppipac-desktop to use it",
         release.version,
-        running.display()
+        staged.target.display()
     );
     0
 }

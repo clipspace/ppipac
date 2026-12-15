@@ -3883,7 +3883,7 @@ impl App {
                 theme::moss(),
             )
             .into(),
-            UpdateUi::Ready { version } => column![
+            UpdateUi::Ready { version, .. } => column![
                 label(
                     format!("{version} is installed. It runs after a restart."),
                     12,
@@ -3948,7 +3948,7 @@ impl App {
                 Message::InstallUpdate,
             ),
             UpdateUi::Installing => ("Update downloading…".to_owned(), "Wait", Message::Noop),
-            UpdateUi::Ready { version } => (
+            UpdateUi::Ready { version, .. } => (
                 format!("v{version} installed — restart"),
                 "Restart",
                 Message::RestartForUpdate,

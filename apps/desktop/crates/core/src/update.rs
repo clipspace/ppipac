@@ -4,10 +4,22 @@
 //! assets it points at. There is no telemetry, no update server of our own, and
 //! nothing is sent beyond a plain GET.
 //!
-//! The flow is: list releases → pick the newest `desktop-v*` tag → choose the
-//! asset that matches this machine → download it beside the running binary →
-//! verify the `.sha256` sibling → unpack the binary out of the archive → rename
-//! it over the running one.
+//! The flow is: list releases → pick the newest `desktop-v*` tag that actually
+//! has an archive *and* a `.sha256` for this machine → download it beside the
+//! running binary → verify the `.sha256` sibling → unpack the binary out of the
+//! archive → rename it over the running one.
+//!
+//! # What the checksum does and does not prove
+//!
+//! The `.sha256` sibling is an **integrity** check, not a signature: it is
+//! fetched from the same release as the archive, so anyone who can rewrite the
+//! release can rewrite both. The real trust anchor is the repository's own
+//! control of its releases — `github.com/clipspace/ppipac` and the accounts
+//! that can publish there. Asset URLs are therefore restricted to GitHub's own
+//! hosts (see [`UpdateError::AssetHost`]) so a tampered API response cannot
+//! point the updater at an arbitrary server. Offline signing would be the way
+//! to make the checksum authentic; it is deliberately out of scope here because
+//! it needs key management this project does not have.
 //!
 //! Two deliberate choices keep the dependency list at zero new crates:
 //!
@@ -31,7 +43,21 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 /// The releases feed. This is the only API the client ever calls.
+///
+/// `per_page=30` is GitHub's maximum. A feed that ever holds more than 30
+/// releases would push the oldest ones out of reach, so the updater could not
+/// find an installable release that old; with one release per desktop version
+/// that is many years away. Raise the ceiling with pagination if that changes.
 pub const RELEASES_URL: &str = "https://api.github.com/repos/clipspace/ppipac/releases?per_page=30";
+
+/// The only hosts a release asset may be downloaded from. `browser_download_url`
+/// is attacker-controlled if the API response is tampered with, so a foreign
+/// host is refused before any request is made.
+pub const ASSET_HOSTS: [&str; 3] = [
+    "github.com",
+    "objects.githubusercontent.com",
+    "codeload.github.com",
+];
 
 /// Every desktop release tag carries this prefix; the app version follows it.
 pub const TAG_PREFIX: &str = "desktop-v";
@@ -85,6 +111,16 @@ pub enum UpdateError {
         asset: String,
         expected: String,
         actual: String,
+    },
+    #[error("the downloaded {asset} changed on disk between download and unpack")]
+    Changed { asset: String },
+    #[error("{0} is not a GitHub release host; refusing to download the update from it")]
+    AssetHost(String),
+    #[error("could not restore {} from {}: {error}", .target.display(), .backup.display())]
+    Restore {
+        target: PathBuf,
+        backup: PathBuf,
+        error: String,
     },
     #[error("could not choose an update because {0}")]
     Unsupported(String),
@@ -267,6 +303,10 @@ impl Release {
     }
 
     /// The archive for `target` plus its `.sha256` sibling.
+    ///
+    /// Both URLs must be on a GitHub host. They are checked here rather than at
+    /// download time so release selection can skip a release whose asset URL
+    /// was tampered with and fall back to an older, intact one.
     pub fn asset_for(&self, target: &str) -> Result<(&Asset, &Asset), UpdateError> {
         let asset = asset_for_target(self, target)?;
         let checksum_name = format!("{}.sha256", asset.name);
@@ -278,8 +318,27 @@ impl Release {
                 tag: self.tag.clone(),
                 asset: asset.name.clone(),
             })?;
+        check_asset_url(&asset.url)?;
+        check_asset_url(&checksum.url)?;
         Ok((asset, checksum))
     }
+}
+
+/// Refuse any asset URL that is not an `https` URL on [`ASSET_HOSTS`].
+fn check_asset_url(url: &str) -> Result<(), UpdateError> {
+    let foreign = || UpdateError::AssetHost(url.to_owned());
+    let parsed = reqwest::Url::parse(url).map_err(|_| foreign())?;
+    if parsed.scheme() != "https" {
+        return Err(foreign());
+    }
+    let host = parsed.host_str().ok_or_else(foreign)?;
+    if !ASSET_HOSTS
+        .iter()
+        .any(|allowed| host.eq_ignore_ascii_case(allowed))
+    {
+        return Err(foreign());
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -306,16 +365,20 @@ struct RawAsset {
     size: u64,
 }
 
-/// Pick the newest release from a recorded GitHub JSON body.
+/// Every usable release from a recorded GitHub JSON body, newest first.
 ///
 /// Drafts and GitHub-marked pre-releases are skipped, as is any tag that is not
-/// a `desktop-v*` version: one broken release must never hide a good one. The
-/// result is `None` when the feed holds no usable desktop release at all.
-pub fn parse_releases(json: &[u8]) -> Result<Option<Release>, UpdateError> {
+/// a `desktop-v*` version: one broken release must never hide a good one.
+///
+/// The whole list matters because the matrix uploads each platform's archive
+/// independently with `fail-fast: false`: a release can genuinely be missing
+/// three of five archives, and a machine whose archive is missing must fall
+/// back to the previous complete release instead of failing.
+pub fn parse_all_releases(json: &[u8]) -> Result<Vec<Release>, UpdateError> {
     let raw: Vec<RawRelease> =
         serde_json::from_slice(json).map_err(|error| UpdateError::Decode(error.to_string()))?;
 
-    let mut best: Option<Release> = None;
+    let mut releases = Vec::new();
     for entry in raw {
         if entry.draft || entry.prerelease {
             continue;
@@ -326,13 +389,7 @@ pub fn parse_releases(json: &[u8]) -> Result<Option<Release>, UpdateError> {
         let Ok(version) = Version::from_tag(&entry.tag_name) else {
             continue;
         };
-        if best
-            .as_ref()
-            .is_some_and(|current| current.version >= version)
-        {
-            continue;
-        }
-        best = Some(Release {
+        releases.push(Release {
             version,
             tag: entry.tag_name,
             assets: entry
@@ -347,7 +404,34 @@ pub fn parse_releases(json: &[u8]) -> Result<Option<Release>, UpdateError> {
             page: entry.html_url,
         });
     }
-    Ok(best)
+    releases.sort_by(|left, right| right.version.cmp(&left.version));
+    Ok(releases)
+}
+
+/// Pick the newest release from a recorded GitHub JSON body.
+///
+/// Kept for callers that only want "what does the feed offer"; the updater
+/// itself uses [`installable`] so a release without this machine's archive
+/// cannot hide an older one that has it.
+pub fn parse_releases(json: &[u8]) -> Result<Option<Release>, UpdateError> {
+    Ok(parse_all_releases(json)?.into_iter().next())
+}
+
+/// The newest release in `releases` that can actually install on `target` — it
+/// must list both the archive and its `.sha256` sibling for this platform.
+///
+/// A known platform with no such release at all is [`UpdateError::NoAsset`];
+/// an unknown target is [`UpdateError::UnsupportedTarget`].
+pub fn installable<'a>(releases: &'a [Release], target: &str) -> Result<&'a Release, UpdateError> {
+    let platform = platform_for_target(target)?;
+    let newest = releases.first().ok_or(UpdateError::NoRelease)?;
+    releases
+        .iter()
+        .find(|release| release.asset_for(target).is_ok())
+        .ok_or_else(|| UpdateError::NoAsset {
+            tag: newest.tag.clone(),
+            platform,
+        })
 }
 
 /// Map a Rust target triple to the platform label the CI workflow bakes into
@@ -440,14 +524,13 @@ pub fn client(timeout: Duration) -> Result<reqwest::Client, UpdateError> {
         .map_err(|error| UpdateError::Network(error.to_string()))
 }
 
-/// Fetch the newest desktop release. Covers no network, rate limiting, and an
-/// empty feed with distinct errors.
-pub async fn latest(timeout: Duration) -> Result<Release, UpdateError> {
+/// Fetch every desktop release from GitHub, newest first.
+pub async fn releases(timeout: Duration) -> Result<Vec<Release>, UpdateError> {
     let client = client(timeout)?;
-    latest_with(&client).await
+    releases_with(&client).await
 }
 
-pub async fn latest_with(client: &reqwest::Client) -> Result<Release, UpdateError> {
+pub async fn releases_with(client: &reqwest::Client) -> Result<Vec<Release>, UpdateError> {
     let response = client
         .get(RELEASES_URL)
         .header(reqwest::header::ACCEPT, "application/vnd.github+json")
@@ -475,14 +558,36 @@ pub async fn latest_with(client: &reqwest::Client) -> Result<Release, UpdateErro
         .bytes()
         .await
         .map_err(|error| UpdateError::Network(error.to_string()))?;
-    parse_releases(&body)?.ok_or(UpdateError::NoRelease)
+    let releases = parse_all_releases(&body)?;
+    if releases.is_empty() {
+        return Err(UpdateError::NoRelease);
+    }
+    Ok(releases)
 }
 
-/// The newest release, but only when it is newer than this binary.
+/// The newest release on the feed, whether or not it has this machine's
+/// archive. Used to describe the feed; [`check`] is what decides to update.
+pub async fn latest(timeout: Duration) -> Result<Release, UpdateError> {
+    let client = client(timeout)?;
+    latest_with(&client).await
+}
+
+pub async fn latest_with(client: &reqwest::Client) -> Result<Release, UpdateError> {
+    releases_with(client)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or(UpdateError::NoRelease)
+}
+
+/// The newest release that can install here, but only when it is newer than
+/// this binary. `None` means genuinely up to date: some release for this target
+/// exists and none of them is newer.
 pub async fn check(timeout: Duration) -> Result<Option<Release>, UpdateError> {
     let current = Version::parse(CURRENT_VERSION)?;
-    let release = latest(timeout).await?;
-    Ok((release.version > current).then_some(release))
+    let releases = releases(timeout).await?;
+    let release = installable(&releases, host_target())?;
+    Ok((release.version > current).then(|| release.clone()))
 }
 
 /* ------------------------------------------------------------------------- */
@@ -492,9 +597,24 @@ pub async fn check(timeout: Duration) -> Result<Option<Release>, UpdateError> {
 /// A verified binary waiting next to the running one.
 #[derive(Clone, Debug)]
 pub struct Staged {
+    /// The unpacked binary, still under its temporary name.
     pub binary: PathBuf,
+    /// The path it was swapped into — the real installed binary. Carried along
+    /// because after a swap `current_exe()` no longer names it: on Linux the
+    /// old inode is unlinked and its path ends in `" (deleted)"`.
+    pub target: PathBuf,
     pub version: Version,
     pub tag: String,
+}
+
+/// The path the updater installs to inside `dir`.
+///
+/// Never derive this from `current_exe()` once a swap has happened: on Linux
+/// the running inode has no name and the old path reads
+/// `…/ppipac-desktop (deleted)`.
+#[must_use]
+pub fn installed_binary(dir: &Path) -> PathBuf {
+    dir.join(BINARY_NAME)
 }
 
 /// The directory the running binary lives in — where the update is staged, so
@@ -507,8 +627,32 @@ pub fn install_dir() -> Result<PathBuf, UpdateError> {
 }
 
 /// The path of the running binary itself.
+///
+/// Only meaningful *before* an update is applied. Restarting an update, or
+/// applying a second one in the same process, must use [`installed_binary`].
 pub fn running_binary() -> Result<PathBuf, UpdateError> {
     std::env::current_exe().map_err(|error| UpdateError::Io(error.to_string()))
+}
+
+/// The name a Windows swap moves the running binary aside to. Same-directory
+/// rename, so it is still on one filesystem.
+fn old_binary_path(target: &Path) -> PathBuf {
+    if cfg!(windows) {
+        target.with_extension("old.exe")
+    } else {
+        target.with_extension("old")
+    }
+}
+
+/// Per-process temporary names: two updaters running at once must never write
+/// each other's file, and one instance's boot cleanup must not unlink a file the
+/// other instance is still streaming.
+fn download_path(dir: &Path, pid: u32) -> PathBuf {
+    dir.join(format!("{DOWNLOAD_NAME}.{pid}"))
+}
+
+fn staged_path(dir: &Path, pid: u32) -> PathBuf {
+    dir.join(format!("{STAGED_NAME}.{pid}"))
 }
 
 /// Can this directory be written to by the current user? Fails with
@@ -525,15 +669,70 @@ pub fn ensure_writable(dir: &Path) -> Result<(), UpdateError> {
     }
 }
 
-/// Remove leftovers from an interrupted update. Safe to call on every start.
-pub fn cleanup_stale(dir: &Path) {
-    for name in [
-        STAGED_NAME,
-        DOWNLOAD_NAME,
-        "ppipac-desktop.old",
-        "ppipac-desktop.old.exe",
-    ] {
-        let _ = fs::remove_file(dir.join(name));
+/// Recover from an interrupted replace, then remove leftovers. Safe to call on
+/// every start.
+///
+/// The Windows swap moves the running `.exe` aside before the staged binary
+/// takes its name, so a crash in between leaves no binary at the target path
+/// and the only surviving copy at `*.old.exe`. Recovery therefore runs first,
+/// before anything is deleted; only once `target` exists may the backup and the
+/// staged file go. A failed restore is returned (and logged by the caller),
+/// never swallowed.
+pub fn cleanup_stale(dir: &Path) -> Result<(), UpdateError> {
+    let target = installed_binary(dir);
+    let old = old_binary_path(&target);
+
+    if !target.exists() && old.exists() {
+        fs::rename(&old, &target).map_err(|error| UpdateError::Restore {
+            target: target.clone(),
+            backup: old.clone(),
+            error: error.to_string(),
+        })?;
+        eprintln!(
+            "ppipac: restored an interrupted update at {}",
+            target.display()
+        );
+    }
+
+    if target.exists() {
+        // The binary is in place; everything else here is a leftover.
+        let _ = fs::remove_file(&old);
+        for name in [
+            STAGED_NAME,
+            DOWNLOAD_NAME,
+            "ppipac-desktop.old",
+            "ppipac-desktop.old.exe",
+        ] {
+            let _ = fs::remove_file(dir.join(name));
+        }
+        // Our own interrupted attempt, and only ours: another instance's
+        // in-progress file carries a different pid and must survive.
+        let pid = std::process::id();
+        let _ = fs::remove_file(download_path(dir, pid));
+        let _ = fs::remove_file(staged_path(dir, pid));
+    }
+    Ok(())
+}
+
+/// Create a file that must not already exist. `create_new` opens with
+/// `O_CREAT | O_EXCL`, which also fails on a symlink, so a planted link cannot
+/// redirect the write. A leftover from our own earlier attempt is unlinked —
+/// unlinking a symlink removes the link, it never follows it.
+fn create_new_file(path: &Path) -> Result<File, std::io::Error> {
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(file) => Ok(file),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            fs::remove_file(path)?;
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -548,8 +747,9 @@ pub async fn download_and_verify(
     ensure_writable(dir)?;
     let (asset, checksum_asset) = release.asset_for(target)?;
 
-    let download = dir.join(DOWNLOAD_NAME);
-    let mut file = File::create(&download)
+    let pid = std::process::id();
+    let download = download_path(dir, pid);
+    let mut file = create_new_file(&download)
         .map_err(|error| read_only_or_io(dir.join(DOWNLOAD_NAME), &error))?;
     let mut hasher = Sha256::new();
     let mut response = client
@@ -578,21 +778,36 @@ pub async fn download_and_verify(
         .map_err(|error| UpdateError::Io(error.to_string()))?;
     drop(file);
 
-    let actual = hex(&hasher.finalize());
+    let streamed = hex(&hasher.finalize());
     let expected = fetch_checksum(client, &checksum_asset.url).await?;
-    if let Err(error) = verify_checksum(&asset.name, &expected, &actual) {
+    if let Err(error) = verify_checksum(&asset.name, &expected, &streamed) {
         let _ = fs::remove_file(&download);
         return Err(error);
     }
 
+    // Verify the bytes that are actually unpacked, not just the stream that
+    // wrote the file: the directory can be shared, so hash what was read back.
     let bytes = fs::read(&download).map_err(|error| UpdateError::Io(error.to_string()))?;
-    let staged = dir.join(STAGED_NAME);
+    let read_back = hex(&Sha256::digest(&bytes));
+    if !read_back.eq_ignore_ascii_case(&streamed) {
+        let _ = fs::remove_file(&download);
+        return Err(UpdateError::Changed {
+            asset: asset.name.clone(),
+        });
+    }
+    if let Err(error) = verify_checksum(&asset.name, &expected, &read_back) {
+        let _ = fs::remove_file(&download);
+        return Err(error);
+    }
+
+    let staged = staged_path(dir, pid);
     let unpacked = extract_binary(&bytes, BINARY_NAME, &staged);
     let _ = fs::remove_file(&download);
     unpacked?;
 
     Ok(Staged {
         binary: staged,
+        target: installed_binary(dir),
         version: release.version.clone(),
         tag: release.tag.clone(),
     })
@@ -605,8 +820,10 @@ pub async fn install(release: &Release, target: &str) -> Result<Staged, UpdateEr
     let dir = install_dir()?;
     let client = client(DOWNLOAD_TIMEOUT)?;
     let staged = download_and_verify(&client, release, target, &dir).await?;
-    let binary = running_binary()?;
-    apply(&staged.binary, &binary)?;
+    // The target comes from `install_dir()`, not from `current_exe()`: on Unix
+    // it is the same path, but it stays correct even if the process has already
+    // been through one swap.
+    apply(&staged.binary, &staged.target)?;
     Ok(staged)
 }
 
@@ -630,15 +847,25 @@ fn replace(staged: &Path, target: &Path) -> Result<(), UpdateError> {
 /// removed on the next start (see [`cleanup_stale`]).
 #[cfg(windows)]
 fn replace(staged: &Path, target: &Path) -> Result<(), UpdateError> {
-    let old = target.with_extension("old.exe");
+    let old = old_binary_path(target);
     let _ = fs::remove_file(&old);
     fs::rename(target, &old).map_err(|error| read_only_or_io(target.to_path_buf(), &error))?;
     match fs::rename(staged, target) {
         Ok(()) => Ok(()),
         Err(error) => {
-            // Put the working binary back rather than leaving a half-installed app.
-            let _ = fs::rename(&old, target);
-            Err(read_only_or_io(target.to_path_buf(), &error))
+            // Put the working binary back; if even that fails, say so loudly —
+            // the only complete binary is now the `.old` one, and boot recovery
+            // in `cleanup_stale` is what will pick it up.
+            match fs::rename(&old, target) {
+                Ok(()) => Err(read_only_or_io(target.to_path_buf(), &error)),
+                Err(restore_error) => Err(UpdateError::Restore {
+                    target: target.to_path_buf(),
+                    backup: old,
+                    error: format!(
+                        "{error}; moving the old binary back failed too: {restore_error}"
+                    ),
+                }),
+            }
         }
     }
 }
@@ -738,7 +965,8 @@ fn missing(wanted: &str) -> UpdateError {
 }
 
 fn write_binary(out: &Path, bytes: &[u8]) -> Result<(), UpdateError> {
-    let mut file = File::create(out).map_err(|error| read_only_or_io(out.to_path_buf(), &error))?;
+    let mut file =
+        create_new_file(out).map_err(|error| read_only_or_io(out.to_path_buf(), &error))?;
     file.write_all(bytes)
         .map_err(|error| UpdateError::Io(error.to_string()))?;
     file.sync_all()
@@ -968,6 +1196,14 @@ mod tests {
     ]"#;
 
     fn release(tag: &str, assets: &[&str]) -> Release {
+        release_from(
+            tag,
+            "https://github.com/clipspace/ppipac/releases/download/x",
+            assets,
+        )
+    }
+
+    fn release_from(tag: &str, base: &str, assets: &[&str]) -> Release {
         Release {
             tag: tag.to_owned(),
             version: Version::from_tag(tag).expect("tag"),
@@ -975,7 +1211,7 @@ mod tests {
                 .iter()
                 .map(|name| Asset {
                     name: (*name).to_owned(),
-                    url: format!("https://example.invalid/{name}"),
+                    url: format!("{base}/{name}"),
                     size: 1,
                 })
                 .collect(),
@@ -1179,15 +1415,188 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_removes_leftovers() {
+    fn cleanup_restores_the_old_binary_when_the_target_is_missing() {
+        // Windows swap: target renamed to .old, crash before the staged binary
+        // takes the target name. Boot must put the only complete copy back.
         let dir = tempfile::tempdir().expect("tempdir");
+        let target = installed_binary(dir.path());
+        let old = old_binary_path(&target);
+        fs::write(&old, b"working binary").expect("write");
+        fs::write(dir.path().join(STAGED_NAME), b"half").expect("write");
+
+        cleanup_stale(dir.path()).expect("restore must succeed");
+
+        assert_eq!(fs::read(&target).expect("read"), b"working binary");
+        assert!(!old.exists(), "the backup is consumed by the restore");
+        assert!(
+            !dir.path().join(STAGED_NAME).exists(),
+            "the staged file goes once the target exists"
+        );
+    }
+
+    #[test]
+    fn cleanup_keeps_the_target_and_only_removes_the_backup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = installed_binary(dir.path());
+        let old = old_binary_path(&target);
+        fs::write(&target, b"working binary").expect("write");
+        fs::write(&old, b"stale").expect("write");
         for name in [STAGED_NAME, DOWNLOAD_NAME, "ppipac-desktop.old"] {
             fs::write(dir.path().join(name), b"x").expect("write");
         }
-        cleanup_stale(dir.path());
+
+        cleanup_stale(dir.path()).expect("cleanup");
+
+        assert_eq!(fs::read(&target).expect("read"), b"working binary");
+        assert!(!old.exists(), "the backup is gone");
         for name in [STAGED_NAME, DOWNLOAD_NAME, "ppipac-desktop.old"] {
             assert!(!dir.path().join(name).exists(), "{name} should be gone");
         }
+    }
+
+    #[test]
+    fn cleanup_leaves_everything_alone_without_a_binary() {
+        // Nothing to restore: a first install that never finished must not be
+        // mistaken for a broken update and have its staging deleted.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let staged = dir.path().join(STAGED_NAME);
+        fs::write(&staged, b"x").expect("write");
+
+        cleanup_stale(dir.path()).expect("cleanup");
+
+        assert!(staged.exists(), "no target means no deleting");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn restart_path_is_the_installed_binary_not_the_deleted_inode() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let staged = staged_path(dir.path(), 7);
+        let target = installed_binary(dir.path());
+        fs::write(&staged, b"new binary").expect("write");
+        fs::write(&target, b"old binary").expect("write");
+
+        // The swap consumes the staged file, exactly like a real update.
+        apply(&staged, &target).expect("apply");
+
+        // Restart resolves through the directory, never through current_exe(),
+        // whose path reads "... (deleted)" after a swap.
+        let restart = installed_binary(dir.path());
+        let text = restart.to_string_lossy();
+        assert!(!text.contains("(deleted)"), "got {text}");
+        assert_eq!(restart.file_name(), Some(std::ffi::OsStr::new(BINARY_NAME)));
+        assert_eq!(fs::read(&restart).expect("read"), b"new binary");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_planted_symlink_cannot_redirect_the_temp_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let victim = dir.path().join("victim");
+        fs::write(&victim, b"do not touch").expect("write");
+        let path = download_path(dir.path(), 9);
+        std::os::unix::fs::symlink(&victim, &path).expect("plant a link");
+
+        let file = create_new_file(&path).expect("create_new ignores the link");
+        drop(file);
+
+        assert!(
+            !fs::symlink_metadata(&path)
+                .expect("metadata")
+                .file_type()
+                .is_symlink(),
+            "the temp path is a regular file now"
+        );
+        assert_eq!(fs::read(&victim).expect("read"), b"do not touch");
+    }
+
+    #[test]
+    fn temp_names_are_per_process() {
+        let dir = Path::new("/tmp/ppipac-temp-names");
+        assert_ne!(download_path(dir, 100), download_path(dir, 200));
+        assert_ne!(staged_path(dir, 100), staged_path(dir, 200));
+        assert!(
+            download_path(dir, 100)
+                .to_string_lossy()
+                .contains(".download.100"),
+            "the pid is in the download name"
+        );
+        assert!(
+            staged_path(dir, 200).to_string_lossy().contains(".new.200"),
+            "the pid is in the staged name"
+        );
+    }
+
+    #[test]
+    fn a_foreign_asset_host_is_refused() {
+        let release = release_from(
+            "desktop-v1.0.0",
+            "https://evil.example",
+            &[
+                "ppipac-desktop-linux-x86_64.tar.gz",
+                "ppipac-desktop-linux-x86_64.tar.gz.sha256",
+            ],
+        );
+        let error = release
+            .asset_for("x86_64-unknown-linux-gnu")
+            .expect_err("a foreign host must be refused");
+        assert!(matches!(error, UpdateError::AssetHost(_)), "{error:?}");
+
+        // The same release behind a GitHub host is fine.
+        let trusted = release_from(
+            "desktop-v1.0.0",
+            "https://objects.githubusercontent.com/x",
+            &[
+                "ppipac-desktop-linux-x86_64.tar.gz",
+                "ppipac-desktop-linux-x86_64.tar.gz.sha256",
+            ],
+        );
+        trusted
+            .asset_for("x86_64-unknown-linux-gnu")
+            .expect("github hosts are allowed");
+    }
+
+    #[test]
+    fn an_incomplete_newest_release_does_not_hide_a_complete_older_one() {
+        // A release can ship only some platforms (the matrix uploads
+        // independently). The newest stable one here has Windows only.
+        let json = r#"[
+          {
+            "tag_name": "desktop-v0.4.0-rc.1", "draft": false, "prerelease": true,
+            "assets": [
+              {"name": "ppipac-desktop-linux-x86_64.tar.gz", "browser_download_url": "https://github.com/clipspace/ppipac/releases/download/desktop-v0.4.0-rc.1/ppipac-desktop-linux-x86_64.tar.gz", "size": 1},
+              {"name": "ppipac-desktop-linux-x86_64.tar.gz.sha256", "browser_download_url": "https://github.com/clipspace/ppipac/releases/download/desktop-v0.4.0-rc.1/ppipac-desktop-linux-x86_64.tar.gz.sha256", "size": 1}
+            ]
+          },
+          {
+            "tag_name": "desktop-v0.3.0", "draft": false, "prerelease": false,
+            "assets": [
+              {"name": "ppipac-desktop-windows-x86_64.zip", "browser_download_url": "https://github.com/clipspace/ppipac/releases/download/desktop-v0.3.0/ppipac-desktop-windows-x86_64.zip", "size": 1},
+              {"name": "ppipac-desktop-windows-x86_64.zip.sha256", "browser_download_url": "https://github.com/clipspace/ppipac/releases/download/desktop-v0.3.0/ppipac-desktop-windows-x86_64.zip.sha256", "size": 1}
+            ]
+          },
+          {
+            "tag_name": "desktop-v0.2.5", "draft": false, "prerelease": false,
+            "assets": [
+              {"name": "ppipac-desktop-linux-x86_64.tar.gz", "browser_download_url": "https://github.com/clipspace/ppipac/releases/download/desktop-v0.2.5/ppipac-desktop-linux-x86_64.tar.gz", "size": 1},
+              {"name": "ppipac-desktop-linux-x86_64.tar.gz.sha256", "browser_download_url": "https://github.com/clipspace/ppipac/releases/download/desktop-v0.2.5/ppipac-desktop-linux-x86_64.tar.gz.sha256", "size": 1}
+            ]
+          }
+        ]"#;
+        let releases = parse_all_releases(json.as_bytes()).expect("parse");
+        assert_eq!(releases.len(), 2, "the prerelease is skipped");
+        assert!(releases.iter().all(|r| !r.version.is_prerelease()));
+        assert_eq!(releases[0].tag, "desktop-v0.3.0");
+
+        let chosen = installable(&releases, "x86_64-unknown-linux-gnu").expect("fallback");
+        assert_eq!(chosen.tag, "desktop-v0.2.5");
+
+        let chosen = installable(&releases, "x86_64-pc-windows-msvc").expect("windows");
+        assert_eq!(chosen.tag, "desktop-v0.3.0");
+
+        // A target with no archive anywhere in the feed is still an error.
+        let error = installable(&releases, "aarch64-apple-darwin").expect_err("no macos archive");
+        assert!(matches!(error, UpdateError::NoAsset { .. }), "{error:?}");
     }
 
     /* Archive reading */
