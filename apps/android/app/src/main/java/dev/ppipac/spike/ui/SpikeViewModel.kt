@@ -795,7 +795,23 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                     return
                 }
                 state = state.copy(
-                    chats = state.chats.map { if (it.id == updated.id) updated.copy(preview = it.preview) else it },
+                    chats = state.chats.map {
+                        if (it.id == updated.id) {
+                            // A chat event carries no last message: keep what
+                            // the row already knew about it.
+                            updated.copy(
+                                preview = it.preview,
+                                lastMessageId = it.lastMessageId,
+                                lastDirection = it.lastDirection,
+                                lastKind = it.lastKind,
+                                lastMediaKind = it.lastMediaKind,
+                                lastHasPoll = it.lastHasPoll,
+                                lastStatus = it.lastStatus,
+                            )
+                        } else {
+                            it
+                        }
+                    },
                 )
                 rememberWorkspace()
             }
@@ -844,6 +860,10 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 lastMessageAt = message.timestamp,
                 lastMessageId = message.id,
                 lastDirection = message.direction,
+                lastKind = message.kind,
+                lastMediaKind = message.media?.kind,
+                lastHasPoll = message.pollQuestion != null,
+                lastStatus = message.status,
                 unreadCount = if ((state.route as? Route.Chat)?.id == chatId) 0
                 else if (message.direction == "incoming" && !message.pending) chat.unreadCount + 1
                 else chat.unreadCount,

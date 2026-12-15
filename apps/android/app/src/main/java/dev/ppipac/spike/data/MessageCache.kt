@@ -62,13 +62,14 @@ class CacheFile(private val file: File) : CacheStore {
 
 object MessageCache {
 
-    const val VERSION = 2
+    const val VERSION = 3
     const val MAX_AGE_MS = 24L * 60 * 60 * 1000
 
     private const val HEADER = "ppipac-cache"
     private const val CHAT = "c"
     private const val MESSAGE = "m"
-    private const val CHAT_FIELDS = 10
+    /** Ten chat fields plus the four preview-mark facts (v3). */
+    private const val CHAT_FIELDS = 14
     /** Eleven message fields plus the attachment ref the bubble draws. */
     private const val MESSAGE_FIELDS = 23
 
@@ -155,6 +156,10 @@ object MessageCache {
             appendField(chat.preview.orEmpty())
             appendField(chat.lastMessageId.orEmpty())
             appendField(chat.lastDirection.orEmpty())
+            appendField(chat.lastKind.orEmpty())
+            appendField(chat.lastMediaKind.orEmpty())
+            appendField(chat.lastHasPoll.toString())
+            appendField(chat.lastStatus.orEmpty())
             append('\n')
         }
         cache.messages.forEach { (chatId, messages) ->
@@ -207,6 +212,10 @@ object MessageCache {
             preview = unescape(fields[7]).ifEmpty { null },
             lastMessageId = unescape(fields[8]).ifEmpty { null },
             lastDirection = unescape(fields[9]).ifEmpty { null },
+            lastKind = unescape(fields[10]).ifEmpty { null },
+            lastMediaKind = unescape(fields[11]).ifEmpty { null },
+            lastHasPoll = fields[12] == "true",
+            lastStatus = unescape(fields[13]).ifEmpty { null },
         )
     }
 

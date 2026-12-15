@@ -111,6 +111,19 @@ class MessageCacheTest {
     }
 
     @Test
+    fun previewMarksSurviveTheCache() {
+        val marked = chat().copy(
+            lastKind = "image",
+            lastMediaKind = "image",
+            lastHasPoll = false,
+            lastStatus = "read",
+        )
+        val cache = CachedWorkspace(savedAt = now, chats = listOf(marked))
+        val decoded = MessageCache.decode(MessageCache.encode(cache), now)
+        assertEquals(cache, decoded)
+    }
+
+    @Test
     fun roundTripsChatsAndMessages() {
         val cache = CachedWorkspace(
             savedAt = now,

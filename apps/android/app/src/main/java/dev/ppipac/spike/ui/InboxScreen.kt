@@ -1,5 +1,6 @@
 package dev.ppipac.spike.ui
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -18,12 +19,13 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -35,13 +37,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,8 +58,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.ppipac.spike.data.Chat
 import dev.ppipac.spike.data.Realtime
+import dev.ppipac.spike.data.colorForKey
 import dev.ppipac.spike.data.inboxTime
+import dev.ppipac.spike.data.initials
 import dev.ppipac.spike.data.offlineEmptyCopy
+import dev.ppipac.spike.data.previewMarks
+import dev.ppipac.spike.data.truncate
 import dev.ppipac.spike.data.unreadBadgeLabel
 
 /** Screen 2: the inbox, one row per chat, newest activity first. */
@@ -115,9 +128,23 @@ fun InboxScreen(
                 }
                 Box(Modifier.weight(1f)) {
                     when {
-                        state.chats.isNotEmpty() -> LazyColumn(Modifier.fillMaxSize()) {
-                            items(state.chats, key = { it.id }) { chat ->
-                                ChatRow(chat, onClick = { onOpenChat(chat) })
+                        state.chats.isNotEmpty() -> {
+                            // One driver for the first paint, as the inbox screen's
+                            // shared value: a row mounted later sees 1 and stays still.
+                            val entrance = remember { Animatable(0f) }
+                            LaunchedEffect(Unit) {
+                                if (entrance.value == 0f) entrance.animateTo(1f, tween(260))
+                            }
+                            LazyColumn(Modifier.fillMaxSize()) {
+                                itemsIndexed(state.chats, key = { _, chat -> chat.id }) { index, chat ->
+                                    ChatRow(
+                                        chat = chat,
+                                        entrance = entrance.value,
+                                        entranceIndex = index,
+                                        showDivider = index < state.chats.lastIndex,
+                                        onClick = { onOpenChat(chat) },
+                                    )
+                                }
                             }
                         }
                         state.loadingChats -> LoadingBlock("Loading chats…")
@@ -156,80 +183,243 @@ private fun ConnectionDot(state: Realtime.State) {
     )
 }
 
+/**
+ * `chat-row.tsx` in ppipac dark. The frame is `rowFrame(variant)`: a 72 dp
+ * row with a 48 dp avatar, 16 dp inset and 12 dp vertical padding, a 16 sp
+ * name, a 13.5 sp snippet and an 11 sp time. The source tag and the WhatsApp
+ * chrome/`You:` overrides need multi-source or WhatsApp mode and stay with
+ * rows 43/34; the group sender prefix is `row.senderPrefix`-gated, off here.
+ */
 @Composable
-private fun ChatRow(chat: Chat, onClick: () -> Unit) {
+private fun ChatRow(
+    chat: Chat,
+    entrance: Float,
+    entranceIndex: Int,
+    showDivider: Boolean,
+    onClick: () -> Unit,
+) {
+    // Eight rows is roughly one phone screen; beyond that the stagger would
+    // only make the bottom of the list arrive late (RN caps the index at 8).
+    val stagger = minOf(entranceIndex, 8) * 0.055f
+    val progress = ((entrance - stagger) / (1f - stagger)).coerceIn(0f, 1f)
+    val marks = chat.previewMarks()
     Column {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .graphicsLayer {
+                    alpha = progress
+                    translationY = (1f - progress) * 10.dp.toPx()
+                }
                 .clickable(onClick = onClick)
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .heightIn(min = 72.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Avatar(chat.title)
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            Avatar(chat.id, chat.title)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
                     Text(
                         text = chat.title,
-                        style = MaterialTheme.typography.bodyLarge,
+                        fontSize = 16.sp,
+                        lineHeight = 21.sp,
                         fontWeight = if (chat.unreadCount > 0) FontWeight.SemiBold else FontWeight.Normal,
                         color = Ppipac.text,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (chat.muted) {
-                        Spacer(Modifier.width(6.dp))
-                        MutedBell()
-                    }
+                    if (chat.muted) MutedBell()
                     Spacer(Modifier.weight(1f))
                     Text(
                         text = inboxTime(chat.lastMessageAt),
-                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 11.sp,
+                        lineHeight = 15.4.sp,
                         // `row.unreadTime` is false in ppipac: the time keeps its ink.
                         color = Ppipac.muted,
+                        maxLines = 1,
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    // Non-WhatsApp order: glyph, then receipt, then the snippet.
+                    marks.glyph?.let { PreviewGlyph(it) }
+                    marks.receipt?.let { PreviewReceipt(it) }
                     Text(
-                        text = chat.preview.orEmpty(),
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = truncate(chat.preview.orEmpty(), 90),
+                        fontSize = 13.5.sp,
+                        lineHeight = 18.sp,
                         color = Ppipac.muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (chat.unreadCount > 0) {
-                        Spacer(Modifier.width(6.dp))
-                        UnreadBadge(chat.unreadCount)
-                    }
+                    if (chat.unreadCount > 0) UnreadBadge(chat.unreadCount)
                 }
             }
         }
-        HorizontalDivider(
-            modifier = Modifier.padding(start = 74.dp, end = 20.dp),
-            thickness = 0.5.dp,
-            color = Ppipac.rule,
+        // `row.divider` is on in ppipac: a hairline inset to the avatar's right edge.
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 71.dp),
+                thickness = 0.5.dp,
+                color = Ppipac.rule,
+            )
+        }
+    }
+}
+
+/** `ChatAvatar`: initials on the contact's stable colour (no photo loader yet). */
+@Composable
+private fun Avatar(chatId: String, title: String) {
+    Box(
+        Modifier
+            .size(48.dp)
+            .background(Color(android.graphics.Color.parseColor(colorForKey(chatId))), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = initials(title),
+            fontSize = 17.28.sp,
+            lineHeight = 21.12.sp,
+            color = Ppipac.ground,
         )
     }
 }
 
+/** The inbox preview's leading glyph, drawn because icons-core has none of these. */
 @Composable
-private fun Avatar(title: String) {
-    val initial = title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
-    Box(
-        Modifier
-            .size(44.dp)
-            .background(Ppipac.raised, CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = initial,
-            style = MaterialTheme.typography.headlineSmall.copy(fontSize = 18.sp),
-            color = Ppipac.mutedStrong,
-        )
+private fun PreviewGlyph(name: String) {
+    Canvas(Modifier.size(12.dp)) {
+        val ink = Ppipac.muted
+        val stroke = size.width * 0.09f
+        when (name) {
+            "image" -> {
+                drawRoundRect(
+                    color = ink,
+                    topLeft = Offset(size.width * 0.08f, size.height * 0.12f),
+                    size = Size(size.width * 0.84f, size.height * 0.76f),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.width * 0.12f),
+                    style = Stroke(width = stroke),
+                )
+                drawCircle(ink, radius = size.width * 0.08f, center = Offset(size.width * 0.32f, size.height * 0.36f))
+                val mountains = Path().apply {
+                    moveTo(size.width * 0.14f, size.height * 0.8f)
+                    lineTo(size.width * 0.4f, size.height * 0.48f)
+                    lineTo(size.width * 0.56f, size.height * 0.66f)
+                    lineTo(size.width * 0.68f, size.height * 0.54f)
+                    lineTo(size.width * 0.86f, size.height * 0.8f)
+                }
+                drawPath(mountains, ink, style = Stroke(width = stroke, cap = StrokeCap.Round))
+            }
+            "video" -> {
+                drawRoundRect(
+                    color = ink,
+                    topLeft = Offset(size.width * 0.08f, size.height * 0.16f),
+                    size = Size(size.width * 0.84f, size.height * 0.68f),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.width * 0.14f),
+                    style = Stroke(width = stroke),
+                )
+                drawPlay(ink)
+            }
+            "audio" -> {
+                drawLine(
+                    ink,
+                    start = Offset(size.width * 0.56f, size.height * 0.2f),
+                    end = Offset(size.width * 0.56f, size.height * 0.7f),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    ink,
+                    start = Offset(size.width * 0.56f, size.height * 0.2f),
+                    end = Offset(size.width * 0.8f, size.height * 0.16f),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    ink,
+                    start = Offset(size.width * 0.8f, size.height * 0.16f),
+                    end = Offset(size.width * 0.8f, size.height * 0.36f),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round,
+                )
+                drawCircle(ink, radius = size.width * 0.13f, center = Offset(size.width * 0.43f, size.height * 0.72f))
+            }
+            "document" -> {
+                val page = Path().apply {
+                    moveTo(size.width * 0.2f, size.height * 0.1f)
+                    lineTo(size.width * 0.62f, size.height * 0.1f)
+                    lineTo(size.width * 0.8f, size.height * 0.3f)
+                    lineTo(size.width * 0.8f, size.height * 0.9f)
+                    lineTo(size.width * 0.2f, size.height * 0.9f)
+                    close()
+                }
+                drawPath(page, ink, style = Stroke(width = stroke))
+                drawLine(ink, Offset(size.width * 0.32f, size.height * 0.48f), Offset(size.width * 0.68f, size.height * 0.48f), stroke, StrokeCap.Round)
+                drawLine(ink, Offset(size.width * 0.32f, size.height * 0.68f), Offset(size.width * 0.58f, size.height * 0.68f), stroke, StrokeCap.Round)
+            }
+            "sticker" -> {
+                drawRoundRect(
+                    color = ink,
+                    topLeft = Offset(size.width * 0.1f, size.height * 0.1f),
+                    size = Size(size.width * 0.8f, size.height * 0.8f),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.width * 0.24f),
+                    style = Stroke(width = stroke),
+                )
+                drawCircle(ink, radius = size.width * 0.07f, center = Offset(size.width * 0.64f, size.height * 0.56f))
+            }
+            "poll" -> {
+                val widths = listOf(0.55f, 0.75f, 0.42f)
+                widths.forEachIndexed { index, width ->
+                    val y = size.height * (0.25f + index * 0.25f)
+                    drawLine(
+                        ink,
+                        Offset(size.width * 0.12f, y),
+                        Offset(size.width * (0.12f + width), y),
+                        strokeWidth = stroke,
+                        cap = StrokeCap.Round,
+                    )
+                }
+            }
+        }
     }
+}
+
+private fun DrawScope.drawPlay(ink: Color) {
+    val triangle = Path().apply {
+        moveTo(size.width * 0.42f, size.height * 0.34f)
+        lineTo(size.width * 0.66f, size.height * 0.5f)
+        lineTo(size.width * 0.42f, size.height * 0.66f)
+        close()
+    }
+    drawPath(triangle, ink)
+}
+
+/** One check for `sent`, two for `read`; `read` is the accent in ppipac dark. */
+@Composable
+private fun PreviewReceipt(kind: String) {
+    val ink = if (kind == "read") Ppipac.accent else Ppipac.muted
+    Canvas(Modifier.size(12.dp)) {
+        val stroke = size.width * 0.11f
+        if (kind == "read") drawCheck(ink, stroke, shift = -0.12f)
+        drawCheck(ink, stroke, shift = if (kind == "read") 0.1f else 0f)
+    }
+}
+
+private fun DrawScope.drawCheck(ink: Color, stroke: Float, shift: Float) {
+    val path = Path().apply {
+        moveTo(size.width * (0.16f + shift), size.height * 0.52f)
+        lineTo(size.width * (0.4f + shift), size.height * 0.76f)
+        lineTo(size.width * (0.84f + shift), size.height * 0.26f)
+    }
+    drawPath(path, ink, style = Stroke(width = stroke, cap = StrokeCap.Round))
 }
 
 @Composable

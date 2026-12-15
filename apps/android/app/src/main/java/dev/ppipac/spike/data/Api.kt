@@ -110,6 +110,10 @@ class Api {
                     preview = chatPreview(chat.preview, last),
                     lastMessageId = last?.id,
                     lastDirection = last?.direction,
+                    lastKind = last?.kind,
+                    lastMediaKind = last?.media?.kind,
+                    lastHasPoll = last?.pollQuestion != null,
+                    lastStatus = last?.status,
                 ) to last,
             )
         }

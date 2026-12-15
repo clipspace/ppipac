@@ -24,6 +24,16 @@ data class Chat(
     val preview: String?,
     val lastMessageId: String?,
     val lastDirection: String?,
+    /**
+     * What the row's preview mark needs from the last message
+     * (`previewSemantics` in `lib/chat-preview.ts`). Defaults keep older
+     * callers (demo data, a cache written before v3) compiling and honest:
+     * no mark when the facts are unknown.
+     */
+    val lastKind: String? = null,
+    val lastMediaKind: String? = null,
+    val lastHasPoll: Boolean = false,
+    val lastStatus: String? = null,
 )
 
 data class Message(
@@ -143,6 +153,8 @@ internal fun JSONObject.toChat(): Chat = Chat(
 private val zone: ZoneId get() = ZoneId.systemDefault()
 private val clockFormat = DateTimeFormatter.ofPattern("HH:mm")
 private val dayFormat = DateTimeFormatter.ofPattern("d MMM")
+private val dayYearFormat = DateTimeFormatter.ofPattern("d MMM yyyy")
+private val shortWeekdayFormat = DateTimeFormatter.ofPattern("EEE")
 private val longDayFormat = DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.UK)
 private val longDayYearFormat = DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale.UK)
 
@@ -152,11 +164,22 @@ internal fun parseInstant(raw: String?): Instant? = try {
     null
 }
 
-/** Inbox timestamps: the time for today, the date before that. */
-internal fun inboxTime(raw: String?): String {
+/**
+ * Inbox timestamps, as `formatRelativeTime` in `lib/format.ts`: the clock for
+ * today, "Yesterday", the short weekday within a week, then the date (with the
+ * year only outside the current one).
+ */
+internal fun inboxTime(raw: String?, now: Instant = Instant.now()): String {
     val instant = parseInstant(raw) ?: return ""
     val at = LocalDateTime.ofInstant(instant, zone)
-    return if (at.toLocalDate() == LocalDate.now(zone)) clockFormat.format(at) else dayFormat.format(at)
+    val today = LocalDateTime.ofInstant(now, zone)
+    val date = at.toLocalDate()
+    if (date == today.toLocalDate()) return clockFormat.format(at)
+    if (date == today.toLocalDate().minusDays(1)) return "Yesterday"
+    // RN measures the week branch in elapsed milliseconds, not calendar days.
+    val days = (now.toEpochMilli() - instant.toEpochMilli()) / 86_400_000L
+    if (days in 0..6) return shortWeekdayFormat.format(at)
+    return if (date.year == today.year) dayFormat.format(at) else dayYearFormat.format(at)
 }
 
 /** The unread pill's cap, as `chat-row.tsx`: the count up to 99, then `99+`. */
@@ -275,4 +298,45 @@ internal fun chatPreview(preview: String?, last: Message?): String {
     if (!snippet.isNullOrEmpty()) return snippet
     if (!preview.isNullOrEmpty() && !isReactionOnlyText(preview)) return preview
     return "No messages yet"
+}
+
+/**
+ * `initials()` from `lib/format.ts`: a phone number keeps its last two
+ * digits, one word its first letter, a name the first letters of two words.
+ */
+internal fun initials(name: String): String {
+    val trimmed = name.trim()
+    if (trimmed.isEmpty()) return "?"
+    val compact = trimmed.replace(Regex("[\\s().-]"), "")
+    if (compact.matches(Regex("^\\+\\d+$"))) return compact.takeLast(2)
+    val words = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (words.size == 1) return words[0].take(1).uppercase()
+    return (words[0].take(1) + words[1].take(1)).uppercase()
+}
+
+/**
+ * WhatsApp gives every contact a stable colour so initials are recognisable
+ * without a photo. From `colorForKey()`: the key is the remote id, not the
+ * display name, so renaming someone does not change their colour. The hash is
+ * JS's 32-bit FNV-1a, so it wraps exactly like `Math.imul`.
+ */
+private val AVATAR_COLORS = listOf(
+    "#E4B363", "#8FBF9F", "#88AEDB", "#C29AD6",
+    "#DF9A9A", "#76C7BE", "#CBB07A", "#A3A0DE",
+)
+
+internal fun colorForKey(key: String): String {
+    var hash = 0x811C9DC5.toInt()
+    for (character in key) {
+        hash = hash xor character.code
+        hash *= 16_777_619
+    }
+    return AVATAR_COLORS[((hash.toLong() and 0xFFFF_FFFFL) % AVATAR_COLORS.size).toInt()]
+}
+
+/** `truncate()` from `lib/format.ts`: cut to [max] and mark the cut with `…`. */
+internal fun truncate(text: String, max: Int): String {
+    if (max <= 0) return ""
+    if (text.length <= max) return text
+    return text.take(max - 1).trimEnd() + "…"
 }
