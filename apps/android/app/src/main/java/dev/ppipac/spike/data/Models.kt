@@ -5,6 +5,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import org.json.JSONObject
 
 /**
@@ -142,6 +143,8 @@ internal fun JSONObject.toChat(): Chat = Chat(
 private val zone: ZoneId get() = ZoneId.systemDefault()
 private val clockFormat = DateTimeFormatter.ofPattern("HH:mm")
 private val dayFormat = DateTimeFormatter.ofPattern("d MMM")
+private val longDayFormat = DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.UK)
+private val longDayYearFormat = DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale.UK)
 
 internal fun parseInstant(raw: String?): Instant? = try {
     if (raw.isNullOrEmpty()) null else Instant.parse(raw)
@@ -161,6 +164,7 @@ internal fun messageTime(raw: String): String {
     return clockFormat.format(LocalDateTime.ofInstant(instant, zone))
 }
 
+/** `formatDayLabel`: Today, Yesterday, else the long date in the RN locale. */
 internal fun dayLabel(raw: String): String {
     val instant = parseInstant(raw) ?: return ""
     val date = LocalDateTime.ofInstant(instant, zone).toLocalDate()
@@ -168,7 +172,7 @@ internal fun dayLabel(raw: String): String {
     return when (date) {
         today -> "Today"
         today.minusDays(1) -> "Yesterday"
-        else -> dayFormat.format(date)
+        else -> (if (date.year == today.year) longDayFormat else longDayYearFormat).format(date)
     }
 }
 

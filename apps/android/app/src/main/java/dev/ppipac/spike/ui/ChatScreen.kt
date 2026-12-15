@@ -427,17 +427,29 @@ private fun MessageList(
     }
 }
 
+/**
+ * `formatDayLabel` between two hairline rules, as `chat/[id].tsx` draws it in
+ * ppipac: the label is micro semibold in `moss`, never uppercased, and the
+ * chip/text shapes belong to the appearance variants (row 34).
+ */
 @Composable
 private fun DaySeparator(label: String) {
-    Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
-        Surface(color = Ppipac.raised, shape = RoundedCornerShape(50)) {
-            Text(
-                text = label.uppercase(),
-                style = MaterialTheme.typography.labelSmall,
-                color = Ppipac.mutedStrong,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            )
-        }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.5.dp, color = Ppipac.rule)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.sp,
+            ),
+            color = Ppipac.muted,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+        HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.5.dp, color = Ppipac.rule)
     }
 }
 
