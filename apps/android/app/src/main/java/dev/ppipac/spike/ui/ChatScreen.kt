@@ -68,7 +68,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -95,6 +97,9 @@ import dev.ppipac.spike.data.senderLabel
 import dev.ppipac.spike.data.videoLoadingLabel
 
 private enum class Tick { Single, Double }
+
+/** Where the time/tick row sits relative to the text, as `message-row.tsx`. */
+private enum class MetaPlacement { Stacked, Row, Float }
 
 /** Screen 3: one conversation, newest at the bottom, composer glued to the IME. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -311,6 +316,9 @@ private fun sameGroup(older: Message, newer: Message, chatTitle: String, direct:
     if (older.direction != newer.direction) return false
     if (senderKey(older, chatTitle, direct) != senderKey(newer, chatTitle, direct)) return false
     if (dayKey(older.timestamp) != dayKey(newer.timestamp)) return false
+    // A tombstone always stands alone (`lib/conversation.ts` sameGroup): its
+    // deleted copy needs its own chrome and must not merge into a live run.
+    if (older.deleted || newer.deleted) return false
     val a = parseInstant(older.timestamp)?.toEpochMilli() ?: 0L
     val b = parseInstant(newer.timestamp)?.toEpochMilli() ?: 0L
     return kotlin.math.abs(a - b) <= 5 * 60_000L
@@ -499,6 +507,53 @@ private fun Bubble(
     }
     var confirmViewOnce by remember(message.id) { mutableStateOf(false) }
 
+    // `timeInside` in message-row.tsx: ppipac stamps one bubble per run
+    // (`meta.everyBubble` is false), and a failed send always keeps its row.
+    val showMeta = lastOfGroup || message.status == "failed" || message.failed
+    val body = message.text ?: if (message.deleted) "Message deleted" else null
+    // The time can only hug the text when the text is the last thing in the
+    // bubble: media, a tombstone or a failed row needs the row below it.
+    val timeCanHug = body != null &&
+        !message.deleted &&
+        message.media == null &&
+        message.status != "failed" &&
+        !message.failed
+
+    var lineCount by remember(message.id) { mutableStateOf(0) }
+    var lastLineWidth by remember(message.id) { mutableStateOf(0f) }
+    var lastLineX by remember(message.id) { mutableStateOf(0f) }
+    var textBoxWidth by remember(message.id) { mutableStateOf(0f) }
+    var metaWidth by remember(message.id) { mutableStateOf(0f) }
+    // A one-line bubble has no slack to measure: it has to grow for the time,
+    // and that switch can re-wrap the line, so latch it and never flip back.
+    var timeJoinsLine by remember(message.id) { mutableStateOf(false) }
+
+    val measureText: (TextLayoutResult) -> Unit = { result ->
+        lineCount = result.lineCount
+        val last = result.lineCount - 1
+        if (last >= 0) {
+            lastLineWidth = result.getLineRight(last) - result.getLineLeft(last)
+            lastLineX = result.getLineLeft(last)
+        }
+        textBoxWidth = result.size.width.toFloat()
+        if (result.lineCount == 1) timeJoinsLine = true
+    }
+
+    val placement = when {
+        !showMeta || !timeCanHug -> MetaPlacement.Stacked
+        timeJoinsLine -> MetaPlacement.Row
+        lineCount > 1 &&
+            metaFitsOnLastLine(lastLineWidth, textBoxWidth, metaWidth, META_GAP.toFloat(), lastLineX) ->
+            MetaPlacement.Float
+        else -> MetaPlacement.Stacked
+    }
+    val reservedMeta = if (placement == MetaPlacement.Row) {
+        metaReserve(timeJoinsLine = true, metaWidth = metaWidth, gutter = META_GAP)
+    } else {
+        0f
+    }
+    val density = LocalDensity.current
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start,
@@ -532,19 +587,52 @@ private fun Bubble(
                     )
                     if (!message.text.isNullOrEmpty()) Spacer(Modifier.height(4.dp))
                 }
-                val body = message.text ?: if (message.deleted) "Message deleted" else null
                 if (body != null) {
-                    Text(
-                        text = body,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = if (message.deleted) Ppipac.muted else Ppipac.text,
+                    if (placement == MetaPlacement.Stacked) {
+                        Text(
+                            text = body,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (message.deleted) Ppipac.muted else Ppipac.text,
+                            onTextLayout = measureText,
+                        )
+                        if (showMeta) {
+                            DeliveryMeta(
+                                message = message,
+                                onRetry = onRetry,
+                                modifier = Modifier
+                                    .align(Alignment.End)
+                                    .onSizeChanged { metaWidth = it.width.toFloat() },
+                            )
+                        }
+                    } else {
+                        Box {
+                            Text(
+                                text = body,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = Ppipac.text,
+                                modifier = Modifier.padding(
+                                    end = with(density) { reservedMeta.toDp() },
+                                ),
+                                onTextLayout = measureText,
+                            )
+                            DeliveryMeta(
+                                message = message,
+                                onRetry = onRetry,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .onSizeChanged { metaWidth = it.width.toFloat() },
+                            )
+                        }
+                    }
+                } else if (showMeta) {
+                    DeliveryMeta(
+                        message = message,
+                        onRetry = onRetry,
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .onSizeChanged { metaWidth = it.width.toFloat() },
                     )
                 }
-                DeliveryMeta(
-                    message = message,
-                    onRetry = onRetry,
-                    modifier = Modifier.align(Alignment.End),
-                )
             }
         }
     }
