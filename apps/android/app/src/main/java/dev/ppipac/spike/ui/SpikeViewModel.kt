@@ -718,7 +718,13 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 val set = buildSet { for (i in 0 until ids.length()) add(ids.optString(i)) }
                 state = state.copy(
                     messages = state.messages.map {
-                        if (it.chatId == chatId && it.id in set) it.copy(status = status) else it
+                        if (it.chatId == chatId && it.id in set) {
+                            // A receipt is server truth: rank it like RN's
+                            // applyReceipt so a rejection is never lost.
+                            it.copy(status = MessageCache.applyReceipt(it.status, status))
+                        } else {
+                            it
+                        }
                     },
                 )
                 rememberWorkspace()

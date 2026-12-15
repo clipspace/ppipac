@@ -17,8 +17,8 @@ it, one slice at a time.
 ## Sync state
 
 ```yaml
-last_synced_beta: ab1dc9dd70ae7afbca19846abfa56720b32616f9
-synced_at: 2026-12-14T22:12:00+01:00
+last_synced_beta: 655995a35281d49de0d8b1bc36bfd03acd791058
+synced_at: 2026-12-15T01:07:09+01:00
 branch_synced: origin/beta
 ```
 
@@ -30,11 +30,10 @@ git -C /home/jachym/ai_slop/ppipac-kotlin rev-parse origin/beta
 ```
 
 At the time of writing `origin/beta` was
-`ab1dc9dd70ae7afbca19846abfa56720b32616f9` — *feat(0.6.3): group sends that
-decrypt, honest failed ticks, colour palettes, per-look wallpapers, video
-playback*, one commit on top of `f8715e3`. The scheduled worker also merges
-`origin/beta` into `kotlin` at the start of each run (see below), so the RN spec
-is readable in this worktree.
+`655995a35281d49de0d8b1bc36bfd03acd791058` — *fix(0.6.4): updates that actually
+apply, plus a diagnostics line that says why*, one commit on top of `ab1dc9d`.
+The scheduled worker also merges `origin/beta` into `kotlin` at the start of each
+run (see below), so the RN spec is readable in this worktree.
 
 ## Inventory
 
@@ -78,7 +77,7 @@ marking, unread badges), the realtime socket, and vault unlock.
 | # | Feature | Status | Evidence / notes |
 | --- | --- | --- | --- |
 | 16 | Realtime socket | `ported` · 873294a | `Realtime.kt`: 25 s ping, `{"type","data"}` frames, jittered 500 ms–30 s backoff. Protocol only; events patch the open chat, no delta-sync merge. Beta 4ad0b26's `lib/realtime.tsx` diff only clears the pairing-code UI state on a status `error`; the socket protocol is unchanged, so this stays ported. |
-| 17 | Message cache + offline mode | `stale` · 08b4fd0 | `MessageCache.kt` + `CacheFile`: one private, versioned file (24 h ceiling, escaped line format) holding the last inbox and the pages this device has seen; written behind a 1 s debounce, cleared when corrupt, message bodies purged on `vault.locked`. `Offline.kt`: connectivity from request outcomes only (`status 0` + `network_error`/`timeout`), banner with last-sync stamp and a Retry probe, offline empty copy. Hydration runs after sign-in because the port still stores no session; react-query's retry timers are not mirrored (one attempt per action, as before). `lib/query.ts`, `lib/message-cache.ts` are the spec. Flipped by beta ab1dc9d: `applyReceipt()` now lets `failed` override an optimistic tick, a later `sent`/`delivered`/`read` recovers a failed row, and a stale `pending` echo never does; the port's receipt patch and its cached rows do not know that rule yet. |
+| 17 | Message cache + offline mode | `ported` · 08b4fd0, 9d2d109 | `MessageCache.kt` + `CacheFile`: one private, versioned file (24 h ceiling, escaped line format) holding the last inbox and the pages this device has seen; written behind a 1 s debounce, cleared when corrupt, message bodies purged on `vault.locked`. `Offline.kt`: connectivity from request outcomes only (`status 0` + `network_error`/`timeout`), banner with last-sync stamp and a Retry probe, offline empty copy. Hydration runs after sign-in because the port still stores no session; react-query's retry timers are not mirrored (one attempt per action, as before). `lib/query.ts`, `lib/message-cache.ts` are the spec. Flipped by beta ab1dc9d: `applyReceipt()` now lets `failed` override an optimistic tick, a later `sent`/`delivered`/`read` recovers a failed row, and a stale `pending` echo never does; re-synced to it: `MessageCache.applyReceipt()` is that rank rule and the realtime receipt patch uses it, and a `failed` status round-trips through the cache. Drawing the failed tick itself is still row 29. |
 | 18 | Drafts | `not started` | Spike keeps composer text in memory only; `lib/local-prefs.ts` persists per-chat drafts. Beta fea896e adds `lib/composer-draft.ts`: the store keeps the text verbatim (trailing space and newlines included, `storedDraft`), only the send path trims (`sendText`), and a draft may seed the field only on a new owner (`chat:<id>` / `edit:<message id>`) or before the first keystroke (`draftSeed`), so a late store echo cannot roll back what the user typed. |
 | 19 | Media: image/video/file send + download | `stale` · b3f12cb | `Media.kt` (`MediaRef`, labels, bytes/duration), `MediaPreview.kt` (view-once policy), `Api.uploadMedia()` (multipart with progress), `Api.downloadMedia()`/`mediaUri()` (`open=1` spends a view, `reveal=1` reads the archive), composer attach (photo/file pickers, staged chip, upload bar), `messageBodies()` (one body per attachment, caption on the first), `POST /chats/:id/messages` with `media_ids`, bubble file card with download/open. Cache format bumped to v2 to keep media refs. Still open here: inline thumbnails/previews (row 38), zoomable viewer and save/share (row 46), in-app gallery picker (row 45), voice notes (row 20), clipboard paste (row 48). Flipped by beta ab1dc9d: a video tap now downloads and hands the cached copy to the platform player (`playMediaFile()`, an Android `VIEW` intent on the `content://` URI), the poster shows a determinate "Loading video · n%" overlay while it fetches, and a build with no player says so instead of silently opening the share sheet; the port still shares the file. Upload, download, the view-once policy and the file card are untouched by that commit. |
 | 20 | Voice notes: record/encode/playback | `not started` | `components/composer.tsx` (expo-audio recorder), `voice-note.tsx`. |
@@ -231,6 +230,7 @@ got (or `—`). Build result is `unit+apk green` / `failed: <task>`.
 
 | Date | Beta sha | Slice | Commit | Build | Blocker |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | 655995a | intake: 655995a mapped; cache+offline: applyReceipt rank rule (row 17) | 9d2d109 | unit+apk green | — |
 | 2026-12-14 | ab1dc9d | inbox: preview snippet, persisted mentions, reaction-only rows (row 4) | 351a4df | unit+apk green | — |
 | 2026-12-14 | f8715e3 | chat: sender identity + WhatsApp placeholder waits (row 5) | 34e89ec | unit+apk green | — |
 | 2026-12-14 | 4ad0b26 | media: upload/download plumbing, composer attach, media bubbles (row 19) | b3f12cb | unit+apk green | — |
@@ -238,6 +238,45 @@ got (or `—`). Build result is `unit+apk green` / `failed: <task>`.
 | 2026-12-14 | 5186234 | chat: follow rules re-synced (row 5) | 62eada8 | unit+apk green | — |
 | 2026-12-14 | 5186234 | intake only: 651bc87, 5186234 mapped | — | — | — |
 | — | — | — | — | — | — |
+
+### 2026-12-15 — intake, `ab1dc9d..655995a`, then row 17
+
+`origin/beta` moved from `ab1dc9d` to `655995a` (one commit, 10 files) and was
+merged into `kotlin` this run with no conflicts.
+
+- `655995a` *fix(0.6.4): updates that actually apply, plus a diagnostics line
+  that says why*:
+  - `lib/ota.ts` (native `Updates.useUpdates()` as the honest "bundle pending"
+    source, download fraction from the native state, `manualOtaCheck`, the
+    persisted OTA history, `recordOtaFailure`), `lib/update-diagnostics.ts`
+    (new: `diagnosticsLine`, `diagnosticRows`, `runtimeGap`/`runtimeGapCopy`,
+    history parse/serialise), `lib/app-update.ts` (`latestApkRelease` split out
+    of `checkForMobileUpdate`), `components/update-gate.tsx` (real progress,
+    restart-into-update, restart failure recorded) → **row 33** (OTA updater,
+    still `not started`; note updated).
+  - `components/settings/device-section.tsx` (the diagnostics line and its
+    detail rows, APK release facts read quietly) → **row 8** (Settings, still
+    `not started`; note updated).
+  - No ported row's RN source, contract shape or dependency changed →
+    nothing flipped to `stale`. `README.md`/`app.json`/`DONE.md`/`TODO.md` only.
+
+No contract change reached the Kotlin client this run.
+
+Slice: row 17, cache + offline (`9d2d109`), re-synced to `applyReceipt` at
+beta ab1dc9d.
+
+- `MessageCache.applyReceipt(current, incoming)` is RN's rank rule: equal
+  statuses are a no-op, `failed` always wins, a `failed` row accepts any later
+  status except `pending`, and otherwise only a higher rank (`sent` <
+  `delivered` < `read`) promotes; an unknown status ranks like `pending`, as
+  `STATUS_RANK[status] ?? 0` does. The socket receipt handler in
+  `SpikeViewModel` patches through it instead of copying the status, so a
+  WhatsApp rejection cannot be undone by a late `pending` echo and a resend can
+  recover it.
+- The cache already stores `status` as an opaque string; a test now pins that
+  `failed` survives encode/decode.
+- Deliberately not in this slice: `RowTokens` drawing a failed tick and the
+  "Not sent" label (row 29). No offline/banner behaviour changed.
 
 ### 2026-12-14 — intake, `f8715e3..ab1dc9d`, then row 4
 

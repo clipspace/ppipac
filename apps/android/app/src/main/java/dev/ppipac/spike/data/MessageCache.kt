@@ -84,6 +84,38 @@ object MessageCache {
         store.write(encode(cache))
     }
 
+    /**
+     * Rank of a delivery status on the forward-only ladder. `failed` is not on
+     * it (see [applyReceipt]); an unknown status ranks like `pending`, exactly
+     * as RN's `STATUS_RANK[status] ?? 0`.
+     */
+    private fun statusRank(status: String): Int = when (status) {
+        "sent" -> 1
+        "delivered" -> 2
+        "read" -> 3
+        else -> 0
+    }
+
+    /**
+     * Apply a receipt's status without ever losing a rejection, exactly
+     * `applyReceipt()` in `apps/mobile/lib/message-cache.ts`, which mirrors the
+     * server's `promote_status`:
+     *
+     * - ticks only move forward;
+     * - `failed` overrides any optimistic state (our echo may say `read` while
+     *   WhatsApp rejected the send);
+     * - a later `sent`/`delivered`/`read` recovers a failed row (a resend
+     *   landed);
+     * - a stale `pending` echo never does, otherwise a replay would hide
+     *   "Not sent".
+     */
+    fun applyReceipt(current: String, incoming: String): String {
+        if (current == incoming) return current
+        if (incoming == "failed") return incoming
+        if (current == "failed") return if (incoming == "pending") current else incoming
+        return if (statusRank(incoming) <= statusRank(current)) current else incoming
+    }
+
     /** `null` for a missing, too old, wrong-version or corrupt cache. */
     fun decode(raw: String?, now: Long): CachedWorkspace? {
         if (raw.isNullOrEmpty()) return null

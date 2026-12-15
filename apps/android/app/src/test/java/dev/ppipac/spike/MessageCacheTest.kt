@@ -68,6 +68,49 @@ class MessageCacheTest {
     )
 
     @Test
+    fun aReceiptOnlyPromotesTicksForward() {
+        assertEquals("sent", MessageCache.applyReceipt("pending", "sent"))
+        assertEquals("read", MessageCache.applyReceipt("delivered", "read"))
+        assertEquals("read", MessageCache.applyReceipt("read", "delivered"))
+    }
+
+    @Test
+    fun aRejectionOverridesAnOptimisticTick() {
+        assertEquals("failed", MessageCache.applyReceipt("read", "failed"))
+        assertEquals("failed", MessageCache.applyReceipt("sent", "failed"))
+        assertEquals("failed", MessageCache.applyReceipt("failed", "failed"))
+    }
+
+    @Test
+    fun aLaterAckRecoversAFailedRow() {
+        assertEquals("sent", MessageCache.applyReceipt("failed", "sent"))
+        assertEquals("delivered", MessageCache.applyReceipt("failed", "delivered"))
+        assertEquals("read", MessageCache.applyReceipt("failed", "read"))
+    }
+
+    @Test
+    fun aStalePendingEchoKeepsTheRejection() {
+        assertEquals("failed", MessageCache.applyReceipt("failed", "pending"))
+    }
+
+    @Test
+    fun anUnknownStatusRanksLikePending() {
+        assertEquals("pending", MessageCache.applyReceipt("pending", "weird"))
+        assertEquals("weird", MessageCache.applyReceipt("weird", "pending"))
+    }
+
+    @Test
+    fun aRejectedStatusSurvivesTheCache() {
+        val cache = CachedWorkspace(
+            savedAt = now,
+            chats = listOf(chat()),
+            messages = mapOf("chat-1" to listOf(message(status = "failed"))),
+        )
+        val decoded = MessageCache.decode(MessageCache.encode(cache), now)
+        assertEquals("failed", decoded!!.messages.getValue("chat-1").single().status)
+    }
+
+    @Test
     fun roundTripsChatsAndMessages() {
         val cache = CachedWorkspace(
             savedAt = now,
