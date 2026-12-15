@@ -34,6 +34,7 @@ import {
   subscribeToQueryChanges,
 } from "@/lib/query";
 import { RealtimeProvider } from "@/lib/realtime";
+import { ShareIntentRoot } from "@/lib/share-intent-native";
 import { colors } from "@/lib/theme";
 
 void SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -82,36 +83,45 @@ export default function RootLayout() {
             <AuthProvider>
               <RealtimeProvider>
                 <DialogProvider>
-                  <StatusBar style="light" />
-                  <View
-                    style={{ flex: 1, backgroundColor: colors.paper }}
-                    onStartShouldSetResponderCapture={() => {
-                      // Any touch keeps the idle lock from firing; returning
-                      // false leaves the touch for the child that owns it.
-                      markActivity();
-                      return false;
-                    }}
-                  >
-                    <Stack
-                      screenOptions={{
-                        headerShown: false,
-                        contentStyle: { backgroundColor: colors.paper },
-                        animation: "fade",
-                        animationDuration: 180,
+                  <ShareIntentRoot>
+                    <StatusBar style="light" />
+                    <View
+                      style={{ flex: 1, backgroundColor: colors.paper }}
+                      onStartShouldSetResponderCapture={() => {
+                        // Any touch keeps the idle lock from firing; returning
+                        // false leaves the touch for the child that owns it.
+                        markActivity();
+                        return false;
                       }}
                     >
-                      <Stack.Screen name="index" />
-                      <Stack.Screen
-                        name="setup"
-                        options={{ animation: "slide_from_right" }}
-                      />
-                      <Stack.Screen name="(auth)" />
-                      <Stack.Screen name="(app)" />
-                    </Stack>
-                  </View>
-                  <AutoLock />
-                  <UpdateGate />
-                  <PushBridge />
+                      <Stack
+                        screenOptions={{
+                          headerShown: false,
+                          contentStyle: { backgroundColor: colors.paper },
+                          animation: "fade",
+                          animationDuration: 180,
+                        }}
+                      >
+                        <Stack.Screen name="index" />
+                        <Stack.Screen
+                          name="setup"
+                          options={{ animation: "slide_from_right" }}
+                        />
+                        <Stack.Screen name="(auth)" />
+                        <Stack.Screen name="(app)" />
+                        <Stack.Screen
+                          name="share"
+                          options={{
+                            animation: "slide_from_bottom",
+                            gestureEnabled: false,
+                          }}
+                        />
+                      </Stack>
+                    </View>
+                    <AutoLock />
+                    <UpdateGate />
+                    <PushBridge />
+                  </ShareIntentRoot>
                 </DialogProvider>
               </RealtimeProvider>
             </AuthProvider>

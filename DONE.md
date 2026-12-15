@@ -6,6 +6,32 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.8: share any file into ppipac (2026-12-15)
+
+Mobile **851 across 60 files** and server **285 passed + 1 ignored** on `beta`.
+One new native module (`expo-share-intent`), so the runtime stays `0.6.0` for
+the guarded JavaScript but the native share target needs APK `versionCode` `39`.
+
+- **Any file from any app can land in a chat.** The `expo-share-intent` plugin
+  registers SEND and SEND_MULTIPLE on MainActivity for `*/*`; `app/share.tsx`
+  shows the shared files and the chat list; picking a chat copies `content://`
+  files into the app cache, parks them, and the composer uploads them once on
+  mount (`Composer` `initialAssets`, document glyph for non-media files).
+- **Older APKs keep working.** `lib/share-intent-native.ts` loads the module
+  behind `requireOptionalNativeModule` and falls back to a no-op provider, so
+  the same OTA bundle runs on APK 38 and the share screen just says the build
+  cannot receive shares yet.
+- **The public media upload accepts any document MIME.** `apps/server/src/api/mod.rs`
+  resolves the authenticated `POST /media` with the same permissive document
+  rule as the bridge route: docx, zip, apk or an unknown image type are stored
+  as documents (served as attachments with `nosniff`), SVG is still refused,
+  auth and the 50 MiB limit are unchanged.
+
+Honest limits:
+
+- **The native share target needs the new APK.** Text and URLs shared from
+  other apps are displayed but not sent yet; only files go into a chat.
+
 ### 0.6.7: updates that download themselves in the background, and a wave that matches Morphe (2026-12-15)
 
 Mobile **836 across 59 files** on `beta`; the other suites were not re-run

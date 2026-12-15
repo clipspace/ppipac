@@ -5867,8 +5867,15 @@ fn is_unsafe_inline_mime(mime: &str) -> bool {
     mime.starts_with("image/svg")
 }
 
+/// Kind resolution for the authenticated public upload route.
+///
+/// A signed-in person can attach whatever the phone's share sheet or file
+/// picker hands over: docx, zip, apk, or a photo sent "as document". The MIME
+/// is metadata, not a reason to reject the file. Serving stays safe: documents
+/// go out as `attachment` with `nosniff`, and SVG is refused below because a
+/// browser executes script in it.
 fn resolve_kind(parts: &mut UploadParts) -> Result<MediaKind, AppError> {
-    resolve_kind_with(parts, false)
+    resolve_kind_with(parts, true)
 }
 
 /// Kind resolution for the internal bridge route.
@@ -5929,14 +5936,19 @@ fn resolve_kind_with(
                     "svg documents are not accepted; they can run script when served",
                 ));
             }
-            (
-                MediaKind::Document,
-                if mime.is_empty() {
-                    "application/octet-stream".to_owned()
-                } else {
-                    mime
-                },
-            )
+            /*
+             * Unknown to the whitelist: store it as a document and stop. The
+             * client's claimed kind is derived from the MIME alone (a phone
+             * says `image` for `image/heic`), so checking the mismatch here
+             * would reject a file the person just shared. Documents are
+             * served as attachments, never inline, so this is the safe bucket.
+             */
+            parts.mime_type = if mime.is_empty() {
+                "application/octet-stream".to_owned()
+            } else {
+                mime
+            };
+            return Ok(MediaKind::Document);
         }
         _ => {
             return Err(AppError::bad_request(
@@ -9248,7 +9260,7 @@ mod tests {
     }
 
     #[test]
-    fn internal_uploads_accept_any_document_mime() {
+    fn uploads_accept_any_document_mime() {
         // WhatsApp documents are whatever the sender attached: docx, zip, apk,
         // or a photo sent "as document" with an image MIME.
         for mime in [
@@ -9281,7 +9293,8 @@ mod tests {
             assert_eq!(parts.mime_type, mime);
         }
 
-        // The public route keeps its narrow whitelist.
+        // The public route accepts documents too: the share sheet can hand
+        // over any file type, not just pdf and text.
         let mut parts = UploadParts {
             bytes: vec![0u8; 4],
             file_name: None,
@@ -9297,10 +9310,54 @@ mod tests {
             transcription: None,
             transcription_status: None,
         };
+        assert_eq!(
+            resolve_kind(&mut parts).expect("document is accepted"),
+            MediaKind::Document
+        );
+        assert_eq!(parts.mime_type, "application/zip");
+
+        // The claimed kind is derived from the MIME on the phone, so an
+        // unknown image type is stored as a document rather than rejected
+        // for claiming `image`. It is never served inline.
+        let mut parts = UploadParts {
+            bytes: vec![0u8; 4],
+            file_name: Some("photo.heic".to_owned()),
+            mime_type: "image/heic".to_owned(),
+            kind: Some("image".to_owned()),
+            width: None,
+            height: None,
+            duration_ms: None,
+            view_once: false,
+            ephemeral: false,
+            expires_at: None,
+            waveform: None,
+            transcription: None,
+            transcription_status: None,
+        };
+        assert_eq!(
+            resolve_kind(&mut parts).expect("unknown image type is a document"),
+            MediaKind::Document
+        );
+        assert_eq!(parts.mime_type, "image/heic");
+
+        // SVG can run script when served inline, so both routes refuse it.
+        let mut parts = UploadParts {
+            bytes: b"<svg/>".to_vec(),
+            file_name: Some("x.svg".to_owned()),
+            mime_type: "image/svg+xml".to_owned(),
+            kind: Some("document".to_owned()),
+            width: None,
+            height: None,
+            duration_ms: None,
+            view_once: false,
+            ephemeral: false,
+            expires_at: None,
+            waveform: None,
+            transcription: None,
+            transcription_status: None,
+        };
         assert!(resolve_kind(&mut parts).is_err());
 
-        // SVG can run script when served inline, so even the internal route
-        // refuses it.
         let mut parts = UploadParts {
             bytes: b"<svg/>".to_vec(),
             file_name: Some("x.svg".to_owned()),
