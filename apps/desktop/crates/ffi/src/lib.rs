@@ -9,11 +9,15 @@
 //! client, unwraps the vault DEK with the core vault code, unlocks the server
 //! session and returns the bootstrap inbox as small Swift-friendly records.
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use ppipac_desktop_core::api::ApiClient;
 use ppipac_desktop_core::error::CoreError;
-use ppipac_desktop_core::models::{ChatWithLastMessage, Message, MessageCreate, Vault, WsEvent};
+use ppipac_desktop_core::models::{
+    ChatWithLastMessage, MediaRef, Message, MessageCreate, Vault, WsEvent,
+};
 use ppipac_desktop_core::realtime::{self, RealtimeEvent};
 use ppipac_desktop_core::vault::{self, VaultError};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -62,19 +66,38 @@ pub struct ChatSummary {
     pub unread: u32,
 }
 
+/// The media attached to one message, flattened for Swift.
+///
+/// `local_path` is set only when this session already downloaded the bytes;
+/// the app can render that file directly instead of asking again.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MediaSummary {
+    pub id: String,
+    pub kind: String,
+    pub mime_type: String,
+    pub file_name: Option<String>,
+    pub size_bytes: u64,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub duration_ms: Option<u64>,
+    pub thumbnail_available: bool,
+    pub local_path: Option<String>,
+}
+
 /// One message row, flattened for Swift.
 ///
 /// `sender` is the sender id the core knows (`Message::sender_id`): the
 /// server does not send a display name per message, and the FFI layer does
 /// not invent one. `timestamp_millis` is the RFC 3339 timestamp converted to
 /// Unix milliseconds; an unparseable timestamp becomes `0` instead of
-/// pretending the message is recent.
+/// pretending the message is recent. `media` is `None` for text-only rows.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct MessageSummary {
     pub id: String,
     pub chat_id: String,
     pub sender: String,
     pub text: Option<String>,
+    pub media: Option<MediaSummary>,
     pub timestamp_millis: i64,
     pub outgoing: bool,
     pub status: String,
@@ -167,6 +190,59 @@ impl PpipacError {
     }
 }
 
+/// What the session knows about the media behind one message.
+///
+/// `download_media` is addressed by message id because that is what the app
+/// renders, but the server downloads by media id. Every message row the
+/// session hands to Swift is recorded here, and a downloaded file keeps its
+/// local path so later summaries can reuse it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct MediaEntry {
+    media_id: String,
+    view_once: bool,
+    local_path: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct MediaRegistry {
+    by_message: HashMap<String, MediaEntry>,
+}
+
+impl MediaRegistry {
+    fn register(&mut self, message: &Message) {
+        let Some(media) = &message.media else {
+            return;
+        };
+        let entry = self.by_message.entry(message.id.clone()).or_default();
+        entry.media_id.clone_from(&media.id);
+        entry.view_once = message.view_once;
+    }
+
+    fn entry(&self, message_id: &str) -> Option<MediaEntry> {
+        self.by_message.get(message_id).cloned()
+    }
+
+    fn local_path(&self, message_id: &str) -> Option<String> {
+        self.by_message
+            .get(message_id)
+            .and_then(|entry| entry.local_path.clone())
+    }
+
+    fn set_local_path(&mut self, message_id: &str, path: String) {
+        if let Some(entry) = self.by_message.get_mut(message_id) {
+            entry.local_path = Some(path);
+        }
+    }
+}
+
+type SharedMediaRegistry = Arc<Mutex<MediaRegistry>>;
+
+fn lock_media(media: &SharedMediaRegistry) -> std::sync::MutexGuard<'_, MediaRegistry> {
+    media
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// A live connection to one ppipac server.
 ///
 /// The API client keeps the session token after `unlock`, so later slices can
@@ -174,6 +250,7 @@ impl PpipacError {
 #[derive(uniffi::Object)]
 pub struct PpipacSession {
     api: ApiClient,
+    media: SharedMediaRegistry,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -182,7 +259,10 @@ impl PpipacSession {
     #[uniffi::constructor]
     pub fn new(server_url: String) -> Result<Arc<Self>, PpipacError> {
         let api = ApiClient::new(&server_url).map_err(PpipacError::from_core)?;
-        Ok(Arc::new(Self { api }))
+        Ok(Arc::new(Self {
+            api,
+            media: SharedMediaRegistry::default(),
+        }))
     }
 
     /// Log in, unwrap the vault DEK in Rust, unlock the server session and
@@ -252,7 +332,11 @@ impl PpipacSession {
             .messages(&chat_id, before.as_deref(), limit, false)
             .await
             .map_err(PpipacError::from_core)?;
-        Ok(page.messages.into_iter().map(message_summary).collect())
+        Ok(page
+            .messages
+            .into_iter()
+            .map(|message| self.summary(message))
+            .collect())
     }
 
     /// Send a text message and return the stored row.
@@ -270,7 +354,104 @@ impl PpipacSession {
             .send_message(&chat_id, &input)
             .await
             .map_err(PpipacError::from_core)?;
-        Ok(message_summary(message))
+        Ok(self.summary(message))
+    }
+
+    /// Upload a file and send it as a message, with an optional caption.
+    ///
+    /// `mime` overrides the type guessed from the file extension. The file is
+    /// read on the tokio runtime; the upload itself reuses the core media
+    /// client, so there is no second HTTP implementation in the FFI layer.
+    pub async fn send_media(
+        &self,
+        chat_id: String,
+        path: String,
+        mime: Option<String>,
+        caption: Option<String>,
+    ) -> Result<MessageSummary, PpipacError> {
+        let source = PathBuf::from(&path);
+        let bytes = tokio::fs::read(&source)
+            .await
+            .map_err(|error| PpipacError::Other {
+                message: format!("Could not read {}: {error}", source.display()),
+            })?;
+        let file_name = source
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "attachment".to_owned());
+        let mime_type = mime
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| mime_for_name(&file_name).to_owned());
+        let kind = kind_for_mime(&mime_type);
+
+        let uploaded = self
+            .api
+            .upload_media(bytes, &file_name, &mime_type, Some(kind), false)
+            .await
+            .map_err(PpipacError::from_core)?;
+
+        let input = MessageCreate {
+            text: caption.filter(|value| !value.trim().is_empty()),
+            media_ids: vec![uploaded.media.id],
+            ..MessageCreate::default()
+        };
+        let message = self
+            .api
+            .send_message(&chat_id, &input)
+            .await
+            .map_err(PpipacError::from_core)?;
+        Ok(self.summary(message))
+    }
+
+    /// Download the media behind a message to `destination_path`.
+    ///
+    /// The message must have been loaded by this session first (a chat page,
+    /// a send or a realtime event): the server addresses media by media id,
+    /// and the FFI only exposes message ids to Swift. Returns the path the
+    /// bytes were written to; an already downloaded file is returned without
+    /// another request.
+    pub async fn download_media(
+        &self,
+        message_id: String,
+        destination_path: String,
+    ) -> Result<String, PpipacError> {
+        let entry =
+            lock_media(&self.media)
+                .entry(&message_id)
+                .ok_or_else(|| PpipacError::Other {
+                    message: "That message is not loaded yet. Open the chat and try again."
+                        .to_owned(),
+                })?;
+
+        if let Some(local) = &entry.local_path {
+            if Path::new(local).is_file() {
+                return Ok(local.clone());
+            }
+        }
+
+        let bytes = self
+            .api
+            .download_media(&entry.media_id, entry.view_once)
+            .await
+            .map_err(PpipacError::from_core)?;
+        let destination = PathBuf::from(&destination_path);
+        if let Some(parent) = destination.parent() {
+            if !parent.as_os_str().is_empty() {
+                tokio::fs::create_dir_all(parent)
+                    .await
+                    .map_err(|error| PpipacError::Other {
+                        message: format!("Could not create {}: {error}", parent.display()),
+                    })?;
+            }
+        }
+        tokio::fs::write(&destination, bytes)
+            .await
+            .map_err(|error| PpipacError::Other {
+                message: format!("Could not write {}: {error}", destination.display()),
+            })?;
+        let written = destination.to_string_lossy().into_owned();
+        lock_media(&self.media).set_local_path(&message_id, written.clone());
+        Ok(written)
     }
 
     /// Listen to realtime events for one chat.
@@ -290,7 +471,12 @@ impl PpipacSession {
         let base_url = self.api.base_url().to_string();
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
         let handle = realtime::spawn(base_url, token, sender);
-        let task = tokio::spawn(forward_events(receiver, chat_id, listener));
+        let task = tokio::spawn(forward_events(
+            receiver,
+            chat_id,
+            listener,
+            self.media.clone(),
+        ));
         Ok(Arc::new(ChatSubscription {
             inner: Mutex::new(Some(SubscriptionInner { handle, task })),
         }))
@@ -338,10 +524,11 @@ async fn forward_events(
     mut receiver: UnboundedReceiver<RealtimeEvent>,
     chat_id: String,
     listener: Box<dyn ChatListener>,
+    media: SharedMediaRegistry,
 ) {
     let mut connected_before = false;
     while let Some(event) = receiver.recv().await {
-        if let Some(event) = chat_event(event, &chat_id, &mut connected_before) {
+        if let Some(event) = chat_event(event, &chat_id, &mut connected_before, &media) {
             listener.on_event(event);
         }
     }
@@ -351,6 +538,7 @@ fn chat_event(
     event: RealtimeEvent,
     chat_id: &str,
     connected_before: &mut bool,
+    media: &SharedMediaRegistry,
 ) -> Option<ChatEvent> {
     match event {
         RealtimeEvent::Connected => {
@@ -361,23 +549,23 @@ fn chat_event(
                 None
             }
         }
-        RealtimeEvent::Event(event) => ws_chat_event(*event, chat_id),
+        RealtimeEvent::Event(event) => ws_chat_event(*event, chat_id, media),
         _ => None,
     }
 }
 
 /// Map a server event to a [`ChatEvent`], ignoring every other chat and every
 /// event type this slice does not surface.
-fn ws_chat_event(event: WsEvent, chat_id: &str) -> Option<ChatEvent> {
+fn ws_chat_event(event: WsEvent, chat_id: &str, media: &SharedMediaRegistry) -> Option<ChatEvent> {
     match event {
         WsEvent::MessageNew(message) if message.chat_id == chat_id => {
             Some(ChatEvent::MessageAdded {
-                message: message_summary(message),
+                message: tracked_summary(message, media),
             })
         }
         WsEvent::MessageUpdated(message) if message.chat_id == chat_id => {
             Some(ChatEvent::MessageUpdated {
-                message: message_summary(message),
+                message: tracked_summary(message, media),
             })
         }
         WsEvent::MessageDeleted {
@@ -403,17 +591,92 @@ fn chat_summary(entry: ChatWithLastMessage) -> ChatSummary {
     }
 }
 
-fn message_summary(message: Message) -> MessageSummary {
+impl PpipacSession {
+    /// Register the message's media and flatten it, so a later download can
+    /// resolve the message id the app renders back to the server media id.
+    fn summary(&self, message: Message) -> MessageSummary {
+        tracked_summary(message, &self.media)
+    }
+}
+
+fn tracked_summary(message: Message, media: &SharedMediaRegistry) -> MessageSummary {
+    let mut registry = lock_media(media);
+    registry.register(&message);
+    message_summary(message, Some(&registry))
+}
+
+fn message_summary(message: Message, media: Option<&MediaRegistry>) -> MessageSummary {
     let millis = timestamp_millis(&message.timestamp);
     let outgoing = message.is_outgoing();
+    let local_path = media.and_then(|registry| registry.local_path(&message.id));
     MessageSummary {
         id: message.id,
         chat_id: message.chat_id,
         sender: message.sender_id,
         text: message.text,
+        media: message.media.map(|media| media_summary(media, local_path)),
         timestamp_millis: millis,
         outgoing,
         status: message.status,
+    }
+}
+
+fn media_summary(media: MediaRef, local_path: Option<String>) -> MediaSummary {
+    MediaSummary {
+        id: media.id,
+        kind: media.kind,
+        mime_type: media.mime_type,
+        file_name: media.file_name,
+        size_bytes: media.size_bytes,
+        width: media.width,
+        height: media.height,
+        duration_ms: media.duration_ms,
+        thumbnail_available: media.thumbnail_available,
+        local_path,
+    }
+}
+
+/// MIME type guessed from a file name. Swift passes the exact type from the
+/// picker when it has one; this only fills the gap.
+fn mime_for_name(file_name: &str) -> &'static str {
+    let extension = Path::new(file_name)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "heic" | "heif" => "image/heic",
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "ogg" | "oga" => "audio/ogg",
+        "wav" => "audio/wav",
+        "pdf" => "application/pdf",
+        "txt" => "text/plain",
+        "md" => "text/markdown",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Coarse media kind the core and server use (`image`, `video`, `audio`,
+/// `document`).
+fn kind_for_mime(mime_type: &str) -> &'static str {
+    if mime_type.starts_with("image/") {
+        "image"
+    } else if mime_type.starts_with("video/") {
+        "video"
+    } else if mime_type.starts_with("audio/") {
+        "audio"
+    } else {
+        "document"
     }
 }
 
@@ -513,15 +776,18 @@ mod tests {
 
     #[test]
     fn message_summaries_flatten_the_core_model() {
-        let summary = message_summary(message(
-            "m1",
-            "c1",
-            "alice",
-            "incoming",
-            Some("hello"),
-            "2026-12-15T10:30:00Z",
-            "sent",
-        ));
+        let summary = message_summary(
+            message(
+                "m1",
+                "c1",
+                "alice",
+                "incoming",
+                Some("hello"),
+                "2026-12-15T10:30:00Z",
+                "sent",
+            ),
+            None,
+        );
         assert_eq!(
             summary,
             MessageSummary {
@@ -529,6 +795,7 @@ mod tests {
                 chat_id: "c1".to_owned(),
                 sender: "alice".to_owned(),
                 text: Some("hello".to_owned()),
+                media: None,
                 timestamp_millis: 1_797_330_600_000,
                 outgoing: false,
                 status: "sent".to_owned(),
@@ -538,15 +805,18 @@ mod tests {
 
     #[test]
     fn outgoing_messages_are_marked_and_media_text_stays_empty() {
-        let summary = message_summary(message(
-            "m2",
-            "c1",
-            "me",
-            "outgoing",
+        let summary = message_summary(
+            message(
+                "m2",
+                "c1",
+                "me",
+                "outgoing",
+                None,
+                "2026-12-15T10:31:00Z",
+                "pending",
+            ),
             None,
-            "2026-12-15T10:31:00Z",
-            "pending",
-        ));
+        );
         assert!(summary.outgoing);
         assert_eq!(summary.text, None);
         assert_eq!(summary.status, "pending");
@@ -624,6 +894,7 @@ mod tests {
 
     #[test]
     fn message_events_map_for_the_subscribed_chat() {
+        let registry = SharedMediaRegistry::default();
         let added = ws_chat_event(
             WsEvent::MessageNew(message(
                 "m1",
@@ -635,6 +906,7 @@ mod tests {
                 "sent",
             )),
             "c1",
+            &registry,
         );
         assert_eq!(
             added,
@@ -644,6 +916,7 @@ mod tests {
                     chat_id: "c1".to_owned(),
                     sender: "alice".to_owned(),
                     text: Some("hi".to_owned()),
+                    media: None,
                     timestamp_millis: 1_797_330_600_000,
                     outgoing: false,
                     status: "sent".to_owned(),
@@ -662,6 +935,7 @@ mod tests {
                 "sent",
             )),
             "c1",
+            &registry,
         );
         assert!(matches!(
             updated,
@@ -671,6 +945,7 @@ mod tests {
 
     #[test]
     fn other_chats_and_unrelated_events_are_filtered_out() {
+        let registry = SharedMediaRegistry::default();
         assert_eq!(
             ws_chat_event(
                 WsEvent::MessageNew(message(
@@ -683,6 +958,7 @@ mod tests {
                     "sent",
                 )),
                 "c1",
+                &registry,
             ),
             None
         );
@@ -695,14 +971,16 @@ mod tests {
                     deleted_reason: None,
                 },
                 "c1",
+                &registry,
             ),
             None
         );
-        assert_eq!(ws_chat_event(WsEvent::Pong, "c1"), None);
+        assert_eq!(ws_chat_event(WsEvent::Pong, "c1", &registry), None);
     }
 
     #[test]
     fn deleted_and_updated_chats_keep_their_ids() {
+        let registry = SharedMediaRegistry::default();
         assert_eq!(
             ws_chat_event(
                 WsEvent::MessageDeleted {
@@ -712,13 +990,18 @@ mod tests {
                     deleted_reason: Some("gone".to_owned()),
                 },
                 "c1",
+                &registry,
             ),
             Some(ChatEvent::MessageDeleted {
                 message_id: "m3".to_owned(),
             })
         );
         assert_eq!(
-            ws_chat_event(WsEvent::ChatUpdated(chat("c1", "Alice", 4)), "c1"),
+            ws_chat_event(
+                WsEvent::ChatUpdated(chat("c1", "Alice", 4)),
+                "c1",
+                &registry
+            ),
             Some(ChatEvent::ChatUpdated {
                 chat: ChatSummary {
                     id: "c1".to_owned(),
@@ -732,8 +1015,14 @@ mod tests {
     #[test]
     fn the_first_connect_is_silent_and_a_reconnect_is_not() {
         let mut connected_before = false;
+        let registry = SharedMediaRegistry::default();
         assert_eq!(
-            chat_event(RealtimeEvent::Connected, "c1", &mut connected_before),
+            chat_event(
+                RealtimeEvent::Connected,
+                "c1",
+                &mut connected_before,
+                &registry
+            ),
             None
         );
         assert_eq!(
@@ -743,11 +1032,17 @@ mod tests {
                 },
                 "c1",
                 &mut connected_before,
+                &registry,
             ),
             None
         );
         assert_eq!(
-            chat_event(RealtimeEvent::Connected, "c1", &mut connected_before),
+            chat_event(
+                RealtimeEvent::Connected,
+                "c1",
+                &mut connected_before,
+                &registry
+            ),
             Some(ChatEvent::Reconnected)
         );
     }
@@ -771,6 +1066,7 @@ mod tests {
             receiver,
             "c1".to_owned(),
             Box::new(listener.clone()),
+            SharedMediaRegistry::default(),
         ));
 
         sender.send(RealtimeEvent::Connected).expect("send");
@@ -939,5 +1235,225 @@ mod tests {
             .await
             .expect_err("pin required");
         assert!(matches!(error, PpipacError::Locked { .. }));
+    }
+
+    fn media_ref(id: &str, kind: &str, mime: &str) -> MediaRef {
+        MediaRef {
+            id: id.to_owned(),
+            kind: kind.to_owned(),
+            mime_type: mime.to_owned(),
+            file_name: Some("photo.jpg".to_owned()),
+            size_bytes: 1234,
+            width: Some(640),
+            height: Some(480),
+            duration_ms: None,
+            thumbnail_available: true,
+        }
+    }
+
+    fn media_message(id: &str, media_id: &str, view_once: bool) -> Message {
+        let mut stored = message(
+            id,
+            "c1",
+            "alice",
+            "incoming",
+            None,
+            "2026-12-15T10:30:00Z",
+            "sent",
+        );
+        stored.kind = "image".to_owned();
+        stored.view_once = view_once;
+        stored.media = Some(media_ref(media_id, "image", "image/jpeg"));
+        stored
+    }
+
+    fn temp_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("ppipac-ffi-{}-{name}", std::process::id()))
+    }
+
+    #[test]
+    fn message_summaries_carry_media_fields() {
+        let registry = SharedMediaRegistry::default();
+        let summary = tracked_summary(media_message("m1", "media-1", false), &registry);
+        assert_eq!(
+            summary.media,
+            Some(MediaSummary {
+                id: "media-1".to_owned(),
+                kind: "image".to_owned(),
+                mime_type: "image/jpeg".to_owned(),
+                file_name: Some("photo.jpg".to_owned()),
+                size_bytes: 1234,
+                width: Some(640),
+                height: Some(480),
+                duration_ms: None,
+                thumbnail_available: true,
+                local_path: None,
+            })
+        );
+        let entry = lock_media(&registry).entry("m1").expect("registered");
+        assert_eq!(entry.media_id, "media-1");
+        assert!(!entry.view_once);
+    }
+
+    #[test]
+    fn mime_and_kind_are_guessed_from_the_file_name() {
+        assert_eq!(mime_for_name("photo.JPG"), "image/jpeg");
+        assert_eq!(mime_for_name("clip.mov"), "video/quicktime");
+        assert_eq!(mime_for_name("voice.m4a"), "audio/mp4");
+        assert_eq!(mime_for_name("notes.pdf"), "application/pdf");
+        assert_eq!(mime_for_name("unknown"), "application/octet-stream");
+        assert_eq!(kind_for_mime("image/png"), "image");
+        assert_eq!(kind_for_mime("video/mp4"), "video");
+        assert_eq!(kind_for_mime("audio/ogg"), "audio");
+        assert_eq!(kind_for_mime("application/pdf"), "document");
+    }
+
+    #[tokio::test]
+    async fn send_media_uploads_the_file_and_sends_the_message() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/media"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "media": media_ref("media-1", "image", "image/jpeg"),
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/chats/c1/messages"))
+            .and(body_partial_json(serde_json::json!({
+                "text": "look",
+                "media_ids": ["media-1"],
+            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(media_message("m4", "media-1", false)),
+            )
+            .mount(&server)
+            .await;
+
+        let path = temp_path("send.jpg");
+        tokio::fs::write(&path, b"jpeg bytes").await.expect("write");
+        let session = PpipacSession::new(server.uri()).expect("session");
+        let sent = session
+            .send_media(
+                "c1".to_owned(),
+                path.to_string_lossy().into_owned(),
+                None,
+                Some("look".to_owned()),
+            )
+            .await
+            .expect("send media");
+        assert_eq!(sent.id, "m4");
+        assert_eq!(
+            sent.media.as_ref().map(|media| media.id.as_str()),
+            Some("media-1")
+        );
+        let _ = tokio::fs::remove_file(&path).await;
+    }
+
+    #[tokio::test]
+    async fn download_media_resolves_the_message_and_remembers_the_file() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/chats/c1/messages"))
+            .and(query_param("limit", "50"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "messages": [media_message("m5", "media-5", false)],
+                "has_more": false,
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/media/media-5"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"image bytes".to_vec()))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let session = PpipacSession::new(server.uri()).expect("session");
+        session
+            .messages("c1".to_owned(), None, 50)
+            .await
+            .expect("messages");
+
+        let destination = temp_path("download.jpg");
+        let written = session
+            .download_media("m5".to_owned(), destination.to_string_lossy().into_owned())
+            .await
+            .expect("download");
+        assert_eq!(written, destination.to_string_lossy());
+        assert_eq!(
+            tokio::fs::read(&destination).await.expect("read"),
+            b"image bytes"
+        );
+
+        // The bytes are cached by message id: a second call returns the same
+        // file without another HTTP request (the mock expects exactly one).
+        let again = session
+            .download_media(
+                "m5".to_owned(),
+                temp_path("ignored.jpg").to_string_lossy().into_owned(),
+            )
+            .await
+            .expect("cached download");
+        assert_eq!(again, destination.to_string_lossy());
+
+        let rows = session
+            .messages("c1".to_owned(), None, 50)
+            .await
+            .expect("messages again");
+        assert_eq!(
+            rows[0]
+                .media
+                .as_ref()
+                .and_then(|media| media.local_path.as_deref()),
+            Some(destination.to_string_lossy().as_ref())
+        );
+        let _ = tokio::fs::remove_file(&destination).await;
+    }
+
+    #[tokio::test]
+    async fn view_once_media_is_downloaded_with_reveal() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/chats/c1/messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "messages": [media_message("m6", "media-6", true)],
+                "has_more": false,
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/media/media-6"))
+            .and(query_param("reveal", "1"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"once".to_vec()))
+            .mount(&server)
+            .await;
+
+        let session = PpipacSession::new(server.uri()).expect("session");
+        session
+            .messages("c1".to_owned(), None, 50)
+            .await
+            .expect("messages");
+        let destination = temp_path("view-once.jpg");
+        session
+            .download_media("m6".to_owned(), destination.to_string_lossy().into_owned())
+            .await
+            .expect("download");
+        assert_eq!(tokio::fs::read(&destination).await.expect("read"), b"once");
+        let _ = tokio::fs::remove_file(&destination).await;
+    }
+
+    #[tokio::test]
+    async fn download_media_for_an_unloaded_message_is_an_error() {
+        let server = MockServer::start().await;
+        let session = PpipacSession::new(server.uri()).expect("session");
+        let error = session
+            .download_media(
+                "missing".to_owned(),
+                temp_path("missing.jpg").to_string_lossy().into_owned(),
+            )
+            .await
+            .expect_err("unloaded message");
+        assert!(matches!(error, PpipacError::Other { .. }));
     }
 }
