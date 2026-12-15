@@ -1,0 +1,145 @@
+/**
+ * The share sheet's landing zone, kept pure so it can be tested in Node.
+ *
+ * Android hands another app's file to ppipac as a `content://` URI (or a
+ * `file://` path); the JS flow copies it into the cache, parks it here under
+ * the chat the person picked, and the composer of that chat takes it once on
+ * mount. Nothing is uploaded before a chat is chosen, so cancelling the share
+ * costs nothing.
+ */
+
+import type { MediaKind } from "@ppipac/contracts";
+import type { ShareIntentFile } from "expo-share-intent";
+
+import type { UploadAsset } from "./types";
+
+/** A file waiting for the chat that will upload it. */
+export interface SharedStash {
+  chatId: string;
+  assets: UploadAsset[];
+}
+
+/**
+ * One pending share at a time: the share sheet opens one target and the person
+ * picks one chat. A newer share replaces an older one instead of merging two
+ * unrelated batches.
+ */
+let stash: SharedStash | null = null;
+
+/** The file extension a MIME type deserves when Android sent no name. */
+function extensionForMime(mime: string): string {
+  const type = mime.toLowerCase();
+  if (type.includes("jpeg")) return "jpg";
+  if (type.includes("png")) return "png";
+  if (type.includes("webp")) return "webp";
+  if (type.includes("gif")) return "gif";
+  if (type.includes("mp4")) return "mp4";
+  if (type.includes("webm")) return "webm";
+  if (type.includes("quicktime")) return "mov";
+  if (type.includes("mpeg")) return "mp3";
+  if (type.includes("ogg")) return "ogg";
+  if (type.includes("wav")) return "wav";
+  if (type.includes("pdf")) return "pdf";
+  if (type.includes("zip")) return "zip";
+  return "bin";
+}
+
+/**
+ * The `ShareIntentFile` list as the uploader's asset shape.
+ *
+ * Android sometimes reports a null name or size even though the types say
+ * otherwise, so both are treated as optional and the name falls back to an
+ * extension that matches the MIME. Files without a URI are dropped: there is
+ * nothing to upload.
+ */
+export function sharedAssetsFromFiles(
+  files: readonly ShareIntentFile[] | null | undefined,
+): UploadAsset[] {
+  if (!files || files.length === 0) return [];
+  const assets: UploadAsset[] = [];
+  for (const [index, file] of files.entries()) {
+    const uri = file.path?.trim();
+    if (!uri) continue;
+    const type = file.mimeType?.trim() || "application/octet-stream";
+    const name =
+      file.fileName?.trim() ||
+      `shared-${index + 1}.${extensionForMime(type)}`;
+    const size =
+      typeof file.size === "number" && Number.isFinite(file.size) && file.size >= 0
+        ? file.size
+        : undefined;
+    assets.push({ uri, name, type, ...(size !== undefined ? { size } : {}) });
+  }
+  return assets;
+}
+
+/**
+ * Whether the share UI can activate in this build.
+ *
+ * The JS ships over OTA independently of the APK, so a bundle with the share
+ * screen can run on an APK that predates the native module (APK 38). The
+ * answer is a pure function of the platform and the module lookup so both
+ * cases are testable without Expo.
+ */
+export function shareIntentEnabled(input: {
+  platform: string;
+  nativeModule: unknown;
+}): boolean {
+  return input.platform !== "web" && Boolean(input.nativeModule);
+}
+
+/** Park prepared assets for one chat; a new share replaces the old one. */
+export function stashSharedAssets(chatId: string, assets: UploadAsset[]): void {
+  const id = chatId.trim();
+  if (!id || assets.length === 0) {
+    stash = null;
+    return;
+  }
+  stash = { chatId: id, assets: [...assets] };
+}
+
+/** What is waiting, without consuming it. */
+export function peekSharedAssets(): SharedStash | null {
+  return stash ? { chatId: stash.chatId, assets: [...stash.assets] } : null;
+}
+
+/** Drop everything; used when the share is cancelled or picked. */
+export function clearSharedAssets(): void {
+  stash = null;
+}
+
+/**
+ * Take the assets waiting for this chat, if any.
+ *
+ * The chat id is the guard that keeps a share from leaking into whichever
+ * conversation happens to open next: a mismatch leaves the stash untouched.
+ */
+export function takeSharedAssets(chatId: string): UploadAsset[] {
+  if (!stash || stash.chatId !== chatId.trim()) return [];
+  const assets = stash.assets;
+  stash = null;
+  return assets;
+}
+
+/**
+ * What the composer should upload on mount: explicit `initialAssets` win (a
+ * parent or a test can hand them over), otherwise the share stash for this
+ * chat is taken exactly once.
+ */
+export function initialUploadQueue(
+  initialAssets: UploadAsset[] | undefined,
+  chatId: string,
+): UploadAsset[] {
+  if (initialAssets && initialAssets.length > 0) return initialAssets;
+  return takeSharedAssets(chatId);
+}
+
+/** The glyph a staged attachment shows; documents are no longer drawn as photos. */
+export function stagedGlyph(
+  kind: MediaKind | undefined,
+): "image" | "video" | "audio" | "document" {
+  if (kind === "video") return "video";
+  if (kind === "audio") return "audio";
+  if (kind === "document") return "document";
+  return "image";
+}

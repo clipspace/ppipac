@@ -283,6 +283,10 @@ pub enum UpdateUi {
     /// Installed on disk, waiting for a restart.
     Ready {
         version: update::Version,
+        /// The path the update was swapped into. Restarting uses this, never
+        /// `current_exe()`: after a swap the running inode has no name and on
+        /// Linux its old path ends in `" (deleted)"`.
+        target: PathBuf,
     },
     Failed(String),
 }
@@ -581,7 +585,7 @@ pub enum Message {
     CheckUpdatesNow,
     SetCheckUpdates(bool),
     InstallUpdate,
-    UpdateInstalled(Result<update::Version, String>),
+    UpdateInstalled(Result<(update::Version, PathBuf), String>),
     RestartForUpdate,
     PreferencesLoaded(Result<UserPreferences, String>),
     SetPreference {
@@ -941,11 +945,16 @@ impl App {
             Task::none()
         };
 
-        // Leftovers from an interrupted replace (`*.new`, `*.old.exe`) go first;
-        // then, once, a non-blocking check. It is bounded by
+        // A half-applied replace (`*.old.exe`) is recovered first; only then are
+        // leftovers removed. Then, once, a non-blocking check. It is bounded by
         // `update::CHECK_TIMEOUT` and only ever contacts api.github.com.
         if let Ok(dir) = update::install_dir() {
-            update::cleanup_stale(&dir);
+            if let Err(error) = update::cleanup_stale(&dir) {
+                // The last good binary could not be put back; that is worth
+                // showing, not hiding behind the next check's result.
+                eprintln!("ppipac: {error}");
+                app.update = UpdateUi::Failed(error.to_string());
+            }
         }
         let task = if app.config.check_updates {
             Task::batch([
@@ -2976,17 +2985,36 @@ impl App {
             },
             Message::UpdateInstalled(result) => {
                 self.update = match result {
-                    Ok(version) => UpdateUi::Ready { version },
+                    Ok((version, target)) => UpdateUi::Ready { version, target },
                     Err(error) => UpdateUi::Failed(error),
                 };
                 Task::none()
             }
             Message::RestartForUpdate => {
-                // The new binary is already on disk; start it and step aside.
-                if let Ok(exe) = update::running_binary() {
-                    let _ = std::process::Command::new(exe).spawn();
+                // The new binary is already on disk; start *that file* and step
+                // aside. `current_exe()` cannot be used: after the swap it names
+                // an unlinked inode (`…/ppipac-desktop (deleted)`).
+                let target = match &self.update {
+                    UpdateUi::Ready { target, .. } => target.clone(),
+                    _ => match update::install_dir() {
+                        Ok(dir) => update::installed_binary(&dir),
+                        Err(error) => {
+                            self.update = UpdateUi::Failed(error.to_string());
+                            return Task::none();
+                        }
+                    },
+                };
+                match std::process::Command::new(&target).spawn() {
+                    Ok(_) => std::process::exit(0),
+                    Err(error) => {
+                        // Never exit silently and leave nothing running.
+                        self.update = UpdateUi::Failed(format!(
+                            "could not start {}: {error}. Start ppipac-desktop again by hand.",
+                            target.display()
+                        ));
+                        Task::none()
+                    }
                 }
-                std::process::exit(0);
             }
             Message::SetPreference { key, value } => {
                 if self.preferences.get(&key) == Some(&value) {
@@ -5268,12 +5296,12 @@ async fn check_for_update() -> Result<Option<update::Release>, String> {
 }
 
 /// Download, verify, and swap in the release. The running process keeps its
-/// file handle; the caller then offers a restart.
-async fn install_update(release: update::Release) -> Result<update::Version, String> {
-    update::install(&release, update::host_target())
+/// file handle; the caller then offers a restart at the returned path.
+async fn install_update(release: update::Release) -> Result<(update::Version, PathBuf), String> {
+    let staged = update::install(&release, update::host_target())
         .await
         .map_err(|error| error.to_string())?;
-    Ok(release.version)
+    Ok((staged.version, staged.target))
 }
 
 /// Read a boolean preference from the flat server map, falling back to the

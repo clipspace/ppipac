@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-15
-Branch: `beta` (0.6.6: Beeper-style notifications, LID merge, native polls, morphing Add-apps window, one motion system)
+Branch: `beta` (0.6.8: share any file into ppipac)
 
 ## What ppipac is
 
@@ -41,6 +41,15 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
    one way and make the client and the doc agree.
 8. **SMS source.** Blocked on a real number and gateway; reading the SMS OTP
    would additionally need a native module.
+9. **Background update on a real phone.** `lib/update-background.test.ts`
+   covers the decisions, but WorkManager's real cadence (Doze, battery saver,
+   OEM task killers), the "Update ready to install" tap, and the same OTA
+   bundle running on APK 37 without the two modules are unverified on device.
+10. **Text and URL sharing.** The share screen shows shared text but only
+   files are sent; pasting into the composer is still the workaround.
+11. **Share on a real phone.** The `content://` copy and the SEND /
+   SEND_MULTIPLE filters are covered by unit tests only; try a few real
+   files with APK 39.
 
 ## Deployment notes
 
