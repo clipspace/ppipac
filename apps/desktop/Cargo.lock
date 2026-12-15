@@ -4048,6 +4048,7 @@ dependencies = [
 name = "ppipac-core-ffi"
 version = "0.1.2"
 dependencies = [
+ "chrono",
  "ppipac-desktop-core",
  "serde_json",
  "thiserror 2.0.21",

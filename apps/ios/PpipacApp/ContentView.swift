@@ -63,23 +63,27 @@ struct ContentView: View {
                     }
                 }
 
-                if let account = unlockedAccount {
+                if let account = unlockedAccount, let session {
                     Section("Signed in as \(account.username)") {
                         if account.chats.isEmpty {
                             Text("No chats yet.")
                                 .foregroundStyle(.secondary)
                         }
                         ForEach(account.chats, id: \.id) { chat in
-                            HStack {
-                                Text(chat.title)
-                                Spacer()
-                                if chat.unread > 0 {
-                                    Text("\(chat.unread)")
-                                        .font(.caption2.weight(.semibold))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.accentColor, in: Capsule())
-                                        .foregroundStyle(.white)
+                            NavigationLink {
+                                ChatView(session: session, chat: chat)
+                            } label: {
+                                HStack {
+                                    Text(chat.title)
+                                    Spacer()
+                                    if chat.unread > 0 {
+                                        Text("\(chat.unread)")
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.accentColor, in: Capsule())
+                                            .foregroundStyle(.white)
+                                    }
                                 }
                             }
                         }

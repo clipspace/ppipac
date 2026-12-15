@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use ppipac_desktop_core::api::ApiClient;
 use ppipac_desktop_core::error::CoreError;
-use ppipac_desktop_core::models::{ChatWithLastMessage, Vault};
+use ppipac_desktop_core::models::{ChatWithLastMessage, Message, MessageCreate, Vault};
 use ppipac_desktop_core::vault::{self, VaultError};
 
 uniffi::setup_scaffolding!("ppipac");
@@ -58,6 +58,24 @@ pub struct ChatSummary {
     pub id: String,
     pub title: String,
     pub unread: u32,
+}
+
+/// One message row, flattened for Swift.
+///
+/// `sender` is the sender id the core knows (`Message::sender_id`): the
+/// server does not send a display name per message, and the FFI layer does
+/// not invent one. `timestamp_millis` is the RFC 3339 timestamp converted to
+/// Unix milliseconds; an unparseable timestamp becomes `0` instead of
+/// pretending the message is recent.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MessageSummary {
+    pub id: String,
+    pub chat_id: String,
+    pub sender: String,
+    pub text: Option<String>,
+    pub timestamp_millis: i64,
+    pub outgoing: bool,
+    pub status: String,
 }
 
 /// The account and inbox returned by a successful unlock.
@@ -192,6 +210,40 @@ impl PpipacSession {
             chats: bootstrap.chats.into_iter().map(chat_summary).collect(),
         })
     }
+
+    /// One page of messages for a chat. `before` is the message id cursor for
+    /// an older page; the app decides how to order rows for display.
+    pub async fn messages(
+        &self,
+        chat_id: String,
+        before: Option<String>,
+        limit: u32,
+    ) -> Result<Vec<MessageSummary>, PpipacError> {
+        let page = self
+            .api
+            .messages(&chat_id, before.as_deref(), limit, false)
+            .await
+            .map_err(PpipacError::from_core)?;
+        Ok(page.messages.into_iter().map(message_summary).collect())
+    }
+
+    /// Send a text message and return the stored row.
+    pub async fn send_message(
+        &self,
+        chat_id: String,
+        text: String,
+    ) -> Result<MessageSummary, PpipacError> {
+        let input = MessageCreate {
+            text: Some(text),
+            ..MessageCreate::default()
+        };
+        let message = self
+            .api
+            .send_message(&chat_id, &input)
+            .await
+            .map_err(PpipacError::from_core)?;
+        Ok(message_summary(message))
+    }
 }
 
 fn chat_summary(entry: ChatWithLastMessage) -> ChatSummary {
@@ -202,11 +254,33 @@ fn chat_summary(entry: ChatWithLastMessage) -> ChatSummary {
     }
 }
 
+fn message_summary(message: Message) -> MessageSummary {
+    let millis = timestamp_millis(&message.timestamp);
+    let outgoing = message.is_outgoing();
+    MessageSummary {
+        id: message.id,
+        chat_id: message.chat_id,
+        sender: message.sender_id,
+        text: message.text,
+        timestamp_millis: millis,
+        outgoing,
+        status: message.status,
+    }
+}
+
+/// RFC 3339 to Unix milliseconds. `0` when the core timestamp is not a date
+/// the app can place on a timeline; never `now`, which would reorder history.
+fn timestamp_millis(timestamp: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(timestamp)
+        .map(|value| value.timestamp_millis())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ppipac_desktop_core::models::Chat;
-    use wiremock::matchers::{method, path};
+    use wiremock::matchers::{body_partial_json, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn chat(id: &str, title: &str, unread: u32) -> Chat {
@@ -223,6 +297,43 @@ mod tests {
             account_id: None,
             last_message_preview: None,
             disappearing_seconds: None,
+        }
+    }
+
+    fn message(
+        id: &str,
+        chat_id: &str,
+        sender: &str,
+        direction: &str,
+        text: Option<&str>,
+        timestamp: &str,
+        status: &str,
+    ) -> Message {
+        Message {
+            id: id.to_owned(),
+            chat_id: chat_id.to_owned(),
+            sender_id: sender.to_owned(),
+            direction: direction.to_owned(),
+            kind: "text".to_owned(),
+            text: text.map(str::to_owned),
+            media: None,
+            timestamp: timestamp.to_owned(),
+            edited_at: None,
+            deleted: false,
+            deleted_at: None,
+            deleted_reason: None,
+            view_once: false,
+            viewed_at: None,
+            expires_at: None,
+            reply_to: None,
+            reactions: Vec::new(),
+            poll: None,
+            thread_id: None,
+            source: "local".to_owned(),
+            account_id: None,
+            status: status.to_owned(),
+            starred: false,
+            raw_metadata: None,
         }
     }
 
@@ -249,6 +360,117 @@ mod tests {
                 unread: 3,
             }
         );
+    }
+
+    #[test]
+    fn message_summaries_flatten_the_core_model() {
+        let summary = message_summary(message(
+            "m1",
+            "c1",
+            "alice",
+            "incoming",
+            Some("hello"),
+            "2026-12-15T10:30:00Z",
+            "sent",
+        ));
+        assert_eq!(
+            summary,
+            MessageSummary {
+                id: "m1".to_owned(),
+                chat_id: "c1".to_owned(),
+                sender: "alice".to_owned(),
+                text: Some("hello".to_owned()),
+                timestamp_millis: 1_797_330_600_000,
+                outgoing: false,
+                status: "sent".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn outgoing_messages_are_marked_and_media_text_stays_empty() {
+        let summary = message_summary(message(
+            "m2",
+            "c1",
+            "me",
+            "outgoing",
+            None,
+            "2026-12-15T10:31:00Z",
+            "pending",
+        ));
+        assert!(summary.outgoing);
+        assert_eq!(summary.text, None);
+        assert_eq!(summary.status, "pending");
+    }
+
+    #[test]
+    fn an_unparseable_timestamp_becomes_zero_not_now() {
+        assert_eq!(timestamp_millis("not a date"), 0);
+        assert_eq!(timestamp_millis(""), 0);
+    }
+
+    #[tokio::test]
+    async fn messages_lists_a_page_as_summaries() {
+        let server = MockServer::start().await;
+        let stored = message(
+            "m1",
+            "c1",
+            "alice",
+            "incoming",
+            Some("hi"),
+            "2026-12-15T10:30:00Z",
+            "sent",
+        );
+        Mock::given(method("GET"))
+            .and(path("/api/v1/chats/c1/messages"))
+            .and(query_param("limit", "50"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "messages": [stored],
+                "has_more": false,
+            })))
+            .mount(&server)
+            .await;
+
+        let session = PpipacSession::new(server.uri()).expect("session");
+        let rows = session
+            .messages("c1".to_owned(), None, 50)
+            .await
+            .expect("messages");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "m1");
+        assert_eq!(rows[0].chat_id, "c1");
+        assert_eq!(rows[0].sender, "alice");
+        assert_eq!(rows[0].text.as_deref(), Some("hi"));
+        assert!(!rows[0].outgoing);
+    }
+
+    #[tokio::test]
+    async fn send_message_posts_text_and_returns_the_stored_row() {
+        let server = MockServer::start().await;
+        let stored = message(
+            "m3",
+            "c1",
+            "me",
+            "outgoing",
+            Some("hello"),
+            "2026-12-15T10:32:00Z",
+            "sent",
+        );
+        Mock::given(method("POST"))
+            .and(path("/api/v1/chats/c1/messages"))
+            .and(body_partial_json(serde_json::json!({ "text": "hello" })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(stored))
+            .mount(&server)
+            .await;
+
+        let session = PpipacSession::new(server.uri()).expect("session");
+        let sent = session
+            .send_message("c1".to_owned(), "hello".to_owned())
+            .await
+            .expect("send");
+        assert_eq!(sent.id, "m3");
+        assert!(sent.outgoing);
+        assert_eq!(sent.text.as_deref(), Some("hello"));
     }
 
     #[test]
