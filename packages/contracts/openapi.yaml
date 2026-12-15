@@ -3168,6 +3168,13 @@ components:
             return it.
         source:
           $ref: "#/components/schemas/ChatSource"
+        native_polls:
+          type: boolean
+          description: |
+            True when a poll created in this chat is sent to the network as a
+            native poll. The server already applied its account fallback, so
+            clients should trust this instead of re-deriving it from the chat's
+            account. Older servers omit the field.
         last_message_preview:
           type: [string, "null"]
           description: |

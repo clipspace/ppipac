@@ -35,7 +35,7 @@ import { Composer } from "@/components/composer";
 import { DetailsSheet } from "@/components/details-sheet";
 import { ChatAvatar } from "@/components/chat-avatar";
 import { MessageActionsSheet } from "@/components/message-actions-sheet";
-import { MessageRow } from "@/components/message-row";
+import { AlbumRow, MessageRow } from "@/components/message-row";
 import { PollComposer } from "@/components/poll-composer";
 import { ScheduleSheet } from "@/components/schedule-sheet";
 import { ThreadSheet } from "@/components/thread-sheet";
@@ -96,7 +96,7 @@ import { offlineCopy, isOfflineNotice } from "@/lib/offline";
 import { useRealtime, useTyping } from "@/lib/realtime";
 import { updateChat } from "@/lib/sync";
 import { useKeyboardCoveredInset } from "@/lib/use-keyboard";
-import { colors, fonts } from "@/lib/theme";
+import { bubbleTokens, colors, fonts, variant } from "@/lib/theme";
 import type {
   BetaChat,
   BetaMessage,
@@ -148,6 +148,28 @@ function optimisticMessage(
 }
 
 function DaySeparator({ label }: { label: string }) {
+  // One variant key, three honest shapes: ppipac rules, WhatsApp's centred
+  // chip, Instagram's plain centred text. No uppercase, no tracking.
+  if (variant["separator.style"] === "chip") {
+    return (
+      <View style={styles.dayChipWrap}>
+        <View style={styles.dayChip}>
+          <AppText variant="micro" style={styles.dayChipLabel}>
+            {label}
+          </AppText>
+        </View>
+      </View>
+    );
+  }
+  if (variant["separator.style"] === "text") {
+    return (
+      <View style={styles.dayTextWrap}>
+        <AppText variant="micro" style={styles.dayTextLabel}>
+          {label}
+        </AppText>
+      </View>
+    );
+  }
   return (
     <View style={styles.day}>
       <View style={styles.dayRule} />
@@ -357,13 +379,29 @@ export default function ConversationScreen() {
       supports(capabilities, "mentions"),
     staleTime: 5 * 60_000,
   });
-  // The server only creates a native poll when a real bridge account owns the
-  // chat; legacy WhatsApp chats fall back to a local ppipac poll.
-  const nativePoll = canCreateNativePoll(capabilities, account);
+  // The server resolves native vs local (it can adopt the single connected
+  // account of a legacy chat); fall back to the local check on older servers.
+  const nativePoll = chat?.native_polls ?? canCreateNativePoll(capabilities, account);
   const typing = useTyping(chatId);
   const online = capabilities.presence ? (realtime.presence[chatId] ?? false) : false;
   const participants = participantsQuery.data ?? NO_PARTICIPANTS;
   const directChat = (chat?.kind ?? "direct") === "direct";
+  // The header says who this is, like the real clients: members in a group,
+  // presence in a 1:1. The owning account is a tag only when there is more
+  // than one to choose from; the source label is the fallback when nothing
+  // better is known.
+  const multiAccount = accounts.length > 1;
+  const headerSubtitle = !directChat
+    ? participants.length > 0
+      ? `${participants.length} ${participants.length === 1 ? "member" : "members"}`
+      : sourceLabel(chat?.source ?? "local")
+    : capabilities.presence
+      ? typing
+        ? "typing"
+        : online
+          ? "online"
+          : "offline"
+      : sourceLabel(chat?.source ?? "local");
   const participantNames = useMemo(
     () => participantLabels(participants),
     [participants],
@@ -1211,6 +1249,25 @@ export default function ConversationScreen() {
   const renderItem = useCallback(
     ({ item }: { item: ConversationItem }) => {
       if (item.kind === "day") return <DaySeparator label={item.label} />;
+      if (item.kind === "album") {
+        const oldest = item.messages[0]!;
+        return (
+          <AlbumRow
+            messages={item.messages}
+            showMeta={item.showMeta}
+            showTime={item.showTime}
+            direct={directChat}
+            senderName={senderLabel(oldest, {
+              chatTitle,
+              direct: directChat,
+              names: participantNames,
+            })}
+            source={chat?.source ?? "local"}
+            onViewed={markViewed}
+            onActions={setActionMessage}
+          />
+        );
+      }
       return (
         <MessageRow
           message={item.message}
@@ -1476,17 +1533,15 @@ export default function ConversationScreen() {
             </AppText>
             <View style={styles.headerMeta}>
               <AppText variant="micro" numberOfLines={1}>
-                {sourceLabel(chat?.source ?? "local")}
-                {account ? ` · ${account.display_name}` : ""}
+                {headerSubtitle}
+                {multiAccount && account ? ` · ${account.display_name}` : ""}
                 {chat?.kind === "channel" ? " · channel" : ""}
               </AppText>
-              {typing ? (
+              {typing && !directChat ? (
                 <>
                   <AppText variant="micro">·</AppText>
                   <TypingDots />
                 </>
-              ) : online ? (
-                <AppText variant="micro">· online</AppText>
               ) : null}
             </View>
           </View>
@@ -1499,7 +1554,8 @@ export default function ConversationScreen() {
             if (searchOpen) setSearch("");
           }}
         />
-        <IconButton icon="more" label="Conversation details" onPress={openChatDetails} />
+        {/* No "more": it opened the same sheet as the title. The title tap is
+            the one door to details. */}
       </View>
       <Rule />
 
@@ -1737,7 +1793,7 @@ export default function ConversationScreen() {
       <PollComposer
         visible={pollOpen}
         source={chat?.source ?? "local"}
-        native={nativePoll}
+        nativePolls={nativePoll}
         onClose={() => setPollOpen(false)}
         onSubmit={createPoll}
       />
@@ -1844,10 +1900,25 @@ const styles = StyleSheet.create({
   dayRule: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: colors.rule },
   dayLabel: {
     textAlign: "center",
-    textTransform: "uppercase",
-    letterSpacing: 0.8,
     fontFamily: fonts.uiSemibold,
   },
+  // WhatsApp: one centred pill, the same surface as its reaction chip.
+  dayChipWrap: { alignItems: "center", paddingVertical: 10 },
+  dayChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 12,
+    backgroundColor: bubbleTokens.chipColor,
+  },
+  dayChipLabel: {
+    textAlign: "center",
+    fontFamily: fonts.uiMedium,
+    color: bubbleTokens.chipText,
+  },
+  // Instagram: plain centred 12 sp grey text, no chip and no rules.
+  dayTextWrap: { alignItems: "center", paddingVertical: 10, paddingHorizontal: 24 },
+  // Instagram measures its separator at 12 sp; `micro` is 11.
+  dayTextLabel: { textAlign: "center", color: colors.muted, fontSize: 12 },
   older: {
     flexDirection: "row",
     alignItems: "center",

@@ -6,6 +6,61 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.5: native polls, LID duplicate chats merged, a design pass that matches the references, honest Instagram errors (2026-12-15)
+
+Full matrix green on `beta`: server **270 passed + 1 ignored**, mobile **742
+across 52 files**, WhatsApp bridge **162 across 18**, chat bridge **112 across
+10**, Meta bridge **64 across 8**, web **214 across 20**. The desktop suite was
+not run: another batch was mid-edit in `apps/desktop`. JavaScript-only; runtime
+stays `0.6.0` and `versionCode` stays `36`.
+
+- **Polls are native where the network can own them.** The composer was rebuilt
+  around the poll card (`components/poll-composer.tsx`, `lib/poll-composer.ts`),
+  and the client asks the chat whether a poll goes out as a native poll instead
+  of guessing from the source. On the server the same capability resolution as
+  the poll endpoints fills `ChatDto.native_polls` (account fallback already
+  applied), so a chat whose account cannot send native polls creates a
+  ppipac-owned card and a supporting one sends the real thing. Contracts and
+  OpenAPI carry `native_polls`; older servers omit it and the client falls back
+  to its own capability table.
+- **Duplicate LID chats are merged.** WhatsApp addresses many contacts by LID,
+  so the same person existed twice: a phone-JID chat with history and a LID
+  chat with newer traffic. `chat_aliases` (migration in
+  `apps/server/src/storage/mod.rs`) records LID → canonical phone JID; the
+  merge runs in one transaction per pair, unions duplicate messages (status,
+  reactions, poll votes, stars, deletes, edits), moves the rest, verifies the
+  counts and leaves the redirect. The bridge maps LID → PN where WhatsApp
+  states the number and canonicalises events, so new traffic lands on the
+  canonical row. The merge runs at user open for the ten pairs proven from the
+  deployment snapshot, after a `VACUUM INTO` backup.
+- **A design pass that matches the references.** Batch 1: bubbles, media,
+  separators, the chat header and albums. Batch 2: inbox, composer, settings,
+  appearance preview and section, the checkbox primitive and the radius scale.
+  The shared pieces live in `lib/bubble-meta.ts`, `lib/variant.ts` and the new
+  `components/ui/checkbox.tsx`.
+- **Instagram says what actually failed.** `services/bridge-meta` maps the
+  private API's failures to honest messages instead of a generic login error,
+  and Accounts offers Instagram's two modes side by side: the private password
+  login or Meta's official Graph API. "Add apps" deep-links straight to the
+  tapped source, and the ban-risk warning is gone for Instagram.
+- **APK releases live on GitHub.** `deploy/README.md` and
+  `deploy/latest.json.example` now describe uploading the APK to a
+  `mobile-v<version>-beta` GitHub release and keeping only `latest.json` on the
+  server; `apk_url` may be absolute.
+
+Honest limits:
+
+- **The LID merge only covers the ten known pairs.** LID-only chats stay
+  separate until a mapping is learned (`chat_aliases` is the hook), and title
+  matching is never used as a rule.
+- **The mobile-side LID collapse was not needed.** With the server merge in
+  place there is no duplicate left for the client to hide.
+- **Instagram private login still cannot succeed.** `instagram-private-api`
+  1.46.1 is dead against the current endpoint; Graph mode works only with a
+  Meta app and its credentials.
+- The desktop updater fixes in the working tree are a separate commit by
+  another batch, not part of 0.6.5.
+
 ### 0.6.4: updates that actually apply and say why they did not (2026-12-14)
 
 Full matrix green on `beta`: server **253 passed + 1 ignored**, mobile **708

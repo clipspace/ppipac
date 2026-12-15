@@ -196,6 +196,9 @@ describe("a rejected stanza is not a green tick", () => {
           },
         },
       ]);
+      // The handler resolves the chat id through the LID store first, so it is
+      // asynchronous even when no mapping is needed.
+      await new Promise((resolve) => setTimeout(resolve, 0));
       const failed = events.find(
         (event) => event.type === "receipt" && event.data.status === "failed",
       );

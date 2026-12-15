@@ -123,8 +123,6 @@ import {
   receiptEvent,
 } from "./extras.js";
 import {
-  canonicalChatId,
-  canonicalChatIdForKey,
   canonicalUserId,
   chatKindFromJid,
   chatTitleFallback,
@@ -138,19 +136,28 @@ import {
   extractProtocolInfo,
   extractReplyTo,
   extractText,
+  isLidJid,
   isNewsletterJid,
   isReactionContent,
   isStatusBroadcast,
   isWhatsAppPlaceholder,
+  lidLookupJid,
   mapMessageStatus,
   mapReceiptStatus,
   messageKindFromContent,
   normalizeContent,
+  normalizeUserJid,
   nowRfc3339,
+  pnJidFromPhone,
+  resolveChatId,
+  resolveChatIdForKey,
   resolveMessageSender,
   timestampToMs,
   timestampToRfc3339,
   toE164,
+  type LidResolver,
+  type ResolvedChatId,
+  type SelfIdentity,
 } from "./normalize.js";
 
 const QR_TTL_MS = 60_000;
@@ -892,53 +899,39 @@ class BaileysSession implements WhatsAppSession {
       );
     });
     sock.ev.on("messages.reaction", (reactions) => {
-      try {
-        this.handleReactions(reactions);
-      } catch (error) {
-        this.logHandlerError("messages.reaction", error);
-      }
+      void this.handleReactions(reactions).catch((error) =>
+        this.logHandlerError("messages.reaction", error),
+      );
     });
     sock.ev.on("message-receipt.update", (receipts) => {
-      try {
-        this.handleReceipts(receipts);
-      } catch (error) {
-        this.logHandlerError("message-receipt.update", error);
-      }
+      void this.handleReceipts(receipts).catch((error) =>
+        this.logHandlerError("message-receipt.update", error),
+      );
     });
     sock.ev.on("presence.update", (presence) => {
-      try {
-        this.handlePresence(presence);
-      } catch (error) {
-        this.logHandlerError("presence.update", error);
-      }
+      void this.handlePresence(presence).catch((error) =>
+        this.logHandlerError("presence.update", error),
+      );
     });
     sock.ev.on("contacts.upsert", (contacts) => {
-      try {
-        this.handleContacts(contacts);
-      } catch (error) {
-        this.logHandlerError("contacts.upsert", error);
-      }
+      void this.handleContacts(contacts).catch((error) =>
+        this.logHandlerError("contacts.upsert", error),
+      );
     });
     sock.ev.on("contacts.update", (contacts) => {
-      try {
-        this.handleContacts(contacts);
-      } catch (error) {
-        this.logHandlerError("contacts.update", error);
-      }
+      void this.handleContacts(contacts).catch((error) =>
+        this.logHandlerError("contacts.update", error),
+      );
     });
     sock.ev.on("chats.upsert", (chats) => {
-      try {
-        this.handleChats(chats);
-      } catch (error) {
-        this.logHandlerError("chats.upsert", error);
-      }
+      void this.handleChats(chats).catch((error) =>
+        this.logHandlerError("chats.upsert", error),
+      );
     });
     sock.ev.on("chats.update", (chats) => {
-      try {
-        this.handleChats(chats);
-      } catch (error) {
-        this.logHandlerError("chats.update", error);
-      }
+      void this.handleChats(chats).catch((error) =>
+        this.logHandlerError("chats.update", error),
+      );
     });
     sock.ev.on("groups.upsert", (groups) => {
       try {
@@ -1110,6 +1103,11 @@ class BaileysSession implements WhatsAppSession {
       // Names normally come from the app-state sync; fetch them directly once
       // per connection so a stale sync does not leave the inbox full of JIDs.
       void this.refreshGroupNames();
+      // Store our own LID↔PN pair and warm the mapping cache for LIDs this
+      // session already saw. Unknown pairs stay unknown.
+      void this.seedLidMappings().catch((error) =>
+        this.logHandlerError("seedLidMappings", error),
+      );
       this.maybeStartInitialBackfill();
     }
 
@@ -1234,7 +1232,7 @@ class BaileysSession implements WhatsAppSession {
     for (const message of event.messages) {
       try {
         this.cacheMessage(message);
-        const chatId = canonicalChatIdForKey(message.key);
+        const { remoteId: chatId } = await this.resolveChatForKey(message.key);
         if (chatId === "") continue;
 
         const content = normalizeMessageContent(message.message);
@@ -1493,7 +1491,7 @@ class BaileysSession implements WhatsAppSession {
   }
   private async handleMessagesUpdate(updates: WAMessageUpdate[]): Promise<void> {
     for (const update of updates) {
-      const chatId = canonicalChatIdForKey(update.key);
+      const { remoteId: chatId } = await this.resolveChatForKey(update.key);
       const messageId = update.key.id;
       if (chatId === "" || messageId === undefined || messageId === null) {
         continue;
@@ -1629,13 +1627,15 @@ class BaileysSession implements WhatsAppSession {
     }
   }
 
-  private handleReactions(
+  private async handleReactions(
     reactions: Array<{ key: WAMessageKey; reaction: proto.IReaction }>,
-  ): void {
+  ): Promise<void> {
     for (const entry of reactions) {
       // No `remoteJidAlt` here: the key belongs to the *target* message, so its
       // alt is the target sender's twin, not the chat's.
-      const chatId = canonicalChatId(entry.key.remoteJid ?? "");
+      const { remoteId: chatId } = await this.resolveChat(
+        entry.key.remoteJid ?? "",
+      );
       const targetId = entry.key.id;
       if (chatId === "" || targetId === undefined || targetId === null) {
         continue;
@@ -1648,7 +1648,9 @@ class BaileysSession implements WhatsAppSession {
     }
   }
 
-  private handleReceipts(receipts: MessageUserReceiptUpdate[]): void {
+  private async handleReceipts(
+    receipts: MessageUserReceiptUpdate[],
+  ): Promise<void> {
     const groups = new Map<
       string,
       {
@@ -1660,7 +1662,9 @@ class BaileysSession implements WhatsAppSession {
     >();
 
     for (const entry of receipts) {
-      const chatId = canonicalChatId(entry.key.remoteJid ?? "");
+      const { remoteId: chatId } = await this.resolveChat(
+        entry.key.remoteJid ?? "",
+      );
       const messageId = entry.key.id;
       if (chatId === "" || messageId === undefined || messageId === null) {
         continue;
@@ -1715,14 +1719,14 @@ class BaileysSession implements WhatsAppSession {
     }
   }
 
-  private handlePresence(presence: {
+  private async handlePresence(presence: {
     id: string;
     presences: Record<
       string,
       { lastKnownPresence: string; lastSeen?: number }
     >;
-  }): void {
-    const chatId = canonicalChatId(presence.id);
+  }): Promise<void> {
+    const { remoteId: chatId } = await this.resolveChat(presence.id);
     for (const [participant, data] of Object.entries(presence.presences)) {
       const timestamp = timestampToRfc3339(data.lastSeen ?? Date.now());
       const senderId = canonicalUserId(participant);
@@ -1769,17 +1773,53 @@ class BaileysSession implements WhatsAppSession {
     }
   }
 
-  private handleContacts(contacts: Array<Partial<Contact>>): void {
-    const events = this.mapContacts(contacts);
+  private async handleContacts(
+    contacts: Array<Partial<Contact>>,
+  ): Promise<void> {
+    const events = await this.mapContacts(contacts);
     for (const batch of chunk(events, 100)) {
       this.emit({ type: "contacts", data: { contacts: batch } });
     }
   }
 
-  private mapContacts(contacts: Array<Partial<Contact>>): ContactEventData[] {
+  private async mapContacts(
+    contacts: Array<Partial<Contact>>,
+  ): Promise<ContactEventData[]> {
+    // WhatsApp often states the LID/PN twin on a contact; keep it in the
+    // socket's own store so later events can be canonicalised offline.
+    await this.storeLidMappings(
+      contacts.flatMap((contact) => {
+        if (typeof contact.id !== "string" || contact.id === "") return [];
+        const id = normalizeUserJid(contact.id);
+        const pn =
+          pnJidFromPhone(contact.phoneNumber) ??
+          (id.endsWith("@s.whatsapp.net") ? id : null);
+        const lid = isLidJid(id)
+          ? id
+          : typeof contact.lid === "string" && isLidJid(contact.lid)
+            ? normalizeUserJid(contact.lid)
+            : null;
+        return lid === null || pn === null ? [] : [{ lid, pn }];
+      }),
+    );
+
+    const lidIds = contacts
+      .map((contact) => contact.id)
+      .filter(
+        (id): id is string => typeof id === "string" && isLidJid(id),
+      );
+    const pns = await this.pnsForLids(lidIds);
+
     const events: ContactEventData[] = [];
     for (const contact of contacts) {
-      const data = contactEvent(contact);
+      const lid =
+        typeof contact.id === "string" && isLidJid(contact.id)
+          ? normalizeUserJid(contact.id)
+          : null;
+      const data = contactEvent(
+        contact,
+        lid === null ? null : (pns.get(lid) ?? null),
+      );
       if (data === null) continue;
       // A group or channel is a chat, not a person. A history sync lists every
       // conversation under `contacts`, so without this filter a group subject
@@ -1789,15 +1829,20 @@ class BaileysSession implements WhatsAppSession {
         data.name !== undefined
       ) {
         this.contactNames.set(data.remote_id, data.name);
+        // Keep the LID spelling resolvable too: a message may still arrive
+        // under the LID before its mapping is known.
+        if (data.lid_remote_id !== undefined) {
+          this.contactNames.set(data.lid_remote_id, data.name);
+        }
       }
       events.push(data);
     }
     return events;
   }
 
-  private handleChats(chats: Array<Partial<Chat>>): void {
+  private async handleChats(chats: Array<Partial<Chat>>): Promise<void> {
     for (const chat of chats) {
-      const data = this.chatEventFromConversation(chat);
+      const data = await this.chatEventFromConversation(chat);
       if (data !== null) this.emit({ type: "chat", data });
     }
   }
@@ -1931,14 +1976,14 @@ class BaileysSession implements WhatsAppSession {
     contacts: Contact[];
     messages: WAMessage[];
   }): Promise<void> {
-    const contacts = this.mapContacts(history.contacts ?? []);
+    const contacts = await this.mapContacts(history.contacts ?? []);
     for (const batch of chunk(contacts, 100)) {
       this.emit({ type: "contacts", data: { contacts: batch } });
     }
 
     const chats: ChatEventData[] = [];
     for (const conversation of history.chats ?? []) {
-      const data = this.chatEventFromConversation(conversation);
+      const data = await this.chatEventFromConversation(conversation);
       if (data === null) continue;
       chats.push(data);
       this.emit({ type: "chat", data });
@@ -1975,7 +2020,9 @@ class BaileysSession implements WhatsAppSession {
         for (const message of history.messages ?? []) {
           try {
             this.cacheMessage(message);
-            const chatId = canonicalChatIdForKey(message.key);
+            const { remoteId: chatId } = await this.resolveChatForKey(
+              message.key,
+            );
             if (chatId === "") continue;
             if (isStatusBroadcast(chatId)) continue;
             const content = normalizeMessageContent(message.message);
@@ -2014,7 +2061,9 @@ class BaileysSession implements WhatsAppSession {
     message: WAMessage,
     options: { historical: boolean; forceMedia?: boolean },
   ): Promise<MessageEventData | null> {
-    const chatId = canonicalChatIdForKey(message.key);
+    const { remoteId: chatId, lidRemoteId } = await this.resolveChatForKey(
+      message.key,
+    );
     const messageId = message.key.id;
     if (chatId === "" || messageId === undefined || messageId === null) {
       return null;
@@ -2216,6 +2265,7 @@ class BaileysSession implements WhatsAppSession {
     const chat = this.chatRef(
       chatId,
       message.key.fromMe === true ? null : (message.pushName ?? null),
+      lidRemoteId,
     );
 
     const messageTimestampMs = timestampToMs(message.messageTimestamp);
@@ -2279,10 +2329,15 @@ class BaileysSession implements WhatsAppSession {
     return ballots;
   }
 
-  private chatRef(chatId: string, pushName: string | null): {
+  private chatRef(
+    chatId: string,
+    pushName: string | null,
+    lidRemoteId?: string,
+  ): {
     remote_id: string;
     title: string;
     kind: "direct" | "group" | "channel" | "unknown";
+    lid_remote_id?: string;
   } {
     const kind = chatKindFromJid(chatId);
     let title: string | undefined;
@@ -2302,6 +2357,7 @@ class BaileysSession implements WhatsAppSession {
       remote_id: chatId,
       title: title === undefined || title === "" ? chatTitleFallback(chatId, kind) : title,
       kind,
+      ...(lidRemoteId === undefined ? {} : { lid_remote_id: lidRemoteId }),
     };
   }
 
@@ -2370,10 +2426,12 @@ class BaileysSession implements WhatsAppSession {
       });
   }
 
-  private chatEventFromConversation(chat: Partial<Chat>): ChatEventData | null {
+  private async chatEventFromConversation(
+    chat: Partial<Chat>,
+  ): Promise<ChatEventData | null> {
     const rawId = chat.id;
     if (rawId === undefined || rawId === null || rawId === "") return null;
-    const id = canonicalChatId(rawId);
+    const { remoteId: id, lidRemoteId } = await this.resolveChat(rawId);
     if (id === "") return null;
     const name = chat.name ?? undefined;
     if (name !== undefined && name !== "") this.chatTitles.set(id, name);
@@ -2393,6 +2451,7 @@ class BaileysSession implements WhatsAppSession {
       remote_id: id,
       title,
       kind,
+      ...(lidRemoteId === undefined ? {} : { lid_remote_id: lidRemoteId }),
       ...(typeof chat.unreadCount === "number"
         ? { unread_count: chat.unreadCount }
         : {}),
@@ -2406,6 +2465,135 @@ class BaileysSession implements WhatsAppSession {
   /* ----------------------------------------------------------------------- */
   /* Helpers                                                                 */
   /* ----------------------------------------------------------------------- */
+
+  /** Our own identity, both forms, straight from the socket (no lookup). */
+  private selfIdentity(): SelfIdentity | null {
+    const user = this.sock?.user;
+    if (user === undefined) return null;
+    return {
+      lid: typeof user.lid === "string" && user.lid !== "" ? user.lid : null,
+      pn: typeof user.id === "string" && user.id !== "" ? user.id : null,
+    };
+  }
+
+  private lidMapping(): WASocket["signalRepository"]["lidMapping"] | null {
+    return this.sock?.signalRepository?.lidMapping ?? null;
+  }
+
+  /**
+   * LID → PN lookups against the socket's own store.
+   *
+   * `getPNForLID` never hits the network (unlike `getLIDForPN`, which does a
+   * USync round-trip on a miss), so it is safe per message. A failure is a
+   * miss, never an error: the event must still be emitted under its LID.
+   */
+  private lidResolver(): LidResolver {
+    return async (lid) => {
+      const mapping = this.lidMapping();
+      if (mapping === null) return null;
+      try {
+        return await mapping.getPNForLID(lid);
+      } catch (error) {
+        this.logger.debug(
+          { lid, error: safeErrorMessage(error) },
+          "LID mapping lookup failed",
+        );
+        return null;
+      }
+    };
+  }
+
+  private async resolveChat(
+    jid: string,
+    alt?: string | null,
+  ): Promise<ResolvedChatId> {
+    return resolveChatId(jid, alt, this.lidResolver(), this.selfIdentity());
+  }
+
+  private async resolveChatForKey(key: WAMessageKey): Promise<ResolvedChatId> {
+    return resolveChatIdForKey(key, this.lidResolver(), this.selfIdentity());
+  }
+
+  /** Write LID↔PN pairs Baileys already told us into its persistent store. */
+  private async storeLidMappings(
+    pairs: Array<{ lid: string; pn: string }>,
+  ): Promise<void> {
+    const mapping = this.lidMapping();
+    if (mapping === null || pairs.length === 0) return;
+    const seen = new Set<string>();
+    const valid: Array<{ lid: string; pn: string }> = [];
+    for (const pair of pairs) {
+      const lid = lidLookupJid(pair.lid);
+      const pn = normalizeUserJid(pair.pn);
+      if (!lid.endsWith("@lid") || !pn.endsWith("@s.whatsapp.net")) continue;
+      const key = `${lid}|${pn}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      valid.push({ lid, pn });
+    }
+    if (valid.length === 0) return;
+    try {
+      await mapping.storeLIDPNMappings(valid);
+    } catch (error) {
+      this.logger.debug(
+        { count: valid.length, error: safeErrorMessage(error) },
+        "could not persist LID mappings",
+      );
+    }
+  }
+
+  /**
+   * Resolve a batch of LIDs from the store (cache → persisted keys, no
+   * network). Returns normalized LID → normalized PN.
+   */
+  private async pnsForLids(lids: string[]): Promise<Map<string, string>> {
+    const result = new Map<string, string>();
+    const mapping = this.lidMapping();
+    if (mapping === null) return result;
+    const unique = [
+      ...new Set(
+        lids.filter((lid) => isLidJid(lid)).map((lid) => normalizeUserJid(lid)),
+      ),
+    ];
+    if (unique.length === 0) return result;
+    try {
+      const pairs = await mapping.getPNsForLIDs(unique.map(lidLookupJid));
+      for (const pair of pairs ?? []) {
+        const lid = normalizeUserJid(pair.lid);
+        const pn = normalizeUserJid(pair.pn);
+        if (!isLidJid(lid) || !pn.endsWith("@s.whatsapp.net")) continue;
+        result.set(lid, pn);
+      }
+    } catch (error) {
+      this.logger.debug(
+        { count: unique.length, error: safeErrorMessage(error) },
+        "batch LID lookup failed",
+      );
+    }
+    return result;
+  }
+
+  /**
+   * On connect: make sure our own LID↔PN pair is stored and warm the mapping
+   * cache for the LIDs this session already knows about. Nothing here invents
+   * a mapping; unknown LIDs stay unknown.
+   */
+  private async seedLidMappings(): Promise<void> {
+    const user = this.sock?.user;
+    if (user === undefined) return;
+    if (
+      typeof user.lid === "string" &&
+      user.lid !== "" &&
+      typeof user.id === "string" &&
+      user.id !== ""
+    ) {
+      await this.storeLidMappings([{ lid: user.lid, pn: user.id }]);
+    }
+    await this.pnsForLids([
+      ...this.chatTitles.keys(),
+      ...this.contactNames.keys(),
+    ]);
+  }
 
   private setStatus(next: {
     state: WhatsAppStatus["state"];

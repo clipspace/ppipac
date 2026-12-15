@@ -1,15 +1,15 @@
 import { useEffect, useState } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, TextInput, View } from "react-native";
 
 import type { ChatSource, PollCreate } from "@/lib/types";
 import {
   POLL_EXPIRY_CHOICES,
   expiryIso,
-  sourceLabel,
   validatePollDraft,
   type PollExpiryChoice,
 } from "@/lib/beta";
-import { colors, layout } from "@/lib/theme";
+import { pollComposerPresentation } from "@/lib/poll-composer";
+import { colors, fonts, layout } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { Button, IconButton, TextButton } from "./ui/button";
 import { Field } from "./ui/field";
@@ -21,7 +21,8 @@ import { Sheet } from "./ui/sheet";
 interface PollComposerProps {
   visible: boolean;
   source: ChatSource;
-  native: boolean;
+  /** Server-resolved: a poll created here goes to the network as a native poll. */
+  nativePolls: boolean;
   onClose: () => void;
   onSubmit: (poll: PollCreate) => Promise<void>;
 }
@@ -29,7 +30,7 @@ interface PollComposerProps {
 export function PollComposer({
   visible,
   source,
-  native,
+  nativePolls,
   onClose,
   onSubmit,
 }: PollComposerProps) {
@@ -38,6 +39,7 @@ export function PollComposer({
   const [multiple, setMultiple] = useState(false);
   const [anonymous, setAnonymous] = useState(false);
   const [expiry, setExpiry] = useState<PollExpiryChoice>("none");
+  const [focusOption, setFocusOption] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -48,9 +50,30 @@ export function PollComposer({
     setMultiple(false);
     setAnonymous(false);
     setExpiry("none");
+    setFocusOption(null);
     setBusy(false);
     setError(null);
   }, [visible]);
+
+  // The server decides native vs local (including the single-account fallback
+  // for legacy chats); the sheet only mirrors that decision.
+  const view = pollComposerPresentation(nativePolls, source);
+
+  function updateOption(index: number, value: string) {
+    setOptions((current) =>
+      current.map((item, itemIndex) => (itemIndex === index ? value : item)),
+    );
+  }
+
+  function addOption() {
+    setFocusOption(options.length);
+    setOptions((current) => [...current, ""]);
+  }
+
+  function removeOption(index: number) {
+    setOptions((current) => current.filter((_, itemIndex) => itemIndex !== index));
+    setFocusOption(null);
+  }
 
   async function submit() {
     const validated = validatePollDraft({
@@ -83,20 +106,28 @@ export function PollComposer({
   }
 
   return (
-    <Sheet visible={visible} onClose={onClose} maxHeightRatio={0.9}>
+    <Sheet
+      visible={visible}
+      onClose={onClose}
+      maxHeightRatio={0.9}
+      footer={
+        <Button variant="signal" onPress={() => void submit()} loading={busy}>
+          Create poll
+        </Button>
+      }
+    >
       <View style={styles.content}>
         <View style={styles.header}>
           <View style={styles.headerBody}>
             <AppText variant="section">New poll</AppText>
-            <AppText variant="micro">
-              {native ? "Native poll on " : "Local ppipac poll on "}
-              {sourceLabel(source)}
-            </AppText>
+            <AppText variant="micro">{view.subtitle}</AppText>
           </View>
           <TextButton onPress={onClose} color={colors.moss}>
             Cancel
           </TextButton>
         </View>
+
+        {error ? <Notice tone="danger">{error}</Notice> : null}
         <Rule />
 
         <Field
@@ -106,44 +137,25 @@ export function PollComposer({
           placeholder="What should the group decide?"
           maxLength={500}
           multiline
+          autoFocus
           editable={!busy}
         />
 
         <View style={styles.options}>
           <AppText variant="label">Options · 2 to 10</AppText>
           {options.map((option, index) => (
-            <View key={index} style={styles.optionRow}>
-              <Field
-                label={`Option ${index + 1}`}
-                value={option}
-                onChangeText={(value) =>
-                  setOptions((current) =>
-                    current.map((item, itemIndex) => (itemIndex === index ? value : item)),
-                  )
-                }
-                placeholder={index === 0 ? "First option" : "Another option"}
-                maxLength={200}
-                editable={!busy}
-                style={styles.optionField}
-              />
-              {options.length > 2 ? (
-                <IconButton
-                  icon="close"
-                  label={`Remove option ${index + 1}`}
-                  size={15}
-                  color={colors.moss}
-                  onPress={() =>
-                    setOptions((current) => current.filter((_, itemIndex) => itemIndex !== index))
-                  }
-                />
-              ) : null}
-            </View>
+            <OptionRow
+              key={index}
+              index={index}
+              value={option}
+              onChangeText={(value) => updateOption(index, value)}
+              onRemove={options.length > 2 ? () => removeOption(index) : undefined}
+              autoFocus={focusOption === index}
+              editable={!busy}
+            />
           ))}
           {options.length < 10 ? (
-            <TextButton
-              onPress={() => setOptions((current) => [...current, ""])}
-              color={colors.moss}
-            >
+            <TextButton onPress={addOption} color={colors.moss}>
               Add option
             </TextButton>
           ) : null}
@@ -156,55 +168,105 @@ export function PollComposer({
           value={multiple}
           onChange={setMultiple}
         />
-        <Toggle
-          label="Anonymous · hide who voted"
-          value={anonymous}
-          onChange={setAnonymous}
-        />
+        {view.showAudienceOptions ? (
+          <>
+            <Toggle
+              label="Anonymous · hide who voted"
+              value={anonymous}
+              onChange={setAnonymous}
+            />
 
-        <View style={styles.expiry}>
-          <AppText variant="label">Closes</AppText>
-          <View style={styles.expiryChoices}>
-            {POLL_EXPIRY_CHOICES.map((choice) => {
-              const active = expiry === choice.value;
-              return (
-                <Pressable
-                  key={choice.value}
-                  onPress={() => setExpiry(choice.value)}
-                  accessibilityRole="radio"
-                  accessibilityState={{ checked: active }}
-                  accessibilityLabel={choice.label}
-                  style={({ pressed }) => [
-                    styles.expiryChip,
-                    active ? styles.expiryChipActive : null,
-                    pressed ? { opacity: 0.7 } : null,
-                  ]}
-                >
-                  <AppText
-                    variant="micro"
-                    color={active ? colors.paper : colors.ink}
-                  >
-                    {choice.label}
-                  </AppText>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
+            <View style={styles.expiry}>
+              <AppText variant="label">Closes</AppText>
+              <View style={styles.expiryChoices}>
+                {POLL_EXPIRY_CHOICES.map((choice) => {
+                  const active = expiry === choice.value;
+                  return (
+                    <Pressable
+                      key={choice.value}
+                      onPress={() => setExpiry(choice.value)}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: active }}
+                      accessibilityLabel={choice.label}
+                      style={({ pressed }) => [
+                        styles.expiryChip,
+                        active ? styles.expiryChipActive : null,
+                        pressed ? { opacity: 0.7 } : null,
+                      ]}
+                    >
+                      <AppText
+                        variant="micro"
+                        color={active ? colors.paper : colors.ink}
+                      >
+                        {choice.label}
+                      </AppText>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          </>
+        ) : null}
 
         <AppText variant="micro" color={colors.moss}>
-          {native
-            ? "The poll is created on the network. Votes happen there; a bot cannot vote on your behalf."
-            : "Votes are stored in ppipac. The bridge posts a readable summary to the chat, and results stay editable here."}
+          {view.note}
         </AppText>
-
-        {error ? <Notice tone="danger">{error}</Notice> : null}
-
-        <Button variant="signal" onPress={() => void submit()} loading={busy}>
-          Create poll
-        </Button>
       </View>
     </Sheet>
+  );
+}
+
+function OptionRow({
+  index,
+  value,
+  onChangeText,
+  onRemove,
+  autoFocus,
+  editable,
+}: {
+  index: number;
+  value: string;
+  onChangeText: (value: string) => void;
+  onRemove?: () => void;
+  autoFocus: boolean;
+  editable: boolean;
+}) {
+  const [focused, setFocused] = useState(false);
+  return (
+    <View style={styles.optionRow}>
+      <AppText variant="label" style={styles.optionIndex}>
+        {index + 1}.
+      </AppText>
+      <TextInput
+        value={value}
+        onChangeText={onChangeText}
+        placeholder={index === 0 ? "First option" : "Another option"}
+        placeholderTextColor={colors.moss}
+        selectionColor={colors.signal}
+        maxLength={200}
+        editable={editable}
+        autoFocus={autoFocus}
+        accessibilityLabel={`Option ${index + 1}`}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        style={[
+          styles.optionInput,
+          { borderBottomColor: focused ? colors.signal : colors.edge },
+        ]}
+      />
+      {onRemove ? (
+        <IconButton
+          icon="close"
+          label={`Remove option ${index + 1}`}
+          size={15}
+          color={colors.moss}
+          onPress={onRemove}
+          disabled={!editable}
+        />
+      ) : (
+        <View style={styles.optionAction} />
+      )}
+    </View>
   );
 }
 
@@ -243,9 +305,21 @@ const styles = StyleSheet.create({
     paddingTop: 4,
   },
   headerBody: { flex: 1, gap: 2 },
-  options: { gap: 8 },
-  optionRow: { flexDirection: "row", alignItems: "flex-end", gap: 4 },
-  optionField: { flex: 1 },
+  options: { gap: 4 },
+  optionRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  optionIndex: { width: 20, textAlign: "right" },
+  optionInput: {
+    flex: 1,
+    minHeight: layout.touch,
+    borderBottomWidth: 1,
+    paddingVertical: 10,
+    paddingHorizontal: 0,
+    color: colors.ink,
+    fontFamily: fonts.ui,
+    fontSize: 16,
+    lineHeight: 22,
+  },
+  optionAction: { width: layout.touch, height: layout.touch },
   toggle: {
     flexDirection: "row",
     alignItems: "center",

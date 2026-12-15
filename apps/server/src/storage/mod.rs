@@ -240,6 +240,16 @@ const MESSAGES_SCHEMA: &[&str] = &[
         at INTEGER NOT NULL,
         UNIQUE(rule_id, message_id)
     )",
+    // LID → phone-JID redirects. No FK to `chats` on purpose: the alias names a
+    // JID, so it survives a chat delete/recreate and keeps late LID traffic
+    // (receipts, reactions, replies) attached to the merged chat.
+    "CREATE TABLE IF NOT EXISTS chat_aliases (
+        remote_id TEXT NOT NULL,
+        canonical_remote_id TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'whatsapp',
+        account_id TEXT,
+        created_at INTEGER NOT NULL
+    )",
 ];
 
 /// Indexes are created after [`migrate_messages_schema`] because older
@@ -256,6 +266,8 @@ const MESSAGES_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_chats_source_account ON chats(source, account_id)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_chats_account_remote \
         ON chats(COALESCE(account_id, ''), remote_id) WHERE remote_id IS NOT NULL",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_aliases_account_remote \
+        ON chat_aliases(COALESCE(account_id, ''), remote_id)",
     "CREATE INDEX IF NOT EXISTS idx_messages_source_account ON messages(source, account_id)",
     "CREATE INDEX IF NOT EXISTS idx_messages_starred ON messages(starred) WHERE starred = 1",
     "CREATE INDEX IF NOT EXISTS idx_media_viewed_at ON media(viewed_at)",
@@ -792,7 +804,7 @@ impl UserStorage {
         };
 
         let pool = open_messages_pool(&paths.messages_db()).await?;
-        Ok(Self {
+        let storage = Self {
             user_id: user.id,
             username: user.username.clone(),
             mode: user.storage_mode,
@@ -800,7 +812,33 @@ impl UserStorage {
             pool,
             media_dir: paths.media_dir(),
             paths,
-        })
+        };
+        // Phase-0 LID merge for the pairs proven in docs/LID-MERGE-PLAN.md.
+        // It takes a consistent backup first, is idempotent, and a failed pair
+        // rolls back alone instead of blocking the account from opening.
+        match storage.merge_known_lid_pairs().await {
+            Ok(report) if report.merged > 0 || !report.failed.is_empty() => {
+                let value = serde_json::json!({
+                    "at": now_ms(),
+                    "merged": report.merged,
+                    "skipped": report.skipped,
+                    "failed": report.failed,
+                    "backup": report
+                        .backup
+                        .as_ref()
+                        .map(|path| path.to_string_lossy().into_owned()),
+                });
+                if let Err(error) = storage
+                    .set_setting("lid_merge_last", &value.to_string())
+                    .await
+                {
+                    tracing::warn!(error = %error, "could not record LID merge outcome");
+                }
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(error = %error, "LID merge on open failed"),
+        }
+        Ok(storage)
     }
 
     #[must_use]
@@ -3652,6 +3690,643 @@ impl UserStorage {
             account_id,
         })
     }
+
+    /* --------------------------------------------------------------------- */
+    /* LID ↔ PN merge                                                        */
+    /* --------------------------------------------------------------------- */
+
+    /// The canonical `remote_id` a LID alias points at, when the merge (or a
+    /// live bridge event) already recorded one.
+    pub async fn canonical_remote_id(
+        &self,
+        remote_id: &str,
+        account_id: Option<Uuid>,
+    ) -> Result<Option<String>, AppError> {
+        let row = sqlx::query(
+            "SELECT canonical_remote_id FROM chat_aliases \
+             WHERE COALESCE(account_id, '') = COALESCE(?, '') AND remote_id = ?",
+        )
+        .bind(account_id.map(|id| id.to_string()))
+        .bind(remote_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|row| row.try_get("canonical_remote_id"))
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    /// Remember that `remote_id` is a LID spelling of `canonical_remote_id`.
+    ///
+    /// Only a LID may be aliased and only a phone JID may be its target, so a
+    /// bad mapping can never create a loop. Returns whether a row was written.
+    pub async fn upsert_chat_alias(
+        &self,
+        remote_id: &str,
+        canonical_remote_id: &str,
+        account_id: Option<Uuid>,
+    ) -> Result<bool, AppError> {
+        if remote_id == canonical_remote_id
+            || !is_lid_remote(remote_id)
+            || !canonical_remote_id.ends_with("@s.whatsapp.net")
+        {
+            return Ok(false);
+        }
+        let account = account_id.map(|id| id.to_string());
+        let updated = sqlx::query(
+            "UPDATE chat_aliases SET canonical_remote_id = ? \
+             WHERE COALESCE(account_id, '') = COALESCE(?, '') AND remote_id = ?",
+        )
+        .bind(canonical_remote_id)
+        .bind(account.as_deref())
+        .bind(remote_id)
+        .execute(&self.pool)
+        .await?;
+        if updated.rows_affected() > 0 {
+            return Ok(true);
+        }
+        let inserted = sqlx::query(
+            "INSERT INTO chat_aliases \
+             (remote_id, canonical_remote_id, source, account_id, created_at) \
+             VALUES (?, ?, 'whatsapp', ?, ?)",
+        )
+        .bind(remote_id)
+        .bind(canonical_remote_id)
+        .bind(account.as_deref())
+        .bind(now_ms())
+        .execute(&self.pool)
+        .await;
+        match inserted {
+            Ok(_) => Ok(true),
+            // A concurrent event wrote the same alias first: same outcome.
+            Err(error) if is_unique_violation(&error) => Ok(true),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Merge one LID chat into its phone-number chat.
+    ///
+    /// One transaction for the whole pair: duplicates are merged field by
+    /// field, stranded messages are moved (never deleted), the counts are
+    /// verified before the alias chat row is dropped, and the LID is recorded
+    /// in `chat_aliases`. Running it a second time is a no-op (`Ok(false)`).
+    #[allow(clippy::too_many_lines)]
+    pub async fn merge_lid_chat(
+        &self,
+        alias_remote: &str,
+        canon_remote: &str,
+        account_id: Option<Uuid>,
+    ) -> Result<bool, AppError> {
+        if alias_remote == canon_remote {
+            return Ok(false);
+        }
+        let account = account_id.map(|id| id.to_string());
+        let mut tx = self.pool.begin().await?;
+
+        // A missing alias chat is the second run of an already-merged pair.
+        let Some(alias) = load_merge_chat(&mut tx, alias_remote, account.as_deref()).await? else {
+            return Ok(false);
+        };
+        // Never delete the only copy: without a target, leave the LID alone.
+        let Some(canon) = load_merge_chat(&mut tx, canon_remote, account.as_deref()).await? else {
+            return Ok(false);
+        };
+        let alias_is_lid = alias.remote_id.as_deref().is_some_and(is_lid_remote);
+        let canon_is_pn = canon
+            .remote_id
+            .as_deref()
+            .is_some_and(|id| id.ends_with("@s.whatsapp.net"));
+        if alias.id == canon.id
+            || !alias_is_lid
+            || !canon_is_pn
+            || alias.kind != ChatKind::Direct
+            || canon.kind != ChatKind::Direct
+        {
+            return Ok(false);
+        }
+        let already: Option<String> = sqlx::query_scalar(
+            "SELECT canonical_remote_id FROM chat_aliases \
+             WHERE COALESCE(account_id, '') = COALESCE(?, '') AND remote_id = ?",
+        )
+        .bind(account.as_deref())
+        .bind(alias_remote)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if already.is_some() {
+            return Ok(false);
+        }
+
+        let alias_messages = load_merge_messages(&mut tx, alias.id).await?;
+        let canon_messages = load_merge_messages(&mut tx, canon.id).await?;
+        let canon_before = canon_messages.len();
+        let canon_by_remote: HashMap<String, usize> = canon_messages
+            .iter()
+            .enumerate()
+            .filter_map(|(index, message)| message.remote_id.as_ref().map(|id| (id.clone(), index)))
+            .collect();
+
+        // 1. Union the mutable state of messages that exist under both chats.
+        let mut duplicates = 0_usize;
+        for message in &alias_messages {
+            let Some(remote) = message.remote_id.as_deref() else {
+                continue;
+            };
+            let Some(&canon_index) = canon_by_remote.get(remote) else {
+                continue;
+            };
+            duplicates += 1;
+            self.merge_duplicate_message(&mut tx, &canon_messages[canon_index], message)
+                .await?;
+        }
+
+        // 2. Move every alias message with no twin. NULL remote ids move too:
+        // SQLite's UNIQUE(chat_id, remote_id) treats NULLs as distinct.
+        let stranded = alias_messages.len() - duplicates;
+        let moved = sqlx::query(
+            "UPDATE messages SET chat_id = ? WHERE chat_id = ? AND NOT EXISTS (\
+               SELECT 1 FROM messages c WHERE c.chat_id = ? AND c.remote_id IS NOT NULL \
+                 AND c.remote_id = messages.remote_id)",
+        )
+        .bind(canon.id.to_string())
+        .bind(alias.id.to_string())
+        .bind(canon.id.to_string())
+        .execute(&mut *tx)
+        .await?;
+        let moved_count = usize::try_from(moved.rows_affected())
+            .map_err(|_| AppError::internal("message count overflow"))?;
+        if moved_count != stranded {
+            return Err(AppError::internal(
+                "LID merge moved an unexpected number of messages",
+            ));
+        }
+
+        // 3. Only duplicates are left. Verify before deleting the chat row:
+        // `messages.chat_id` is ON DELETE CASCADE.
+        sqlx::query("DELETE FROM messages WHERE chat_id = ?")
+            .bind(alias.id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        let alias_left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE chat_id = ?")
+            .bind(alias.id.to_string())
+            .fetch_one(&mut *tx)
+            .await?;
+        let canon_after: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE chat_id = ?")
+                .bind(canon.id.to_string())
+                .fetch_one(&mut *tx)
+                .await?;
+        let expected = i64::try_from(canon_before + stranded)
+            .map_err(|_| AppError::internal("message count overflow"))?;
+        if alias_left != 0 || canon_after != expected {
+            return Err(AppError::internal(format_args!(
+                "LID merge verification failed: alias left {alias_left}, \
+                 canonical {canon_after} != {expected}"
+            )));
+        }
+
+        // 4. Fold the chat row: booleans OR, timestamps take the later value,
+        // unread is the sum clamped to the incoming messages that remain.
+        let incoming: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM messages WHERE chat_id = ? AND direction = 'incoming'",
+        )
+        .bind(canon.id.to_string())
+        .fetch_one(&mut *tx)
+        .await?;
+        let unread = (canon.unread_count.max(0) + alias.unread_count.max(0)).min(incoming);
+        let title = preserve_known_title(
+            &canon.title,
+            Some(&alias.title),
+            canon.remote_id.as_deref(),
+            canon.kind,
+        );
+        let labels = merge_labels(&canon.labels, &alias.labels)?;
+        let muted_until = max_optional(canon.muted_until, alias.muted_until);
+        let snoozed_until = max_optional(canon.snoozed_until, alias.snoozed_until);
+        let last_message_at = max_optional(canon.last_message_at, alias.last_message_at);
+        let avatar_url = canon
+            .avatar_url
+            .clone()
+            .or_else(|| alias.avatar_url.clone());
+        let draft = canon.draft.clone().or_else(|| alias.draft.clone());
+        let now = now_ms();
+
+        sqlx::query(
+            "UPDATE chats SET unread_count = ?, archived = ?, muted = ?, muted_until = ?, \
+             pinned = ?, snoozed_until = ?, last_message_at = ?, avatar_url = ?, draft = ?, \
+             labels = ?, title = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(unread)
+        .bind(canon.archived.max(alias.archived))
+        .bind(canon.muted.max(alias.muted))
+        .bind(muted_until)
+        .bind(canon.pinned.max(alias.pinned))
+        .bind(snoozed_until)
+        .bind(last_message_at)
+        .bind(avatar_url.as_deref())
+        .bind(draft.as_deref())
+        .bind(&labels)
+        .bind(&title)
+        .bind(now)
+        .bind(canon.id.to_string())
+        .execute(&mut *tx)
+        .await?;
+
+        // 5. Leave the redirect and drop the alias row.
+        let updated = sqlx::query(
+            "UPDATE chat_aliases SET canonical_remote_id = ? \
+             WHERE COALESCE(account_id, '') = COALESCE(?, '') AND remote_id = ?",
+        )
+        .bind(canon_remote)
+        .bind(account.as_deref())
+        .bind(alias_remote)
+        .execute(&mut *tx)
+        .await?;
+        if updated.rows_affected() == 0 {
+            sqlx::query(
+                "INSERT INTO chat_aliases \
+                 (remote_id, canonical_remote_id, source, account_id, created_at) \
+                 VALUES (?, ?, 'whatsapp', ?, ?)",
+            )
+            .bind(alias_remote)
+            .bind(canon_remote)
+            .bind(account.as_deref())
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query("DELETE FROM chats WHERE id = ?")
+            .bind(alias.id.to_string())
+            .execute(&mut *tx)
+            .await?;
+
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// Merge duplicates of one pair: status union, reactions union, poll votes
+    /// union, starred OR, tombstones kept, rule audit rows carried over.
+    async fn merge_duplicate_message(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        canon: &MergeMessage,
+        alias: &MergeMessage,
+    ) -> Result<(), AppError> {
+        let status = furthest_status(&canon.status, &alias.status);
+        let reactions = merged_reactions(&canon.reactions, &alias.reactions);
+        let (poll_json, poll_enc) = match self.merged_poll(canon, alias)? {
+            Some((json, enc)) => (Some(json), enc),
+            None => (canon.poll_json.clone(), canon.poll_enc),
+        };
+        let starred = canon.starred.max(alias.starred);
+        let (deleted_at, deleted_reason) =
+            if canon.deleted_at.is_none() && alias.deleted_at.is_some() {
+                (alias.deleted_at, alias.deleted_reason.clone())
+            } else {
+                (canon.deleted_at, canon.deleted_reason.clone())
+            };
+        let edited_at = canon.edited_at.or(alias.edited_at);
+
+        sqlx::query(
+            "UPDATE messages SET status = ?, reactions = ?, poll_json = ?, poll_enc = ?, \
+             starred = ?, deleted_at = ?, deleted_reason = ?, edited_at = ?, updated_at = ? \
+             WHERE id = ?",
+        )
+        .bind(status)
+        .bind(reactions)
+        .bind(poll_json.as_deref())
+        .bind(poll_enc)
+        .bind(starred)
+        .bind(deleted_at)
+        .bind(deleted_reason.as_deref())
+        .bind(edited_at)
+        .bind(now_ms())
+        .bind(canon.id.to_string())
+        .execute(&mut **tx)
+        .await?;
+
+        // `rule_runs.message_id` is ON DELETE CASCADE: without this copy the
+        // audit row of a rule that fired on the LID copy would vanish.
+        let runs = sqlx::query(
+            "SELECT rule_id, matched, actions, error_code, at \
+             FROM rule_runs WHERE message_id = ?",
+        )
+        .bind(alias.id.to_string())
+        .fetch_all(&mut **tx)
+        .await?;
+        for run in runs {
+            sqlx::query(
+                "INSERT OR IGNORE INTO rule_runs \
+                 (id, rule_id, message_id, matched, actions, error_code, at) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(run.try_get::<String, _>("rule_id")?)
+            .bind(canon.id.to_string())
+            .bind(run.try_get::<i64, _>("matched")?)
+            .bind(run.try_get::<String, _>("actions")?)
+            .bind(run.try_get::<Option<String>, _>("error_code")?)
+            .bind(run.try_get::<i64, _>("at")?)
+            .execute(&mut **tx)
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Union two copies of a poll. Votes merge per voter (newer `at` wins),
+    /// totals take the larger count per option, partial stays partial if
+    /// either copy could have missed a ballot. Re-encrypted for `canon`'s id
+    /// because the AAD names the message.
+    fn merged_poll(
+        &self,
+        canon: &MergeMessage,
+        alias: &MergeMessage,
+    ) -> Result<Option<(String, i64)>, AppError> {
+        if alias.poll_json.is_none() {
+            return Ok(None);
+        }
+        let canon_json = self.decrypt_text(
+            "message.poll",
+            canon.id,
+            canon.poll_json.clone(),
+            canon.poll_enc,
+        )?;
+        let alias_json = self.decrypt_text(
+            "message.poll",
+            alias.id,
+            alias.poll_json.clone(),
+            alias.poll_enc,
+        )?;
+        let Some(alias_json) = alias_json else {
+            return Ok(None);
+        };
+        let Ok(other) = serde_json::from_str::<Poll>(&alias_json) else {
+            return Ok(None);
+        };
+        let canon_poll = canon_json
+            .as_deref()
+            .and_then(|value| serde_json::from_str::<Poll>(value).ok());
+        let has_canon = canon_poll.is_some();
+        let mut merged = canon_poll.unwrap_or_else(|| other.clone());
+        if has_canon {
+            for vote in other.votes {
+                match merged
+                    .votes
+                    .iter_mut()
+                    .find(|existing| existing.voter_id == vote.voter_id)
+                {
+                    Some(existing) => {
+                        if vote.at > existing.at {
+                            *existing = vote;
+                        }
+                    }
+                    None => merged.votes.push(vote),
+                }
+            }
+            for total in other.totals {
+                match merged
+                    .totals
+                    .iter_mut()
+                    .find(|existing| existing.option_id == total.option_id)
+                {
+                    Some(existing) => existing.count = existing.count.max(total.count),
+                    None => merged.totals.push(total),
+                }
+            }
+            merged.counts_partial = merged.counts_partial || other.counts_partial;
+        }
+        merged.recompute_totals();
+        let serialized = serde_json::to_string(&merged)
+            .map_err(|error| AppError::internal(format_args!("invalid poll JSON: {error}")))?;
+        let (value, enc) = self.encrypt_text("message.poll", canon.id, Some(&serialized))?;
+        Ok(value.map(|value| (value, enc)))
+    }
+
+    async fn backup_messages_db(&self) -> Result<PathBuf, AppError> {
+        let path = self.paths.messages_db();
+        let backup = path.with_file_name(format!("messages.db.bak-{}", now_ms()));
+        // `VACUUM INTO` is SQLite's online backup: it reads through this
+        // connection (so it sees the WAL) and writes one consistent file.
+        sqlx::query("VACUUM INTO ?")
+            .bind(backup.to_string_lossy().to_string())
+            .execute(&self.pool)
+            .await?;
+        harden_sqlite_permissions(&backup);
+        Ok(backup)
+    }
+
+    /// Backup first, then merge every pair whose LID chat exists. One failure
+    /// rolls back that pair only and is reported, never retried blindly.
+    pub async fn merge_lid_pairs(
+        &self,
+        pairs: &[(&str, &str)],
+    ) -> Result<LidMergeReport, AppError> {
+        let mut pending: Vec<(&str, &str)> = Vec::new();
+        for (alias, canon) in pairs {
+            if self
+                .get_chat_by_remote_id_scoped(alias, None)
+                .await?
+                .is_some()
+            {
+                pending.push((*alias, *canon));
+            }
+        }
+        let mut report = LidMergeReport::default();
+        if pending.is_empty() {
+            return Ok(report);
+        }
+        report.backup = Some(self.backup_messages_db().await?);
+        for (alias, canon) in pending {
+            match self.merge_lid_chat(alias, canon, None).await {
+                Ok(true) => report.merged += 1,
+                Ok(false) => report.skipped += 1,
+                Err(error) => report.failed.push(format!("{alias}: {error}")),
+            }
+        }
+        Ok(report)
+    }
+
+    pub async fn merge_known_lid_pairs(&self) -> Result<LidMergeReport, AppError> {
+        self.merge_lid_pairs(KNOWN_LID_PAIRS).await
+    }
+}
+
+/// The ten LID ↔ PN pairs proven from the deployment snapshot
+/// (`docs/LID-MERGE-PLAN.md` §1.2). Title matching is how the evidence was
+/// collected, never a rule the merge may apply, so this stays an explicit
+/// allow-list; anything discovered later goes through `chat_aliases`.
+pub const KNOWN_LID_PAIRS: &[(&str, &str)] = &[
+    ("247570538430587@lid", "420774470878@s.whatsapp.net"),
+    ("28183659290703@lid", "420735232768@s.whatsapp.net"),
+    ("82536487207026@lid", "420732938001@s.whatsapp.net"),
+    ("60730988560527@lid", "420777604766@s.whatsapp.net"),
+    ("125413296730353@lid", "420602051566@s.whatsapp.net"),
+    ("171794598252683@lid", "420603808310@s.whatsapp.net"),
+    ("88076978274335@lid", "420730147739@s.whatsapp.net"),
+    ("193368118288582@lid", "420731686411@s.whatsapp.net"),
+    ("193479770689581@lid", "420770647411@s.whatsapp.net"),
+    ("781835067549@lid", "420792266256@s.whatsapp.net"),
+];
+
+/// Outcome of a batch merge (`merge_lid_pairs`).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct LidMergeReport {
+    /// The consistent copy taken before any write, when a pair was pending.
+    pub backup: Option<PathBuf>,
+    pub merged: usize,
+    pub skipped: usize,
+    pub failed: Vec<String>,
+}
+
+fn is_lid_remote(remote_id: &str) -> bool {
+    remote_id.ends_with("@lid") || remote_id.ends_with("@hosted.lid")
+}
+
+/// One chat row as the merge reads it.
+struct MergeChat {
+    id: Uuid,
+    remote_id: Option<String>,
+    title: String,
+    kind: ChatKind,
+    avatar_url: Option<String>,
+    last_message_at: Option<i64>,
+    unread_count: i64,
+    archived: i64,
+    muted: i64,
+    muted_until: Option<i64>,
+    pinned: i64,
+    labels: String,
+    draft: Option<String>,
+    snoozed_until: Option<i64>,
+}
+
+impl MergeChat {
+    fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, AppError> {
+        let id: String = row.try_get("id")?;
+        let kind: String = row.try_get("kind")?;
+        Ok(Self {
+            id: Uuid::parse_str(&id)
+                .map_err(|error| AppError::internal(format_args!("invalid chat id: {error}")))?,
+            remote_id: row.try_get("remote_id")?,
+            title: row.try_get("title")?,
+            kind: ChatKind::parse(&kind).ok_or_else(|| AppError::internal("invalid chat kind"))?,
+            avatar_url: row.try_get("avatar_url")?,
+            last_message_at: row.try_get("last_message_at")?,
+            unread_count: row.try_get("unread_count")?,
+            archived: row.try_get("archived")?,
+            muted: row.try_get("muted")?,
+            muted_until: row.try_get("muted_until")?,
+            pinned: row.try_get("pinned")?,
+            labels: row.try_get("labels")?,
+            draft: row.try_get("draft")?,
+            snoozed_until: row.try_get("snoozed_until")?,
+        })
+    }
+}
+
+/// The mutable message state the merge unions. Everything else on the row
+/// (text, media, timestamp, direction, kind) is never touched.
+struct MergeMessage {
+    id: Uuid,
+    remote_id: Option<String>,
+    status: String,
+    reactions: String,
+    poll_json: Option<String>,
+    poll_enc: i64,
+    starred: i64,
+    deleted_at: Option<i64>,
+    deleted_reason: Option<String>,
+    edited_at: Option<i64>,
+}
+
+impl MergeMessage {
+    fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, AppError> {
+        let id: String = row.try_get("id")?;
+        Ok(Self {
+            id: Uuid::parse_str(&id)
+                .map_err(|error| AppError::internal(format_args!("invalid message id: {error}")))?,
+            remote_id: row.try_get("remote_id")?,
+            status: row.try_get("status")?,
+            reactions: row.try_get("reactions")?,
+            poll_json: row.try_get("poll_json")?,
+            poll_enc: row.try_get("poll_enc")?,
+            starred: row.try_get("starred")?,
+            deleted_at: row.try_get("deleted_at")?,
+            deleted_reason: row.try_get("deleted_reason")?,
+            edited_at: row.try_get("edited_at")?,
+        })
+    }
+}
+
+async fn load_merge_chat(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    remote_id: &str,
+    account: Option<&str>,
+) -> Result<Option<MergeChat>, AppError> {
+    let row = sqlx::query(
+        "SELECT id, remote_id, title, kind, avatar_url, last_message_at, unread_count, \
+         archived, muted, muted_until, pinned, labels, draft, snoozed_until \
+         FROM chats WHERE remote_id = ? AND COALESCE(account_id, '') = COALESCE(?, '')",
+    )
+    .bind(remote_id)
+    .bind(account)
+    .fetch_optional(&mut **tx)
+    .await?;
+    row.as_ref().map(MergeChat::from_row).transpose()
+}
+
+async fn load_merge_messages(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    chat_id: Uuid,
+) -> Result<Vec<MergeMessage>, AppError> {
+    let rows = sqlx::query(
+        "SELECT id, remote_id, status, reactions, poll_json, poll_enc, starred, \
+         deleted_at, deleted_reason, edited_at FROM messages WHERE chat_id = ?",
+    )
+    .bind(chat_id.to_string())
+    .fetch_all(&mut **tx)
+    .await?;
+    rows.iter().map(MergeMessage::from_row).collect()
+}
+
+/// Furthest delivery state wins: a merge must never roll ticks backwards.
+fn furthest_status(canon: &str, alias: &str) -> String {
+    let rank = |value: &str| DeliveryStatus::parse(value).map_or(-1, DeliveryStatus::rank);
+    if rank(alias) > rank(canon) {
+        alias.to_owned()
+    } else {
+        canon.to_owned()
+    }
+}
+
+/// Union reactions by sender, keeping the newer timestamp per sender.
+fn merged_reactions(canon: &str, alias: &str) -> String {
+    let alias_reactions: Vec<Reaction> = serde_json::from_str(alias).unwrap_or_default();
+    if alias_reactions.is_empty() {
+        return canon.to_owned();
+    }
+    let mut all: Vec<Reaction> = serde_json::from_str(canon).unwrap_or_default();
+    all.extend(alias_reactions);
+    serde_json::to_string(&normalize_reactions(all)).unwrap_or_else(|_| canon.to_owned())
+}
+
+/// Set union of two labels arrays, canonical order first.
+fn merge_labels(canon: &str, alias: &str) -> Result<String, AppError> {
+    let mut labels: Vec<String> = serde_json::from_str(canon).unwrap_or_default();
+    let other: Vec<String> = serde_json::from_str(alias).unwrap_or_default();
+    for label in other {
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    serde_json::to_string(&labels)
+        .map_err(|error| AppError::internal(format_args!("invalid labels: {error}")))
+}
+
+/// Later of two optional timestamps; a missing side never wins over a value.
+fn max_optional(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 fn contact_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Contact, AppError> {
@@ -4228,7 +4903,7 @@ mod tests {
     }
 
     use crate::crypto;
-    use crate::models::{now, NewChat, NewContact, NewMedia, NewMessage, UserRole};
+    use crate::models::{now, NewChat, NewContact, NewMedia, NewMessage, PollOption, UserRole};
     use chrono::TimeZone;
 
     fn test_user(mode: StorageMode, username: &str) -> User {
@@ -5080,5 +5755,476 @@ mod tests {
             row.try_get::<String, _>("name")
                 .is_ok_and(|name| name == "updated_at")
         }));
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* LID ↔ PN merge                                                      */
+    /* ------------------------------------------------------------------ */
+
+    fn message_with(chat_id: Uuid, remote_id: &str, text: &str, timestamp_ms: i64) -> NewMessage {
+        NewMessage {
+            remote_id: Some(remote_id.to_owned()),
+            ..new_message(chat_id, text, timestamp_ms)
+        }
+    }
+
+    fn poll_with_votes(votes: &[(&str, &str, i64)]) -> Poll {
+        Poll {
+            id: Uuid::nil(),
+            question: "Which?".to_owned(),
+            options: vec![
+                PollOption {
+                    id: "a".to_owned(),
+                    text: "A".to_owned(),
+                },
+                PollOption {
+                    id: "b".to_owned(),
+                    text: "B".to_owned(),
+                },
+            ],
+            multiple: false,
+            anonymous: false,
+            expires_at: None,
+            closed: false,
+            native: false,
+            counts_partial: false,
+            votes: votes
+                .iter()
+                .map(|(voter, option, at)| PollVote {
+                    option_id: (*option).to_owned(),
+                    voter_id: (*voter).to_owned(),
+                    voter_name: None,
+                    at: from_ms(*at),
+                })
+                .collect(),
+            totals: Vec::new(),
+        }
+    }
+
+    async fn set_reactions(storage: &UserStorage, id: Uuid, reactions: &[Reaction]) {
+        sqlx::query("UPDATE messages SET reactions = ? WHERE id = ?")
+            .bind(serde_json::to_string(reactions).expect("reactions"))
+            .bind(id.to_string())
+            .execute(storage.pool())
+            .await
+            .expect("reactions");
+    }
+
+    async fn count_messages(storage: &UserStorage, chat_id: Uuid) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE chat_id = ?")
+            .bind(chat_id.to_string())
+            .fetch_one(storage.pool())
+            .await
+            .expect("count")
+    }
+
+    #[tokio::test]
+    async fn merge_lid_chat_moves_stranded_and_dedupes_by_remote_id() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let lid = make_chat(&storage, "123@lid", "Peer").await;
+        let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
+
+        let shared = storage
+            .insert_message(message_with(pn.id, "wa-shared", "hello", 1_000))
+            .await
+            .expect("canonical copy");
+        storage
+            .insert_message(message_with(lid.id, "wa-shared", "hello", 1_000))
+            .await
+            .expect("duplicate");
+        storage
+            .insert_message(message_with(lid.id, "wa-only-lid", "stranded", 2_000))
+            .await
+            .expect("stranded");
+
+        assert!(storage
+            .merge_lid_chat("123@lid", "420123@s.whatsapp.net", None)
+            .await
+            .expect("merge"));
+
+        assert!(storage.get_chat(lid.id).await.expect("chat").is_none());
+        let kept = storage
+            .find_message_by_remote_id(pn.id, "wa-shared")
+            .await
+            .expect("shared")
+            .expect("kept");
+        assert_eq!(kept.id, shared.id, "the canonical copy survives");
+        assert!(storage
+            .find_message_by_remote_id(pn.id, "wa-only-lid")
+            .await
+            .expect("stranded")
+            .is_some());
+        assert_eq!(count_messages(&storage, pn.id).await, 2);
+    }
+
+    #[tokio::test]
+    async fn merge_lid_chat_is_idempotent() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let lid = make_chat(&storage, "123@lid", "Peer").await;
+        let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
+        storage
+            .insert_message(message_with(lid.id, "wa-1", "one", 1_000))
+            .await
+            .expect("message");
+
+        assert!(storage
+            .merge_lid_chat("123@lid", "420123@s.whatsapp.net", None)
+            .await
+            .expect("first"));
+        // Second run: the alias chat is gone, so nothing is written.
+        assert!(!storage
+            .merge_lid_chat("123@lid", "420123@s.whatsapp.net", None)
+            .await
+            .expect("second"));
+
+        assert_eq!(count_messages(&storage, pn.id).await, 1);
+        let chats: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chats")
+            .fetch_one(storage.pool())
+            .await
+            .expect("chats");
+        assert_eq!(chats, 1);
+        let aliases: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chat_aliases")
+            .fetch_one(storage.pool())
+            .await
+            .expect("aliases");
+        assert_eq!(aliases, 1);
+    }
+
+    #[tokio::test]
+    async fn merge_lid_chat_leaves_a_lid_only_chat_alone() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let lid = make_chat(&storage, "123@lid", "Lonely").await;
+        storage
+            .insert_message(message_with(lid.id, "wa-1", "one", 1_000))
+            .await
+            .expect("message");
+
+        // No PN counterpart exists: never delete the only row.
+        assert!(!storage
+            .merge_lid_chat("123@lid", "420999@s.whatsapp.net", None)
+            .await
+            .expect("merge"));
+
+        assert!(storage.get_chat(lid.id).await.expect("chat").is_some());
+        assert_eq!(count_messages(&storage, lid.id).await, 1);
+        assert_eq!(
+            storage
+                .canonical_remote_id("123@lid", None)
+                .await
+                .expect("alias"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn merge_lid_chat_clamps_unread_to_incoming_messages() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let lid = make_chat(&storage, "123@lid", "Peer").await;
+        let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
+        for index in 0..4 {
+            storage
+                .insert_message(message_with(
+                    pn.id,
+                    &format!("wa-{index}"),
+                    "hi",
+                    1_000 + index,
+                ))
+                .await
+                .expect("message");
+        }
+        // Stale counters: 2 + 3 = 5, but only 4 incoming messages exist.
+        sqlx::query("UPDATE chats SET unread_count = 2 WHERE id = ?")
+            .bind(pn.id.to_string())
+            .execute(storage.pool())
+            .await
+            .expect("canonical unread");
+        sqlx::query("UPDATE chats SET unread_count = 3 WHERE id = ?")
+            .bind(lid.id.to_string())
+            .execute(storage.pool())
+            .await
+            .expect("alias unread");
+
+        storage
+            .merge_lid_chat("123@lid", "420123@s.whatsapp.net", None)
+            .await
+            .expect("merge");
+
+        let chat = storage.get_chat(pn.id).await.expect("chat").expect("some");
+        assert_eq!(chat.unread_count, 4);
+    }
+
+    #[tokio::test]
+    async fn merge_lid_chat_unions_flags_and_takes_later_mutes() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let lid = make_chat(&storage, "123@lid", "Peer").await;
+        let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
+        storage
+            .update_chat_meta(pn.id, None, None, None, None, Some(true), None, None)
+            .await
+            .expect("pin canonical");
+        storage
+            .update_chat_meta(lid.id, None, None, Some(true), Some(true), None, None, None)
+            .await
+            .expect("archive and mute alias");
+        storage
+            .set_chat_muted_until(pn.id, Some(from_ms(1_000)))
+            .await
+            .expect("earlier mute");
+        storage
+            .set_chat_muted_until(lid.id, Some(from_ms(2_000)))
+            .await
+            .expect("later mute");
+
+        storage
+            .merge_lid_chat("123@lid", "420123@s.whatsapp.net", None)
+            .await
+            .expect("merge");
+
+        let chat = storage.get_chat(pn.id).await.expect("chat").expect("some");
+        assert!(chat.archived);
+        assert!(chat.muted);
+        assert!(chat.pinned);
+        assert_eq!(chat.muted_until, Some(from_ms(2_000)));
+    }
+
+    #[tokio::test]
+    async fn merge_lid_chat_keeps_the_real_name() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        make_chat(&storage, "123@lid", "+193479770689581").await;
+        let pn = make_chat(&storage, "420123@s.whatsapp.net", "nevi").await;
+        storage
+            .merge_lid_chat("123@lid", "420123@s.whatsapp.net", None)
+            .await
+            .expect("merge");
+        let chat = storage.get_chat(pn.id).await.expect("chat").expect("some");
+        assert_eq!(chat.title, "nevi");
+
+        // And the other way round: the phone-like title never wins.
+        make_chat(&storage, "456@lid", "real name").await;
+        let pn = make_chat(&storage, "420456@s.whatsapp.net", "+420456").await;
+        storage
+            .merge_lid_chat("456@lid", "420456@s.whatsapp.net", None)
+            .await
+            .expect("merge");
+        let chat = storage.get_chat(pn.id).await.expect("chat").expect("some");
+        assert_eq!(chat.title, "real name");
+    }
+
+    #[tokio::test]
+    async fn merge_lid_chat_moves_messages_without_a_remote_id() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let lid = make_chat(&storage, "123@lid", "Peer").await;
+        let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
+        storage
+            .insert_message(NewMessage {
+                remote_id: None,
+                ..new_message(pn.id, "canonical null", 1_000)
+            })
+            .await
+            .expect("canonical null");
+        for timestamp in [2_000, 3_000] {
+            storage
+                .insert_message(NewMessage {
+                    remote_id: None,
+                    ..new_message(lid.id, "alias null", timestamp)
+                })
+                .await
+                .expect("alias null");
+        }
+
+        storage
+            .merge_lid_chat("123@lid", "420123@s.whatsapp.net", None)
+            .await
+            .expect("merge");
+
+        assert_eq!(count_messages(&storage, pn.id).await, 3);
+    }
+
+    #[tokio::test]
+    async fn merge_lid_chat_unions_status_reactions_and_poll_votes() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let lid = make_chat(&storage, "123@lid", "Peer").await;
+        let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
+
+        let canon = storage
+            .insert_message(NewMessage {
+                remote_id: Some("wa-shared".to_owned()),
+                status: DeliveryStatus::Delivered,
+                poll: Some(poll_with_votes(&[("alice", "a", 1_000)])),
+                ..new_message(pn.id, "same", 1_000)
+            })
+            .await
+            .expect("canonical");
+        let alias = storage
+            .insert_message(NewMessage {
+                remote_id: Some("wa-shared".to_owned()),
+                status: DeliveryStatus::Read,
+                poll: Some(poll_with_votes(&[
+                    ("alice", "b", 9_000),
+                    ("bob", "b", 2_000),
+                ])),
+                ..new_message(lid.id, "same", 1_000)
+            })
+            .await
+            .expect("alias");
+
+        set_reactions(
+            &storage,
+            canon.id,
+            &[Reaction {
+                emoji: "👍".to_owned(),
+                sender_id: "alice".to_owned(),
+                timestamp: "2026-12-10T10:00:00Z".to_owned(),
+            }],
+        )
+        .await;
+        set_reactions(
+            &storage,
+            alias.id,
+            &[
+                Reaction {
+                    emoji: "❤️".to_owned(),
+                    sender_id: "bob".to_owned(),
+                    timestamp: "2026-12-10T11:00:00Z".to_owned(),
+                },
+                Reaction {
+                    emoji: "😂".to_owned(),
+                    sender_id: "alice".to_owned(),
+                    timestamp: "2026-12-11T10:00:00Z".to_owned(),
+                },
+            ],
+        )
+        .await;
+
+        storage
+            .merge_lid_chat("123@lid", "420123@s.whatsapp.net", None)
+            .await
+            .expect("merge");
+
+        let merged = storage
+            .get_message(canon.id)
+            .await
+            .expect("message")
+            .expect("some");
+        assert_eq!(merged.status, DeliveryStatus::Read, "furthest tick wins");
+        assert_eq!(merged.reactions.len(), 2);
+        assert!(merged
+            .reactions
+            .iter()
+            .any(|reaction| reaction.sender_id == "alice" && reaction.emoji == "😂"));
+        assert!(merged
+            .reactions
+            .iter()
+            .any(|reaction| reaction.sender_id == "bob"));
+        let poll = merged.poll.expect("poll");
+        assert!(poll.votes.iter().any(|vote| vote.voter_id == "bob"));
+        let alice = poll
+            .votes
+            .iter()
+            .find(|vote| vote.voter_id == "alice")
+            .expect("alice");
+        assert_eq!(alice.option_id, "b", "the newer ballot wins");
+    }
+
+    #[tokio::test]
+    async fn merge_lid_chat_reads_encrypted_poll_votes() {
+        let (_dir, _manager, _user, _key, storage) = encrypted_storage().await;
+        let lid = make_chat(&storage, "123@lid", "Peer").await;
+        let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
+        let canon = storage
+            .insert_message(NewMessage {
+                remote_id: Some("wa-shared".to_owned()),
+                poll: Some(poll_with_votes(&[("alice", "a", 1_000)])),
+                ..new_message(pn.id, "same", 1_000)
+            })
+            .await
+            .expect("canonical");
+        storage
+            .insert_message(NewMessage {
+                remote_id: Some("wa-shared".to_owned()),
+                poll: Some(poll_with_votes(&[("bob", "b", 2_000)])),
+                ..new_message(lid.id, "same", 1_000)
+            })
+            .await
+            .expect("alias");
+
+        storage
+            .merge_lid_chat("123@lid", "420123@s.whatsapp.net", None)
+            .await
+            .expect("merge");
+
+        let merged = storage
+            .get_message(canon.id)
+            .await
+            .expect("message")
+            .expect("some");
+        let poll = merged.poll.expect("poll");
+        assert!(poll.votes.iter().any(|vote| vote.voter_id == "alice"));
+        assert!(poll.votes.iter().any(|vote| vote.voter_id == "bob"));
+    }
+
+    #[tokio::test]
+    async fn merge_lid_pairs_takes_one_backup_and_skips_the_second_run() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let lid = make_chat(&storage, "123@lid", "Peer").await;
+        make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
+        storage
+            .insert_message(message_with(lid.id, "wa-1", "one", 1_000))
+            .await
+            .expect("message");
+
+        let report = storage
+            .merge_lid_pairs(&[("123@lid", "420123@s.whatsapp.net")])
+            .await
+            .expect("merge");
+        assert_eq!(report.merged, 1);
+        let backup = report.backup.expect("backup");
+        assert!(backup.exists());
+        assert!(backup
+            .file_name()
+            .expect("name")
+            .to_string_lossy()
+            .starts_with("messages.db.bak-"));
+
+        // Nothing pending any more: no second backup, no writes.
+        let report = storage
+            .merge_lid_pairs(&[("123@lid", "420123@s.whatsapp.net")])
+            .await
+            .expect("second");
+        assert_eq!(report.merged, 0);
+        assert!(report.backup.is_none());
+    }
+
+    #[tokio::test]
+    async fn chat_aliases_only_point_from_a_lid_to_a_phone_jid() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        assert!(storage
+            .upsert_chat_alias("123@lid", "420123@s.whatsapp.net", None)
+            .await
+            .expect("alias"));
+        assert_eq!(
+            storage
+                .canonical_remote_id("123@lid", None)
+                .await
+                .expect("lookup")
+                .as_deref(),
+            Some("420123@s.whatsapp.net")
+        );
+        // A LID target (or a non-LID source) is refused: no alias loops.
+        assert!(!storage
+            .upsert_chat_alias("456@lid", "789@lid", None)
+            .await
+            .expect("refused"));
+        assert!(!storage
+            .upsert_chat_alias("420123@s.whatsapp.net", "456@lid", None)
+            .await
+            .expect("refused"));
+        assert_eq!(
+            storage
+                .canonical_remote_id("456@lid", None)
+                .await
+                .expect("lookup"),
+            None
+        );
     }
 }

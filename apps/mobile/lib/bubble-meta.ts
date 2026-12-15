@@ -73,3 +73,131 @@ export function metaFitsOnLastLine({
   const free = containerWidth - lastLineWidth;
   return free >= metaWidth + gap;
 }
+
+/* -------------------------------------------------------------------------- */
+/* Media box                                                                   */
+/* -------------------------------------------------------------------------- */
+
+/** `message-row.tsx` pads every row by this much on each side. */
+export const MESSAGE_ROW_INSET = 12;
+/** Group incoming rows reserve 28 pt for the avatar plus an 8 pt gap. */
+export const GROUP_GUTTER = 36;
+/** The bubble leaves 4 pt on each side around media. */
+export const MEDIA_BUBBLE_PADDING = 4;
+/** One tall photo may not fill the whole thread. */
+export const MEDIA_MAX_WIDTH = 340;
+export const MEDIA_MIN_HEIGHT = 120;
+export const MEDIA_MAX_HEIGHT = 340;
+
+/**
+ * Width available to media inside the bubble, from the same numbers the row
+ * itself lays out with: the 12 pt row inset, the mode's max-width share and the
+ * group avatar gutter. The old hard-coded `(screenWidth - 24) * 0.82 - 8` was
+ * wider than WhatsApp's 79 % column, so `bubbleMedia` clipped the right edge.
+ */
+export function mediaBoxWidth(
+  screenWidth: number,
+  maxWidthPct: number,
+  groupGutter = 0,
+): number {
+  if (!Number.isFinite(screenWidth) || !Number.isFinite(maxWidthPct)) return 0;
+  const rowWidth = Math.max(0, screenWidth - MESSAGE_ROW_INSET * 2);
+  const column = Math.max(0, rowWidth - Math.max(0, groupGutter));
+  const cap = (column * Math.max(0, maxWidthPct)) / 100;
+  return Math.max(
+    0,
+    Math.min(MEDIA_MAX_WIDTH, Math.floor(cap) - MEDIA_BUBBLE_PADDING * 2),
+  );
+}
+
+export interface MediaBox {
+  width: number;
+  height: number;
+}
+
+/**
+ * Fit an image ratio inside the media box without cropping it: cap the height
+ * first, then let the width shrink to keep the ratio. Clamping both sides
+ * independently (the old code) turned a tall screenshot into a centre-cropped
+ * 268×340 frame.
+ */
+export function fitMediaBox(width: number, ratio: number): MediaBox {
+  if (!Number.isFinite(width) || width <= 0) {
+    return { width: 0, height: MEDIA_MIN_HEIGHT };
+  }
+  const safeRatio = Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
+  const height = Math.max(
+    MEDIA_MIN_HEIGHT,
+    Math.min(MEDIA_MAX_HEIGHT, Math.round(width / safeRatio)),
+  );
+  return {
+    width: Math.max(0, Math.min(width, Math.round(height * safeRatio))),
+    height,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Measure cache                                                               */
+/* -------------------------------------------------------------------------- */
+
+/** The measured bubble geometry one message keeps across a list recycle. */
+export interface CachedBubbleMeasure {
+  lastLine: { count: number; width: number; x: number } | null;
+  textBoxWidth: number;
+  metaWidth: number;
+  /** Latched: a bubble with a single text line widens for the time. */
+  timeJoinsLine: boolean;
+}
+
+export interface MeasureCache {
+  get(messageId: string): CachedBubbleMeasure | undefined;
+  set(messageId: string, measure: CachedBubbleMeasure): void;
+  size(): number;
+}
+
+/**
+ * A tiny LRU keyed by message id. FlashList recycles cells, so without it a
+ * row that scrolls back into view starts stacked and jumps inline again; with
+ * it the first render already has the numbers from the last visit. Entries
+ * carry their own `textBoxWidth`, and the caller drops one measured at another
+ * width.
+ */
+export function createMeasureCache(limit = 60): MeasureCache {
+  const max = Math.max(1, Math.floor(limit));
+  const entries = new Map<string, CachedBubbleMeasure>();
+  return {
+    get(messageId) {
+      const hit = entries.get(messageId);
+      if (!hit) return undefined;
+      // Touch: the most recently read entry is the last to be evicted.
+      entries.delete(messageId);
+      entries.set(messageId, hit);
+      return hit;
+    },
+    set(messageId, measure) {
+      entries.delete(messageId);
+      entries.set(messageId, measure);
+      while (entries.size > max) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) break;
+        entries.delete(oldest);
+      }
+    },
+    size() {
+      return entries.size;
+    },
+  };
+}
+
+/**
+ * Right padding a single-line bubble reserves once the time joins its line, so
+ * the text is laid out against the final width in one pass instead of
+ * re-wrapping after the meta mounts.
+ */
+export function metaReserve(
+  measure: Pick<CachedBubbleMeasure, "timeJoinsLine" | "metaWidth">,
+  gutter: number,
+): number {
+  if (!measure.timeJoinsLine || measure.metaWidth <= 0) return 0;
+  return measure.metaWidth + Math.max(0, gutter);
+}
