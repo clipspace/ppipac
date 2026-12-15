@@ -4,6 +4,8 @@ import { Pressable, StyleSheet, View } from "react-native";
 import { Image } from "expo-image";
 
 import { api } from "@/lib/api";
+import { avatarRadius } from "@/lib/appearance-choices";
+import { useAvatarShape } from "@/lib/appearance-extras";
 import { colorForKey, initials } from "@/lib/format";
 import { colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
@@ -35,6 +37,8 @@ function Avatar({
   enlarge?: boolean;
 }) {
   const viewer = useAvatarViewer();
+  /** Circle / rounded / square, live from Appearance; circle by default. */
+  const shape = useAvatarShape();
   const circleRef = useRef<ViewHandle>(null);
   const [failed, setFailed] = useState(
     () => !enabled || knownMissing.has(cacheKey),
@@ -57,7 +61,13 @@ function Avatar({
   const openPhoto = useCallback(() => {
     if (!viewer) return;
     const node = circleRef.current;
-    const show = (rect?: AvatarRect) => viewer.show({ uri, title, rect });
+    const show = (rect?: AvatarRect) =>
+      viewer.show({
+        uri,
+        title,
+        rect,
+        radius: avatarRadius(shape, size),
+      });
     if (!node) {
       show();
       return;
@@ -68,14 +78,19 @@ function Avatar({
       if (width > 0 && height > 0) show({ x, y, width, height });
       else show();
     });
-  }, [title, uri, viewer]);
+  }, [shape, size, title, uri, viewer]);
 
   const photo = (
     <View
       ref={circleRef}
       style={[
         styles.wrap,
-        { width: size, height: size, borderRadius: size / 2, backgroundColor },
+        {
+          width: size,
+          height: size,
+          borderRadius: avatarRadius(shape, size),
+          backgroundColor,
+        },
       ]}
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"

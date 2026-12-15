@@ -403,6 +403,37 @@ pub struct ValidSession {
     pub token_hash: [u8; 32],
 }
 
+/// Why an unlock attempt failed.
+///
+/// Only [`Self::reason`] is ever logged: the submitted DEK, the stored
+/// verifier, and anything derived from them must stay out of the logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnlockFailure {
+    RateLimited,
+    BadBase64,
+    WrongLength,
+    NotEncrypted,
+    VaultReadFailed,
+    InvalidStoredVerifier,
+    VerifierMismatch,
+    InvalidUserPath,
+}
+
+impl UnlockFailure {
+    const fn reason(self) -> &'static str {
+        match self {
+            Self::RateLimited => "rate_limited",
+            Self::BadBase64 => "bad_base64",
+            Self::WrongLength => "wrong_length",
+            Self::NotEncrypted => "not_encrypted",
+            Self::VaultReadFailed => "vault_read_failed",
+            Self::InvalidStoredVerifier => "invalid_stored_verifier",
+            Self::VerifierMismatch => "verifier_mismatch",
+            Self::InvalidUserPath => "invalid_user_path",
+        }
+    }
+}
+
 pub struct AuthService {
     db: Arc<Database>,
     config: Config,
@@ -667,6 +698,7 @@ impl AuthService {
 
     pub async fn login(&self, input: LoginInput) -> Result<LoginResponse, AppError> {
         if !self.limiter.check(&format!("login:{}", input.username)) {
+            tracing::warn!(status = 429, reason = "rate_limited", "login failed");
             return Err(AppError::too_many_requests(
                 "too many attempts; try again in a minute",
             ));
@@ -674,15 +706,25 @@ impl AuthService {
 
         let Some((user, password_hash)) = self.db.find_user_credentials(&input.username).await?
         else {
+            tracing::warn!(status = 401, reason = "unknown_user", "login failed");
             return Err(AppError::unauthorized("invalid username or password"));
         };
         if !verify_password(&input.password, &password_hash) {
+            tracing::warn!(status = 401, reason = "bad_password", user = %user.username, "login failed");
             return Err(AppError::unauthorized("invalid username or password"));
         }
 
         let paths = UserPaths::new(&self.config.data_dir, &user.username)
             .map_err(|error| AppError::internal(format_args!("invalid user path: {error}")))?;
-        let vault = storage::read_vault(&paths)?;
+        let vault = storage::read_vault(&paths).map_err(|error| {
+            tracing::warn!(
+                status = error.status().as_u16(),
+                reason = "vault_read_failed",
+                user = %user.username,
+                "login failed"
+            );
+            error
+        })?;
 
         let (token, token_hash) = create_token();
         let now = now();
@@ -781,34 +823,85 @@ impl AuthService {
     }
 
     pub fn unlock(&self, user: &User, dek_b64: &str) -> Result<(), AppError> {
+        match self.unlock_key(user, dek_b64) {
+            Ok(()) => {
+                tracing::info!(user = %user.username, "vault unlocked");
+                Ok(())
+            }
+            Err((failure, error)) => {
+                tracing::warn!(
+                    status = error.status().as_u16(),
+                    reason = failure.reason(),
+                    user = %user.username,
+                    "vault unlock failed"
+                );
+                Err(error)
+            }
+        }
+    }
+
+    /// The unlock checks, split from [`Self::unlock`] so every failure carries
+    /// a static reason for the log line. Never returns key material in the
+    /// reason.
+    fn unlock_key(&self, user: &User, dek_b64: &str) -> Result<(), (UnlockFailure, AppError)> {
         if !self.limiter.check(&format!("unlock:{}", user.id)) {
-            return Err(AppError::too_many_requests(
-                "too many unlock attempts; try again in a minute",
+            return Err((
+                UnlockFailure::RateLimited,
+                AppError::too_many_requests("too many unlock attempts; try again in a minute"),
             ));
         }
 
-        let bytes = crypto::b64_decode(dek_b64)
-            .map_err(|_| AppError::bad_request("dek_b64 is not valid base64"))?;
+        let bytes = crypto::b64_decode(dek_b64).map_err(|_| {
+            (
+                UnlockFailure::BadBase64,
+                AppError::bad_request("dek_b64 is not valid base64"),
+            )
+        })?;
         if bytes.len() != crypto::KEY_LEN {
-            return Err(AppError::bad_request("DEK must be exactly 32 bytes"));
+            return Err((
+                UnlockFailure::WrongLength,
+                AppError::bad_request("DEK must be exactly 32 bytes"),
+            ));
         }
-        let key = UserKey::from_slice(&bytes)
-            .map_err(|_| AppError::bad_request("DEK must be exactly 32 bytes"))?;
+        let key = UserKey::from_slice(&bytes).map_err(|_| {
+            (
+                UnlockFailure::WrongLength,
+                AppError::bad_request("DEK must be exactly 32 bytes"),
+            )
+        })?;
 
-        let paths = UserPaths::new(&self.config.data_dir, &user.username)
-            .map_err(|error| AppError::internal(format_args!("invalid user path: {error}")))?;
-        let vault = storage::read_vault(&paths)?;
+        let paths = UserPaths::new(&self.config.data_dir, &user.username).map_err(|error| {
+            (
+                UnlockFailure::InvalidUserPath,
+                AppError::internal(format_args!("invalid user path: {error}")),
+            )
+        })?;
+        let vault =
+            storage::read_vault(&paths).map_err(|error| (UnlockFailure::VaultReadFailed, error))?;
         let Vault::Encrypted { verifier_b64, .. } = vault else {
-            return Err(AppError::bad_request("this account is not encrypted"));
+            return Err((
+                UnlockFailure::NotEncrypted,
+                AppError::bad_request("this account is not encrypted"),
+            ));
         };
-        let expected = crypto::b64_decode(&verifier_b64)
-            .map_err(|_| AppError::internal("vault verifier is not valid base64"))?;
+        let expected = crypto::b64_decode(&verifier_b64).map_err(|_| {
+            (
+                UnlockFailure::InvalidStoredVerifier,
+                AppError::internal("vault verifier is not valid base64"),
+            )
+        })?;
         if expected.len() != VERIFIER_LEN {
-            return Err(AppError::internal("vault verifier has the wrong length"));
+            return Err((
+                UnlockFailure::InvalidStoredVerifier,
+                AppError::internal("vault verifier has the wrong length"),
+            ));
         }
         let actual = crypto::verifier(&key, &user.username);
         if !crypto::constant_time_eq(&actual, &expected) {
-            return Err(AppError::unauthorized("wrong PIN"));
+            return Err((
+                UnlockFailure::VerifierMismatch,
+                AppError::unauthorized("wrong PIN"),
+            ));
         }
 
         self.unlocks.unlock(user.id, key);
@@ -1137,9 +1230,18 @@ mod tests {
         assert!(service.session_response(&session).locked);
 
         let wrong = UserKey::generate();
-        assert!(service
+        let error = service
             .unlock(&session.user, &crypto::b64_encode(wrong.as_bytes()))
-            .is_err());
+            .expect_err("a wrong DEK must not unlock");
+        assert_eq!(error.status(), axum::http::StatusCode::UNAUTHORIZED);
+
+        // The log line for this path is `reason=verifier_mismatch`.
+        let (failure, error) = service
+            .unlock_key(&session.user, &crypto::b64_encode(wrong.as_bytes()))
+            .expect_err("a wrong DEK must not unlock");
+        assert_eq!(failure, UnlockFailure::VerifierMismatch);
+        assert_eq!(failure.reason(), "verifier_mismatch");
+        assert_eq!(error.status(), axum::http::StatusCode::UNAUTHORIZED);
 
         service
             .unlock(&session.user, &crypto::b64_encode(key.as_bytes()))

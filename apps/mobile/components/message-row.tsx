@@ -22,6 +22,8 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
+import { emojiOnlyBackground } from "@/lib/appearance-choices";
+import { useChatWallpaper, useEmojiOnlyBackground } from "@/lib/appearance-extras";
 import { ephemeralLabel, groupReactions, mediaUnavailableText, supports } from "@/lib/beta";
 import {
   createMeasureCache,
@@ -243,6 +245,9 @@ export const MessageRow = memo(function MessageRow({
   onToggleReaction,
 }: MessageRowProps) {
   const reduced = useReducedMotion();
+  /** Appearance extras are live: a toggle repaints without a bundle reload. */
+  const emojiOnlyEnabled = useEmojiOnlyBackground();
+  const wallpaper = useChatWallpaper(message.chat_id);
   const outgoing = message.direction === "outgoing";
   const hidden = message.deleted && !message.text && !message.media;
   const canReply = supports(capabilities, "replies") && Boolean(onReply);
@@ -386,6 +391,17 @@ export const MessageRow = memo(function MessageRow({
   // A sticker is not a photo: WhatsApp draws it on the chat background with no
   // bubble, so the row drops the frame entirely.
   const bareSticker = message.kind === "sticker" && hasMedia && !message.text;
+  /**
+   * Beeper and WhatsApp draw an emoji-only message straight on the wall. The
+   * mode's box, padding, radius and max width stay exactly as measured; only
+   * the fill goes, so WhatsApp's 10/6/6 geometry is untouched.
+   */
+  const bareEmoji =
+    !hasMedia &&
+    !showPoll &&
+    !message.deleted &&
+    !message.reply_to &&
+    !emojiOnlyBackground(message.text, emojiOnlyEnabled);
   // History imports deliberately skip media downloads, and a live download can
   // fail. Say so instead of leaving an empty bubble that reads as a grey bar.
   const missingMedia =
@@ -696,6 +712,7 @@ export const MessageRow = memo(function MessageRow({
                 : null,
               hasMedia ? styles.bubbleMedia : null,
               bareSticker ? styles.bubbleSticker : null,
+              bareEmoji ? styles.bubbleEmoji : null,
               // Chips hang over the bottom edge, so the time needs breathing
               // room above them to never share that band.
               reserveChipBand ? styles.bubbleWithReactions : null,
@@ -995,7 +1012,14 @@ export const MessageRow = memo(function MessageRow({
       entering={fresh && !reduced ? FRESH_BUBBLE_ENTRANCE : undefined}
     >
       <GestureDetector gesture={replyGesture} touchAction="pan-y">
-        <View style={styles.swipeContainer}>
+        <View
+          style={[
+            styles.swipeContainer,
+            // A wallpaper image sits behind the whole thread; an opaque row
+            // would hide it. Without one this is the same wall paint as before.
+            wallpaper ? styles.swipeContainerBare : null,
+          ]}
+        >
           {canReply ? (
             <View
               style={[
@@ -1218,6 +1242,8 @@ const styles = StyleSheet.create({
   // keeps the two from ever touching, however narrow the bubble is.
   bubbleWithReactions: { paddingBottom: 16 },
   bubbleMedia: { padding: 4, overflow: "hidden" },
+  // Emoji-only: the mode keeps its box, but the bubble fill is gone.
+  bubbleEmoji: { backgroundColor: "transparent" },
   // Stickers sit directly on the chat background, like WhatsApp.
   bubbleSticker: {
     backgroundColor: "transparent",
@@ -1352,6 +1378,7 @@ const styles = StyleSheet.create({
   },
   systemChipText: { textAlign: "center", color: bubbleTokens.chipText },
   swipeContainer: { backgroundColor: bubbleTokens.wallColor, overflow: "hidden" },
+  swipeContainerBare: { backgroundColor: "transparent" },
   // The cue sits under the bubble, aligned to the side the reply comes from.
   swipeTrack: {
     position: "absolute",

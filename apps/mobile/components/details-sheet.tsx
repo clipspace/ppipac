@@ -16,6 +16,11 @@ import { useCachedData, queryKeys } from "@/lib/query";
 import { useCachedAccounts } from "@/lib/use-beta";
 import { useRealtime } from "@/lib/realtime";
 import { useChatPrefs } from "@/lib/local-prefs";
+import {
+  chooseChatWallpaper,
+  clearChatWallpaper,
+} from "@/lib/appearance-extras";
+import { pickImages } from "@/lib/media";
 import { api } from "@/lib/api";
 import { offlineCopy } from "@/lib/offline";
 import { useOffline } from "@/lib/use-offline";
@@ -98,6 +103,8 @@ export function DetailsSheet({
   const [actionError, setActionError] = useState<string | null>(null);
   /** The member whose contact sheet is open, if any. */
   const [member, setMember] = useState<ChatParticipant | null>(null);
+  const [wallpaperBusy, setWallpaperBusy] = useState(false);
+  const [wallpaperError, setWallpaperError] = useState<string | null>(null);
   const { offline } = useOffline();
 
   useEffect(() => {
@@ -105,7 +112,32 @@ export function DetailsSheet({
     setTab("members");
     setActionError(null);
     setMember(null);
+    setWallpaperError(null);
   }, [chat?.id, open]);
+
+  async function pickWallpaper() {
+    if (!chat || wallpaperBusy) return;
+    setWallpaperBusy(true);
+    setWallpaperError(null);
+    try {
+      const [asset] = await pickImages(1);
+      if (!asset) return;
+      const saved = await chooseChatWallpaper(
+        chat.id,
+        asset,
+        local.wallpaper ?? null,
+      );
+      if (!saved) setWallpaperError("The image could not be saved on this device.");
+    } catch (cause) {
+      setWallpaperError(
+        cause instanceof Error && cause.message
+          ? cause.message
+          : "The image could not be picked.",
+      );
+    } finally {
+      setWallpaperBusy(false);
+    }
+  }
 
   const contact = chat
     ? contacts.find(
@@ -518,6 +550,41 @@ export function DetailsSheet({
                 </View>
               )}
             </View>
+
+            {chat ? (
+              <View style={styles.section}>
+                <AppText variant="label">Wallpaper for this chat</AppText>
+                <AppText variant="meta">
+                  {local.wallpaper
+                    ? "This chat uses its own image."
+                    : "Using the default wallpaper."}
+                </AppText>
+                <View style={styles.inlineWrap}>
+                  <TextButton
+                    onPress={() => void pickWallpaper()}
+                    disabled={wallpaperBusy}
+                    color={colors.moss}
+                  >
+                    {local.wallpaper ? "Change image" : "Choose image"}
+                  </TextButton>
+                  {local.wallpaper ? (
+                    <TextButton
+                      onPress={() =>
+                        void clearChatWallpaper(chat.id, local.wallpaper ?? null)
+                      }
+                      color={colors.moss}
+                    >
+                      Use default
+                    </TextButton>
+                  ) : null}
+                </View>
+                {wallpaperError ? (
+                  <AppText variant="meta" color={colors.danger}>
+                    {wallpaperError}
+                  </AppText>
+                ) : null}
+              </View>
+            ) : null}
 
             <Rule />
             <TextButton

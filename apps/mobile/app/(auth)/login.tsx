@@ -8,8 +8,15 @@ import { AppText } from "@/components/ui/app-text";
 import { Button, TextButton } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
+import { ProgressBar } from "@/components/ui/progress-bar";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
+import {
+  signInErrorDetails,
+  signInStepLabel,
+  signInStepProgress,
+  type SignInStep,
+} from "@/lib/sign-in";
 import { colors } from "@/lib/theme";
 
 export default function LoginScreen() {
@@ -20,6 +27,9 @@ export default function LoginScreen() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [details, setDetails] = useState<string | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [step, setStep] = useState<SignInStep | null>(null);
   const [busy, setBusy] = useState(false);
 
   async function submit() {
@@ -30,8 +40,11 @@ export default function LoginScreen() {
     }
     setBusy(true);
     setError(null);
+    setDetails(null);
+    setDetailsOpen(false);
+    setStep("signing_in");
     try {
-      await auth.signIn(username, password);
+      await auth.signIn(username, password, setStep);
     } catch (cause) {
       if (isApiError(cause) && cause.status === 401) {
         setError(t("auth.badCredentials"));
@@ -44,8 +57,10 @@ export default function LoginScreen() {
             : t("auth.serverNoAnswer"),
         );
       }
+      setDetails(signInErrorDetails(cause));
     } finally {
       setBusy(false);
+      setStep(null);
     }
   }
 
@@ -111,14 +126,33 @@ export default function LoginScreen() {
       />
 
       {error ? <Notice tone="danger">{error}</Notice> : null}
+      {details ? (
+        <View style={styles.details}>
+          <TextButton
+            onPress={() => setDetailsOpen((open) => !open)}
+            color={colors.moss}
+            accessibilityLabel={detailsOpen ? "Hide details" : "Show details"}
+          >
+            {detailsOpen ? "Hide details" : "Details"}
+          </TextButton>
+          {detailsOpen ? (
+            <AppText variant="micro" selectable>
+              {details}
+            </AppText>
+          ) : null}
+        </View>
+      ) : null}
 
       <Button variant="signal" onPress={() => void submit()} loading={busy}>
         {busy ? t("auth.signingIn") : t("auth.signIn")}
       </Button>
       {busy ? (
-        <AppText variant="meta" color={colors.moss}>
-          Checking the password and unlocking the vault…
-        </AppText>
+        <View style={styles.progress}>
+          <AppText variant="meta" color={colors.moss}>
+            {signInStepLabel(step)}
+          </AppText>
+          <ProgressBar value={signInStepProgress(step)} height={3} live />
+        </View>
       ) : null}
     </AuthShell>
   );
@@ -127,4 +161,6 @@ export default function LoginScreen() {
 const styles = StyleSheet.create({
   aside: { gap: 4 },
   inline: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
+  details: { gap: 2, marginTop: -12 },
+  progress: { gap: 6 },
 });

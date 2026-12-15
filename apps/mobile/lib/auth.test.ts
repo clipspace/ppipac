@@ -1,0 +1,184 @@
+/**
+ * Sign-in has to authorize the server unlock with the token it just received.
+ *
+ * `AuthProvider` is a React component, and this repo has no renderer in its
+ * test setup, so the provider is rendered once with `react-dom/server` and the
+ * captured context value is driven from the outside. Effects never run in SSR,
+ * which also keeps `restore()` out of the way. The api module is mocked so the
+ * call order is observable.
+ */
+
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { renderToString } from "react-dom/server";
+
+const state = vi.hoisted(() => ({
+  events: [] as string[],
+  unlockFails: false,
+  token: null as string | null,
+  written: [] as unknown[],
+}));
+
+vi.mock("./api", () => ({
+  api: {
+    login: vi.fn(async () => {
+      state.events.push("login");
+      return {
+        token: "tok-fresh",
+        user: { id: "u1", username: "alice", storage_mode: "encrypted" },
+        vault: { version: 1, mode: "encrypted" },
+      };
+    }),
+    unlock: vi.fn(async () => {
+      state.events.push("unlock");
+      if (state.unlockFails) {
+        throw Object.assign(new Error("the server said no"), {
+          status: 401,
+          code: "unauthorized",
+        });
+      }
+      return { unlocked: true };
+    }),
+    replaceVault: vi.fn(),
+    session: vi.fn(),
+    lock: vi.fn(),
+    logout: vi.fn(),
+  },
+  setApiToken: vi.fn((token: string | null) => {
+    state.events.push(`token:${token ?? "null"}`);
+    state.token = token;
+  }),
+  setApiBaseUrl: vi.fn(),
+  setApiStatusHandlers: vi.fn(),
+}));
+
+vi.mock("./haptics", () => ({ success: vi.fn(), warn: vi.fn() }));
+
+vi.mock("./offline", () => ({
+  isNetworkFailure: () => false,
+  offlineCopy: () => "You're offline.",
+}));
+
+vi.mock("./push", () => ({ unregisterPushToken: vi.fn() }));
+
+vi.mock("./quick-unlock", () => ({
+  MAX_PIN_ATTEMPTS: 5,
+  QuickUnlockError: class QuickUnlockError extends Error {},
+  disableQuickBio: vi.fn(),
+  disableQuickDevice: vi.fn(),
+  disableQuickPin: vi.fn(),
+  enableQuickBio: vi.fn(),
+  enableQuickDevice: vi.fn(),
+  enableQuickPin: vi.fn(),
+  forgetQuickDevice: vi.fn(async () => undefined),
+  openQuickBio: vi.fn(),
+  openQuickDevice: vi.fn(),
+  openQuickPin: vi.fn(),
+  readQuickUnlockState: vi.fn(async () => ({
+    pin: false,
+    bio: false,
+    auto: false,
+    device: false,
+    attemptsLeft: 5,
+  })),
+  rememberQuickDevice: vi.fn(async () => undefined),
+  wipeQuickUnlock: vi.fn(async () => undefined),
+}));
+
+vi.mock("./query", () => ({
+  clearQueryCache: vi.fn(),
+  purgeMessageCache: vi.fn(),
+}));
+
+vi.mock("./settings", () => ({
+  clearSession: vi.fn(),
+  loadServerUrl: vi.fn(async () => "http://server.test"),
+  readSession: vi.fn(async () => null),
+  saveServerUrl: vi.fn(),
+  writeSession: vi.fn(async (session: unknown) => {
+    state.written.push(session);
+  }),
+}));
+
+vi.mock("@ppipac/client-core", () => ({
+  VaultUnlockError: class VaultUnlockError extends Error {
+    readonly code: string;
+    constructor(code: string) {
+      super(code);
+      this.code = code;
+    }
+  },
+  isApiError: (error: unknown) =>
+    Boolean(error && typeof error === "object" && "status" in error),
+  bytesToBase64: (bytes: Uint8Array) => Buffer.from(bytes).toString("base64"),
+  createVault: vi.fn(),
+  kdfNeedsRefresh: () => false,
+  pinMeetsMinimum: () => true,
+  rewrapVault: vi.fn(),
+  unlockVault: vi.fn(async () => new Uint8Array(32)),
+  vaultKekSource: () => "password",
+  zeroize: (bytes: Uint8Array | null) => {
+    bytes?.fill(0);
+  },
+}));
+
+import { AuthProvider, useAuth } from "./auth";
+import { isSignInError } from "./sign-in";
+
+/** Render the provider once and hand back the context value it produced. */
+function captureAuth(): ReturnType<typeof useAuth> {
+  let captured: ReturnType<typeof useAuth> | undefined;
+
+  function Probe() {
+    captured = useAuth();
+    return null;
+  }
+
+  renderToString(
+    createElement(AuthProvider, { children: createElement(Probe) }),
+  );
+  if (!captured) throw new Error("AuthProvider did not render");
+  return captured;
+}
+
+beforeEach(() => {
+  state.events.length = 0;
+  state.unlockFails = false;
+  state.token = null;
+  state.written.length = 0;
+});
+
+describe("signIn on a fresh device", () => {
+  it("sets the login token before asking the server to unlock", async () => {
+    const auth = captureAuth();
+
+    await auth.signIn("alice", "correct horse");
+
+    const tokenAt = state.events.indexOf("token:tok-fresh");
+    const unlockAt = state.events.indexOf("unlock");
+    expect(tokenAt).toBeGreaterThanOrEqual(0);
+    expect(unlockAt).toBeGreaterThanOrEqual(0);
+    expect(tokenAt).toBeLessThan(unlockAt);
+  });
+
+  it("keeps the session locked and the token when the unlock fails", async () => {
+    const auth = captureAuth();
+    state.unlockFails = true;
+
+    const error = await auth
+      .signIn("alice", "correct horse")
+      .catch((cause: unknown) => cause);
+
+    // The login itself was valid: the failure is reported, not swallowed.
+    expect(isSignInError(error)).toBe(true);
+    // The token is kept and the session is adopted, so the unlock screen can
+    // retry - the same state restore() leaves a stored-but-locked session in.
+    expect(state.events).not.toContain("token:null");
+    expect(state.written).toHaveLength(1);
+    expect(state.written[0]).toMatchObject({ token: "tok-fresh" });
+
+    state.unlockFails = false;
+    await auth.unlock("correct horse");
+    expect(state.events.filter((event) => event === "unlock")).toHaveLength(2);
+  });
+});

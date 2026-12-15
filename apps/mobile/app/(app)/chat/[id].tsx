@@ -1612,7 +1612,10 @@ export default function ConversationScreen() {
 
   return (
     <Screen edges={["top"]}>
-      {variant["chat.wallpaper"] ? <ChatWallpaper /> : null}
+      {/* The doodle only exists in WhatsApp mode, but a wallpaper image is a
+          user choice and shows in every chat. The component returns null when
+          there is nothing to paint. */}
+      <ChatWallpaper chatId={chatId} />
       <View style={styles.header}>
         <IconButton
           icon="back"

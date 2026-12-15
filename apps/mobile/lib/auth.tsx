@@ -56,6 +56,7 @@ import {
   type QuickUnlockState,
 } from "./quick-unlock";
 import { clearQueryCache, purgeMessageCache } from "./query";
+import { signInError, type SignInStep } from "./sign-in";
 import {
   clearSession,
   loadServerUrl,
@@ -87,7 +88,11 @@ interface AuthContextValue {
   hasStoredSession: boolean;
   /** Base64 DEK for the current session. Kept in a ref-like closure. */
   sessionToken: string | null;
-  signIn: (username: string, password: string) => Promise<void>;
+  signIn: (
+    username: string,
+    password: string,
+    onStep?: (step: SignInStep) => void,
+  ) => Promise<void>;
   registerAccount: (input: {
     username: string;
     password: string;
@@ -364,7 +369,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   /* ---------------------------------------------------------------- actions */
 
   const signIn = useCallback(
-    async (username: string, password: string) => {
+    async (
+      username: string,
+      password: string,
+      onStep?: (step: SignInStep) => void,
+    ) => {
+      onStep?.("signing_in");
       const origin = serverUrl ?? (await loadServerUrl());
       if (!origin) {
         setAuthStatus("needs_setup");
@@ -388,9 +398,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       };
       setRestoreError(null);
       setServerUrl(origin);
+      // The unlock below is authorized by this login's token, but
+      // adoptSession (which normally sets it) only runs once the vault is
+      // open. Without this line a fresh sign-in called api.unlock with no
+      // Authorization header, so the server answered 401 before the handler.
+      setApiToken(response.token);
 
       if (response.user.storage_mode === "encrypted") {
         if (!hasEncryptedVault(response.vault)) {
+          setApiToken(null);
           throw new Error("This encrypted account has no vault on the server.");
         }
         const source = vaultKekSource(response.vault);
@@ -403,24 +419,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // for good, when the request failed) and asked for the same password
           // twice.
           let dek: Uint8Array;
+          onStep?.("opening_vault");
           try {
             dek = await unlockVault(
               response.vault,
               password,
               response.user.username,
             );
-          } catch {
-            throw new Error(
-              "Signed in, but the vault did not open. Ask the server owner to check it.",
-            );
+          } catch (cause) {
+            setApiToken(null);
+            throw signInError(cause, "vault");
           }
+          onStep?.("unlocking_server");
           try {
             await api.unlock(bytesToBase64(dek));
-          } catch {
+          } catch (cause) {
             zeroize(dek);
-            throw new Error(
-              "Signed in, but the server did not unlock the vault. Tap Sign in to try again.",
-            );
+            // The login was valid and its token already authorized this
+            // request, so keep the session in the locked state: the user
+            // lands on the unlock screen with a working token and can retry
+            // there, exactly like a stored-but-locked session after
+            // restore(). The error is still reported to the login screen.
+            adoptSession(session, "locked");
+            throw signInError(cause, "server");
           }
           dekRef.current = dek;
           adoptSession(session, "unlocked");
