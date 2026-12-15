@@ -12,17 +12,17 @@ import {
 } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
-  FadeIn,
+  FadeInUp,
   runOnJS,
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
   withSpring,
-  withTiming,
+  ZoomIn,
   type SharedValue,
 } from "react-native-reanimated";
 import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
-import { ephemeralLabel, groupReactions, supports } from "@/lib/beta";
+import { ephemeralLabel, groupReactions, mediaUnavailableText, supports } from "@/lib/beta";
 import {
   createMeasureCache,
   GROUP_GUTTER,
@@ -52,6 +52,7 @@ import {
   messageSnippet,
 } from "@/lib/format";
 import { mentionSnippet } from "@/lib/mentions";
+import { isFresh } from "@/lib/message-fresh";
 import { hasSenderIdentity, senderLabel, type SenderContext } from "@/lib/sender-label";
 import { tapLight } from "@/lib/haptics";
 import { bubbleTokens, colors, fonts, variant } from "@/lib/theme";
@@ -105,7 +106,10 @@ interface MessageRowProps {
 const QUICK_REACTION_EMOJI = "❤️";
 
 /** One builder for every fresh bubble: a new one per render is a new prop identity. */
-const FRESH_BUBBLE_ENTRANCE = FadeIn.duration(180);
+const FRESH_BUBBLE_ENTRANCE = FadeInUp.duration(motion.duration.base);
+
+/** A reaction chip pops in once when it is added, never on a re-render. */
+const REACTION_POP = ZoomIn.duration(motion.duration.quick);
 
 /** Where the time/tick row sits relative to the text. */
 type TimePlacement = "stacked" | "row" | "float";
@@ -362,8 +366,16 @@ export const MessageRow = memo(function MessageRow({
   );
 
   const showPoll = Boolean(message.poll) && !message.deleted;
-  const fresh = Date.now() - new Date(message.timestamp).getTime() < 4_000;
-  const appear = useSharedValue(fresh && !reduced ? 0 : 1);
+  /**
+   * Decided once per mount. A virtualised cell is recycled for another
+   * message, and `Date.now()` on every render would restamp an old message as
+   * fresh and replay its entrance.
+   */
+  const freshRef = useRef<boolean | null>(null);
+  if (freshRef.current === null) {
+    freshRef.current = isFresh(message.timestamp, Date.now());
+  }
+  const fresh = freshRef.current;
   const hasMedia = Boolean(message.media);
   // A sticker is not a photo: WhatsApp draws it on the chat background with no
   // bubble, so the row drops the frame entirely.
@@ -375,16 +387,11 @@ export const MessageRow = memo(function MessageRow({
     !message.deleted &&
     message.status !== "pending" &&
     ["image", "sticker", "video", "audio", "document"].includes(message.kind);
-
-  useEffect(() => {
-    if (!fresh || reduced) return;
-    appear.value = withTiming(1, { duration: 180 });
-  }, [appear, fresh, reduced]);
-
-  const appearStyle = useAnimatedStyle(() => ({
-    opacity: appear.value,
-    transform: [{ scale: 0.99 + appear.value * 0.01 }],
-  }));
+  // The bridge stores why the file is missing; show that instead of a generic
+  // "not archived" for every case.
+  const unavailableMedia = missingMedia
+    ? mediaUnavailableText(message.kind, message.raw_metadata)
+    : null;
 
   if (message.kind === "system") {
     // Old bridge builds stored encrypted add-ons as empty system rows, and
@@ -716,7 +723,7 @@ export const MessageRow = memo(function MessageRow({
             />
           ) : null}
 
-          {missingMedia ? (
+          {unavailableMedia !== null ? (
             <View style={styles.missingMedia}>
               <View style={styles.missingMediaIcon}>
                 <Icon
@@ -739,20 +746,9 @@ export const MessageRow = memo(function MessageRow({
                   color={colors.text}
                   style={styles.missingMediaTitle}
                 >
-                  {message.kind === "video"
-                    ? "Video"
-                    : message.kind === "audio"
-                      ? "Audio"
-                      : message.kind === "document"
-                        ? "Document"
-                        : message.kind === "sticker"
-                          ? "Sticker"
-                          : "Photo"}{" "}
-                  unavailable
+                  {unavailableMedia.title}
                 </AppText>
-                <AppText variant="micro">
-                  This attachment was not archived.
-                </AppText>
+                <AppText variant="micro">{unavailableMedia.detail}</AppText>
               </View>
             </View>
           ) : null}
@@ -884,28 +880,34 @@ export const MessageRow = memo(function MessageRow({
               const interactive =
                 supports(capabilities, "reactions") && Boolean(onToggleReaction);
               return (
-                <Pressable
+                <Animated.View
                   key={group.emoji}
-                  disabled={!interactive}
-                  onPress={() => onToggleReaction?.(message, group.emoji)}
-                  accessibilityRole={interactive ? "button" : "text"}
-                  accessibilityLabel={`${group.emoji} ${group.count}${
-                    group.names.length > 0 ? ` from ${group.names.join(", ")}` : ""
-                  }`}
-                  accessibilityHint={
-                    interactive ? "Adds or removes your reaction" : undefined
-                  }
-                  style={({ pressed }) => [
-                    styles.reaction,
-                    group.mine ? styles.reactionMine : null,
-                    pressed && interactive ? { opacity: 0.7 } : null,
-                  ]}
+                  entering={reduced ? undefined : REACTION_POP}
                 >
-                  <AppText style={styles.reactionEmoji}>{group.emoji}</AppText>
-                  <AppText variant="micro" color={bubbleTokens.chipText}>
-                    {group.count}
-                  </AppText>
-                </Pressable>
+                  <Pressable
+                    disabled={!interactive}
+                    onPress={() => onToggleReaction?.(message, group.emoji)}
+                    accessibilityRole={interactive ? "button" : "text"}
+                    accessibilityLabel={`${group.emoji} ${group.count}${
+                      group.names.length > 0
+                        ? ` from ${group.names.join(", ")}`
+                        : ""
+                    }`}
+                    accessibilityHint={
+                      interactive ? "Adds or removes your reaction" : undefined
+                    }
+                    style={({ pressed }) => [
+                      styles.reaction,
+                      group.mine ? styles.reactionMine : null,
+                      pressed && interactive ? { opacity: 0.7 } : null,
+                    ]}
+                  >
+                    <AppText style={styles.reactionEmoji}>{group.emoji}</AppText>
+                    <AppText variant="micro" color={bubbleTokens.chipText}>
+                      {group.count}
+                    </AppText>
+                  </Pressable>
+                </Animated.View>
               );
             })}
           </View>
@@ -984,24 +986,22 @@ export const MessageRow = memo(function MessageRow({
     <Animated.View
       entering={fresh && !reduced ? FRESH_BUBBLE_ENTRANCE : undefined}
     >
-      <Animated.View style={appearStyle}>
-        <GestureDetector gesture={replyGesture} touchAction="pan-y">
-          <View style={styles.swipeContainer}>
-            {canReply ? (
-              <View
-                style={[
-                  styles.swipeTrack,
-                  side === 1 ? styles.swipeTrackStart : styles.swipeTrackEnd,
-                ]}
-                pointerEvents="none"
-              >
-                <ReplyAction offset={replyOffset} side={side} />
-              </View>
-            ) : null}
-            <Animated.View style={rowStyle}>{body}</Animated.View>
-          </View>
-        </GestureDetector>
-      </Animated.View>
+      <GestureDetector gesture={replyGesture} touchAction="pan-y">
+        <View style={styles.swipeContainer}>
+          {canReply ? (
+            <View
+              style={[
+                styles.swipeTrack,
+                side === 1 ? styles.swipeTrackStart : styles.swipeTrackEnd,
+              ]}
+              pointerEvents="none"
+            >
+              <ReplyAction offset={replyOffset} side={side} />
+            </View>
+          ) : null}
+          <Animated.View style={rowStyle}>{body}</Animated.View>
+        </View>
+      </GestureDetector>
     </Animated.View>
   );
 });

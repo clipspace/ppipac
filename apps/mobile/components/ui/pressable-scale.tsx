@@ -6,16 +6,15 @@ import Animated, {
   useReducedMotion,
   useSharedValue,
   withSpring,
-  withTiming,
 } from "react-native-reanimated";
 
 import { motion } from "@/lib/motion";
 
 /**
  * Press feedback for rows and cards: the surface gives a fraction of a
- * millimetre under the finger, then springs back when it lifts. The press-in
- * is a short timing curve; only the release is sprung, so the motion cannot
- * wobble while the finger is down.
+ * millimetre under the finger, then springs back when it lifts. Both directions
+ * use the stiff `press` spring; any overshoot is too small to see under the
+ * finger.
  *
  * `containerStyle` is where width/flex belongs (the animated wrapper is the
  * flex item); `style` still goes to the Pressable, including its pressed state.
@@ -48,10 +47,7 @@ export function PressableScale({
         disabled={disabled}
         onPressIn={(event) => {
           if (!reduced && !disabled) {
-            held.value = withTiming(1, {
-              duration: motion.duration.press,
-              easing: motion.easing.out,
-            });
+            held.value = withSpring(1, motion.spring.press);
           }
           onPressIn?.(event);
         }}

@@ -1,5 +1,6 @@
 import { getContentType } from "baileys";
 
+import { MediaUploadError } from "../errors.js";
 import { normalizeContent } from "./normalize.js";
 
 /**
@@ -16,6 +17,8 @@ export type MediaFailureReason =
   | "no_media_url"
   /** The media host answered with an error (expired or purged media). */
   | "fetch_failed"
+  /** Downloaded fine, but the ppipac server refused the upload. */
+  | "upload_failed"
   /** Bytes arrived but did not decrypt (MAC mismatch, wrong HKDF info). */
   | "unreadable"
   /** The stanza is not a media message at all. */
@@ -69,6 +72,16 @@ function errorMessage(error: unknown): string {
  * the message text is the only stable discriminator.
  */
 export function classifyMediaFailure(error: unknown): MediaFailure {
+  if (error instanceof MediaUploadError) {
+    // The file downloaded and decrypted; only the archive step failed. The
+    // real status is the only thing that tells "too large" from "vault locked".
+    return {
+      reason: "upload_failed",
+      status: error.status,
+      retriable: error.status === 423 || error.status >= 500,
+      detail: error.reason,
+    };
+  }
   const status = mediaFailureStatus(error);
   const message = errorMessage(error);
   const make = (
@@ -102,6 +115,7 @@ export function classifyMediaFailure(error: unknown): MediaFailure {
 /** Whether a failure is worth one fresh-URL request to the phone. */
 export function isRetriableMediaFailure(failure: MediaFailure): boolean {
   if (failure.reason === "no_media_url") return true;
+  if (failure.reason === "upload_failed") return failure.retriable;
   return failure.reason === "fetch_failed" && failure.status === 403;
 }
 

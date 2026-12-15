@@ -16,7 +16,10 @@ import {
 import { getConnectivity, subscribeConnectivity } from "@/lib/api";
 import { kv } from "@/lib/kv";
 import { applyJsUpdate, downloadJsUpdate, recordOtaFailure } from "@/lib/ota";
+import { notifyUpdate } from "@/lib/push";
 import { getCachedServerUrl, loadServerUrl } from "@/lib/settings";
+import { updateNoticeId } from "@/lib/update-notice";
+import { usePreferences } from "@/lib/use-preferences";
 import { isSnoozed, snoozeRecord } from "@/lib/update-snooze";
 import { downloadProgress, type DownloadProgress } from "@/lib/update-progress";
 import { ringState } from "@/lib/update-ring";
@@ -74,6 +77,16 @@ export function UpdateGate() {
    * update.
    */
   const native = Updates.useUpdates();
+  const preferences = usePreferences();
+  const autoUpdate = preferences["system.auto_update"] !== false;
+  /**
+   * Read by callbacks that must not restart the update check when the
+   * preference changes; a ref keeps them stable.
+   */
+  const autoUpdateRef = useRef(autoUpdate);
+  useEffect(() => {
+    autoUpdateRef.current = autoUpdate;
+  }, [autoUpdate]);
   const [phase, setPhase] = useState<Phase>("prompt");
   const [progress, setProgress] = useState<DownloadProgress>(() =>
     downloadProgress(0, 0),
@@ -205,6 +218,16 @@ export function UpdateGate() {
     try {
       const next = await checkForMobileUpdate(server);
       if (!next) return;
+      // One short notice per release, even if the sheet is dismissed or the
+      // app restarts. A versionCode-less manifest falls back to its version.
+      void notifyUpdate(
+        "available",
+        updateNoticeId(
+          "apk",
+          next.versionCode > 0 ? next.versionCode : next.version,
+        ),
+        autoUpdateRef.current,
+      );
       if (next.versionCode === installedCodeRef.current) return;
       if (next.versionCode === activeCodeRef.current) return;
       // A partial that survived a restart is shown as paused, with real numbers,
@@ -279,6 +302,20 @@ export function UpdateGate() {
   useEffect(() => {
     if (native.isUpdatePending && !jsDismissedRef.current) setJsReady(true);
   }, [native.isUpdatePending]);
+
+  /**
+   * A JavaScript bundle that finished downloading is "ready to install": the
+   * only remaining step is a restart. Dedupe by its update id, so the launch
+   * check does not re-notify a bundle already announced.
+   */
+  useEffect(() => {
+    if (!native.isUpdatePending) return;
+    void notifyUpdate(
+      "ready",
+      updateNoticeId("js", native.downloadedUpdate?.updateId ?? "pending"),
+      autoUpdateRef.current,
+    );
+  }, [native.isUpdatePending, native.downloadedUpdate?.updateId]);
 
   useEffect(() => {
     void check();

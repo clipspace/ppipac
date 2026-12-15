@@ -25,6 +25,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { motion } from "@/lib/motion";
 import { colors } from "@/lib/theme";
 
 /**
@@ -57,6 +58,7 @@ export function Sheet({
   /** Android IME height; see the comment on the keyboard container below. */
   const [keyboardInset, setKeyboardInset] = useState(0);
   const progress = useSharedValue(0);
+  const fade = useSharedValue(0);
   const drag = useSharedValue(0);
 
   const panelHeight = Math.min(
@@ -85,23 +87,30 @@ export function Sheet({
     if (visible) {
       setClosing(true);
       drag.value = 0;
-      progress.value = reduced
+      // The panel is the only thing with a spring; the backdrop stays on a
+      // timing curve because it animates opacity.
+      progress.value = reduced ? 1 : withSpring(1, motion.spring.snap);
+      fade.value = reduced
         ? 1
-        : withTiming(1, { duration: 240 });
+        : withTiming(1, {
+            duration: motion.duration.base,
+            easing: motion.easing.out,
+          });
     } else if (closing) {
-      drag.value = withTiming(0, { duration: 160 });
+      drag.value = withTiming(0, { duration: motion.duration.quick });
       progress.value = withTiming(
         0,
-        { duration: reduced ? 0 : 180 },
+        { duration: reduced ? 0 : motion.duration.base },
         (finished) => {
           if (finished) runOnJS(setClosing)(false);
         },
       );
+      fade.value = withTiming(0, { duration: reduced ? 0 : motion.duration.quick });
     }
-  }, [closing, drag, progress, reduced, visible]);
+  }, [closing, drag, fade, progress, reduced, visible]);
 
   const backdropStyle = useAnimatedStyle(() => ({
-    opacity: progress.value * 0.34,
+    opacity: fade.value * 0.34,
   }));
 
   const panelStyle = useAnimatedStyle(() => ({
@@ -119,7 +128,7 @@ export function Sheet({
       if (event.translationY > 96 || event.velocityY > 900) {
         runOnJS(onClose)();
       } else {
-        drag.value = withSpring(0, { damping: 22, stiffness: 240 });
+        drag.value = reduced ? 0 : withSpring(0, motion.spring.snap);
       }
     });
 

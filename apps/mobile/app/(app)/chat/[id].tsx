@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AccessibilityInfo,
   ActivityIndicator,
-  Alert,
   AppState,
   KeyboardAvoidingView,
   Platform,
@@ -23,15 +22,19 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import Animated, {
+  FadeIn,
   FadeInDown,
   FadeOutDown,
+  useAnimatedStyle,
   useReducedMotion,
+  withTiming,
 } from "react-native-reanimated";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import type { ChatParticipant, MessagePage } from "@ppipac/contracts";
 import * as Clipboard from "expo-clipboard";
 
 import { Composer } from "@/components/composer";
+import { ChatWallpaper } from "@/components/chat-wallpaper";
 import { DetailsSheet } from "@/components/details-sheet";
 import { ChatAvatar } from "@/components/chat-avatar";
 import { MessageActionsSheet } from "@/components/message-actions-sheet";
@@ -44,6 +47,7 @@ import { TypingDots } from "@/components/typing-indicator";
 import { Icon } from "@/components/ui/icons";
 import { AppText } from "@/components/ui/app-text";
 import { IconButton, TextButton } from "@/components/ui/button";
+import { useDialog } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
@@ -63,8 +67,11 @@ import {
 } from "@/lib/beta";
 import {
   listBottomInset,
+  nextTailPin,
   REPLY_BANNER_HEIGHT,
   shouldFollowTail,
+  tailPinActive,
+  type TailPinEvent,
 } from "@/lib/chat-scroll";
 import {
   buildConversationItems,
@@ -74,6 +81,7 @@ import {
   type ConversationItem,
 } from "@/lib/conversation";
 import { tapLight } from "@/lib/haptics";
+import { motion } from "@/lib/motion";
 import {
   applyMessageToChats,
   insertMessage,
@@ -93,10 +101,11 @@ import { setActiveChatForNotifications } from "@/lib/push";
 import { useAccounts, useSources } from "@/lib/use-beta";
 import { useOffline } from "@/lib/use-offline";
 import { offlineCopy, isOfflineNotice } from "@/lib/offline";
-import { useRealtime, useTyping } from "@/lib/realtime";
+import { useRealtime, useTyping, removeCachedMessage } from "@/lib/realtime";
 import { updateChat } from "@/lib/sync";
 import { useKeyboardCoveredInset } from "@/lib/use-keyboard";
-import { bubbleTokens, colors, fonts, variant } from "@/lib/theme";
+import { bubbleTokens, appearanceMode, colors, fonts, scheme, variant } from "@/lib/theme";
+import { modeChromeOverrides } from "@/lib/variant-style";
 import type {
   BetaChat,
   BetaMessage,
@@ -148,36 +157,41 @@ function optimisticMessage(
 }
 
 function DaySeparator({ label }: { label: string }) {
+  const reducedMotion = useReducedMotion();
+  // A separator mounts once per day boundary; a short fade is all it needs.
+  const entering = reducedMotion
+    ? undefined
+    : FadeIn.duration(motion.duration.quick);
   // One variant key, three honest shapes: ppipac rules, WhatsApp's centred
   // chip, Instagram's plain centred text. No uppercase, no tracking.
   if (variant["separator.style"] === "chip") {
     return (
-      <View style={styles.dayChipWrap}>
+      <Animated.View entering={entering} style={styles.dayChipWrap}>
         <View style={styles.dayChip}>
           <AppText variant="micro" style={styles.dayChipLabel}>
             {label}
           </AppText>
         </View>
-      </View>
+      </Animated.View>
     );
   }
   if (variant["separator.style"] === "text") {
     return (
-      <View style={styles.dayTextWrap}>
+      <Animated.View entering={entering} style={styles.dayTextWrap}>
         <AppText variant="micro" style={styles.dayTextLabel}>
           {label}
         </AppText>
-      </View>
+      </Animated.View>
     );
   }
   return (
-    <View style={styles.day}>
+    <Animated.View entering={entering} style={styles.day}>
       <View style={styles.dayRule} />
       <AppText variant="micro" style={styles.dayLabel}>
         {label}
       </AppText>
       <View style={styles.dayRule} />
-    </View>
+    </Animated.View>
   );
 }
 
@@ -230,6 +244,14 @@ const itemType = (item: ConversationItem) => item.kind;
 /** Shared empty member list: `?? []` would hand the composer a new array each render. */
 const NO_PARTICIPANTS: ChatParticipant[] = [];
 
+/**
+ * `KeyboardAvoidingView` with an animated padding: the IME inset arrives as a
+ * plain number from a listener, and the chat column should ease into it
+ * instead of snapping when the keyboard appears.
+ */
+const AnimatedKeyboardAvoidingView =
+  Animated.createAnimatedComponent(KeyboardAvoidingView);
+
 export default function ConversationScreen() {
   const { id, message: jumpId } = useLocalSearchParams<{
     id: string;
@@ -252,9 +274,26 @@ export default function ConversationScreen() {
   const [showJump, setShowJump] = useState(false);
   const jumpShown = useRef(false);
   const reducedMotion = useReducedMotion();
+  const dialog = useDialog();
   // Android needs the IME covered height by hand; see `useKeyboardCoveredInset`.
   const insets = useSafeAreaInsets();
   const keyboardInset = useKeyboardCoveredInset(insets.bottom);
+  /**
+   * The IME inset is a plain number from a listener, so the chat column's
+   * padding is animated here instead of snapping on `keyboardDidShow`. Android
+   * edge-to-edge no longer resizes the window, so this screen is the single
+   * owner of the inset; iOS stays at 0 because `KeyboardAvoidingView` owns the
+   * keyboard there.
+   */
+  const androidKeyboardInset = Platform.OS === "android" ? keyboardInset : 0;
+  const keyboardPad = useAnimatedStyle(
+    () => ({
+      paddingBottom: reducedMotion
+        ? androidKeyboardInset
+        : withTiming(androidKeyboardInset, { duration: motion.duration.base }),
+    }),
+    [androidKeyboardInset, reducedMotion],
+  );
   /**
    * Height of the composer dock (`onLayout`), the single owner of the gap
    * between the newest bubble and the input. It is measured rather than
@@ -264,17 +303,47 @@ export default function ConversationScreen() {
    */
   const [composerHeight, setComposerHeight] = useState(0);
   /**
-   * A send from the bottom arms this, and the list consumes it the moment its
-   * content actually grows — the first moment a scroll to the new bubble can
-   * land (a `requestAnimationFrame` after the cache update fires before the row
-   * has been laid out, so it scrolled to a stale offset and lost the race with
-   * FlashList's anchor correction).
-   *
-   * Only a *finger* may disarm it: FlashList's own correction scrolls the list
-   * by the new row's height, and reading that scroll as "the reader moved up"
-   * was how the belt disabled itself exactly when it was needed.
+   * Deadline (epoch ms) of the tail pin, 0 when idle. A send from the bottom
+   * arms it, and every content change or 50 ms tick re-asserts offset 0 until
+   * it expires, so two overlapping sends cannot lose the newest bubble under
+   * the composer. Only a finger past the slack clears it early: FlashList's
+   * own offset correction scrolls the list by the new row's height, and
+   * reading that programmatic scroll as "the reader moved up" was how the old
+   * one-shot pin disarmed itself exactly when it was needed.
    */
-  const pinOnContentGrow = useRef(false);
+  const pinUntil = useRef(0);
+  const pinTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const stopTailPin = useCallback(() => {
+    pinUntil.current = 0;
+    if (pinTimer.current) {
+      clearInterval(pinTimer.current);
+      pinTimer.current = null;
+    }
+  }, []);
+
+  const reassertTailPin = useCallback(() => {
+    if (!tailPinActive(Date.now(), pinUntil.current)) {
+      stopTailPin();
+      return;
+    }
+    void listRef.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [stopTailPin]);
+
+  const holdTailPin = useCallback(
+    (event: TailPinEvent) => {
+      const until = nextTailPin(pinUntil.current, event);
+      pinUntil.current = until;
+      if (until === 0) {
+        stopTailPin();
+        return;
+      }
+      if (!pinTimer.current) {
+        pinTimer.current = setInterval(reassertTailPin, 50);
+      }
+    },
+    [reassertTailPin, stopTailPin],
+  );
 
   const [replyTo, setReplyTo] = useState<BetaMessage | null>(null);
   const [editing, setEditing] = useState<BetaMessage | null>(null);
@@ -664,6 +733,9 @@ export default function ConversationScreen() {
     };
   }, [chatId]);
 
+  // The pin timer outlives a send by design; never past the screen.
+  useEffect(() => () => stopTailPin(), [stopTailPin]);
+
   const onTyping = useCallback(() => {
     if (!capabilities.typing) return;
     if (!typingSent.current) {
@@ -717,24 +789,29 @@ export default function ConversationScreen() {
         })
       ) {
         /*
-         * The reader is on the newest message: the list must not move. The new
-         * bubble is prepended at content offset 0, which is already the bottom,
-         * so there is nothing to scroll — but `scrollToIndex(0)` still matters:
-         * it pauses FlashList v2's offset correction for the next 200 ms, and
-         * that correction is what re-anchors the *previous* top row after the
-         * cache insert (`applyOffsetCorrection` scrolls by the new row's height
-         * to keep it where it was). That scroll is the shift in the report: the
-         * new bubble keeps its top and loses its body under the composer.
-         * `animated: false` because the list is already at the target; only the
-         * pause is wanted. `onContentGrow` stays as the belt.
+         * The reader is on the newest message: hold the tail for the next
+         * 600 ms. `scrollToIndex(0)` pauses FlashList v2's offset correction
+         * for the next 200 ms, and that correction is what re-anchors the
+         * *previous* top row after the cache insert (`applyOffsetCorrection`
+         * scrolls by the new row's height to keep it where it was). That scroll
+         * is the shift in the report: the new bubble keeps its top and loses
+         * its body under the composer. The deadline pin re-asserts offset 0 on
+         * every content change and tick, so a second send inside the window
+         * cannot lose it. `animated: false` because the list is already at the
+         * target; only the pause is wanted.
          */
-        pinOnContentGrow.current = true;
+        holdTailPin({
+          type: "content",
+          now: Date.now(),
+          offsetFromBottom: listMetrics.current.offset,
+          threshold: PIN_SLACK,
+        });
         void listRef.current?.scrollToIndex({ index: 0, animated: false });
       } else {
         // Sending from up the history: the new bubble is out of view, so go to
         // it the way every chat app does. A bare offset would be corrected back
         // a frame later; `scrollToIndex` pauses that correction for the jump.
-        pinOnContentGrow.current = false;
+        stopTailPin();
         void listRef.current?.scrollToIndex({ index: 0, animated: true });
       }
 
@@ -767,7 +844,7 @@ export default function ConversationScreen() {
           setError(describeError(cause));
         });
     },
-    [auth.user?.id, chat, chatId, offline, rememberChatMessage],
+    [auth.user?.id, chat, chatId, holdTailPin, offline, rememberChatMessage, stopTailPin],
   );
 
   const schedule = useCallback(
@@ -909,6 +986,12 @@ export default function ConversationScreen() {
       // The action sheet catches this and shows it beside the delete buttons.
       if (offline) throw new Error(offlineCopy("delete"));
       const saved = await api.deleteMessage(message.id, forEveryone);
+      if (!forEveryone && message.deleted) {
+        // A tombstone deleted for me is hidden, not re-tombstoned: drop it
+        // from the log and let the chat row come from the server's update.
+        removeCachedMessage(chatId, message.id);
+        return;
+      }
       const data = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
       if (data) {
         queryClient.setQueryData(
@@ -1234,16 +1317,17 @@ export default function ConversationScreen() {
         reveal();
         return;
       }
-      Alert.alert(
-        "Reveal archived content?",
-        "This message was deleted or meant to be viewed once. Revealing keeps it visible in this conversation.",
-        [
-          { text: "Cancel", style: "cancel" },
-          { text: "Reveal", onPress: reveal },
+      dialog.show({
+        title: "Reveal archived content?",
+        message:
+          "This message was deleted or meant to be viewed once. Revealing keeps it visible in this conversation.",
+        actions: [
+          { label: "Cancel", cancel: true },
+          { label: "Reveal", onPress: reveal },
         ],
-      );
+      });
     },
-    [confirmReveal, revealMessage],
+    [confirmReveal, dialog, revealMessage],
   );
 
   const renderItem = useCallback(
@@ -1348,44 +1432,40 @@ export default function ConversationScreen() {
   );
 
   /**
-   * The only thing that may disarm the send pin: a finger. FlashList's offset
-   * correction scrolls the list by the new row's height right after a send, and
-   * treating that programmatic scroll as "the reader moved up" is how the belt
-   * disarmed itself in the exact frame it was armed for — the newest bubble
-   * then stayed half under the composer.
+   * The only thing that may clear the send pin early: a finger that leaves the
+   * slack. Inside it the deadline stands, because FlashList's offset
+   * correction scrolls the list by the new row's height right after a send and
+   * treating that programmatic scroll as "the reader moved up" is how the old
+   * belt disarmed itself in the exact frame it was armed for.
    */
   const onScrollBeginDrag = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      if (
-        !shouldFollowTail({
-          offsetFromBottom: event.nativeEvent.contentOffset.y,
-          threshold: PIN_SLACK,
-        })
-      ) {
-        pinOnContentGrow.current = false;
-      }
+      holdTailPin({
+        type: "drag",
+        now: Date.now(),
+        offsetFromBottom: event.nativeEvent.contentOffset.y,
+        threshold: PIN_SLACK,
+      });
     },
-    [],
+    [holdTailPin],
   );
 
   /**
-   * Pins the list to the newest message once a send has actually added a row.
-   *
-   * The send path already pauses FlashList's offset correction for this update;
-   * this is the belt for a build where the pause is missed or the native anchor
-   * re-evaluates anyway. Both target offset 0, so they cannot fight: the list is
-   * at the tail in both cases, and the second pin lands after the correction has
-   * run so it cannot be undone by it.
+   * Keeps the tail pinned while the deadline runs, and arms a fresh window
+   * when content grows under a reader who is already at the tail (an incoming
+   * message). The send path pauses FlashList's offset correction; this is the
+   * belt for a build where the pause is missed or the native anchor
+   * re-evaluates anyway.
    */
   const onContentGrow = useCallback(() => {
-    if (!pinOnContentGrow.current) return;
-    void listRef.current?.scrollToOffset({ offset: 0, animated: false });
-    requestAnimationFrame(() => {
-      if (!pinOnContentGrow.current) return;
-      pinOnContentGrow.current = false;
-      void listRef.current?.scrollToOffset({ offset: 0, animated: false });
+    holdTailPin({
+      type: "content",
+      now: Date.now(),
+      offsetFromBottom: listMetrics.current.offset,
+      threshold: PIN_SLACK,
     });
-  }, []);
+    reassertTailPin();
+  }, [holdTailPin, reassertTailPin]);
 
   const jumpToLatest = useCallback(() => {
     jumpShown.current = false;
@@ -1505,6 +1585,7 @@ export default function ConversationScreen() {
 
   return (
     <Screen edges={["top"]}>
+      {variant["chat.wallpaper"] ? <ChatWallpaper /> : null}
       <View style={styles.header}>
         <IconButton
           icon="back"
@@ -1523,7 +1604,7 @@ export default function ConversationScreen() {
           <ChatAvatar
             chatId={chatId}
             title={chatTitle}
-            size={32}
+            size={appearanceMode.id === "whatsapp" ? 40 : 32}
             enabled={chat?.source === "whatsapp"}
             enlarge
           />
@@ -1625,21 +1706,8 @@ export default function ConversationScreen() {
         </View>
       ) : null}
 
-      <KeyboardAvoidingView
-        style={[
-          styles.flex,
-          // Android edge-to-edge no longer resizes the window for the keyboard,
-          // so this screen is the single owner of the inset: it pads the whole
-          // column by everything the IME covers, and `behavior` stays undefined
-          // so KeyboardAvoidingView does not add a second copy. The stage below
-          // is a plain flex child, so the padding shrinks it (list and dock
-          // together) and the composer keeps only its own 8pt tail above the
-          // keys — nothing left under the IME toolbar, no double gap. iOS keeps
-          // `behavior="padding"` and never receives a padding here.
-          Platform.OS === "android" && keyboardInset > 0
-            ? { paddingBottom: keyboardInset }
-            : null,
-        ]}
+      <AnimatedKeyboardAvoidingView
+        style={[styles.flex, keyboardPad]}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         keyboardVerticalOffset={0}
       >
@@ -1686,8 +1754,8 @@ export default function ConversationScreen() {
           />
           {showJump ? (
             <Animated.View
-              entering={reducedMotion ? undefined : FadeInDown.duration(150)}
-              exiting={reducedMotion ? undefined : FadeOutDown.duration(120)}
+              entering={reducedMotion ? undefined : FadeInDown.duration(motion.duration.quick)}
+              exiting={reducedMotion ? undefined : FadeOutDown.duration(motion.duration.press)}
               // The list now runs under the dock, so the pill needs the dock's
               // own height plus its old 10pt to stay just above the input.
               style={[styles.jumpWrap, { bottom: composerHeight + 10 }]}
@@ -1746,7 +1814,7 @@ export default function ConversationScreen() {
             />
           </View>
         </View>
-      </KeyboardAvoidingView>
+      </AnimatedKeyboardAvoidingView>
 
       <DetailsSheet
         open={detailsOpen}
@@ -1811,6 +1879,9 @@ export default function ConversationScreen() {
   );
 }
 
+/** WhatsApp's own header ink/surface; empty in every other mode. */
+const modeChrome = modeChromeOverrides(appearanceMode.id, scheme);
+
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   /**
@@ -1852,9 +1923,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     paddingLeft: 4,
     paddingRight: 6,
-    minHeight: 52,
+    minHeight: modeChrome.headerSurface ? 56 : 52,
     gap: 2,
-    backgroundColor: colors.surface,
+    backgroundColor: modeChrome.headerSurface ?? colors.surface,
   },
   headerBody: {
     flex: 1,
@@ -1864,7 +1935,12 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   headerText: { flex: 1, gap: 1 },
-  headerTitle: { fontFamily: fonts.uiSemibold, fontSize: 16, lineHeight: 21 },
+  headerTitle: {
+    fontFamily: fonts.uiSemibold,
+    fontSize: 16,
+    lineHeight: 21,
+    color: modeChrome.headerInk ?? colors.text,
+  },
   headerMeta: { flexDirection: "row", alignItems: "center", gap: 4 },
   localBanner: {
     paddingHorizontal: 20,
@@ -1905,15 +1981,17 @@ const styles = StyleSheet.create({
   // WhatsApp: one centred pill, the same surface as its reaction chip.
   dayChipWrap: { alignItems: "center", paddingVertical: 10 },
   dayChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
     borderRadius: 12,
-    backgroundColor: bubbleTokens.chipColor,
+    backgroundColor: modeChrome.chipColor ?? bubbleTokens.chipColor,
   },
   dayChipLabel: {
     textAlign: "center",
     fontFamily: fonts.uiMedium,
-    color: bubbleTokens.chipText,
+    fontSize: 12,
+    lineHeight: 15,
+    color: colors.text,
   },
   // Instagram: plain centred 12 sp grey text, no chip and no rules.
   dayTextWrap: { alignItems: "center", paddingVertical: 10, paddingHorizontal: 24 },

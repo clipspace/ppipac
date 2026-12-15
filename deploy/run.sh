@@ -24,6 +24,19 @@ BRIDGE_TOKEN_META="${BRIDGE_TOKEN_META:-${BRIDGE_TOKEN}-meta}"
 export BRIDGE_TOKEN_CHAT BRIDGE_TOKEN_META
 
 mkdir -p data .run
+# Keep a few old logs instead of truncating: the reason a media archive failed
+# is only in the bridge log, and it used to be wiped on every restart.
+# `keep` counts the current log plus its rotated copies.
+rotate_log() {
+  local log="$1" keep="${2:-3}" i
+  [[ -f "$log" ]] || return 0
+  for ((i = keep - 1; i >= 2; i--)); do
+    if [[ -f "$log.$((i - 1))" ]]; then
+      mv -f "$log.$((i - 1))" "$log.$i"
+    fi
+  done
+  mv -f "$log" "$log.1"
+}
 # shellcheck disable=SC1091
 source "$HOME/.cargo/env" 2>/dev/null || true
 
@@ -45,14 +58,17 @@ done
 sleep 1
 
 echo "starting server on 127.0.0.1:$PORT"
+rotate_log .run/server.log
 nohup ./target/debug/ppipac-server > .run/server.log 2>&1 &
 echo $! > .run/server.pid
 
 echo "starting bridge on 127.0.0.1:$BRIDGE_PORT (MOCK_WHATSAPP=$MOCK_WHATSAPP)"
+rotate_log .run/bridge.log
 nohup node services/whatsapp-bridge/dist/index.js > .run/bridge.log 2>&1 &
 echo $! > .run/bridge.pid
 
 echo "starting chat bridge on 127.0.0.1:${BRIDGE_CHAT_PORT:-18101} (MOCK_BRIDGES=${MOCK_BRIDGES:-0})"
+rotate_log .run/bridge-chat.log
 BRIDGE_PORT="${BRIDGE_CHAT_PORT:-18101}" \
 BRIDGE_BIND_ADDR=127.0.0.1 \
 BRIDGE_TOKEN="$BRIDGE_TOKEN_CHAT" \
@@ -64,6 +80,7 @@ nohup node services/bridge-chat/dist/index.js > .run/bridge-chat.log 2>&1 &
 echo $! > .run/bridge-chat.pid
 
 echo "starting Meta bridge on 127.0.0.1:${BRIDGE_META_PORT:-18102}"
+rotate_log .run/bridge-meta.log
 BRIDGE_PORT="${BRIDGE_META_PORT:-18102}" \
 BRIDGE_BIND_ADDR=127.0.0.1 \
 BRIDGE_TOKEN="$BRIDGE_TOKEN_META" \
@@ -76,6 +93,7 @@ echo $! > .run/bridge-meta.pid
 echo "starting web on 127.0.0.1:$WEB_PORT"
 (
   cd apps/web
+  rotate_log ../../.run/web.log
   nohup ../../node_modules/.bin/next start -H 127.0.0.1 -p "$WEB_PORT" > ../../.run/web.log 2>&1 &
   echo $! > ../../.run/web.pid
 )

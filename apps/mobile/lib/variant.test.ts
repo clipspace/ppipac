@@ -25,7 +25,14 @@ import {
   variantFor,
   type Variant,
 } from "./variant";
-import { bubbleFrame, MEASURED_READ_TICK, rowFrame, tickInk } from "./variant-style";
+import {
+  bubbleFrame,
+  MEASURED_READ_TICK,
+  modeChromeOverrides,
+  rowFrame,
+  showsSourceBadge,
+  tickInk,
+} from "./variant-style";
 
 /** The bubble geometry a mode declares, as the resolver receives it. */
 function geometry(id: "ppipac" | "beeper" | "instagram" | "whatsapp") {
@@ -45,6 +52,7 @@ const COVERAGE: Record<keyof Variant, true> = {
   "meta.tickColor": true,
   "meta.everyBubble": true,
   "separator.style": true,
+  "chat.wallpaper": true,
   "row.height": true,
   "row.avatar": true,
   "row.inset": true,
@@ -56,6 +64,7 @@ const COVERAGE: Record<keyof Variant, true> = {
   "row.timeSize": true,
   "row.unreadTime": true,
   "row.senderPrefix": true,
+  "row.entrance": true,
   "header.kind": true,
   "chip.height": true,
   "chip.gap": true,
@@ -246,5 +255,66 @@ describe("resolver contract", () => {
 
   it("keeps the accent tick for the modes that declare it", () => {
     expect(tickInk(variantFor("ppipac", geometry("ppipac")), "#D9A441")).toBe("#D9A441");
+  });
+});
+
+describe("whatsapp chrome, wallpaper and badges", () => {
+  it("draws the doodle wallpaper only in whatsapp mode", () => {
+    expect(variantFor("whatsapp", geometry("whatsapp"))["chat.wallpaper"]).toBe(true);
+    for (const id of ["ppipac", "beeper", "instagram"] as const) {
+      expect(variantFor(id, geometry(id))["chat.wallpaper"]).toBe(false);
+    }
+  });
+
+  it("turns the inbox entrance off only in whatsapp mode", () => {
+    expect(variantFor("whatsapp", geometry("whatsapp"))["row.entrance"]).toBe(false);
+    for (const id of ["ppipac", "beeper", "instagram"] as const) {
+      expect(variantFor(id, geometry(id))["row.entrance"]).toBe(true);
+    }
+  });
+
+  it("paints whatsapp's dark chrome with the brief values", () => {
+    expect(modeChromeOverrides("whatsapp", "dark")).toEqual({
+      titleInk: "#FFFFFF",
+      chipColor: "#1F2C34",
+      chipActive: "#005C4B",
+      chipActiveInk: "#E9EDEF",
+      fabColor: "#25D366",
+      fabInk: "#FFFFFF",
+      unreadBadge: "#25D366",
+      unreadBadgeInk: "#0B141A",
+      composerSurface: "#2A3942",
+      composerPlaceholder: "#E9EDEF",
+      sendColor: "#25D366",
+      sendInk: "#FFFFFF",
+      headerSurface: "#1F2C34",
+      headerInk: "#FFFFFF",
+    });
+  });
+
+  it("leaves every other mode and the light scheme on their own tokens", () => {
+    expect(modeChromeOverrides("whatsapp", "light")).toEqual({});
+    expect(modeChromeOverrides("ppipac", "dark")).toEqual({});
+    expect(modeChromeOverrides("beeper", "dark")).toEqual({});
+    expect(modeChromeOverrides("instagram", "dark")).toEqual({});
+  });
+
+  it("gives only whatsapp a composer surface and send circle", () => {
+    for (const id of ["ppipac", "beeper", "instagram"] as const) {
+      expect(modeChromeOverrides(id, "dark").composerSurface).toBeUndefined();
+      expect(modeChromeOverrides(id, "dark").sendColor).toBeUndefined();
+    }
+    const whatsapp = modeChromeOverrides("whatsapp", "dark");
+    expect(whatsapp.composerSurface).toBe("#2A3942");
+    expect(whatsapp.sendColor).toBe("#25D366");
+    expect(whatsapp.sendInk).toBe("#FFFFFF");
+  });
+
+  it("hides only whatsapp's own avatar badge in whatsapp mode", () => {
+    expect(showsSourceBadge("whatsapp", "whatsapp", true)).toBe(false);
+    expect(showsSourceBadge("whatsapp", "telegram", true)).toBe(true);
+    expect(showsSourceBadge("ppipac", "whatsapp", true)).toBe(true);
+    expect(showsSourceBadge("instagram", "instagram", true)).toBe(true);
+    expect(showsSourceBadge("whatsapp", "whatsapp", false)).toBe(false);
   });
 });

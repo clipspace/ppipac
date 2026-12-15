@@ -4,15 +4,16 @@ import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
   runOnJS,
+  useAnimatedReaction,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
+  withSpring,
 } from "react-native-reanimated";
 
+import { motion } from "@/lib/motion";
 import { colors } from "@/lib/theme";
-import {
-  quickScrollGrabberY,
-  quickScrollIndex,
-} from "@/lib/media-picker";
+import { quickScrollGrabberY } from "@/lib/media-picker";
 import { AppText } from "./ui/app-text";
 
 const GRABBER_WIDTH = 30;
@@ -48,61 +49,87 @@ export function GalleryScrollRail({
   const [dragging, setDragging] = useState(false);
   const [preview, setPreview] = useState<{ index: number; label: string } | null>(null);
 
+  const reduced = useReducedMotion();
   const y = useSharedValue(0);
   const startY = useSharedValue(0);
   const maxY = useSharedValue(0);
+  const itemCountValue = useSharedValue(itemCount);
+  const draggingValue = useSharedValue(false);
+  const activeIndex = useSharedValue(-1);
 
   const draggingRef = useRef(false);
-  const lastIndexRef = useRef(-1);
-  const itemCountRef = useRef(itemCount);
   const labelForRef = useRef(labelFor);
   const onSeekRef = useRef(onSeek);
-  itemCountRef.current = itemCount;
   labelForRef.current = labelFor;
   onSeekRef.current = onSeek;
 
   const trackHeight = Math.max(0, railHeight - GRABBER_HEIGHT);
 
   useEffect(() => {
+    itemCountValue.value = itemCount;
     maxY.value = trackHeight;
     if (draggingRef.current) return;
     y.value = quickScrollGrabberY(currentIndex, itemCount, trackHeight);
-  }, [currentIndex, itemCount, trackHeight, maxY, y]);
+  }, [currentIndex, itemCount, itemCountValue, trackHeight, maxY, y]);
 
-  /** Pixel position on the track → the index to jump to (and its caption). */
-  function seekFromY(pixelY: number) {
+  /** Pixel position on the track → the index under the grabber (worklet). */
+  const indexAtY = (pixelY: number) => {
+    "worklet";
     const height = maxY.value;
-    const count = itemCountRef.current;
-    const index = quickScrollIndex(pixelY, height, count);
+    const count = itemCountValue.value;
+    if (count <= 0 || height <= 0) return 0;
+    const clamped = Math.min(Math.max(pixelY, 0), height);
+    return Math.min(count - 1, Math.round((clamped / height) * (count - 1)));
+  };
+
+  // The drag writes `y` on every frame, but the index only changes on a bucket
+  // edge: seek on that change instead of once per frame.
+  useAnimatedReaction(
+    () => indexAtY(y.value),
+    (index) => {
+      if (!draggingValue.value || index === activeIndex.value) return;
+      activeIndex.value = index;
+      runOnJS(seekToIndex)(index);
+    },
+  );
+
+  /** Index under the grabber → preview bubble + the list jump. */
+  function seekToIndex(index: number) {
     setPreview({ index, label: labelForRef.current(index) });
-    if (index === lastIndexRef.current) return;
-    lastIndexRef.current = index;
     onSeekRef.current(index);
   }
 
   function setDraggingState(next: boolean) {
     draggingRef.current = next;
     setDragging(next);
-    if (!next) {
-      lastIndexRef.current = -1;
-      setPreview(null);
-    }
+    if (!next) setPreview(null);
   }
 
   const pan = Gesture.Pan()
     .activeOffsetY([-3, 3])
     .onBegin(() => {
       startY.value = y.value;
+      draggingValue.value = true;
+      const index = indexAtY(y.value);
+      activeIndex.value = index;
       runOnJS(setDraggingState)(true);
-      runOnJS(seekFromY)(y.value);
+      runOnJS(seekToIndex)(index);
     })
     .onUpdate((event) => {
       const limit = maxY.value;
       const next = Math.min(Math.max(startY.value + event.translationY, 0), limit);
       y.value = next;
-      runOnJS(seekFromY)(next);
     })
     .onFinalize(() => {
+      draggingValue.value = false;
+      const count = itemCountValue.value;
+      const height = maxY.value;
+      const index = Math.max(activeIndex.value, 0);
+      const target =
+        count <= 1 || height <= 0
+          ? 0
+          : (Math.min(index, count - 1) / (count - 1)) * height;
+      y.value = reduced ? target : withSpring(target, motion.spring.snap);
       runOnJS(setDraggingState)(false);
     });
 

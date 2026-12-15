@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
+import { RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
 import type { Reminder } from "@ppipac/contracts";
 
 import { AppText } from "@/components/ui/app-text";
 import { IconButton, TextButton } from "@/components/ui/button";
+import { useDialog } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
@@ -16,6 +17,7 @@ import { colors } from "@/lib/theme";
 
 export default function RemindersScreen() {
   const router = useRouter();
+  const dialog = useDialog();
   const cached = useCachedData<Reminder[]>(queryKeys.reminders);
   const [loading, setLoading] = useState(cached === undefined);
   const [refreshing, setRefreshing] = useState(false);
@@ -109,18 +111,22 @@ export default function RemindersScreen() {
           <TextButton
             color={colors.danger}
             onPress={() =>
-              Alert.alert("Delete reminder?", "This cannot be undone.", [
-                { text: "Keep", style: "cancel" },
-                {
-                  text: "Delete",
-                  style: "destructive",
-                  onPress: () =>
-                    void replace(reminder.id, async () => {
-                      await api.deleteReminder(reminder.id);
-                      return null;
-                    }),
-                },
-              ])
+              dialog.show({
+                title: "Delete reminder?",
+                message: "This cannot be undone.",
+                actions: [
+                  { label: "Keep", cancel: true },
+                  {
+                    label: "Delete",
+                    destructive: true,
+                    onPress: () =>
+                      void replace(reminder.id, async () => {
+                        await api.deleteReminder(reminder.id);
+                        return null;
+                      }),
+                  },
+                ],
+              })
             }
           >
             Delete

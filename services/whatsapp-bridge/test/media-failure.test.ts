@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { MediaUploadError } from "../src/errors.js";
 import {
   classifyMediaFailure,
   describeMediaFailure,
@@ -71,6 +72,29 @@ describe("classifyMediaFailure", () => {
     expect(
       describeMediaFailure(classifyMediaFailure(boom("No valid media URL or directPath"))),
     ).toBe("no_media_url");
+  });
+
+  it("keeps the real status and reason when the server rejects an upload", () => {
+    const tooLarge = classifyMediaFailure(
+      new MediaUploadError(413, "upload is too large", 12_000_000),
+    );
+    expect(tooLarge.reason).toBe("upload_failed");
+    expect(tooLarge.status).toBe(413);
+    expect(tooLarge.detail).toBe("upload is too large");
+    expect(isRetriableMediaFailure(tooLarge)).toBe(false);
+    expect(describeMediaFailure(tooLarge)).toBe("upload_failed(413)");
+
+    // A locked vault is worth retrying after unlock; a 400 never is.
+    expect(
+      isRetriableMediaFailure(
+        classifyMediaFailure(new MediaUploadError(423, "vault is locked", 10)),
+      ),
+    ).toBe(true);
+    expect(
+      isRetriableMediaFailure(
+        classifyMediaFailure(new MediaUploadError(400, "unsupported media type", 10)),
+      ),
+    ).toBe(false);
   });
 });
 

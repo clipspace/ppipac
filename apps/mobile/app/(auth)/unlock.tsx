@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ComponentRef } from "react";
-import { Alert, Pressable, StyleSheet, TextInput, View } from "react-native";
+import { Pressable, StyleSheet, TextInput, View } from "react-native";
 import { VaultUnlockError } from "@ppipac/client-core";
 
 import { AuthShell } from "@/components/auth-shell";
 import { AppText } from "@/components/ui/app-text";
 import { Button, TextButton } from "@/components/ui/button";
+import { useDialog } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icons";
 import { Field } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
@@ -20,6 +21,7 @@ type Mode = "quick" | "vault";
 
 export default function UnlockScreen() {
   const auth = useAuth();
+  const dialog = useDialog();
   const [secret, setSecret] = useState("");
   const [mode, setMode] = useState<Mode>("vault");
   const [error, setError] = useState<string | null>(null);
@@ -118,18 +120,18 @@ export default function UnlockScreen() {
   }
 
   function confirmSignOut() {
-    Alert.alert(
-      "Sign out?",
-      "You need your username and password again. The vault stays encrypted.",
-      [
-        { text: "Stay", style: "cancel" },
+    dialog.show({
+      title: "Sign out?",
+      message: "You need your username and password again. The vault stays encrypted.",
+      actions: [
+        { label: "Stay", cancel: true },
         {
-          text: "Sign out",
-          style: "destructive",
+          label: "Sign out",
+          destructive: true,
           onPress: () => void auth.logout(),
         },
       ],
-    );
+    });
   }
 
   return (

@@ -11,6 +11,7 @@
  */
 
 import type { BubbleTokens } from "./appearance";
+import type { PaletteScheme } from "./palettes";
 import type { Variant } from "./variant";
 
 /**
@@ -19,6 +20,90 @@ import type { Variant } from "./variant";
  * accent is the send/badge green — so it cannot come from the palette.
  */
 export const MEASURED_READ_TICK = "#53BDEB";
+
+/**
+ * WhatsApp classic chrome, used where the measured 2026 tokens are not what
+ * the reference screens show at a glance: the compose FAB, the unread pill and
+ * the send circle are the brand green, the inbox title is white in dark mode,
+ * and the composer pill is the classic `#2A3942`.
+ *
+ * Kept here rather than in `appearance.ts` because these are mode chrome
+ * *overrides* on top of the measured tokens, not a new palette: a mode that
+ * does not name one falls back to exactly what it drew before.
+ */
+export const WHATSAPP_GREEN = "#25D366";
+export const WHATSAPP_CHIP = "#1F2C34";
+export const WHATSAPP_CHIP_ACTIVE = "#005C4B";
+export const WHATSAPP_COMPOSER = "#2A3942";
+export const WHATSAPP_HEADER = "#1F2C34";
+export const WHATSAPP_LIGHT_INK = "#E9EDEF";
+export const WHATSAPP_DARK_INK = "#0B141A";
+
+export interface ModeChromeOverrides {
+  /** Inbox wordmark. */
+  titleInk?: string;
+  /** Inbox filter chip: resting fill, selected fill and selected ink. */
+  chipColor?: string;
+  chipActive?: string;
+  chipActiveInk?: string;
+  /** Compose FAB: fill, glyph ink. */
+  fabColor?: string;
+  fabInk?: string;
+  /** Unread count pill. */
+  unreadBadge?: string;
+  unreadBadgeInk?: string;
+  /** Composer pill and its placeholder. */
+  composerSurface?: string;
+  composerPlaceholder?: string;
+  /** Send / mic circle and its glyph. */
+  sendColor?: string;
+  sendInk?: string;
+  /** Chat header surface and title ink. */
+  headerSurface?: string;
+  headerInk?: string;
+}
+
+/**
+ * Chrome a mode redraws over its measured tokens. WhatsApp's brief values are
+ * the classic dark set; the light scheme keeps the mirrored palette (a dark
+ * chip on a white inbox would be a regression), so only dark is overridden.
+ */
+export function modeChromeOverrides(
+  id: string,
+  scheme: PaletteScheme,
+): ModeChromeOverrides {
+  if (id !== "whatsapp" || scheme !== "dark") return {};
+  return {
+    titleInk: "#FFFFFF",
+    chipColor: WHATSAPP_CHIP,
+    chipActive: WHATSAPP_CHIP_ACTIVE,
+    chipActiveInk: WHATSAPP_LIGHT_INK,
+    fabColor: WHATSAPP_GREEN,
+    fabInk: "#FFFFFF",
+    unreadBadge: WHATSAPP_GREEN,
+    unreadBadgeInk: WHATSAPP_DARK_INK,
+    composerSurface: WHATSAPP_COMPOSER,
+    composerPlaceholder: WHATSAPP_LIGHT_INK,
+    sendColor: WHATSAPP_GREEN,
+    sendInk: "#FFFFFF",
+    headerSurface: WHATSAPP_HEADER,
+    headerInk: "#FFFFFF",
+  };
+}
+
+/**
+ * Whether a row keeps its network corner tag. In WhatsApp mode a WhatsApp row
+ * is the norm, so its badge is noise; another network's tag still says
+ * something and stays.
+ */
+export function showsSourceBadge(
+  modeId: string,
+  source: string,
+  showSource: boolean,
+): boolean {
+  if (!showSource) return false;
+  return !(modeId === "whatsapp" && source === "whatsapp");
+}
 
 export interface BubbleFrame {
   paddingHorizontal: number;

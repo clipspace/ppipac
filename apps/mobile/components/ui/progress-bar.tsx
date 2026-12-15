@@ -70,7 +70,19 @@ export function ProgressBar({
     );
   }, [drift, live, reduced, target]);
 
-  const fillStyle = useAnimatedStyle(() => ({ width: `${fill.value}%` }));
+  // `width` is a layout property and repaints the row on every frame, so the
+  // fill is always full width and only its transform changes. A scaleX happens
+  // around the centre, so shift left by half of what the scale takes away to
+  // keep the bar anchored to its left edge on native and web alike.
+  const fillStyle = useAnimatedStyle(() => {
+    const scale = fill.value / 100;
+    return {
+      transform: [
+        { translateX: -(trackWidth * (1 - scale)) / 2 },
+        { scaleX: scale },
+      ],
+    };
+  });
   const driftStyle = useAnimatedStyle(() => ({
     opacity: drift.value === 0 ? 0 : 0.35,
     transform: [
@@ -111,6 +123,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.ruleStrong,
   },
   fill: {
+    width: "100%",
     minWidth: 0,
     overflow: "hidden",
   },

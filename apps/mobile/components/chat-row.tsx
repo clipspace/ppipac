@@ -10,8 +10,8 @@ import { previewSemantics } from "@/lib/chat-preview";
 import { chatPreview, formatRelativeTime, truncate } from "@/lib/format";
 import { senderLabel, UNKNOWN_MEMBER } from "@/lib/sender-label";
 import { formatDueTime, isSnoozed } from "@/lib/scheduling";
-import { chromeTokens, colors, fonts, variant } from "@/lib/theme";
-import { rowFrame } from "@/lib/variant-style";
+import { appearanceMode, chromeTokens, colors, fonts, scheme, variant } from "@/lib/theme";
+import { modeChromeOverrides, rowFrame, showsSourceBadge, tickInk } from "@/lib/variant-style";
 import { AppText } from "./ui/app-text";
 import { ChatAvatar } from "./chat-avatar";
 import { Icon } from "./ui/icons";
@@ -64,12 +64,14 @@ export const ChatRowItem = memo(function ChatRowItem({
 }: ChatRowItemProps) {
   const { chat, last_message } = row;
   const unread = chat.unread_count > 0;
+  const whatsapp = appearanceMode.id === "whatsapp";
   const unreadPlacement = variant["row.unreadPlacement"];
   const badgeOnPreview = unread && unreadPlacement === "preview";
   const badgeUnderTime = unread && unreadPlacement === "under-time";
   const unreadDot = unread && unreadPlacement === "dot";
+  const entranceEnabled = Boolean(entrance) && variant["row.entrance"];
   const entranceStyle = useAnimatedStyle(() => {
-    if (!entrance) return {};
+    if (!entrance || !entranceEnabled) return {};
     // Eight rows is roughly one phone screen; beyond that the stagger would
     // only make the bottom of the list arrive late.
     const stagger = Math.min(entranceIndex, 8) * 0.055;
@@ -94,16 +96,22 @@ export const ChatRowItem = memo(function ChatRowItem({
     variant["row.senderPrefix"] && lastSender !== "" && lastSender !== UNKNOWN_MEMBER
       ? `${lastSender}: `
       : "";
-  const preview = draft
+  // WhatsApp prefixes your own last message too, so the row reads tick,
+  // "You:", glyph, text. The sender prefix only exists on incoming groups.
+  const youPrefix = whatsapp && last_message?.direction === "outgoing" ? "You: " : "";
+  // A draft is the row's subject; a sender prefix would read "You: Draft:".
+  const textPrefix = draft ? "" : youPrefix || senderPrefix;
+  const previewBody = draft
     ? truncate(`Draft: ${draft}`, 90)
-    : `${senderPrefix}${truncate(
-        chatPreview(chat.last_message_preview, last_message),
-        90,
-      )}`;
+    : truncate(chatPreview(chat.last_message_preview, last_message), 90);
+  const preview = `${textPrefix}${previewBody}`;
   const time = formatRelativeTime(chat.last_message_at ?? last_message?.timestamp ?? "");
   const semantics = draft
     ? { glyph: null, receipt: null }
     : previewSemantics(last_message);
+  /** WhatsApp's read receipt is blue; every other mode keeps its accent. */
+  const receiptInk =
+    semantics.receipt === "read" ? tickInk(variant, colors.accent) : colors.muted;
   const context = [
     accountName ?? null,
     chat.kind === "channel" ? "Channel" : null,
@@ -141,7 +149,7 @@ export const ChatRowItem = memo(function ChatRowItem({
             enabled={chat.source === "whatsapp"}
             enlarge
           />
-          {showSource ? (
+          {showsSourceBadge(appearanceMode.id, chat.source, showSource) ? (
             <View
               // The badge sits on the photo; without this it would swallow the
               // tap instead of opening the photo.
@@ -217,22 +225,46 @@ export const ChatRowItem = memo(function ChatRowItem({
               badgeUnderTime ? styles.bottomUnderTime : null,
             ]}
           >
-            {semantics.glyph ? (
-              <Icon name={semantics.glyph} size={12} color={colors.muted} />
-            ) : null}
-            {semantics.receipt ? (
+            {/* WhatsApp order: tick, prefix, glyph, text. Other modes keep
+                their glyph-then-tick order. */}
+            {whatsapp && semantics.receipt ? (
               <Icon
                 name={semantics.receipt === "read" ? "checks" : "check"}
                 size={12}
-                color={semantics.receipt === "read" ? colors.accent : colors.muted}
+                color={receiptInk}
               />
+            ) : null}
+            {textPrefix ? (
+              <AppText
+                variant="meta"
+                numberOfLines={1}
+                style={[
+                  styles.previewPrefix,
+                  youPrefix ? null : styles.previewSender,
+                ]}
+              >
+                {textPrefix}
+              </AppText>
+            ) : null}
+            {!whatsapp && semantics.glyph ? (
+              <Icon name={semantics.glyph} size={12} color={colors.muted} />
+            ) : null}
+            {!whatsapp && semantics.receipt ? (
+              <Icon
+                name={semantics.receipt === "read" ? "checks" : "check"}
+                size={12}
+                color={receiptInk}
+              />
+            ) : null}
+            {whatsapp && semantics.glyph ? (
+              <Icon name={semantics.glyph} size={12} color={colors.muted} />
             ) : null}
             <AppText
               variant="meta"
               numberOfLines={1}
               style={[styles.preview, draft ? styles.draft : null]}
             >
-              {preview}
+              {previewBody}
             </AppText>
             {labels.slice(0, 2).map((label) => (
               <AppText
@@ -278,6 +310,10 @@ export const ChatRowItem = memo(function ChatRowItem({
 });
 
 const frame = rowFrame(variant);
+/** Mode chrome on top of the measured tokens; empty for every other mode. */
+const chrome = modeChromeOverrides(appearanceMode.id, scheme);
+const badgeColor = chrome.unreadBadge ?? chromeTokens.unreadBadge;
+const badgeInk = chrome.unreadBadgeInk ?? chromeTokens.unreadBadgeText;
 
 const styles = StyleSheet.create({
   rowWrap: { alignSelf: "stretch" },
@@ -334,7 +370,7 @@ const styles = StyleSheet.create({
     lineHeight: frame.timeLineHeight,
   },
   /** WhatsApp paints the time with the brand green while the row is unread. */
-  timeUnread: { color: chromeTokens.unreadBadge },
+  timeUnread: { color: badgeColor },
   bottom: { flexDirection: "row", alignItems: "center", gap: 6 },
   /** Room for the under-time badge overhanging from the row above. */
   bottomUnderTime: { paddingRight: frame.badge + 12 },
@@ -345,15 +381,24 @@ const styles = StyleSheet.create({
     lineHeight: frame.previewLineHeight,
     color: colors.muted,
   },
+  /** "You: " / "Sender: " before the snippet; the text keeps the remaining width. */
+  previewPrefix: {
+    flexShrink: 1,
+    fontSize: frame.previewSize,
+    lineHeight: frame.previewLineHeight,
+    color: colors.muted,
+  },
+  /** WhatsApp bolds the group sender, not "You:". */
+  previewSender: { fontFamily: fonts.uiSemibold },
   draft: { color: colors.accent },
   label: { flexShrink: 0, fontSize: 10.5, lineHeight: 14 },
-  unreadDot: { backgroundColor: chromeTokens.unreadBadge, flexShrink: 0 },
+  unreadDot: { backgroundColor: badgeColor, flexShrink: 0 },
   unreadUnderTime: { position: "absolute", right: 0 },
   unread: {
     minWidth: frame.badge,
     height: frame.badge,
     paddingHorizontal: 6,
-    backgroundColor: chromeTokens.unreadBadge,
+    backgroundColor: badgeColor,
     alignItems: "center",
     justifyContent: "center",
     borderRadius: frame.badge / 2,
@@ -362,6 +407,6 @@ const styles = StyleSheet.create({
     fontFamily: fonts.uiSemibold,
     fontSize: 11,
     lineHeight: 15,
-    color: chromeTokens.unreadBadgeText,
+    color: badgeInk,
   },
 });

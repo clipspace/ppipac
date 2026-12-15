@@ -282,6 +282,21 @@ pub async fn deliver_local_message(
     chat: &Chat,
     message: &Message,
 ) -> Result<(), AppError> {
+    deliver_local_message_as(state, sender, &sender.username, chat, message).await
+}
+
+/// Same fan-out with an explicit display name for the sender.
+///
+/// The instance assistant is `clippal` on the wire but presents itself as
+/// `clip pal`; using the display name here keeps the recipient's existing chat
+/// title (and the notification) from being renamed to the login name.
+pub async fn deliver_local_message_as(
+    state: &AppState,
+    sender: &User,
+    sender_name: &str,
+    chat: &Chat,
+    message: &Message,
+) -> Result<(), AppError> {
     let Some(room) = chat.remote_id.as_deref() else {
         return Ok(());
     };
@@ -298,7 +313,7 @@ pub async fn deliver_local_message(
         chat_title: String::new(),
         source_message_id: message.id,
         sender_id: sender.id,
-        sender_name: sender.username.clone(),
+        sender_name: sender_name.to_owned(),
         text,
         kind: MessageKind::Text,
         timestamp: message.timestamp,
@@ -332,11 +347,12 @@ pub async fn deliver_local_message(
         pending.chat_title = if room == LOBBY_ROOM {
             LOBBY_TITLE.to_owned()
         } else {
-            sender.username.clone()
+            sender_name.to_owned()
         };
         match state.storage_for(&user).await {
             Ok(storage) => {
-                if let Err(error) = deliver_to_storage(state, &user, &storage, &pending).await {
+                if let Err(error) = deliver_to_storage(state, &user, &storage, &pending, true).await
+                {
                     tracing::debug!(
                         code = error.code(),
                         user = %user.username,
@@ -344,8 +360,14 @@ pub async fn deliver_local_message(
                     );
                 }
             }
-            Err(_) => {
-                // Locked or not yet opened: hold the copy until unlock.
+            Err(error) => {
+                // Locked or not yet opened: hold the copy until unlock. A
+                // locked vault cannot be read, so the chat mute is unknown;
+                // the phone is still woken because the text is readable in the
+                // envelope. Replay after unlock passes `notify: false`.
+                if error.code() == "locked" {
+                    crate::api::notify_locked_local(state, &user, &pending).await;
+                }
                 state.local.push(user.id, pending).await;
             }
         }
@@ -358,6 +380,7 @@ async fn deliver_to_storage(
     user: &User,
     storage: &Arc<UserStorage>,
     pending: &PendingLocal,
+    notify: bool,
 ) -> Result<(), AppError> {
     let kind = if dm_participants(&pending.room).is_some() {
         ChatKind::Direct
@@ -411,17 +434,17 @@ async fn deliver_to_storage(
     } else {
         pending.chat_title.as_str()
     };
-    crate::api::notify_incoming(
-        state,
-        user,
-        chat_id,
-        copy.id,
-        chat_title,
-        Some(&pending.sender_name),
-        pending.text.as_deref(),
-        None,
-    )
-    .await;
+    if notify {
+        crate::api::notify_incoming(
+            state,
+            user,
+            chat_id,
+            &copy,
+            chat_title,
+            Some(&pending.sender_name),
+        )
+        .await;
+    }
     Ok(())
 }
 
@@ -736,7 +759,9 @@ pub async fn flush_pending(state: &AppState, user: User) {
     };
     let mut delivered = true;
     for item in pending {
-        if let Err(error) = deliver_to_storage(state, &user, &storage, &item).await {
+        // The phone already saw a banner when this copy was queued; replaying
+        // it must not notify a second time.
+        if let Err(error) = deliver_to_storage(state, &user, &storage, &item, false).await {
             tracing::debug!(code = error.code(), "could not replay a local message");
             state.local.push(user.id, item).await;
             delivered = false;

@@ -23,6 +23,7 @@ import {
   paletteForAppearance,
   readAppearanceMode,
   readSchemePreference,
+  type BubbleTokens,
 } from "./appearance";
 import {
   paletteById,
@@ -31,7 +32,7 @@ import {
   type PaletteScheme,
 } from "./palettes";
 import { resolveScheme } from "./scheme";
-import { variantFor, type Variant } from "./variant";
+import { MODE_VARIANTS, variantFor, type Variant } from "./variant";
 
 const mode = appearanceById(readAppearanceMode());
 /**
@@ -92,7 +93,19 @@ export const activeSchemePreference = schemePreference;
 export const brandInk = "#0B141A";
 
 /** Bubbles: geometry and ink for the active mode and scheme. */
-export const bubbleTokens = bubbleTokensFor(mode.id, palette, resolvedScheme);
+const resolvedBubbleTokens = bubbleTokensFor(mode.id, palette, resolvedScheme);
+
+/**
+ * A wallpapered mode (WhatsApp) draws a doodle behind the thread, but
+ * `message-row.tsx` paints `wallColor` behind every row. Transparent keeps the
+ * exact same paint — the wall is already behind the list — and lets the layer
+ * through instead of hiding it behind each row. Every other mode keeps the
+ * opaque token.
+ */
+export const bubbleTokens: BubbleTokens =
+  MODE_VARIANTS[mode.id]?.["chat.wallpaper"] === true
+    ? { ...resolvedBubbleTokens, wallColor: "transparent" }
+    : resolvedBubbleTokens;
 
 /** Inbox row, unread badge and composer pill for the active mode and scheme. */
 export const chromeTokens = chromeTokensFor(mode.id, palette, resolvedScheme);
