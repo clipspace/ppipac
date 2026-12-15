@@ -6,6 +6,10 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.11: review fixes on the sign-in and appearance batch (2026-12-15)
+
+- **Review fixes.** Wallpaper copies get a timestamped file name and delete the old file after copying; wallpaper prefs are cleared before the files and missing files fall back to the global wallpaper; the Details line keeps the server message for login 401/409; a "Check the password" hint; Reset clears stored custom-palette colours and empty wallpaper maps; three new auth tests cover the token-clear and PIN paths.
+
 ### 0.6.10: sign-in that actually unlocks, and Appearance options like Beeper (2026-12-15)
 
 Mobile **912 across 66 files**, server **287 passed + 1 ignored** on `beta`.

@@ -56,7 +56,9 @@ describe("describeSignInFailure on the server unlock", () => {
     expect(failure.message).toBe(
       "Could not unlock the vault: too many unlock attempts; try again in a minute (HTTP 429).",
     );
-    expect(failure.details).toBe(`HTTP 429 · too_many_requests · ${STAMP}`);
+    expect(failure.details).toBe(
+      `HTTP 429 · too_many_requests · too many unlock attempts; try again in a minute · ${STAMP}`,
+    );
   });
 
   it("says wrong PIN instead of hiding a 401", () => {
@@ -68,7 +70,9 @@ describe("describeSignInFailure on the server unlock", () => {
     expect(failure.message).toBe(
       "Could not unlock the vault: wrong PIN (HTTP 401).",
     );
-    expect(failure.details).toContain("HTTP 401");
+    expect(failure.details).toBe(
+      `HTTP 401 · unauthorized · wrong PIN · ${STAMP}`,
+    );
   });
 
   it("does not repeat a period the server already sent", () => {
@@ -91,7 +95,9 @@ describe("describeSignInFailure on the server unlock", () => {
     expect(failure.message).toContain("HTTP 500");
     expect(failure.message).toContain("server owner");
     expect(failure.message).not.toContain("internal server error");
-    expect(failure.details).toBe(`HTTP 500 · internal_error · ${STAMP}`);
+    expect(failure.details).toBe(
+      `HTTP 500 · internal_error · internal server error · ${STAMP}`,
+    );
   });
 
   it("calls a transport failure offline instead of pretending the key was rejected", () => {
@@ -126,6 +132,9 @@ describe("describeSignInFailure opening the vault", () => {
       NOW,
     );
     expect(wrong.message).toContain("does not open the vault");
+    // The password path never asks for a PIN, so the hint must not either.
+    expect(wrong.message).toContain("Check the password");
+    expect(wrong.message).not.toContain("vault PIN");
     expect(wrong.details).toBe(`vault · wrong_pin · ${STAMP}`);
 
     const broken = describeSignInFailure(
@@ -156,14 +165,26 @@ describe("SignInError", () => {
     );
     expect(error).toBeInstanceOf(Error);
     expect(isSignInError(error)).toBe(true);
-    expect(error.details).toBe(`HTTP 429 · too_many_requests · ${STAMP}`);
+    expect(error.details).toBe(
+      `HTTP 429 · too_many_requests · too many unlock attempts · ${STAMP}`,
+    );
     expect(signInErrorDetails(error)).toBe(error.details);
   });
 
   it("computes details for a raw API error from the login call", () => {
     expect(
       signInErrorDetails(apiError(401, "unauthorized", "wrong password"), NOW),
-    ).toBe(`HTTP 401 · unauthorized · ${STAMP}`);
+    ).toBe(`HTTP 401 · unauthorized · wrong password · ${STAMP}`);
+    // The login screen shows a translated line for 401/409, so the server's
+    // own text has to survive in Details.
+    expect(
+      signInErrorDetails(
+        apiError(409, "account_unavailable", "This account is unavailable."),
+        NOW,
+      ),
+    ).toBe(
+      `HTTP 409 · account_unavailable · This account is unavailable · ${STAMP}`,
+    );
     expect(signInErrorDetails(new Error("no status"), NOW)).toBeNull();
   });
 });

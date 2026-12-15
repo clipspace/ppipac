@@ -143,20 +143,29 @@ describe("wallpaper resolution", () => {
     ).toBe("file:///global.jpg");
   });
 
-  it("gives each scope one stable file name with the image's extension", () => {
-    expect(wallpaperFileName("global", "image/png")).toBe(
-      "ppipac-wallpaper-global.png",
+  it("gives each save its own file name with the image's extension", () => {
+    expect(wallpaperFileName("global", "image/png", 1700)).toBe(
+      "ppipac-wallpaper-global-1700.png",
     );
-    expect(wallpaperFileName("global", "image/jpeg")).toBe(
-      "ppipac-wallpaper-global.jpg",
+    expect(wallpaperFileName("global", "image/jpeg", 1701)).toBe(
+      "ppipac-wallpaper-global-1701.jpg",
     );
-    const chat = wallpaperFileName({ chatId: "420@s.whatsapp.net" }, "image/webp");
+    const chat = wallpaperFileName(
+      { chatId: "420@s.whatsapp.net" },
+      "image/webp",
+      42,
+    );
     expect(chat).toBe(
-      wallpaperFileName({ chatId: "420@s.whatsapp.net" }, "image/webp"),
+      wallpaperFileName({ chatId: "420@s.whatsapp.net" }, "image/webp", 42),
     );
-    expect(chat).toMatch(/^ppipac-wallpaper-chat-[a-z0-9]+\.webp$/);
+    expect(chat).toMatch(/^ppipac-wallpaper-chat-[a-z0-9]+-42\.webp$/);
     expect(chat).not.toBe(
-      wallpaperFileName({ chatId: "421@s.whatsapp.net" }, "image/webp"),
+      wallpaperFileName({ chatId: "421@s.whatsapp.net" }, "image/webp", 42),
+    );
+    // Same scope and type on the next save: a new uri, so expo-image cannot
+    // keep drawing the old bitmap from its cache.
+    expect(chat).not.toBe(
+      wallpaperFileName({ chatId: "420@s.whatsapp.net" }, "image/webp", 43),
     );
   });
 });

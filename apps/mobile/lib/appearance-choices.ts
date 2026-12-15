@@ -180,15 +180,19 @@ function fnv1a(value: string): string {
 }
 
 /**
- * One stable file name per scope. The extension follows the picked image so
- * the decoder is never lied to about the format.
+ * One unique file name per save: the scope key, a timestamp and the picked
+ * image's extension. The stamp matters because expo-image caches by uri -
+ * replacing an image with another of the same type under the same name would
+ * keep drawing the old bitmap. The extension follows the image so the decoder
+ * is never lied to about the format.
  */
 export function wallpaperFileName(
   scope: WallpaperScope,
   mime?: string | null,
+  stamp: number = Date.now(),
 ): string {
   const key = scope === "global" ? "global" : `chat-${fnv1a(scope.chatId)}`;
-  return `ppipac-wallpaper-${key}.${extensionFor(mime)}`;
+  return `ppipac-wallpaper-${key}-${stamp}.${extensionFor(mime)}`;
 }
 
 /* -------------------------------------------------------------------------- */

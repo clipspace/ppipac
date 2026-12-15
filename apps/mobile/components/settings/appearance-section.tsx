@@ -36,8 +36,8 @@ import {
   paletteById,
   readPaletteId,
   reloadBundle,
+  resetPalette,
   USER_PALETTES,
-  writePaletteId,
   type PaletteId,
 } from "@/lib/palettes";
 import type { SchemePreference } from "@/lib/scheme";
@@ -86,7 +86,9 @@ export function AppearanceSection() {
    */
   async function performReset() {
     writeAppearanceMode("ppipac");
-    writePaletteId("graphite");
+    // Drops the saved custom colours too, so picking "custom" later cannot
+    // revive a palette the reset was supposed to forget.
+    resetPalette();
     writeSchemePreference("system");
     setMode("ppipac");
     setPaletteId("graphite");

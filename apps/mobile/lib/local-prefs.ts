@@ -168,12 +168,17 @@ export async function setChatWallpaper(
   const nextEntry = { ...entry };
   if (uri) nextEntry.wallpaper = uri;
   else delete nextEntry.wallpaper;
-  await writePrefs({ ...current, [chatId]: nextEntry });
+  const next = { ...current };
+  // Clearing the last pref must remove the chat, not leave a `{}` entry.
+  if (Object.keys(nextEntry).length > 0) next[chatId] = nextEntry;
+  else delete next[chatId];
+  await writePrefs(next);
 }
 
 /**
  * Drop every per-chat wallpaper and hand back the file uris so the caller can
- * delete the images. Other local prefs (star, pin, labels) are kept.
+ * delete the images. Other local prefs (star, pin, labels) are kept, and a chat
+ * whose only pref was the wallpaper disappears instead of becoming `{}`.
  */
 export async function clearAllChatWallpapers(): Promise<string[]> {
   await loadPrefs();
@@ -183,7 +188,7 @@ export async function clearAllChatWallpapers(): Promise<string[]> {
   for (const [chatId, entry] of Object.entries(current)) {
     if (entry.wallpaper) removed.push(entry.wallpaper);
     const { wallpaper: _wallpaper, ...rest } = entry;
-    next[chatId] = rest;
+    if (Object.keys(rest).length > 0) next[chatId] = rest;
   }
   await writePrefs(next);
   return removed;

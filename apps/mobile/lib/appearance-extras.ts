@@ -10,8 +10,8 @@
  * Per-chat wallpaper overrides stay in `local-prefs.ts`, keyed by chat id, so a
  * chat's own preferences remain one map. The image files themselves are copied
  * into the document directory (not the cache, which the system may purge) under
- * a stable per-scope name; replacing or removing one deletes the old file after
- * the new one is safely written.
+ * a timestamped per-scope name; replacing or removing one deletes the old file
+ * after the new one is safely written.
  */
 
 import { useSyncExternalStore } from "react";
@@ -92,11 +92,31 @@ export function useEmojiOnlyBackground(): boolean {
   return useAppearanceExtras().emojiOnlyBackground;
 }
 
+/** A stored uri is only usable while its file is still on disk. */
+function existingWallpaper(uri: string | null | undefined): string | null {
+  if (!uri) return null;
+  try {
+    return new File(uri).exists ? uri : null;
+  } catch {
+    // No file system to ask (web smoke build): trust the stored uri.
+    return uri;
+  }
+}
+
 /** The image behind one chat: its own override, else the global one, else none. */
 export function useChatWallpaper(chatId?: string | null): string | null {
   const { wallpaper } = useAppearanceExtras();
   const { prefs } = useChatPrefs();
-  return wallpaperFor(chatId ?? "", { global: wallpaper, chats: prefs });
+  const id = chatId ?? "";
+  const own = id ? prefs[id]?.wallpaper : undefined;
+  // A dangling chat override must fall through to the global image instead of
+  // leaving a blank wall, so drop it before resolving.
+  let chats = prefs;
+  if (id && own && !existingWallpaper(own)) {
+    chats = { ...prefs };
+    delete chats[id];
+  }
+  return wallpaperFor(id, { global: existingWallpaper(wallpaper), chats });
 }
 
 export async function setAvatarShape(shape: AvatarShape): Promise<void> {
@@ -183,8 +203,9 @@ export async function chooseGlobalWallpaper(
 
 export async function clearGlobalWallpaper(): Promise<void> {
   await load();
-  removeWallpaperFiles([readAppearanceExtras().wallpaper]);
+  const current = readAppearanceExtras().wallpaper;
   await setGlobalWallpaper(null);
+  removeWallpaperFiles([current]);
 }
 
 /** Pick → store → persist one chat's override. */
@@ -203,13 +224,16 @@ export async function clearChatWallpaper(
   chatId: string,
   current: string | null,
 ): Promise<void> {
-  removeWallpaperFiles([current]);
+  // The pref goes first: if the file delete or the kv write fails halfway, the
+  // stored uri must not outlive the file and leave a blank wall.
   await setChatWallpaper(chatId, null);
+  removeWallpaperFiles([current]);
 }
 
 /** Reset every extra and delete the global image. Per-chat ones are the caller's. */
 export async function resetAppearanceExtras(): Promise<void> {
   await load();
-  removeWallpaperFiles([readAppearanceExtras().wallpaper]);
+  const current = readAppearanceExtras().wallpaper;
   await write({ ...DEFAULT_APPEARANCE_EXTRAS });
+  removeWallpaperFiles([current]);
 }

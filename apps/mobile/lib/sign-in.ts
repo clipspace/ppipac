@@ -73,14 +73,20 @@ export function isSignInError(value: unknown): value is SignInError {
 }
 
 function apiDetails(
-  error: { status: number; code: string },
+  error: { status: number; code: string; message?: string },
   at: number,
 ): string {
   const stamp = formatStamp(at);
   // "HTTP 0" would be nonsense: status 0 is the client's own transport code.
-  return error.status === 0
-    ? `${error.code} · ${stamp}`
-    : `HTTP ${error.status} · ${error.code} · ${stamp}`;
+  const head =
+    error.status === 0
+      ? error.code
+      : `HTTP ${error.status} · ${error.code}`;
+  // A login 401/409 is shown as a translated line, so the server's own text
+  // has to survive here or it is lost entirely.
+  const server =
+    error.status === 0 ? "" : trimPeriod(error.message ?? "");
+  return server ? `${head} · ${server} · ${stamp}` : `${head} · ${stamp}`;
 }
 
 function trimPeriod(message: string): string {
@@ -93,7 +99,7 @@ function vaultFailure(error: unknown, at: number): SignInFailure {
     if (error.code === "wrong_pin" || error.code === "verifier_mismatch") {
       return {
         message:
-          "Signed in, but this password does not open the vault. Try the vault PIN, or ask the server owner.",
+          "Signed in, but this password does not open the vault. Check the password, or ask the server owner.",
         details,
       };
     }

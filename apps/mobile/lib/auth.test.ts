@@ -15,6 +15,12 @@ import { renderToString } from "react-dom/server";
 const state = vi.hoisted(() => ({
   events: [] as string[],
   unlockFails: false,
+  vaultOpenFails: false,
+  kekSource: "password" as "password" | "pin" | null,
+  loginVault: { version: 1, mode: "encrypted" } as {
+    version: number;
+    mode: string;
+  } | null,
   token: null as string | null,
   written: [] as unknown[],
 }));
@@ -26,7 +32,7 @@ vi.mock("./api", () => ({
       return {
         token: "tok-fresh",
         user: { id: "u1", username: "alice", storage_mode: "encrypted" },
-        vault: { version: 1, mode: "encrypted" },
+        vault: state.loginVault,
       };
     }),
     unlock: vi.fn(async () => {
@@ -100,27 +106,34 @@ vi.mock("./settings", () => ({
   }),
 }));
 
-vi.mock("@ppipac/client-core", () => ({
-  VaultUnlockError: class VaultUnlockError extends Error {
+vi.mock("@ppipac/client-core", () => {
+  class VaultUnlockError extends Error {
     readonly code: string;
     constructor(code: string) {
       super(code);
       this.code = code;
     }
-  },
-  isApiError: (error: unknown) =>
-    Boolean(error && typeof error === "object" && "status" in error),
-  bytesToBase64: (bytes: Uint8Array) => Buffer.from(bytes).toString("base64"),
-  createVault: vi.fn(),
-  kdfNeedsRefresh: () => false,
-  pinMeetsMinimum: () => true,
-  rewrapVault: vi.fn(),
-  unlockVault: vi.fn(async () => new Uint8Array(32)),
-  vaultKekSource: () => "password",
-  zeroize: (bytes: Uint8Array | null) => {
-    bytes?.fill(0);
-  },
-}));
+  }
+  return {
+    VaultUnlockError,
+    isApiError: (error: unknown) =>
+      Boolean(error && typeof error === "object" && "status" in error),
+    bytesToBase64: (bytes: Uint8Array) => Buffer.from(bytes).toString("base64"),
+    createVault: vi.fn(),
+    kdfNeedsRefresh: () => false,
+    pinMeetsMinimum: () => true,
+    rewrapVault: vi.fn(),
+    unlockVault: vi.fn(async () => {
+      state.events.push("open_vault");
+      if (state.vaultOpenFails) throw new VaultUnlockError("wrong_pin");
+      return new Uint8Array(32);
+    }),
+    vaultKekSource: () => state.kekSource,
+    zeroize: (bytes: Uint8Array | null) => {
+      bytes?.fill(0);
+    },
+  };
+});
 
 import { AuthProvider, useAuth } from "./auth";
 import { isSignInError } from "./sign-in";
@@ -144,6 +157,9 @@ function captureAuth(): ReturnType<typeof useAuth> {
 beforeEach(() => {
   state.events.length = 0;
   state.unlockFails = false;
+  state.vaultOpenFails = false;
+  state.kekSource = "password";
+  state.loginVault = { version: 1, mode: "encrypted" };
   state.token = null;
   state.written.length = 0;
 });
@@ -180,5 +196,50 @@ describe("signIn on a fresh device", () => {
     state.unlockFails = false;
     await auth.unlock("correct horse");
     expect(state.events.filter((event) => event === "unlock")).toHaveLength(2);
+  });
+
+  it("clears the fresh token when the password cannot open the vault", async () => {
+    const auth = captureAuth();
+    state.vaultOpenFails = true;
+
+    const error = await auth
+      .signIn("alice", "wrong password")
+      .catch((cause: unknown) => cause);
+
+    expect(isSignInError(error)).toBe(true);
+    expect(state.events).toContain("token:null");
+    // Nothing was adopted and the server was never asked to unlock.
+    expect(state.written).toHaveLength(0);
+    expect(state.events).not.toContain("unlock");
+  });
+
+  it("clears the fresh token when an encrypted account has no vault", async () => {
+    const auth = captureAuth();
+    state.loginVault = null;
+
+    const error = await auth
+      .signIn("alice", "correct horse")
+      .catch((cause: unknown) => cause);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain("no vault");
+    expect(state.events).toContain("token:null");
+    expect(state.written).toHaveLength(0);
+    expect(state.events).not.toContain("unlock");
+  });
+
+  it("adopts a PIN-wrapped vault as locked and leaves the unlock to its screen", async () => {
+    const auth = captureAuth();
+    state.kekSource = "pin";
+
+    await auth.signIn("alice", "account password");
+
+    // The account password cannot open a PIN-wrapped vault: no local open, no
+    // server unlock, no token dropped - just a stored locked session.
+    expect(state.events).not.toContain("open_vault");
+    expect(state.events).not.toContain("unlock");
+    expect(state.events).not.toContain("token:null");
+    expect(state.written).toHaveLength(1);
+    expect(state.written[0]).toMatchObject({ token: "tok-fresh" });
   });
 });
