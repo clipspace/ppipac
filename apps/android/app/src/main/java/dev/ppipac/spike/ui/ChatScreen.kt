@@ -92,6 +92,7 @@ import dev.ppipac.spike.data.messageTime
 import dev.ppipac.spike.data.parseInstant
 import dev.ppipac.spike.data.senderKey
 import dev.ppipac.spike.data.senderLabel
+import dev.ppipac.spike.data.videoLoadingLabel
 
 private enum class Tick { Single, Double }
 
@@ -672,6 +673,16 @@ private fun MediaCard(
         }
         if (downloading) {
             Spacer(Modifier.height(6.dp))
+            // A clip is fetched before it can play; say so over the card
+            // instead of leaving a tap that looks ignored for the download.
+            if (media.kind == "video") {
+                Text(
+                    text = videoLoadingLabel(progress),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Ppipac.mutedStrong,
+                )
+                Spacer(Modifier.height(4.dp))
+            }
             LinearProgressIndicator(
                 progress = { progress },
                 modifier = Modifier.fillMaxWidth().height(3.dp),

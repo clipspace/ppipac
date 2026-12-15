@@ -4,8 +4,9 @@ import java.util.Locale
 import org.json.JSONObject
 
 /**
- * The media slice of `@ppipac/contracts` plus the two formatting helpers the
- * RN client keeps in `lib/format.ts` for attachment cards.
+ * The media slice of `@ppipac/contracts` plus the formatting helpers the RN
+ * client keeps in `lib/format.ts` for attachment cards, and the playback
+ * vocabulary from `lib/media.ts`.
  */
 
 data class MediaRef(
@@ -82,6 +83,21 @@ fun formatDuration(ms: Long?): String {
     val seconds = total % 60
     val pad = { value: Int -> if (value < 10) "0$value" else value.toString() }
     return if (hours > 0) "$hours:${pad(minutes)}:${pad(seconds)}" else "$minutes:${pad(seconds)}"
+}
+
+/**
+ * Where a downloaded clip ended up: `PlaybackTarget` from `lib/media.ts`
+ * without the web's `browser`, which Android has no equivalent for.
+ */
+enum class PlaybackTarget { Player, Sheet }
+
+/**
+ * The line over a fetching clip (`media-view.tsx`): the fraction once bytes are
+ * counted, a plain "Loading video" before the first one arrives.
+ */
+fun videoLoadingLabel(progress: Float): String {
+    val percent = Math.round(progress * 100)
+    return if (progress > 0f) "Loading video · $percent%" else "Loading video"
 }
 
 /** `kindForMime()` from `lib/media.ts`. The server sniffs images anyway. */

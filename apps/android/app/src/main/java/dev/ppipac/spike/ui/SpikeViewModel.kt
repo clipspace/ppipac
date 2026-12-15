@@ -25,6 +25,7 @@ import dev.ppipac.spike.data.MediaRef
 import dev.ppipac.spike.data.Message
 import dev.ppipac.spike.data.MessageCache
 import dev.ppipac.spike.data.OfflineAction
+import dev.ppipac.spike.data.PlaybackTarget
 import dev.ppipac.spike.data.Realtime
 import dev.ppipac.spike.data.UploadAsset
 import dev.ppipac.spike.data.VaultCrypto
@@ -506,7 +507,18 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 if (open) markViewed(message.id)
-                openDownloaded(file, media.mimeType)
+                if (media.kind == "video") {
+                    // `playMediaFile()`: a clip goes to something that actually
+                    // plays it, and a sheet fallback is reported, never passed
+                    // off as playback.
+                    if (playDownloaded(file, media.mimeType) == PlaybackTarget.Sheet) {
+                        state = state.copy(
+                            mediaNotice = "This build has no video player — the file opened in the share sheet.",
+                        )
+                    }
+                } else {
+                    openDownloaded(file, media.mimeType)
+                }
             } catch (error: Exception) {
                 state = state.copy(mediaNotice = error.message ?: "The media could not be opened.")
             } finally {
@@ -536,6 +548,44 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             )
         } catch (_: ActivityNotFoundException) {
             state = state.copy(mediaNotice = "No app on this device can open that file.")
+        }
+    }
+
+    /**
+     * `playMediaFile()` on Android: a downloaded clip goes to the system player
+     * with a `VIEW` intent on the cached copy, and the share sheet is only the
+     * fallback when no app accepts it. Null means even the sheet could not open.
+     */
+    private fun playDownloaded(file: File, mimeType: String): PlaybackTarget? {
+        val app = getApplication<Application>()
+        val uri = FileProvider.getUriForFile(app, "${app.packageName}.files", file)
+        val view = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, mimeType.ifBlank { "video/*" })
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            app.startActivity(view)
+            PlaybackTarget.Player
+        } catch (_: ActivityNotFoundException) {
+            shareDownloaded(file, mimeType)
+        }
+    }
+
+    /** `shareFile()`: a real hand-over, but it is not playback. */
+    private fun shareDownloaded(file: File, mimeType: String): PlaybackTarget? {
+        val app = getApplication<Application>()
+        val uri = FileProvider.getUriForFile(app, "${app.packageName}.files", file)
+        val send = Intent(Intent.ACTION_SEND)
+            .setType(mimeType.ifBlank { "application/octet-stream" })
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        return try {
+            app.startActivity(
+                Intent.createChooser(send, "Play video").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            PlaybackTarget.Sheet
+        } catch (_: ActivityNotFoundException) {
+            state = state.copy(mediaNotice = "No app on this device can open that file.")
+            null
         }
     }
 

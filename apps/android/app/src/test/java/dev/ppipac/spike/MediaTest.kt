@@ -7,6 +7,7 @@ import dev.ppipac.spike.data.formatDuration
 import dev.ppipac.spike.data.kindForMime
 import dev.ppipac.spike.data.mediaKindLabel
 import dev.ppipac.spike.data.messageBodies
+import dev.ppipac.spike.data.videoLoadingLabel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -74,6 +75,13 @@ class MediaTest {
         // No server name: the media id and an extension carry the file.
         assertEquals("media-1.jpg", downloadFileName(media(name = null)))
         assertEquals("media-1.mp4", downloadFileName(media(name = null, mime = "video/mp4")))
+    }
+
+    @Test
+    fun aFetchingVideoSaysWhatItIsDoing() {
+        assertEquals("Loading video", videoLoadingLabel(0f))
+        assertEquals("Loading video · 42%", videoLoadingLabel(0.42f))
+        assertEquals("Loading video · 100%", videoLoadingLabel(1f))
     }
 
     @Test

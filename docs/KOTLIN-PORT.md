@@ -79,7 +79,7 @@ marking, unread badges), the realtime socket, and vault unlock.
 | 16 | Realtime socket | `ported` · 873294a | `Realtime.kt`: 25 s ping, `{"type","data"}` frames, jittered 500 ms–30 s backoff. Protocol only; events patch the open chat, no delta-sync merge. Beta 4ad0b26's `lib/realtime.tsx` diff only clears the pairing-code UI state on a status `error`; the socket protocol is unchanged, so this stays ported. |
 | 17 | Message cache + offline mode | `ported` · 08b4fd0, 2b16d49 | `MessageCache.kt` + `CacheFile`: one private, versioned file (24 h ceiling, escaped line format) holding the last inbox and the pages this device has seen; written behind a 1 s debounce, cleared when corrupt, message bodies purged on `vault.locked`. `Offline.kt`: connectivity from request outcomes only (`status 0` + `network_error`/`timeout`), banner with last-sync stamp and a Retry probe, offline empty copy. Hydration runs after sign-in because the port still stores no session; react-query's retry timers are not mirrored (one attempt per action, as before). `lib/query.ts`, `lib/message-cache.ts` are the spec. Flipped by beta ab1dc9d: `applyReceipt()` now lets `failed` override an optimistic tick, a later `sent`/`delivered`/`read` recovers a failed row, and a stale `pending` echo never does; re-synced to it: `MessageCache.applyReceipt()` is that rank rule and the realtime receipt patch uses it, and a `failed` status round-trips through the cache. Drawing the failed tick itself is still row 29. |
 | 18 | Drafts | `not started` | Spike keeps composer text in memory only; `lib/local-prefs.ts` persists per-chat drafts. Beta fea896e adds `lib/composer-draft.ts`: the store keeps the text verbatim (trailing space and newlines included, `storedDraft`), only the send path trims (`sendText`), and a draft may seed the field only on a new owner (`chat:<id>` / `edit:<message id>`) or before the first keystroke (`draftSeed`), so a late store echo cannot roll back what the user typed. |
-| 19 | Media: image/video/file send + download | `stale` · b3f12cb | `Media.kt` (`MediaRef`, labels, bytes/duration), `MediaPreview.kt` (view-once policy), `Api.uploadMedia()` (multipart with progress), `Api.downloadMedia()`/`mediaUri()` (`open=1` spends a view, `reveal=1` reads the archive), composer attach (photo/file pickers, staged chip, upload bar), `messageBodies()` (one body per attachment, caption on the first), `POST /chats/:id/messages` with `media_ids`, bubble file card with download/open. Cache format bumped to v2 to keep media refs. Still open here: inline thumbnails/previews (row 38), zoomable viewer and save/share (row 46), in-app gallery picker (row 45), voice notes (row 20), clipboard paste (row 48). Flipped by beta ab1dc9d: a video tap now downloads and hands the cached copy to the platform player (`playMediaFile()`, an Android `VIEW` intent on the `content://` URI), the poster shows a determinate "Loading video · n%" overlay while it fetches, and a build with no player says so instead of silently opening the share sheet; the port still shares the file. Upload, download, the view-once policy and the file card are untouched by that commit. |
+| 19 | Media: image/video/file send + download | `ported` · b3f12cb, PENDING | `Media.kt` (`MediaRef`, labels, bytes/duration), `MediaPreview.kt` (view-once policy), `Api.uploadMedia()` (multipart with progress), `Api.downloadMedia()`/`mediaUri()` (`open=1` spends a view, `reveal=1` reads the archive), composer attach (photo/file pickers, staged chip, upload bar), `messageBodies()` (one body per attachment, caption on the first), `POST /chats/:id/messages` with `media_ids`, bubble file card with download/open. Cache format bumped to v2 to keep media refs. Still open here: inline thumbnails/previews (row 38), zoomable viewer and save/share (row 46), in-app gallery picker (row 45), voice notes (row 20), clipboard paste (row 48). Flipped by beta ab1dc9d and re-synced: a video tap hands the downloaded copy to the system player (`playMediaFile()` is a `VIEW` intent on the `FileProvider` `content://` URI, started directly), the share sheet is only the fallback and the bubble area says so with RN's `videoHint` copy, and the card shows the determinate `Loading video · n%` line (`videoLoadingLabel`) above the progress bar while it fetches. Upload, download, the view-once policy and the non-video chooser are unchanged. |
 | 20 | Voice notes: record/encode/playback | `not started` | `components/composer.tsx` (expo-audio recorder), `voice-note.tsx`. |
 | 21 | Polls (native + local) | `not started` | `components/poll-card.tsx`, `poll-composer.tsx`, `lib/poll-text.ts`; capability-gated. Beta 5186234 changes the contract: a vote replaces the caller's ballot, empty `option_ids` takes it back, and `counts_partial` with every count at zero means *unknown*, never "0 votes". `lib/poll-select.ts`, `lib/poll-error.ts`. |
 | 22 | Reactions | `not started` | `components/message-row.tsx`, `message-actions-sheet.tsx`; emoji reaction row absent. Beta fea896e adds `lib/reaction-burst.ts` + `components/reaction-burst.tsx` (the double-tap heart animates out of the bubble, mounted in the workspace layout). |
@@ -230,6 +230,7 @@ got (or `—`). Build result is `unit+apk green` / `failed: <task>`.
 
 | Date | Beta sha | Slice | Commit | Build | Blocker |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | 655995a | media: video playback + loading label (row 19) | PENDING | unit+apk green | — |
 | 2026-12-15 | 655995a | intake: 655995a mapped; cache+offline: applyReceipt rank rule (row 17) | 2b16d49 | unit+apk green | — |
 | 2026-12-14 | ab1dc9d | inbox: preview snippet, persisted mentions, reaction-only rows (row 4) | 351a4df | unit+apk green | — |
 | 2026-12-14 | f8715e3 | chat: sender identity + WhatsApp placeholder waits (row 5) | 34e89ec | unit+apk green | — |
@@ -238,6 +239,29 @@ got (or `—`). Build result is `unit+apk green` / `failed: <task>`.
 | 2026-12-14 | 5186234 | chat: follow rules re-synced (row 5) | 62eada8 | unit+apk green | — |
 | 2026-12-14 | 5186234 | intake only: 651bc87, 5186234 mapped | — | — | — |
 | — | — | — | — | — | — |
+
+### 2026-12-15 — intake, `655995a..655995a` (no client changes), then row 19
+
+`origin/beta` is still `655995a`, so the scoped log is empty: nothing to map,
+nothing flipped to `stale`, no new row. `last_synced_beta` stays at `655995a`.
+
+Slice: row 19, media (`b3f12cb` + this commit), re-synced to beta ab1dc9d.
+
+- A downloaded video is handed to the system player first: `playDownloaded()`
+  builds a `VIEW` intent on the `FileProvider` `content://` URI with
+  `FLAG_GRANT_READ_URI_PERMISSION` and starts it directly (RN's
+  `IntentLauncher.startActivityAsync`), instead of always showing a chooser.
+- When no app accepts the clip, the share sheet opens (`ACTION_SEND` chooser,
+  "Play video") and the notice line says "This build has no video player — the
+  file opened in the share sheet.", which is RN's `videoHint`; it is cleared
+  when the next download starts.
+- While a video downloads, the card shows `Loading video · n%` (or
+  `Loading video` before the first fraction) above the progress bar, RN's
+  determinate overlay adapted to the port's file card (there is no image
+  loader yet, row 38).
+- Non-video attachments keep the existing chooser path. Deliberately not in
+  this slice: the poster/play badge and the accessibility hints, which belong
+  to the thumbnail row (38).
 
 ### 2026-12-15 — intake, `ab1dc9d..655995a`, then row 17
 
