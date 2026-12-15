@@ -9,7 +9,7 @@ import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useRealtime } from "@/lib/realtime";
-import { colors, fonts } from "@/lib/theme";
+import { colors, fonts, radius } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { IconButton } from "./ui/button";
 
@@ -84,6 +84,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.paperRaised,
     borderWidth: 1,
     borderColor: colors.edge,
+    borderRadius: radius.card,
     paddingLeft: 12,
     paddingRight: 2,
     paddingVertical: 4,

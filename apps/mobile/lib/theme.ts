@@ -176,10 +176,18 @@ export const space = {
   xxl: 32,
 } as const;
 
+/**
+ * One corner ladder: planes stay square, compact marks take 6, controls and
+ * cards 12, a sheet keeps its 16 top corners, and anything chip-shaped closes
+ * as a pill. A checkbox is the only control small enough for the 6 step.
+ */
 export const radius = {
-  control: 6,
+  none: 0,
+  compact: 6,
+  control: 12,
   card: 12,
   sheet: 16,
+  pill: 999,
 } as const;
 
 /** Fine structural rules. `hairline` is for dense rows only. */

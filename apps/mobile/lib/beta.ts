@@ -312,8 +312,7 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
       mentions: true,
     }),
     credential_fields: [
-      // The app signs in as the person, like the Instagram app itself. 2FA is
-      // the expected path, not an edge case.
+      // The app signs in as the person, like the Instagram app itself.
       field("username", "Instagram username", "text", {
         when: "user",
         placeholder: "yourname",
@@ -322,6 +321,13 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
       field("password", "Password", "password", {
         when: "user",
         help: "Used once to sign in; the session is kept encrypted instead.",
+      }),
+      // The private API no longer signs in, but a session saved by a
+      // logged-in client still authenticates: it replaces the password.
+      field("session", "Session", "password", {
+        when: "user",
+        required: false,
+        help: "Import the saved session from a logged-in Instagram account.",
       }),
       field("ig_user_id", "Instagram user id", "text", {
         when: "bot",
@@ -335,7 +341,8 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
       }),
     ],
     docs_url: null,
-    limit: "Signs in as you. Instagram asks for your 6-digit 2FA code.",
+    limit:
+      "Password sign-in no longer works: Instagram's private API is gone. Import a saved session instead.",
     partial: ["reactions", "replies", "edits", "typing", "polls"],
   },
   facebook: {
@@ -389,9 +396,9 @@ export const DEFAULT_SOURCES: SourceInfo[] = SOURCE_IDS.map((id) => {
 /* -------------------------------------------------------------------------- */
 
 /**
- * The bridge's sign-in mode. Instagram is the one source with a real choice:
- * the private password login (which no longer works) or Meta's official Graph
- * API. Everything else has exactly one way in.
+ * The bridge's sign-in mode. Instagram can technically still be driven through
+ * Meta's official Graph API, but the app does not push it: Jachym asked for the
+ * personal path only. `chosen` stays for callers that deliberately pick a mode.
  */
 export function signInModeFor(
   source: Source,
@@ -453,13 +460,15 @@ export function buildAccountCredentials(
  * The first required field still empty, or null when the form can be sent.
  * Discord also accepts a pasted `user_token` in place of the username and
  * password pair, so a filled token satisfies those two instead of forcing the
- * person to type both.
+ * person to type both. Instagram accepts an imported `session` in place of the
+ * password, because its private API no longer signs in.
  */
 export function firstMissingCredential(
   fields: CredentialField[],
   values: Record<string, string>,
 ): CredentialField | null {
   const token = (values.user_token ?? "").trim();
+  const session = (values.session ?? "").trim();
   return (
     fields.find((candidate) => {
       if (!candidate.required) return false;
@@ -467,7 +476,9 @@ export function firstMissingCredential(
       const replacedByToken =
         token.length > 0 &&
         (candidate.name === "username" || candidate.name === "password");
-      return !replacedByToken;
+      const replacedBySession =
+        session.length > 0 && candidate.name === "password";
+      return !replacedByToken && !replacedBySession;
     }) ?? null
   );
 }
@@ -544,32 +555,52 @@ export interface LoginPanel {
   input: "code" | "password" | null;
   /** Offer sending (or resending) a code. */
   resend: boolean;
-  /** Offer switching to the Graph API sign-in instead. */
-  graph: boolean;
+  /** Offer importing a saved session instead of retrying a dead login. */
+  importSession: boolean;
 }
 
 /**
  * A terminal `error` can never send a code (Instagram's private API answers
- * 404), so a retry would repeat the same failure. Offer the Graph API path
- * instead; the screen drops the half-created account before switching.
+ * 404), so a retry would repeat the same failure. Offer importing a saved
+ * session instead; the screen drops the half-created account before switching.
  */
 export function loginPanelFor(flow: AccountLoginFlow): LoginPanel {
   switch (flow.phase) {
     case "code":
-      return { heading: "code", input: "code", resend: false, graph: false };
+      return {
+        heading: "code",
+        input: "code",
+        resend: false,
+        importSession: false,
+      };
     case "password":
       return {
         heading: "password",
         input: "password",
         resend: false,
-        graph: false,
+        importSession: false,
       };
     case "error":
-      return { heading: "failed", input: null, resend: false, graph: true };
+      return {
+        heading: "failed",
+        input: null,
+        resend: false,
+        importSession: true,
+      };
     case "start":
-      return { heading: null, input: null, resend: true, graph: false };
+      return {
+        heading: null,
+        input: null,
+        resend: true,
+        importSession: false,
+      };
     default:
-      return { heading: null, input: null, resend: false, graph: false };
+      return {
+        heading: null,
+        input: null,
+        resend: false,
+        importSession: false,
+      };
   }
 }
 

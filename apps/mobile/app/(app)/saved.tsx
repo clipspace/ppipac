@@ -12,7 +12,7 @@ import { Screen } from "@/components/ui/screen";
 import { api, describeError } from "@/lib/api";
 import { messageSnippet } from "@/lib/format";
 import { queryKeys, useCachedData } from "@/lib/query";
-import { colors } from "@/lib/theme";
+import { colors, radius } from "@/lib/theme";
 import type { BetaMessage, ChatRow } from "@/lib/types";
 
 function formatSavedAt(timestamp: string): string {
@@ -226,14 +226,14 @@ const styles = StyleSheet.create({
     height: 44,
     alignItems: "center",
     justifyContent: "center",
-    borderRadius: 4,
+    borderRadius: radius.control,
   },
   loadMore: {
     alignSelf: "center",
     marginTop: 20,
     paddingHorizontal: 14,
     paddingVertical: 10,
-    borderRadius: 4,
+    borderRadius: radius.control,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.rule,
   },
@@ -242,6 +242,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.ink,
     paddingHorizontal: 16,
     paddingVertical: 10,
-    borderRadius: 4,
+    borderRadius: radius.control,
   },
 });

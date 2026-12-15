@@ -30,11 +30,12 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import type { ChatParticipant, MessagePage } from "@ppipac/contracts";
+import type { ChatParticipant, Contact, MessagePage } from "@ppipac/contracts";
 import * as Clipboard from "expo-clipboard";
 
 import { Composer } from "@/components/composer";
 import { ChatWallpaper } from "@/components/chat-wallpaper";
+import { ContactProfileSheet } from "@/components/contact-profile-sheet";
 import { DetailsSheet } from "@/components/details-sheet";
 import { ChatAvatar } from "@/components/chat-avatar";
 import { MessageActionsSheet } from "@/components/message-actions-sheet";
@@ -117,7 +118,12 @@ import type {
 } from "@/lib/types";
 import { formatFullTimestamp, messageSnippet } from "@/lib/format";
 import { buildMentionIndex, type MentionSource } from "@/lib/mentions";
-import { participantLabels, senderKey, senderLabel } from "@/lib/sender-label";
+import {
+  participantLabels,
+  participantPhones,
+  senderKey,
+  senderLabel,
+} from "@/lib/sender-label";
 import { formatDueTime } from "@/lib/scheduling";
 import { useDraft } from "@/lib/local-prefs";
 import { usePreferences } from "@/lib/use-preferences";
@@ -348,6 +354,8 @@ export default function ConversationScreen() {
   const [replyTo, setReplyTo] = useState<BetaMessage | null>(null);
   const [editing, setEditing] = useState<BetaMessage | null>(null);
   const [actionMessage, setActionMessage] = useState<BetaMessage | null>(null);
+  /** The group sender whose profile sheet is open, if any. */
+  const [profileSender, setProfileSender] = useState<BetaMessage | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [pollOpen, setPollOpen] = useState(false);
   const [pollBusyId, setPollBusyId] = useState<string | null>(null);
@@ -416,6 +424,7 @@ export default function ConversationScreen() {
 
   const rows = useCachedData<ChatRow[]>(queryKeys.chats);
   const row = rows?.find((item) => item.chat.id === chatId);
+  const contacts = useCachedData<Contact[]>(queryKeys.contacts) ?? [];
 
   const chatQuery = useQuery({
     queryKey: queryKeys.chat(chatId),
@@ -438,14 +447,14 @@ export default function ConversationScreen() {
     [chatShape, accounts, sources],
   );
   const account = accountForChat(chat, accounts);
-  // Members power the composer's `@` list and turn mention tokens into names.
+  // Members power the composer's `@` list, turn mention tokens into names, and
+  // fill the sender profile sheet with the numbers the group has shared. The
+  // sheet needs them even on a build without mentions, so the gate is the chat
+  // kind alone.
   const participantsQuery = useQuery({
     queryKey: ["chat-participants", chatId],
     queryFn: () => api.chatParticipants(chatId),
-    enabled:
-      Boolean(chatId) &&
-      chat?.kind === "group" &&
-      supports(capabilities, "mentions"),
+    enabled: Boolean(chatId) && chat?.kind === "group",
     staleTime: 5 * 60_000,
   });
   // The server resolves native vs local (it can adopt the single connected
@@ -475,6 +484,10 @@ export default function ConversationScreen() {
     () => participantLabels(participants),
     [participants],
   );
+  const participantPhoneLabels = useMemo(
+    () => participantPhones(participants),
+    [participants],
+  );
   /**
    * One author identity per bubble. In a group it is the resolved name, because
    * rows written by the older bridge carry the group JID as their sender and
@@ -486,8 +499,9 @@ export default function ConversationScreen() {
         chatTitle,
         direct: directChat,
         names: participantNames,
+        phones: participantPhoneLabels,
       }),
-    [chatTitle, directChat, participantNames],
+    [chatTitle, directChat, participantNames, participantPhoneLabels],
   );
 
   const messagesQuery = useInfiniteQuery<
@@ -1293,6 +1307,7 @@ export default function ConversationScreen() {
         chatTitle,
         direct: directChat,
         names: participantNames,
+        phones: participantPhoneLabels,
       });
       const archived = message.deleted ? "[deleted · archived copy] " : "";
       return `${formatFullTimestamp(message.timestamp)} · ${author}: ${archived}${messageSnippet(message)}`;
@@ -1304,7 +1319,14 @@ export default function ConversationScreen() {
       await Clipboard.setStringAsync(body);
       setError("The share sheet was not available; the export was copied to the clipboard.");
     }
-  }, [chat?.source, chatTitle, directChat, flatMessages, participantNames]);
+  }, [
+    chat?.source,
+    chatTitle,
+    directChat,
+    flatMessages,
+    participantNames,
+    participantPhoneLabels,
+  ]);
 
   const revealForRow = useCallback(
     (message: BetaMessage) => {
@@ -1345,10 +1367,12 @@ export default function ConversationScreen() {
               chatTitle,
               direct: directChat,
               names: participantNames,
+              phones: participantPhoneLabels,
             })}
             source={chat?.source ?? "local"}
             onViewed={markViewed}
             onActions={setActionMessage}
+            onSenderPress={setProfileSender}
           />
         );
       }
@@ -1361,6 +1385,7 @@ export default function ConversationScreen() {
           direct={directChat}
           mentionNames={mentionNames}
           participantNames={participantNames}
+          participantPhones={participantPhoneLabels}
           highlighted={highlightId === item.message.id}
           replyMessage={
             item.message.reply_to ? (replies.get(item.message.reply_to) ?? null) : null
@@ -1380,6 +1405,7 @@ export default function ConversationScreen() {
           pollBusy={pollBusyId === item.message.id}
           onReply={setReplyTo}
           onActions={setActionMessage}
+          onSenderPress={setProfileSender}
           onRetry={retry}
           onViewed={markViewed}
           onReveal={revealForRow}
@@ -1402,6 +1428,7 @@ export default function ConversationScreen() {
       mentionNames,
       openThread,
       participantNames,
+      participantPhoneLabels,
       pollBusyId,
       replies,
       retry,
@@ -1827,6 +1854,14 @@ export default function ConversationScreen() {
         }}
         onMarkRead={sendRead}
         onExport={() => void exportConversation()}
+      />
+      <ContactProfileSheet
+        chatId={chatId}
+        chatTitle={chatTitle}
+        sender={profileSender}
+        participants={participants}
+        contacts={contacts}
+        onClose={() => setProfileSender(null)}
       />
       <MessageActionsSheet
         message={actionMessage}

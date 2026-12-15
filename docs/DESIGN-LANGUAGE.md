@@ -187,7 +187,7 @@ Token reference (canonical values in `brand/tokens.css`):
 | `--pp-row-height` | 64 px | chat rows |
 | `--pp-header-height` | 56 px | pane headers |
 | `--pp-measure` / `-wide` / `-form` | 68ch / 72ch / 44ch | reading / wide / form |
-| `--pp-radius-none/control/card/dialog` | 0 / 6 / 12 / 12 px | planes / controls / cards and dialogs |
+| `--pp-radius-none/compact/control/card/sheet/pill` | 0 / 6 / 12 / 12 / 16 / 999 px | planes / compact marks / controls and cards / sheet tops / chips and pills |
 | `--pp-border-hairline/strong` | 1 / 2 px | rule / emphasis |
 | `--pp-focus-ring/offset` | 2 / 2 px | keyboard focus |
 | `--pp-dash-pattern` | `2.5 2` | provisional/local/archived edges |
@@ -275,8 +275,9 @@ a sheet with full labels.
   marks local, sealed, or archived.
 - No shadows. Elevation is a tint (`paper-raised`) plus a 1 px boundary.
   Dialogs use a 1 px edge and a scrim; no blur, no glass.
-- Radius: 0 for planes; 6 px for controls, inputs and port tags; 12 px for
-  cards and dialogs. No oversized 16 px cards, no pills.
+- Radius: 0 for planes; 6 px for compact marks (checkbox, tag); 12 px for
+  controls, inputs, cards and dialogs; 16 px for sheet tops; fully round for
+  chips and pills.
 - Table/list density: chat rows 64 px; message group gap 20 px; within-group
   gap 4 px; composer padding 16 px; pane gutters 20-24 px.
 - 200% zoom and 320 px width must reflow without loss. The four zones become
@@ -378,8 +379,8 @@ appear when the bridge syncs."
   shadows, no second reading column. If a thread is open, the details toggle
   becomes `Thread` and a back action returns to details.
 - **Reactions.** A reaction row sits under the message meta: emoji, count, and
-  a 1 px boundary with 6 px radius. The operator's own reaction gets a 2 px
-  signal underline, not a filled pill. Reactions are never the only way to read
+  a 1 px boundary with 12 px radius. The operator's own reaction gets a signal
+  underline, not a filled pill. Reactions are never the only way to read
   a message; they are supplementary.
 - **Quoted replies.** Quote block: `paper-sunk`, 1 px left rule in `edge`,
   sender in 12 px moss, one line of the quoted text in 15 px Instrument Sans. Tapping
@@ -405,9 +406,10 @@ podcast card. The waveform is the message.
 - **Container:** no bubble. The voice row sits in the same reading column as
   text, with a top rule if it follows a different sender. While playing, a 2 px
   signal left rule marks the row; no background wash, no glow.
-- **Play/pause:** 44×44 target, 6 px radius, 1 px edge. The triangle is
-  ink; pause is two 2 px bars. The button is labelled "Play voice message" /
-  "Pause voice message".
+- **Play/pause:** a circle, not a rounded square: 34 px on mobile, 36 px on the
+  web (44×44 at mobile widths), 1 px edge on the web. The triangle is ink; pause
+  is two 2 px bars. The button is labelled "Play voice message" / "Pause voice
+  message".
 - **Waveform:** 2 px bars, 2 px gaps, square ends, heights 3-22 px. Played bars
   are signal; unplayed bars are rule; the playhead is a 1.5 px ink line. No
   rounded bars, no gradient, no animated idle shimmer. Bars are decorative for
@@ -708,7 +710,7 @@ Do/Don't rules for the components used on every platform. Keep structure with bo
   color: var(--pp-ink);
   background: transparent;
   border: 1px solid var(--pp-edge);
-  border-radius: 6px;
+  border-radius: 12px;
   padding: 8px 12px;
   box-shadow: none;
 }
@@ -717,7 +719,7 @@ Do/Don't rules for the components used on every platform. Keep structure with bo
 /* Don't: border-radius: 999px; box-shadow: 0 4px 12px rgba(...); gradient backgrounds; all-caps labels */
 ```
 
-Do: sentence-case action, 6 px radius, signal used once. Don't: pill, shadow, gradient, or signal on every control.
+Do: sentence-case action, 12 px radius, signal used once. Don't: pill, shadow, gradient, or signal on every control.
 
 ### Rule, row, incoming/outgoing message
 
@@ -763,7 +765,7 @@ Use `brand/tokens.css` as the only source of truth. Do not copy hex values into 
 |---|---|
 | Colour | `--pp-paper #131F1A`, `--pp-paper-sunk #0F1813`, `--pp-paper-raised #1B2A23`, `--pp-ink #F2EDE0`, `--pp-moss #9DAA9F`, `--pp-rule #F2EDE01A`, `--pp-edge #7D8F82`, `--pp-signal #D9A441`, `--pp-signal-ink #E5B455`, `--pp-ok #8FC9A8`, `--pp-sync #D8C07A`, `--pp-warn #E0A06A`, `--pp-danger #E8897D`, `--pp-spine #0B1511`, `--pp-spine-ink #F2EDE0`, `--pp-spine-soft #9DAA9F`, `--pp-spine-signal #E5B455` |
 | Type | `--pp-font-ui "Instrument Sans", ui-sans-serif, system-ui, sans-serif`; `--pp-font-reading "Instrument Sans", ...`; `--pp-font-display "Bricolage Grotesque", "Instrument Sans", ...`; sizes 11/12/13/14/15/17/20/26/44 with line tokens as in `tokens.css`; weights 400/500/600/700 |
-| Space/radii/layout | 4px base (`--pp-space-*`), radii 0/6/12/12, borders 1/2, focus 2+2, row 64, header 56, spine 72/56, list 320/300, details 300, measures 68/72/44ch |
+| Space/radii/layout | 4px base (`--pp-space-*`), radii 0/6/12/12/16/pill, borders 1/2, focus 2+2, row 64, header 56, spine 72/56, list 320/300, details 300, measures 68/72/44ch |
 | Motion | 120/180/240ms; standard `cubic-bezier(0.2,0,0,1)`; exit `cubic-bezier(0.4,0,1,1)`; no loops/bounce; honor `prefers-reduced-motion` |
 
 Platform notes:
@@ -800,6 +802,8 @@ Beta is a posture, not a badge on every screen.
 - **Per-network colours and official logos.** They make the desk look like a
   integration directory and create trademark and contrast problems. Port tags
   carry identity; text carries the name.
+  Exception, at the owner's request: inbox chat rows keep their source badge
+  (the WhatsApp mark on a green circle, a monogram for the rest).
 - **Cream + serif + terracotta.** It is the default "calm" costume. The
   ground is racing green, the ink is cream, the accent is brass, and the
   display face does the editorial work — no serif and no oxide orange.

@@ -10,7 +10,6 @@ import {
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, {
-  FadeIn,
   interpolate,
   runOnJS,
   useAnimatedStyle,
@@ -33,6 +32,7 @@ import {
   sourceLabel,
 } from "@/lib/beta";
 import {
+  addAppsHeader,
   connectedSources,
   morphGeometry,
   notConnectedSources,
@@ -109,6 +109,16 @@ export function AddAppsWindow({
   const open = phase !== "closed";
   const inDetail = phase === "login" || phase === "manage";
   const [mounted, setMounted] = useState(open);
+  /**
+   * The header keeps the last source after a back press so its glyph and name
+   * can crossfade out while the launcher title fades back in; dropping it with
+   * `source` would pop it off in one frame.
+   */
+  const [headerSource, setHeaderSource] = useState<Source | null>(source);
+
+  useEffect(() => {
+    if (source) setHeaderSource(source);
+  }, [source]);
 
   const p = useSharedValue(reduced ? 1 : 0);
   const fade = useSharedValue(reduced ? 1 : 0);
@@ -209,10 +219,16 @@ export function AddAppsWindow({
 
   if (!mounted) return null;
 
-  const activeSource = source;
-  const activeInfo = activeSource
-    ? sources.find((entry) => entry.id === activeSource)
+  const header = addAppsHeader(phase, source);
+  const headerInfo = headerSource
+    ? sources.find((entry) => entry.id === headerSource)
     : undefined;
+  const headerLabel = headerSource
+    ? (headerInfo?.label ?? sourceLabel(headerSource))
+    : "";
+  const headerConnected = headerSource
+    ? accountsForSource(accounts, headerSource).length > 0
+    : false;
   const tileWidth = Math.max(
     56,
     Math.floor((width - 40 - 3 * 16) / 4),
@@ -241,10 +257,7 @@ export function AddAppsWindow({
                 style={styles.safe}
                 behavior={Platform.OS === "ios" ? "padding" : undefined}
               >
-                <Animated.View
-                  style={styles.safe}
-                  pointerEvents={inDetail ? "none" : "auto"}
-                >
+                <View style={styles.safe}>
                   <View style={styles.header}>
                     <IconButton
                       icon="back"
@@ -252,115 +265,179 @@ export function AddAppsWindow({
                       onPress={onBack}
                       disabled={busy}
                     />
-                    <AppText variant="section">Add app</AppText>
+                    <HeaderTitle
+                      progress={detail}
+                      source={headerSource}
+                      label={headerLabel}
+                      connected={headerConnected}
+                      launcherActive={header.launcher}
+                      detailActive={header.detail !== null}
+                      reduced={reduced}
+                    />
                   </View>
-                  <ScrollView
-                    style={styles.scroll}
-                    contentContainerStyle={styles.launcher}
-                    keyboardShouldPersistTaps="handled"
-                    showsVerticalScrollIndicator={false}
-                  >
-                    <Animated.View style={[styles.launcherBody, launcherStyle]}>
-                      {!supported ? (
-                        <Notice tone="warn">
-                          This server only supports WhatsApp.
-                        </Notice>
-                      ) : null}
-                      {notice ? <Notice tone="plain">{notice}</Notice> : null}
-                      <LauncherSection
-                        title="Connected"
-                        accounts={accounts}
-                        sources={sources}
-                        supported={supported}
-                        detail={detail}
-                        tileWidth={tileWidth}
-                        reduced={reduced}
-                        which="connected"
-                        onPick={onPick}
-                      />
-                      <LauncherSection
-                        title="Not connected"
-                        accounts={accounts}
-                        sources={sources}
-                        supported={supported}
-                        detail={detail}
-                        tileWidth={tileWidth}
-                        reduced={reduced}
-                        which="disconnected"
-                        onPick={onPick}
-                      />
-                    </Animated.View>
-                  </ScrollView>
-                </Animated.View>
-
-                {inDetail && activeSource ? (
-                  <Animated.View
-                    style={[styles.detailLayer, detailStyle]}
-                    pointerEvents="auto"
-                  >
-                    <View style={styles.header}>
-                      <IconButton
-                        icon="back"
-                        label="Back"
-                        onPress={onBack}
-                        disabled={busy}
-                      />
-                      <Animated.View
-                        entering={
-                          reduced
-                            ? undefined
-                            : FadeIn.duration(motion.duration.quick)
-                        }
-                        style={styles.detailTitle}
-                      >
-                        <SourceGlyph
-                          source={activeSource}
-                          size={28}
-                          connected={
-                            accountsForSource(accounts, activeSource).length > 0
-                          }
-                        />
-                        <AppText
-                          variant="section"
-                          numberOfLines={1}
-                          style={styles.detailName}
-                        >
-                          {activeInfo?.label ?? sourceLabel(activeSource)}
-                        </AppText>
-                      </Animated.View>
-                    </View>
-                    <ScrollView
-                      style={styles.scroll}
-                      contentContainerStyle={styles.detailBody}
-                      keyboardShouldPersistTaps="handled"
-                      showsVerticalScrollIndicator={false}
+                  <View style={styles.body}>
+                    <Animated.View
+                      style={styles.safe}
+                      pointerEvents={inDetail ? "none" : "auto"}
                     >
-                      {children}
-                    </ScrollView>
-                    {footer ? (
-                      <Reveal
-                        delay={120}
-                        distance={12}
-                        duration={motion.duration.base}
-                        style={[
-                          styles.footer,
-                          {
-                            paddingBottom:
-                              Math.max(keyboardInset, insets.bottom) + 12,
-                          },
-                        ]}
+                      <ScrollView
+                        style={styles.scroll}
+                        contentContainerStyle={styles.launcher}
+                        keyboardShouldPersistTaps="handled"
+                        showsVerticalScrollIndicator={false}
                       >
-                        {footer}
-                      </Reveal>
+                        <Animated.View style={[styles.launcherBody, launcherStyle]}>
+                          {!supported ? (
+                            <Notice tone="warn">
+                              This server only supports WhatsApp.
+                            </Notice>
+                          ) : null}
+                          {notice ? <Notice tone="plain">{notice}</Notice> : null}
+                          <LauncherSection
+                            title="Connected"
+                            accounts={accounts}
+                            sources={sources}
+                            supported={supported}
+                            detail={detail}
+                            tileWidth={tileWidth}
+                            reduced={reduced}
+                            which="connected"
+                            onPick={onPick}
+                          />
+                          <LauncherSection
+                            title="Not connected"
+                            accounts={accounts}
+                            sources={sources}
+                            supported={supported}
+                            detail={detail}
+                            tileWidth={tileWidth}
+                            reduced={reduced}
+                            which="disconnected"
+                            onPick={onPick}
+                          />
+                        </Animated.View>
+                      </ScrollView>
+                    </Animated.View>
+
+                    {inDetail && headerSource ? (
+                      <Animated.View
+                        style={[styles.detailLayer, detailStyle]}
+                        pointerEvents={inDetail ? "auto" : "none"}
+                      >
+                        <ScrollView
+                          key={headerSource}
+                          style={styles.scroll}
+                          contentContainerStyle={styles.detailBody}
+                          keyboardShouldPersistTaps="handled"
+                          showsVerticalScrollIndicator={false}
+                        >
+                          {children}
+                        </ScrollView>
+                        {footer ? (
+                          <Reveal
+                            delay={120}
+                            distance={12}
+                            duration={motion.duration.base}
+                            style={[
+                              styles.footer,
+                              {
+                                paddingBottom:
+                                  Math.max(keyboardInset, insets.bottom) + 12,
+                              },
+                            ]}
+                          >
+                            {footer}
+                          </Reveal>
+                        ) : null}
+                      </Animated.View>
                     ) : null}
-                  </Animated.View>
-                ) : null}
+                  </View>
+                </View>
               </KeyboardAvoidingView>
             </SafeAreaView>
           </Animated.View>
         </Animated.View>
       </View>
     </Modal>
+  );
+}
+
+/**
+ * One header slot for both titles: "Add app" and the picked app's glyph + name.
+ *
+ * Both labels are absolutely stacked inside the slot, so neither can influence
+ * the layout or push the back button around. `progress` is the same `detail`
+ * driver as the body swap; it fades one label out while the other fades in (a
+ * 4–6 dp lift in the direction of travel), and it ends at exactly 0/1 so the
+ * outgoing label is fully invisible at rest.
+ */
+function HeaderTitle({
+  progress,
+  source,
+  label,
+  connected,
+  launcherActive,
+  detailActive,
+  reduced,
+}: {
+  progress: SharedValue<number>;
+  source: Source | null;
+  label: string;
+  connected: boolean;
+  launcherActive: boolean;
+  detailActive: boolean;
+  reduced: boolean;
+}) {
+  const launcherStyle = useAnimatedStyle(() => ({
+    opacity: 1 - progress.value,
+    transform: [{ translateY: reduced ? 0 : -4 * progress.value }],
+  }));
+  const detailStyle = useAnimatedStyle(() => ({
+    opacity: progress.value,
+    transform: [{ translateY: reduced ? 0 : 6 * (1 - progress.value) }],
+  }));
+  // The header glyph is the grid glyph's small sibling; growing it the last
+  // few percent keeps it from popping in at full size.
+  const glyphStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: reduced ? 1 : 0.86 + 0.14 * progress.value }],
+  }));
+
+  return (
+    <View style={styles.titleSlot}>
+      <Animated.View
+        style={[styles.titleLayer, launcherStyle]}
+        pointerEvents="none"
+        accessibilityElementsHidden={!launcherActive}
+        importantForAccessibility={
+          launcherActive ? "auto" : "no-hide-descendants"
+        }
+      >
+        <AppText variant="section" numberOfLines={1}>
+          Add app
+        </AppText>
+      </Animated.View>
+      {source ? (
+        <Animated.View
+          style={[styles.titleLayer, detailStyle]}
+          pointerEvents="none"
+          accessibilityElementsHidden={!detailActive}
+          importantForAccessibility={
+            detailActive ? "auto" : "no-hide-descendants"
+          }
+        >
+          <Animated.View style={glyphStyle}>
+            <SourceGlyph source={source} size={28} connected={connected} />
+          </Animated.View>
+          <AppText
+            variant="section"
+            numberOfLines={1}
+            style={styles.detailName}
+          >
+            {label}
+          </AppText>
+        </Animated.View>
+      ) : null}
+    </View>
   );
 }
 
@@ -536,6 +613,8 @@ const styles = StyleSheet.create({
   },
   content: { flex: 1 },
   safe: { flex: 1 },
+  /** Everything below the one shared header. */
+  body: { flex: 1 },
   scroll: { flex: 1 },
   /** The body paints over the launcher while the launcher animates away. */
   detailLayer: {
@@ -552,12 +631,23 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     minHeight: 54,
   },
-  detailTitle: {
+  /** The one header slot both titles share; absolute layers keep it fixed. */
+  titleSlot: {
     flex: 1,
+    height: 44,
+    justifyContent: "center",
+    paddingRight: 12,
+  },
+  /** A label layer: pinned to the slot, so neither title can move the other. */
+  titleLayer: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
-    paddingRight: 12,
   },
   detailName: { flex: 1 },
   launcher: { paddingHorizontal: 20, paddingTop: 10, paddingBottom: 40 },

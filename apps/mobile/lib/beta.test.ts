@@ -572,6 +572,7 @@ describe("connections", () => {
     expect(names("instagram")).toEqual([
       "username",
       "password",
+      "session",
       "ig_user_id",
       "access_token",
     ]);
@@ -592,14 +593,28 @@ describe("connections", () => {
     expect(signInModeFor("facebook", "user")).toBe("bot");
   });
 
-  it("keeps Instagram's Graph fields apart from the password fields", () => {
+  it("keeps Instagram's Graph fields apart from the personal fields", () => {
     const fields = SOURCE_META.instagram.credential_fields;
     const names = (mode: "bot" | "user") =>
       credentialFields(fields, signInModeFor("instagram", mode)).map(
         (field) => field.name,
       );
-    expect(names("user")).toEqual(["username", "password"]);
+    expect(names("user")).toEqual(["username", "password", "session"]);
     expect(names("bot")).toEqual(["ig_user_id", "access_token"]);
+  });
+
+  it("accepts an imported Instagram session in place of the password", () => {
+    const fields = credentialFields(SOURCE_META.instagram.credential_fields, "user");
+    expect(firstMissingCredential(fields, { username: "me" })?.name).toBe(
+      "password",
+    );
+    expect(
+      firstMissingCredential(fields, { username: "me", session: '{"cookies":[]}' }),
+    ).toBeNull();
+    // The username still labels the session.
+    expect(firstMissingCredential(fields, { session: "{}" })?.name).toBe(
+      "username",
+    );
   });
 
   it("sends trimmed values plus the mode tag", () => {
@@ -765,12 +780,12 @@ describe("interactive login", () => {
       loginPanelFor({ phase, detail: null, error: null });
 
     // A 404 is terminal: no code prompt, no retry that would repeat it, but
-    // the Graph API path stays on offer.
+    // importing a saved session stays on offer.
     expect(panel("error")).toEqual({
       heading: "failed",
       input: null,
       resend: false,
-      graph: true,
+      importSession: true,
     });
     expect(panel("code")).toMatchObject({ heading: "code", input: "code" });
     expect(panel("password")).toMatchObject({

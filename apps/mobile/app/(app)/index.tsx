@@ -48,7 +48,7 @@ import { useOffline } from "@/lib/use-offline";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 import { appearanceMode, chromeTokens, colors, fonts, scheme, variant } from "@/lib/theme";
-import { modeChromeOverrides } from "@/lib/variant-style";
+import { modeChromeOverrides, showsSourceTag } from "@/lib/variant-style";
 import { motion } from "@/lib/motion";
 import type { ChatRow, ChatSource, Source } from "@/lib/types";
 import type { WhatsAppStatus } from "@ppipac/contracts";
@@ -346,7 +346,7 @@ export default function ChatListScreen() {
           pinned={Boolean(local.pinned || item.chat.pinned)}
           draft={drafts[item.chat.id] ?? ""}
           labels={local.labels ?? NO_LABELS}
-          showSource={availableSources.length > 1}
+          showSource={showsSourceTag(appearanceMode.id, availableSources.length)}
           entrance={entrance}
           entranceIndex={index}
         />

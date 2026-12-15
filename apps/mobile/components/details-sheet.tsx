@@ -19,7 +19,7 @@ import { useChatPrefs } from "@/lib/local-prefs";
 import { api } from "@/lib/api";
 import { offlineCopy } from "@/lib/offline";
 import { useOffline } from "@/lib/use-offline";
-import { colors, fonts } from "@/lib/theme";
+import { colors, fonts, radius } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { IconButton, TextButton } from "./ui/button";
 import { ChatAvatar, SenderAvatar } from "./chat-avatar";
@@ -30,6 +30,12 @@ import { Rule } from "./ui/rule";
 import { Sheet } from "./ui/sheet";
 
 type DetailsTab = "members" | "info";
+
+/**
+ * Where the details sheet can rest: a compact glance, the familiar tall view,
+ * and the whole screen for a long member list.
+ */
+const DETAILS_SNAP_POINTS = [0.5, 0.9, 1] as const;
 
 /** A round action under the profile photo, the way WhatsApp stacks them. */
 function ProfileAction({
@@ -168,8 +174,12 @@ export function DetailsSheet({
   }
 
   return (
-    <Sheet visible={open} onClose={onClose} maxHeightRatio={0.92}>
-      <View style={styles.content}>
+    <Sheet
+      visible={open}
+      onClose={onClose}
+      snapPoints={DETAILS_SNAP_POINTS}
+      initialSnapIndex={1}
+      header={
         <View style={styles.topBar}>
           <IconButton
             icon="close"
@@ -178,7 +188,9 @@ export function DetailsSheet({
             onPress={onClose}
           />
         </View>
-
+      }
+    >
+      <View style={styles.content}>
         <View style={styles.identity}>
           {chat ? (
             <ChatAvatar chatId={chat.id} title={chat.title} size={96} enlarge />
@@ -574,14 +586,14 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     paddingHorizontal: 6,
     marginHorizontal: -6,
-    borderRadius: 8,
+    borderRadius: radius.card,
     minHeight: 52,
   },
   memberBody: { flex: 1, minWidth: 0, gap: 1 },
   adminBadge: {
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: 6,
+    borderRadius: radius.pill,
     backgroundColor: colors.highlight,
   },
   section: { gap: 5 },
