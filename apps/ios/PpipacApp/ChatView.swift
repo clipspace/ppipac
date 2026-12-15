@@ -6,10 +6,13 @@ import SwiftUI
 /// All network work goes through the shared Rust core (`PpipacSession`).
 /// Swift only keeps the rows, appends optimistically and replaces them with
 /// the stored row the core returns, so a failed send never looks delivered.
+/// While the screen is open `ChatLive` subscribes to realtime events for this
+/// chat, so incoming messages appear without reopening it.
 struct ChatView: View {
     let session: PpipacSession
     let chat: ChatSummary
 
+    @StateObject private var live = ChatLive()
     @State private var messages: [MessageSummary] = []
     @State private var draft = ""
     @State private var load = LoadState.idle
@@ -55,11 +58,24 @@ struct ChatView: View {
         }
         .navigationTitle(chat.title)
         .navigationBarTitleDisplayMode(.inline)
-        .task { await loadMessages() }
+        .task {
+            await loadMessages()
+            await live.start(chatId: chat.id, session: session)
+        }
+        .onDisappear { live.stop() }
+        .onReceive(live.$event) { event in
+            guard let event else { return }
+            Task { @MainActor in apply(event) }
+        }
     }
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let liveError = live.error {
+                Label(liveError, systemImage: "wifi.exclamationmark")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+            }
             if let sendError {
                 Label(sendError, systemImage: "exclamationmark.triangle")
                     .font(.footnote)
@@ -95,19 +111,62 @@ struct ChatView: View {
         guard load == .idle else { return }
         load = .loading
         do {
-            let page = try await session.messages(chatId: chat.id, before: nil, limit: 50)
-            // The server returns newest first; the list shows oldest at the
-            // top so the newest message sits at the bottom, next to the
-            // composer.
-            messages = page.sorted { lhs, rhs in
-                if lhs.timestampMillis == rhs.timestampMillis {
-                    return lhs.id < rhs.id
-                }
-                return lhs.timestampMillis < rhs.timestampMillis
-            }
+            messages = try await fetchLatest()
             load = .loaded
         } catch {
             load = .failed(message: Self.message(for: error))
+        }
+    }
+
+    /// Re-read the newest page after a socket reconnect: realtime events are
+    /// hints, not a log, so anything sent while the socket was down is only
+    /// visible through a fresh fetch. Optimistic rows survive the refresh.
+    @MainActor
+    private func reloadLatest() async {
+        guard let page = try? await fetchLatest() else { return }
+        let pending = messages.filter { $0.id.hasPrefix("pending-") }
+        messages = page + pending
+        load = .loaded
+    }
+
+    @MainActor
+    private func fetchLatest() async throws -> [MessageSummary] {
+        let page = try await session.messages(chatId: chat.id, before: nil, limit: 50)
+        // The server returns newest first; the list shows oldest at the top
+        // so the newest message sits at the bottom, next to the composer.
+        return page.sorted(by: Self.chronological)
+    }
+
+    private static func chronological(_ lhs: MessageSummary, _ rhs: MessageSummary) -> Bool {
+        if lhs.timestampMillis == rhs.timestampMillis {
+            return lhs.id < rhs.id
+        }
+        return lhs.timestampMillis < rhs.timestampMillis
+    }
+
+    /// Apply one realtime event to the rows on screen.
+    @MainActor
+    private func apply(_ event: ChatEvent) {
+        switch event {
+        case .messageAdded(let message), .messageUpdated(let message):
+            upsert(message)
+        case .messageDeleted(let messageId):
+            messages.removeAll { $0.id == messageId }
+        case .chatUpdated:
+            // Title and unread badge belong to the inbox, not this screen.
+            break
+        case .reconnected:
+            Task { await reloadLatest() }
+        }
+    }
+
+    @MainActor
+    private func upsert(_ message: MessageSummary) {
+        if let index = messages.firstIndex(where: { $0.id == message.id }) {
+            messages[index] = message
+        } else {
+            messages.append(message)
+            messages.sort(by: Self.chronological)
         }
     }
 
@@ -133,6 +192,9 @@ struct ChatView: View {
 
         do {
             let stored = try await session.sendMessage(chatId: chat.id, text: text)
+            // The realtime stream may already have delivered the stored row;
+            // keep exactly one copy and drop the optimistic one.
+            messages.removeAll { $0.id == stored.id }
             if let index = messages.firstIndex(where: { $0.id == pendingId }) {
                 messages[index] = stored
             }
