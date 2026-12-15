@@ -39,6 +39,7 @@ import {
   qrSecondsLeft,
   requiresRiskAcknowledgement,
   signInModeFor,
+  sourceFromRouteParam,
   startedQrFlow,
   selectedPollOptions,
   SOURCE_META,
@@ -555,7 +556,7 @@ describe("threads and reactions", () => {
 });
 
 describe("connections", () => {
-  it("offers one set of fields per source, never a mode switch", () => {
+  it("offers every credential field per source, never a legacy mode field", () => {
     const names = (id: (typeof DEFAULT_SOURCES)[number]["id"]) =>
       DEFAULT_SOURCES.find((source) => source.id === id)!.credential_fields.map(
         (field) => field.name,
@@ -581,7 +582,20 @@ describe("connections", () => {
     expect(signInModeFor("telegram")).toBe("user");
     expect(signInModeFor("discord")).toBe("user");
     expect(signInModeFor("instagram")).toBe("user");
-    expect(signInModeFor("facebook")).toBe("bot");
+    expect(signInModeFor("instagram", "bot")).toBe("bot");
+    expect(signInModeFor("instagram", "user")).toBe("user");
+    expect(signInModeFor("instagram", null)).toBe("user");
+    expect(signInModeFor("facebook", "user")).toBe("bot");
+  });
+
+  it("keeps Instagram's Graph fields apart from the password fields", () => {
+    const fields = SOURCE_META.instagram.credential_fields;
+    const names = (mode: "bot" | "user") =>
+      credentialFields(fields, signInModeFor("instagram", mode)).map(
+        (field) => field.name,
+      );
+    expect(names("user")).toEqual(["username", "password"]);
+    expect(names("bot")).toEqual(["ig_user_id", "access_token"]);
   });
 
   it("sends trimmed values plus the mode tag", () => {
@@ -604,11 +618,20 @@ describe("connections", () => {
     expect(requiresRiskAcknowledgement("discord")).toBe(false);
     expect(requiresRiskAcknowledgement("slack")).toBe(true);
     expect(requiresRiskAcknowledgement("telegram")).toBe(false);
-    expect(requiresRiskAcknowledgement("instagram")).toBe(true);
+    expect(requiresRiskAcknowledgement("instagram")).toBe(false);
     expect(supportsInteractiveLogin("telegram")).toBe(true);
     expect(supportsInteractiveLogin("instagram")).toBe(true);
     expect(supportsInteractiveLogin("discord")).toBe(true);
     expect(supportsInteractiveLogin("facebook")).toBe(false);
+  });
+
+  it("selects a known source from the accounts route param", () => {
+    expect(sourceFromRouteParam("telegram")).toBe("telegram");
+    expect(sourceFromRouteParam(["instagram"])).toBe("instagram");
+    expect(sourceFromRouteParam("whatsapp")).toBe("whatsapp");
+    expect(sourceFromRouteParam("local")).toBeNull();
+    expect(sourceFromRouteParam("")).toBeNull();
+    expect(sourceFromRouteParam(undefined)).toBeNull();
   });
 
   it("offers a QR sign-in only where the app approves the scan", () => {

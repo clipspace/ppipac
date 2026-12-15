@@ -53,26 +53,43 @@ account, the vault PIN, and the maximum number of users (default 1).
 
 The Android app fetches `<PUBLIC_URL>/downloads/latest.json` on launch and when
 it returns to the foreground. If `versionCode` is newer than the installed app,
-it downloads `apk_url` and opens Android's package installer. The APK and
-manifest must be served from the same public origin.
+it downloads `apk_url` and opens Android's package installer. `apk_url` may be
+absolute (preferred) or relative to the server; absolute http(s) URLs are
+returned unchanged by `resolveApkUrl` (`apps/mobile/lib/update-manifest.ts`).
 
 1. Build a new APK with a higher `expo.android.versionCode` and the same signing
    key (the debug key is fine for testing; use a real release keystore before
    distributing widely).
-2. Copy the APK and a `latest.json` (see `latest.json.example`) to the directory
-   served at `/downloads/`. On this host that is `/home/jachym/web/site/downloads`
-   (mounted as `/srv` in the Caddy container). **Give the APK a name that
-   changes with every build** (`ppipac-mobile-0.4.14-beta-<hash>.apk`): the
-   CDN caches `/downloads/*` for 4 hours, so overwriting `…-latest.apk` or
-   reusing a version-only name can serve the previous bytes to an updater that
-   then rejects them on the SHA-256 check.
-3. Keep `/dl` pointing at the APK, or update the redirect. It may be up to four
-   hours stale; `apk_url` in the manifest is the reliable path.
+2. **Publish the APK to GitHub Releases, not to the server.** Create a release
+   tagged `mobile-v<version>-beta` (the pattern the existing mobile releases
+   use) targeting the commit the APK was built from, and upload the APK plus a
+   `sha256sum`-format checksum file:
+
+   ```sh
+   gh release create mobile-v0.6.0-beta --target <commit> \
+     --title "ppipac mobile 0.6.0 beta" --notes-file notes.md \
+     ppipac-mobile-0.6.0-beta.apk ppipac-mobile-0.6.0-beta.apk.sha256
+   ```
+
+   The repository is public, so the release asset downloads without auth.
+3. Keep **only** `latest.json` in the directory served at `/downloads/` (on this
+   host `/home/jachym/web/site/downloads`, mounted as `/srv` in the Caddy
+   container) and point `apk_url` at the release asset:
+
+   ```json
+   "apk_url": "https://github.com/clipspace/ppipac/releases/download/mobile-v0.6.0-beta/ppipac-mobile-0.6.0-beta.apk"
+   ```
+
+   `sha256` must still be the checksum of the uploaded APK; the app verifies it
+   after downloading and before opening the installer. The CDN caches
+   `/downloads/*` for 4 hours, so a changed `latest.json` can lag a little, but
+   the APK bytes live on GitHub under a per-release name and cannot go stale.
 4. Android will ask the user to allow "install unknown apps" for ppipac the first
    time. The app shows that note in the update sheet.
 
-The app never contacts a third-party update service; the manifest and APK stay on
-the ppipac server.
+The JavaScript OTA bundle (next section) stays on the ppipac server **by
+design**: the manifest URL is baked into the APK, so moving it would strand
+installed devices. Only the APK (and other release artifacts) live on GitHub.
 
 ## Android JavaScript updates
 

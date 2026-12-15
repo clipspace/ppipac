@@ -262,6 +262,11 @@ export interface ChatEventData {
   remote_id: string;
   title: string;
   kind: ChatKind;
+  /**
+   * The LID form of `remote_id` when the bridge rewrote it to a phone JID.
+   * The server stores it as an alias so late LID traffic finds this chat.
+   */
+  lid_remote_id?: string;
   unread_count?: number;
   last_message_at?: string;
   /** Local archive flag from WhatsApp (`chat.archived`). */
@@ -279,6 +284,8 @@ export interface ChatEventData {
 
 export interface ContactEventData {
   remote_id: string;
+  /** The LID form when `remote_id` was rewritten to a phone JID. */
+  lid_remote_id?: string;
   name?: string;
   phone_number?: string;
   /** WhatsApp profile picture URL, when the sync payload carries one. */
@@ -290,6 +297,8 @@ export interface MessageChatRef {
   remote_id: string;
   title: string;
   kind: ChatKind;
+  /** The LID form of `remote_id` when the bridge rewrote it to a phone JID. */
+  lid_remote_id?: string;
 }
 
 export interface BridgeMessage {

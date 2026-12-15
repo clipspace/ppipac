@@ -1,7 +1,7 @@
 import { Children, Fragment, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
-import { colors, layout, rules } from "@/lib/theme";
+import { colors, rules } from "@/lib/theme";
 import { AppText } from "./app-text";
 import { Icon, type IconName } from "./icons";
 import { Rule } from "./rule";
@@ -37,7 +37,7 @@ export function SettingsRow({
         {icon ? (
           <Icon
             name={icon}
-            size={19}
+            size={24}
             color={danger ? colors.danger : colors.moss}
           />
         ) : null}
@@ -51,14 +51,16 @@ export function SettingsRow({
             {value}
           </AppText>
         ) : null}
-        <AppText
-          variant="meta"
-          color={danger ? colors.danger : colors.moss}
+        <View
           accessibilityElementsHidden
           importantForAccessibility="no-hide-descendants"
         >
-          ›
-        </AppText>
+          <Icon
+            name="chevronRight"
+            size={16}
+            color={danger ? colors.danger : colors.moss}
+          />
+        </View>
       </View>
     </Pressable>
   );
@@ -85,8 +87,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
     gap: 12,
-    minHeight: layout.touch,
-    paddingVertical: 4,
+    minHeight: 56,
+    paddingVertical: 6,
   },
   rowMain: { flexDirection: "row", alignItems: "center", gap: 12, flexShrink: 1 },
   rowAside: {
@@ -97,6 +99,6 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   rowValue: { color: colors.moss, textAlign: "right", flexShrink: 1 },
-  hairline: { height: rules.line },
+  hairline: { height: rules.line, marginLeft: 47 },
   pressed: { opacity: 0.7 },
 });

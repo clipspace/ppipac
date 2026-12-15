@@ -83,14 +83,15 @@ export function AppearanceSection() {
         />
         <AppText variant="micro" color={colors.moss}>
           {overridesPalette
-            ? "This look brings its own colours — switch to ppipac to choose a palette."
-            : "Tap a colour to repaint every screen; the app restarts once. The + builds your own from a ground, a surface, an ink and an accent."}
+            ? "This look brings its own colours."
+            : "Tap a colour to repaint every screen; the app restarts once."}
         </AppText>
       </View>
 
       <View style={styles.block}>
         <Segmented
           label="Colour scheme"
+          variant="pill"
           value={schemePreference}
           options={SCHEME_OPTIONS}
           onChange={(next) => {
@@ -100,17 +101,14 @@ export function AppearanceSection() {
         />
         <AppText variant="micro" color={colors.moss}>
           {schemePreference === "system"
-            ? `Follows the device theme (now ${activeScheme}). A device change applies after the app reloads.`
-            : "Applies to every mode. The app restarts once to repaint every screen."}
+            ? `Follows the device theme (now ${activeScheme}).`
+            : "Applies to every mode; the app restarts once."}
         </AppText>
       </View>
 
       <View style={styles.block}>
         <AppText variant="micro" color={colors.moss}>
-          Each mode approximates another chat app's wall, bubbles and shapes —
-          close, not a copy. Every mode paints its own background; ppipac is the
-          original and the only one that follows your palette. Tap a card to
-          switch; the app restarts once to repaint every screen.
+          Each mode approximates another app's wall, bubbles and shapes.
         </AppText>
         <View
           style={styles.gallery}
@@ -118,22 +116,23 @@ export function AppearanceSection() {
           accessibilityLabel="Appearance mode"
         >
           {APPEARANCES.map((entry) => (
-            <AppearanceCard
-              key={entry.id}
-              name={entry.name}
-              note={entry.note}
-              active={entry.id === mode}
-              tokens={appearancePreviewTokens(
-                entry.id,
-                activeScheme,
-                palette,
-              )}
-              onPress={() => {
-                if (entry.id === mode) return;
-                setMode(entry.id);
-                applyAppearanceMode(entry.id);
-              }}
-            />
+            <View key={entry.id} style={styles.galleryItem}>
+              <AppearanceCard
+                name={entry.name}
+                note={entry.note}
+                active={entry.id === mode}
+                tokens={appearancePreviewTokens(
+                  entry.id,
+                  activeScheme,
+                  palette,
+                )}
+                onPress={() => {
+                  if (entry.id === mode) return;
+                  setMode(entry.id);
+                  applyAppearanceMode(entry.id);
+                }}
+              />
+            </View>
           ))}
         </View>
       </View>
@@ -170,5 +169,7 @@ export function AppearanceSection() {
 const styles = StyleSheet.create({
   body: { gap: 18 },
   block: { gap: 7 },
-  gallery: { gap: 10 },
+  /* Two previews per row; each card keeps its own miniature. */
+  gallery: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  galleryItem: { flexBasis: "47%", flexGrow: 1 },
 });

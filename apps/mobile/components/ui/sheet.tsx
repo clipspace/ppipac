@@ -37,12 +37,15 @@ export function Sheet({
   visible,
   onClose,
   children,
+  footer,
   maxHeightRatio = 0.86,
   dismissible = true,
 }: {
   visible: boolean;
   onClose: () => void;
   children: ReactNode;
+  /** Pinned below the scroll area, e.g. the primary action of a form. */
+  footer?: ReactNode;
   maxHeightRatio?: number;
   /** Forced flows (e.g. a required update) ignore swipe, backdrop and back. */
   dismissible?: boolean;
@@ -172,7 +175,11 @@ export function Sheet({
             <ScrollView
               contentContainerStyle={[
                 styles.content,
-                { paddingBottom: Math.max(insets.bottom, 16) + 20 },
+                {
+                  paddingBottom: footer
+                    ? 8
+                    : Math.max(insets.bottom, 16) + 20,
+                },
               ]}
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="handled"
@@ -180,6 +187,16 @@ export function Sheet({
             >
               {children}
             </ScrollView>
+            {footer ? (
+              <View
+                style={[
+                  styles.footer,
+                  { paddingBottom: Math.max(insets.bottom, 16) },
+                ]}
+              >
+                {footer}
+              </View>
+            ) : null}
           </Animated.View>
         </KeyboardAvoidingView>
       </GestureHandlerRootView>
@@ -240,5 +257,10 @@ const styles = StyleSheet.create({
   content: {
     paddingHorizontal: 20,
     gap: 16,
+  },
+  footer: {
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    gap: 10,
   },
 });

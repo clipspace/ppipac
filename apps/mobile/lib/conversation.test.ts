@@ -54,7 +54,7 @@ describe("buildConversationItems", () => {
     ]);
   });
 
-  it("starts a new group for a reply, media, poll or a deleted message", () => {
+  it("keeps one run across replies, media and polls", () => {
     const items = buildConversationItems([
       message("reply", { reply_to: "x" }),
       message("media", { media: { id: "m" } as BetaMessage["media"] }),
@@ -62,9 +62,20 @@ describe("buildConversationItems", () => {
       message("plain"),
     ]);
     expect(flags(items)).toEqual([
-      { id: "reply", showMeta: true, showTime: true },
-      { id: "media", showMeta: true, showTime: true },
-      { id: "poll", showMeta: true, showTime: true },
+      { id: "reply", showMeta: false, showTime: true },
+      { id: "media", showMeta: false, showTime: false },
+      { id: "poll", showMeta: false, showTime: false },
+      { id: "plain", showMeta: true, showTime: false },
+    ]);
+  });
+
+  it("still stands a deleted placeholder alone", () => {
+    const items = buildConversationItems([
+      message("deleted", { deleted: true }),
+      message("plain"),
+    ]);
+    expect(flags(items)).toEqual([
+      { id: "deleted", showMeta: true, showTime: true },
       { id: "plain", showMeta: true, showTime: true },
     ]);
   });
@@ -115,6 +126,65 @@ describe("buildConversationItems", () => {
     );
     expect(new Set(after.map((item) => item.key)).size).toBe(after.length);
     expect(after.filter((item) => item.kind === "day")).toHaveLength(1);
+  });
+
+  it("keeps one run header across media from the same sender", () => {
+    const media = message("photo", {
+      kind: "image",
+      media: { id: "m1" } as BetaMessage["media"],
+    });
+    const items = buildConversationItems([message("caption"), media]);
+    expect(flags(items)).toEqual([
+      { id: "caption", showMeta: false, showTime: true },
+      { id: "photo", showMeta: true, showTime: false },
+    ]);
+  });
+
+  it("merges consecutive photos into one album in send order", () => {
+    const photo = (id: string) =>
+      message(id, {
+        kind: "image",
+        text: null,
+        media: { id: `m-${id}` } as BetaMessage["media"],
+      });
+    const items = buildConversationItems([photo("c"), photo("b"), photo("a")]);
+    expect(items.filter((item) => item.kind === "message")).toHaveLength(0);
+    const albums = items.filter((item) => item.kind === "album");
+    expect(albums).toHaveLength(1);
+    expect(albums[0]!.messages.map((item) => item.id)).toEqual(["a", "b", "c"]);
+    // The album key follows the oldest photo, so a newer one does not remount.
+    expect(albums[0]!.key).toBe("album-a");
+  });
+
+  it("does not merge across a text, a sender or the group window", () => {
+    const photo = (id: string, timestamp?: string) =>
+      message(id, {
+        kind: "image",
+        text: null,
+        timestamp: timestamp ?? "2026-12-09T10:00:00.000Z",
+        media: { id: `m-${id}` } as BetaMessage["media"],
+      });
+    // A text between two photos breaks the run.
+    expect(
+      buildConversationItems([photo("b"), message("text"), photo("a")]).filter(
+        (item) => item.kind === "album",
+      ),
+    ).toHaveLength(0);
+    // So does another sender.
+    expect(
+      buildConversationItems([
+        photo("b"),
+        photo("a", undefined),
+        message("other", { sender_id: "u2" }),
+      ]).filter((item) => item.kind === "album"),
+    ).toHaveLength(1);
+    // And a photo six minutes later.
+    expect(
+      buildConversationItems([
+        photo("late", "2026-12-09T10:06:00.000Z"),
+        photo("early"),
+      ]).filter((item) => item.kind === "album"),
+    ).toHaveLength(0);
   });
 
   it("groups by the resolved author, not only by the stored sender id", () => {

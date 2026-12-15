@@ -43,10 +43,13 @@ const COVERAGE: Record<keyof Variant, true> = {
   "meta.inline": true,
   "meta.gutter": true,
   "meta.tickColor": true,
+  "meta.everyBubble": true,
+  "separator.style": true,
   "row.height": true,
   "row.avatar": true,
   "row.inset": true,
   "row.unread": true,
+  "row.unreadPlacement": true,
   "row.divider": true,
   "row.nameSize": true,
   "row.previewSize": true,
@@ -60,7 +63,6 @@ const COVERAGE: Record<keyof Variant, true> = {
   "composer.pillHeight": true,
   "composer.actionSize": true,
   "composer.lineHeight": true,
-  "settings.rows": true,
 };
 
 describe("variant coverage", () => {
@@ -78,18 +80,18 @@ describe("variant coverage", () => {
   });
 });
 
-describe("ppipac defaults are today's pixels", () => {
+describe("ppipac defaults are its own shape", () => {
   it("resolves ppipac to the defaults", () => {
     expect(variantFor("ppipac", geometry("ppipac"))).toEqual(VARIANT_DEFAULTS);
   });
 
-  it("keeps the inbox row on its 68 pt pitch", () => {
+  it("keeps the inbox row on its 72 pt pitch", () => {
     const frame = rowFrame(variantFor("ppipac", geometry("ppipac")));
     expect(frame).toMatchObject({
-      minHeight: 68,
+      minHeight: 72,
       paddingVertical: 12,
       inset: 16,
-      avatar: 44,
+      avatar: 48,
       badge: 21,
       nameSize: 16,
       previewSize: 13.5,
@@ -146,6 +148,7 @@ describe("whatsapp changes shape, not just paint", () => {
       previewSize: 14,
       timeSize: 12,
     });
+    expect(variant["row.unreadPlacement"]).toBe("under-time");
   });
 
   it("swaps the search field for a title header and shrinks the chips", () => {
@@ -174,15 +177,56 @@ describe("whatsapp changes shape, not just paint", () => {
     expect(variant["row.senderPrefix"]).toBe(true);
   });
 
-  it("leaves the other modes on the defaults and their own bubble box", () => {
-    for (const id of ["beeper", "instagram"] as const) {
-      expect(variantFor(id, geometry(id)), id).toEqual({
-        ...VARIANT_DEFAULTS,
-        // Their 18 pt corner always came from the bubble token; everything
-        // else about them is the default.
-        "bubble.radius": 18,
-      });
-    }
+  it("stamps every bubble and chips its day separator", () => {
+    expect(variant["meta.everyBubble"]).toBe(true);
+    expect(variant["separator.style"]).toBe("chip");
+  });
+
+  it("leaves Beeper on the defaults and gives Instagram its 72/56 density", () => {
+    expect(variantFor("beeper", geometry("beeper"))).toEqual({
+      ...VARIANT_DEFAULTS,
+      // Its 18 pt corner always came from the bubble token; everything else
+      // about Beeper is the default.
+      "bubble.radius": 18,
+    });
+    const instagram = variantFor("instagram", geometry("instagram"));
+    expect(instagram).toMatchObject({
+      "bubble.radius": 18,
+      "separator.style": "text",
+      "row.height": 72,
+      "row.avatar": 56,
+      "row.unread": 8,
+      "row.unreadPlacement": "dot",
+    });
+  });
+
+  it("selects one separator shape per mode", () => {
+    expect(variantFor("ppipac", geometry("ppipac"))["separator.style"]).toBe("rules");
+    expect(variantFor("beeper", geometry("beeper"))["separator.style"]).toBe("rules");
+    expect(variantFor("whatsapp", geometry("whatsapp"))["separator.style"]).toBe("chip");
+    expect(variantFor("instagram", geometry("instagram"))["separator.style"]).toBe("text");
+  });
+});
+
+describe("unread placement per variant", () => {
+  it("defaults to the preview line and moves per mode", () => {
+    expect(variantFor("ppipac", geometry("ppipac"))["row.unreadPlacement"]).toBe("preview");
+    expect(variantFor("beeper", geometry("beeper"))["row.unreadPlacement"]).toBe("preview");
+    expect(variantFor("whatsapp", geometry("whatsapp"))["row.unreadPlacement"]).toBe("under-time");
+    expect(variantFor("instagram", geometry("instagram"))["row.unreadPlacement"]).toBe("dot");
+  });
+
+  it("keeps the badge a count pill except for Instagram's bare dot", () => {
+    expect(variantFor("ppipac", geometry("ppipac"))["row.unread"]).toBe(21);
+    expect(variantFor("whatsapp", geometry("whatsapp"))["row.unread"]).toBe(20);
+    expect(variantFor("instagram", geometry("instagram"))["row.unread"]).toBe(8);
+  });
+});
+
+describe("settings rows token", () => {
+  it("is gone instead of declared and unread", () => {
+    expect("settings.rows" in VARIANT_DEFAULTS).toBe(false);
+    expect("settings.rows" in MODE_VARIANTS.whatsapp).toBe(false);
   });
 });
 

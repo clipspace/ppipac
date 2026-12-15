@@ -18,6 +18,9 @@ import type {
 } from "../types.js";
 import {
   canonicalUserId,
+  isLidJid,
+  normalizeUserJid,
+  pnJidFromPhone,
   timestampToRfc3339,
   toE164,
 } from "./normalize.js";
@@ -27,20 +30,67 @@ import {
  * socket state so they can be unit-tested without opening a connection.
  */
 
-export function contactEvent(contact: Partial<Contact>): ContactEventData | null {
-  const id = contact.id;
-  if (typeof id !== "string" || id === "") return null;
+/**
+ * One Baileys contact as the wire event.
+ *
+ * A LID is an identifier, not a phone number: turning its digits into
+ * `+<lid digits>` (what the old fallback did) created fictitious contacts. A
+ * LID therefore only gets a `phone_number` when WhatsApp itself supplied one,
+ * and is only rewritten to a phone JID when a mapping is known (the resolver's
+ * answer or `contact.phoneNumber`). Without a mapping it stays `@lid`.
+ */
+export function contactEvent(
+  contact: Partial<Contact>,
+  pnForLid?: string | null,
+): ContactEventData | null {
+  if (typeof contact.id !== "string" || contact.id === "") return null;
+  // The server keys contacts by remote id; a `:device` suffix would create a
+  // second row for the same person.
+  const id = normalizeUserJid(contact.id);
 
   const name =
     contact.name ?? contact.notify ?? contact.verifiedName ?? contact.username;
+  const rawPhone =
+    typeof contact.phoneNumber === "string" && contact.phoneNumber.trim() !== ""
+      ? contact.phoneNumber.trim()
+      : null;
+  const lid = isLidJid(id) ? id : null;
+
+  if (lid !== null) {
+    const pn = pnForLid ?? pnJidFromPhone(rawPhone);
+    const remoteId = pn === null ? lid : normalizeUserJid(pn);
+    const phone =
+      rawPhone === null
+        ? null
+        : rawPhone.startsWith("+")
+          ? rawPhone
+          : toE164(rawPhone);
+    return {
+      remote_id: remoteId,
+      ...(remoteId === lid ? {} : { lid_remote_id: lid }),
+      ...(typeof name === "string" && name !== "" ? { name } : {}),
+      ...(phone !== null ? { phone_number: phone } : {}),
+      ...(contact.imgUrl !== undefined ? { avatar_url: contact.imgUrl } : {}),
+      ...(typeof contact.status === "string" && contact.status !== ""
+        ? { status_text: contact.status }
+        : {}),
+    };
+  }
+
   const phone =
-    typeof contact.phoneNumber === "string" &&
-    contact.phoneNumber.startsWith("+")
-      ? contact.phoneNumber
-      : (toE164(contact.phoneNumber) ?? toE164(id));
+    rawPhone !== null && rawPhone.startsWith("+")
+      ? rawPhone
+      : (toE164(rawPhone) ?? toE164(id));
+  // A PN contact can still name its LID twin; that is a real mapping from
+  // WhatsApp and the server keeps it so late LID traffic finds the chat.
+  const lidTwin =
+    typeof contact.lid === "string" && isLidJid(contact.lid)
+      ? normalizeUserJid(contact.lid)
+      : null;
 
   return {
     remote_id: id,
+    ...(lidTwin === null ? {} : { lid_remote_id: lidTwin }),
     ...(typeof name === "string" && name !== "" ? { name } : {}),
     ...(phone !== null ? { phone_number: phone } : {}),
     ...(contact.imgUrl !== undefined ? { avatar_url: contact.imgUrl } : {}),

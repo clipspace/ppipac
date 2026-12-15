@@ -1,10 +1,13 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import {
+  IgActionSpamError,
   IgChallengeWrongCodeError,
   IgCheckpointError,
   IgLoginBadPasswordError,
   IgLoginInvalidUserError,
   IgLoginTwoFactorRequiredError,
+  IgNetworkError,
+  IgNotFoundError,
 } from "instagram-private-api";
 
 import type { LoggerLike } from "../events.js";
@@ -58,6 +61,55 @@ function twoFactorInfo(error: unknown): TwoFactorInfo | null {
   return { identifier: info.two_factor_identifier, method, target };
 }
 
+interface FailureResponse {
+  statusCode?: unknown;
+  headers?: unknown;
+  body?: unknown;
+}
+
+function failureResponse(error: unknown): FailureResponse | null {
+  if (typeof error !== "object" || error === null) return null;
+  const response = (error as { response?: unknown }).response;
+  if (typeof response !== "object" || response === null) return null;
+  return response as FailureResponse;
+}
+
+function httpStatus(error: unknown): number | null {
+  const status = failureResponse(error)?.statusCode;
+  return typeof status === "number" ? status : null;
+}
+
+function bodyMessage(error: unknown): string | null {
+  const body = failureResponse(error)?.body;
+  if (typeof body !== "object" || body === null) return null;
+  const message = (body as { message?: unknown }).message;
+  return typeof message === "string" && message.trim() !== ""
+    ? message.trim()
+    : null;
+}
+
+function headerValue(headers: unknown, name: string): string | null {
+  if (typeof headers !== "object" || headers === null) return null;
+  const wanted = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() !== wanted) continue;
+    if (typeof value === "string") return value;
+    if (typeof value === "number") return String(value);
+    if (Array.isArray(value) && typeof value[0] === "string") return value[0];
+  }
+  return null;
+}
+
+function retryAfterSeconds(error: unknown): number | null {
+  const raw = headerValue(failureResponse(error)?.headers, "retry-after");
+  if (raw === null) return null;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds);
+  const at = Date.parse(raw);
+  if (Number.isNaN(at)) return null;
+  return Math.max(0, Math.ceil((at - Date.now()) / 1000));
+}
+
 /**
  * Turns a private-API failure into copy a person can act on. The raw error is
  * never returned: Meta's payloads can echo the username and request data.
@@ -75,7 +127,44 @@ function describeFailure(error: unknown): string {
   if (error instanceof IgChallengeWrongCodeError) {
     return "That security code was not accepted.";
   }
-  return "Instagram sign-in failed. Try again in a minute.";
+  if (error instanceof IgNotFoundError) {
+    const status = httpStatus(error) ?? 404;
+    return `Instagram refused the sign-in (HTTP ${status}). The private Instagram API this app uses no longer accepts logins.`;
+  }
+  if (error instanceof IgNetworkError) {
+    return "Could not reach Instagram. Check your connection.";
+  }
+  const status = httpStatus(error);
+  if (status === 429 || error instanceof IgActionSpamError) {
+    const retryAfter = retryAfterSeconds(error);
+    return retryAfter === null
+      ? "Rate-limited by Instagram."
+      : `Rate-limited by Instagram. Retry in ${retryAfter}s.`;
+  }
+  const name = error instanceof Error ? error.name : "unknown";
+  return `Instagram sign-in failed (${name}${status === null ? "" : `, HTTP ${status}`}).`;
+}
+
+/**
+ * Log-safe fields for a failed sign-in: the error name, the HTTP status and a
+ * short body message. Never the raw body, headers or credentials.
+ */
+function failureLogFields(error: unknown): {
+  error: string;
+  status?: number;
+  message?: string;
+} {
+  const fields: { error: string; status?: number; message?: string } = {
+    error: error instanceof Error ? error.name : "unknown",
+  };
+  const status = httpStatus(error);
+  if (status !== null) fields.status = status;
+  const message = bodyMessage(error);
+  if (message !== null) {
+    fields.message =
+      message.length > 200 ? `${message.slice(0, 200)}…` : message;
+  }
+  return fields;
 }
 
 function serializeState(value: unknown): string {
@@ -177,7 +266,7 @@ export class InstagramLoginManager {
 
       this.pending.delete(accountId);
       this.logger.info(
-        { accountId, error: error instanceof Error ? error.name : "unknown" },
+        { accountId, ...failureLogFields(error) },
         "Instagram user login failed",
       );
       return loginErrorResult(describeFailure(error));
@@ -229,7 +318,7 @@ export class InstagramLoginManager {
       }
       this.pending.delete(accountId);
       this.logger.info(
-        { accountId, error: error instanceof Error ? error.name : "unknown" },
+        { accountId, ...failureLogFields(error) },
         "Instagram user login verification failed",
       );
       return loginErrorResult(describeFailure(error));

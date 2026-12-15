@@ -173,10 +173,10 @@ export function AppearancePreview({
 /**
  * A gallery card: the mode's name and note above its miniature. Tap = select.
  *
- * Selected is marked three ways so it cannot be missed: a 2 pt ink border, a
- * signal-filled chip with a check glyph and the word "Selected", plus
- * `accessibilityState.selected` for a screen reader. The border is ink rather
- * than the mode accent because WhatsApp's light green is 1.66:1 on paper.
+ * Selection is one mark: a 2 pt ink border (plus `accessibilityState.selected`
+ * for a screen reader). The old signal chip repeated the border and is gone.
+ * The border is ink rather than the mode accent because WhatsApp's light green
+ * is 1.66:1 on paper.
  *
  * `tag` is the short chip the first-run picker uses to say "Original" on
  * ppipac; Settings passes nothing and the head looks exactly as before.
@@ -227,14 +227,6 @@ export function AppearanceCard({
             {note}
           </AppText>
         </View>
-        {active ? (
-          <View style={[styles.selected, { backgroundColor: colors.signal }]}>
-            <Icon name="check" size={11} color={colors.accentInk} />
-            <AppText variant="micro" color={colors.accentInk}>
-              Selected
-            </AppText>
-          </View>
-        ) : null}
       </View>
       <AppearancePreview tokens={tokens} />
     </Pressable>
@@ -243,7 +235,7 @@ export function AppearanceCard({
 
 const styles = StyleSheet.create({
   wall: {
-    borderRadius: 2,
+    borderRadius: 6,
     overflow: "hidden",
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.ruleStrong,
@@ -359,7 +351,7 @@ const styles = StyleSheet.create({
   card: {
     borderWidth: 1,
     borderColor: colors.rule,
-    borderRadius: 2,
+    borderRadius: 12,
     padding: 10,
     gap: 8,
   },
@@ -391,17 +383,9 @@ const styles = StyleSheet.create({
   tag: {
     borderWidth: 1,
     borderColor: colors.edge,
-    borderRadius: 2,
+    borderRadius: 6,
     paddingHorizontal: 5,
     paddingVertical: 1,
   },
   tagText: { color: colors.ink },
-  selected: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 3,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 2,
-  },
 });

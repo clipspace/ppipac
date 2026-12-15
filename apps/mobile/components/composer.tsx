@@ -46,10 +46,12 @@ import { useI18n } from "@/lib/i18n";
 import { offlineCopy, isOfflineNotice } from "@/lib/offline";
 import { chromeTokens, colors, fonts, variant } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
+import { Checkbox } from "./ui/checkbox";
 import { Icon, type IconName } from "./ui/icons";
 import { IconButton, TextButton } from "./ui/button";
 import { Notice } from "./ui/notice";
 import { ProgressBar } from "./ui/progress-bar";
+import { Sheet } from "./ui/sheet";
 import { ScheduleSheet } from "./schedule-sheet";
 import { MediaPicker } from "./media-picker";
 import type { BetaMessage, BetaMessageCreate } from "@/lib/types";
@@ -94,6 +96,48 @@ const MAX_PHOTOS = 10;
 
 /** Air under the input row while the IME covers the screen (it is not a gap). */
 const KEYBOARD_TAIL = 8;
+
+/** The attach sheet's close animation; another modal waits it out. */
+const SHEET_CLOSE_MS = 220;
+
+/**
+ * One square in the attachment sheet: a 48 dp raised tile with a glyph, and a
+ * label under it. The sheet is a grid of these, not a wrapped row of text
+ * buttons.
+ */
+function AttachTile({
+  icon,
+  label,
+  onPress,
+  disabled = false,
+}: {
+  icon: IconName;
+  label: string;
+  onPress: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled }}
+      style={({ pressed }) => [
+        styles.attachTileWrap,
+        pressed ? { opacity: 0.7 } : null,
+        disabled ? { opacity: 0.4 } : null,
+      ]}
+    >
+      <View style={styles.attachTile}>
+        <Icon name={icon} size={22} color={colors.text} />
+      </View>
+      <AppText variant="micro" numberOfLines={1} style={styles.attachTileLabel}>
+        {label}
+      </AppText>
+    </Pressable>
+  );
+}
 
 /**
  * Memoised because it is a sibling of the message list: every re-render of the
@@ -421,8 +465,9 @@ export const Composer = memo(function Composer({
     setError(null);
     if (source === "photo") {
       // The picker holds both sources: the camera, this phone's gallery, and
-      // the photos that already live in ppipac.
-      setPickerOpen(true);
+      // the photos that already live in ppipac. Wait for the attach sheet to
+      // finish closing so two modals are never on screen at once.
+      setTimeout(() => setPickerOpen(true), SHEET_CLOSE_MS);
       return;
     }
     if (offline) {
@@ -895,55 +940,69 @@ export const Composer = memo(function Composer({
         </View>
       ) : null}
 
-      {attachMenu ? (
-        <View style={styles.attachMenu}>
-          {canPhoto ? (
-            <TextButton onPress={() => void attach("photo")}>Photo</TextButton>
-          ) : null}
-          {canPhoto ? (
-            <TextButton
-              onPress={() => void pasteFromClipboard()}
-              disabled={pasteOffer === "none" || photoRoom <= 0}
-            >
-              Paste photo from clipboard
-            </TextButton>
-          ) : null}
-          {canFile ? (
-            <TextButton onPress={() => void attach("file")}>File</TextButton>
-          ) : null}
-          {canVoice ? (
-            <TextButton onPress={() => void attach("voice")}>
-              {t("composer.audioFile")}
-            </TextButton>
-          ) : null}
-          {canPoll ? (
-            <TextButton
-              onPress={() => {
-                setAttachMenu(false);
-                onCreatePoll();
-              }}
-              color={colors.muted}
-            >
-              {t("composer.poll")}
-            </TextButton>
-          ) : null}
-          {onSchedule && !editing ? (
-            <TextButton
-              onPress={() => {
-                setAttachMenu(false);
-                setScheduleOpen(true);
-              }}
-              color={colors.muted}
-              disabled={!canSend}
-            >
-              {t("composer.sendLater")}
-            </TextButton>
-          ) : null}
-          <TextButton onPress={() => setAttachMenu(false)} color={colors.moss}>
-            Close
-          </TextButton>
+      <Sheet visible={attachMenu} onClose={() => setAttachMenu(false)}>
+        <View style={styles.attachSheet}>
+          <AppText variant="section">Attach</AppText>
+          <View style={styles.attachGrid}>
+            {canPhoto ? (
+              <AttachTile
+                icon="image"
+                label="Photo"
+                onPress={() => void attach("photo")}
+              />
+            ) : null}
+            {canFile ? (
+              <AttachTile
+                icon="document"
+                label="File"
+                onPress={() => void attach("file")}
+              />
+            ) : null}
+            {canVoice ? (
+              <AttachTile
+                icon="mic"
+                label={t("composer.voiceNote")}
+                onPress={() => void startRecording()}
+              />
+            ) : null}
+            {canVoice ? (
+              <AttachTile
+                icon="audio"
+                label={t("composer.audioFile")}
+                onPress={() => void attach("voice")}
+              />
+            ) : null}
+            {canPhoto && pasteOffer === "paste" && photoRoom > 0 ? (
+              <AttachTile
+                icon="copy"
+                label="Paste photo"
+                onPress={() => void pasteFromClipboard()}
+              />
+            ) : null}
+            {canPoll ? (
+              <AttachTile
+                icon="poll"
+                label={t("composer.poll")}
+                onPress={() => {
+                  setAttachMenu(false);
+                  setTimeout(onCreatePoll, SHEET_CLOSE_MS);
+                }}
+              />
+            ) : null}
+            {onSchedule && !editing ? (
+              <AttachTile
+                icon="clock"
+                label={t("composer.sendLater")}
+                disabled={!canSend}
+                onPress={() => {
+                  setAttachMenu(false);
+                  setTimeout(() => setScheduleOpen(true), SHEET_CLOSE_MS);
+                }}
+              />
+            ) : null}
+          </View>
         </View>
-      ) : null}
+      </Sheet>
 
       {mentionSuggestions.length > 0 ? (
         <View style={styles.mentions}>
@@ -1022,13 +1081,10 @@ export const Composer = memo(function Composer({
           ) : null}
           {canPhoto ? (
             <Pressable
-              onPress={() => {
-                setAttachMenu(false);
-                setPickerOpen(true);
-              }}
+              onPress={() => void attachCameraPhoto()}
               disabled={uploading || Boolean(editing) || photoRoom <= 0}
               accessibilityRole="button"
-              accessibilityLabel="Camera or photos"
+              accessibilityLabel="Camera"
               accessibilityState={{
                 disabled: uploading || Boolean(editing) || photoRoom <= 0,
               }}
@@ -1092,20 +1148,16 @@ export const Composer = memo(function Composer({
       </View>
 
       {staged.length > 0 && !editing && viewOnceAllowed ? (
-        <Pressable
-          onPress={() => setViewOnce((value) => !value)}
-          accessibilityRole="checkbox"
-          accessibilityState={{ checked: viewOnce }}
-          accessibilityLabel="Send as view once"
+        <Checkbox
+          checked={viewOnce}
+          onChange={setViewOnce}
+          label="Send as view once"
           style={styles.onceRow}
         >
-          <View style={[styles.checkbox, viewOnce ? styles.checkboxOn : null]}>
-            {viewOnce ? <Icon name="check" size={11} color={colors.paper} /> : null}
-          </View>
           <AppText variant="micro">
             View once · the server keeps an archived copy
           </AppText>
-        </Pressable>
+        </Checkbox>
       ) : null}
 
       {error ? (
@@ -1174,7 +1226,7 @@ const styles = StyleSheet.create({
   addTile: {
     width: 60,
     height: 60,
-    borderRadius: 10,
+    borderRadius: 12,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: StyleSheet.hairlineWidth,
@@ -1187,7 +1239,7 @@ const styles = StyleSheet.create({
     height: 60,
     flexDirection: "row",
     alignItems: "center",
-    borderRadius: 10,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.ruleStrong,
     backgroundColor: colors.raised,
@@ -1214,7 +1266,7 @@ const styles = StyleSheet.create({
   stagedImage: {
     width: 60,
     height: 60,
-    borderRadius: 10,
+    borderRadius: 12,
     backgroundColor: colors.raised,
   },
   stagedRemove: {
@@ -1250,7 +1302,7 @@ const styles = StyleSheet.create({
   stagedTile: {
     width: 32,
     height: 32,
-    borderRadius: 8,
+    borderRadius: 6,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: "rgba(255,255,255,0.06)",
@@ -1272,14 +1324,20 @@ const styles = StyleSheet.create({
   },
   recordingClock: { fontFamily: fonts.uiMedium, fontVariant: ["tabular-nums"] },
   recordingSpacer: { flex: 1 },
-  attachMenu: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 18,
-    paddingHorizontal: 16,
-    paddingTop: 6,
-    paddingBottom: 2,
+  attachSheet: { gap: 14 },
+  attachGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  attachTileWrap: { width: "22%", alignItems: "center", gap: 6 },
+  attachTile: {
+    width: 48,
+    height: 48,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.raised,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.ruleStrong,
   },
+  attachTileLabel: { color: colors.moss, textAlign: "center" },
   mentions: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -1356,22 +1414,10 @@ const styles = StyleSheet.create({
   actionLive: { backgroundColor: chromeTokens.sendColor },
   actionIdle: { backgroundColor: colors.raised },
   onceRow: {
-    flexDirection: "row",
     alignItems: "center",
-    gap: 8,
     minHeight: 40,
     paddingLeft: 16,
     paddingRight: 16,
   },
-  checkbox: {
-    width: 15,
-    height: 15,
-    borderWidth: 1,
-    borderColor: colors.edge,
-    borderRadius: 1,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  checkboxOn: { backgroundColor: colors.ink, borderColor: colors.ink },
   error: { paddingHorizontal: 20, paddingBottom: 4 },
 });

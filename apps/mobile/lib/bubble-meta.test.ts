@@ -1,7 +1,16 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { describe, expect, it } from "vitest";
 
-import { META_GAP, META_GUTTER, metaFitsOnLastLine } from "./bubble-meta";
+import {
+  createMeasureCache,
+  fitMediaBox,
+  mediaBoxWidth,
+  META_GAP,
+  META_GUTTER,
+  metaFitsOnLastLine,
+  metaReserve,
+  type CachedBubbleMeasure,
+} from "./bubble-meta";
 
 /** A 240 pt wide bubble, a 44 pt time+ticks row, the default gap. */
 const base = {
@@ -125,5 +134,100 @@ describe("meta fits on the last line", () => {
         gap: 8,
       }),
     ).toBe(true);
+  });
+});
+
+describe("media box width", () => {
+  it("fits WhatsApp's 79 % column at 360 dp", () => {
+    // (360 - 24) * 0.79 = 265.4, minus the bubble's 4 + 4 media inset.
+    expect(mediaBoxWidth(360, 79)).toBe(257);
+    expect(mediaBoxWidth(360, 82)).toBe(267);
+  });
+
+  it("leaves the group avatar gutter out of the column", () => {
+    // (360 - 24 - 36) * 0.79 = 237, minus 8.
+    expect(mediaBoxWidth(360, 79, 36)).toBe(229);
+  });
+
+  it("never exceeds the 340 pt media cap", () => {
+    expect(mediaBoxWidth(1200, 82)).toBe(340);
+  });
+
+  it("refuses nonsense", () => {
+    expect(mediaBoxWidth(Number.NaN, 79)).toBe(0);
+    expect(mediaBoxWidth(0, 79)).toBe(0);
+  });
+});
+
+describe("media aspect fit", () => {
+  it("keeps a tall screenshot's ratio by shrinking its width", () => {
+    const box = fitMediaBox(257, 0.3);
+    expect(box.height).toBe(340);
+    expect(box.width).toBe(102);
+    expect(box.width / box.height).toBeCloseTo(0.3, 2);
+  });
+
+  it("keeps a landscape photo inside the width", () => {
+    const box = fitMediaBox(257, 2);
+    expect(box.width).toBe(257);
+    expect(box.height).toBe(129);
+  });
+
+  it("clamps an extreme ratio to the minimum height", () => {
+    const box = fitMediaBox(257, 4);
+    // 257 / 4 = 64, raised to 120; the width cannot exceed the column.
+    expect(box.height).toBe(120);
+    expect(box.width).toBe(257);
+  });
+
+  it("treats a missing ratio as square and a zero width as empty", () => {
+    expect(fitMediaBox(200, 0)).toEqual({ width: 200, height: 200 });
+    expect(fitMediaBox(200, Number.NaN)).toEqual({ width: 200, height: 200 });
+    expect(fitMediaBox(0, 1)).toEqual({ width: 0, height: 120 });
+  });
+});
+
+describe("measure cache", () => {
+  const measure = (metaWidth: number): CachedBubbleMeasure => ({
+    lastLine: { count: 2, width: 80, x: 0 },
+    textBoxWidth: 180,
+    metaWidth,
+    timeJoinsLine: false,
+  });
+
+  it("returns what was stored for a message", () => {
+    const cache = createMeasureCache();
+    cache.set("m1", measure(40));
+    expect(cache.get("m1")).toEqual(measure(40));
+    expect(cache.get("m2")).toBeUndefined();
+  });
+
+  it("evicts the least recently used entry at the limit", () => {
+    const cache = createMeasureCache(2);
+    cache.set("a", measure(1));
+    cache.set("b", measure(2));
+    // Reading `a` makes `b` the oldest.
+    cache.get("a");
+    cache.set("c", measure(3));
+    expect(cache.get("a")).toEqual(measure(1));
+    expect(cache.get("b")).toBeUndefined();
+    expect(cache.get("c")).toEqual(measure(3));
+    expect(cache.size()).toBe(2);
+  });
+
+  it("replaces an entry without growing", () => {
+    const cache = createMeasureCache(2);
+    cache.set("a", measure(1));
+    cache.set("a", measure(9));
+    expect(cache.size()).toBe(1);
+    expect(cache.get("a")).toEqual(measure(9));
+  });
+});
+
+describe("meta reserve", () => {
+  it("reserves only once a single line has latched and the meta is measured", () => {
+    expect(metaReserve({ timeJoinsLine: false, metaWidth: 44 }, 11)).toBe(0);
+    expect(metaReserve({ timeJoinsLine: true, metaWidth: 0 }, 11)).toBe(0);
+    expect(metaReserve({ timeJoinsLine: true, metaWidth: 44 }, 11)).toBe(55);
   });
 });

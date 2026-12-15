@@ -62,7 +62,7 @@ export function tickInk(variant: Variant, accent: string): string {
 
 export interface RowFrame {
   minHeight: number;
-  /** `(height - avatar) / 2`, which is what today's padding 11 + minHeight 68 draws. */
+  /** `(height - avatar) / 2`, the vertical air the row's styles draw. */
   paddingVertical: number;
   inset: number;
   avatar: number;

@@ -613,6 +613,12 @@ export interface Chat {
   source: ChatSource;
   /** Bridge account that owns the chat; null for legacy and local chats. */
   account_id?: string | null;
+  /**
+   * True when a poll created here is sent to the network as a native poll.
+   * The server already applies its account fallback, so clients should trust
+   * this instead of re-deriving it from `account_id`. Older servers omit it.
+   */
+  native_polls?: boolean;
   /** Product state independent of the network. */
   pinned?: boolean;
   labels?: string[];

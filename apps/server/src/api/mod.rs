@@ -279,10 +279,14 @@ struct ChatDto {
     chat: Chat,
     source: &'static str,
     last_message_preview: Option<String>,
+    /// True when a poll created here goes to the network as a native poll.
+    /// Computed from the same capability resolution as the poll endpoints, so
+    /// a client never has to guess from `account_id`.
+    native_polls: bool,
 }
 
 impl ChatDto {
-    fn new(chat: Chat, last_message: Option<&Message>) -> Self {
+    fn new(chat: Chat, last_message: Option<&Message>, native_polls: bool) -> Self {
         // Clients only get one boolean to render the mute button with, so it
         // has to be the mute the user experiences: ppipac's flag OR a network
         // mute that has not expired yet. `muted_until` is exposed alongside so
@@ -306,6 +310,7 @@ impl ChatDto {
             chat,
             source,
             last_message_preview: last_message.and_then(message_preview),
+            native_polls,
         }
     }
 }
@@ -330,9 +335,23 @@ fn message_preview(message: &Message) -> Option<String> {
     }
 }
 
-async fn chat_dto(storage: &UserStorage, chat: Chat) -> Result<ChatDto, AppError> {
+/// Whether a poll created in this chat is sent to the network. Reuses the same
+/// capability resolution as the poll endpoints instead of re-deriving it from
+/// `account_id`.
+async fn chat_native_polls(state: &AppState, user_id: Uuid, chat: &Chat) -> Result<bool, AppError> {
+    let (_, account, capabilities) = chat_capabilities(state, user_id, chat).await?;
+    Ok(capabilities.native_polls && account.is_some())
+}
+
+async fn chat_dto(
+    state: &AppState,
+    user_id: Uuid,
+    storage: &UserStorage,
+    chat: Chat,
+) -> Result<ChatDto, AppError> {
     let last_message = storage.last_message(chat.id).await?;
-    Ok(ChatDto::new(chat, last_message.as_ref()))
+    let native_polls = chat_native_polls(state, user_id, &chat).await?;
+    Ok(ChatDto::new(chat, last_message.as_ref(), native_polls))
 }
 
 async fn load_chat(storage: &UserStorage, id: Uuid) -> Result<Chat, AppError> {
@@ -372,7 +391,7 @@ async fn broadcast_chat(
     user_id: Uuid,
     chat: Chat,
 ) -> Result<ChatDto, AppError> {
-    let dto = chat_dto(storage, chat).await?;
+    let dto = chat_dto(state, user_id, storage, chat).await?;
     state.ws.broadcast(
         user_id,
         json!({"type": "chat.updated", "data": {"chat": &dto}}),
@@ -414,7 +433,10 @@ fn broadcast_poll(state: &AppState, user_id: Uuid, message: &Message, poll: &Pol
 }
 
 /// Resolve the capabilities that apply to a chat. Account-backed chats use the
-/// account's stored snapshot; legacy chats fall back to the static source matrix.
+/// account's stored snapshot; legacy chats fall back to the static source matrix,
+/// except when exactly one connected account of the same source exists: that
+/// account is unambiguous, so it is used instead of guessing (this is what makes
+/// native polls possible in a legacy WhatsApp chat).
 pub(crate) async fn chat_capabilities(
     state: &AppState,
     user_id: Uuid,
@@ -443,7 +465,20 @@ pub(crate) async fn chat_capabilities(
             .ok_or_else(|| AppError::account_not_found("chat account not found"))?;
         Ok((account.source, Some(account.clone()), account.capabilities))
     } else {
-        Ok((chat.source, None, chat.source.capabilities()))
+        // A pre-account chat has no owner. Only a single connected account of
+        // the same source can be adopted safely; zero or several stay on the
+        // static matrix so a send is never routed to the wrong identity.
+        let accounts = state.db.list_bridge_accounts(user_id).await?;
+        let mut candidates = accounts.into_iter().filter(|account| {
+            account.source == chat.source && account.status == AccountStatus::Connected
+        });
+        match (candidates.next(), candidates.next()) {
+            (Some(account), None) => {
+                let capabilities = account.capabilities;
+                Ok((account.source, Some(account), capabilities))
+            }
+            _ => Ok((chat.source, None, chat.source.capabilities())),
+        }
     }
 }
 
@@ -1360,18 +1395,19 @@ async fn bootstrap(
     // newer than that row, and the row would be in neither the snapshot it
     // missed nor any delta — the inbox would skip it until the app restarts.
     let since = now();
-    let chats = storage
+    let mut chats = Vec::new();
+    for ChatWithLastMessage { chat, last_message } in storage
         .list_chats_with_last_message()
         .await?
         .into_iter()
         .take(BOOTSTRAP_CHAT_LIMIT)
-        .map(
-            |ChatWithLastMessage { chat, last_message }| ChatWithLastMessageDto {
-                chat: ChatDto::new(chat, last_message.as_ref()),
-                last_message,
-            },
-        )
-        .collect();
+    {
+        let native_polls = chat_native_polls(&state, user_id, &chat).await?;
+        chats.push(ChatWithLastMessageDto {
+            chat: ChatDto::new(chat, last_message.as_ref(), native_polls),
+            last_message,
+        });
+    }
     let contacts = storage.list_contacts().await?;
     let whatsapp = current_whatsapp_status(&state, user_id).await?;
 
@@ -1426,7 +1462,7 @@ async fn sync(
 
     let mut chats = Vec::with_capacity(changed_chats.len());
     for chat in changed_chats {
-        chats.push(chat_dto(&storage, chat).await?);
+        chats.push(chat_dto(&state, session.user.id, &storage, chat).await?);
     }
 
     // When the message cap is hit, the cursor must stay on the newest message
@@ -1497,10 +1533,11 @@ async fn list_chats(
             parse_optional_flag(query.include_snoozed.as_deref()),
         )
         .await?;
-    let chats = summaries
-        .into_iter()
-        .map(|ChatWithLastMessage { chat, last_message }| ChatDto::new(chat, last_message.as_ref()))
-        .collect();
+    let mut chats = Vec::with_capacity(summaries.len());
+    for ChatWithLastMessage { chat, last_message } in summaries {
+        let native_polls = chat_native_polls(&state, session.user.id, &chat).await?;
+        chats.push(ChatDto::new(chat, last_message.as_ref(), native_polls));
+    }
     Ok(Json(ChatsResponse { chats }))
 }
 
@@ -1511,7 +1548,9 @@ async fn get_chat(
 ) -> Result<Json<ChatDto>, AppError> {
     let storage = state.storage_for(&session.user).await?;
     let chat = load_chat(&storage, id).await?;
-    Ok(Json(chat_dto(&storage, chat).await?))
+    Ok(Json(
+        chat_dto(&state, session.user.id, &storage, chat).await?,
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1550,7 +1589,9 @@ async fn open_direct_chat(
     {
         tracing::debug!(code = error.code(), "could not broadcast a new direct chat");
     }
-    Ok(Json(chat_dto(&storage, chat).await?))
+    Ok(Json(
+        chat_dto(&state, session.user.id, &storage, chat).await?,
+    ))
 }
 
 /// Open the caller's conversation with clip pal.
@@ -1580,7 +1621,9 @@ async fn open_assistant_chat(
             "could not broadcast the assistant chat"
         );
     }
-    Ok(Json(chat_dto(&storage, chat).await?))
+    Ok(Json(
+        chat_dto(&state, session.user.id, &storage, chat).await?,
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -5656,6 +5699,10 @@ struct ChatEvent {
     remote_id: String,
     title: String,
     kind: ChatKind,
+    /// The LID form of `remote_id` when the bridge rewrote it to a phone JID.
+    /// Stored as an alias so late LID traffic lands in the same chat.
+    #[serde(default)]
+    lid_remote_id: Option<String>,
     #[serde(default)]
     avatar_url: Option<String>,
     /// WhatsApp syncs its pinned chats; mirror that so the inbox can show the
@@ -5819,6 +5866,9 @@ struct TypingEvent {
 #[derive(Debug, Deserialize)]
 struct ContactEvent {
     remote_id: String,
+    /// The LID form when `remote_id` was rewritten to a phone JID.
+    #[serde(default)]
+    lid_remote_id: Option<String>,
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
@@ -5853,8 +5903,21 @@ async fn find_chat_scoped(
     remote_id: &str,
     context: EventContext,
 ) -> Result<Option<Chat>, AppError> {
-    storage
+    if let Some(chat) = storage
         .get_chat_by_remote_id_scoped(remote_id, context.account_id)
+        .await?
+    {
+        return Ok(Some(chat));
+    }
+    // A LID that was merged away still names its canonical chat.
+    let Some(canonical) = storage
+        .canonical_remote_id(remote_id, context.account_id)
+        .await?
+    else {
+        return Ok(None);
+    };
+    storage
+        .get_chat_by_remote_id_scoped(&canonical, context.account_id)
         .await
 }
 
@@ -5891,10 +5954,26 @@ async fn upsert_chat_event(
     event: &ChatEvent,
     context: EventContext,
 ) -> Result<Chat, AppError> {
+    // A bridge that knows both spellings hands us the LID alias; keep it so a
+    // late LID event finds this chat even after the original row is gone.
+    if let Some(lid) = event.lid_remote_id.as_deref() {
+        storage
+            .upsert_chat_alias(lid, &event.remote_id, context.account_id)
+            .await?;
+    }
+    // Route through an existing alias: a LID chat event must update the merged
+    // chat, not recreate the row the merge just deleted.
+    let remote_id = match storage
+        .canonical_remote_id(&event.remote_id, context.account_id)
+        .await?
+    {
+        Some(canonical) => canonical,
+        None => event.remote_id.clone(),
+    };
     let mut chat = storage
         .upsert_chat(NewChat {
             id: None,
-            remote_id: Some(event.remote_id.clone()),
+            remote_id: Some(remote_id),
             title: event.title.clone(),
             kind: event.kind,
             avatar_url: event.avatar_url.clone(),
@@ -5924,10 +6003,16 @@ async fn upsert_chat_event(
 async fn upsert_contacts_event(
     storage: &UserStorage,
     contacts: Vec<ContactEvent>,
+    context: EventContext,
 ) -> Result<(), AppError> {
     // A contact event often carries the address-book name before the chat
     // metadata does; use it to repair a direct chat stuck on a phone number.
     for contact in &contacts {
+        if let Some(lid) = contact.lid_remote_id.as_deref() {
+            storage
+                .upsert_chat_alias(lid, &contact.remote_id, context.account_id)
+                .await?;
+        }
         if let Some(name) = contact.name.as_deref() {
             storage.rename_direct_chat(&contact.remote_id, name).await?;
         }
@@ -6252,7 +6337,7 @@ async fn bridge_events(
         }
         "contacts" => {
             let data = parse_event_data::<ContactsEvent>(envelope.data, "contacts")?;
-            upsert_contacts_event(&storage, data.contacts).await?;
+            upsert_contacts_event(&storage, data.contacts, context).await?;
         }
         "group" => {
             let data = parse_event_data::<GroupEvent>(envelope.data, "group")?;
@@ -6312,7 +6397,7 @@ async fn bridge_events(
                 let chat = upsert_chat_event(&storage, chat_event, context).await?;
                 broadcast_chat(&state, &storage, user_id, chat).await?;
             }
-            upsert_contacts_event(&storage, data.contacts).await?;
+            upsert_contacts_event(&storage, data.contacts, context).await?;
         }
         other => {
             // Kinds the bridge can emit that this build does not model yet
@@ -13168,6 +13253,158 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn legacy_chat_adopts_the_single_connected_account_of_its_source() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "poll-legacy").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("legacy-poll-chat".to_owned()),
+                title: "Legacy poll".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+
+        // No account: the static WhatsApp matrix advertises native polls, but
+        // there is no account to send them through.
+        let (_, account, _) = chat_capabilities(&server.state, user.id, &chat)
+            .await
+            .expect("caps");
+        assert!(account.is_none());
+
+        // Exactly one connected WhatsApp account: it is unambiguous and is used.
+        let first = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let (source, account, capabilities) = chat_capabilities(&server.state, user.id, &chat)
+            .await
+            .expect("caps");
+        assert_eq!(source, Source::Whatsapp);
+        assert_eq!(account.map(|account| account.id), Some(first.id));
+        assert!(capabilities.native_polls);
+
+        // A second account makes the owner ambiguous: never guess.
+        make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let (_, account, _) = chat_capabilities(&server.state, user.id, &chat)
+            .await
+            .expect("caps");
+        assert!(account.is_none());
+    }
+
+    #[tokio::test]
+    async fn legacy_whatsapp_chat_with_one_account_creates_a_native_poll() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "poll-native").await;
+        make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("legacy-native-poll".to_owned()),
+                title: "Legacy native poll".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/polls", chat.id),
+                &json!({"question": "Lunch?", "options": ["a", "b"]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["poll"]["native"], true, "{body}");
+    }
+
+    #[tokio::test]
+    async fn chat_payload_reports_native_polls_for_a_legacy_whatsapp_chat() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "poll-wire").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("legacy-wire-poll".to_owned()),
+                title: "Legacy wire poll".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let uri = format!("/api/v1/chats/{}", chat.id);
+
+        // No account: the poll would stay local.
+        let (status, body) = server.json(get_request(&uri, &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["native_polls"], false, "{body}");
+
+        // One connected WhatsApp account: the same fallback the poll endpoint
+        // uses is reported on the wire.
+        make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let (status, body) = server.json(get_request(&uri, &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["native_polls"], true, "{body}");
+
+        // The inbox list carries the flag too.
+        let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let listed = body["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|entry| entry["id"] == chat.id.to_string())
+            .expect("chat in list");
+        assert_eq!(listed["native_polls"], true, "{body}");
+
+        // A second account is ambiguous, so the flag goes back to false.
+        make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let (status, body) = server.json(get_request(&uri, &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["native_polls"], false, "{body}");
+    }
+
+    #[tokio::test]
     async fn polls_create_validate_vote_close_and_ws() {
         let server = TestServer::new().await;
         let (token, user) = register_plain(&server, "oli").await;
@@ -18020,5 +18257,153 @@ mod tests {
             assert_eq!(status, StatusCode::TOO_EARLY, "{kind}: {body}");
             assert_eq!(body["error"]["code"], "retry_later", "{kind}: {body}");
         }
+    }
+
+    fn direct_chat(remote_id: &str, title: &str) -> NewChat {
+        NewChat {
+            id: None,
+            remote_id: Some(remote_id.to_owned()),
+            title: title.to_owned(),
+            kind: ChatKind::Direct,
+            avatar_url: None,
+            source: Source::Whatsapp,
+            account_id: None,
+        }
+    }
+
+    fn direct_message(chat_id: Uuid, remote_id: &str) -> NewMessage {
+        NewMessage {
+            id: None,
+            chat_id,
+            remote_id: Some(remote_id.to_owned()),
+            sender_id: Some("420123@s.whatsapp.net".to_owned()),
+            sender_name: None,
+            direction: Direction::Incoming,
+            kind: MessageKind::Text,
+            text: Some("hello".to_owned()),
+            media_id: None,
+            timestamp: now(),
+            view_once: false,
+            reply_to: None,
+            status: DeliveryStatus::Delivered,
+            raw_metadata: None,
+            poll: None,
+            thread_id: None,
+            source: Source::Whatsapp,
+            account_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn aliased_lid_chat_event_updates_the_canonical_chat() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "aliaser").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let canonical = storage
+            .upsert_chat(direct_chat("420123@s.whatsapp.net", "Peer"))
+            .await
+            .expect("chat");
+        storage
+            .upsert_chat_alias("123@lid", "420123@s.whatsapp.net", None)
+            .await
+            .expect("alias");
+
+        let event = ChatEvent {
+            remote_id: "123@lid".to_owned(),
+            title: "Peer".to_owned(),
+            kind: ChatKind::Direct,
+            lid_remote_id: None,
+            avatar_url: None,
+            pinned: None,
+            muted_until: None,
+        };
+        let context = EventContext {
+            source: Source::Whatsapp,
+            account_id: None,
+        };
+        let chat = upsert_chat_event(&storage, &event, context)
+            .await
+            .expect("upsert");
+        assert_eq!(chat.id, canonical.id, "the alias routes to the merged chat");
+        assert_eq!(
+            storage
+                .list_chats_with_last_message()
+                .await
+                .expect("chats")
+                .len(),
+            1,
+            "no second chat row is created"
+        );
+    }
+
+    #[tokio::test]
+    async fn late_lid_updates_resolve_to_the_merged_chat_and_message() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "latecomer").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let lid = storage
+            .upsert_chat(direct_chat("123@lid", "Peer"))
+            .await
+            .expect("lid chat");
+        let pn = storage
+            .upsert_chat(direct_chat("420123@s.whatsapp.net", "Peer"))
+            .await
+            .expect("pn chat");
+        let message = storage
+            .insert_message(direct_message(pn.id, "wa-1"))
+            .await
+            .expect("message");
+        storage
+            .merge_lid_chat("123@lid", "420123@s.whatsapp.net", None)
+            .await
+            .expect("merge");
+        assert!(storage.get_chat(lid.id).await.expect("chat").is_none());
+
+        let context = EventContext {
+            source: Source::Whatsapp,
+            account_id: None,
+        };
+        // A receipt or reaction that still names the LID chat finds the PN row
+        // through `chat_aliases` …
+        let chat = find_chat_scoped(&storage, "123@lid", context)
+            .await
+            .expect("chat lookup")
+            .expect("chat");
+        assert_eq!(chat.id, pn.id);
+        // … and the message through the any-chat fallback.
+        let resolved = resolve_message_for_event(&storage, "123@lid", "wa-1", context)
+            .await
+            .expect("message lookup")
+            .expect("message");
+        assert_eq!(resolved.id, message.id);
+    }
+
+    #[tokio::test]
+    async fn inbox_lists_one_row_after_the_lid_merge() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "inbox").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let lid = storage
+            .upsert_chat(direct_chat("123@lid", "Peer"))
+            .await
+            .expect("lid chat");
+        let pn = storage
+            .upsert_chat(direct_chat("420123@s.whatsapp.net", "Peer"))
+            .await
+            .expect("pn chat");
+        storage
+            .insert_message(direct_message(lid.id, "wa-1"))
+            .await
+            .expect("message");
+        storage
+            .merge_lid_chat("123@lid", "420123@s.whatsapp.net", None)
+            .await
+            .expect("merge");
+
+        let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let chats = body["chats"].as_array().expect("chats");
+        assert_eq!(chats.len(), 1, "{body}");
+        assert_eq!(chats[0]["id"].as_str(), Some(pn.id.to_string().as_str()));
     }
 }
