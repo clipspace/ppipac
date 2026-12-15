@@ -40,6 +40,12 @@ targets:
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
+        # UniFFI Rust core. `.github/workflows/ios.yml` builds the static
+        # library and generates the Swift bindings + module map into Rust/
+        # and PpipacApp/Generated/ before running xcodegen.
+        SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Rust/include"
+        LIBRARY_SEARCH_PATHS: "$(SRCROOT)/Rust/lib"
+        OTHER_LDFLAGS: "$(inherited) -lppipac_core_ffi"
 
 schemes:
   Ppipac:

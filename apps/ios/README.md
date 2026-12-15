@@ -9,7 +9,11 @@ This is a **scaffold**. It is not a usable client yet:
 - one screen: a server URL field (default `https://ppipac.solta.tech`), an
   unlock form (username + password placeholders) and a **Connect** button that
   performs `GET /api/v1/health` with `URLSession` and shows the result;
-- the unlock form does **no vault cryptography** and talks to no auth endpoint;
+- it links the shared Rust core (`apps/desktop/crates/core`) through UniFFI
+  bindings (`apps/desktop/crates/ffi`) and displays `coreVersion()` /
+  `coreInfo()`, which proves the Swift ↔ Rust link in CI;
+- the unlock form does **no vault cryptography** yet and talks to no auth
+  endpoint: the vault crypto stays in Rust and will be exposed next;
 - there is no signing, no device install and no TestFlight setup.
 
 ## Why CI builds it on macOS
@@ -28,6 +32,8 @@ apps/ios/
   PpipacApp/
     PpipacApp.swift    @main App entry
     ContentView.swift  first screen: server URL, unlock placeholders, health check
+    Generated/         ppipac.swift from uniffi-bindgen (CI only, gitignored)
+  Rust/                libppipac_core_ffi.a + header/modulemap (CI only)
 ```
 
 The `.xcodeproj` is generated and gitignored; do not commit it.
@@ -37,13 +43,29 @@ The `.xcodeproj` is generated and gitignored; do not commit it.
 On the CI runner (or any Mac with Xcode 16+):
 
 ```sh
+# Rust core: static library for the device + Swift bindings.
+rustup target add aarch64-apple-ios
+cd apps/desktop
+cargo build --release -p ppipac-core-ffi --target aarch64-apple-ios
+cargo build -p ppipac-core-ffi
+cargo run -p ppipac-core-ffi --features cli --bin uniffi-bindgen -- generate \
+  --library target/debug/libppipac_core_ffi.dylib \
+  --language swift --out-dir ../ios/Rust/include
+
+cd ../ios
+mkdir -p Rust/lib PpipacApp/Generated
+cp ../desktop/target/aarch64-apple-ios/release/libppipac_core_ffi.a Rust/lib/
+cp Rust/include/ppipac.swift PpipacApp/Generated/
+mv Rust/include/ppipacFFI.modulemap Rust/include/module.modulemap
+
 brew install xcodegen
-cd apps/ios
 xcodegen generate
 xcodebuild -scheme Ppipac -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
 ```
 
-No third-party dependencies, no secrets required.
+The Rust artifacts are not committed. `project.yml` points Xcode at
+`Rust/include` (module map) and `Rust/lib` (static library), so `xcodegen` must
+run after the staging step above. No secrets required.
 
 ## Later, for a real device / TestFlight
 
