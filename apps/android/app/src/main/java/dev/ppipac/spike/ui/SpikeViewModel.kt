@@ -686,11 +686,10 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun retryFailed() {
-        val route = state.route as? Route.Chat ?: return
-        val failed = state.messages.filter { it.failed }
-        if (failed.isEmpty()) return
-        failed.forEach { retry(it) }
+    /** Retry one failed row, the button RN draws on a local message. */
+    fun retryMessage(id: String) {
+        val message = state.messages.firstOrNull { it.id == id && it.failed } ?: return
+        retry(message)
     }
 
     /** Re-send one failed row; media keeps the id it was uploaded under. */

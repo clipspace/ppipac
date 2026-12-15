@@ -110,7 +110,7 @@ fun ChatScreen(
     onRemoveStaged: (String) -> Unit,
     onOpenMedia: (Message) -> Unit,
     onLoadOlder: () -> Unit,
-    onRetry: () -> Unit,
+    onRetry: (String) -> Unit,
     onRetryConnection: () -> Unit,
     onToggleHud: () -> Unit,
     showHud: Boolean,
@@ -371,7 +371,7 @@ private fun MessageList(
     downloadingMedia: String?,
     downloadProgress: Float,
     onLoadOlder: () -> Unit,
-    onRetry: () -> Unit,
+    onRetry: (String) -> Unit,
     onOpenMedia: (Message) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -404,7 +404,7 @@ private fun MessageList(
                     sender = row.sender,
                     downloadingMedia = downloadingMedia,
                     downloadProgress = downloadProgress,
-                    onRetry = onRetry,
+                    onRetry = { onRetry(row.message.id) },
                     onOpenMedia = onOpenMedia,
                 )
                 is Row.Missing -> MissingRow(row.message)
@@ -528,31 +528,13 @@ private fun Bubble(
                         color = if (message.deleted) Ppipac.muted else Ppipac.text,
                     )
                 }
-                Row(
+                DeliveryMeta(
+                    message = message,
+                    onRetry = onRetry,
                     modifier = Modifier.align(Alignment.End),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RowTokens(message)
-                    Text(
-                        text = messageTime(message.timestamp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Ppipac.mutedStrong,
-                    )
-                }
+                )
             }
         }
-    }
-
-    if (message.failed) {
-        Text(
-            text = "Not sent · tap to retry",
-            style = MaterialTheme.typography.labelSmall,
-            color = Ppipac.danger,
-            modifier = Modifier
-                .padding(top = 2.dp, bottom = 4.dp, start = 4.dp)
-                .clickable(onClick = onRetry),
-        )
     }
 
     if (confirmViewOnce) {
@@ -693,7 +675,52 @@ private fun MediaCard(
     }
 }
 
-/** Delivery ticks, one per state, exactly as `message-row.tsx` draws them. */
+/**
+ * The bubble's time/tick corner, or the failure row. `message-row.tsx` swaps
+ * the whole node while a send is failed: a danger dot, "Not sent" and, on the
+ * local row, a retry. No time is drawn in that state.
+ */
+@Composable
+private fun DeliveryMeta(message: Message, onRetry: () -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (message.status == "failed" || message.failed) {
+            Box(Modifier.size(6.dp).background(Ppipac.danger, RoundedCornerShape(50)))
+            Text(
+                text = "Not sent",
+                style = MaterialTheme.typography.labelSmall,
+                color = Ppipac.danger,
+            )
+            if (message.failed) {
+                Text(
+                    text = "Try again",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Ppipac.danger,
+                    modifier = Modifier
+                        .clickable(onClick = onRetry)
+                        .padding(horizontal = 2.dp),
+                )
+            }
+        } else {
+            Text(
+                text = messageTime(message.timestamp),
+                style = MaterialTheme.typography.labelSmall,
+                color = Ppipac.mutedStrong,
+            )
+            RowTokens(message)
+        }
+    }
+}
+
+/**
+ * Delivery ticks, one per state, as `message-row.tsx` draws them: two accent
+ * ticks when read, two muted when delivered, one muted when sent. Anything
+ * else (pending, unknown) gets RN's clock, which material-icons-core does not
+ * have, so the dot stands in. A failed row is [DeliveryMeta]'s failure row.
+ */
 @Composable
 private fun RowTokens(message: Message) {
     if (message.direction != "outgoing") return
@@ -702,32 +729,26 @@ private fun RowTokens(message: Message) {
         "sent" -> Tick.Single
         else -> null
     }
-    if (message.pending) {
+    if (icon == null) {
         Box(Modifier.size(8.dp).background(Ppipac.mutedStrong.copy(alpha = 0.6f), RoundedCornerShape(50)))
         return
     }
-    if (message.failed) {
-        Text("!", style = MaterialTheme.typography.labelSmall, color = Ppipac.danger)
-        return
-    }
-    if (icon != null) {
-        val tint = if (message.status == "read") Ppipac.accent else Ppipac.muted
-        if (icon == Tick.Double) {
-            // material-icons-core has no DoneAll; two ticks read the same.
-            Row {
-                Icon(Icons.Filled.Done, contentDescription = message.status, tint = tint, modifier = Modifier.size(11.dp))
-                Icon(
-                    Icons.Filled.Done,
-                    contentDescription = null,
-                    tint = tint,
-                    modifier = Modifier
-                        .size(11.dp)
-                        .offset(x = (-2).dp),
-                )
-            }
-        } else {
-            Icon(Icons.Filled.Done, contentDescription = message.status, tint = tint, modifier = Modifier.size(12.dp))
+    val tint = if (message.status == "read") Ppipac.accent else Ppipac.muted
+    if (icon == Tick.Double) {
+        // material-icons-core has no DoneAll; two ticks read the same.
+        Row {
+            Icon(Icons.Filled.Done, contentDescription = message.status, tint = tint, modifier = Modifier.size(11.dp))
+            Icon(
+                Icons.Filled.Done,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier
+                    .size(11.dp)
+                    .offset(x = (-2).dp),
+            )
         }
+    } else {
+        Icon(Icons.Filled.Done, contentDescription = message.status, tint = tint, modifier = Modifier.size(12.dp))
     }
 }
 
