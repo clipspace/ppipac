@@ -159,6 +159,9 @@ internal fun inboxTime(raw: String?): String {
     return if (at.toLocalDate() == LocalDate.now(zone)) clockFormat.format(at) else dayFormat.format(at)
 }
 
+/** The unread pill's cap, as `chat-row.tsx`: the count up to 99, then `99+`. */
+internal fun unreadBadgeLabel(count: Int): String = if (count > 99) "99+" else count.toString()
+
 internal fun messageTime(raw: String): String {
     val instant = parseInstant(raw) ?: return ""
     return clockFormat.format(LocalDateTime.ofInstant(instant, zone))

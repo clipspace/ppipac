@@ -21,9 +21,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -49,6 +51,7 @@ import dev.ppipac.spike.data.Chat
 import dev.ppipac.spike.data.Realtime
 import dev.ppipac.spike.data.inboxTime
 import dev.ppipac.spike.data.offlineEmptyCopy
+import dev.ppipac.spike.data.unreadBadgeLabel
 
 /** Screen 2: the inbox, one row per chat, newest activity first. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -170,7 +173,7 @@ private fun ChatRow(chat: Chat, onClick: () -> Unit) {
                     Text(
                         text = chat.title,
                         style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = if (chat.unreadCount > 0) FontWeight.SemiBold else FontWeight.Normal,
                         color = Ppipac.text,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -184,7 +187,8 @@ private fun ChatRow(chat: Chat, onClick: () -> Unit) {
                     Text(
                         text = inboxTime(chat.lastMessageAt),
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (chat.unreadCount > 0) Ppipac.accent else Ppipac.muted,
+                        // `row.unreadTime` is false in ppipac: the time keeps its ink.
+                        color = Ppipac.muted,
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -196,8 +200,8 @@ private fun ChatRow(chat: Chat, onClick: () -> Unit) {
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (chat.unreadCount > 0 && !chat.muted) {
-                        Spacer(Modifier.width(10.dp))
+                    if (chat.unreadCount > 0) {
+                        Spacer(Modifier.width(6.dp))
                         UnreadBadge(chat.unreadCount)
                     }
                 }
@@ -230,13 +234,23 @@ private fun Avatar(title: String) {
 
 @Composable
 private fun UnreadBadge(count: Int) {
-    Surface(shape = CircleShape, color = Ppipac.accent) {
-        Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+    // `chat-row.tsx`: min 21 dp square-ish pill, 6 dp side padding, radius half
+    // its height, accent fill and accent ink, 11 sp semibold.
+    Surface(shape = RoundedCornerShape(10.5.dp), color = Ppipac.accent) {
+        Box(
+            Modifier
+                .height(21.dp)
+                .widthIn(min = 21.dp)
+                .padding(horizontal = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
             Text(
-                text = if (count > 99) "99" else count.toString(),
-                style = MaterialTheme.typography.labelSmall,
+                text = unreadBadgeLabel(count),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.sp,
+                ),
                 color = Ppipac.accentInk,
-                fontWeight = FontWeight.SemiBold,
             )
         }
     }
