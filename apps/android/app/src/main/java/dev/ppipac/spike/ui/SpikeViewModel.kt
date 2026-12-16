@@ -63,6 +63,10 @@ data class UiState(
     val busy: Boolean = false,
     val notice: String? = null,
     val failure: String? = null,
+    /** The technical line behind "Details" on the connect screen. */
+    val failureDetails: String? = null,
+    /** Which sign-in step is running; drawn only while busy. */
+    val signInStep: SignInStep? = null,
     val connection: Realtime.State = Realtime.State.Idle,
     /** Derived from request outcomes, never from a NetInfo module. */
     val connectivity: ConnectivitySnapshot = ConnectivitySnapshot(),
@@ -125,8 +129,22 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun connect(url: String, username: String, password: String) {
         if (state.busy) return
-        state = state.copy(busy = true, failure = null, notice = null)
+        state = state.copy(
+            busy = true,
+            failure = null,
+            failureDetails = null,
+            notice = null,
+            signInStep = SignInStep.SigningIn,
+        )
         viewModelScope.launch {
+            /*
+             * Where a failure happened decides its copy: the login phase maps
+             * 401/409 like `login.tsx`, the vault and the server unlock get
+             * `lib/sign-in.ts`'s sentences, and anything after sign-in keeps
+             * the plain description.
+             */
+            var stage: SignInStage? = null
+            var signedIn = false
             try {
                 api.configure(url)
                 state = state.copy(server = api.baseUrl)
@@ -135,13 +153,18 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 val now = System.currentTimeMillis()
                 val session = api.login(username.trim(), password)
                 if (session.vault.encrypted) {
+                    stage = SignInStage.Vault
+                    state = state.copy(signInStep = SignInStep.OpeningVault)
                     // Argon2id is deliberately slow; never on the main thread.
                     val dek = withContext(Dispatchers.Default) {
                         VaultCrypto.unlock(session.vault, password, username.trim())
                     }
+                    stage = SignInStage.Server
+                    state = state.copy(signInStep = SignInStep.UnlockingServer)
                     api.unlock(dek)
                     state = state.copy(vaultMs = System.currentTimeMillis() - now)
                 }
+                signedIn = true
 
                 /*
                  * Hydrate before the network answers, so the last conversation
@@ -156,6 +179,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                     cache = cached
                     state = state.copy(
                         busy = false,
+                        signInStep = null,
                         chats = cached.chats,
                         loadingChats = false,
                         route = Route.Inbox,
@@ -170,6 +194,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                     // Cached rows stay on screen; the banner says why they are stale.
                     state = state.copy(
                         busy = false,
+                        signInStep = null,
                         loadingChats = false,
                         failure = if (isNetworkFailure(error)) null else describe(error),
                     )
@@ -179,6 +204,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
 
                 state = state.copy(
                     busy = false,
+                    signInStep = null,
                     chats = chats,
                     loadingChats = false,
                     route = Route.Inbox,
@@ -186,18 +212,20 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 rememberWorkspace()
                 realtime.start(viewModelScope)
-            } catch (error: ApiException) {
-                state = state.copy(busy = false, failure = describe(error))
-            } catch (error: VaultException) {
+            } catch (error: Exception) {
+                val at = System.currentTimeMillis()
+                val failure = when {
+                    signedIn -> SignInFailure(describe(error), null)
+                    stage == SignInStage.Vault -> describeSignInFailure(error, SignInStage.Vault, at)
+                    stage == SignInStage.Server -> describeSignInFailure(error, SignInStage.Server, at)
+                    else -> describeLoginFailure(error, at)
+                }
                 state = state.copy(
                     busy = false,
-                    failure = when (error.code) {
-                        "wrong_secret" -> "The password did not open the vault."
-                        else -> error.message
-                    },
+                    signInStep = null,
+                    failure = failure.message,
+                    failureDetails = failure.details,
                 )
-            } catch (error: Exception) {
-                state = state.copy(busy = false, failure = error.message ?: "The sign-in failed.")
             }
         }
     }

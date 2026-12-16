@@ -58,7 +58,7 @@ marking, unread badges), the realtime socket, and vault unlock.
 
 | # | Screen | Status | Evidence / notes |
 | --- | --- | --- | --- |
-| 1 | Connect / login | `stale` · 873294a | `ConnectScreen.kt`, `Api.login()`; `GET /health`, `POST /auth/login`. Flipped by beta cc1442f/e356fe9: new `lib/sign-in.ts` carries the sign-in step labels/progress and the vault/server failure copy with a Details line, `lib/auth.tsx` attaches the login token before `POST /auth/unlock` (a fresh sign-in used to call it unauthorized) and keeps a server-unlock failure on a locked session, and `login.tsx` draws the step label with a thin 3 dp progress bar plus an expandable Details. The port already sets the token in `Api.login()` before `api.unlock()`, so the authorization bug never existed here; the step progress, the Details line and the new vault/server error mapping are the re-sync. |
+| 1 | Connect / login | `ported` · 873294a, this commit | `ConnectScreen.kt`, `Api.login()`; `GET /health`, `POST /auth/login`. Flipped by beta cc1442f/e356fe9: new `lib/sign-in.ts` carries the sign-in step labels/progress and the vault/server failure copy with a Details line, `lib/auth.tsx` attaches the login token before `POST /auth/unlock` (a fresh sign-in used to call it unauthorized) and keeps a server-unlock failure on a locked session, and `login.tsx` draws the step label with a thin 3 dp progress bar plus an expandable Details. The port already sets the token in `Api.login()` before `api.unlock()`, so the authorization bug never existed here; the step progress, the Details line and the new vault/server error mapping are the re-sync. Re-synced in this commit: `SignIn.kt` carries `lib/sign-in.ts` (the three step labels and their 0..1 progress, the vault/server failure copy, the `Details` line with a UTC stamp, RN's 401/409 login mapping), `ConnectScreen.kt` draws the step label and a 3 dp progress rule below the busy button and folds a new failure's Details closed, and the port's `wrong_secret` is the password equivalent of RN's `wrong_pin`. The token was already attached before `api.unlock()`, so the authorization fix had nothing to port. |
 | 2 | Unlock (vault) | `ported` · 873294a | `VaultCrypto.kt`, `POST /auth/unlock`; Argon2id → XChaCha20-Poly1305, tested against client-core vectors. Beta cc1442f moves the unlock-failure message and its Details into `lib/sign-in.ts` (row 1's re-sync) and keeps a failed server unlock on a locked session; the KDF, the endpoint and the vault payload are unchanged, and the port has no stored session to keep, so this row stays `ported`. |
 | 3 | Register | `not started` | `app/(auth)/register.tsx`; server `/auth/register` flow not wired. |
 | 4 | Inbox | `ported` · 873294a, 351a4df, this commit | `InboxScreen.kt`, `GET /bootstrap`; chat rows, unread badges, muted chip. Filters/accounts/search are separate rows. Re-synced to beta ab1dc9d: `previewOf()` is `messageSnippet()` (deleted copy, system rows, the WhatsApp placeholder as "Message hasn't arrived", `Poll: …`, `View-once …`, `Photo: caption`, `Message` fallback), `chatPreview()` prefers the message snippet over the server's stored preview and rejects an old reaction-only preview, and `Mentions.kt` carries the preview half of `lib/mentions.ts` (persisted `mentions` resolve to names, a multi-word `@Jakub Sixta` stays one run, an unknown numeric token is shortened). The `chat-row.tsx` group sender prefix is `row.senderPrefix`-gated, which is `false` in ppipac dark. Flipped by beta 44f99eb: the new `lib/chat-preview.ts` adds a preview glyph (image/video/audio/document/sticker/poll) and a sent/read receipt before the preview, `chat-row.tsx` moved the unread badge (placement variants, 6 dp radius, `raised` fill) and dropped the WhatsApp source glyph, and the row pitch is 72 dp. Beta 4d0da30 gates the row entrance on `row.entrance` (on in ppipac), adds a WhatsApp-only "You:" prefix and FAB/chrome overrides, and routes the source tag through `showsSourceBadge`. Re-synced to beta 1ba8ffd: the frame is `rowFrame` (72 dp row, 48 dp avatar, 16 dp inset, 12 dp padding, 16/13.5/11 sp), the preview draws `previewSemantics` (glyph then receipt in the non-WhatsApp order), the entrance is the shared 260 ms stagger (index capped at 8, 10 dp rise), the divider is inset 71 dp on the left only, the time is `formatRelativeTime`, and the avatar is `initials` on `colorForKey(chatId)`. Still with other rows: drafts (18), pin/star/snooze marks (28), the source tag (43), profile photos (38), the WhatsApp-only chrome and "You:" prefix (34). Beta c139c30 gates the source tag with `showsSourceTag` and gives WhatsApp its brand mark on a green pill; that tag belongs to row 43, so this row stays `ported`. Beta cc1442f takes the avatar shape from the appearance extras (circle by default, so ppipac's drawn result is unchanged); the shape setting is row 34 and the viewer radius is row 46. |
@@ -234,6 +234,7 @@ got (or `—`). Build result is `unit+apk green` / `failed: <task>`.
 
 | Date | Beta sha | Slice | Commit | Build | Blocker |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | e356fe9 | intake: no client changes (origin/beta unchanged); login: step progress, Details and vault/server failure copy re-synced (row 1) | this commit | unit+apk green | — |
 | 2026-12-16 | e356fe9 | intake: cc1442f, e356fe9 mapped (row 1 flipped to stale); chat: per-mount fresh entrance (row 5, partial) | this commit | unit+apk green | — |
 | 2026-12-15 | c139c30 | intake: no client changes (origin/beta unchanged); chat: 600 ms deadline tail pin (row 5, partial) | this commit | unit+apk green | — |
 | 2026-12-15 | c139c30 | intake: c139c30 mapped (no new stale flip); chat: bubble meta placement re-synced (row 5, partial) | this commit | unit+apk green | — |
@@ -250,6 +251,35 @@ got (or `—`). Build result is `unit+apk green` / `failed: <task>`.
 | 2026-12-14 | 5186234 | chat: follow rules re-synced (row 5) | 62eada8 | unit+apk green | — |
 | 2026-12-14 | 5186234 | intake only: 651bc87, 5186234 mapped | — | — | — |
 | — | — | — | — | — | — |
+
+### 2026-12-16 (second run) — intake, no client changes, then row 1
+
+`origin/beta` is still `e356fe9cc2f04ff3c871cd9698f925ff614070bd`, the sha already
+recorded in `last_synced_beta`, so the intake log is empty: no client changes.
+`last_synced_beta` stays where it is.
+
+Slice: row 1, connect/login, re-synced to beta e356fe9: the sign-in steps and
+failure copy. This closes the flip cc1442f/e356fe9 made.
+
+- `SignIn.kt` is `lib/sign-in.ts`: the three steps (`Signing in…`,
+  `Opening your vault…`, `Unlocking on the server…`) and their 0..1 progress
+  (`(index+1)/(steps+1)`), the vault and server failure sentences, and the
+  `Details` line (`HTTP 500 · code · server text · 2026-12-16 09:12Z`; status 0
+  drops the HTTP head because it is the client's own transport code; a vault
+  error is `vault · code · stamp`; an unknown unlock error is `unlock · stamp`).
+- The login phase keeps RN's `login.tsx` mapping: 401 is "Wrong username or
+  password.", 409 is "This account cannot be opened.", anything else shows the
+  error's own message.
+- The port's `wrong_secret` is the password equivalent of RN's `wrong_pin`, so
+  both it and `verifier_mismatch` get "this password does not open the vault";
+  other vault errors ask the server owner.
+- `ConnectScreen.kt` draws the step label with a 3 dp rule below the busy
+  button (`ruleStrong` track, signal fill, 220 ms), the busy button is the
+  spinner alone as in RN, and a failure is the 2 dp danger notice with a
+  Details toggle that starts folded for each new failure.
+- The token was already attached in `Api.login()` before `api.unlock()`, so the
+  authorization half of the beta change had nothing to port.
+- The register link is row 3; this row is the sign-in and unlock path only.
 
 ### 2026-12-16 — intake, `c139c30..e356fe9`, then row 5
 

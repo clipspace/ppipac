@@ -1,12 +1,16 @@
 package dev.ppipac.spike.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +66,8 @@ fun ConnectScreen(
     var server by remember { mutableStateOf(state.server) }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    // A new failure starts folded, exactly like `detailsOpen` in login.tsx.
+    var detailsOpen by remember(state.failureDetails) { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val insets by rememberInsets()
 
@@ -137,6 +144,33 @@ fun ConnectScreen(
 
             Spacer(Modifier.height(4.dp))
 
+            state.failure?.let { message ->
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    NoticeLine(text = message, offline = false)
+                    state.failureDetails?.let { details ->
+                        TextButton(
+                            onClick = { detailsOpen = !detailsOpen },
+                            colors = ButtonDefaults.textButtonColors(contentColor = Ppipac.muted),
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                            modifier = Modifier.height(36.dp),
+                        ) {
+                            Text(
+                                text = if (detailsOpen) "Hide details" else "Details",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                        if (detailsOpen) {
+                            Text(
+                                text = details,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Ppipac.muted,
+                                modifier = Modifier.padding(start = 12.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
             Button(
                 onClick = { submit() },
                 enabled = !state.busy && username.isNotBlank() && password.isNotEmpty(),
@@ -158,10 +192,20 @@ fun ConnectScreen(
                         trackColor = Ppipac.accent.copy(alpha = 0.35f),
                         strokeWidth = 2.dp,
                     )
-                    Spacer(Modifier.width(10.dp))
-                    Text("Opening the vault…", style = MaterialTheme.typography.labelLarge)
                 } else {
                     Text("Sign in", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+
+            // The step label and its thin rule, below the button as login.tsx.
+            if (state.busy) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = signInStepLabel(state.signInStep),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Ppipac.muted,
+                    )
+                    SignInProgressBar(value = signInStepProgress(state.signInStep))
                 }
             }
 
@@ -171,15 +215,6 @@ fun ConnectScreen(
                 modifier = Modifier.align(Alignment.CenterHorizontally),
             ) {
                 Text("Look around without a server", style = MaterialTheme.typography.labelLarge)
-            }
-
-            state.failure?.let { message ->
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Ppipac.danger,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
             }
 
             Spacer(Modifier.height(10.dp))
@@ -249,4 +284,33 @@ private fun Field(
         ),
         modifier = Modifier.fillMaxWidth(),
     )
+}
+
+/**
+ * The sign-in step's thin rule, from `components/ui/progress-bar.tsx`: 3 dp
+ * high, `ruleStrong` track, signal fill, animated between values instead of
+ * jumping (`motion.duration.base`). The drifting sheen is decoration and is
+ * not mirrored; the port has no reduced-motion source to gate it on.
+ */
+@Composable
+private fun SignInProgressBar(value: Float, modifier: Modifier = Modifier) {
+    val fraction by animateFloatAsState(
+        targetValue = value.coerceIn(0f, 1f),
+        animationSpec = tween(220),
+        label = "sign-in-progress",
+    )
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(3.dp)
+            .clip(RoundedCornerShape(1.5.dp))
+            .background(Ppipac.ruleStrong),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth(fraction)
+                .fillMaxHeight()
+                .background(Ppipac.accent),
+        )
+    }
 }
