@@ -10,6 +10,7 @@ import { saveDraft } from "@/lib/local-prefs";
 import {
   NOTIFICATION_ACTIONS,
   planNotificationResponse,
+  planReplySendOutcome,
   type NotificationStep,
 } from "@/lib/notification-actions";
 import {
@@ -116,14 +117,24 @@ export function PushBridge() {
           case "open-updates":
             openUpdates();
             break;
-          case "send":
+          case "send": {
+            let sent = true;
             try {
               await api.sendMessage(step.chatId, { text: step.text });
             } catch {
-              await saveDraft(step.chatId, step.text);
-              notice("Reply not sent - saved as draft");
+              sent = false;
             }
+            const outcome = planReplySendOutcome(
+              step.chatId,
+              step.text,
+              sent,
+            );
+            if (outcome.draft) {
+              await saveDraft(outcome.draft.chatId, outcome.draft.text);
+            }
+            notice(outcome.notice);
             break;
+          }
           case "draft":
             await saveDraft(step.chatId, step.text);
             break;

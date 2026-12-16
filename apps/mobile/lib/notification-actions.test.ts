@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   NOTIFICATION_ACTIONS,
   planNotificationResponse,
+  planReplySendOutcome,
   type NotificationResponseInput,
   type NotificationStep,
 } from "./notification-actions";
@@ -84,23 +85,19 @@ describe("notification response plan", () => {
     ).toEqual(["dismiss", "queue-open-chat"]);
   });
 
-  it("sends a reply directly only in the open chat with an unlocked vault", () => {
-    expect(types(reply({ activeChatId: "chat-1" }))).toEqual([
+  it("sends a reply with an unlocked vault, even when the chat is not open", () => {
+    // The DEK is in memory, so no navigation is needed to reach the API.
+    expect(types(reply({ activeChatId: null }))).toEqual(["dismiss", "send"]);
+    expect(types(reply({ activeChatId: "chat-2" }))).toEqual([
       "dismiss",
       "send",
     ]);
   });
 
-  it("saves a draft and opens the chat when another screen is showing", () => {
-    expect(types(reply({ activeChatId: "chat-2" }))).toEqual([
+  it("sends a reply when the chat is already open", () => {
+    expect(types(reply({ activeChatId: "chat-1" }))).toEqual([
       "dismiss",
-      "draft",
-      "open-chat",
-    ]);
-    expect(types(reply({ activeChatId: null }))).toEqual([
-      "dismiss",
-      "draft",
-      "open-chat",
+      "send",
     ]);
   });
 
@@ -175,6 +172,22 @@ describe("notification response plan", () => {
       type: "queue-chat-action",
       chatId: "chat-1",
       action: NOTIFICATION_ACTIONS.mute,
+    });
+  });
+});
+
+describe("inline reply send outcome", () => {
+  it("reports a sent reply and leaves no draft", () => {
+    expect(planReplySendOutcome("chat-1", "hello", true)).toEqual({
+      draft: null,
+      notice: "Sent",
+    });
+  });
+
+  it("keeps the text as a draft and says so when the API fails", () => {
+    expect(planReplySendOutcome("chat-1", "hello", false)).toEqual({
+      draft: { chatId: "chat-1", text: "hello" },
+      notice: "Reply not sent - saved as draft",
     });
   });
 });
