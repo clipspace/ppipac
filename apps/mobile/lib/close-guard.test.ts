@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { allowsBackdropClose, closeDecision } from "./close-guard";
+import { allowsBackdropClose, closeAction, closeDecision } from "./close-guard";
 
 describe("closeDecision", () => {
   it("closes when nothing is in the way", () => {
@@ -16,6 +16,23 @@ describe("closeDecision", () => {
   it("ignores a request while a close is already running", () => {
     expect(closeDecision(0, true)).toBe("ignore");
     expect(closeDecision(2, true)).toBe("ignore");
+  });
+});
+
+describe("closeAction", () => {
+  it("finishes a close that ran with no fingers on the photo", () => {
+    expect(closeAction(0, "closing")).toBe("finish");
+  });
+
+  it("defers the unmount while a pinch is still on the photo", () => {
+    expect(closeAction(1, "closing")).toBe("defer");
+    expect(closeAction(2, "closing")).toBe("defer");
+  });
+
+  it("ignores the end of an animation when nothing is closing", () => {
+    expect(closeAction(0, "idle")).toBe("ignore");
+    expect(closeAction(2, "open")).toBe("ignore");
+    expect(closeAction(0, "measuring")).toBe("ignore");
   });
 });
 
