@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { decideAuthRoute, type AuthStatus } from "./auth-route";
+import { decideAuthRoute, redirectMessage, type AuthStatus } from "./auth-route";
 
 describe("auth routing", () => {
   it("shows the boot screen while the session is restoring", () => {
@@ -102,5 +102,39 @@ describe("auth routing", () => {
       // empty, so every surface that redirects must agree on the target.
       expect(new Set(hrefs).size).toBeLessThanOrEqual(1);
     }
+  });
+
+  it("always has something to paint, whatever the status", () => {
+    const statuses: AuthStatus[] = [
+      "booting",
+      "needs_setup",
+      "signed_out",
+      "locked",
+      "unlocked",
+      "restore_failed",
+    ];
+    for (const status of statuses) {
+      for (const surface of ["entry", "auth", "app"] as const) {
+        for (const pathname of ["", "/(auth)/unlock", "/(auth)/welcome"]) {
+          const decision = decideAuthRoute(status, surface, pathname);
+          // A bare null is what left the window green: a redirect must carry
+          // copy for the fallback, and boot/render already draw a screen.
+          if (decision.kind === "redirect") {
+            expect(redirectMessage(decision.href)).not.toBe("");
+          } else {
+            // boot paints the splash screen, render paints the route.
+            expect(["boot", "render"]).toContain(decision.kind);
+          }
+        }
+      }
+    }
+  });
+
+  it("names the destination while a redirect is in flight", () => {
+    expect(redirectMessage("/(auth)/unlock")).toBe("Waiting for your key…");
+    expect(redirectMessage("/(auth)/login")).toBe("Opening sign-in…");
+    expect(redirectMessage("/setup")).toBe("Choosing a server…");
+    expect(redirectMessage("/(app)")).toBe("Opening the workspace…");
+    expect(redirectMessage("/")).toBe("Opening the workspace…");
   });
 });

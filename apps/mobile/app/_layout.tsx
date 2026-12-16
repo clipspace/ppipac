@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { View } from "react-native";
+import { AppState, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -23,6 +23,7 @@ import {
 import { AuthProvider } from "@/lib/auth";
 import { I18nProvider } from "@/lib/i18n";
 import { AutoLock, RestoreOnResume } from "@/components/auto-lock";
+import { AppErrorBoundary } from "@/components/error-boundary";
 import { DialogProvider } from "@/components/ui/dialog";
 import { PushBridge } from "@/components/push-bridge";
 import { markActivity } from "@/lib/auto-lock";
@@ -88,7 +89,14 @@ export default function RootLayout() {
   });
 
   useEffect(() => {
-    if (boot.ready) void SplashScreen.hideAsync().catch(() => {});
+    if (!boot.ready) return;
+    void SplashScreen.hideAsync().catch(() => {});
+    // A re-created Activity can put the splash back; hiding it only at boot
+    // would leave the app sitting on the splash after a long pause.
+    const subscription = AppState.addEventListener("change", (next) => {
+      if (next === "active") void SplashScreen.hideAsync().catch(() => {});
+    });
+    return () => subscription.remove();
   }, [boot.ready]);
 
   // Never an endless null: after the deadline the tree renders, unloaded font
@@ -99,56 +107,58 @@ export default function RootLayout() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
-        <QueryClientProvider client={queryClient}>
-          <I18nProvider>
-            <AuthProvider>
-              <RealtimeProvider>
-                <DialogProvider>
-                  <ShareIntentRoot>
-                    <StatusBar style="light" />
-                    <View
-                      style={{ flex: 1, backgroundColor: colors.paper }}
-                      onStartShouldSetResponderCapture={() => {
-                        // Any touch keeps the idle lock from firing; returning
-                        // false leaves the touch for the child that owns it.
-                        markActivity();
-                        return false;
-                      }}
-                    >
-                      <Stack
-                        screenOptions={{
-                          headerShown: false,
-                          contentStyle: { backgroundColor: colors.paper },
-                          animation: "fade",
-                          animationDuration: 180,
+        <AppErrorBoundary>
+          <QueryClientProvider client={queryClient}>
+            <I18nProvider>
+              <AuthProvider>
+                <RealtimeProvider>
+                  <DialogProvider>
+                    <ShareIntentRoot>
+                      <StatusBar style="light" />
+                      <View
+                        style={{ flex: 1, backgroundColor: colors.paper }}
+                        onStartShouldSetResponderCapture={() => {
+                          // Any touch keeps the idle lock from firing; returning
+                          // false leaves the touch for the child that owns it.
+                          markActivity();
+                          return false;
                         }}
                       >
-                        <Stack.Screen name="index" />
-                        <Stack.Screen
-                          name="setup"
-                          options={{ animation: "slide_from_right" }}
-                        />
-                        <Stack.Screen name="(auth)" />
-                        <Stack.Screen name="(app)" />
-                        <Stack.Screen
-                          name="share"
-                          options={{
-                            animation: "slide_from_bottom",
-                            gestureEnabled: false,
+                        <Stack
+                          screenOptions={{
+                            headerShown: false,
+                            contentStyle: { backgroundColor: colors.paper },
+                            animation: "fade",
+                            animationDuration: 180,
                           }}
-                        />
-                      </Stack>
-                    </View>
-                    <AutoLock />
-                    <RestoreOnResume />
-                    <UpdateGate />
-                    <PushBridge />
-                  </ShareIntentRoot>
-                </DialogProvider>
-              </RealtimeProvider>
-            </AuthProvider>
-          </I18nProvider>
-        </QueryClientProvider>
+                        >
+                          <Stack.Screen name="index" />
+                          <Stack.Screen
+                            name="setup"
+                            options={{ animation: "slide_from_right" }}
+                          />
+                          <Stack.Screen name="(auth)" />
+                          <Stack.Screen name="(app)" />
+                          <Stack.Screen
+                            name="share"
+                            options={{
+                              animation: "slide_from_bottom",
+                              gestureEnabled: false,
+                            }}
+                          />
+                        </Stack>
+                      </View>
+                      <AutoLock />
+                      <RestoreOnResume />
+                      <UpdateGate />
+                      <PushBridge />
+                    </ShareIntentRoot>
+                  </DialogProvider>
+                </RealtimeProvider>
+              </AuthProvider>
+            </I18nProvider>
+          </QueryClientProvider>
+        </AppErrorBoundary>
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );
