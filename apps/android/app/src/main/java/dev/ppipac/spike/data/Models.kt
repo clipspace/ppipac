@@ -6,6 +6,7 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -36,6 +37,40 @@ data class Chat(
     val lastStatus: String? = null,
 )
 
+data class PollOption(val id: String, val text: String)
+
+data class PollVote(
+    val optionId: String,
+    val voterId: String,
+    val voterName: String? = null,
+    val at: String = "",
+)
+
+data class PollTotal(val optionId: String, val count: Int)
+
+/**
+ * A poll attached to a message, the Kotlin half of `Poll` in
+ * `apps/mobile/lib/types.ts`. Every field is the contract's; parsing tolerates
+ * older servers that omit the newer ones.
+ */
+data class Poll(
+    val id: String,
+    val question: String,
+    val options: List<PollOption>,
+    val multiple: Boolean = false,
+    val anonymous: Boolean = false,
+    val expiresAt: String? = null,
+    val closed: Boolean = false,
+    val native: Boolean = false,
+    /**
+     * A native tally that only counts what this bridge saw. With every count
+     * at zero it means *unknown*, never "no votes".
+     */
+    val countsPartial: Boolean = false,
+    val votes: List<PollVote> = emptyList(),
+    val totals: List<PollTotal> = emptyList(),
+)
+
 data class Message(
     val id: String,
     val chatId: String,
@@ -57,11 +92,8 @@ data class Message(
      * reads them for now; the chat text and composer are row 49.
      */
     val mentions: List<MentionRef> = emptyList(),
-    /**
-     * The poll's question, for the inbox preview's `Poll: …` label. The poll
-     * itself (totals, votes, capability flags) is row 21.
-     */
-    val pollQuestion: String? = null,
+    /** The poll card's poll: question, options, ballot, totals, capability flags. */
+    val poll: Poll? = null,
     /**
      * Why the attachment is missing (`raw_metadata`), for the bubble's
      * placeholder. Null when the bridge stored no explanation.
@@ -90,7 +122,13 @@ data class Vault(
     val verifierB64: String?,
 )
 
-data class Session(val token: String, val vault: Vault)
+data class Session(
+    val token: String,
+    val vault: Vault,
+    /** Who this session is; the poll card needs it to recognise its own ballot. */
+    val userId: String? = null,
+    val username: String? = null,
+)
 
 internal fun JSONObject.optStringOrNull(name: String): String? {
     if (!has(name) || isNull(name)) return null
@@ -138,7 +176,7 @@ internal fun JSONObject.toMessage(): Message = Message(
             }
         }
     } ?: emptyList(),
-    pollQuestion = optJSONObject("poll")?.optStringOrNull("question"),
+    poll = optJSONObject("poll")?.toPoll(),
     mediaUnavailable = optJSONObject("raw_metadata")?.let { raw ->
         MediaUnavailableMeta(
             reason = raw.optStringOrNull("media_unavailable_reason"),
@@ -159,6 +197,124 @@ internal fun JSONObject.toChat(): Chat = Chat(
     lastMessageId = null,
     lastDirection = null,
 )
+
+/* -------------------------------------------------------------- polls */
+
+/** `normalizePollOptions` in `lib/beta.ts`: strings get a positional id. */
+private fun normalizePollOptions(input: Any?): List<PollOption> {
+    val array = input as? JSONArray ?: return emptyList()
+    val options = ArrayList<PollOption>(array.length())
+    for (index in 0 until array.length()) {
+        when (val entry = array.opt(index)) {
+            is String -> options.add(PollOption("option-${index + 1}", entry))
+            is JSONObject -> {
+                val text = entry.optStringOrNull("text") ?: continue
+                options.add(PollOption(entry.optStringOrNull("id") ?: "option-${index + 1}", text))
+            }
+        }
+    }
+    return options
+}
+
+private fun normalizePollVotes(input: Any?): List<PollVote> {
+    val array = input as? JSONArray ?: return emptyList()
+    val votes = ArrayList<PollVote>(array.length())
+    for (index in 0 until array.length()) {
+        val record = array.optJSONObject(index) ?: continue
+        val optionId = record.optStringOrNull("option_id") ?: record.optStringOrNull("optionId") ?: continue
+        votes.add(
+            PollVote(
+                optionId = optionId,
+                voterId = record.optStringOrNull("voter_id")
+                    ?: record.optStringOrNull("voterId")
+                    ?: "unknown",
+                voterName = record.optStringOrNull("voter_name")
+                    ?: record.optStringOrNull("voterName"),
+                at = record.optStringOrNull("at") ?: Instant.now().toString(),
+            ),
+        )
+    }
+    return votes
+}
+
+private fun normalizePollTotals(input: Any?, options: List<PollOption>): List<PollTotal> {
+    if (input is JSONArray) {
+        val totals = ArrayList<PollTotal>(input.length())
+        for (index in 0 until input.length()) {
+            val record = input.optJSONObject(index) ?: continue
+            val optionId = record.optStringOrNull("option_id")
+                ?: record.optStringOrNull("optionId")
+                ?: continue
+            totals.add(PollTotal(optionId, (record.opt("count") as? Number)?.toInt() ?: 0))
+        }
+        if (totals.isNotEmpty()) return totals
+    } else if (input is JSONObject) {
+        return input.keys().asSequence()
+            .map { key -> PollTotal(key, (input.opt(key) as? Number)?.toInt() ?: 0) }
+            .toList()
+    }
+    return options.map { PollTotal(it.id, 0) }
+}
+
+/**
+ * `normalizePoll()` in `lib/beta.ts`: a poll needs a question and at least one
+ * option; everything else tolerates its absence.
+ */
+internal fun JSONObject.toPoll(): Poll? {
+    val question = optStringOrNull("question") ?: return null
+    val options = normalizePollOptions(opt("options"))
+    if (options.isEmpty()) return null
+    return Poll(
+        id = optStringOrNull("id") ?: "poll",
+        question = question,
+        options = options,
+        multiple = optBoolean("multiple", false),
+        anonymous = optBoolean("anonymous", false),
+        expiresAt = optStringOrNull("expires_at") ?: optStringOrNull("expiresAt"),
+        closed = optBoolean("closed", false),
+        native = optBoolean("native", false),
+        countsPartial = opt("counts_partial") == true,
+        votes = normalizePollVotes(opt("votes")),
+        totals = normalizePollTotals(opt("totals"), options),
+    )
+}
+
+/** The poll JSON the message cache writes back, read by [toPoll]. */
+internal fun pollToJson(poll: Poll): JSONObject = JSONObject()
+    .put("id", poll.id)
+    .put("question", poll.question)
+    .put(
+        "options",
+        JSONArray().apply {
+            poll.options.forEach { put(JSONObject().put("id", it.id).put("text", it.text)) }
+        },
+    )
+    .put("multiple", poll.multiple)
+    .put("anonymous", poll.anonymous)
+    .put("expires_at", poll.expiresAt ?: JSONObject.NULL)
+    .put("closed", poll.closed)
+    .put("native", poll.native)
+    .put("counts_partial", poll.countsPartial)
+    .put(
+        "votes",
+        JSONArray().apply {
+            poll.votes.forEach {
+                put(
+                    JSONObject()
+                        .put("option_id", it.optionId)
+                        .put("voter_id", it.voterId)
+                        .put("voter_name", it.voterName ?: JSONObject.NULL)
+                        .put("at", it.at),
+                )
+            }
+        },
+    )
+    .put(
+        "totals",
+        JSONArray().apply {
+            poll.totals.forEach { put(JSONObject().put("option_id", it.optionId).put("count", it.count)) }
+        },
+    )
 
 /* ------------------------------------------------------------------ time */
 
@@ -288,7 +444,7 @@ internal fun previewOf(message: Message?): String? {
         return if (isWhatsAppPlaceholder(text)) "Message hasn't arrived" else text
     }
     if (!text.isNullOrEmpty() && isWhatsAppPlaceholder(text)) return "Message hasn't arrived"
-    message.pollQuestion?.let { return "Poll: $it" }
+    message.poll?.question?.let { return "Poll: $it" }
     val media = message.media?.let { mediaKindLabel(it.kind) }
     if (message.viewOnce && media != null) return "View-once ${media.lowercase()}"
     // Persisted mention names resolve the preview even when the member list is

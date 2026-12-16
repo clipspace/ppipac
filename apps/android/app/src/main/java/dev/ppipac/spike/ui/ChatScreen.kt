@@ -5,8 +5,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -41,6 +44,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -89,7 +93,12 @@ import dev.ppipac.spike.data.MediaPreview
 import dev.ppipac.spike.data.MediaPreviewInput
 import dev.ppipac.spike.data.MediaUnavailableText
 import dev.ppipac.spike.data.Message
+import dev.ppipac.spike.data.Poll
+import dev.ppipac.spike.data.PollVoteAffordance
 import dev.ppipac.spike.data.Realtime
+import dev.ppipac.spike.data.ballotToSend
+import dev.ppipac.spike.data.canClosePoll
+import dev.ppipac.spike.data.canVoteInPoll
 import dev.ppipac.spike.data.dayKey
 import dev.ppipac.spike.data.dayLabel
 import dev.ppipac.spike.data.emojiOnlyBackground
@@ -101,10 +110,22 @@ import dev.ppipac.spike.data.mediaKindLabel
 import dev.ppipac.spike.data.mediaPreview
 import dev.ppipac.spike.data.mediaUnavailableText
 import dev.ppipac.spike.data.messageTime
+import dev.ppipac.spike.data.nextPollBallot
 import dev.ppipac.spike.data.parseInstant
+import dev.ppipac.spike.data.pollCountLabel
+import dev.ppipac.spike.data.pollFooter
+import dev.ppipac.spike.data.pollHint
+import dev.ppipac.spike.data.pollPercent
+import dev.ppipac.spike.data.pollPrompt
+import dev.ppipac.spike.data.pollTally
+import dev.ppipac.spike.data.pollVoteAffordance
+import dev.ppipac.spike.data.pollVoteFailure
+import dev.ppipac.spike.data.sameBallot
+import dev.ppipac.spike.data.selectedPollOptions
 import dev.ppipac.spike.data.senderKey
 import dev.ppipac.spike.data.senderLabel
 import dev.ppipac.spike.data.videoLoadingLabel
+import dev.ppipac.spike.data.votersForOption
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -133,6 +154,8 @@ fun ChatScreen(
     onAttachFiles: (List<Uri>) -> Unit,
     onRemoveStaged: (String) -> Unit,
     onOpenMedia: (Message) -> Unit,
+    onVotePoll: suspend (Message, List<String>) -> Unit,
+    onClosePoll: suspend (Message) -> Unit,
     onLoadOlder: () -> Unit,
     onRetry: (String) -> Unit,
     onRetryConnection: () -> Unit,
@@ -295,11 +318,15 @@ fun ChatScreen(
                             loadingOlder = state.loadingOlder,
                             chatTitle = route.title,
                             direct = route.kind == "direct",
+                            userId = state.userId,
+                            pollBusyId = state.pollBusyId,
                             downloadingMedia = state.downloadingMedia,
                             downloadProgress = state.downloadProgress,
                             onLoadOlder = onLoadOlder,
                             onRetry = onRetry,
                             onOpenMedia = onOpenMedia,
+                            onVotePoll = onVotePoll,
+                            onClosePoll = onClosePoll,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -446,11 +473,15 @@ private fun MessageList(
     loadingOlder: Boolean,
     chatTitle: String,
     direct: Boolean,
+    userId: String?,
+    pollBusyId: String?,
     downloadingMedia: String?,
     downloadProgress: Float,
     onLoadOlder: () -> Unit,
     onRetry: (String) -> Unit,
     onOpenMedia: (Message) -> Unit,
+    onVotePoll: suspend (Message, List<String>) -> Unit,
+    onClosePoll: suspend (Message) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val rows = remember(messages, hasOlder, chatTitle, direct) {
@@ -481,10 +512,14 @@ private fun MessageList(
                         message = row.message,
                         lastOfGroup = row.lastOfGroup,
                         sender = row.sender,
+                        userId = userId,
+                        pollBusyId = pollBusyId,
                         downloadingMedia = downloadingMedia,
                         downloadProgress = downloadProgress,
                         onRetry = { onRetry(row.message.id) },
                         onOpenMedia = onOpenMedia,
+                        onVotePoll = onVotePoll,
+                        onClosePoll = onClosePoll,
                     )
                 }
                 is Row.Missing -> MissingRow(row.message)
@@ -583,12 +618,18 @@ private fun Bubble(
     message: Message,
     lastOfGroup: Boolean,
     sender: String?,
+    userId: String?,
+    pollBusyId: String?,
     downloadingMedia: String?,
     downloadProgress: Float,
     onRetry: () -> Unit,
     onOpenMedia: (Message) -> Unit,
+    onVotePoll: suspend (Message, List<String>) -> Unit,
+    onClosePoll: suspend (Message) -> Unit,
 ) {
     val outgoing = message.direction == "outgoing"
+    // `showPoll` in message-row.tsx: a poll is a card, not a line of text.
+    val showPoll = message.poll != null && !message.deleted
     val shape = if (!lastOfGroup) bubbleCorner else if (outgoing) {
         RoundedCornerShape(
             topStart = Ppipac.bubbleRadius,
@@ -718,7 +759,13 @@ private fun Bubble(
                 else -> Ppipac.bubbleIn
             },
             shape = shape,
-            modifier = Modifier.widthIn(max = 296.dp),
+            // A poll takes the bubble column (82 % of the row, capped at the
+            // bubble max) instead of hugging its content, as message-row.tsx.
+            modifier = if (showPoll) {
+                Modifier.fillMaxWidth(0.82f).widthIn(max = 296.dp)
+            } else {
+                Modifier.widthIn(max = 296.dp)
+            },
         ) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
                 if (sender != null) {
@@ -785,14 +832,26 @@ private fun Bubble(
                             )
                         }
                     }
-                } else if (showMeta) {
-                    DeliveryMeta(
-                        message = message,
-                        onRetry = onRetry,
-                        modifier = Modifier
-                            .align(Alignment.End)
-                            .onSizeChanged { metaWidth = it.width.toFloat() },
-                    )
+                } else {
+                    if (showPoll && message.poll != null) {
+                        PollCard(
+                            poll = message.poll,
+                            userId = userId,
+                            isMine = outgoing,
+                            busy = pollBusyId == message.id,
+                            onVote = { optionIds -> onVotePoll(message, optionIds) },
+                            onClose = { onClosePoll(message) },
+                        )
+                    }
+                    if (showMeta) {
+                        DeliveryMeta(
+                            message = message,
+                            onRetry = onRetry,
+                            modifier = Modifier
+                                .align(Alignment.End)
+                                .onSizeChanged { metaWidth = it.width.toFloat() },
+                        )
+                    }
                 }
             }
         }
@@ -989,6 +1048,275 @@ private fun MissingMediaCard(kind: String, text: MediaUnavailableText) {
  * the whole node while a send is failed: a danger dot, "Not sent" and, on the
  * local row, a retry. No time is drawn in that state.
  */
+/**
+ * The poll card from `components/poll-card.tsx`: question, instruction,
+ * options with a result bar and this account's ballot, the tally footer and
+ * the actions. The rules it reads live in `data/Poll.kt`; the card owns only
+ * the transient selection, pending and error state, exactly as RN does.
+ */
+@Composable
+private fun PollCard(
+    poll: Poll,
+    userId: String?,
+    isMine: Boolean,
+    busy: Boolean,
+    onVote: suspend (List<String>) -> Unit,
+    onClose: suspend () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val voterId = userId.orEmpty()
+    val mine = remember(poll, userId) { selectedPollOptions(poll, voterId) }
+    var selected by remember(poll.id) { mutableStateOf(mine) }
+    var pending by remember(poll.id) { mutableStateOf(false) }
+    var error by remember(poll.id) { mutableStateOf<String?>(null) }
+    // A new ballot from the server (or the optimistic patch) is the truth;
+    // only a rejected tap is rolled back locally.
+    LaunchedEffect(mine) { selected = mine }
+
+    val tally = pollTally(poll)
+    val affordance = pollVoteAffordance(poll, voterId, canVoteInPoll(poll))
+    val acceptingVotes = affordance != PollVoteAffordance.ReadOnly
+    val settled = affordance == PollVoteAffordance.Settled
+    val hint = pollHint(poll, affordance)
+    val submitting = pending || busy
+    // A native single-choice poll is one tap; the others keep an explicit
+    // submit so a multi-select can be finished.
+    val instant = acceptingVotes && poll.native && !poll.multiple
+    val changed = !sameBallot(selected, mine)
+    val removing = mine.isNotEmpty() && selected.isEmpty()
+    val canClose = canClosePoll(poll, isMine)
+
+    fun cast(optionIds: List<String>, previous: List<String>) {
+        if (!acceptingVotes || submitting) return
+        error = null
+        pending = true
+        scope.launch {
+            try {
+                onVote(optionIds)
+            } catch (cause: Exception) {
+                // Never keep a selection the server refused; explain inline.
+                val failure = pollVoteFailure(previous, cause)
+                selected = failure.selected
+                error = failure.error
+            } finally {
+                pending = false
+            }
+        }
+    }
+
+    fun press(optionId: String) {
+        if (!acceptingVotes || submitting) return
+        if (!instant) {
+            selected = nextPollBallot(poll, selected, optionId)
+            return
+        }
+        // A ballot is a replacement, not an addition: send the whole new
+        // selection, and an empty one when the current option is tapped again.
+        val next = ballotToSend(poll, selected, optionId, submitting) ?: return
+        val previous = selected
+        selected = next
+        cast(next, previous)
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 1.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text(
+            text = poll.question,
+            style = MaterialTheme.typography.bodyLarge.copy(
+                fontWeight = FontWeight.Medium,
+                fontSize = 16.sp,
+                lineHeight = 21.sp,
+            ),
+            color = Ppipac.text,
+        )
+        if (acceptingVotes) {
+            Text(pollPrompt(poll), style = pollMicro(), color = Ppipac.muted)
+        }
+        Column(
+            modifier = Modifier.padding(top = 1.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            poll.options.forEach { option ->
+                val count = tally.counts.firstOrNull { it.optionId == option.id }?.count ?: 0
+                val percent = if (tally.known) pollPercent(count, tally.total) else 0
+                PollOptionRow(
+                    text = option.text,
+                    countLabel = pollCountLabel(count, tally) +
+                        if (tally.known && tally.total > 0) " · $percent%" else "",
+                    percent = if (tally.known) percent else 0,
+                    checked = selected.contains(option.id),
+                    settled = settled,
+                    acceptingVotes = acceptingVotes,
+                    readOnly = affordance == PollVoteAffordance.ReadOnly,
+                    multiple = poll.multiple,
+                    voters = votersForOption(poll, option.id),
+                    onClick = { press(option.id) },
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = pollFooter(poll, tally),
+                style = pollMicro(),
+                color = Ppipac.muted,
+                modifier = Modifier.weight(1f),
+            )
+            if (submitting) {
+                Text("Saving…", style = pollMicro(), color = Ppipac.muted)
+            } else if (hint != null) {
+                Text(hint, style = pollMicro(), color = Ppipac.muted)
+            }
+        }
+        if (error != null) {
+            Text(
+                text = error.orEmpty(),
+                style = pollMicro(),
+                color = if (isOfflineNotice(error)) Ppipac.success else Ppipac.danger,
+            )
+        }
+        if (acceptingVotes && !instant && changed) {
+            TextButton(onClick = { cast(selected, mine) }, enabled = !submitting) {
+                Text(
+                    text = if (submitting) "Saving…" else if (removing) "Remove vote" else "Vote",
+                    color = Ppipac.text,
+                )
+            }
+        }
+        if (canClose) {
+            TextButton(
+                onClick = { scope.launch { onClose() } },
+                enabled = !busy,
+            ) {
+                Text(if (busy) "Closing…" else "Close poll", color = Ppipac.success)
+            }
+        }
+    }
+}
+
+/** `AppText variant="micro"`: 11 sp with no tracking. */
+@Composable
+private fun pollMicro() = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp)
+
+@Composable
+private fun PollOptionRow(
+    text: String,
+    countLabel: String,
+    percent: Int,
+    checked: Boolean,
+    settled: Boolean,
+    acceptingVotes: Boolean,
+    readOnly: Boolean,
+    multiple: Boolean,
+    voters: List<dev.ppipac.spike.data.PollVote>,
+    onClick: () -> Unit,
+) {
+    // The result bar grows with a fraction instead of a width change, so a vote
+    // never re-lays-out the option row; it is anchored left.
+    val fill by animateFloatAsState(
+        targetValue = percent / 100f,
+        animationSpec = tween(POLL_BAR_MS, easing = FastOutSlowInEasing),
+        label = "pollBar",
+    )
+    val checkShape = RoundedCornerShape(if (multiple) 3.dp else 8.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(enabled = acceptingVotes, onClick = onClick)
+            .padding(vertical = 6.dp, horizontal = 7.dp),
+    ) {
+        // A white wash has to read on both bubble fills, so it is the rule
+        // colour, not a palette surface.
+        Box(Modifier.matchParentSize()) {
+            Box(
+                Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(fill)
+                    .background(Ppipac.rule),
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(15.dp)
+                        .clip(checkShape)
+                        .background(
+                            if (checked && acceptingVotes) Ppipac.accent else Color.Transparent,
+                        )
+                        .border(
+                            width = if (acceptingVotes) 1.5.dp else 1.dp,
+                            color = when {
+                                checked && acceptingVotes -> Ppipac.accent
+                                readOnly -> Ppipac.ruleStrong
+                                acceptingVotes -> Ppipac.accent
+                                else -> Ppipac.edge
+                            },
+                            shape = checkShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (checked) {
+                        Icon(
+                            Icons.Filled.Check,
+                            contentDescription = null,
+                            tint = if (acceptingVotes) Ppipac.accentInk else Ppipac.muted,
+                            modifier = Modifier.size(10.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = 14.sp,
+                        lineHeight = 19.sp,
+                        fontWeight = if (checked) FontWeight.Medium else FontWeight.Normal,
+                    ),
+                    color = Ppipac.text,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(countLabel, style = pollMicro(), color = Ppipac.muted)
+            }
+            if (checked && settled) {
+                Text(
+                    "Your vote",
+                    style = pollMicro(),
+                    color = Ppipac.mutedStrong,
+                    modifier = Modifier.padding(start = 23.dp),
+                )
+            }
+            if (voters.isNotEmpty()) {
+                val names = voters.mapNotNull { it.voterName }.take(4).joinToString(", ")
+                Text(
+                    text = names + if (voters.size > 4) " +${voters.size - 4}" else "",
+                    style = pollMicro(),
+                    color = Ppipac.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 23.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The result bar settles over `motion.duration.base`. Reduced motion is not
+ * read: the port has no reduced-motion source.
+ */
+private const val POLL_BAR_MS = 220
+
 @Composable
 private fun DeliveryMeta(message: Message, onRetry: () -> Unit, modifier: Modifier = Modifier) {
     Row(

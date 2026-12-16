@@ -62,7 +62,7 @@ class CacheFile(private val file: File) : CacheStore {
 
 object MessageCache {
 
-    const val VERSION = 4
+    const val VERSION = 5
     const val MAX_AGE_MS = 24L * 60 * 60 * 1000
 
     private const val HEADER = "ppipac-cache"
@@ -71,10 +71,11 @@ object MessageCache {
     /** Ten chat fields plus the four preview-mark facts (v3). */
     private const val CHAT_FIELDS = 14
     /**
-     * Eleven message fields, the attachment ref the bubble draws, and the
-     * missing-attachment reason/size pair (v4).
+     * Eleven message fields, the attachment ref the bubble draws, the
+     * missing-attachment reason/size pair (v4), and the poll JSON the card
+     * reads (v5).
      */
-    private const val MESSAGE_FIELDS = 25
+    private const val MESSAGE_FIELDS = 26
 
     /** Load and hydrate the previous cache. A corrupt file is disposable. */
     fun load(store: CacheStore, now: Long): CachedWorkspace? {
@@ -193,6 +194,7 @@ object MessageCache {
                 appendField(media?.viewOnce?.toString().orEmpty())
                 appendField(message.mediaUnavailable?.reason.orEmpty())
                 appendField(message.mediaUnavailable?.sizeBytes?.toString().orEmpty())
+                appendField(message.poll?.let { pollToJson(it).toString() }.orEmpty())
                 append('\n')
             }
         }
@@ -265,6 +267,14 @@ object MessageCache {
                 val reason = unescape(fields[23]).ifEmpty { null }
                 val size = fields[24].toDoubleOrNull()
                 if (reason == null && size == null) null else MediaUnavailableMeta(reason, size)
+            },
+            poll = run {
+                val raw = unescape(fields[25])
+                if (raw.isEmpty()) null else try {
+                    org.json.JSONObject(raw).toPoll()
+                } catch (_: Exception) {
+                    null
+                }
             },
         )
     }

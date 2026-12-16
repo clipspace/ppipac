@@ -26,21 +26,26 @@ import dev.ppipac.spike.data.Message
 import dev.ppipac.spike.data.MessageCache
 import dev.ppipac.spike.data.OfflineAction
 import dev.ppipac.spike.data.PlaybackTarget
+import dev.ppipac.spike.data.Poll
 import dev.ppipac.spike.data.Realtime
 import dev.ppipac.spike.data.UploadAsset
 import dev.ppipac.spike.data.VaultCrypto
 import dev.ppipac.spike.data.VaultException
 import dev.ppipac.spike.data.applyOutcome
+import dev.ppipac.spike.data.applyPollVote
 import dev.ppipac.spike.data.isNetworkFailure
 import dev.ppipac.spike.data.kindForMime
+import dev.ppipac.spike.data.mergePollUpdate
 import dev.ppipac.spike.data.messageBodies
 import dev.ppipac.spike.data.needsReveal
 import dev.ppipac.spike.data.offlineCopy
 import dev.ppipac.spike.data.parseInstant
+import dev.ppipac.spike.data.rollbackPollVote
 import dev.ppipac.spike.data.chatPreview
 import dev.ppipac.spike.data.seedLastContact
 import dev.ppipac.spike.data.toChat
 import dev.ppipac.spike.data.toMessage
+import dev.ppipac.spike.data.toPoll
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -90,6 +95,10 @@ data class UiState(
     val mediaNotice: String? = null,
     val typing: Boolean = false,
     val vaultMs: Long? = null,
+    /** The signed-in account, for "your vote" and the optimistic ballot. */
+    val userId: String? = null,
+    /** The poll whose ballot or close is in flight. */
+    val pollBusyId: String? = null,
     /** Fixture mode: no server, no network, used to check the keyboard on a device. */
     val demo: Boolean = false,
 ) {
@@ -209,6 +218,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                     loadingChats = false,
                     route = Route.Inbox,
                     notice = null,
+                    userId = session.userId,
                 )
                 rememberWorkspace()
                 realtime.start(viewModelScope)
@@ -752,8 +762,63 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun refreshOpenChat() {
-        val route = state.route as? Route.Chat ?: return
+    /**
+     * Cast or move this account's ballot, then keep the card in step with the
+     * server. The card owns its pending/error state; this owns the cached
+     * poll: an optimistic ballot, the server's answer, or the pre-vote poll put
+     * back (plus a fresh read when one arrives) before the error is rethrown.
+     */
+    suspend fun votePoll(message: Message, optionIds: List<String>) {
+        val poll = message.poll ?: return
+        if (state.offline) throw Exception(offlineCopy(OfflineAction.Vote))
+        state = state.copy(pollBusyId = message.id)
+        val userId = state.userId.orEmpty()
+        patchPoll(message.id, applyPollVote(poll, optionIds, userId, null))
+        try {
+            patchPoll(message.id, api.votePoll(message.id, optionIds))
+        } catch (cause: Exception) {
+            // The pre-vote poll is the rollback, independent of the network: a
+            // refresh that also fails must not leave the refused vote cached.
+            patchPoll(message.id, poll)
+            // A fresh read can still add the server's real ballot and totals;
+            // it improves the rollback, but is never what performs it.
+            val fresh = try {
+                api.poll(message.id)
+            } catch (_: Exception) {
+                null
+            }
+            val restored = rollbackPollVote(poll, fresh)
+            if (restored != null && restored != poll) patchPoll(message.id, restored)
+            throw cause
+        } finally {
+            state = state.copy(pollBusyId = null)
+        }
+    }
+
+    /** Close one of my polls; the server answers with the updated poll. */
+    suspend fun closePoll(message: Message) {
+        if (state.pollBusyId != null) return
+        state = state.copy(pollBusyId = message.id)
+        try {
+            patchPoll(message.id, api.closePoll(message.id))
+        } catch (error: Exception) {
+            state = state.copy(failure = describe(error))
+        } finally {
+            state = state.copy(pollBusyId = null)
+        }
+    }
+
+    /** Replace one message's poll on screen and in the cache, then save. */
+    private fun patchPoll(messageId: String, poll: Poll) {
+        state = state.copy(
+            messages = state.messages.map {
+                if (it.id == messageId) it.copy(poll = poll) else it
+            },
+        )
+        rememberWorkspace()
+    }
+
+    private fun refreshOpenChat() {        val route = state.route as? Route.Chat ?: return
         if (state.loadingMessages) return
         viewModelScope.launch {
             try {
@@ -807,8 +872,39 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 rememberWorkspace()
             }
 
-            "typing" -> {
+            "poll.updated" -> {
                 val event = data ?: return
+                // A poll event may carry the whole message or just the poll.
+                val incoming = event.optJSONObject("message")?.let {
+                    try {
+                        it.toMessage()
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                if (incoming != null) {
+                    ingest(incoming)
+                    return
+                }
+                val messageId = event.optString("message_id")
+                val poll = event.optJSONObject("poll")?.toPoll() ?: return
+                if (messageId.isEmpty()) return
+                // The network's update is anonymous but carries every option's
+                // total: merge it so the local ballot and "your vote" survive.
+                state = state.copy(
+                    messages = state.messages.map {
+                        if (it.id != messageId) it
+                        else it.copy(poll = it.poll?.let { old -> mergePollUpdate(old, poll) } ?: poll)
+                    },
+                    chats = state.chats.map { chat ->
+                        if (chat.lastMessageId != messageId) chat
+                        else chat.copy(preview = "Poll: ${poll.question}", lastHasPoll = true)
+                    },
+                )
+                rememberWorkspace()
+            }
+
+            "typing" -> {                val event = data ?: return
                 val route = state.route as? Route.Chat ?: return
                 if (event.optString("chat_id") != route.id) return
                 val typing = event.optBoolean("is_typing", false)
@@ -890,7 +986,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 lastDirection = message.direction,
                 lastKind = message.kind,
                 lastMediaKind = message.media?.kind,
-                lastHasPoll = message.pollQuestion != null,
+                lastHasPoll = message.poll != null,
                 lastStatus = message.status,
                 unreadCount = if ((state.route as? Route.Chat)?.id == chatId) 0
                 else if (message.direction == "incoming" && !message.pending) chat.unreadCount + 1

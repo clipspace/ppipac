@@ -86,7 +86,14 @@ class Api {
         val issued = json.optString("token", "")
         if (issued.isEmpty()) throw ApiException(200, "invalid_response", "The server returned no token.")
         token = issued
-        return Session(issued, json.optJSONObject("vault")?.toVault() ?: Vault(false, null, null, null, 0, 0, 0, null, null))
+        val user = json.optJSONObject("user")
+        return Session(
+            token = issued,
+            vault = json.optJSONObject("vault")?.toVault()
+                ?: Vault(false, null, null, null, 0, 0, 0, null, null),
+            userId = user?.optStringOrNull("id"),
+            username = user?.optStringOrNull("username"),
+        )
     }
 
     /** Hand the unwrapped DEK to the server for this session. TLS only. */
@@ -112,7 +119,7 @@ class Api {
                     lastDirection = last?.direction,
                     lastKind = last?.kind,
                     lastMediaKind = last?.media?.kind,
-                    lastHasPoll = last?.pollQuestion != null,
+                    lastHasPoll = last?.poll != null,
                     lastStatus = last?.status,
                 ) to last,
             )
@@ -292,6 +299,29 @@ class Api {
         } catch (error: ApiException) {
             if (error.status !in intArrayOf(404, 405, 501)) throw error
         }
+    }
+
+    /* ---------------------------------------------------------------- polls */
+
+    /** `POST /messages/:id/vote`; a ballot replaces this account's previous one. */
+    suspend fun votePoll(messageId: String, optionIds: List<String>): Poll {
+        val body = JSONObject().put("option_ids", JSONArray(optionIds))
+        val json = JSONObject(request("POST", "/messages/${enc(messageId)}/vote", body = body))
+        return (json.optJSONObject("poll") ?: json).toPoll()
+            ?: throw ApiException(500, "invalid_response", "Vote response was invalid")
+    }
+
+    /** `POST /messages/:id/poll/close`. */
+    suspend fun closePoll(messageId: String): Poll {
+        val json = JSONObject(request("POST", "/messages/${enc(messageId)}/poll/close"))
+        return (json.optJSONObject("poll") ?: json).toPoll()
+            ?: throw ApiException(500, "invalid_response", "Poll response was invalid")
+    }
+
+    /** `GET /messages/:id/poll`: the server's poll, or null when it has none. */
+    suspend fun poll(messageId: String): Poll? {
+        val json = JSONObject(request("GET", "/messages/${enc(messageId)}/poll"))
+        return (json.optJSONObject("poll") ?: json).toPoll()
     }
 
     /** `wss://host/api/v1/ws?token=…`, exactly like `deriveWebSocketUrl`. */

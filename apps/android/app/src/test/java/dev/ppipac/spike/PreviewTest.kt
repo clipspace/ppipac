@@ -3,6 +3,8 @@ package dev.ppipac.spike
 import dev.ppipac.spike.data.MediaRef
 import dev.ppipac.spike.data.MentionRef
 import dev.ppipac.spike.data.Message
+import dev.ppipac.spike.data.Poll
+import dev.ppipac.spike.data.PollOption
 import dev.ppipac.spike.data.chatPreview
 import dev.ppipac.spike.data.isReactionOnlyText
 import dev.ppipac.spike.data.mentionSnippet
@@ -24,7 +26,7 @@ class PreviewTest {
         media: MediaRef? = null,
         viewOnce: Boolean = false,
         mentions: List<MentionRef> = emptyList(),
-        pollQuestion: String? = null,
+        poll: Poll? = null,
     ) = Message(
         id = "m1",
         chatId = "c1",
@@ -39,7 +41,7 @@ class PreviewTest {
         media = media,
         viewOnce = viewOnce,
         mentions = mentions,
-        pollQuestion = pollQuestion,
+        poll = poll,
     )
 
     private fun media(kind: String) = MediaRef(
@@ -92,7 +94,19 @@ class PreviewTest {
         assertEquals("Sticker", previewOf(message(media = media("sticker"))))
         assertEquals("Photo: look at this", previewOf(message(text = "look at this", media = media("image"))))
         assertEquals("View-once photo", previewOf(message(media = media("image"), viewOnce = true)))
-        assertEquals("Poll: Lunch?", previewOf(message(kind = "poll", pollQuestion = "Lunch?")))
+        assertEquals(
+            "Poll: Lunch?",
+            previewOf(
+                message(
+                    kind = "poll",
+                    poll = Poll(
+                        id = "p1",
+                        question = "Lunch?",
+                        options = listOf(PollOption("o1", "Pizza")),
+                    ),
+                ),
+            ),
+        )
         assertEquals("Message", previewOf(message(kind = "text")))
     }
 

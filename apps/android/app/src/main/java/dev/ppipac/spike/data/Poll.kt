@@ -1,0 +1,395 @@
+package dev.ppipac.spike.data
+
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/**
+ * Poll tally, ballot and copy rules, the Kotlin half of `lib/beta.ts` (the
+ * poll section), `lib/poll-text.ts`, `lib/poll-select.ts` and
+ * `lib/poll-error.ts`.
+ *
+ * The card itself is UI; everything here is pure so the edge cases (a partial
+ * native tally, a ballot that moves instead of adding, a rejected vote) are
+ * tested without a device.
+ */
+
+/* ------------------------------------------------------------------ tally */
+
+/**
+ * Per-option counts as the poll reports them. A local server may return votes
+ * without totals, so counted votes win when they disagree; a native poll can
+ * expose totals without individual votes, so its totals are trusted.
+ */
+fun pollTotals(poll: Poll): List<PollTotal> {
+    val counts = LinkedHashMap<String, Int>()
+    poll.options.forEach { counts[it.id] = 0 }
+    poll.totals.forEach { total ->
+        if (counts.containsKey(total.optionId)) {
+            counts[total.optionId] = counts.getValue(total.optionId) + total.count
+        }
+    }
+    if (!poll.native && poll.votes.isNotEmpty()) {
+        val fromVotes = LinkedHashMap<String, Int>()
+        poll.options.forEach { fromVotes[it.id] = 0 }
+        poll.votes.forEach { vote ->
+            if (fromVotes.containsKey(vote.optionId)) {
+                fromVotes[vote.optionId] = fromVotes.getValue(vote.optionId) + 1
+            }
+        }
+        val differs = fromVotes.any { (id, count) -> counts[id] != count }
+        if (differs) {
+            return poll.options.map { PollTotal(it.id, fromVotes[it.id] ?: 0) }
+        }
+    }
+    return poll.options.map { PollTotal(it.id, counts[it.id] ?: 0) }
+}
+
+/**
+ * Merge this instance's own ballot into the network's per-option totals. The
+ * network total is the count and is never replaced; the local ballot only
+ * fills an option the network clearly never saw (a zero), so a ballot the
+ * bridge decrypted is not counted twice.
+ */
+fun mergePollTotals(poll: Poll): List<PollTotal> {
+    val totals = pollTotals(poll)
+    if (!poll.native || poll.votes.isEmpty()) return totals
+    val own = HashMap<String, Int>()
+    poll.votes.forEach { vote -> own[vote.optionId] = (own[vote.optionId] ?: 0) + 1 }
+    return totals.map { total ->
+        val mine = own[total.optionId] ?: 0
+        if (mine > total.count) total.copy(count = mine) else total
+    }
+}
+
+/** Votes this client can see. A native tally belongs to the network. */
+fun pollVoteCount(poll: Poll): Int {
+    if (poll.native) return mergePollTotals(poll).sumOf { it.count }
+    if (poll.votes.isNotEmpty()) {
+        if (poll.multiple) return pollTotals(poll).sumOf { it.count }
+        return poll.votes.map { it.voterId }.toSet().size
+    }
+    return pollTotals(poll).sumOf { it.count }
+}
+
+/**
+ * Fold a `poll_update` into the poll on screen. The update is anonymous and
+ * carries every option's total but never this instance's ballot: the incoming
+ * body wins and the local ballot is kept.
+ */
+fun mergePollUpdate(current: Poll, incoming: Poll): Poll {
+    if (!current.native || !incoming.native) return incoming
+    return incoming.copy(votes = current.votes)
+}
+
+fun pollPercent(count: Int, total: Int): Int {
+    if (total <= 0) return 0
+    return Math.round((count.toDouble() / total) * 100).toInt()
+}
+
+/* ------------------------------------------------------------------ state */
+
+private val pollZone: ZoneId get() = ZoneId.systemDefault()
+
+/** RN's `new Date(raw).getTime()`, tolerant of an offset or a missing one. */
+private fun pollInstant(raw: String?): Instant? {
+    if (raw.isNullOrEmpty()) return null
+    return try {
+        Instant.parse(raw)
+    } catch (_: Exception) {
+        try {
+            OffsetDateTime.parse(raw).toInstant()
+        } catch (_: Exception) {
+            try {
+                LocalDateTime.parse(raw).atZone(pollZone).toInstant()
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+}
+
+fun pollExpired(poll: Poll, now: Long = System.currentTimeMillis()): Boolean {
+    val expires = pollInstant(poll.expiresAt) ?: return false
+    return expires.toEpochMilli() <= now
+}
+
+fun pollIsOpen(poll: Poll, now: Long = System.currentTimeMillis()): Boolean =
+    !poll.closed && !pollExpired(poll, now)
+
+/** The options this account voted for, from its own ballot entries. */
+fun selectedPollOptions(poll: Poll, voterId: String): List<String> =
+    poll.votes.filter { it.voterId == voterId }.map { it.optionId }
+
+fun hasVotedInPoll(poll: Poll, voterId: String): Boolean =
+    poll.votes.any { it.voterId == voterId }
+
+/**
+ * Where the bridge may cast a ballot on a native poll. Only WhatsApp: the
+ * linked device is the account owner's own client. The server uses the same
+ * rule, so the UI never offers a tap guaranteed to fail.
+ */
+fun supportsNativePollVoting(source: String?): Boolean = source == "whatsapp"
+
+/**
+ * Whether this card can cast a vote. Local polls are voted in ppipac; a
+ * native poll goes through the bridge, which only works where the source can
+ * vote as the account. The port assumes the single WhatsApp-like source
+ * (row 43), so the defaults are its capabilities.
+ */
+fun canVoteInPoll(
+    poll: Poll,
+    nativePolls: Boolean = true,
+    localPolls: Boolean = true,
+    source: String? = "whatsapp",
+    now: Long = System.currentTimeMillis(),
+): Boolean {
+    if (!pollIsOpen(poll, now)) return false
+    if (poll.native) return nativePolls && supportsNativePollVoting(source)
+    return localPolls
+}
+
+/**
+ * What the ballot looks like this render:
+ * - [PollVoteAffordance.Vote]: this card is the ballot and a tap does something.
+ * - [PollVoteAffordance.Settled]: this account already voted; the marker is
+ *   still a control, because a tap moves or takes back the ballot.
+ * - [PollVoteAffordance.ReadOnly]: closed, expired, or the source cannot cast
+ *   a vote here; results only.
+ */
+enum class PollVoteAffordance { Vote, Settled, ReadOnly }
+
+fun pollVoteAffordance(
+    poll: Poll,
+    voterId: String,
+    canVote: Boolean = canVoteInPoll(poll),
+): PollVoteAffordance = when {
+    !canVote -> PollVoteAffordance.ReadOnly
+    hasVotedInPoll(poll, voterId) -> PollVoteAffordance.Settled
+    else -> PollVoteAffordance.Vote
+}
+
+/**
+ * Whether one of my polls may be closed from the card. Native and local
+ * polls need their own capability; the port assumes the WhatsApp-like source
+ * has both (row 43).
+ */
+fun canClosePoll(
+    poll: Poll,
+    isMine: Boolean,
+    nativePolls: Boolean = true,
+    localPolls: Boolean = true,
+    now: Long = System.currentTimeMillis(),
+): Boolean {
+    if (!isMine || !pollIsOpen(poll, now)) return false
+    return if (poll.native) nativePolls else localPolls
+}
+
+/* ---------------------------------------------------------------- ballot */
+
+/**
+ * The selection a tap produces. WhatsApp polls are not vote-once: another
+ * option replaces the ballot and the current one clears it; a multi-choice
+ * poll toggles the tapped option.
+ */
+fun nextPollBallot(poll: Poll, current: List<String>, tapped: String): List<String> {
+    if (poll.options.none { it.id == tapped }) return current.toList()
+    if (poll.multiple) {
+        return if (current.contains(tapped)) current.filter { it != tapped } else current + tapped
+    }
+    return if (current.contains(tapped)) emptyList() else listOf(tapped)
+}
+
+/** Order-insensitive comparison of two ballots. */
+fun sameBallot(a: List<String>, b: List<String>): Boolean {
+    if (a.size != b.size) return false
+    val seen = a.toSet()
+    return b.all { seen.contains(it) }
+}
+
+/**
+ * The ballot a tap should send, or null when nothing may be sent. `pending`
+ * is the card's in-flight flag: a second tap during a save must never fire a
+ * competing ballot, because both would apply in arrival order.
+ */
+fun ballotToSend(
+    poll: Poll,
+    current: List<String>,
+    tapped: String,
+    pending: Boolean,
+): List<String>? {
+    if (pending) return null
+    val next = nextPollBallot(poll, current, tapped)
+    return if (sameBallot(current, next)) null else next
+}
+
+/**
+ * The optimistic poll after this account casts `optionIds`: its old ballot is
+ * dropped, the wanted options are stored under one voter, and the totals are
+ * recounted the way the card counts them.
+ */
+fun applyPollVote(
+    poll: Poll,
+    optionIds: List<String>,
+    voterId: String,
+    voterName: String?,
+    now: String = Instant.now().toString(),
+): Poll {
+    val allowed = poll.options.map { it.id }.toSet()
+    val wanted = if (poll.multiple) {
+        optionIds.filter { allowed.contains(it) }.distinct()
+    } else {
+        optionIds.filter { allowed.contains(it) }.take(1)
+    }
+    val votes = poll.votes.filterNot { it.voterId == voterId }.toMutableList()
+    wanted.forEach { optionId ->
+        votes.add(PollVote(optionId, voterId, voterName, now))
+    }
+    val voted = poll.copy(votes = votes)
+    return voted.copy(totals = pollTotals(voted))
+}
+
+/** Named voters for one option; an anonymous poll never names anyone. */
+fun votersForOption(poll: Poll, optionId: String): List<PollVote> {
+    if (poll.anonymous) return emptyList()
+    return poll.votes.filter { it.optionId == optionId && it.voterName != null }
+}
+
+/* ------------------------------------------------------------------- copy */
+
+data class PollTally(
+    /** Per-option counts exactly as the poll reports them. */
+    val counts: List<PollTotal>,
+    /** Votes this client can see; a lower bound when [partial]. */
+    val total: Int,
+    /** The network's tally is only what this bridge counted. */
+    val partial: Boolean,
+    /**
+     * False when the network's tally is unknown: a native poll whose bridge
+     * saw no ballot at all. [total] is meaningless then and never rendered.
+     */
+    val known: Boolean,
+)
+
+/**
+ * Split "we counted this" from "we have no idea". WhatsApp hands a linked
+ * device no tally it did not count itself, so a zero seen with
+ * `counts_partial` means "nothing reached us", not "nobody voted".
+ */
+fun pollTally(poll: Poll): PollTally {
+    val partial = poll.native && poll.countsPartial
+    val counts = mergePollTotals(poll)
+    val network = pollTotals(poll).sumOf { it.count }
+    return PollTally(
+        counts = counts,
+        total = pollVoteCount(poll),
+        partial = partial,
+        known = !partial || network > 0,
+    )
+}
+
+/** The count for one option, or a dash when the tally is unknown. */
+fun pollCountLabel(count: Int, tally: PollTally): String =
+    if (tally.known) count.toString() else "–"
+
+/** The instruction line, only honest while the ballot accepts a vote. */
+fun pollPrompt(poll: Poll): String {
+    val choice = if (poll.multiple) "Select one or more" else "Select one option"
+    return if (poll.anonymous) "$choice · anonymous" else choice
+}
+
+private val expiryDateFormat = DateTimeFormatter.ofPattern("d MMM", Locale.UK)
+
+fun pollExpiryLabel(poll: Poll, now: Long = System.currentTimeMillis()): String {
+    if (poll.closed) return "Closed"
+    val expires = pollInstant(poll.expiresAt) ?: return "No expiry"
+    if (pollExpired(poll, now)) return "Expired"
+    val remaining = expires.toEpochMilli() - now
+    val minutes = max(1, (remaining / 60_000.0).roundToInt())
+    if (minutes < 60) return "Closes in $minutes min"
+    val hours = (minutes / 60.0).roundToInt()
+    if (hours < 48) return "Closes in $hours h"
+    val date = LocalDateTime.ofInstant(expires, pollZone).toLocalDate()
+    return "Closes ${expiryDateFormat.format(date)}"
+}
+
+/** `7 votes`, the hidden tally, plus the closed/expiry state. */
+fun pollFooter(poll: Poll, tally: PollTally, now: Long = System.currentTimeMillis()): String {
+    val votes = if (tally.known) {
+        val plural = if (tally.total == 1) "vote" else "votes"
+        "${tally.total} $plural${if (tally.partial) " · partial" else ""}"
+    } else {
+        "Votes hidden"
+    }
+    val expiry = if (poll.closed || poll.expiresAt != null) pollExpiryLabel(poll, now) else ""
+    return if (expiry.isEmpty()) votes else "$votes · $expiry"
+}
+
+/**
+ * The right-hand footer note: a settled ballot says so instead of offering
+ * the Vote button; an open poll that cannot be voted here says why only when
+ * no Closed/Expired word already does.
+ */
+fun pollHint(
+    poll: Poll,
+    affordance: PollVoteAffordance,
+    now: Long = System.currentTimeMillis(),
+): String? = when {
+    affordance == PollVoteAffordance.Settled -> "You voted"
+    affordance == PollVoteAffordance.ReadOnly && pollIsOpen(poll, now) -> "Results only"
+    else -> null
+}
+
+/* ----------------------------------------------------------------- errors */
+
+private const val POLL_FALLBACK = "Your vote was not saved."
+private const val POLL_OFFLINE = "You're offline. Try again when you're connected."
+private const val POLL_BRIDGE_DOWN = "The WhatsApp connection is down. Try again in a moment."
+private const val POLL_CLOSED = "This poll is closed."
+
+/**
+ * Map a rejected vote to human copy. A server string is never printed
+ * verbatim: an [ApiException] is mapped by code and status, and only an error
+ * the app itself raised (offline notice, validation hint) keeps its message.
+ */
+fun voteErrorMessage(cause: Throwable): String {
+    if (cause is ApiException) {
+        if (cause.status == 0) {
+            return if (cause.code == "timeout") "The server did not answer in time." else POLL_OFFLINE
+        }
+        when (cause.code) {
+            "unsupported_capability" -> return "Voting isn't available for this chat."
+            "poll_closed", "gone" -> return POLL_CLOSED
+            "already_voted" -> return "You have already voted in this poll."
+            "bad_request" -> return "That choice isn't valid for this poll."
+            "bridge_unavailable" -> return POLL_BRIDGE_DOWN
+            "account_not_found" -> return "That account is no longer on this server."
+        }
+        return when (cause.status) {
+            401 -> "Your session has ended. Sign in again."
+            410 -> POLL_CLOSED
+            423 -> "The vault is locked. Unlock to continue."
+            502 -> POLL_BRIDGE_DOWN
+            else -> POLL_FALLBACK
+        }
+    }
+    val message = cause.message?.trim().orEmpty()
+    return message.ifEmpty { POLL_FALLBACK }
+}
+
+/** What the card does when a ballot is rejected: put the old ballot back and explain. */
+data class PollVoteFailure(val selected: List<String>, val error: String)
+
+fun pollVoteFailure(previous: List<String>, cause: Throwable): PollVoteFailure =
+    PollVoteFailure(previous.toList(), voteErrorMessage(cause))
+
+/**
+ * The poll to put back in the cache after a rejected ballot: the pre-vote poll
+ * is always the rollback, and a fresh server poll wins when one did arrive.
+ */
+fun rollbackPollVote(original: Poll?, fresh: Poll?): Poll? = fresh ?: original
