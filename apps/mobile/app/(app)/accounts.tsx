@@ -38,10 +38,10 @@ import {
   credentialFields,
   EMPTY_LOGIN_FLOW,
   firstMissingCredential,
+  loginFailureNote,
   loginFormFields,
   loginPanelFor,
   loginRequestFor,
-  loginStepFor,
   reconnectNeedsLogin,
   signInModeFor,
   sourceFromRouteParam,
@@ -111,8 +111,6 @@ export default function AccountsScreen() {
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [loginPhone, setLoginPhone] = useState("");
-  /** The saved-session import step: a screen of its own, not a form field. */
-  const [importing, setImporting] = useState(false);
   /** A QR sign-in needs an account first; it stays here while the sheet polls. */
   const [qrAccount, setQrAccount] = useState<BridgeAccount | null>(null);
   /** Reconnecting an existing account: cancelling keeps it instead of deleting. */
@@ -162,7 +160,6 @@ export default function AccountsScreen() {
     setLoginBusy(false);
     setLoginError(null);
     setLoginPhone("");
-    setImporting(false);
   }
 
   function clearForm() {
@@ -284,11 +281,7 @@ export default function AccountsScreen() {
     if (!selected || !selectedInfo) return;
     const missing = firstMissingCredential(fields, credentials);
     if (missing) {
-      setError(
-        selected === "instagram" && missing.name === "password"
-          ? "Enter your password or import a session."
-          : `${missing.label} required.`,
-      );
+      setError(`${missing.label} required.`);
       return;
     }
     const phone = (credentials.phone ?? "").trim();
@@ -306,28 +299,14 @@ export default function AccountsScreen() {
         ),
       });
       upsertAccountCache(account);
-      const importedSession = (credentials.session ?? "").trim().length > 0;
-      // The username stays: the failed panel can move to the import step,
-      // which still sends it with the session. The password is dropped once
-      // it has been used.
-      setCredentials(
-        selected === "instagram" ? { username: credentials.username ?? "" } : {},
-      );
+      // The password is dropped once it has been used; the login step keeps
+      // its own state.
+      setCredentials({});
       if (
         supportsInteractiveLogin(selected) &&
         activeMode === "user" &&
         (account.status === "connecting" || account.status === "error")
       ) {
-        // A rejected imported session cannot be repaired by the password
-        // login (Instagram's private API is gone), so keep the failed panel
-        // and let the person import a fresh one instead.
-        if (importedSession) {
-          setLoginAccount(account);
-          setLogin({ phase: "error", detail: account.last_error, error: account.last_error });
-          setLoginError(account.last_error ?? t("connections.login.failed"));
-          refetch();
-          return;
-        }
         // The account exists but still needs a code (Telegram) or the 2FA code
         // Discord/Instagram asks for. An `error` lands here too: the failed
         // start must not hide the step that can still finish the sign-in.
@@ -416,67 +395,6 @@ export default function AccountsScreen() {
     // instead of parking it in the list.
     if (pending) void api.deleteAccount(pending.id).then(refetch).catch(refetch);
     refetch();
-  }
-
-  /**
-   * Instagram's private API is gone for good (it answers 404), so a failed
-   * password login cannot be retried. The failed panel opens a separate import
-   * step instead of mixing a session field into the password form.
-   */
-  function openSessionImport() {
-    setImporting(true);
-    setCredentials((current) => ({
-      ...current,
-      // The session still needs the username; keep what was typed, and fall
-      // back to whatever the half-created account knows.
-      username:
-        (current.username ?? "").trim() ||
-        loginAccount?.remote_account_id ||
-        "",
-      // A password would make Continue retry the dead login instead of
-      // waiting for the session.
-      password: "",
-    }));
-    setError(null);
-    setLoginError(null);
-  }
-
-  /** Leaving the import step drops the half-created account, like Cancel did. */
-  function cancelSessionImport() {
-    setImporting(false);
-    cancelLogin();
-    setAddAppsNotice(null);
-    setAddApps(addAppsLauncher());
-  }
-
-  /**
-   * Importing keeps the same machinery as a password connect: the account is
-   * created with `{ username, session, mode }`, the bridge starts from it and
-   * the login endpoints finish whatever still needs a code. The account the
-   * failed password attempt left behind can never connect, so it is deleted
-   * first; `importing` stays on so a rejected session keeps this step (and its
-   * one error line) on screen for another paste.
-   */
-  async function continueSessionImport() {
-    if (!selected || !selectedInfo) return;
-    if ((credentials.session ?? "").trim().length === 0) {
-      setError("Paste the session first.");
-      return;
-    }
-    const pending = loginAccount;
-    setLoginAccount(null);
-    setLogin(EMPTY_LOGIN_FLOW);
-    setLoginError(null);
-    setError(null);
-    if (pending) {
-      removeAccountCache(pending.id);
-      try {
-        await api.deleteAccount(pending.id);
-      } catch {
-        // A lingering dead account is better than blocking the import.
-      }
-    }
-    await connect();
   }
 
   async function beginLogin(account: BridgeAccount) {
@@ -600,17 +518,8 @@ export default function AccountsScreen() {
   const whatsapp = realtime.whatsapp;
   const whatsappOn = whatsapp?.state === "connected";
   const panel = loginPanelFor(login);
-  /** The server advertises a session field: importing one can actually work. */
-  const canImportSession =
-    selected === "instagram" &&
-    fields.some((field) => field.name === "session");
-  /** The login body: credential form, the session import step or the failure. */
-  const loginStep = loginStepFor({
-    started: loginAccount !== null,
-    importing,
-    flow: login,
-  });
-  const importError = loginError ?? error;
+  /** The source's own honest sentence under a failed sign-in, if it has one. */
+  const failureNote = loginAccount ? loginFailureNote(loginAccount.source) : null;
 
   /** One account row, shared by the page list and the manage body. */
   function renderAccount(account: BridgeAccount, index: number) {
@@ -672,67 +581,13 @@ export default function AccountsScreen() {
   }
 
   /**
-   * The saved-session step. It is its own screen, not a field in the password
-   * form: a session is an alternative way in, not an optional extra. Continue
-   * goes through the same connect machinery as a password sign-in.
-   */
-  const importBody = (
-    <Reveal key="import-session" style={styles.form} distance={6}>
-      <AppText variant="section">Import session</AppText>
-      <AppText variant="micro">
-        A saved session is what a signed-in Instagram client keeps instead of
-        your password. If you have one exported from a client that is already
-        signed in, paste the whole thing here. It stays encrypted on this
-        server.
-      </AppText>
-      <Field
-        label="Session"
-        appearance="filled"
-        value={credentials.session ?? ""}
-        onChangeText={(value) =>
-          setCredentials((current) => ({ ...current, session: value }))
-        }
-        placeholder="The saved session blob"
-        hint="Multi-line is fine. Nothing is sent until you press Continue."
-        multiline
-        numberOfLines={6}
-        textAlignVertical="top"
-        style={styles.sessionInput}
-        autoCapitalize="none"
-        autoCorrect={false}
-        editable={!formBusy}
-      />
-      {importError ? <Notice tone="danger">{importError}</Notice> : null}
-      <Button
-        variant="signal"
-        onPress={() => void continueSessionImport()}
-        loading={formBusy}
-        disabled={!supported}
-      >
-        <AppText variant="button" color={colors.accentInk}>
-          {t("connections.login.continue")}
-        </AppText>
-      </Button>
-      <TextButton
-        onPress={cancelSessionImport}
-        disabled={formBusy}
-        color={colors.moss}
-      >
-        {t("connections.login.cancel")}
-      </TextButton>
-    </Reveal>
-  );
-
-  /**
    * The login body: the same panels the inline form used, unchanged. A login
    * that already has an account shows the code/password step; otherwise the
-   * credential form (with Instagram's mode switch and Discord's QR link).
+   * credential form (with Discord's QR link).
    */
   const loginBody =
     addApps.phase === "login" && selected && selectedInfo ? (
-      loginStep === "import" ? (
-        importBody
-      ) : loginAccount ? (
+      loginAccount ? (
         <Reveal key={`login-${loginAccount.id}`} style={styles.form} distance={6}>
           {panel.heading ? (
             <AppText variant="section">
@@ -828,29 +683,8 @@ export default function AccountsScreen() {
                 </Button>
               </Reveal>
             </View>
-          ) : panel.importSession ? (
-            <View style={styles.fieldGroup}>
-              {canImportSession ? (
-                <>
-                  <AppText variant="micro">
-                    Instagram's password sign-in no longer works. If you have a
-                    saved session from a logged-in Instagram account, import it
-                    instead.
-                  </AppText>
-                  <Button variant="signal" onPress={openSessionImport}>
-                    <AppText variant="button" color={colors.accentInk}>
-                      Import session
-                    </AppText>
-                  </Button>
-                </>
-              ) : (
-                <AppText variant="micro">
-                  Instagram cannot be linked right now: its private API is
-                  gone, and this server does not support importing a session
-                  yet.
-                </AppText>
-              )}
-            </View>
+          ) : failureNote && failureNote !== loginError ? (
+            <AppText variant="micro">{failureNote}</AppText>
           ) : panel.resend ? (
             <Button
               variant="signal"
@@ -882,16 +716,11 @@ export default function AccountsScreen() {
           duration={260}
         >
           {/*
-            * One explanation, not two: the Instagram `limit` already carries
-            * the honest line about password sign-in, and the old extra block
-            * printed the same sentence again.
+            * One explanation, not two: each source's `limit` already carries
+            * its honest line (Instagram's dead password sign-in included).
             */}
           <Reveal delay={fieldDelay(0)} distance={4}>
-            <AppText variant="micro">
-              {selected === "instagram" && !canImportSession
-                ? "Instagram cannot be linked right now: its private API is gone, and this server does not support importing a session yet."
-                : sourceMeta(selected).limit}
-            </AppText>
+            <AppText variant="micro">{sourceMeta(selected).limit}</AppText>
           </Reveal>
 
           {requiredFields.length > 0 ? (
@@ -989,8 +818,7 @@ export default function AccountsScreen() {
     addApps.phase === "login" &&
     selected &&
     selectedInfo &&
-    !loginAccount &&
-    !importing ? (
+    !loginAccount ? (
       <Button
         variant="signal"
         onPress={() => void connect()}
@@ -1196,7 +1024,6 @@ const styles = StyleSheet.create({
   form: { gap: 16, paddingTop: 6 },
   fieldGroup: { gap: 12 },
   loginForm: { gap: 16 },
-  sessionInput: { minHeight: 132, paddingVertical: 10 },
   otpChipWrap: { alignSelf: "flex-start" },
   otpChip: {
     paddingHorizontal: 10,
