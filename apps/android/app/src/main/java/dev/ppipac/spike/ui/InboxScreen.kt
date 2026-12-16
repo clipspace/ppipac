@@ -233,7 +233,6 @@ private fun ChatRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (chat.muted) MutedBell()
                     Spacer(Modifier.weight(1f))
                     Text(
                         text = inboxTime(chat.lastMessageAt),
@@ -443,26 +442,6 @@ private fun UnreadBadge(count: Int) {
                 color = Ppipac.accentInk,
             )
         }
-    }
-}
-
-/** A slashed disc: the mute mark, drawn so the spike needs no icon pack. */
-@Composable
-private fun MutedBell() {
-    Canvas(Modifier.size(11.dp)) {
-        val stroke = size.width * 0.11f
-        drawCircle(
-            color = Ppipac.muted,
-            radius = size.minDimension / 2 - stroke,
-            style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
-        )
-        drawLine(
-            color = Ppipac.muted,
-            start = Offset(size.width * 0.12f, size.height * 0.88f),
-            end = Offset(size.width * 0.88f, size.height * 0.12f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
     }
 }
 
