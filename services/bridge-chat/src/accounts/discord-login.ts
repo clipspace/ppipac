@@ -1,20 +1,31 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import type { LoggerLike } from "../events.js";
-import { loginErrorResult, type LoginInput, type LoginResult } from "../login.js";
+import {
+  loginErrorResult,
+  type LoginCaptchaChallenge,
+  type LoginInput,
+  type LoginResult,
+} from "../login.js";
 import { asRecord, str } from "../util.js";
 
 const AUTH_BASE = "https://discord.com/api/v9/auth";
 /** Discord's auth endpoints answer a normal browser, not a bot client. */
 const DISCORD_USER_AGENT =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
-const CAPTCHA_DETAIL =
-  "Discord wants a captcha from this server. Use the QR code instead.";
+const CAPTCHA_DETAIL = "Discord wants a captcha; solve it to finish signing in.";
 const TWO_FACTOR_DETAIL = "Discord wants your 6-digit 2FA code.";
 
-interface PendingPasswordLogin {
-  /** Discord hands out this ticket together with the 2FA challenge. */
-  ticket: string;
-}
+/**
+ * A half-finished password sign-in. Either Discord asked for a 2FA code, or it
+ * asked for a captcha the app solves in its own browser. Memory only.
+ */
+type PendingPasswordLogin =
+  | {
+      kind: "mfa";
+      /** Discord hands out this ticket together with the 2FA challenge. */
+      ticket: string;
+    }
+  | { kind: "captcha"; challenge: LoginCaptchaChallenge };
 
 export interface DiscordPasswordLoginOptions {
   logger: LoggerLike;
@@ -26,7 +37,7 @@ export interface DiscordPasswordLoginOptions {
 type AuthOutcome =
   | { kind: "token"; token: string }
   | { kind: "mfa"; ticket: string }
-  | { kind: "captcha" }
+  | { kind: "captcha"; challenge: LoginCaptchaChallenge }
   | { kind: "rejected" }
   | { kind: "unreachable" };
 
@@ -76,14 +87,23 @@ export class DiscordPasswordLoginManager {
       case "token":
         return this.connected(accountId, outcome.token);
       case "mfa":
-        this.pending.set(accountId, { ticket: outcome.ticket });
+        this.pending.set(accountId, { kind: "mfa", ticket: outcome.ticket });
         this.logger.info(
           { accountId, source: "discord", state: "code_sent" },
           "discord login needs a 2fa code",
         );
         return { state: "code_sent", detail: TWO_FACTOR_DETAIL };
       case "captcha":
-        return loginErrorResult(CAPTCHA_DETAIL);
+        this.pending.set(accountId, { kind: "captcha", challenge: outcome.challenge });
+        this.logger.info(
+          { accountId, source: "discord", state: "captcha_required" },
+          "discord login needs a captcha",
+        );
+        return {
+          state: "captcha_required",
+          detail: CAPTCHA_DETAIL,
+          captcha: outcome.challenge,
+        };
       case "unreachable":
         return loginErrorResult("Discord did not answer the sign-in request");
       case "rejected":
@@ -93,12 +113,15 @@ export class DiscordPasswordLoginManager {
 
   async verify(
     accountId: string,
-    _credentials: Record<string, unknown>,
+    credentials: Record<string, unknown>,
     input: LoginInput,
   ): Promise<LoginResult> {
     const pending = this.pending.get(accountId);
     if (pending === undefined) {
       return loginErrorResult("no Discord login is in progress; sign in again");
+    }
+    if (pending.kind === "captcha") {
+      return this.verifyCaptcha(accountId, credentials, input, pending.challenge);
     }
 
     const code = input.code?.trim() ?? "";
@@ -123,12 +146,81 @@ export class DiscordPasswordLoginManager {
         pending.ticket = outcome.ticket;
         return { state: "code_invalid", detail: "Discord rejected that 2FA code" };
       case "captcha":
-        this.clear(accountId);
-        return loginErrorResult(CAPTCHA_DETAIL);
+        this.pending.set(accountId, { kind: "captcha", challenge: outcome.challenge });
+        return {
+          state: "captcha_required",
+          detail: CAPTCHA_DETAIL,
+          captcha: outcome.challenge,
+        };
       case "unreachable":
         return loginErrorResult("Discord did not answer the sign-in request");
       case "rejected":
         return { state: "code_invalid", detail: "Discord rejected that 2FA code" };
+    }
+  }
+
+  /**
+   * Retry the password sign-in with the token the captcha widget produced.
+   * Discord reads it from the `X-Captcha-*` headers; the deprecated body
+   * fields are not sent. The token, rqdata and rqtoken are never logged.
+   */
+  private async verifyCaptcha(
+    accountId: string,
+    credentials: Record<string, unknown>,
+    input: LoginInput,
+    challenge: LoginCaptchaChallenge,
+  ): Promise<LoginResult> {
+    const token = input.captcha?.trim() ?? "";
+    if (token === "") {
+      return {
+        state: "captcha_required",
+        detail: "solve the Discord captcha to continue",
+        captcha: challenge,
+      };
+    }
+
+    const login = str(credentials, "username")?.trim();
+    const password = str(credentials, "password") ?? "";
+    if (login === undefined || login === "" || password === "") {
+      this.clear(accountId);
+      return loginErrorResult("Discord username and password are required");
+    }
+
+    const outcome = await this.post(
+      "/login",
+      {
+        login,
+        password,
+        undeclared: true,
+        login_source: null,
+        gift_code_sku_id: null,
+      },
+      captchaHeaders(challenge, token),
+    );
+
+    switch (outcome.kind) {
+      case "token":
+        return this.connected(accountId, outcome.token);
+      case "mfa":
+        this.pending.set(accountId, { kind: "mfa", ticket: outcome.ticket });
+        return { state: "code_sent", detail: TWO_FACTOR_DETAIL };
+      case "captcha":
+        this.pending.set(accountId, { kind: "captcha", challenge: outcome.challenge });
+        return {
+          state: "captcha_required",
+          detail: CAPTCHA_DETAIL,
+          captcha: outcome.challenge,
+        };
+      case "unreachable":
+        return loginErrorResult("Discord did not answer the sign-in request");
+      case "rejected":
+        // Keep the challenge open so a mistyped password or a stale token can
+        // be retried without starting over.
+        return {
+          state: "captcha_required",
+          detail: "Discord rejected that captcha; try again",
+          captcha: challenge,
+        };
     }
   }
 
@@ -156,7 +248,11 @@ export class DiscordPasswordLoginManager {
     };
   }
 
-  private async post(path: string, body: Record<string, unknown>): Promise<AuthOutcome> {
+  private async post(
+    path: string,
+    body: Record<string, unknown>,
+    headers: Record<string, string> = {},
+  ): Promise<AuthOutcome> {
     let response: Response;
     try {
       response = await this.fetchImpl(`${AUTH_BASE}${path}`, {
@@ -164,6 +260,7 @@ export class DiscordPasswordLoginManager {
         headers: {
           "content-type": "application/json",
           "user-agent": DISCORD_USER_AGENT,
+          ...headers,
         },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(30_000),
@@ -180,11 +277,9 @@ export class DiscordPasswordLoginManager {
     }
     const record = asRecord(payload);
 
-    // Discord answers with `captcha_key` and no token when it wants a captcha;
-    // reporting that honestly is the only option on a server without a browser.
-    if (record !== null && record["captcha_key"] !== undefined && record["captcha_key"] !== null) {
-      return { kind: "captcha" };
-    }
+    // Discord answers with `captcha_key` and no token when it wants a captcha.
+    const challenge = record === null ? null : captchaChallenge(record);
+    if (challenge !== null) return { kind: "captcha", challenge };
 
     const token = str(record, "token")?.trim() ?? "";
     if (response.ok && token !== "") return { kind: "token", token };
@@ -195,4 +290,39 @@ export class DiscordPasswordLoginManager {
     }
     return { kind: "rejected" };
   }
+}
+
+/**
+ * Discord's 400 body: `captcha_key` plus everything the widget needs. The
+ * session/rq values are optional and stay in memory with the challenge.
+ */
+function captchaChallenge(record: Record<string, unknown>): LoginCaptchaChallenge | null {
+  const key = record["captcha_key"];
+  if (key === undefined || key === null) return null;
+  const challenge: LoginCaptchaChallenge = {
+    sitekey: str(record, "captcha_sitekey") ?? "",
+    service: str(record, "captcha_service") ?? "hcaptcha",
+  };
+  const sessionId = str(record, "captcha_session_id");
+  if (sessionId !== null && sessionId !== "") challenge.session_id = sessionId;
+  const rqdata = str(record, "captcha_rqdata");
+  if (rqdata !== null && rqdata !== "") challenge.rqdata = rqdata;
+  const rqtoken = str(record, "captcha_rqtoken");
+  if (rqtoken !== null && rqtoken !== "") challenge.rqtoken = rqtoken;
+  return challenge;
+}
+
+/** Headers Discord reads on the retry; the body form is deprecated. */
+function captchaHeaders(
+  challenge: LoginCaptchaChallenge,
+  token: string,
+): Record<string, string> {
+  const headers: Record<string, string> = { "x-captcha-key": token };
+  if (challenge.session_id !== undefined) {
+    headers["x-captcha-session-id"] = challenge.session_id;
+  }
+  if (challenge.rqtoken !== undefined) {
+    headers["x-captcha-rqtoken"] = challenge.rqtoken;
+  }
+  return headers;
 }

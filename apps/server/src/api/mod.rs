@@ -35,8 +35,9 @@ use uuid::Uuid;
 
 use crate::auth::{self, ValidSession};
 use crate::bridge::{
-    AccountLoginQrStartRequest, AccountLoginStartRequest, AccountLoginVerifyRequest,
-    AccountSendRequest, AccountStartRequest, BridgeMedia, BridgeStatus, SendMessageRequest,
+    AccountLoginCaptcha, AccountLoginQrStartRequest, AccountLoginStartRequest,
+    AccountLoginVerifyRequest, AccountSendRequest, AccountStartRequest, BridgeMedia, BridgeStatus,
+    SendMessageRequest,
 };
 use crate::crypto;
 use crate::db::{BridgeAccountUpdate, NewReminder, NewScheduled};
@@ -3165,12 +3166,18 @@ struct AccountLoginVerifyInput {
     code: Option<String>,
     #[serde(default)]
     password: Option<String>,
+    /// Token from the captcha widget; relayed to the bridge and never stored.
+    #[serde(default)]
+    captcha: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 struct AccountLoginResponse {
     state: String,
     detail: String,
+    /// Challenge to render when `state` is `captcha_required`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    captcha: Option<AccountLoginCaptcha>,
 }
 
 async fn account_login_start(
@@ -3259,6 +3266,7 @@ async fn run_account_login(
                         credentials,
                         code: input.code.clone(),
                         password: input.password.clone(),
+                        captcha: input.captcha.clone(),
                     },
                 )
                 .await
@@ -3271,7 +3279,9 @@ async fn run_account_login(
         let updated = start_account_bridge(state, user, &account).await?;
         broadcast_account(state, user.id, &updated);
     } else if result.state == "error" {
-        // A refused sign-in is terminal: leaving the row `connecting` keeps
+        // A refused sign-in is terminal; `captcha_required` and `code_invalid`
+        // are not, because the app answers them and calls verify again.
+        // Leaving the row `connecting` keeps
         // Reconnect disabled and makes resume restarts and the account list
         // lie about a sign-in that will never finish on its own.
         let detail = result.detail.trim();
@@ -3298,6 +3308,7 @@ async fn run_account_login(
     Ok(Json(AccountLoginResponse {
         state: result.state,
         detail: result.detail,
+        captcha: result.captcha,
     }))
 }
 
@@ -9212,6 +9223,16 @@ mod tests {
                     .push(body.clone());
                 let discord = body.get("source").and_then(Value::as_str) == Some("discord");
                 if discord {
+                    if body.get("captcha").and_then(Value::as_str) == Some("solved-captcha") {
+                        return Json(json!({
+                            "state": "connected",
+                            "detail": "Signed in to Discord",
+                            "credentials": {
+                                "mode": "user",
+                                "user_token": "discord-captcha-token",
+                            },
+                        }));
+                    }
                     return match body.get("code").and_then(Value::as_str) {
                         Some("123456") => Json(json!({
                             "state": "connected",
@@ -9301,10 +9322,30 @@ mod tests {
                             "state": "error",
                             "detail": "Instagram refused the sign-in (HTTP 404)",
                         })),
-                        Some("discord") => Json(json!({
-                            "state": "code_sent",
-                            "detail": "Discord wants your 6-digit 2FA code.",
-                        })),
+                        Some("discord") => {
+                            let needs_captcha = body
+                                .pointer("/credentials/username")
+                                .and_then(Value::as_str)
+                                == Some("captcha@example.com");
+                            if needs_captcha {
+                                Json(json!({
+                                    "state": "captcha_required",
+                                    "detail": "Discord wants a captcha; solve it to finish signing in.",
+                                    "captcha": {
+                                        "sitekey": "site-key",
+                                        "service": "hcaptcha",
+                                        "session_id": "session-id",
+                                        "rqdata": "rq-data",
+                                        "rqtoken": "rq-token",
+                                    },
+                                }))
+                            } else {
+                                Json(json!({
+                                    "state": "code_sent",
+                                    "detail": "Discord wants your 6-digit 2FA code.",
+                                }))
+                            }
+                        }
                         _ => Json(json!({
                             "state": "code_sent",
                             "detail": "Telegram sent a code to +42…89",
@@ -13228,6 +13269,83 @@ mod tests {
         let start = captured.start.as_ref().expect("bridge start body");
         assert_eq!(start["credentials"]["mode"], "user");
         assert_eq!(start["credentials"]["user_token"], "discord-user-token");
+    }
+
+    #[tokio::test]
+    async fn discord_captcha_challenge_is_relayed_and_not_terminal() {
+        let (bridge_url, captured) = mock_account_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_chat_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_encrypted_unlocked(&server, "cleo").await;
+
+        let (status, created) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({
+                    "source": "discord",
+                    "credentials": {
+                        "mode": "user",
+                        "username": "captcha@example.com",
+                        "password": "hunter2",
+                    },
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let account_id = Uuid::parse_str(created["id"].as_str().expect("id")).expect("uuid");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/start"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "captcha_required", "{body}");
+        assert_eq!(body["captcha"]["sitekey"], "site-key", "{body}");
+        assert_eq!(body["captcha"]["service"], "hcaptcha", "{body}");
+        assert_eq!(body["captcha"]["session_id"], "session-id", "{body}");
+        assert_eq!(body["captcha"]["rqdata"], "rq-data", "{body}");
+        assert_eq!(body["captcha"]["rqtoken"], "rq-token", "{body}");
+
+        // A captcha is answerable, so the account stays `connecting` instead of
+        // being marked as a terminal sign-in failure.
+        let (status, account) = server
+            .json(get_request(
+                &format!("/api/v1/accounts/{account_id}"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{account}");
+        assert_eq!(account["status"], "connecting", "{account}");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/verify"),
+                &json!({"captcha": "solved-captcha"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "connected", "{body}");
+        assert!(body.get("captcha").is_none(), "solved challenge is dropped");
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let stored = storage
+            .read_account_credentials(account_id, Source::Discord)
+            .expect("stored credentials");
+        assert_eq!(stored["user_token"], "discord-captcha-token");
+
+        let captured = captured.lock().expect("capture");
+        assert_eq!(captured.verify.len(), 1);
+        assert_eq!(captured.verify[0]["captcha"], "solved-captcha");
     }
 
     #[tokio::test]
