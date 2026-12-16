@@ -6,13 +6,19 @@ import { Image } from "expo-image";
 import { api } from "@/lib/api";
 import { avatarRadius } from "@/lib/appearance-choices";
 import { useAvatarShape } from "@/lib/appearance-extras";
+import { chatAvatarKind } from "@/lib/clip-pal-avatar";
 import { colorForKey, initials } from "@/lib/format";
+import { queryKeys, useCachedData } from "@/lib/query";
 import { colors, fonts } from "@/lib/theme";
+import type { BetaChat, ChatRow } from "@/lib/types";
 import { AppText } from "./ui/app-text";
 import { useAvatarViewer, type AvatarRect, type ViewHandle } from "./avatar-viewer";
 
 // A source without profile-photo support would otherwise retry on every mount.
 const knownMissing = new Set<string>();
+
+// Bundled at build time, so clip pal's picture needs no network or auth.
+const CLIP_PAL_AVATAR = require("../assets/clip-pal.png");
 
 /**
  * A photo with coloured initials as the fallback. The server fetches the
@@ -26,6 +32,7 @@ function Avatar({
   title,
   size,
   enabled,
+  localImage,
   enlarge = false,
 }: {
   cacheKey: string;
@@ -34,6 +41,8 @@ function Avatar({
   title: string;
   size: number;
   enabled: boolean;
+  /** A bundled picture (clip pal) that overrides the remote photo. */
+  localImage?: number;
   enlarge?: boolean;
 }) {
   const viewer = useAvatarViewer();
@@ -50,8 +59,11 @@ function Avatar({
     setFailed(!enabled || knownMissing.has(cacheKey));
   }, [cacheKey, enabled]);
 
-  const backgroundColor = failed ? colorForKey(colorKey) : colors.raised;
-  const canEnlarge = enlarge && !failed && viewer !== null;
+  const hasLocalImage = localImage !== undefined;
+  const backgroundColor =
+    failed && !hasLocalImage ? colorForKey(colorKey) : colors.raised;
+  // A bundled asset has no full-screen uri to zoom into.
+  const canEnlarge = enlarge && !failed && !hasLocalImage && viewer !== null;
 
   /**
    * The circle measures itself here, where its geometry actually lives, so the
@@ -95,7 +107,14 @@ function Avatar({
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
     >
-      {failed ? (
+      {hasLocalImage ? (
+        <Image
+          source={localImage}
+          style={{ width: size, height: size }}
+          contentFit="cover"
+          accessibilityIgnoresInvertColors
+        />
+      ) : failed ? (
         <AppText
           style={[
             styles.initials,
@@ -152,6 +171,15 @@ export const ChatAvatar = memo(function ChatAvatar({
   /** Tapping the photo opens it full screen. */
   enlarge?: boolean;
 }) {
+  // The header, the inbox row and the details sheet all render this avatar,
+  // so the clip pal decision reads whatever the caches already know instead
+  // of each caller passing the chat down.
+  const cachedChat = useCachedData<BetaChat>(queryKeys.chat(chatId));
+  const rows = useCachedData<ChatRow[]>(queryKeys.chats);
+  const chat = cachedChat ?? rows?.find((row) => row.chat.id === chatId)?.chat;
+  const localImage =
+    chatAvatarKind(chat) === "clipPal" ? CLIP_PAL_AVATAR : undefined;
+
   return (
     <Avatar
       cacheKey={`chat:${chatId}`}
@@ -160,6 +188,7 @@ export const ChatAvatar = memo(function ChatAvatar({
       title={title}
       size={size}
       enabled={enabled}
+      localImage={localImage}
       enlarge={enlarge}
     />
   );

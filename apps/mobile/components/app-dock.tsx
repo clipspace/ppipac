@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
+import { Image } from "expo-image";
 import { usePathname, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -15,11 +16,14 @@ import {
 import { openAssistantChat } from "@/lib/assistant";
 import { useI18n } from "@/lib/i18n";
 import { queryKeys, useCachedData } from "@/lib/query";
-import { colors, fonts, radius } from "@/lib/theme";
+import { colors, radius } from "@/lib/theme";
 import type { BetaChat, ChatRow } from "@/lib/types";
 
 /** The row of items; the bottom safe-area inset is added on top of it. */
 export const APP_DOCK_HEIGHT = 60;
+
+// Bundled at build time, so the dock icon needs no network or auth.
+const CLIP_PAL_AVATAR = require("../assets/clip-pal.png");
 
 const ORDER: readonly DockItemId[] = [
   "messages",
@@ -122,9 +126,15 @@ export function AppDock() {
               {icon ? (
                 <Icon name={icon} size={20} color={ink} />
               ) : (
-                <View style={styles.monogramSlot}>
-                  <AppText style={[styles.monogram, { color: ink }]}>CP</AppText>
-                </View>
+                <Image
+                  source={CLIP_PAL_AVATAR}
+                  style={[
+                    styles.clipPalIcon,
+                    selected ? null : styles.clipPalIconIdle,
+                  ]}
+                  contentFit="cover"
+                  accessibilityIgnoresInvertColors
+                />
               )}
               <AppText
                 variant="micro"
@@ -169,17 +179,9 @@ const styles = StyleSheet.create({
     borderRadius: radius.pill,
   },
   itemActive: { backgroundColor: colors.highlight },
-  monogramSlot: {
-    width: 20,
-    height: 20,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  monogram: {
-    fontFamily: fonts.uiSemibold,
-    fontSize: 12,
-    lineHeight: 15,
-    letterSpacing: 0.4,
-  },
+  // A circle, sitting in the same slot as the 20 dp icons.
+  clipPalIcon: { width: 22, height: 22, borderRadius: 11 },
+  // Inactive items use muted ink; the picture dims instead of tinting.
+  clipPalIconIdle: { opacity: 0.7 },
   label: { fontSize: 10, lineHeight: 13 },
 });
