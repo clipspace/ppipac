@@ -36,13 +36,14 @@ describe("inbox preview semantics", () => {
   });
 
   it("ticks your own last message and leaves an incoming one alone", () => {
+    // The row draws one check for `sent` and the double check for the rest.
     expect(
       previewSemantics(message({ direction: "outgoing", status: "sent" })).receipt,
     ).toBe("sent");
     expect(
       previewSemantics(message({ direction: "outgoing", status: "delivered" }))
         .receipt,
-    ).toBe("sent");
+    ).toBe("delivered");
     expect(
       previewSemantics(message({ direction: "outgoing", status: "read" })).receipt,
     ).toBe("read");

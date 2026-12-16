@@ -18,8 +18,8 @@ export type PreviewGlyph =
   | "poll"
   | null;
 
-/** `sent` draws one check, `read` draws the double check. */
-export type PreviewReceipt = "sent" | "read" | null;
+/** `sent` draws one check; `delivered` and `read` draw the double check. */
+export type PreviewReceipt = "sent" | "delivered" | "read" | null;
 
 export interface PreviewSemantics {
   glyph: PreviewGlyph;
@@ -48,9 +48,8 @@ export function previewSemantics(
   let receipt: PreviewReceipt = null;
   if (message.direction === "outgoing") {
     if (message.status === "read") receipt = "read";
-    else if (message.status === "sent" || message.status === "delivered") {
-      receipt = "sent";
-    }
+    else if (message.status === "delivered") receipt = "delivered";
+    else if (message.status === "sent") receipt = "sent";
   }
   return { glyph, receipt };
 }

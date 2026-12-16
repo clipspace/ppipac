@@ -38,6 +38,7 @@ import {
 } from "@/lib/media";
 import { openGalleryPicker } from "@/lib/media-picker-route";
 import { composerAction } from "@/lib/composer-action";
+import { replyReducer } from "@/lib/composer-reply";
 import {
   composerOwner,
   draftSeed,
@@ -51,6 +52,7 @@ import {
   type ClipboardOffer,
 } from "@/lib/clipboard-image";
 import { formatBytes, formatDuration, messageSnippet } from "@/lib/format";
+import { tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
 import { offlineCopy, isOfflineNotice } from "@/lib/offline";
@@ -148,7 +150,11 @@ function AttachTile({
 }) {
   return (
     <Pressable
-      onPress={onPress}
+      onPress={() => {
+        if (disabled) return;
+        tapLight();
+        onPress();
+      }}
       disabled={disabled}
       accessibilityRole="button"
       accessibilityLabel={label}
@@ -788,6 +794,20 @@ export const Composer = memo(function Composer({
 
     const bodies = buildBodies();
     clearDraft();
+    /*
+     * The reply is spent the moment its message exists (the optimistic insert
+     * happens synchronously inside `onSend`), not when the network settles: a
+     * later failure leaves the bubble to retry, and that retry carries its own
+     * `reply_to`. Releasing it here also drops the banner's height from the
+     * measured dock in the same frame as the draft. A rejected send never gets
+     * this far, so it keeps the banner.
+     */
+    if (
+      replyReducer({ target: replyTo }, { type: "send", created: bodies.length > 0 })
+        .target === null
+    ) {
+      onCancelReply();
+    }
     for (const body of bodies) {
       // Await each send so a batch keeps the order it was picked in.
       await onSend(body);
@@ -890,7 +910,10 @@ export const Composer = memo(function Composer({
           {showPasteChip ? (
             <View style={styles.pasteTile}>
               <Pressable
-                onPress={() => void pasteFromClipboard()}
+                onPress={() => {
+                  tapLight();
+                  void pasteFromClipboard();
+                }}
                 accessibilityRole="button"
                 accessibilityLabel="Paste photo from clipboard"
                 style={({ pressed }) => [
@@ -904,7 +927,10 @@ export const Composer = memo(function Composer({
                 </AppText>
               </Pressable>
               <Pressable
-                onPress={() => setPasteDismissed(true)}
+                onPress={() => {
+                  tapLight();
+                  setPasteDismissed(true);
+                }}
                 accessibilityRole="button"
                 accessibilityLabel="Dismiss the clipboard photo"
                 hitSlop={12}
@@ -932,7 +958,10 @@ export const Composer = memo(function Composer({
                   accessibilityIgnoresInvertColors
                 />
                 <Pressable
-                  onPress={() => removeStaged(index)}
+                  onPress={() => {
+                    tapLight();
+                    removeStaged(index);
+                  }}
                   accessibilityRole="button"
                   accessibilityLabel={t("composer.removeAttachment")}
                   hitSlop={12}
@@ -973,7 +1002,10 @@ export const Composer = memo(function Composer({
           })}
           {canPhoto && photoRoom > 0 && !uploading ? (
             <Pressable
-              onPress={() => setPickerOpen(true)}
+              onPress={() => {
+                tapLight();
+                setPickerOpen(true);
+              }}
               accessibilityRole="button"
               accessibilityLabel="Add more photos"
               style={({ pressed }) => [
@@ -1089,7 +1121,10 @@ export const Composer = memo(function Composer({
           {mentionSuggestions.map((participant) => (
             <Pressable
               key={participant.id}
-              onPress={() => insertMention(participant)}
+              onPress={() => {
+                tapLight();
+                insertMention(participant);
+              }}
               accessibilityRole="button"
               accessibilityLabel={`Mention ${participant.name}`}
               style={({ pressed }) => [
@@ -1145,7 +1180,11 @@ export const Composer = memo(function Composer({
           />
           {canAttach ? (
             <Pressable
-              onPress={() => setAttachMenu((value) => !value)}
+              onPress={() => {
+                if (uploading || editing) return;
+                tapLight();
+                setAttachMenu((value) => !value);
+              }}
               disabled={uploading || Boolean(editing)}
               accessibilityRole="button"
               accessibilityLabel={t("composer.attachFile")}
@@ -1161,7 +1200,11 @@ export const Composer = memo(function Composer({
           ) : null}
           {canPhoto ? (
             <Pressable
-              onPress={() => void attachCameraPhoto()}
+              onPress={() => {
+                if (uploading || editing || photoRoom <= 0) return;
+                tapLight();
+                void attachCameraPhoto();
+              }}
               disabled={uploading || Boolean(editing) || photoRoom <= 0}
               accessibilityRole="button"
               accessibilityLabel="Camera"
@@ -1189,9 +1232,12 @@ export const Composer = memo(function Composer({
             }
           >
             <Pressable
-              onPress={() =>
-                recording ? void stopRecording(false) : void startRecording()
-              }
+              onPress={() => {
+                if (uploading) return;
+                tapLight();
+                if (recording) void stopRecording(false);
+                else void startRecording();
+              }}
               disabled={uploading}
               accessibilityRole="button"
               accessibilityLabel={

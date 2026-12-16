@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { resolveSnapRelease, snapPixelHeights } from "./sheet-snap";
+import {
+  resolveOpenIndex,
+  resolveSnapRelease,
+  snapPixelHeights,
+} from "./sheet-snap";
 
 describe("snapPixelHeights", () => {
   it("turns ratios into ascending pixel heights", () => {
@@ -49,5 +53,41 @@ describe("resolveSnapRelease", () => {
 
   it("dismisses when there is nothing to snap to", () => {
     expect(resolveSnapRelease({ heights: [], height: 0, velocityY: 0 })).toBe(-1);
+  });
+});
+
+describe("resolveOpenIndex", () => {
+  const heights = [400, 720, 800];
+
+  it("keeps a requested snap that exists", () => {
+    expect(resolveOpenIndex(heights, 1)).toBe(1);
+  });
+
+  it("clamps junk and out-of-range requests", () => {
+    expect(resolveOpenIndex(heights, -2)).toBe(0);
+    expect(resolveOpenIndex(heights, 9)).toBe(2);
+    expect(resolveOpenIndex(heights, Number.NaN)).toBe(0);
+    expect(resolveOpenIndex([], 1)).toBe(0);
+  });
+
+  it("opens on a stable rest position, never oscillating between snaps", () => {
+    for (const requested of [-1, 0, 1, 2, 7]) {
+      const index = resolveOpenIndex(heights, requested);
+      const released = resolveSnapRelease({
+        heights,
+        height: heights[index] ?? 0,
+        velocityY: 0,
+      });
+      // Releasing without a flick settles on the same snap, and re-resolving
+      // from there is a fixed point: no bounce between neighbours.
+      expect(released).toBe(index);
+      expect(
+        resolveSnapRelease({
+          heights,
+          height: heights[released] ?? 0,
+          velocityY: 0,
+        }),
+      ).toBe(released);
+    }
   });
 });

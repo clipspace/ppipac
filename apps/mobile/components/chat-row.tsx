@@ -246,7 +246,7 @@ export const ChatRowItem = memo(function ChatRowItem({
                 their glyph-then-tick order. */}
             {whatsapp && semantics.receipt ? (
               <Icon
-                name={semantics.receipt === "read" ? "checks" : "check"}
+                name={semantics.receipt === "sent" ? "check" : "checks"}
                 size={12}
                 color={receiptInk}
               />
@@ -268,7 +268,7 @@ export const ChatRowItem = memo(function ChatRowItem({
             ) : null}
             {!whatsapp && semantics.receipt ? (
               <Icon
-                name={semantics.receipt === "read" ? "checks" : "check"}
+                name={semantics.receipt === "sent" ? "check" : "checks"}
                 size={12}
                 color={receiptInk}
               />

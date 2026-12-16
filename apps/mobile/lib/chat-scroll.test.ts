@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  anchorDisabledAtTail,
   COMPOSER_BASE_HEIGHT,
   COMPOSER_TAIL,
   listBottomInset,
@@ -138,6 +139,41 @@ describe("shouldFollowTail", () => {
     expect(shouldFollowTail({ offsetFromBottom: 1, threshold: Number.NaN })).toBe(
       false,
     );
+  });
+});
+
+describe("list anchor", () => {
+  const threshold = 48;
+
+  it("is disabled exactly at the tail", () => {
+    // Offset 0 is the newest message in the inverted list.
+    expect(anchorDisabledAtTail({ offsetFromBottom: 0, threshold })).toBe(true);
+    expect(anchorDisabledAtTail({ offsetFromBottom: threshold, threshold })).toBe(
+      true,
+    );
+    expect(
+      anchorDisabledAtTail({ offsetFromBottom: threshold + 1, threshold }),
+    ).toBe(false);
+  });
+
+  it("stays disabled through a bounce past the end", () => {
+    expect(anchorDisabledAtTail({ offsetFromBottom: -80, threshold })).toBe(true);
+  });
+
+  it("is enabled for a reader up the history", () => {
+    // The anchor is what keeps their row in place while new messages arrive.
+    expect(anchorDisabledAtTail({ offsetFromBottom: 312, threshold })).toBe(
+      false,
+    );
+    expect(anchorDisabledAtTail({ offsetFromBottom: 4_000, threshold })).toBe(
+      false,
+    );
+  });
+
+  it("is enabled before the offset is measured", () => {
+    expect(
+      anchorDisabledAtTail({ offsetFromBottom: Number.NaN, threshold }),
+    ).toBe(false);
   });
 });
 

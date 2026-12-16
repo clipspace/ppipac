@@ -224,7 +224,7 @@ const STATUS_RANK: Record<DeliveryStatus, number> = {
 };
 
 /**
- * Apply a receipt's status without ever losing a rejection.
+ * The forward-only receipt rule, shared by the message log and the chat list.
  *
  * Mirrors the server's `promote_status`: ticks only move forward, except that
  * `failed` overrides any optimistic state (our own echo may already say
@@ -232,6 +232,21 @@ const STATUS_RANK: Record<DeliveryStatus, number> = {
  * means a resend landed, so it recovers the message; a stale `pending` echo
  * does not, otherwise a replay would hide "Not sent".
  */
+export function promoteReceiptStatus(
+  current: DeliveryStatus,
+  status: DeliveryStatus,
+): DeliveryStatus {
+  if (current === status) return current;
+  if (status === "failed") return status;
+  if (current === "failed") {
+    if (status === "pending") return current;
+    return status;
+  }
+  if ((STATUS_RANK[status] ?? 0) <= (STATUS_RANK[current] ?? 0)) return current;
+  return status;
+}
+
+/** Apply a receipt's status to the message log without losing a rejection. */
 export function applyReceipt(
   data: MessagePages,
   ids: string[],
@@ -241,18 +256,39 @@ export function applyReceipt(
   return mapPages(data, (messages) =>
     messages.map((message) => {
       if (!wanted.has(message.id)) return message;
-      if (message.status === status) return message;
-      if (status === "failed") return { ...message, status };
-      if (message.status === "failed") {
-        if (status === "pending") return message;
-        return { ...message, status };
-      }
-      if ((STATUS_RANK[status] ?? 0) <= (STATUS_RANK[message.status] ?? 0)) {
-        return message;
-      }
-      return { ...message, status };
+      const promoted = promoteReceiptStatus(message.status, status);
+      return promoted === message.status
+        ? message
+        : { ...message, status: promoted };
     }),
   );
+}
+
+/**
+ * Apply a receipt to the chat list's last-message preview.
+ *
+ * The inbox draws its tick from the row, not from the message log, so a
+ * receipt that only patched the log left the preview stale until a refetch.
+ * Same forward-only rule as `applyReceipt`, so a late `delivered` cannot step
+ * a `read` back. Returns the same array when no row changed.
+ */
+export function applyReceiptToChats(
+  rows: ChatRow[],
+  chatId: string,
+  ids: string[],
+  status: DeliveryStatus,
+): ChatRow[] {
+  const wanted = new Set(ids);
+  let changed = false;
+  const next = rows.map((row) => {
+    const last = row.last_message;
+    if (row.chat.id !== chatId || !last || !wanted.has(last.id)) return row;
+    const promoted = promoteReceiptStatus(last.status, status);
+    if (promoted === last.status) return row;
+    changed = true;
+    return { ...row, last_message: { ...last, status: promoted } };
+  });
+  return changed ? next : rows;
 }
 
 export function applyDeleted(

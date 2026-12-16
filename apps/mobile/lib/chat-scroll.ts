@@ -102,6 +102,26 @@ export function shouldFollowTail({
   return offsetFromBottom <= slack;
 }
 
+/**
+ * Whether `maintainVisibleContentPosition` must be disabled for the inverted
+ * list: `true` while the reader sits at the tail.
+ *
+ * At the tail the anchor's job ("keep the previously visible row where it was")
+ * is exactly wrong after an insert: it re-anchors the old newest row and the
+ * new bubble slides under the composer. Up the history the same correction is
+ * what keeps the reader's place. It is the slack rule of `shouldFollowTail`,
+ * named for the list prop it feeds.
+ */
+export function anchorDisabledAtTail({
+  offsetFromBottom,
+  threshold,
+}: {
+  offsetFromBottom: number;
+  threshold: number;
+}): boolean {
+  return shouldFollowTail({ offsetFromBottom, threshold });
+}
+
 /** How long a tail pin keeps re-asserting offset 0 after a send or arrival. */
 export const TAIL_PIN_MS = 600;
 

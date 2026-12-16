@@ -27,6 +27,22 @@ export function snapPixelHeights(
 }
 
 /**
+ * The snap the sheet opens on: the requested index clamped to real points.
+ *
+ * The result is a fixed point of `resolveSnapRelease` (releasing at that exact
+ * height settles back on the same index), so opening never starts an
+ * oscillation between two neighbouring snaps.
+ */
+export function resolveOpenIndex(
+  heights: readonly number[],
+  requested: number,
+): number {
+  if (heights.length === 0) return 0;
+  const index = Number.isFinite(requested) ? Math.trunc(requested) : 0;
+  return Math.min(Math.max(index, 0), heights.length - 1);
+}
+
+/**
  * Where a released drag lands: an index into `heights`, or -1 to dismiss.
  *
  * `velocityY` is positive when the finger moves down. It is projected into a
