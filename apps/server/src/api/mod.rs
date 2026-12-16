@@ -1238,6 +1238,12 @@ fn notification_text(
     (title, body)
 }
 
+/// A conversation whose icon belongs to the chat, not to one sender: a group
+/// (or a channel) never shows a member's face as the conversation icon.
+fn is_group_kind(kind: ChatKind) -> bool {
+    matches!(kind, ChatKind::Group | ChatKind::Channel)
+}
+
 /// Decide whether this account wants a push for an inbound message, then hand
 /// it to the relay without blocking message ingestion.
 pub(crate) async fn notify_incoming(
@@ -1282,6 +1288,8 @@ pub(crate) async fn notify_incoming(
         }
         _ => None,
     };
+    // A group's conversation icon is the group's, never one member's face.
+    let is_group = chat.as_ref().map(|chat| is_group_kind(chat.kind));
     deliver_push(
         state,
         user,
@@ -1299,6 +1307,7 @@ pub(crate) async fn notify_incoming(
             kind: Some(message.kind.as_str().to_owned()),
             timestamp: Some(message.timestamp.timestamp_millis().to_string()),
             sender_avatar,
+            is_group,
         },
     )
     .await;
@@ -1334,6 +1343,7 @@ pub(crate) async fn notify_locked_local(
             kind: Some(pending.kind.as_str().to_owned()),
             timestamp: Some(pending.timestamp.timestamp_millis().to_string()),
             sender_avatar: None,
+            is_group: None,
         },
     )
     .await;
@@ -1437,6 +1447,7 @@ async fn queue_locked_event(
                 kind: Some(event.message.kind.as_str().to_owned()),
                 timestamp: Some(timestamp_ms.to_string()),
                 sender_avatar: None,
+                is_group: None,
             },
         )
         .await;
@@ -1506,6 +1517,8 @@ struct BannerMeta {
     kind: Option<String>,
     timestamp: Option<String>,
     sender_avatar: Option<String>,
+    /// Group/channel chats get the chat icon; a 1:1 keeps the sender photo.
+    is_group: Option<bool>,
 }
 
 /// One notification to ntfy and every registered phone, after
@@ -1582,6 +1595,7 @@ async fn deliver_push(
             avatar: avatar.as_deref(),
             picture: picture.as_deref(),
             text: meta.text.as_deref(),
+            is_group: meta.is_group,
             sender: crate::push::Sender {
                 name: meta.sender_name.as_deref(),
                 id: meta.sender_id.as_deref(),

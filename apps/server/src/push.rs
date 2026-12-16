@@ -259,6 +259,10 @@ pub struct Banner<'a> {
     pub avatar: Option<&'a str>,
     /// A message image, drawn as the promoted big picture (right thumbnail).
     pub picture: Option<&'a str>,
+    /// True for a group (or channel) chat. The phone then shows the chat's
+    /// icon as the conversation icon instead of one sender's face; in a 1:1
+    /// the sender is the conversation, so the sender photo stays.
+    pub is_group: Option<bool>,
     /// The message text without the `Sender: ` prefix the body carries, so a
     /// `MessagingStyle` bubble does not print the name twice.
     pub text: Option<&'a str>,
@@ -286,6 +290,12 @@ fn payload(token: &str, banner: &Banner<'_>) -> Value {
         ("kind", banner.sender.kind),
         ("timestamp", banner.sender.timestamp),
         ("sender_avatar", banner.sender.avatar),
+        (
+            "is_group",
+            banner
+                .is_group
+                .map(|group| if group { "true" } else { "false" }),
+        ),
     ] {
         if let Some(value) = value {
             data.insert(key.to_owned(), text(value));
@@ -358,6 +368,7 @@ mod tests {
             avatar: Some("https://ppipac.test/api/v1/notify/avatar/u/c/t"),
             picture: Some("https://ppipac.test/api/v1/notify/media/u/m/t"),
             text: Some("see you at six"),
+            is_group: None,
             sender: Sender {
                 name: Some("Anna"),
                 id: Some("anna@s.whatsapp.net"),
@@ -387,6 +398,8 @@ mod tests {
         assert_eq!(data["kind"], "text");
         assert_eq!(data["timestamp"], "1765000000000");
         assert_eq!(data["sender_avatar"], banner.sender.avatar.unwrap());
+        // A 1:1 carries no group flag: the sender is the conversation.
+        assert!(data.get("is_group").is_none());
         // Every value FCM receives must be a string.
         for value in data.as_object().unwrap().values() {
             assert!(value.is_string(), "{value}");
@@ -402,6 +415,40 @@ mod tests {
         assert_eq!(message["message"]["data"]["title"], "ppipac");
         assert!(message["message"]["data"].get("chat_id").is_none());
         assert!(message["message"]["data"].get("picture").is_none());
+    }
+
+    #[test]
+    fn a_group_banner_carries_the_chat_icon_and_the_group_flag() {
+        // Jachym: "ať tady vidím ikonku skupiny a ne člověka který píše na
+        // skupinu" -- the phone needs to know it is a group, and it needs the
+        // chat photo, to keep the sender's face out of the conversation icon.
+        let chat = "https://ppipac.test/api/v1/notify/avatar/u/c/t";
+        let sender = "https://ppipac.test/api/v1/notify/sender/u/c/616e6e61/t";
+        let banner = Banner {
+            title: "Team",
+            body: "Anna: see you at six",
+            text: Some("see you at six"),
+            avatar: Some(chat),
+            is_group: Some(true),
+            sender: Sender {
+                name: Some("Anna"),
+                id: Some("anna@s.whatsapp.net"),
+                avatar: Some(sender),
+                ..Sender::default()
+            },
+            ..Banner::default()
+        };
+        let message = payload("device-token", &banner);
+        let data = &message["message"]["data"];
+
+        assert_eq!(data["is_group"], "true");
+        // Both pictures travel: the chat icon for the conversation, the sender
+        // photo only for the per-message bubble.
+        assert_eq!(data["avatar"], chat);
+        assert_eq!(data["sender_avatar"], sender);
+        // The sender name stays, so a group bubble still says who wrote it.
+        assert_eq!(data["sender_name"], "Anna");
+        assert_eq!(data["text"], "see you at six");
     }
 
     /// Run by hand once a real phone has registered:

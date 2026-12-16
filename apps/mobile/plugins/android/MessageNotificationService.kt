@@ -86,8 +86,9 @@ private const val EXTRA_CHAT_ID = "chat_id"
  *
  * The server sends data-only messages, so nothing is drawn by the Firebase SDK
  * before we get here. The banner is a `MessagingStyle` conversation: the
- * sender's photo is the large icon, the conversation name is the title and
- * every message keeps its own timestamp. Reply / Mark as Read / Mute are
+ * conversation photo is the large icon, the conversation name is the title and
+ * every message keeps its own timestamp. In a group the conversation icon is
+ * the group's, never the sender's face. Reply / Mark as Read / Mute are
  * expo-notifications response intents, so their result reaches the JS listener
  * that already handles taps (reply text included).
  *
@@ -113,11 +114,13 @@ class MessageNotificationService : FirebaseMessagingService() {
     val senderId = data["sender_id"]
     val text = data["text"]?.trim().orEmpty().ifEmpty { body }
     val timestamp = data["timestamp"]?.toLongOrNull() ?: System.currentTimeMillis()
+    val isGroup = data["is_group"] == "true"
 
-    // Prefer the sender's face; a direct chat's conversation photo is often
-    // the same person anyway, and groups still get a picture.
-    val avatar = data["sender_avatar"]?.let(::fetchBitmap)
-      ?: data["avatar"]?.let(::fetchBitmap)
+    val chatAvatar = data["avatar"]?.let(::fetchBitmap)
+    val senderAvatar = data["sender_avatar"]?.let(::fetchBitmap)
+    // A group shows the group's icon; only a 1:1 prefers the sender's face.
+    val avatar = conversationAvatar(isGroup, chatAvatar, senderAvatar)
+    val personIcon = senderIcon(isGroup, chatAvatar, senderAvatar)
     val picture = data["picture"]?.let(::fetchBitmap)
 
     val expo = expoNotification(message, chatId)
@@ -142,7 +145,7 @@ class MessageNotificationService : FirebaseMessagingService() {
       val person = Person.Builder()
         .setName(senderName)
         .setKey(senderId ?: senderName)
-        .apply { if (avatar != null) setIcon(IconCompat.createWithBitmap(avatar)) }
+        .apply { if (personIcon != null) setIcon(IconCompat.createWithBitmap(personIcon)) }
         .build()
       val style = NotificationCompat.MessagingStyle(
         Person.Builder().setName("You").setKey("me").build(),
@@ -318,6 +321,22 @@ class NotificationDeleteReceiver : BroadcastReceiver() {
     updateSummary(context)
   }
 }
+
+/**
+ * The conversation icon (left of the banner). In a group it is always the
+ * chat's own photo -- never a member's face -- and in a 1:1 the sender is the
+ * conversation, so the sender photo wins with the chat photo as fallback.
+ */
+internal fun conversationAvatar(isGroup: Boolean, chat: Bitmap?, sender: Bitmap?): Bitmap? =
+  if (isGroup) chat else sender ?: chat
+
+/**
+ * The face next to one message bubble. A group already shows its own icon as
+ * the conversation icon, so a bubble keeps only the sender's name; a 1:1
+ * repeats the sender photo shown on the left.
+ */
+internal fun senderIcon(isGroup: Boolean, chat: Bitmap?, sender: Bitmap?): Bitmap? =
+  if (isGroup) null else sender ?: chat
 
 /**
  * Create the message channel once. A missing `res/raw/blub` (the plugin could
