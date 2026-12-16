@@ -8,19 +8,21 @@ import { keyboardCoveredHeight } from "./keyboard-inset";
  * Points of the screen covered by the on-screen keyboard, or 0 when it is
  * closed — including the navigation bar the IME sits above.
  *
- * Android ignores `adjustResize` once the app is edge-to-edge (SDK 54), so the
- * window never shrinks and `KeyboardAvoidingView` has nothing to do; a view
- * pinned to the bottom has to pad itself. Use this value for that padding on a
- * container that already reaches the bottom of the screen (a `Screen` with
- * `edges={["top"]}`, i.e. no bottom safe-area padding of its own).
+ * This is the app's one keyboard measurement. The chat screen pads its column
+ * with it and does not wrap the list in a `KeyboardAvoidingView`, so the offset
+ * is applied exactly once, on both platforms. A container that already excludes
+ * the bottom safe area (a `Screen` with the `bottom` edge) must not add the
+ * whole value; see `chatKeyboardPadding` in `keyboard-inset.ts`.
+ *
+ * Android re-emits `keyboardDidShow` when the IME changes height while open
+ * (the suggestion strip appearing, an emoji panel swap), so one listener covers
+ * show *and* resize. iOS gets the `will` events so the padding is in place
+ * before the IME finishes sliding in.
  *
  * @param bottomInset Bottom safe-area inset of the screen, if known. It is not
  *   required — `keyboardCoveredHeight` recovers the bar from the screen
  *   measurement — but it makes the value exact on devices that report a short
  *   `endCoordinates.screenY`.
- *
- * iOS is unaffected: it returns 0 there and `KeyboardAvoidingView` keeps
- * handling the keyboard.
  */
 export function useKeyboardCoveredInset(bottomInset = 0): number {
   const [inset, setInset] = useState(0);
@@ -30,12 +32,11 @@ export function useKeyboardCoveredInset(bottomInset = 0): number {
   bottomRef.current = bottomInset;
 
   useEffect(() => {
-    if (Platform.OS !== "android") return;
-    // One listener covers show *and* resize: `ReactRootView` re-emits
-    // `keyboardDidShow` when the IME's height changes while it stays open (the
-    // suggestion strip appearing, an emoji panel swap), so there is no separate
-    // frame-change event to track on Android.
-    const show = Keyboard.addListener("keyboardDidShow", (event) => {
+    const showEvent =
+      Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
+    const hideEvent =
+      Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide";
+    const show = Keyboard.addListener(showEvent, (event) => {
       setInset(
         keyboardCoveredHeight({
           height: event.endCoordinates.height,
@@ -45,7 +46,7 @@ export function useKeyboardCoveredInset(bottomInset = 0): number {
         }),
       );
     });
-    const hide = Keyboard.addListener("keyboardDidHide", () => setInset(0));
+    const hide = Keyboard.addListener(hideEvent, () => setInset(0));
     return () => {
       show.remove();
       hide.remove();
@@ -68,11 +69,14 @@ export function useKeyboardInset(): number {
   const [inset, setInset] = useState(0);
 
   useEffect(() => {
-    if (Platform.OS !== "android") return;
-    const show = Keyboard.addListener("keyboardDidShow", (event) => {
+    const showEvent =
+      Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
+    const hideEvent =
+      Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide";
+    const show = Keyboard.addListener(showEvent, (event) => {
       setInset(event.endCoordinates.height);
     });
-    const hide = Keyboard.addListener("keyboardDidHide", () => setInset(0));
+    const hide = Keyboard.addListener(hideEvent, () => setInset(0));
     return () => {
       show.remove();
       hide.remove();

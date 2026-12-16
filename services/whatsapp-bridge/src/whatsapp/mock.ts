@@ -20,6 +20,12 @@ import type {
   BridgePoll,
   DeleteRequest,
   EditRequest,
+  GroupDescriptionRequest,
+  GroupEventData,
+  GroupLeaveRequest,
+  GroupParticipantsRequest,
+  GroupSettingsRequest,
+  GroupSubjectRequest,
   MediaRef,
   MessageEventData,
   MuteRequest,
@@ -310,6 +316,117 @@ class MockSession implements WhatsAppSession {
 
   async mute(_request: MuteRequest): Promise<void> {
     // The fake adapter has no app-state store to write a mute into.
+  }
+
+  /** In-memory group metadata so the admin routes are exercisable. */
+  private readonly groups = new Map<
+    string,
+    {
+      subject: string;
+      description: string;
+      announcement: boolean;
+      locked: boolean;
+      approvalRequired: boolean;
+      participants: string[];
+    }
+  >();
+
+  private groupState(groupId: string) {
+    const existing = this.groups.get(groupId);
+    if (existing !== undefined) return existing;
+    const created = {
+      subject: "Mock group",
+      description: "",
+      announcement: false,
+      locked: false,
+      approvalRequired: false,
+      participants: [MOCK_PHONE_NUMBER],
+    };
+    this.groups.set(groupId, created);
+    return created;
+  }
+
+  private groupPayload(groupId: string): GroupEventData {
+    const group = this.groupState(groupId);
+    return {
+      remote_id: groupId,
+      subject: group.subject,
+      description: group.description,
+      announce: group.announcement,
+      restrict: group.locked,
+      approval_required: group.approvalRequired,
+      size: group.participants.length,
+      participants: group.participants.map((remote_id) => ({
+        remote_id,
+        admin: remote_id === MOCK_PHONE_NUMBER ? "superadmin" : null,
+      })),
+    };
+  }
+
+  async groupMetadata(groupId: string): Promise<GroupEventData> {
+    this.requireRunning();
+    return this.groupPayload(groupId);
+  }
+
+  async updateGroupSubject(
+    request: GroupSubjectRequest,
+  ): Promise<GroupEventData> {
+    this.requireRunning();
+    this.groupState(request.group_id).subject = request.subject;
+    return this.groupPayload(request.group_id);
+  }
+
+  async updateGroupDescription(
+    request: GroupDescriptionRequest,
+  ): Promise<GroupEventData> {
+    this.requireRunning();
+    this.groupState(request.group_id).description = request.description;
+    return this.groupPayload(request.group_id);
+  }
+
+  async updateGroupParticipants(
+    request: GroupParticipantsRequest,
+  ): Promise<GroupEventData> {
+    this.requireRunning();
+    const group = this.groupState(request.group_id);
+    for (const participant of request.participants) {
+      const present = group.participants.includes(participant);
+      if (request.action === "add" && !present) {
+        group.participants.push(participant);
+      }
+      if (request.action === "remove" && present) {
+        group.participants = group.participants.filter(
+          (entry) => entry !== participant,
+        );
+      }
+    }
+    return this.groupPayload(request.group_id);
+  }
+
+  async updateGroupSettings(
+    request: GroupSettingsRequest,
+  ): Promise<GroupEventData> {
+    this.requireRunning();
+    const group = this.groupState(request.group_id);
+    if (request.announcement !== undefined) {
+      group.announcement = request.announcement;
+    }
+    if (request.locked !== undefined) group.locked = request.locked;
+    if (request.approval_required !== undefined) {
+      group.approvalRequired = request.approval_required;
+    }
+    return this.groupPayload(request.group_id);
+  }
+
+  async leaveGroup(request: GroupLeaveRequest): Promise<void> {
+    this.requireRunning();
+    this.groups.delete(request.group_id);
+  }
+
+  private requireRunning(): void {
+    if (!this.running) {
+      throw new BridgeUnavailableError("WhatsApp session is not connected", 503);
+    }
   }
 
   private emit(event: BridgeEventPayload): void {

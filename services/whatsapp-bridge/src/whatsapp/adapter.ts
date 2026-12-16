@@ -6,6 +6,12 @@ import type {
   BridgeEventPayload,
   DeleteRequest,
   EditRequest,
+  GroupDescriptionRequest,
+  GroupEventData,
+  GroupLeaveRequest,
+  GroupParticipantsRequest,
+  GroupSettingsRequest,
+  GroupSubjectRequest,
   MuteRequest,
   PollCloseRequest,
   PairingCodeEventData,
@@ -62,6 +68,19 @@ export interface WhatsAppSession {
   typing(request: TypingRequest): Promise<void>;
   /** Mute or unmute a chat on the network. */
   mute(request: MuteRequest): Promise<void>;
+  /** Current group metadata (subject, description, settings, members). */
+  groupMetadata(groupId: string): Promise<GroupEventData>;
+  /** Rename the group and return the metadata WhatsApp reported back. */
+  updateGroupSubject(request: GroupSubjectRequest): Promise<GroupEventData>;
+  updateGroupDescription(
+    request: GroupDescriptionRequest,
+  ): Promise<GroupEventData>;
+  /** Add/remove members or promote/demote admins, then return the metadata. */
+  updateGroupParticipants(
+    request: GroupParticipantsRequest,
+  ): Promise<GroupEventData>;
+  updateGroupSettings(request: GroupSettingsRequest): Promise<GroupEventData>;
+  leaveGroup(request: GroupLeaveRequest): Promise<void>;
   /** Send or remove (empty emoji) a reaction. */
   react(request: ReactRequest): Promise<void>;
   /**

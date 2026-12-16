@@ -163,6 +163,49 @@ export interface MuteRequest {
   seconds?: number;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Group administration                                                      */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * What to do with the named participants. `add`/`remove` change membership;
+ * `promote`/`demote` change the admin role.
+ */
+export type GroupParticipantAction = "add" | "remove" | "promote" | "demote";
+
+/** Every group request names the group by its remote JID (`…@g.us`). */
+export interface GroupSubjectRequest {
+  group_id: string;
+  subject: string;
+}
+
+export interface GroupDescriptionRequest {
+  group_id: string;
+  description: string;
+}
+
+export interface GroupParticipantsRequest {
+  group_id: string;
+  participants: string[];
+  action: GroupParticipantAction;
+}
+
+/**
+ * Group settings an admin can flip. Only the fields present are touched, so a
+ * single toggle never resets the others. `approval_required` asks WhatsApp to
+ * approve new members before they join.
+ */
+export interface GroupSettingsRequest {
+  group_id: string;
+  announcement?: boolean;
+  locked?: boolean;
+  approval_required?: boolean;
+}
+
+export interface GroupLeaveRequest {
+  group_id: string;
+}
+
 export interface SendResult {
   remote_message_id: string;
   timestamp: string;
@@ -458,6 +501,8 @@ export interface GroupEventData {
   owner_remote_id?: string;
   announce?: boolean;
   restrict?: boolean;
+  /** New members need admin approval (`joinApprovalMode`). */
+  approval_required?: boolean;
   is_community?: boolean;
   size?: number;
   ephemeral_seconds?: number | null;

@@ -7,7 +7,7 @@
  * cannot accidentally offer an action a source does not advertise.
  */
 
-import type { Chat, Message, Reaction } from "@ppipac/contracts";
+import type { Chat, ChatParticipant, Message, Reaction } from "@ppipac/contracts";
 
 import { normalizeCaptchaChallenge } from "./captcha";
 import type {
@@ -1680,6 +1680,119 @@ export function messageSource(
   const value = (message as BetaMessage | null | undefined)?.source;
   if (value) return normalizeSource(value);
   return chat?.source ?? "local";
+}
+
+/* -------------------------------------------------------------------------- */
+/* Group administration                                                       */
+/* -------------------------------------------------------------------------- */
+
+/** What a group admin may do to one member from the member list. */
+export type GroupMemberAction = "promote" | "demote" | "remove";
+
+/** The membership change sent to the server. `add` joins someone new. */
+export type GroupParticipantAction = "add" | GroupMemberAction;
+
+/** The group state the server returns for an admin of the group. */
+export interface ChatGroupState {
+  remote_id: string;
+  subject: string | null;
+  description: string | null;
+  announce: boolean;
+  locked: boolean;
+  approval_required: boolean;
+  participants: ChatParticipant[];
+  /**
+   * The server's own verdict on the caller's role. The sheet trusts the stored
+   * participant row first; this covers a row that predates the admin column.
+   */
+  viewer_admin?: ChatParticipant["admin"];
+}
+
+/** Only these booleans are ever sent; absent keys are left as they are. */
+export interface ChatGroupSettingsPatch {
+  announcement?: boolean;
+  locked?: boolean;
+  approval_required?: boolean;
+}
+
+function digitsOnly(raw: string): string {
+  return raw.replace(/\D/g, "");
+}
+
+/**
+ * Network ids the signed-in account can appear as inside a group.
+ *
+ * The bridge stores members by JID; the account is known by its phone number,
+ * so both spellings are candidates. An empty list means "cannot tell", and the
+ * caller must not offer admin actions on a guess.
+ */
+export function groupSelfIds(
+  phoneNumber: string | null | undefined,
+): string[] {
+  const digits = digitsOnly(phoneNumber ?? "");
+  if (digits.length === 0) return [];
+  return [`${digits}@s.whatsapp.net`, digits];
+}
+
+function participantMatchesSelf(
+  participant: ChatParticipant,
+  selfIds: string[],
+): boolean {
+  const idDigits = digitsOnly(participant.id.split("@")[0] ?? "");
+  const phoneDigits = participant.phone_number
+    ? digitsOnly(participant.phone_number)
+    : null;
+  return selfIds.some((candidate) => {
+    if (candidate === participant.id) return true;
+    if (candidate === idDigits) return true;
+    return phoneDigits !== null && candidate === phoneDigits;
+  });
+}
+
+/** The stored role of the signed-in account, or null for an ordinary member. */
+export function groupAdminRole(
+  participants: ChatParticipant[],
+  selfIds: string[],
+): ChatParticipant["admin"] {
+  if (selfIds.length === 0) return null;
+  const self = participants.find((participant) =>
+    participantMatchesSelf(participant, selfIds),
+  );
+  return self?.admin ?? null;
+}
+
+export function isGroupAdminRole(role: ChatParticipant["admin"]): boolean {
+  return role === "admin" || role === "superadmin";
+}
+
+/**
+ * The menu offered on one member row. The owner (superadmin) is never acted on
+ * from here: only the owner can demote themselves, and the app cannot prove
+ * that the viewer is the owner. Acting on yourself is refused too.
+ */
+export function groupMemberActions(input: {
+  participant: ChatParticipant;
+  selfIds: string[];
+  selfRole: ChatParticipant["admin"];
+}): GroupMemberAction[] {
+  const { participant, selfIds, selfRole } = input;
+  if (!isGroupAdminRole(selfRole)) return [];
+  if (participantMatchesSelf(participant, selfIds)) return [];
+  if (participant.admin === "superadmin") return [];
+  return participant.admin === "admin"
+    ? ["demote", "remove"]
+    : ["promote", "remove"];
+}
+
+export function groupMemberActionLabel(action: GroupMemberAction): string {
+  switch (action) {
+    case "promote":
+      return "Make admin";
+    case "demote":
+      return "Remove admin";
+    case "remove":
+      return "Remove from group";
+  }
 }
 
 /* -------------------------------------------------------------------------- */

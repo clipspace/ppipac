@@ -1,18 +1,26 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
+import { useQuery } from "@tanstack/react-query";
 import type { ChatParticipant, Contact } from "@ppipac/contracts";
 
 import type { BetaChat } from "@/lib/types";
 import {
   accountForChat,
   accountStatusLabel,
+  groupAdminRole,
+  groupMemberActionLabel,
+  groupMemberActions,
+  groupSelfIds,
+  isGroupAdminRole,
   sourceLabel,
+  type ChatGroupState,
+  type GroupMemberAction,
 } from "@/lib/beta";
 import { formatFullTimestamp, formatPhone } from "@/lib/format";
 import { useAuth } from "@/lib/auth";
-import { useCachedData, queryKeys } from "@/lib/query";
+import { useCachedData, queryClient, queryKeys } from "@/lib/query";
 import { useCachedAccounts } from "@/lib/use-beta";
 import { useRealtime } from "@/lib/realtime";
 import { useChatPrefs } from "@/lib/local-prefs";
@@ -21,18 +29,21 @@ import {
   clearChatWallpaper,
 } from "@/lib/appearance-extras";
 import { pickImages } from "@/lib/media";
-import { api } from "@/lib/api";
+import { api, describeError } from "@/lib/api";
 import { offlineCopy } from "@/lib/offline";
 import { useOffline } from "@/lib/use-offline";
 import { colors, fonts, radius } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { IconButton, TextButton } from "./ui/button";
+import { useDialog } from "./ui/dialog";
 import { ChatAvatar, SenderAvatar } from "./chat-avatar";
 import { Icon, type IconName } from "./ui/icons";
 import { MemberSheet, memberName, memberRoleLabel } from "./member-sheet";
 import { Notice } from "./ui/notice";
 import { Rule } from "./ui/rule";
+import { SettingsRow, SettingsSwitchRow, RowList } from "./ui/settings-row";
 import { Sheet } from "./ui/sheet";
+import { Section } from "./settings/section";
 
 type DetailsTab = "members" | "info";
 
@@ -71,6 +82,59 @@ function ProfileAction({
   );
 }
 
+/** A muted line of fact, deliberately quieter than a tappable row. */
+function InfoLine({ children }: { children: ReactNode }) {
+  return (
+    <AppText variant="meta" color={colors.moss}>
+      {children}
+    </AppText>
+  );
+}
+
+/** One inline text field with its save/cancel pair. */
+function InlineEditor({
+  value,
+  onChange,
+  onSave,
+  onCancel,
+  placeholder,
+  accessibilityLabel,
+  multiline = false,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  onSave: () => void;
+  onCancel: () => void;
+  placeholder: string;
+  accessibilityLabel: string;
+  multiline?: boolean;
+}) {
+  return (
+    <View style={styles.editor}>
+      <TextInput
+        value={value}
+        onChangeText={onChange}
+        placeholder={placeholder}
+        placeholderTextColor={colors.moss}
+        accessibilityLabel={accessibilityLabel}
+        selectionColor={colors.signal}
+        multiline={multiline}
+        style={[styles.field, multiline ? styles.fieldMultiline : null]}
+      />
+      <View style={styles.inlineWrap}>
+        <TextButton onPress={onSave}>Save</TextButton>
+        <TextButton onPress={onCancel} color={colors.moss}>
+          Cancel
+        </TextButton>
+      </View>
+    </View>
+  );
+}
+
+function memberMenuIcon(action: GroupMemberAction): IconName {
+  return action === "remove" ? "trash" : "user";
+}
+
 export function DetailsSheet({
   open,
   chat,
@@ -92,6 +156,7 @@ export function DetailsSheet({
   const auth = useAuth();
   const realtime = useRealtime();
   const router = useRouter();
+  const dialog = useDialog();
   const contacts = useCachedData<Contact[]>(queryKeys.contacts) ?? [];
   const { accounts } = useCachedAccounts();
   const account = accountForChat(chat, accounts);
@@ -103,15 +168,55 @@ export function DetailsSheet({
   const [actionError, setActionError] = useState<string | null>(null);
   /** The member whose contact sheet is open, if any. */
   const [member, setMember] = useState<ChatParticipant | null>(null);
+  /** The member whose admin menu is expanded inline, if any. */
+  const [memberMenu, setMemberMenu] = useState<string | null>(null);
   const [wallpaperBusy, setWallpaperBusy] = useState(false);
   const [wallpaperError, setWallpaperError] = useState<string | null>(null);
   const { offline } = useOffline();
+
+  /* ---------------------------------------------------------- group admin */
+
+  // The signed-in account is matched to its stored member row; the server's
+  // `viewer_admin` covers a row stored before the admin column was filled. The
+  // server enforces the same rule independently on every mutating route.
+  const selfIds = groupSelfIds(
+    account?.remote_account_id ?? realtime.whatsapp?.phone_number,
+  );
+  const selfRole = groupAdminRole(participants, selfIds);
+  const isGroupChat = chat?.kind === "group";
+
+  const groupQuery = useQuery({
+    queryKey: ["chat-group", chat?.id ?? ""],
+    queryFn: () => api.chatGroup(chat?.id ?? ""),
+    // A normal member gets a 403 here, which is exactly "not an admin".
+    enabled: Boolean(open && isGroupChat && chat?.id),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const group: ChatGroupState | undefined = groupQuery.data;
+  const isAdmin = Boolean(
+    isGroupChat &&
+      (isGroupAdminRole(selfRole) || isGroupAdminRole(group?.viewer_admin ?? null)),
+  );
+
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
+  const [descriptionDraft, setDescriptionDraft] = useState<string | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [addTarget, setAddTarget] = useState("");
+  const [groupBusy, setGroupBusy] = useState<string | null>(null);
+  const [groupError, setGroupError] = useState<string | null>(null);
 
   useEffect(() => {
     setLabelDraft(null);
     setTab("members");
     setActionError(null);
     setMember(null);
+    setMemberMenu(null);
+    setNameDraft(null);
+    setDescriptionDraft(null);
+    setAddOpen(false);
+    setAddTarget("");
+    setGroupError(null);
     setWallpaperError(null);
   }, [chat?.id, open]);
 
@@ -205,6 +310,129 @@ export function DetailsSheet({
     });
   }
 
+  /** Run one admin call, refresh the sheet's members and report failures. */
+  async function runGroupAction(
+    key: string,
+    run: () => Promise<unknown>,
+  ): Promise<boolean> {
+    if (!chat || groupBusy !== null) return false;
+    if (offline) {
+      setGroupError(offlineCopy("mute"));
+      return false;
+    }
+    setGroupBusy(key);
+    setGroupError(null);
+    try {
+      await run();
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: ["chat-participants", chat.id],
+        }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.chat(chat.id) }),
+        groupQuery.refetch(),
+      ]);
+      return true;
+    } catch (cause) {
+      setGroupError(describeError(cause));
+      return false;
+    } finally {
+      setGroupBusy(null);
+    }
+  }
+
+  async function saveSubject() {
+    if (!chat || nameDraft === null) return;
+    const subject = nameDraft.trim();
+    if (subject.length === 0) {
+      setGroupError("A group name cannot be empty.");
+      return;
+    }
+    if (await runGroupAction("subject", () => api.updateGroupSubject(chat.id, subject))) {
+      setNameDraft(null);
+    }
+  }
+
+  async function saveDescription() {
+    if (!chat || descriptionDraft === null) return;
+    if (
+      await runGroupAction("description", () =>
+        api.updateGroupDescription(chat.id, descriptionDraft.trim()),
+      )
+    ) {
+      setDescriptionDraft(null);
+    }
+  }
+
+  async function addMember() {
+    if (!chat) return;
+    const target = addTarget.trim();
+    if (!/^\+?[\d\s()-]{6,}$/.test(target)) {
+      setGroupError("Enter a phone number with the country code.");
+      return;
+    }
+    if (
+      await runGroupAction("add", () =>
+        api.updateGroupParticipants(chat.id, "add", [target]),
+      )
+    ) {
+      setAddTarget("");
+      setAddOpen(false);
+    }
+  }
+
+  function memberAction(participant: ChatParticipant, action: GroupMemberAction) {
+    if (!chat) return;
+    const name = memberName(participant);
+    const run = () =>
+      void runGroupAction(`${action}:${participant.id}`, () =>
+        api.updateGroupParticipants(chat.id, action, [participant.id]),
+      );
+    setMemberMenu(null);
+    if (action === "remove") {
+      dialog.show({
+        title: `Remove ${name}?`,
+        message: "They lose access to this group's new messages. You can add them back later.",
+        actions: [
+          { label: "Cancel", cancel: true },
+          { label: "Remove", destructive: true, onPress: run },
+        ],
+      });
+      return;
+    }
+    run();
+  }
+
+  function confirmLeave() {
+    if (!chat) return;
+    dialog.show({
+      title: "Leave this group?",
+      message: "You stop receiving its messages. An admin would have to add you back.",
+      actions: [
+        { label: "Cancel", cancel: true },
+        {
+          label: "Leave",
+          destructive: true,
+          onPress: () => {
+            void runGroupAction("leave", async () => {
+              await api.leaveGroup(chat.id);
+              onClose();
+            });
+          },
+        },
+      ],
+    });
+  }
+
+  function toggleGroupSetting(
+    key: "announcement" | "locked" | "approval_required",
+    value: boolean,
+  ) {
+    if (!chat) return;
+    void runGroupAction(key, () =>
+      api.updateGroupSettings(chat.id, { [key]: value }),
+    );
+  }
+
   return (
     <Sheet
       visible={open}
@@ -215,10 +443,13 @@ export function DetailsSheet({
         <View style={styles.topBar}>
           <IconButton
             icon="close"
-            label="Close details"
+            label="Close chat info"
             color={colors.mutedStrong}
             onPress={onClose}
           />
+          <AppText variant="section" style={styles.headerTitle} numberOfLines={1}>
+            {chat?.title ?? "Chat info"}
+          </AppText>
         </View>
       }
     >
@@ -227,9 +458,6 @@ export function DetailsSheet({
           {chat ? (
             <ChatAvatar chatId={chat.id} title={chat.title} size={96} enlarge />
           ) : null}
-          <AppText variant="title" style={styles.identityName} numberOfLines={2}>
-            {chat?.title ?? "Conversation"}
-          </AppText>
           {subtitle ? (
             <AppText variant="micro" style={styles.identityMeta}>
               {subtitle}
@@ -298,76 +526,219 @@ export function DetailsSheet({
         ) : null}
 
         {activeTab === "members" && chat ? (
-          <View style={styles.memberList}>
-            {sortedParticipants.map((participant) => {
-              const name = memberName(participant);
-              const role = memberRoleLabel(participant.admin);
-              return (
-                <Pressable
-                  key={participant.id}
-                  onPress={() => setMember(participant)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${name}, ${role.toLowerCase()}. Opens contact actions.`}
-                  style={({ pressed }) => [
-                    styles.memberRow,
-                    pressed ? { backgroundColor: colors.wash } : null,
-                  ]}
-                >
-                  <SenderAvatar
-                    chatId={chat.id}
-                    senderId={participant.id}
-                    title={name}
-                    size={44}
-                    enlarge={false}
-                  />
-                  <View style={styles.memberBody}>
-                    <AppText variant="body" numberOfLines={1}>
-                      {name}
-                    </AppText>
-                    {participant.name && participant.phone_number ? (
-                      <AppText variant="micro" numberOfLines={1}>
-                        {formatPhone(participant.phone_number)}
-                      </AppText>
+          <>
+            <View style={styles.memberList}>
+              {sortedParticipants.map((participant) => {
+                const name = memberName(participant);
+                const role = memberRoleLabel(participant.admin);
+                const actions = isAdmin
+                  ? groupMemberActions({ participant, selfIds, selfRole })
+                  : [];
+                const menuOpen = memberMenu === participant.id;
+                return (
+                  <View key={participant.id}>
+                    <Pressable
+                      onPress={() => setMember(participant)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${name}, ${role.toLowerCase()}. Opens contact actions.`}
+                      style={({ pressed }) => [
+                        styles.memberRow,
+                        pressed ? { backgroundColor: colors.wash } : null,
+                      ]}
+                    >
+                      <SenderAvatar
+                        chatId={chat.id}
+                        senderId={participant.id}
+                        title={name}
+                        size={44}
+                        enlarge={false}
+                      />
+                      <View style={styles.memberBody}>
+                        <AppText variant="body" numberOfLines={1}>
+                          {name}
+                        </AppText>
+                        {participant.name && participant.phone_number ? (
+                          <AppText variant="micro" numberOfLines={1}>
+                            {formatPhone(participant.phone_number)}
+                          </AppText>
+                        ) : null}
+                      </View>
+                      {participant.admin ? (
+                        <View style={styles.adminBadge}>
+                          <AppText variant="micro" color={colors.accent}>
+                            {role}
+                          </AppText>
+                        </View>
+                      ) : null}
+                      {actions.length > 0 ? (
+                        <IconButton
+                          icon="more"
+                          label={`Admin actions for ${name}`}
+                          size={18}
+                          color={colors.moss}
+                          onPress={() =>
+                            setMemberMenu(menuOpen ? null : participant.id)
+                          }
+                        />
+                      ) : null}
+                    </Pressable>
+                    {menuOpen && actions.length > 0 ? (
+                      <View style={styles.memberMenu}>
+                        <RowList>
+                          {actions.map((action) => (
+                            <SettingsRow
+                              key={action}
+                              icon={memberMenuIcon(action)}
+                              label={groupMemberActionLabel(action)}
+                              danger={action === "remove"}
+                              onPress={() => memberAction(participant, action)}
+                            />
+                          ))}
+                        </RowList>
+                      </View>
                     ) : null}
                   </View>
-                  {participant.admin ? (
-                    <View style={styles.adminBadge}>
-                      <AppText variant="micro" color={colors.accent}>
-                        {role}
-                      </AppText>
-                    </View>
-                  ) : null}
-                </Pressable>
-              );
-            })}
-          </View>
+                );
+              })}
+            </View>
+
+            {isAdmin ? (
+              <View style={styles.section}>
+                {addOpen ? (
+                  <InlineEditor
+                    value={addTarget}
+                    onChange={setAddTarget}
+                    onSave={() => void addMember()}
+                    onCancel={() => {
+                      setAddOpen(false);
+                      setAddTarget("");
+                    }}
+                    placeholder="+420 777 123 456"
+                    accessibilityLabel="Phone number of the member to add"
+                  />
+                ) : (
+                  <RowList>
+                    <SettingsRow
+                      icon="user"
+                      label="Add member"
+                      onPress={() => setAddOpen(true)}
+                    />
+                  </RowList>
+                )}
+              </View>
+            ) : null}
+          </>
         ) : (
           <>
-            {!isGroup ? (
-              <>
-                <View style={styles.section}>
-                  <AppText variant="label">Contact</AppText>
-                  <AppText variant="body">
-                    {contact?.name ?? chat?.title ?? "—"}
-                  </AppText>
-                  {contact?.phone_number ? (
-                    <AppText variant="meta">
-                      {formatPhone(contact.phone_number)}
-                    </AppText>
-                  ) : chat?.title.match(/^\+?\d[\d\s()-]{6,}$/) ? (
-                    <AppText variant="meta">{formatPhone(chat.title)}</AppText>
-                  ) : (
-                    <AppText variant="meta">
-                      No phone number on this contact.
-                    </AppText>
-                  )}
+            {isAdmin && chat ? (
+              <Section title="Admin">
+                {groupQuery.isLoading && !group ? (
+                  <InfoLine>Loading group settings…</InfoLine>
+                ) : null}
+                {groupQuery.isError ? (
+                  <InfoLine>Group settings could not be loaded.</InfoLine>
+                ) : null}
+                {nameDraft !== null ? (
+                  <InlineEditor
+                    value={nameDraft}
+                    onChange={setNameDraft}
+                    onSave={() => void saveSubject()}
+                    onCancel={() => setNameDraft(null)}
+                    placeholder="Group name"
+                    accessibilityLabel="Group name"
+                  />
+                ) : (
+                  <RowList>
+                    <SettingsRow
+                      icon="chat"
+                      label="Group name"
+                      value={group?.subject ?? chat.title}
+                      onPress={() => setNameDraft(group?.subject ?? chat.title)}
+                    />
+                    {descriptionDraft === null ? (
+                      <SettingsRow
+                        icon="edit"
+                        label="Description"
+                        value={group?.description?.trim() || "Add one"}
+                        onPress={() =>
+                          setDescriptionDraft(group?.description ?? "")
+                        }
+                      />
+                    ) : null}
+                    <SettingsSwitchRow
+                      icon="bellOff"
+                      label="Announcement only"
+                      hint="Only admins can send messages"
+                      value={group?.announce === true}
+                      disabled={!group || groupBusy !== null}
+                      onValueChange={(next) =>
+                        toggleGroupSetting("announcement", next)
+                      }
+                    />
+                    <SettingsSwitchRow
+                      icon="lock"
+                      label="Locked group"
+                      hint="Only admins can change name, photo and description"
+                      value={group?.locked === true}
+                      disabled={!group || groupBusy !== null}
+                      onValueChange={(next) => toggleGroupSetting("locked", next)}
+                    />
+                    <SettingsSwitchRow
+                      icon="user"
+                      label="Approve new members"
+                      hint="An admin accepts each join request"
+                      value={group?.approval_required === true}
+                      disabled={!group || groupBusy !== null}
+                      onValueChange={(next) =>
+                        toggleGroupSetting("approval_required", next)
+                      }
+                    />
+                  </RowList>
+                )}
+                {descriptionDraft !== null ? (
+                  <InlineEditor
+                    value={descriptionDraft}
+                    onChange={setDescriptionDraft}
+                    onSave={() => void saveDescription()}
+                    onCancel={() => setDescriptionDraft(null)}
+                    placeholder="What is this group for?"
+                    accessibilityLabel="Group description"
+                    multiline
+                  />
+                ) : null}
+                <View style={styles.adminDanger}>
+                  <RowList>
+                    <SettingsRow
+                      icon="logout"
+                      label="Leave group"
+                      danger
+                      onPress={confirmLeave}
+                    />
+                  </RowList>
                 </View>
-                <Rule />
-              </>
+              </Section>
             ) : null}
 
-            <View style={styles.section}>
-              <AppText variant="label">Source</AppText>
+            {isAdmin ? <Rule /> : null}
+
+            {groupError ? (
+              <Notice tone="danger">{groupError}</Notice>
+            ) : null}
+
+            {!isGroup ? (
+              <Section title="Contact">
+                <InfoLine>{contact?.name ?? chat?.title ?? "—"}</InfoLine>
+                {contact?.phone_number ? (
+                  <InfoLine>{formatPhone(contact.phone_number)}</InfoLine>
+                ) : chat?.title.match(/^\+?\d[\d\s()-]{6,}$/) ? (
+                  <InfoLine>{formatPhone(chat.title)}</InfoLine>
+                ) : (
+                  <InfoLine>No phone number on this contact.</InfoLine>
+                )}
+              </Section>
+            ) : null}
+
+            <Section title="Source">
               <View style={styles.inline}>
                 <Icon
                   name={
@@ -385,102 +756,114 @@ export function DetailsSheet({
                       : colors.ink
                   }
                 />
-                <AppText variant="body">
+                <InfoLine>
                   {source}
                   {account ? ` · ${account.display_name}` : ""}
                   {account && account.status !== "connected"
                     ? ` · ${accountStatus}`
                     : ""}
-                </AppText>
+                </InfoLine>
               </View>
               {account?.last_error ? (
                 <AppText variant="meta" color={colors.danger}>
                   {account.last_error}
                 </AppText>
               ) : null}
-              <TextButton
-                onPress={() => {
-                  onClose();
-                  router.push("/(app)/accounts");
-                }}
-                color={colors.moss}
-              >
-                Manage accounts
-              </TextButton>
-            </View>
+              <RowList>
+                <SettingsRow
+                  icon="server"
+                  label="Manage accounts"
+                  onPress={() => {
+                    onClose();
+                    router.push("/(app)/accounts");
+                  }}
+                />
+              </RowList>
+            </Section>
 
-            <Rule />
-
-            <View style={styles.section}>
-              <AppText variant="label">Vault</AppText>
-              <AppText variant="body">{storageLabel}</AppText>
+            <Section title="Vault">
+              <InfoLine>{storageLabel}</InfoLine>
               {auth.storageMode === "plain" ? (
-                <AppText variant="meta">
+                <InfoLine>
                   Anyone who can read the server files can read these messages.
-                </AppText>
+                </InfoLine>
               ) : null}
               {auth.storageMode === "encrypted" &&
               auth.status === "unlocked" ? (
-                <TextButton
-                  color={colors.ink}
-                  onPress={() => {
-                    onClose();
-                    void auth.lock();
-                    router.replace("/(auth)/unlock");
-                  }}
-                >
-                  Lock now
-                </TextButton>
+                <RowList>
+                  <SettingsRow
+                    icon="lock"
+                    label="Lock now"
+                    danger
+                    onPress={() => {
+                      dialog.show({
+                        title: "Lock the vault now?",
+                        message: "Messages stay unreadable until you unlock again.",
+                        actions: [
+                          { label: "Cancel", cancel: true },
+                          {
+                            label: "Lock",
+                            destructive: true,
+                            onPress: () => {
+                              onClose();
+                              void auth.lock();
+                              router.replace("/(auth)/unlock");
+                            },
+                          },
+                        ],
+                      });
+                    }}
+                  />
+                </RowList>
               ) : null}
-            </View>
+            </Section>
 
-            <Rule />
-
-            <View style={styles.section}>
-              <AppText variant="label">This conversation</AppText>
-              <AppText variant="meta">
+            <Section title="This conversation">
+              <InfoLine>
                 {chat?.last_message_at
                   ? `Last activity ${formatFullTimestamp(chat.last_message_at)}`
                   : "No activity recorded."}
-              </AppText>
-              <AppText variant="meta">
+              </InfoLine>
+              <InfoLine>
                 {chat && chat.unread_count > 0
                   ? `${chat.unread_count} unread`
                   : "No unread messages"}
                 {chat?.muted ? " · muted" : ""}
                 {chat?.archived ? " · archived" : ""}
-              </AppText>
-              {chat && chat.unread_count > 0 ? (
-                <TextButton
-                  onPress={() => {
-                    onMarkRead();
-                    onClose();
-                  }}
-                >
-                  Mark as read
-                </TextButton>
-              ) : null}
-              {onExport ? (
-                <TextButton onPress={onExport} color={colors.moss}>
-                  Export loaded messages
-                </TextButton>
-              ) : null}
-            </View>
+              </InfoLine>
+              <RowList>
+                {chat && chat.unread_count > 0 ? (
+                  <SettingsRow
+                    icon="checks"
+                    label="Mark as read"
+                    onPress={() => {
+                      onMarkRead();
+                      onClose();
+                    }}
+                  />
+                ) : null}
+                {onExport ? (
+                  <SettingsRow
+                    icon="download"
+                    label="Export loaded messages"
+                    onPress={onExport}
+                  />
+                ) : null}
+              </RowList>
+            </Section>
 
-            <Rule />
-
-            <View style={styles.section}>
-              <AppText variant="label">Chat actions</AppText>
-              <View style={styles.inlineWrap}>
-                <TextButton
+            <Section title="Chat actions">
+              <RowList>
+                <SettingsRow
+                  icon="star"
+                  label={local.starred ? "Unstar" : "Star"}
                   onPress={() => {
                     if (chat) toggleStar(chat.id);
                   }}
-                  color={local.starred ? colors.ink : colors.moss}
-                >
-                  {local.starred ? "Unstar" : "Star"}
-                </TextButton>
-                <TextButton
+                />
+                <SettingsRow
+                  icon="pin"
+                  label={pinned ? "Unpin" : "Pin"}
                   onPress={() => {
                     if (!chat) return;
                     setPin(chat.id, !pinned);
@@ -490,112 +873,91 @@ export function DetailsSheet({
                         // Local pin still works if the server is unreachable.
                       });
                   }}
-                  color={pinned ? colors.ink : colors.moss}
-                >
-                  {pinned ? "Unpin" : "Pin"}
-                </TextButton>
-              </View>
+                />
+              </RowList>
               {labelDraft === null ? (
                 <View style={styles.labels}>
-                  <AppText variant="meta">
+                  <InfoLine>
                     {local.labels && local.labels.length > 0
                       ? `Labels: ${local.labels.join(", ")}`
                       : "No labels."}
-                  </AppText>
-                  <TextButton
-                    onPress={() =>
-                      setLabelDraft((local.labels ?? []).join(", "))
-                    }
-                    color={colors.moss}
-                    disabled={!chat}
-                  >
-                    Edit labels
-                  </TextButton>
+                  </InfoLine>
+                  <RowList>
+                    <SettingsRow
+                      icon="edit"
+                      label="Edit labels"
+                      onPress={() =>
+                        setLabelDraft((local.labels ?? []).join(", "))
+                      }
+                    />
+                  </RowList>
                 </View>
               ) : (
-                <View style={styles.labels}>
-                  <TextInput
-                    value={labelDraft}
-                    onChangeText={setLabelDraft}
-                    placeholder="work, family, beta"
-                    placeholderTextColor={colors.moss}
-                    accessibilityLabel="Labels, comma separated"
-                    selectionColor={colors.signal}
-                    style={styles.labelInput}
-                  />
-                  <View style={styles.inlineWrap}>
-                    <TextButton
-                      onPress={() => {
-                        if (chat) {
-                          setLabels(
-                            chat.id,
-                            labelDraft
-                              .split(",")
-                              .map((label) => label.trim())
-                              .filter(Boolean),
-                          );
-                        }
-                        setLabelDraft(null);
-                      }}
-                    >
-                      Save labels
-                    </TextButton>
-                    <TextButton
-                      onPress={() => setLabelDraft(null)}
-                      color={colors.moss}
-                    >
-                      Cancel
-                    </TextButton>
-                  </View>
-                </View>
+                <InlineEditor
+                  value={labelDraft}
+                  onChange={setLabelDraft}
+                  placeholder="work, family, beta"
+                  accessibilityLabel="Labels, comma separated"
+                  onSave={() => {
+                    if (chat) {
+                      setLabels(
+                        chat.id,
+                        labelDraft
+                          .split(",")
+                          .map((label) => label.trim())
+                          .filter(Boolean),
+                      );
+                    }
+                    setLabelDraft(null);
+                  }}
+                  onCancel={() => setLabelDraft(null)}
+                />
               )}
-            </View>
+            </Section>
 
             {chat ? (
-              <View style={styles.section}>
-                <AppText variant="label">Wallpaper for this chat</AppText>
-                <AppText variant="meta">
+              <Section title="Wallpaper">
+                <InfoLine>
                   {local.wallpaper
                     ? "This chat uses its own image."
                     : "Using the default wallpaper."}
-                </AppText>
-                <View style={styles.inlineWrap}>
-                  <TextButton
+                </InfoLine>
+                <RowList>
+                  <SettingsRow
+                    icon="image"
+                    label={local.wallpaper ? "Change image" : "Choose image"}
                     onPress={() => void pickWallpaper()}
-                    disabled={wallpaperBusy}
-                    color={colors.moss}
-                  >
-                    {local.wallpaper ? "Change image" : "Choose image"}
-                  </TextButton>
+                  />
                   {local.wallpaper ? (
-                    <TextButton
+                    <SettingsRow
+                      icon="close"
+                      label="Use default"
                       onPress={() =>
                         void clearChatWallpaper(chat.id, local.wallpaper ?? null)
                       }
-                      color={colors.moss}
-                    >
-                      Use default
-                    </TextButton>
+                    />
                   ) : null}
-                </View>
+                </RowList>
                 {wallpaperError ? (
                   <AppText variant="meta" color={colors.danger}>
                     {wallpaperError}
                   </AppText>
                 ) : null}
-              </View>
+              </Section>
             ) : null}
 
-            <Rule />
-            <TextButton
-              color={colors.moss}
-              onPress={() => {
-                onClose();
-                router.push("/(app)/settings");
-              }}
-            >
-              Settings
-            </TextButton>
+            <Section title="Settings">
+              <RowList>
+                <SettingsRow
+                  icon="settings"
+                  label="Open settings"
+                  onPress={() => {
+                    onClose();
+                    router.push("/(app)/settings");
+                  }}
+                />
+              </RowList>
+            </Section>
           </>
         )}
 
@@ -613,9 +975,9 @@ export function DetailsSheet({
 
 const styles = StyleSheet.create({
   content: { gap: 16 },
-  topBar: { flexDirection: "row", alignItems: "center" },
+  topBar: { flexDirection: "row", alignItems: "center", gap: 4 },
+  headerTitle: { flex: 1 },
   identity: { alignItems: "center", gap: 4, paddingTop: 2 },
-  identityName: { textAlign: "center" },
   identityMeta: { textAlign: "center" },
   actions: {
     flexDirection: "row",
@@ -657,6 +1019,7 @@ const styles = StyleSheet.create({
     minHeight: 52,
   },
   memberBody: { flex: 1, minWidth: 0, gap: 1 },
+  memberMenu: { paddingLeft: 56 },
   adminBadge: {
     paddingHorizontal: 8,
     paddingVertical: 3,
@@ -664,6 +1027,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.highlight,
   },
   section: { gap: 5 },
+  adminDanger: { paddingTop: 6 },
   inline: { flexDirection: "row", alignItems: "center", gap: 7 },
   inlineWrap: {
     flexDirection: "row",
@@ -672,7 +1036,8 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
   },
   labels: { gap: 4 },
-  labelInput: {
+  editor: { gap: 4 },
+  field: {
     minHeight: 40,
     borderBottomWidth: 1,
     borderBottomColor: colors.edge,
@@ -680,4 +1045,5 @@ const styles = StyleSheet.create({
     fontSize: 15,
     paddingVertical: 8,
   },
+  fieldMultiline: { minHeight: 72, textAlignVertical: "top" },
 });

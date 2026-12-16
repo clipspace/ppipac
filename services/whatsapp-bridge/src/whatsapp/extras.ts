@@ -263,6 +263,9 @@ export function groupEvent(
     ...(group.owner !== undefined ? { owner_remote_id: group.owner } : {}),
     ...(group.announce !== undefined ? { announce: group.announce } : {}),
     ...(group.restrict !== undefined ? { restrict: group.restrict } : {}),
+    ...(group.joinApprovalMode !== undefined
+      ? { approval_required: group.joinApprovalMode }
+      : {}),
     ...(group.isCommunity !== undefined
       ? { is_community: group.isCommunity }
       : {}),

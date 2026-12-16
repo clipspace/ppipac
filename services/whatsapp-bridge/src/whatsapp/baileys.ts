@@ -59,8 +59,13 @@ import type {
   ContactEventData,
   DeleteRequest,
   EditRequest,
+  GroupDescriptionRequest,
   GroupEventData,
+  GroupLeaveRequest,
   GroupParticipantData,
+  GroupParticipantsRequest,
+  GroupSettingsRequest,
+  GroupSubjectRequest,
   MediaRef,
   MessageEventData,
   MuteRequest,
@@ -836,6 +841,89 @@ class BaileysSession implements WhatsAppSession {
     await sock.chatModify(
       { mute: muteEndTimestamp(request.muted, request.seconds, Date.now()) },
       request.chat_id,
+    );
+  }
+
+  /* ----------------------------------------------------------------------- */
+  /* Group administration                                                    */
+  /* ----------------------------------------------------------------------- */
+
+  async groupMetadata(groupId: string): Promise<GroupEventData> {
+    return this.groupMetadataPayload(groupId);
+  }
+
+  async updateGroupSubject(
+    request: GroupSubjectRequest,
+  ): Promise<GroupEventData> {
+    const sock = this.requireSocket();
+    await sock.groupUpdateSubject(request.group_id, request.subject);
+    return this.groupMetadataPayload(request.group_id);
+  }
+
+  async updateGroupDescription(
+    request: GroupDescriptionRequest,
+  ): Promise<GroupEventData> {
+    const sock = this.requireSocket();
+    await sock.groupUpdateDescription(request.group_id, request.description);
+    return this.groupMetadataPayload(request.group_id);
+  }
+
+  async updateGroupParticipants(
+    request: GroupParticipantsRequest,
+  ): Promise<GroupEventData> {
+    const sock = this.requireSocket();
+    const participants = request.participants.map(groupParticipantJid);
+    const results = await sock.groupParticipantsUpdate(
+      request.group_id,
+      participants,
+      request.action,
+    );
+    const failed = results.filter((result) => result.status !== "200");
+    if (failed.length > 0) {
+      throw new BadRequestError(
+        `WhatsApp rejected the ${request.action} for ${failed.length} participant(s): ` +
+          failed
+            .map((result) => `${result.jid} (${result.status})`)
+            .join(", "),
+      );
+    }
+    return this.groupMetadataPayload(request.group_id);
+  }
+
+  async updateGroupSettings(
+    request: GroupSettingsRequest,
+  ): Promise<GroupEventData> {
+    const sock = this.requireSocket();
+    if (request.announcement !== undefined) {
+      await sock.groupSettingUpdate(
+        request.group_id,
+        request.announcement ? "announcement" : "not_announcement",
+      );
+    }
+    if (request.locked !== undefined) {
+      await sock.groupSettingUpdate(
+        request.group_id,
+        request.locked ? "locked" : "unlocked",
+      );
+    }
+    if (request.approval_required !== undefined) {
+      await sock.groupJoinApprovalMode(
+        request.group_id,
+        request.approval_required ? "on" : "off",
+      );
+    }
+    return this.groupMetadataPayload(request.group_id);
+  }
+
+  async leaveGroup(request: GroupLeaveRequest): Promise<void> {
+    await this.requireSocket().groupLeave(request.group_id);
+  }
+
+  /** Fetch metadata and shape it like the group events the server stores. */
+  private async groupMetadataPayload(jid: string): Promise<GroupEventData> {
+    const group = await this.requireSocket().groupMetadata(jid);
+    return this.withKnownParticipantNames(
+      groupEvent(group, this.chatTitles.get(jid)),
     );
   }
 
@@ -3648,4 +3736,20 @@ export function normalizeJid(jid: string): string {
 
 export function isGroupJid(jid: string): boolean {
   return isJidGroup(jid) === true;
+}
+
+/**
+ * Baileys wants a JID. The app may send one (`…@s.whatsapp.net`) or a plain
+ * phone number typed by a person, so a bare number becomes the personal JID.
+ */
+function groupParticipantJid(raw: string): string {
+  const value = raw.trim();
+  if (value.includes("@")) return value;
+  const digits = value.replace(/\D/g, "");
+  if (digits.length < 8 || digits.length > 15) {
+    throw new BadRequestError(
+      "participant must be a WhatsApp JID or a full international phone number",
+    );
+  }
+  return `${digits}@s.whatsapp.net`;
 }

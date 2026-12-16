@@ -39,6 +39,12 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
    reply, stacking, group icon) and the 0.6.14 Instagram WebView login and
    Discord hCaptcha sheet are reviewed and unit-tested only; nobody has run
    them on a phone yet.
+7. **Device-check group administration and the chat keyboard gap.** The bridge
+   routes, the server authorisation and the sheet helpers are unit-tested, but
+   promoting/removing a member, the announce/locked/approval toggles and
+   leaving a group still need one pass on a real group. The composer-to-keyboard
+   gap fix (`chatKeyboardPadding`, one inset owner in the chat screen) is
+   likewise only verified by unit tests — it needs an actual IME.
 
 ## Deployment notes
 

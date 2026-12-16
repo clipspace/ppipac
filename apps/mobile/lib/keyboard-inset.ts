@@ -23,6 +23,39 @@
 /** Largest correction the screen measurement may add to the event value. */
 export const SYSTEM_BAR_BAND = 96;
 
+/**
+ * Bottom padding a chat column needs so the composer sits exactly on the IME.
+ *
+ * This is the single owner of the keyboard offset in the chat screen: the
+ * column is padded by it and nothing else (no `KeyboardAvoidingView`, no OS
+ * resize assumption), so the two can never be added on top of each other.
+ *
+ * `bottomInset` is only subtracted when the container already stops above the
+ * bottom safe area (`Screen` with a bottom edge). The default chat screen runs
+ * to the bottom of the screen, and the covered height includes the system bar
+ * band, so the whole value is the right padding there.
+ */
+export function chatKeyboardPadding(input: {
+  /** Covered height from `useKeyboardCoveredInset`; 0 when hidden. */
+  coveredHeight: number;
+  /** Bottom safe-area inset the container may already exclude. */
+  bottomInset?: number;
+  /**
+   * True when the parent already ends above the bottom safe area (e.g. a
+   * `Screen` with `edges` including `bottom`).
+   */
+  containerExcludesBottomInset?: boolean;
+}): number {
+  const covered = Number.isFinite(input.coveredHeight)
+    ? Math.max(0, input.coveredHeight)
+    : 0;
+  if (covered === 0) return 0;
+  const alreadyExcluded = input.containerExcludesBottomInset === true
+    ? Math.max(0, input.bottomInset ?? 0)
+    : 0;
+  return Math.round(Math.max(0, covered - alreadyExcluded));
+}
+
 export function keyboardCoveredHeight(input: {
   /** `endCoordinates.height`, in points. */
   height: number;

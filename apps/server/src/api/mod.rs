@@ -36,8 +36,8 @@ use uuid::Uuid;
 use crate::auth::{self, ValidSession};
 use crate::bridge::{
     AccountLoginCaptcha, AccountLoginQrStartRequest, AccountLoginStartRequest,
-    AccountLoginVerifyRequest, AccountSendRequest, AccountStartRequest, BridgeMedia, BridgeStatus,
-    SendMessageRequest,
+    AccountLoginVerifyRequest, AccountSendRequest, AccountStartRequest, BridgeGroupMetadata,
+    BridgeMedia, BridgeStatus, SendMessageRequest,
 };
 use crate::crypto;
 use crate::db::{BridgeAccountUpdate, NewReminder, NewScheduled};
@@ -148,6 +148,21 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/chats/{id}/typing", post(chat_typing))
         .route("/chats/{id}/polls", post(create_chat_poll))
         .route("/chats/{id}/participants", get(list_chat_participants))
+        .route("/chats/{id}/group", get(get_chat_group))
+        .route("/chats/{id}/group/subject", post(update_chat_group_subject))
+        .route(
+            "/chats/{id}/group/description",
+            post(update_chat_group_description),
+        )
+        .route(
+            "/chats/{id}/group/participants",
+            post(update_chat_group_participants),
+        )
+        .route(
+            "/chats/{id}/group/settings",
+            post(update_chat_group_settings),
+        )
+        .route("/chats/{id}/group/leave", post(leave_chat_group))
         .route("/chats/{id}/export", get(export_chat))
         .route("/export", get(export_account))
         .route(
@@ -4048,6 +4063,337 @@ async fn list_chat_participants(
     let chat = load_chat(&storage, id).await?;
     let participants = storage.list_chat_participants(chat.id).await?;
     Ok(Json(json!({ "participants": participants })))
+}
+
+/* ------------------------------------------------------------------------- */
+/* Group administration                                                      */
+/* ------------------------------------------------------------------------- */
+
+/// Digits of a network id, so a JID and a phone number compare equal.
+fn network_digits(raw: &str) -> String {
+    raw.chars().filter(char::is_ascii_digit).collect()
+}
+
+/// Every spelling of the signed-in account in a group: the personal JID and
+/// the bare number. LIDs cannot be resolved here, so they stay unmatched.
+fn group_self_ids(phone_number: Option<&str>) -> Vec<String> {
+    let digits = phone_number.map(network_digits).unwrap_or_default();
+    if digits.is_empty() {
+        return Vec::new();
+    }
+    vec![format!("{digits}@s.whatsapp.net"), digits]
+}
+
+fn participant_is_self(participant: &ChatParticipant, self_ids: &[String]) -> bool {
+    let id_digits = network_digits(
+        participant
+            .id
+            .split('@')
+            .next()
+            .unwrap_or(participant.id.as_str()),
+    );
+    let phone_digits = participant.phone_number.as_deref().map(network_digits);
+    self_ids.iter().any(|candidate| {
+        candidate == &participant.id
+            || candidate == &id_digits
+            || phone_digits.as_deref() == Some(candidate.as_str())
+    })
+}
+
+/// The caller's role in the group, exactly as stored from bridge metadata.
+fn group_viewer_role(participants: &[ChatParticipant], self_ids: &[String]) -> Option<String> {
+    participants
+        .iter()
+        .find(|participant| participant_is_self(participant, self_ids))
+        .and_then(|participant| participant.admin.clone())
+}
+
+fn is_group_admin(role: Option<&str>) -> bool {
+    matches!(role, Some("admin" | "superadmin"))
+}
+
+/// Load a group chat and prove the caller is an admin of it.
+///
+/// The server never trusts a client flag: the role comes from the participant
+/// row the bridge stored. A member whose own network id cannot be matched (a
+/// LID-only group, no connected session) fails closed instead of guessing.
+async fn require_group_admin(
+    state: &AppState,
+    user_id: Uuid,
+    storage: &UserStorage,
+    id: Uuid,
+) -> Result<(Chat, String, String), AppError> {
+    let chat = load_chat(storage, id).await?;
+    if chat.kind != ChatKind::Group {
+        return Err(AppError::bad_request("this chat is not a group"));
+    }
+    // Only the legacy WhatsApp session exposes group admin calls; account
+    // bridges (Telegram, Discord) have no group model yet.
+    if chat.source != Source::Whatsapp || chat.account_id.is_some() {
+        return Err(AppError::unsupported_capability(
+            "group administration is not available for this chat",
+        ));
+    }
+    let Some(remote_id) = chat.remote_id.clone() else {
+        return Err(AppError::unsupported_capability(
+            "this group has no network id",
+        ));
+    };
+    let phone_number = current_whatsapp_status(state, user_id).await?.phone_number;
+    let self_ids = group_self_ids(phone_number.as_deref());
+    let participants = storage.list_chat_participants(chat.id).await?;
+    let role = group_viewer_role(&participants, &self_ids);
+    if !is_group_admin(role.as_deref()) {
+        return Err(AppError::forbidden(
+            "only a group admin can change this group",
+        ));
+    }
+    Ok((chat, remote_id, role.unwrap_or_default()))
+}
+
+/// Store what the bridge answered and tell every client about it.
+async fn finish_group_action(
+    state: &AppState,
+    storage: &UserStorage,
+    user_id: Uuid,
+    chat: Chat,
+    metadata: BridgeGroupMetadata,
+) -> Result<Json<Value>, AppError> {
+    let mut chat = chat;
+    if let Some(subject) = metadata
+        .subject
+        .as_deref()
+        .map(str::trim)
+        .filter(|subject| !subject.is_empty())
+    {
+        if chat.title != subject {
+            chat = storage
+                .update_chat_meta(chat.id, Some(subject), None, None, None, None, None, None)
+                .await?;
+        }
+    }
+    // A metadata answer always carries the full member list; a settings answer
+    // that omitted it must not wipe the stored rows.
+    let stored_participants = if metadata.participants.is_empty() {
+        storage.list_chat_participants(chat.id).await?
+    } else {
+        let participants: Vec<ChatParticipant> = metadata
+            .participants
+            .iter()
+            .filter(|participant| !participant.remote_id.is_empty())
+            .map(|participant| ChatParticipant {
+                id: participant.remote_id.clone(),
+                name: participant
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned),
+                phone_number: participant.phone_number.clone(),
+                admin: participant
+                    .admin
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|admin| !admin.is_empty())
+                    .map(str::to_owned),
+            })
+            .collect();
+        storage
+            .replace_chat_participants(chat.id, &participants)
+            .await?;
+        storage.list_chat_participants(chat.id).await?
+    };
+    state.ws.broadcast(
+        user_id,
+        json!({
+            "type": "chat.participants",
+            "data": { "chat_id": chat.id, "participants": stored_participants },
+        }),
+    );
+    let dto = broadcast_chat(state, storage, user_id, chat).await?;
+    Ok(Json(json!({
+        "chat": dto,
+        "group": {
+            "remote_id": metadata.remote_id,
+            "subject": metadata.subject,
+            "description": metadata.description,
+            "announce": metadata.announce,
+            "locked": metadata.restrict,
+            "approval_required": metadata.approval_required,
+            "participants": stored_participants,
+        }
+    })))
+}
+
+async fn get_chat_group(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let (chat, remote_id, role) =
+        require_group_admin(&state, session.user.id, &storage, id).await?;
+    let metadata = state
+        .bridge
+        .group_metadata(session.user.id, &remote_id)
+        .await?;
+    let participants = storage.list_chat_participants(chat.id).await?;
+    Ok(Json(json!({
+        "chat_id": chat.id,
+        "remote_id": metadata.remote_id,
+        "subject": metadata.subject,
+        "description": metadata.description,
+        "announce": metadata.announce,
+        "locked": metadata.restrict,
+        "approval_required": metadata.approval_required,
+        "viewer_admin": role,
+        "participants": participants,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct GroupSubjectInput {
+    subject: String,
+}
+
+async fn update_chat_group_subject(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<GroupSubjectInput>,
+) -> Result<Json<Value>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let (chat, remote_id, _) = require_group_admin(&state, session.user.id, &storage, id).await?;
+    let subject = input.subject.trim();
+    if subject.is_empty() || subject.chars().count() > 100 {
+        return Err(AppError::bad_request("group name must be 1-100 characters"));
+    }
+    let metadata = state
+        .bridge
+        .update_group_subject(session.user.id, &remote_id, subject)
+        .await?;
+    finish_group_action(&state, &storage, session.user.id, chat, metadata).await
+}
+
+#[derive(Debug, Deserialize)]
+struct GroupDescriptionInput {
+    description: String,
+}
+
+async fn update_chat_group_description(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<GroupDescriptionInput>,
+) -> Result<Json<Value>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let (chat, remote_id, _) = require_group_admin(&state, session.user.id, &storage, id).await?;
+    if input.description.chars().count() > 2_048 {
+        return Err(AppError::bad_request(
+            "group description must be at most 2048 characters",
+        ));
+    }
+    let metadata = state
+        .bridge
+        .update_group_description(session.user.id, &remote_id, input.description.trim())
+        .await?;
+    finish_group_action(&state, &storage, session.user.id, chat, metadata).await
+}
+
+#[derive(Debug, Deserialize)]
+struct GroupParticipantsInput {
+    action: String,
+    participants: Vec<String>,
+}
+
+async fn update_chat_group_participants(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<GroupParticipantsInput>,
+) -> Result<Json<Value>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let (chat, remote_id, _) = require_group_admin(&state, session.user.id, &storage, id).await?;
+    if !matches!(
+        input.action.as_str(),
+        "add" | "remove" | "promote" | "demote"
+    ) {
+        return Err(AppError::bad_request(
+            "action must be add, remove, promote or demote",
+        ));
+    }
+    if input.participants.is_empty() || input.participants.len() > 100 {
+        return Err(AppError::bad_request(
+            "participants must name 1-100 members",
+        ));
+    }
+    if input
+        .participants
+        .iter()
+        .any(|participant| participant.trim().is_empty() || participant.chars().count() > 256)
+    {
+        return Err(AppError::bad_request("invalid participant id"));
+    }
+    let metadata = state
+        .bridge
+        .update_group_participants(
+            session.user.id,
+            &remote_id,
+            &input.participants,
+            &input.action,
+        )
+        .await?;
+    finish_group_action(&state, &storage, session.user.id, chat, metadata).await
+}
+
+#[derive(Debug, Deserialize)]
+struct GroupSettingsInput {
+    #[serde(default)]
+    announcement: Option<bool>,
+    #[serde(default)]
+    locked: Option<bool>,
+    #[serde(default)]
+    approval_required: Option<bool>,
+}
+
+async fn update_chat_group_settings(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<GroupSettingsInput>,
+) -> Result<Json<Value>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let (chat, remote_id, _) = require_group_admin(&state, session.user.id, &storage, id).await?;
+    if input.announcement.is_none() && input.locked.is_none() && input.approval_required.is_none() {
+        return Err(AppError::bad_request(
+            "at least one group setting is required",
+        ));
+    }
+    let metadata = state
+        .bridge
+        .update_group_settings(
+            session.user.id,
+            &remote_id,
+            input.announcement,
+            input.locked,
+            input.approval_required,
+        )
+        .await?;
+    finish_group_action(&state, &storage, session.user.id, chat, metadata).await
+}
+
+async fn leave_chat_group(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let (chat, remote_id, _) = require_group_admin(&state, session.user.id, &storage, id).await?;
+    state
+        .bridge
+        .leave_group(session.user.id, &remote_id)
+        .await?;
+    Ok(Json(json!({ "ok": true, "chat_id": chat.id })))
 }
 
 async fn create_chat_poll(
@@ -9374,6 +9720,72 @@ mod tests {
         (format!("http://{addr}"), captured)
     }
 
+    /// Fake WhatsApp bridge for group admin calls. It answers every group route
+    /// with metadata that includes the member the caller acts on, and records
+    /// the bodies so the test can assert on the exact request.
+    async fn mock_bridge_capturing_groups() -> (String, Arc<std::sync::Mutex<Vec<(String, Value)>>>)
+    {
+        let captured: Arc<std::sync::Mutex<Vec<(String, Value)>>> = Arc::new(Default::default());
+        let mut app = Router::new();
+        for path in [
+            "/sessions/{user}/groups/subject",
+            "/sessions/{user}/groups/description",
+            "/sessions/{user}/groups/participants",
+            "/sessions/{user}/groups/settings",
+            "/sessions/{user}/groups/leave",
+        ] {
+            let sink = Arc::clone(&captured);
+            let route = path.to_owned();
+            app = app.route(
+                path,
+                post(move |Json(body): Json<Value>| {
+                    let sink = Arc::clone(&sink);
+                    let route = route.clone();
+                    async move {
+                        sink.lock()
+                            .expect("capture lock")
+                            .push((route.clone(), body.clone()));
+                        if route.ends_with("/leave") {
+                            return Json(json!({"status": "ok"}));
+                        }
+                        let subject = body["subject"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| "Team".to_owned());
+                        Json(json!({
+                            "remote_id": body["group_id"],
+                            "subject": subject,
+                            "description": body["description"].as_str().unwrap_or(""),
+                            "announce": false,
+                            "restrict": false,
+                            "approval_required": false,
+                            "participants": [
+                                {
+                                    "remote_id": "1555000421@s.whatsapp.net",
+                                    "name": "Nora",
+                                    "admin": "admin"
+                                },
+                                {
+                                    "remote_id": "1555000422@s.whatsapp.net",
+                                    "name": "Ben",
+                                    "admin": null
+                                }
+                            ]
+                        }))
+                    }
+                }),
+            );
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), captured)
+    }
+
     /// Counting stand-in for ntfy: every POST is one notification.
     async fn mock_ntfy(hits: Arc<std::sync::atomic::AtomicUsize>) -> String {
         let app = Router::new().route(
@@ -10768,6 +11180,198 @@ mod tests {
 
         // Neither call sent a read receipt to the bridge.
         assert!(captured.lock().expect("capture").is_empty());
+    }
+
+    /// Group admin calls are authorised from the stored participant row: the
+    /// client cannot claim a role, and a demoted admin is refused at once.
+    #[tokio::test]
+    async fn group_admin_routes_authorise_from_the_stored_participant_row() {
+        let (bridge_url, captured) = mock_bridge_capturing_groups().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "groupadmin").await;
+        server
+            .state
+            .db
+            .upsert_whatsapp_status(
+                user.id,
+                WhatsAppConnectionState::Connected,
+                Some("+1555000421"),
+                None,
+                0,
+            )
+            .await
+            .expect("whatsapp status");
+
+        let chat_remote = "120363-groupadmin@g.us";
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-groupadmin-chat",
+                json!({"remote_id": chat_remote, "title": "Team", "kind": "group"}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "group",
+                user.id,
+                "evt-groupadmin-members",
+                json!({
+                    "remote_id": chat_remote,
+                    "subject": "Team",
+                    "participants": [
+                        {"remote_id": "1555000421@s.whatsapp.net", "name": "Nora",
+                         "admin": "admin"},
+                        {"remote_id": "1555000422@s.whatsapp.net", "name": "Ben",
+                         "admin": null}
+                    ]
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .get_chat_by_remote_id_scoped(chat_remote, None)
+            .await
+            .expect("chat lookup")
+            .expect("chat");
+
+        // An admin may rename the group and the answer is stored locally.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/group/subject", chat.id),
+                &json!({"subject": "Renamed"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["chat"]["title"], "Renamed");
+        assert_eq!(
+            storage
+                .get_chat(chat.id)
+                .await
+                .expect("chat")
+                .expect("some")
+                .title,
+            "Renamed"
+        );
+        let sent = captured.lock().expect("capture lock").clone();
+        assert_eq!(sent.len(), 1, "one bridge call expected: {sent:?}");
+        assert_eq!(sent[0].0, "/sessions/{user}/groups/subject");
+        assert_eq!(sent[0].1["group_id"], chat_remote);
+        assert_eq!(sent[0].1["subject"], "Renamed");
+
+        // Promote/demote and settings pass the operation through.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/group/participants", chat.id),
+                &json!({
+                    "action": "promote",
+                    "participants": ["1555000422@s.whatsapp.net"]
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/group/settings", chat.id),
+                &json!({"announcement": true, "locked": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let sent = captured.lock().expect("capture lock").clone();
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert_eq!(sent[1].1["action"], "promote");
+        assert_eq!(sent[1].1["participants"][0], "1555000422@s.whatsapp.net");
+        assert_eq!(sent[2].1["announcement"], true);
+        assert_eq!(sent[2].1["locked"], true);
+
+        // A malformed body never reaches the bridge.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/group/settings", chat.id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(captured.lock().expect("capture lock").len(), 3);
+
+        // Demote the caller on the network side; the next call is a 403.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "group",
+                user.id,
+                "evt-groupadmin-demoted",
+                json!({
+                    "remote_id": chat_remote,
+                    "subject": "Renamed",
+                    "participants": [
+                        {"remote_id": "1555000421@s.whatsapp.net", "name": "Nora",
+                         "admin": null},
+                        {"remote_id": "1555000422@s.whatsapp.net", "name": "Ben",
+                         "admin": "admin"}
+                    ]
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/group/leave", chat.id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"]["code"], "forbidden");
+        assert_eq!(
+            captured.lock().expect("capture lock").len(),
+            3,
+            "a refused call must not reach the bridge"
+        );
+
+        // A superadmin keeps the right even when the row spells it that way.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "group",
+                user.id,
+                "evt-groupadmin-super",
+                json!({
+                    "remote_id": chat_remote,
+                    "subject": "Renamed",
+                    "participants": [
+                        {"remote_id": "1555000421@s.whatsapp.net", "name": "Nora",
+                         "admin": "superadmin"}
+                    ]
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/group/leave", chat.id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
     }
 
     /// Reading in ppipac only acknowledges `WhatsApp` when the user opted in;
