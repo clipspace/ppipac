@@ -126,6 +126,17 @@ export interface PollTotal {
   count: number;
 }
 
+/**
+ * One person's visible ballot on a native poll. Only non-anonymous polls carry
+ * these; `name` is resolved by the server and may be missing for a voter the
+ * chat knows nothing about.
+ */
+export interface PollVoter {
+  id: string;
+  name?: string | null;
+  options: string[];
+}
+
 export interface Poll {
   id: string;
   question: string;
@@ -145,6 +156,11 @@ export interface Poll {
    */
   counts_partial?: boolean;
   votes: PollVote[];
+  /**
+   * Who voted for what on a native, non-anonymous poll, as far as the bridge
+   * could see. Empty on anonymous polls: WhatsApp never sends those names.
+   */
+  voters?: PollVoter[];
   totals: PollTotal[];
 }
 

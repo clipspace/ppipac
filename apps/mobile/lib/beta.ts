@@ -27,6 +27,7 @@ import type {
   PollOption,
   PollTotal,
   PollVote,
+  PollVoter,
   Source,
   SourceInfo,
   SourceMeta,
@@ -1006,6 +1007,37 @@ function normalizeVotes(input: unknown): PollVote[] {
   });
 }
 
+function normalizeVoters(input: unknown, options: PollOption[]): PollVoter[] {
+  if (!Array.isArray(input)) return [];
+  const valid = new Set(options.map((option) => option.id));
+  return input.flatMap((voter) => {
+    if (!voter || typeof voter !== "object") return [];
+    const record = voter as Record<string, unknown>;
+    const id =
+      stringOrNull(record.id) ??
+      stringOrNull(record.voter_id) ??
+      stringOrNull(record.voterId);
+    if (!id) return [];
+    const selected = Array.isArray(record.options)
+      ? record.options.filter(
+          (option): option is string =>
+            typeof option === "string" && valid.has(option),
+        )
+      : [];
+    return [
+      {
+        id,
+        name:
+          stringOrNull(record.name) ??
+          stringOrNull(record.voter_name) ??
+          stringOrNull(record.voterName) ??
+          undefined,
+        options: selected,
+      },
+    ];
+  });
+}
+
 function normalizeTotals(input: unknown, options: PollOption[]): PollTotal[] {
   if (Array.isArray(input)) {
     const totals = input.flatMap((entry) => {
@@ -1044,6 +1076,7 @@ export function normalizePoll(input: unknown): Poll | null {
     native: Boolean(record.native),
     counts_partial: record.counts_partial === true,
     votes,
+    voters: normalizeVoters(record.voters, options),
     totals: normalizeTotals(record.totals, options),
   };
 }
@@ -1304,14 +1337,27 @@ export function pollVoteCount(poll: Poll): number {
 /**
  * Fold a `poll_update` into the poll on screen.
  *
- * The network's update is anonymous: it reports every option's total but never
- * this instance's own ballot. Replacing the poll outright would erase "your
- * vote"; recomputing the tally from the ballot would erase everyone else's. So
- * the incoming body wins and the local ballot is kept.
+ * The network's update reports every option's total and, on a poll that shows
+ * voters, who selected what. It never carries this instance's own ballot:
+ * replacing the poll outright would erase "your vote"; recomputing the tally
+ * from the ballot would erase everyone else's. So the incoming body wins and
+ * the local ballot is kept.
  */
 export function mergePollUpdate(current: Poll, incoming: Poll): Poll {
   if (!current.native || !incoming.native) return incoming;
-  return { ...incoming, votes: current.votes };
+  // An update from a bridge that does not report identities must not wipe the
+  // voters already on screen; a poll that hides them always keeps none.
+  const incomingVoters = incoming.voters ?? [];
+  const keepVoters =
+    !incoming.anonymous &&
+    incomingVoters.length === 0 &&
+    (current.voters?.length ?? 0) > 0 &&
+    incoming.totals.some((total) => total.count > 0);
+  return {
+    ...incoming,
+    votes: current.votes,
+    voters: keepVoters ? (current.voters ?? []) : incomingVoters,
+  };
 }
 
 export function pollPercent(count: number, total: number): number {
@@ -1432,9 +1478,32 @@ export function applyPollVote(
   return { ...poll, votes, totals: pollTotals({ ...poll, votes }) };
 }
 
-export function votersForOption(poll: Poll, optionId: string): PollVote[] {
+/**
+ * The people a poll shows as having picked one option.
+ *
+ * A native poll now carries `voters` (only when WhatsApp does not hide them);
+ * a local poll, or a server that predates the field, keeps identities on
+ * `votes` instead. An anonymous poll always answers with nobody: the counts
+ * stay, the names do not.
+ */
+export function votersForOption(poll: Poll, optionId: string): PollVoter[] {
   if (poll.anonymous) return [];
-  return poll.votes.filter((vote) => vote.option_id === optionId && vote.voter_name);
+  const voters = poll.voters ?? [];
+  if (voters.length > 0) {
+    return voters.filter((voter) => voter.options.includes(optionId));
+  }
+  const fromVotes = new Map<string, PollVoter>();
+  for (const vote of poll.votes) {
+    if (vote.option_id !== optionId || !vote.voter_name) continue;
+    const entry = fromVotes.get(vote.voter_id) ?? {
+      id: vote.voter_id,
+      name: vote.voter_name,
+      options: [],
+    };
+    entry.options.push(optionId);
+    fromVotes.set(vote.voter_id, entry);
+  }
+  return [...fromVotes.values()];
 }
 
 export function pollExpiryLabel(poll: Poll, now = Date.now()): string {

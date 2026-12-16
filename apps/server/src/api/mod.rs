@@ -48,8 +48,8 @@ use crate::models::{
     now, AccountStatus, BridgeAccount, Capabilities, Chat, ChatKind, ChatParticipant,
     ChatWithLastMessage, Contact, DeliveryStatus, Direction, InstanceSettings, Media, MediaKind,
     MediaRef, Message, MessageKind, NewChat, NewContact, NewMedia, NewMessage, NewPoll, Poll,
-    PollOption, Reminder, ScheduledMessage, ScheduledStatus, Source, StorageMode, User, UserRole,
-    Vault, WhatsAppConnectionState, WhatsAppStatus,
+    PollOption, PollVoter, Reminder, ScheduledMessage, ScheduledStatus, Source, StorageMode, User,
+    UserRole, Vault, WhatsAppConnectionState, WhatsAppStatus,
 };
 use crate::rules::{self, ActionSet, ConditionSet, Rule, RuleDraft, RulePatch, RuleRun};
 use crate::search::{SearchDocument, SearchFilters};
@@ -581,6 +581,7 @@ fn build_poll(draft: NewPoll, native: bool) -> Poll {
         // WhatsApp emits every later ballot to this connected device.
         counts_partial: false,
         votes: Vec::new(),
+        voters: Vec::new(),
         totals: Vec::new(),
     };
     poll.recompute_totals();
@@ -7322,9 +7323,11 @@ async fn handle_bridge_message(
                 && incoming.native
                 && stored.id == incoming.id
                 && (stored.totals != incoming.totals
+                    || stored.voters != incoming.voters
                     || stored.counts_partial != incoming.counts_partial)
             {
-                let merged = merge_native_poll(Some(stored), incoming.clone());
+                let mut merged = merge_native_poll(Some(stored), incoming.clone());
+                resolve_poll_voter_names(storage, chat.id, &mut merged).await?;
                 let updated = storage.set_poll(existing.id, &merged).await?;
                 if let Some(poll) = updated.poll.clone() {
                     broadcast_message(state, user_id, "message.updated", &updated);
@@ -7786,7 +7789,8 @@ async fn handle_poll_event(
             event.message_remote_id
         ))
     })?;
-    let poll = merge_native_poll(message.poll.as_ref(), event.poll);
+    let mut poll = merge_native_poll(message.poll.as_ref(), event.poll);
+    resolve_poll_voter_names(storage, message.chat_id, &mut poll).await?;
     let message = storage.set_poll(message.id, &poll).await?;
     let poll = message
         .poll
@@ -7803,15 +7807,110 @@ async fn handle_poll_event(
 /// ballots and reports totals only, so the incoming payload never carries this
 /// instance's own vote. Keep the locally recorded ballot (the UI shows the
 /// choice, and a re-vote replaces it) while taking whatever the network knows
-/// about the counts and the poll body.
+/// about the counts, the voters and the poll body.
 fn merge_native_poll(existing: Option<&Poll>, incoming: Poll) -> Poll {
-    match existing {
-        Some(existing) if existing.native && incoming.native => Poll {
-            votes: existing.votes.clone(),
-            ..incoming
-        },
-        _ => incoming,
+    let Some(existing) = existing.filter(|existing| existing.native && incoming.native) else {
+        return incoming;
+    };
+    let voters = merge_poll_voters(&existing.voters, incoming.voters.clone(), &incoming);
+    Poll {
+        votes: existing.votes.clone(),
+        voters,
+        ..incoming
     }
+}
+
+/// Merge voter lists by identity: an incoming entry replaces the same person's
+/// previous ballot (a changed vote), a person missing from the update is gone
+/// (a retracted vote), and a newly seen person is appended.
+///
+/// The bridge sends its whole ballot map on every update, so absence is a
+/// removal. One exception: an update that reports counts but carries no
+/// identities at all (an older bridge, or a message replay from history) must
+/// not erase names already resolved here.
+fn merge_poll_voters(
+    existing: &[PollVoter],
+    incoming: Vec<PollVoter>,
+    poll: &Poll,
+) -> Vec<PollVoter> {
+    if poll.anonymous {
+        return Vec::new();
+    }
+    if incoming.is_empty() && poll.totals.iter().any(|total| total.count > 0) {
+        return existing.to_vec();
+    }
+    let mut merged = incoming;
+    for voter in &mut merged {
+        if voter.name.is_none() {
+            voter.name = existing
+                .iter()
+                .find(|old| old.id == voter.id)
+                .and_then(|old| old.name.clone());
+        }
+    }
+    merged
+}
+
+/// Resolve display names for the voters an update carries.
+///
+/// The same sources mentions use: the chat's member list, contacts and people
+/// who already wrote here. A voter with no known name falls back to the phone
+/// number when one is known, never to a raw LID.
+async fn resolve_poll_voter_names(
+    storage: &UserStorage,
+    chat_id: Uuid,
+    poll: &mut Poll,
+) -> Result<(), AppError> {
+    if poll.anonymous {
+        poll.voters.clear();
+        return Ok(());
+    }
+    if poll.voters.is_empty() {
+        return Ok(());
+    }
+    let sources = storage.mention_name_sources(chat_id).await?;
+    let names = crate::mentions::name_index(&sources);
+    for voter in &mut poll.voters {
+        if voter
+            .name
+            .as_deref()
+            .is_some_and(|name| !name.trim().is_empty())
+        {
+            continue;
+        }
+        voter.name = voter_display_name(&voter.id, &names, &sources);
+    }
+    Ok(())
+}
+
+/// A name for one voter id: the mention index first, then the phone number the
+/// chat knows for it. Returns `None` rather than showing a LID as a person.
+fn voter_display_name(
+    id: &str,
+    names: &HashMap<String, String>,
+    sources: &[crate::mentions::NameSource],
+) -> Option<String> {
+    let token = mention_token(id);
+    if let Some(name) = names.get(token) {
+        return Some(name.clone());
+    }
+    // A phone JID's user part is the number itself.
+    if id.ends_with("@s.whatsapp.net") && token.chars().all(|c| c.is_ascii_digit()) {
+        return Some(format!("+{token}"));
+    }
+    // A LID is not a name; use its known phone twin when there is one.
+    let phone = sources
+        .iter()
+        .find(|source| source.id == id)
+        .and_then(|source| source.phone.as_deref())
+        .map(|phone| {
+            phone
+                .chars()
+                .filter(char::is_ascii_digit)
+                .collect::<String>()
+        })
+        .filter(|digits| digits.len() >= 7)?;
+    Some(format!("+{phone}"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -8082,7 +8181,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::crypto::{self, UserKey};
-    use crate::models::{PollVote, User, UserRole, Vault, VaultKdf};
+    use crate::models::{PollTotal, PollVote, User, UserRole, Vault, VaultKdf};
     use axum::http::header::{ACCEPT_ENCODING, CONTENT_ENCODING};
     use axum::http::HeaderMap;
     use tower::ServiceExt;
@@ -8150,6 +8249,117 @@ mod tests {
             "mode": "user", "session": "{\"cookies\":\"...\"}"
         });
         assert!(validate_credentials(Source::Instagram, &personal).is_err());
+    }
+
+    fn visible_native_poll(voters: Vec<PollVoter>) -> Poll {
+        Poll {
+            id: Uuid::new_v4(),
+            question: "Lunch?".to_owned(),
+            options: vec![
+                PollOption {
+                    id: "opt-a".to_owned(),
+                    text: "Pizza".to_owned(),
+                },
+                PollOption {
+                    id: "opt-b".to_owned(),
+                    text: "Sushi".to_owned(),
+                },
+            ],
+            multiple: false,
+            anonymous: false,
+            expires_at: None,
+            closed: false,
+            native: true,
+            counts_partial: false,
+            votes: Vec::new(),
+            voters,
+            totals: vec![
+                PollTotal {
+                    option_id: "opt-a".to_owned(),
+                    count: 1,
+                },
+                PollTotal {
+                    option_id: "opt-b".to_owned(),
+                    count: 1,
+                },
+            ],
+        }
+    }
+
+    fn voter(id: &str, options: &[&str]) -> PollVoter {
+        PollVoter {
+            id: id.to_owned(),
+            name: None,
+            options: options.iter().map(|option| (*option).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn native_poll_merge_adds_moves_and_removes_voters() {
+        let anna = "111@s.whatsapp.net";
+        let bob = "222@s.whatsapp.net";
+
+        // Add: a first bridge update introduces both voters.
+        let added = merge_native_poll(
+            None,
+            visible_native_poll(vec![voter(anna, &["opt-a"]), voter(bob, &["opt-b"])]),
+        );
+        assert_eq!(added.voters.len(), 2);
+
+        // Change: bob moves to the other option; anna keeps her resolved name
+        // even though the bridge only knows JIDs.
+        let mut stored = added.clone();
+        stored.voters[0].name = Some("Anna".to_owned());
+        let changed = merge_native_poll(
+            Some(&stored),
+            visible_native_poll(vec![voter(anna, &["opt-a"]), voter(bob, &["opt-a"])]),
+        );
+        assert_eq!(changed.voters[0].name.as_deref(), Some("Anna"));
+        assert_eq!(
+            changed
+                .voters
+                .iter()
+                .find(|entry| entry.id == bob)
+                .expect("bob")
+                .options,
+            vec!["opt-a".to_owned()]
+        );
+
+        // Remove: bob takes his vote back, so the next full update omits him.
+        let removed = merge_native_poll(
+            Some(&changed),
+            visible_native_poll(vec![voter(anna, &["opt-a"])]),
+        );
+        assert_eq!(removed.voters.len(), 1);
+        assert_eq!(removed.voters[0].id, anna);
+
+        // An anonymous poll never attributes a ballot, whatever the bridge
+        // sends.
+        let mut anonymous = visible_native_poll(vec![voter(anna, &["opt-a"])]);
+        anonymous.anonymous = true;
+        let hidden = merge_native_poll(Some(&removed), anonymous);
+        assert!(hidden.voters.is_empty());
+    }
+
+    #[test]
+    fn poll_voter_names_prefer_a_name_then_a_number_never_a_lid() {
+        let names = HashMap::from([("111".to_owned(), "Anna".to_owned())]);
+        let sources = vec![crate::mentions::NameSource {
+            id: "222@lid".to_owned(),
+            name: None,
+            phone: Some("+420 777 123 456".to_owned()),
+        }];
+        assert_eq!(
+            voter_display_name("111@s.whatsapp.net", &names, &sources),
+            Some("Anna".to_owned())
+        );
+        assert_eq!(
+            voter_display_name("222@lid", &names, &sources),
+            Some("+420777123456".to_owned())
+        );
+        // A LID with no name and no phone stays unnamed instead of showing the
+        // network id as if it were a person.
+        assert_eq!(voter_display_name("333@lid", &names, &sources), None);
     }
 
     struct TestServer {
@@ -16085,6 +16295,7 @@ mod tests {
             native: true,
             counts_partial: false,
             votes: Vec::new(),
+            voters: Vec::new(),
             totals: Vec::new(),
         };
         let message = storage
@@ -16194,6 +16405,7 @@ mod tests {
             native: true,
             counts_partial: false,
             votes: Vec::new(),
+            voters: Vec::new(),
             totals: Vec::new(),
         };
         let message = storage
@@ -16280,6 +16492,7 @@ mod tests {
             native: true,
             counts_partial: false,
             votes: Vec::new(),
+            voters: Vec::new(),
             totals: Vec::new(),
         };
         let message = storage
@@ -16408,6 +16621,7 @@ mod tests {
             native: true,
             counts_partial: false,
             votes: Vec::new(),
+            voters: Vec::new(),
             totals: Vec::new(),
         };
         let message = storage
@@ -16527,6 +16741,7 @@ mod tests {
                 voter_name: Some(user.username.clone()),
                 at: now(),
             }],
+            voters: Vec::new(),
             totals: Vec::new(),
         };
         let message = storage
@@ -20188,6 +20403,7 @@ mod tests {
             native: true,
             counts_partial: true,
             votes: Vec::new(),
+            voters: Vec::new(),
             totals: Vec::new(),
         };
         let poll_message = storage

@@ -1049,6 +1049,21 @@ pub struct PollTotal {
     pub count: u32,
 }
 
+/// One person's visible ballot on a native poll.
+///
+/// Only non-anonymous polls carry these. `id` is the network id (a WhatsApp
+/// JID); `name` is resolved from participants, contacts or earlier messages
+/// when the update is merged, and `options` are the stable option ids they
+/// selected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollVoter {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub options: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Poll {
     pub id: Uuid,
@@ -1068,6 +1083,11 @@ pub struct Poll {
     #[serde(default, skip_serializing_if = "is_false")]
     pub counts_partial: bool,
     pub votes: Vec<PollVote>,
+    /// Native, non-anonymous polls only: who voted for what, as far as this
+    /// instance could see. Anonymous polls never carry identities, so this
+    /// stays empty and `totals` is the only tally.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub voters: Vec<PollVoter>,
     pub totals: Vec<PollTotal>,
 }
 
@@ -1473,6 +1493,7 @@ mod tests {
                     at: now(),
                 },
             ],
+            voters: Vec::new(),
             totals: Vec::new(),
         };
         poll.recompute_totals();
@@ -1510,6 +1531,7 @@ mod tests {
                 voter_name: None,
                 at: now(),
             }],
+            voters: Vec::new(),
             totals: vec![
                 PollTotal {
                     option_id: "a".to_owned(),

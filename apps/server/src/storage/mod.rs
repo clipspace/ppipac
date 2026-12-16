@@ -6009,6 +6009,7 @@ mod tests {
                     at: from_ms(*at),
                 })
                 .collect(),
+            voters: Vec::new(),
             totals: Vec::new(),
         }
     }

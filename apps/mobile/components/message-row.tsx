@@ -962,6 +962,7 @@ export const MessageRow = memo(function MessageRow({
               capabilities={capabilities}
               source={source}
               isMine={outgoing}
+              chatId={message.chat_id}
               busy={pollBusy}
               onVote={(optionIds) => onVotePoll?.(message, optionIds)}
               onClose={() => onClosePoll?.(message)}

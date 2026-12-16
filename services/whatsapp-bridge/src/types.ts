@@ -222,10 +222,26 @@ export interface PollTotal {
 }
 
 /**
+ * One person's ballot on a native poll, as far as this bridge could see it.
+ *
+ * Only non-anonymous polls carry these: when WhatsApp hides the voters
+ * (`hideParticipantName`) the bridge keeps aggregate totals and never
+ * attributes a ballot. `id` is the voter JID; the bridge knows network ids,
+ * not address-book names, so `name` is resolved by the server.
+ */
+export interface PollVoter {
+  id: string;
+  name?: string | null;
+  /** Stable option ids this voter selected. */
+  options: string[];
+}
+
+/**
  * Native WhatsApp poll state in the generic contract shape.
  *
- * WhatsApp polls are anonymous: the bridge only exposes aggregate `totals`
- * and keeps `votes` empty so anonymous ballots are not leaked.
+ * `totals` is always the aggregate tally. `voters` is filled only for polls
+ * WhatsApp does not hide voters on; anonymous polls keep it empty so a sealed
+ * ballot is never attributed to a person.
  */
 export interface BridgePoll {
   id: string;
@@ -249,6 +265,7 @@ export interface BridgePoll {
    */
   counts_partial?: boolean;
   votes: PollVote[];
+  voters: PollVoter[];
   totals: PollTotal[];
 }
 

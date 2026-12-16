@@ -6,6 +6,7 @@ import type {
   PollOption,
   PollTotal,
   PollVote,
+  PollVoter,
   SendPollInput,
 } from "./types.js";
 import { isUuid } from "./validation.js";
@@ -102,6 +103,7 @@ export function emptyPoll(
     native: options.native,
     ...(options.countsPartial === true ? { counts_partial: true } : {}),
     votes: [],
+    voters: [],
     totals: zeroTotals(input.options),
   };
 }
@@ -233,6 +235,48 @@ export function pollWithTotals(
   totals: PollTotal[],
 ): BridgePoll {
   return { ...poll, totals };
+}
+
+/**
+ * Who voted for what, from one ballot per voter.
+ *
+ * An anonymous poll (WhatsApp's "hide voter names") never gets this list: the
+ * ballots still count, but attributing them to a person would leak exactly
+ * what the poll was created to hide. Unknown option ids are dropped, and a
+ * retracted ballot simply is not in `ballots` any more.
+ */
+export function votersFromBallots(
+  poll: BridgePoll,
+  ballots: Map<string, string[]>,
+): PollVoter[] {
+  if (poll.anonymous) return [];
+  const valid = new Set(poll.options.map((option) => option.id));
+  const voters: PollVoter[] = [];
+  for (const [id, optionIds] of ballots) {
+    if (id === "") continue;
+    const options = [...new Set(optionIds)].filter((optionId) =>
+      valid.has(optionId),
+    );
+    if (options.length === 0) continue;
+    voters.push({ id, options });
+  }
+  return voters.sort((left, right) => left.id.localeCompare(right.id));
+}
+
+/**
+ * Recompute a native poll from its ballots: the per-option tally and, unless
+ * the poll hides voters, who selected what. The poll body (question, options,
+ * flags) is kept as is.
+ */
+export function pollWithBallots(
+  poll: BridgePoll,
+  ballots: Map<string, string[]>,
+): BridgePoll {
+  return {
+    ...poll,
+    totals: totalsFromBallots(poll.options, ballots),
+    voters: votersFromBallots(poll, ballots),
+  };
 }
 
 /**

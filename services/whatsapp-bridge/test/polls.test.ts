@@ -8,6 +8,7 @@ import {
   optionHash,
   optionIdsFromHashes,
   pollUuid,
+  pollWithBallots,
   pollWithTotals,
   totalsFromBallots,
 } from "../src/polls.js";
@@ -220,6 +221,26 @@ describe("poll normalization", () => {
       { option_id: "opt-1", count: 2 },
       { option_id: "opt-2", count: 1 },
     ]);
+  });
+
+  it("keeps who voted for what unless the poll hides voters", () => {
+    const poll = extractPoll(content, "poll-message-1");
+    if (poll === null) throw new Error("poll missing");
+    const ballots = new Map([
+      ["voter-b@s.whatsapp.net", ["opt-2"]],
+      ["voter-a@s.whatsapp.net", ["opt-1"]],
+    ]);
+    const counted = pollWithBallots(poll, ballots);
+    expect(counted.totals).toEqual([
+      { option_id: "opt-1", count: 1 },
+      { option_id: "opt-2", count: 1 },
+    ]);
+    expect(counted.voters).toEqual([
+      { id: "voter-a@s.whatsapp.net", options: ["opt-1"] },
+      { id: "voter-b@s.whatsapp.net", options: ["opt-2"] },
+    ]);
+    // The same ballots on a poll that hides voter names stay aggregate only.
+    expect(pollWithBallots({ ...poll, anonymous: true }, ballots).voters).toEqual([]);
   });
 
   it("maps poll ids to the server's UUID contract", () => {

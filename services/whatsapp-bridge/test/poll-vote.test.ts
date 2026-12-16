@@ -510,6 +510,61 @@ describe("native poll voting", () => {
     ).toEqual([optionHash("Sushi")]);
   });
 
+  it("keeps who voted for what on a poll that shows voters", async () => {
+    const { session, events } = makeSession();
+    const { state } = seedPoll(session);
+    state.poll = { ...state.poll, anonymous: false };
+    const secret = state.encKey!;
+    const first = "15550007777@s.whatsapp.net";
+    const second = "15550008888@s.whatsapp.net";
+
+    await (session as unknown as SessionInternals).handleMessagesUpsert({
+      type: "notify",
+      messages: [
+        liveVote(first, ["Pizza"], secret, null),
+        liveVote(second, ["Sushi"], secret, null),
+      ],
+    });
+
+    const update = events
+      .filter(
+        (event): event is EventEnvelope<"poll_update"> =>
+          event.type === "poll_update",
+      )
+      .at(-1);
+    expect(update?.data.poll.voters).toEqual([
+      { id: first, options: ["opt-1"] },
+      { id: second, options: ["opt-2"] },
+    ]);
+    expect(update?.data.poll.totals).toEqual([
+      { option_id: "opt-1", count: 1 },
+      { option_id: "opt-2", count: 1 },
+    ]);
+  });
+
+  it("counts a ballot without naming the voter when the poll hides them", async () => {
+    const { session, events } = makeSession();
+    const { state } = seedPoll(session);
+    const voter = "15550009999@s.whatsapp.net";
+
+    await (session as unknown as SessionInternals).handleMessagesUpsert({
+      type: "notify",
+      messages: [liveVote(voter, ["Pizza"], state.encKey!, null)],
+    });
+
+    const update = events
+      .filter(
+        (event): event is EventEnvelope<"poll_update"> =>
+          event.type === "poll_update",
+      )
+      .at(-1);
+    expect(update?.data.poll.voters).toEqual([]);
+    expect(update?.data.poll.totals).toEqual([
+      { option_id: "opt-1", count: 1 },
+      { option_id: "opt-2", count: 0 },
+    ]);
+  });
+
   it("recovers a poll's message secret from an incoming ballot", async () => {
     // A poll imported from history can arrive without its secret. WA Web
     // repeats the secret on the ballot envelope, so the vote is still readable

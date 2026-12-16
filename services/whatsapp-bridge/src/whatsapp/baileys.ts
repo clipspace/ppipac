@@ -45,8 +45,7 @@ import {
   applyDecryptedBallot,
   normalizePollInput,
   emptyPoll,
-  pollWithTotals,
-  totalsFromBallots,
+  pollWithBallots,
   withCountsPartial,
   withKnownOptionIds,
 } from "../polls.js";
@@ -1516,10 +1515,7 @@ class BaileysSession implements WhatsAppSession {
     ballots: Map<string, string[]>,
   ): void {
     state.ballots = ballots;
-    const poll = pollWithTotals(
-      state.poll,
-      totalsFromBallots(state.poll.options, ballots),
-    );
+    const poll = pollWithBallots(state.poll, ballots);
     state.poll = poll;
     this.persistPoll(state);
     this.emit({
@@ -1553,10 +1549,7 @@ class BaileysSession implements WhatsAppSession {
             ballots,
           };
     merged.poll = withCountsPartial(
-      pollWithTotals(
-        merged.poll,
-        totalsFromBallots(merged.poll.options, merged.ballots),
-      ),
+      pollWithBallots(merged.poll, merged.ballots),
       partial,
     );
     this.polls.set(state.messageId, merged);
@@ -2425,7 +2418,7 @@ class BaileysSession implements WhatsAppSession {
         known.partial ||
         secret === null;
       pollState = withCountsPartial(
-        pollWithTotals(poll, totalsFromBallots(poll.options, ballots)),
+        pollWithBallots(poll, ballots),
         partial,
       );
       this.registerPoll({
@@ -3508,7 +3501,7 @@ function parsePersistedPollState(
       : null;
   return {
     poll: withCountsPartial(
-      pollWithTotals(stored, totalsFromBallots(stored.options, ballots)),
+      pollWithBallots(stored, ballots),
       partial,
     ),
     messageId,
