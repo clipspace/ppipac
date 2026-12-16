@@ -7,7 +7,7 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
-    "backgroundColor": "#131F1A",
+    "backgroundColor": "#141312",
     "runtimeVersion": "0.6.0",
     "updates": {
       "url": "https://ppipac.solta.tech/api/v1/updates/manifest",
@@ -27,7 +27,7 @@
       "package": "dev.ppipac.mobile",
       "predictiveBackGestureEnabled": true,
       "adaptiveIcon": {
-        "backgroundColor": "#131F1A",
+        "backgroundColor": "#141312",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
@@ -49,8 +49,12 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#131F1A",
+          "backgroundColor": "#F1F1F1",
           "image": "./assets/splash-icon.png",
+          "dark": {
+            "backgroundColor": "#141312",
+            "image": "./assets/splash-icon-dark.png"
+          },
           "imageWidth": 128,
           "resizeMode": "contain"
         }
