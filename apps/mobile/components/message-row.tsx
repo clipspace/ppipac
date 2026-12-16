@@ -17,7 +17,10 @@ import Animated, {
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
+  withDelay,
+  withSequence,
   withSpring,
+  withTiming,
   ZoomIn,
   type SharedValue,
 } from "react-native-reanimated";
@@ -34,6 +37,7 @@ import {
   metaReserve,
   type CachedBubbleMeasure,
 } from "@/lib/bubble-meta";
+import { quoteHighlightTiming } from "@/lib/chat-scroll";
 import { createDoubleTapDetector } from "@/lib/double-tap";
 import { motion } from "@/lib/motion";
 import {
@@ -95,7 +99,11 @@ interface MessageRowProps {
   pollBusy?: boolean;
   /** Search jump target, drawn with a temporary highlight. */
   highlighted?: boolean;
+  /** Quote jump target: a short tint pulse instead of the steady search one. */
+  quoteHighlighted?: boolean;
   onReply: (message: BetaMessage) => void;
+  /** Tapping the quoted block jumps to the message it replies to. */
+  onQuotePress?: (messageId: string) => void;
   onActions: (message: BetaMessage) => void;
   /** Tapping a group sender's avatar opens that person's profile. */
   onSenderPress?: (message: BetaMessage) => void;
@@ -219,6 +227,48 @@ function ReplyAction({
   );
 }
 
+/**
+ * The short tint a quote jump leaves on its target. Reduced motion keeps the
+ * tint (it is the answer to "where did I land") but drops the fade.
+ */
+function QuoteFlash({ active }: { active: boolean }) {
+  const reduced = useReducedMotion();
+  const timing = quoteHighlightTiming(Boolean(reduced));
+  const opacity = useSharedValue(0);
+  const style = useAnimatedStyle(() => ({ opacity: opacity.value }));
+
+  useEffect(() => {
+    if (!active) {
+      opacity.value = 0;
+      return;
+    }
+    if (timing.fadeMs === 0) {
+      opacity.value = 1;
+      const handle = setTimeout(() => {
+        opacity.value = 0;
+      }, timing.holdMs);
+      return () => clearTimeout(handle);
+    }
+    opacity.value = withSequence(
+      withTiming(1, { duration: timing.fadeMs }),
+      withDelay(
+        Math.max(0, timing.holdMs - timing.fadeMs * 2),
+        withTiming(0, { duration: timing.fadeMs }),
+      ),
+    );
+  }, [active, opacity, timing.fadeMs, timing.holdMs]);
+
+  if (!active) return null;
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[styles.quoteFlash, style]}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    />
+  );
+}
+
 export const MessageRow = memo(function MessageRow({
   message,
   chatTitle,
@@ -235,7 +285,9 @@ export const MessageRow = memo(function MessageRow({
   threadCount = 0,
   pollBusy = false,
   highlighted = false,
+  quoteHighlighted = false,
   onReply,
+  onQuotePress,
   onActions,
   onSenderPress,
   onRetry,
@@ -753,7 +805,23 @@ export const MessageRow = memo(function MessageRow({
             ]}
           >
           {message.reply_to ? (
-            <View style={styles.replyQuote}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Jump to the replied message"
+              accessibilityHint="Scrolls to the message this replies to"
+              onPress={() => {
+                if (message.reply_to) onQuotePress?.(message.reply_to);
+              }}
+              onLongPress={() => {
+                tapMedium();
+                onActions(message);
+              }}
+              delayLongPress={350}
+              style={({ pressed }) => [
+                styles.replyQuote,
+                pressed ? styles.replyQuotePressed : null,
+              ]}
+            >
               <AppText
                 variant="micro"
                 // Inside our own bubble the sender colour is unreadable on the
@@ -770,7 +838,7 @@ export const MessageRow = memo(function MessageRow({
                     : messageSnippet(replyMessage)
                   : "This reply points to a message outside the loaded history."}
               </AppText>
-            </View>
+            </Pressable>
           ) : null}
 
           {message.media ? (
@@ -930,6 +998,7 @@ export const MessageRow = memo(function MessageRow({
           ) : null}
 
           {timePlacement === "stacked" ? meta : null}
+          <QuoteFlash active={quoteHighlighted} />
         </View>
         </Pressable>
 
@@ -1090,6 +1159,7 @@ export function AlbumRow({
   direct = false,
   senderName,
   source,
+  quoteHighlighted = false,
   onViewed,
   onActions,
   onSenderPress,
@@ -1101,6 +1171,8 @@ export function AlbumRow({
   direct?: boolean;
   senderName: string;
   source: ChatSource;
+  /** A quote jump landed on one of these photos: tint the grid briefly. */
+  quoteHighlighted?: boolean;
   onViewed: (message: BetaMessage) => void;
   onActions: (message: BetaMessage) => void;
   /** Tapping the sender's avatar opens that person's profile. */
@@ -1233,6 +1305,7 @@ export function AlbumRow({
                   ) : null}
                 </View>
               ) : null}
+              <QuoteFlash active={quoteHighlighted} />
             </View>
           </Pressable>
         </View>
@@ -1262,6 +1335,12 @@ const styles = StyleSheet.create({
   highlighted: {
     backgroundColor: colors.highlight,
     borderRadius: variant["bubble.radius"],
+  },
+  /** Quote jump tint, drawn over the bubble and faded by `QuoteFlash`. */
+  quoteFlash: {
+    ...StyleSheet.absoluteFill,
+    borderRadius: frame.borderRadius,
+    backgroundColor: colors.highlight,
   },
   /**
    * The measured box: padding and radius come from the mode's bubble tokens
@@ -1369,6 +1448,7 @@ const styles = StyleSheet.create({
     marginBottom: 2,
     maxWidth: "92%",
   },
+  replyQuotePressed: { opacity: 0.6 },
   replyAuthor: { fontFamily: fonts.uiSemibold },
   deleted: { gap: 6, paddingVertical: 2 },
   // The chip hangs below the bubble, over its bottom edge like WhatsApp, so it

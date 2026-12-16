@@ -70,6 +70,8 @@ import {
   anchorDisabledAtTail,
   listBottomInset,
   nextTailPin,
+  planQuoteJump,
+  quoteHighlightTiming,
   REPLY_BANNER_HEIGHT,
   shouldFollowTail,
   tailPinActive,
@@ -390,6 +392,16 @@ export default function ConversationScreen() {
   const [jumpMessages, setJumpMessages] = useState<BetaMessage[]>([]);
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const jumpAttempt = useRef<string | null>(null);
+  /** A quote jump waiting for its row: scrolled when the row exists. */
+  const [quoteJumpId, setQuoteJumpId] = useState<string | null>(null);
+  /** The row the jump landed on, tinted briefly by `MessageRow`. */
+  const [quoteFlashId, setQuoteFlashId] = useState<string | null>(null);
+  const [quoteNotice, setQuoteNotice] = useState<string | null>(null);
+  /** One context fetch per quoted target; a second tap says "further up". */
+  const quoteAttempt = useRef<string | null>(null);
+  /** True between the tap and the scroll, so the tail pin cannot take over. */
+  const quoteJumping = useRef(false);
+  const quoteNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [scheduledFor, setScheduledFor] = useState<string | null>(null);
   const [remindTarget, setRemindTarget] = useState<BetaMessage | null>(null);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -603,6 +615,10 @@ export default function ConversationScreen() {
       return rightTime - leftTime;
     });
   }, [flatMessages, jumpMessages]);
+  // The quote handler reads the latest list through refs so its identity stays
+  // stable when a message arrives and `MessageRow`'s memo survives.
+  const mergedMessagesRef = useRef(mergedMessages);
+  mergedMessagesRef.current = mergedMessages;
   const visibleMessages = useMemo(() => {
     const needle = search.trim().toLowerCase();
     if (!needle) return mergedMessages;
@@ -641,6 +657,21 @@ export default function ConversationScreen() {
     () => buildConversationItems(visibleMessages, authorKey),
     [authorKey, visibleMessages],
   );
+  /** One entry per list row with every message id it draws, albums included. */
+  const quoteRows = useMemo(
+    () =>
+      items.map((item) => ({
+        ids:
+          item.kind === "message"
+            ? [item.message.id]
+            : item.kind === "album"
+              ? item.messages.map((message) => message.id)
+              : [],
+      })),
+    [items],
+  );
+  const quoteRowsRef = useRef(quoteRows);
+  quoteRowsRef.current = quoteRows;
 
   // Open at a search result: load a context window when the target is not in
   // the newest page, then highlight it briefly.
@@ -686,6 +717,120 @@ export default function ConversationScreen() {
     const handle = setTimeout(() => setHighlightId(null), 3200);
     return () => clearTimeout(handle);
   }, [highlightId]);
+
+  /**
+   * A quote jump owns the list until it lands: scroll the target row to the
+   * middle and tint it. The deadline pin is stopped first, otherwise a recent
+   * send keeps re-asserting offset 0 and drags the list back to the tail.
+   */
+  useEffect(() => {
+    if (!quoteJumpId) return;
+    const index = quoteRows.findIndex((row) => row.ids.includes(quoteJumpId));
+    if (index < 0) return;
+    stopTailPin();
+    const handle = setTimeout(() => {
+      listRef.current?.scrollToIndex({ index, animated: false, viewPosition: 0.5 });
+      setQuoteFlashId(quoteJumpId);
+      setQuoteJumpId(null);
+    }, 80);
+    return () => clearTimeout(handle);
+  }, [quoteJumpId, quoteRows, stopTailPin]);
+
+  /** The tint outlives its animation by a beat so the fade is never cut. */
+  useEffect(() => {
+    if (!quoteFlashId) return;
+    const handle = setTimeout(() => {
+      // The jump is over; the tail pin may follow new messages again.
+      quoteJumping.current = false;
+      setQuoteFlashId(null);
+    }, quoteHighlightTiming(Boolean(reducedMotion)).holdMs + 100);
+    return () => clearTimeout(handle);
+  }, [quoteFlashId, reducedMotion]);
+
+  const showQuoteNotice = useCallback((text: string) => {
+    setQuoteNotice(text);
+    if (quoteNoticeTimer.current) clearTimeout(quoteNoticeTimer.current);
+    quoteNoticeTimer.current = setTimeout(() => setQuoteNotice(null), 3200);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (quoteNoticeTimer.current) clearTimeout(quoteNoticeTimer.current);
+    },
+    [],
+  );
+
+  /**
+   * Tapping a quote: jump when the original is loaded, fetch its context once
+   * when it is older than the page, and say so when it cannot be reached.
+   * Never a silent no-op.
+   */
+  const onQuotePress = useCallback(
+    (messageId: string) => {
+      tapLight();
+      setQuoteNotice(null);
+      // A filtered list may hide the original even though it is loaded: clear
+      // the filter, and jump straight when that was the only thing in the way.
+      if (search.trim()) {
+        setSearch("");
+        if (
+          mergedMessagesRef.current.some((message) => message.id === messageId)
+        ) {
+          quoteJumping.current = true;
+          stopTailPin();
+          setQuoteJumpId(messageId);
+          return;
+        }
+      }
+      const plan = planQuoteJump({
+        targetId: messageId,
+        rows: quoteRowsRef.current,
+        canFetch: Boolean(chatId),
+        fetchTried: quoteAttempt.current === messageId,
+      });
+      if (plan.kind === "jump") {
+        quoteJumping.current = true;
+        stopTailPin();
+        setQuoteJumpId(messageId);
+        return;
+      }
+      if (plan.kind === "unreachable") {
+        showQuoteNotice("Message is further up");
+        return;
+      }
+      quoteAttempt.current = messageId;
+      quoteJumping.current = true;
+      stopTailPin();
+      // The row does not exist yet; the scroll effect picks it up once the
+      // fetched context has been merged into the list.
+      setQuoteJumpId(messageId);
+      api
+        .messageContext(messageId, 25, 25)
+        .then((context) => {
+          setJumpMessages((current) => {
+            const merged = new Map<string, BetaMessage>();
+            for (const message of [
+              ...current,
+              ...context.before,
+              context.message,
+              ...context.after,
+            ]) {
+              merged.set(message.id, message);
+            }
+            return [...merged.values()];
+          });
+        })
+        .catch(() => {
+          // A newer jump owns the list now; its failure is its own to report.
+          if (quoteAttempt.current !== messageId) return;
+          quoteJumping.current = false;
+          setQuoteJumpId(null);
+          showQuoteNotice("Message is further up");
+        });
+    },
+    [chatId, search, showQuoteNotice, stopTailPin],
+  );
+
   const threadCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const message of flatMessages) {
@@ -1394,6 +1539,9 @@ export default function ConversationScreen() {
               phones: participantPhoneLabels,
             })}
             source={chat?.source ?? "local"}
+            quoteHighlighted={item.messages.some(
+              (message) => message.id === quoteFlashId,
+            )}
             onViewed={markViewed}
             onActions={setActionMessage}
             onSenderPress={setProfileSender}
@@ -1411,6 +1559,8 @@ export default function ConversationScreen() {
           participantNames={participantNames}
           participantPhones={participantPhoneLabels}
           highlighted={highlightId === item.message.id}
+          quoteHighlighted={quoteFlashId === item.message.id}
+          onQuotePress={onQuotePress}
           replyMessage={
             item.message.reply_to ? (replies.get(item.message.reply_to) ?? null) : null
           }
@@ -1450,10 +1600,12 @@ export default function ConversationScreen() {
       highlightId,
       markViewed,
       mentionNames,
+      onQuotePress,
       openThread,
       participantNames,
       participantPhoneLabels,
       pollBusyId,
+      quoteFlashId,
       replies,
       retry,
       revealForRow,
@@ -1520,6 +1672,9 @@ export default function ConversationScreen() {
    * re-evaluates anyway.
    */
   const onContentGrow = useCallback(() => {
+    // A quote jump is moving the list away from the tail; a pin armed now
+    // would re-assert offset 0 and fight the scroll.
+    if (quoteJumping.current) return;
     holdTailPin({
       type: "content",
       now: Date.now(),
@@ -1768,6 +1923,12 @@ export default function ConversationScreen() {
       {error ? (
         <View style={styles.errorWrap}>
           <Notice tone={isOfflineNotice(error) ? "offline" : "danger"}>{error}</Notice>
+        </View>
+      ) : null}
+
+      {quoteNotice ? (
+        <View style={styles.errorWrap}>
+          <Notice tone="plain">{quoteNotice}</Notice>
         </View>
       ) : null}
 
