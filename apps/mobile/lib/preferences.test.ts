@@ -15,6 +15,7 @@ import {
   PREFERENCE_OPTIONS,
   preferenceControl,
   preferenceDisabledByIncognito,
+  preferencePatch,
 } from "./preferences";
 
 describe("mergePreferences", () => {
@@ -137,6 +138,38 @@ describe("preference groups", () => {
         expect(key.startsWith(`${group.id}.`), key).toBe(true);
       }
     }
+  });
+
+  it("keeps the WhatsApp read-receipt opt-in in the privacy group", () => {
+    const privacy = PREFERENCE_GROUPS.find((group) => group.id === "privacy");
+    expect(privacy?.keys).toContain("privacy.whatsapp_read_receipts");
+    expect(hasPreferenceHint("privacy.whatsapp_read_receipts")).toBe(true);
+    expect(preferenceControl("privacy.whatsapp_read_receipts")).toBe("switch");
+  });
+});
+
+describe("WhatsApp read-receipt preference", () => {
+  it("starts off and keeps only a real boolean", () => {
+    expect(mergePreferences({})["privacy.whatsapp_read_receipts"]).toBe(false);
+    expect(
+      mergePreferences({ "privacy.whatsapp_read_receipts": true })[
+        "privacy.whatsapp_read_receipts"
+      ],
+    ).toBe(true);
+    expect(
+      mergePreferences({ "privacy.whatsapp_read_receipts": "yes" })[
+        "privacy.whatsapp_read_receipts"
+      ],
+    ).toBe(false);
+  });
+
+  it("sends the one-key patch the switch builds", () => {
+    expect(preferencePatch("privacy.whatsapp_read_receipts", true)).toEqual({
+      "privacy.whatsapp_read_receipts": true,
+    });
+    expect(preferencePatch("privacy.whatsapp_read_receipts", false)).toEqual({
+      "privacy.whatsapp_read_receipts": false,
+    });
   });
 });
 

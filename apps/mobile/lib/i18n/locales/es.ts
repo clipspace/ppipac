@@ -298,6 +298,9 @@ export const es: Record<TranslationKey, string> = {
   "prefs.option.stable": "Estable",
   "prefs.option.beta": "Beta",
   "prefs.privacy.read_receipts": "Confirmaciones de lectura",
+  "prefs.privacy.whatsapp_read_receipts": "Enviar confirmaciones de lectura a WhatsApp",
+  "prefs.privacy.whatsapp_read_receipts.hint":
+    "Si está desactivado, leer en ppipac nunca marca mensajes como leídos en WhatsApp.",
   "prefs.privacy.typing_indicators": "Indicadores de escritura",
   "prefs.privacy.incognito": "Incógnito",
   "prefs.privacy.incognito.hint":

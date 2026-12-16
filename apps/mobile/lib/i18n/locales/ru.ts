@@ -298,6 +298,9 @@ export const ru: Record<TranslationKey, string> = {
   "prefs.option.stable": "Стабильный",
   "prefs.option.beta": "Бета",
   "prefs.privacy.read_receipts": "Отчёты о прочтении",
+  "prefs.privacy.whatsapp_read_receipts": "Отправлять отчёты о прочтении в WhatsApp",
+  "prefs.privacy.whatsapp_read_receipts.hint":
+    "Если выключено, чтение в ppipac никогда не помечает сообщения прочитанными в WhatsApp.",
   "prefs.privacy.typing_indicators": "Индикаторы набора",
   "prefs.privacy.incognito": "Инкогнито",
   "prefs.privacy.incognito.hint":

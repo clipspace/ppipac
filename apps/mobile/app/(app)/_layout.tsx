@@ -6,17 +6,20 @@ import { BootScreen } from "@/components/boot-screen";
 import { InAppNotice } from "@/components/in-app-notice";
 import { ReactionBurst } from "@/components/reaction-burst";
 import { useAuth } from "@/lib/auth";
+import { decideAuthRoute } from "@/lib/auth-route";
 import { shouldShowOnboarding } from "@/lib/onboarding";
 import { colors } from "@/lib/theme";
 
 export default function WorkspaceLayout() {
   const { status } = useAuth();
 
-  if (status === "booting") return <BootScreen message="Opening the workspace…" />;
-  if (status === "needs_setup") return <Redirect href="/setup" />;
-  if (status === "restore_failed") return <Redirect href="/" />;
-  if (status === "signed_out") return <Redirect href="/(auth)/login" />;
-  if (status === "locked") return <Redirect href="/(auth)/unlock" />;
+  const decision = decideAuthRoute(status, "app");
+  if (decision.kind === "boot") {
+    return <BootScreen message="Opening the workspace…" />;
+  }
+  if (decision.kind === "redirect") {
+    return <Redirect href={decision.href} />;
+  }
   /*
    * First run, before the inbox: one design screen. The flag lives on this
    * device, so a second login never sees it and a fresh install sees it once.

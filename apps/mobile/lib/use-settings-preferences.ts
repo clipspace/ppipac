@@ -17,6 +17,7 @@ import {
 } from "@ppipac/contracts";
 
 import { api, isMissingEndpoint } from "./api";
+import { preferencePatch } from "./preferences";
 import { queryClient, queryKeys } from "./query";
 
 export interface SettingsPreferences {
@@ -48,8 +49,7 @@ export function useSettingsPreferences(): SettingsPreferences {
         queryClient.getQueryData<UserPreferences>(queryKeys.preferences);
       if (!current || current[key] === value) return;
       const previous = current[key];
-      const patch: PreferencePatch = {};
-      patch[key] = value;
+      const patch: PreferencePatch = preferencePatch(key, value);
 
       // The switch moves immediately; a failure puts the previous value back.
       queryClient.setQueryData<UserPreferences>(queryKeys.preferences, {

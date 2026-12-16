@@ -23,6 +23,8 @@ const state = vi.hoisted(() => ({
   } | null,
   token: null as string | null,
   written: [] as unknown[],
+  holdForget: false,
+  releaseForget: null as null | (() => void),
 }));
 
 vi.mock("./api", () => ({
@@ -47,7 +49,9 @@ vi.mock("./api", () => ({
     }),
     replaceVault: vi.fn(),
     session: vi.fn(),
-    lock: vi.fn(),
+    lock: vi.fn(async () => {
+      state.events.push("lock");
+    }),
     logout: vi.fn(),
   },
   setApiToken: vi.fn((token: string | null) => {
@@ -76,7 +80,12 @@ vi.mock("./quick-unlock", () => ({
   enableQuickBio: vi.fn(),
   enableQuickDevice: vi.fn(),
   enableQuickPin: vi.fn(),
-  forgetQuickDevice: vi.fn(async () => undefined),
+  forgetQuickDevice: vi.fn(() => {
+    if (!state.holdForget) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      state.releaseForget = resolve;
+    });
+  }),
   openQuickBio: vi.fn(),
   openQuickDevice: vi.fn(),
   openQuickPin: vi.fn(),
@@ -162,6 +171,8 @@ beforeEach(() => {
   state.loginVault = { version: 1, mode: "encrypted" };
   state.token = null;
   state.written.length = 0;
+  state.holdForget = false;
+  state.releaseForget = null;
 });
 
 describe("signIn on a fresh device", () => {
@@ -241,5 +252,27 @@ describe("signIn on a fresh device", () => {
     expect(state.events).not.toContain("token:null");
     expect(state.written).toHaveLength(1);
     expect(state.written[0]).toMatchObject({ token: "tok-fresh" });
+  });
+});
+
+describe("lock racing an unlock", () => {
+  it("does not apply a lock that started before a fresh unlock", async () => {
+    const auth = captureAuth();
+    await auth.signIn("alice", "correct horse");
+    state.events.length = 0;
+
+    // The lock gets stuck in the keystore (forgetQuickDevice) ...
+    state.holdForget = true;
+    const locking = auth.lock();
+
+    // ... while the user unlocks again, which owns the state from now on.
+    await auth.unlock("correct horse");
+
+    state.holdForget = false;
+    state.releaseForget?.();
+    await locking;
+
+    // The stale lock neither refreshed over the new key nor locked the server.
+    expect(state.events).not.toContain("lock");
   });
 });

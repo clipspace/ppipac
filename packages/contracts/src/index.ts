@@ -74,6 +74,7 @@ export interface InstancePatch {
  */
 export const PREFERENCE_KEYS = [
   "privacy.read_receipts",
+  "privacy.whatsapp_read_receipts",
   "privacy.typing_indicators",
   "privacy.incognito",
   "archive.keep_deleted",
@@ -100,6 +101,7 @@ export type PreferencePatch = Partial<UserPreferences>;
 
 export const PREFERENCE_DEFAULTS: UserPreferences = {
   "privacy.read_receipts": true,
+  "privacy.whatsapp_read_receipts": false,
   "privacy.typing_indicators": true,
   "privacy.incognito": false,
   "archive.keep_deleted": true,
@@ -662,6 +664,19 @@ export interface ChatsResponse {
 export interface OpenDirectChatRequest {
   username: string;
 }
+
+/**
+ * Body for `POST /chats/read` ("Mark all as read").
+ *
+ * Omit `source` (or send `{}`) to clear every chat. Unknown sources are
+ * rejected, and no read receipt is ever sent to a network.
+ */
+export interface MarkAllReadRequest {
+  source?: Source;
+}
+
+/** Chats whose unread counter was cleared by `POST /chats/read`. */
+export type MarkAllReadResponse = ChatsResponse;
 
 /** Bootstrap chat entry; `chat` is the public chat shape. */
 export interface ChatWithLastMessage {

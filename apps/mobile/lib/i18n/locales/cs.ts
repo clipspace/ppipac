@@ -285,6 +285,9 @@ export const cs: Record<TranslationKey, string> = {
   "prefs.option.stable": "Stabilní",
   "prefs.option.beta": "Beta",
   "prefs.privacy.read_receipts": "Potvrzení o přečtení",
+  "prefs.privacy.whatsapp_read_receipts": "Posílat potvrzení o přečtení do WhatsAppu",
+  "prefs.privacy.whatsapp_read_receipts.hint":
+    "Když je vypnuto, čtení v ppipacu nikdy neoznačí zprávy jako přečtené ve WhatsAppu.",
   "prefs.privacy.typing_indicators": "Indikátor psaní",
   "prefs.privacy.incognito": "Inkognito",
   "prefs.privacy.incognito.hint":

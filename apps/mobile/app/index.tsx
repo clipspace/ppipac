@@ -1,4 +1,4 @@
-import { Redirect } from "expo-router";
+import { Redirect, useRouter } from "expo-router";
 import { StyleSheet, View } from "react-native";
 
 import { BootScreen } from "@/components/boot-screen";
@@ -7,84 +7,73 @@ import { Button, TextButton } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { Screen } from "@/components/ui/screen";
 import { useAuth } from "@/lib/auth";
+import { decideAuthRoute } from "@/lib/auth-route";
 import { colors } from "@/lib/theme";
-import { useRouter } from "expo-router";
 
 export default function Entry() {
   const auth = useAuth();
   const router = useRouter();
 
-  if (auth.status === "booting") {
+  const decision = decideAuthRoute(auth.status, "entry");
+  if (decision.kind === "boot") {
     return <BootScreen message="Opening…" />;
   }
-
-  if (auth.status === "needs_setup") {
-    return <Redirect href="/setup" />;
+  if (decision.kind === "redirect") {
+    return <Redirect href={decision.href} />;
   }
 
-  if (auth.status === "restore_failed") {
-    /*
-     * A failed contact with the server is not a dead end: the vault, the
-     * session and the query cache are all local. "Continue offline" opens
-     * what the device already holds; the inbox and every open chat then carry
-     * a calm banner, and actions that need the server say so where they are
-     * attempted. It is only offered when a stored session exists — without
-     * one there is nothing cached to open.
-     */
-    return (
-      <Screen edges={["top", "bottom"]}>
-        <View style={styles.wrap}>
-          <View>
-            <AppText variant="display" style={styles.wordmark}>
-              ppipac
-            </AppText>
-            <AppText variant="title" style={styles.title}>
-              Server unreachable.
-            </AppText>
-            <AppText variant="body" color={colors.moss} style={styles.body}>
-              {auth.restoreError ??
-                "Check the address and connection."}
-            </AppText>
-          </View>
-
-          <View style={styles.actions}>
-            <Notice tone="plain">
-              Cached chats stay. Messages stay hidden until unlocked.
-            </Notice>
-            {auth.hasStoredSession ? (
-              <Button
-                variant="signal"
-                onPress={auth.continueOffline}
-                accessibilityLabel="Open the app offline with the cached conversations"
-              >
-                Continue offline
-              </Button>
-            ) : null}
-            <Button
-              variant={auth.hasStoredSession ? "outline" : "signal"}
-              onPress={() => void auth.retryRestore()}
-              accessibilityLabel="Try reaching the server again"
-            >
-              Try again
-            </Button>
-            <TextButton onPress={() => router.push("/setup")} color={colors.moss}>
-              Server address
-            </TextButton>
-          </View>
+  /*
+   * Only `restore_failed` renders here.
+   *
+   * A failed contact with the server is not a dead end: the vault, the
+   * session and the query cache are all local. "Continue offline" opens what
+   * the device already holds; the inbox and every open chat then carry a calm
+   * banner, and actions that need the server say so where they are attempted.
+   * It is only offered when a stored session exists — without one there is
+   * nothing cached to open.
+   */
+  return (
+    <Screen edges={["top", "bottom"]}>
+      <View style={styles.wrap}>
+        <View>
+          <AppText variant="display" style={styles.wordmark}>
+            ppipac
+          </AppText>
+          <AppText variant="title" style={styles.title}>
+            Server unreachable.
+          </AppText>
+          <AppText variant="body" color={colors.moss} style={styles.body}>
+            {auth.restoreError ?? "Check the address and connection."}
+          </AppText>
         </View>
-      </Screen>
-    );
-  }
 
-  if (auth.status === "signed_out") {
-    return <Redirect href="/(auth)/login" />;
-  }
-
-  if (auth.status === "locked") {
-    return <Redirect href="/(auth)/unlock" />;
-  }
-
-  return <Redirect href="/(app)" />;
+        <View style={styles.actions}>
+          <Notice tone="plain">
+            Cached chats stay. Messages stay hidden until unlocked.
+          </Notice>
+          {auth.hasStoredSession ? (
+            <Button
+              variant="signal"
+              onPress={auth.continueOffline}
+              accessibilityLabel="Open the app offline with the cached conversations"
+            >
+              Continue offline
+            </Button>
+          ) : null}
+          <Button
+            variant={auth.hasStoredSession ? "outline" : "signal"}
+            onPress={() => void auth.retryRestore()}
+            accessibilityLabel="Try reaching the server again"
+          >
+            Try again
+          </Button>
+          <TextButton onPress={() => router.push("/setup")} color={colors.moss}>
+            Server address
+          </TextButton>
+        </View>
+      </View>
+    </Screen>
+  );
 }
 
 const styles = StyleSheet.create({

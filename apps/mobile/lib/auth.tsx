@@ -34,6 +34,7 @@ import type {
 } from "@ppipac/contracts";
 
 import { api, setApiBaseUrl, setApiStatusHandlers, setApiToken } from "./api";
+import type { AuthStatus } from "./auth-route";
 import { success, warn } from "./haptics";
 import { isNetworkFailure, offlineCopy } from "./offline";
 import { unregisterPushToken } from "./push";
@@ -65,14 +66,14 @@ import {
   writeSession,
   type StoredSession,
 } from "./settings";
+import {
+  RESTORE_DEADLINE_MS,
+  advanceEpoch,
+  epochIsCurrent,
+  settleWithin,
+} from "./startup";
 
-export type AuthStatus =
-  | "booting"
-  | "needs_setup"
-  | "signed_out"
-  | "locked"
-  | "unlocked"
-  | "restore_failed";
+export type { AuthStatus };
 
 interface AuthContextValue {
   status: AuthStatus;
@@ -143,6 +144,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const dekRef = useRef<Uint8Array | null>(null);
   const statusRef = useRef<AuthStatus>("booting");
   const mountedRef = useRef(true);
+  /**
+   * Bumped whenever an unlock starts. A lock in flight captures the value it
+   * began in and may only apply its later effects while it is still current.
+   */
+  const lifecycleEpoch = useRef(0);
+  /** A late restore may not overwrite a newer one (or a retry). */
+  const restoreToken = useRef(0);
 
   const setAuthStatus = useCallback((next: AuthStatus) => {
     statusRef.current = next;
@@ -255,82 +263,121 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   /* --------------------------------------------------------------- restore */
 
   const restore = useCallback(async () => {
-    setAuthStatus("booting");
+    const token = ++restoreToken.current;
+    const current = () => restoreToken.current === token;
+    const apply = (next: AuthStatus) => {
+      if (current()) setAuthStatus(next);
+    };
+
+    // A resume while locked should not flash the boot screen; a cold start and
+    // a retry from the failure screen should.
+    if (statusRef.current !== "locked") setAuthStatus("booting");
     setRestoreError(null);
-    await refreshQuickUnlock();
-    try {
-      const configured = await loadServerUrl();
-      if (!configured) {
-        setAuthStatus("needs_setup");
-        return;
-      }
-      setServerUrl(configured);
-      setApiBaseUrl(configured);
 
-      const stored = await readSession();
-      if (!stored) {
-        setAuthStatus("signed_out");
-        return;
-      }
-
-      setHasStoredSession(true);
-      sessionRef.current = stored;
-      setApiToken(stored.token);
-      setSessionToken(stored.token);
-      setUser(stored.user);
-
-      const snapshot = await api.session();
-      const merged: StoredSession = {
-        ...stored,
-        user: snapshot.user,
-        serverUrl: configured,
-      };
-      sessionRef.current = merged;
-      setUser(snapshot.user);
-      void writeSession(merged);
-
-      if (snapshot.user.storage_mode === "encrypted") {
-        if (!hasEncryptedVault(stored.vault)) {
-          dropSession();
-          setRestoreError("This session has no vault. Sign in again to restore access.");
-          setAuthStatus("signed_out");
+    const work = (async () => {
+      try {
+        // The keystore can hang forever: it is inside the deadline too.
+        await refreshQuickUnlock();
+        const configured = await loadServerUrl();
+        if (!current()) return;
+        if (!configured) {
+          apply("needs_setup");
           return;
         }
-        setKekSource(vaultKekSource(stored.vault));
+        setServerUrl(configured);
+        setApiBaseUrl(configured);
 
-        // Automatic unlock: the DEK was sealed by the OS keystore on the last
-        // successful unlock. The server still has to accept it, so a key that
-        // went stale (sign-out elsewhere, new vault) lands on the unlock screen.
-        const auto = await openQuickDevice(
-          stored.user.username,
-          stored.vault,
-        ).catch(() => null);
-        if (auto) {
-          try {
-            await api.unlock(bytesToBase64(auto));
-            dekRef.current = auto;
-            setAuthStatus("unlocked");
-            return;
-          } catch {
-            zeroize(auto);
-          }
+        const stored = await readSession();
+        if (!current()) return;
+        if (!stored) {
+          apply("signed_out");
+          return;
         }
-        setAuthStatus("locked");
-      } else {
-        setAuthStatus("unlocked");
+
+        setHasStoredSession(true);
+        sessionRef.current = stored;
+        setApiToken(stored.token);
+        setSessionToken(stored.token);
+        setUser(stored.user);
+
+        const snapshot = await api.session();
+        if (!current()) return;
+        const merged: StoredSession = {
+          ...stored,
+          user: snapshot.user,
+          serverUrl: configured,
+        };
+        sessionRef.current = merged;
+        setUser(snapshot.user);
+        void writeSession(merged);
+
+        if (snapshot.user.storage_mode === "encrypted") {
+          if (!hasEncryptedVault(stored.vault)) {
+            dropSession();
+            setRestoreError(
+              "This session has no vault. Sign in again to restore access.",
+            );
+            apply("signed_out");
+            return;
+          }
+          setKekSource(vaultKekSource(stored.vault));
+
+          // Automatic unlock: the DEK was sealed by the OS keystore on the last
+          // successful unlock. The server still has to accept it, so a key that
+          // went stale (sign-out elsewhere, new vault) lands on the unlock screen.
+          const auto = await openQuickDevice(
+            stored.user.username,
+            stored.vault,
+          ).catch(() => null);
+          if (!current()) {
+            if (auto) zeroize(auto);
+            return;
+          }
+          if (auto) {
+            try {
+              // This is an unlock too: a lock in flight must not apply after it.
+              lifecycleEpoch.current = advanceEpoch(lifecycleEpoch.current);
+              await api.unlock(bytesToBase64(auto));
+              if (!current()) {
+                zeroize(auto);
+                return;
+              }
+              dekRef.current = auto;
+              apply("unlocked");
+              return;
+            } catch {
+              zeroize(auto);
+            }
+          }
+          apply("locked");
+        } else {
+          apply("unlocked");
+        }
+      } catch (error) {
+        if (!current()) return;
+        const code =
+          error && typeof error === "object" && "status" in error
+            ? Number((error as { status: unknown }).status)
+            : -1;
+        if (code === 401) {
+          dropSession();
+          apply("signed_out");
+          return;
+        }
+        setRestoreError(
+          "The server could not be reached. Check that it is running and on the same network.",
+        );
+        apply("restore_failed");
       }
-    } catch (error) {
-      const code =
-        error && typeof error === "object" && "status" in error
-          ? Number((error as { status: unknown }).status)
-          : -1;
-      if (code === 401) {
-        dropSession();
-        setAuthStatus("signed_out");
-        return;
-      }
+    })();
+
+    const outcome = await settleWithin(work, RESTORE_DEADLINE_MS);
+    if (outcome === "timeout" && current()) {
+      // Invalidate the slow work so it cannot overwrite this screen if it
+      // happens to finish later.
+      restoreToken.current = advanceEpoch(restoreToken.current);
       setRestoreError(
-        "The server could not be reached. Check that it is running and on the same network.",
+        "The server or the device key did not answer. Check the connection and try again.",
       );
       setAuthStatus("restore_failed");
     }
@@ -542,6 +589,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         zeroize(dek);
         throw new Error("Sign in first.");
       }
+      // An unlock is starting: a lock that is still awaiting the keystore or
+      // the server must not apply its results after this point.
+      lifecycleEpoch.current = advanceEpoch(lifecycleEpoch.current);
       try {
         await api.unlock(bytesToBase64(dek));
       } catch (error) {
@@ -646,6 +696,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      // An unlock is starting: a lock in flight may no longer apply.
+      lifecycleEpoch.current = advanceEpoch(lifecycleEpoch.current);
       const dek = await unlockVault(vault, pin, session.user.username);
       try {
         await api.unlock(bytesToBase64(dek));
@@ -671,15 +723,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const lock = useCallback(async () => {
+    const epoch = lifecycleEpoch.current;
+    const current = () => epochIsCurrent(epoch, lifecycleEpoch.current);
     const encrypted = sessionRef.current?.user.storage_mode === "encrypted";
     lockLocally();
     if (encrypted) {
       // "Lock" means ask next time, so drop the saved key. The automatic
       // unlock setting stays on for the unlock after this one.
       await forgetQuickDevice().catch(() => undefined);
+      // An unlock that started while the keystore was busy owns the state now:
+      // do not refresh over it, and never call api.lock behind its back.
+      if (!current()) return;
       await refreshQuickUnlock();
+      if (!current()) return;
     }
     if (!encrypted) return;
+    if (!current()) return;
     try {
       await api.lock();
     } catch {
