@@ -60,6 +60,7 @@ import {
 } from "@/lib/format";
 import { mentionSnippet } from "@/lib/mentions";
 import { isFresh } from "@/lib/message-fresh";
+import { seenBySummary } from "@/lib/seen-by";
 import { hasSenderIdentity, senderLabel, type SenderContext } from "@/lib/sender-label";
 import { tapLight, tapMedium } from "@/lib/haptics";
 import { senderColor } from "@/lib/sender-color";
@@ -105,6 +106,8 @@ interface MessageRowProps {
   /** Tapping the quoted block jumps to the message it replies to. */
   onQuotePress?: (messageId: string) => void;
   onActions: (message: BetaMessage) => void;
+  /** Tapping the ticks or the "Seen by" line opens the reader list. */
+  onOpenSeenBy?: (message: BetaMessage) => void;
   /** Tapping a group sender's avatar opens that person's profile. */
   onSenderPress?: (message: BetaMessage) => void;
   onRetry: (message: BetaMessage) => void;
@@ -289,6 +292,7 @@ export const MessageRow = memo(function MessageRow({
   onReply,
   onQuotePress,
   onActions,
+  onOpenSeenBy,
   onSenderPress,
   onRetry,
   onViewed,
@@ -541,6 +545,15 @@ export const MessageRow = memo(function MessageRow({
     bubbleTokens.senderNameColor,
   );
 
+  // Only our own group bubbles get a reader line: a 1:1 keeps the ticks, and
+  // an incoming bubble has nobody we could list. With no readers the whole
+  // line disappears rather than claiming "Seen by 0".
+  const seenBy = outgoing && !direct ? seenBySummary(message.reads) : null;
+  const openSeenBy =
+    seenBy !== null && onOpenSeenBy !== undefined
+      ? () => onOpenSeenBy?.(message)
+      : undefined;
+
   const composedLabel = [
     senderName,
     formatTime(message.timestamp),
@@ -548,6 +561,7 @@ export const MessageRow = memo(function MessageRow({
       (message.media || message.poll ? messageSnippet(message) : "Message deleted"),
     message.edited_at ? "edited" : "",
     deliveryLabel(message.status),
+    seenBy ?? "",
   ]
     .filter(Boolean)
     .join(". ");
@@ -611,6 +625,40 @@ export const MessageRow = memo(function MessageRow({
   const reservedMeta =
     timePlacement === "row" ? metaReserve(measure, variant["meta.gutter"]) : 0;
 
+  const delivery = outgoing ? (
+    <View
+      style={styles.delivery}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    >
+      {message.status === "read" ? (
+        <Icon name="checks" size={12} color={readTick} />
+      ) : message.status === "delivered" ? (
+        <Icon name="checks" size={12} color={metaInk} />
+      ) : message.status === "sent" ? (
+        <Icon name="check" size={12} color={metaInk} />
+      ) : (
+        <Icon name="clock" size={11} color={metaInk} />
+      )}
+    </View>
+  ) : null;
+  // The ticks are the compact entry point to the same reader list; with no
+  // readers they stay a plain status glyph.
+  const deliveryNode =
+    delivery !== null && openSeenBy !== undefined ? (
+      <Pressable
+        onPress={openSeenBy}
+        hitSlop={8}
+        accessibilityRole="button"
+        accessibilityLabel={seenBy ?? "Delivery status"}
+        accessibilityHint="Opens the list of people who read this message"
+      >
+        {delivery}
+      </Pressable>
+    ) : (
+      delivery
+    );
+
   // The time, "edited", the ticks and the retry button. One node, three homes:
   // its own row, the right of a single text line, or the empty corner after a
   // wrapped last line.
@@ -655,23 +703,7 @@ export const MessageRow = memo(function MessageRow({
           <AppText variant="micro" color={metaInk} style={styles.time}>
             {formatTime(message.timestamp)}
           </AppText>
-          {outgoing ? (
-            <View
-              style={styles.delivery}
-              accessibilityElementsHidden
-              importantForAccessibility="no-hide-descendants"
-            >
-              {message.status === "read" ? (
-                <Icon name="checks" size={12} color={readTick} />
-              ) : message.status === "delivered" ? (
-                <Icon name="checks" size={12} color={metaInk} />
-              ) : message.status === "sent" ? (
-                <Icon name="check" size={12} color={metaInk} />
-              ) : (
-                <Icon name="clock" size={11} color={metaInk} />
-              )}
-            </View>
-          ) : null}
+          {deliveryNode}
         </>
       )}
     </View>
@@ -1002,6 +1034,30 @@ export const MessageRow = memo(function MessageRow({
           <QuoteFlash active={quoteHighlighted} />
         </View>
         </Pressable>
+
+        {seenBy ? (
+          <Pressable
+            onPress={openSeenBy}
+            disabled={openSeenBy === undefined}
+            hitSlop={6}
+            accessibilityRole={openSeenBy ? "button" : "text"}
+            accessibilityLabel={seenBy}
+            accessibilityHint={
+              openSeenBy
+                ? "Opens the list of people who read this message"
+                : undefined
+            }
+            style={styles.seenBy}
+          >
+            <AppText
+              variant="micro"
+              color={colors.mutedStrong}
+              numberOfLines={1}
+            >
+              {seenBy}
+            </AppText>
+          </Pressable>
+        ) : null}
 
         {message.reactions.length > 0 ? (
           <View style={styles.reactions}>
@@ -1435,6 +1491,12 @@ const styles = StyleSheet.create({
   timeRowFloating: { position: "absolute", right: 0, bottom: 0 },
   time: { fontVariant: ["tabular-nums"] },
   delivery: { marginLeft: 1 },
+  seenBy: {
+    alignSelf: "flex-end",
+    paddingHorizontal: 4,
+    paddingTop: 2,
+    maxWidth: "100%",
+  },
   failedDot: {
     width: 6,
     height: 6,

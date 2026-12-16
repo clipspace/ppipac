@@ -13,7 +13,13 @@ import type {
 
 import { normalizeChat, normalizeMessage } from "./beta";
 import { messageSnippet } from "./format";
-import type { BetaChat, BetaMessage, ChatRow } from "./types";
+import type {
+  BetaChat,
+  BetaMessage,
+  ChatRow,
+  MessageRead,
+  MessageReadNotice,
+} from "./types";
 
 export type BetaMessagePageData = Omit<MessagePage, "messages"> & {
   messages: BetaMessage[];
@@ -262,6 +268,54 @@ export function applyReceipt(
         : { ...message, status: promoted };
     }),
   );
+}
+
+/**
+ * Merge live reader notices into the message log.
+ *
+ * A group receipt arrives once per participant, and a reconnect can replay
+ * one. Readers are keyed by `remote_id` per message: a replay with an older
+ * timestamp is ignored, a newer one replaces the row, and the list stays
+ * sorted oldest-first like the server's DTO. The server caps a message at 100
+ * readers, so the merged list does too.
+ */
+export function applyReceiptReaders(
+  data: MessagePages,
+  readers: readonly MessageReadNotice[],
+): MessagePages {
+  if (readers.length === 0) return data;
+  let changed = false;
+  const next = mapPages(data, (messages) =>
+    messages.map((message) => {
+      const incoming = readers.filter((reader) => reader.message_id === message.id);
+      if (incoming.length === 0) return message;
+      let rows: MessageRead[] = message.reads ?? [];
+      for (const reader of incoming) {
+        const row: MessageRead = {
+          remote_id: reader.remote_id,
+          name: reader.name ?? null,
+          read_at: reader.read_at,
+        };
+        const index = rows.findIndex((existing) => existing.remote_id === row.remote_id);
+        if (index < 0) rows = [...rows, row];
+        else if (timeValue(row.read_at) > timeValue(rows[index]!.read_at)) {
+          rows = rows.map((existing, i) => (i === index ? row : existing));
+        }
+      }
+      const sorted = [...rows]
+        .sort((a, b) => timeValue(a.read_at) - timeValue(b.read_at))
+        .slice(0, 100);
+      if (
+        sorted.length === (message.reads?.length ?? 0) &&
+        sorted.every((row, index) => row === message.reads?.[index])
+      ) {
+        return message;
+      }
+      changed = true;
+      return { ...message, reads: sorted };
+    }),
+  );
+  return changed ? next : data;
 }
 
 /**

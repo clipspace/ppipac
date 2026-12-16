@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { contactEvent } from "../src/whatsapp/extras.js";
+import { contactEvent, receiptEvents } from "../src/whatsapp/extras.js";
 
 describe("contact events", () => {
   it("maps a LID contact through the phone number WhatsApp supplied", () => {
@@ -50,5 +50,78 @@ describe("contact events", () => {
     });
     expect(event?.remote_id).toBe("420735232768@s.whatsapp.net");
     expect(event?.lid_remote_id).toBe("28183659290703@lid");
+  });
+});
+
+describe("receipt events", () => {
+  it("maps a multi-reader receipt and keeps each reader on its message", () => {
+    const events = receiptEvents([
+      {
+        chatId: "120363@g.us",
+        messageId: "m1",
+        status: "read",
+        timestampMs: 1_000,
+        readerId: "111@s.whatsapp.net",
+      },
+      {
+        chatId: "120363@g.us",
+        messageId: "m1",
+        status: "read",
+        timestampMs: 2_000,
+        readerId: "222@lid",
+      },
+      // A replay of the first reader with an older stamp must not move it back.
+      {
+        chatId: "120363@g.us",
+        messageId: "m1",
+        status: "read",
+        timestampMs: 500,
+        readerId: "111@s.whatsapp.net",
+      },
+      {
+        chatId: "120363@g.us",
+        messageId: "m2",
+        status: "read",
+        timestampMs: 3_000,
+        readerId: "111@s.whatsapp.net",
+      },
+    ]);
+
+    expect(events).toHaveLength(1);
+    const event = events[0]!;
+    expect(event.chat_remote_id).toBe("120363@g.us");
+    expect(event.status).toBe("read");
+    expect([...event.message_remote_ids].sort()).toEqual(["m1", "m2"]);
+    expect(event.timestamp).toBe(new Date(3_000).toISOString());
+    expect(event.readers).toEqual([
+      {
+        message_remote_id: "m1",
+        user_remote_id: "111@s.whatsapp.net",
+        timestamp: new Date(1_000).toISOString(),
+      },
+      {
+        message_remote_id: "m1",
+        user_remote_id: "222@lid",
+        timestamp: new Date(2_000).toISOString(),
+      },
+      {
+        message_remote_id: "m2",
+        user_remote_id: "111@s.whatsapp.net",
+        timestamp: new Date(3_000).toISOString(),
+      },
+    ]);
+  });
+
+  it("keeps an aggregate-only ack readerless instead of inventing one", () => {
+    const [event] = receiptEvents([
+      {
+        chatId: "1555@s.whatsapp.net",
+        messageId: "m1",
+        status: "delivered",
+        timestampMs: 1_000,
+      },
+    ]);
+    expect(event?.readers).toEqual([]);
+    expect(event?.message_remote_ids).toEqual(["m1"]);
   });
 });

@@ -37,8 +37,8 @@ use crate::mentions::{MentionRef, NameSource};
 use crate::models::{
     from_ms, now_ms, to_ms, Chat, ChatKind, ChatParticipant, ChatWithLastMessage, Contact,
     DeliveryStatus, Direction, Media, MediaKind, Message, MessageContext, MessageKind, MessagePage,
-    NewChat, NewContact, NewMedia, NewMessage, Poll, PollVote, Reaction, Source, StorageMode, User,
-    Vault,
+    MessageRead, NewChat, NewContact, NewMedia, NewMessage, Poll, PollVote, Reaction, Source,
+    StorageMode, User, Vault,
 };
 use crate::rules::{
     MessageWithChat, Rule, RuleDraft, RulePatch, RuleRun, RuleRunInsert, MAX_RULES,
@@ -241,6 +241,17 @@ const MESSAGES_SCHEMA: &[&str] = &[
         at INTEGER NOT NULL,
         UNIQUE(rule_id, message_id)
     )",
+    // One row per (message, reader): a group read receipt names each
+    // participant, and a replay must update that row instead of adding a copy.
+    // `read_at` is forward-only (MAX on conflict), `reader_name` is resolved
+    // when the receipt arrives and is never cleared by a nameless replay.
+    "CREATE TABLE IF NOT EXISTS message_reads (
+        message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        reader_remote_id TEXT NOT NULL,
+        reader_name TEXT,
+        read_at INTEGER NOT NULL,
+        PRIMARY KEY (message_id, reader_remote_id)
+    )",
     // LID → phone-JID redirects. No FK to `chats` on purpose: the alias names a
     // JID, so it survives a chat delete/recreate and keeps late LID traffic
     // (receipts, reactions, replies) attached to the merged chat.
@@ -276,6 +287,8 @@ const MESSAGES_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_rules_position ON rules(position, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_rule_runs_rule_at ON rule_runs(rule_id, at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_rule_runs_message ON rule_runs(message_id)",
+    "CREATE INDEX IF NOT EXISTS idx_message_reads_message \
+        ON message_reads(message_id, read_at)",
 ];
 
 const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.sender_id, m.sender_name, \
@@ -291,7 +304,15 @@ const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.sender_id, m.sender_name
     md.expires_at AS media_expires_at, md.revealed_at AS media_revealed_at, \
     md.ephemeral AS media_ephemeral, md.waveform AS media_waveform, \
     md.transcription AS media_transcription, \
-    md.transcription_status AS media_transcription_status \
+    md.transcription_status AS media_transcription_status, \
+    CASE WHEN m.direction = 'outgoing' AND \
+        (SELECT c.kind FROM chats c WHERE c.id = m.chat_id) IN ('group', 'channel') \
+      THEN (SELECT json_group_array(json_object( \
+             'remote_id', r.reader_remote_id, 'name', r.reader_name, \
+             'read_at', r.read_at)) \
+            FROM (SELECT reader_remote_id, reader_name, read_at FROM message_reads \
+                   WHERE message_id = m.id ORDER BY read_at ASC LIMIT 100) r) \
+      ELSE NULL END AS reads \
     FROM messages m LEFT JOIN media md ON md.id = m.media_id";
 
 const CHAT_COLUMNS: &str = "id, remote_id, title, kind, avatar_url, last_message_at, \
@@ -2051,6 +2072,40 @@ impl UserStorage {
         Ok(result.rows_affected() > 0)
     }
 
+    /// Record who read a message, idempotently.
+    ///
+    /// WhatsApp replays receipts after a reconnect and can deliver the same
+    /// reader twice with different timestamps. The primary key is
+    /// `(message, reader)`, `read_at` only moves forward and a nameless replay
+    /// never clears a name resolved earlier.
+    pub async fn record_message_reads(
+        &self,
+        message_id: Uuid,
+        readers: &[MessageRead],
+    ) -> Result<(), AppError> {
+        if readers.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await?;
+        for reader in readers {
+            sqlx::query(
+                "INSERT INTO message_reads (message_id, reader_remote_id, reader_name, read_at) \
+                 VALUES (?, ?, ?, ?) \
+                 ON CONFLICT(message_id, reader_remote_id) DO UPDATE SET \
+                   read_at = MAX(message_reads.read_at, excluded.read_at), \
+                   reader_name = COALESCE(excluded.reader_name, message_reads.reader_name)",
+            )
+            .bind(message_id.to_string())
+            .bind(&reader.remote_id)
+            .bind(reader.name.as_deref())
+            .bind(to_ms(reader.read_at))
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn set_reactions(&self, id: Uuid, reactions: &Value) -> Result<(), AppError> {
         if !reactions.is_array() {
             return Err(AppError::bad_request("reactions must be a JSON array"));
@@ -3722,6 +3777,25 @@ impl UserStorage {
             .transpose();
         let reactions: String = row.try_get("reactions")?;
         let reactions = normalize_reactions(serde_json::from_str(&reactions).unwrap_or_default());
+        // Readers are pre-aggregated by MESSAGE_SELECT as JSON; a malformed
+        // array must not hide the message, so unknown entries are dropped.
+        let reads: Option<String> = row.try_get("reads")?;
+        let reads = reads
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Vec<Value>>(raw).ok())
+            .map(|items| {
+                items
+                    .into_iter()
+                    .filter_map(|item| {
+                        Some(MessageRead {
+                            remote_id: item.get("remote_id")?.as_str()?.to_owned(),
+                            name: item.get("name").and_then(Value::as_str).map(str::to_owned),
+                            read_at: from_ms(item.get("read_at")?.as_i64()?),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let status: String = row.try_get("status")?;
         let status = DeliveryStatus::parse(&status)
             .ok_or_else(|| AppError::internal("invalid delivery status"))?;
@@ -3799,6 +3873,7 @@ impl UserStorage {
             reply_to: reply_to?,
             reactions,
             status,
+            reads,
             raw_metadata,
             poll,
             thread_id,
@@ -5502,6 +5577,107 @@ mod tests {
                 .status,
             DeliveryStatus::Read
         );
+    }
+
+    /// A reader row is keyed by (message, reader): a replayed receipt updates
+    /// it, `read_at` never moves back, and a nameless replay keeps the name.
+    #[tokio::test]
+    async fn message_readers_are_idempotent_and_forward_only() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("120363@g.us".to_owned()),
+                title: "Readers".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let message = storage
+            .insert_message(NewMessage {
+                direction: Direction::Outgoing,
+                status: DeliveryStatus::Read,
+                ..new_message(chat.id, "seen", 1_000)
+            })
+            .await
+            .expect("message");
+        let at = |ms: i64| chrono::Utc.timestamp_millis_opt(ms).unwrap();
+
+        storage
+            .record_message_reads(
+                message.id,
+                &[
+                    MessageRead {
+                        remote_id: "111@s.whatsapp.net".to_owned(),
+                        name: Some("Ina".to_owned()),
+                        read_at: at(2_000),
+                    },
+                    MessageRead {
+                        remote_id: "222@lid".to_owned(),
+                        name: None,
+                        read_at: at(1_500),
+                    },
+                ],
+            )
+            .await
+            .expect("readers");
+
+        // Replay: the first reader is older (ignored) and nameless (keeps the
+        // name); the second is newer and now resolved.
+        storage
+            .record_message_reads(
+                message.id,
+                &[
+                    MessageRead {
+                        remote_id: "111@s.whatsapp.net".to_owned(),
+                        name: None,
+                        read_at: at(1_000),
+                    },
+                    MessageRead {
+                        remote_id: "222@lid".to_owned(),
+                        name: Some("Adam".to_owned()),
+                        read_at: at(2_500),
+                    },
+                ],
+            )
+            .await
+            .expect("replay");
+
+        let stored = storage
+            .get_message(message.id)
+            .await
+            .expect("read")
+            .expect("stored");
+        assert_eq!(
+            stored.reads,
+            vec![
+                MessageRead {
+                    remote_id: "111@s.whatsapp.net".to_owned(),
+                    name: Some("Ina".to_owned()),
+                    read_at: at(2_000),
+                },
+                MessageRead {
+                    remote_id: "222@lid".to_owned(),
+                    name: Some("Adam".to_owned()),
+                    read_at: at(2_500),
+                },
+            ]
+        );
+
+        // The same receipt twice changes nothing.
+        storage
+            .record_message_reads(message.id, &stored.reads)
+            .await
+            .expect("duplicate");
+        let again = storage
+            .get_message(message.id)
+            .await
+            .expect("read")
+            .expect("stored");
+        assert_eq!(again.reads, stored.reads);
     }
 
     #[tokio::test]

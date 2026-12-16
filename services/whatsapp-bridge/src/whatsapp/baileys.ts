@@ -120,6 +120,8 @@ import {
   groupParticipant,
   reactionEvent,
   receiptEvent,
+  receiptEvents,
+  type ReceiptEntry,
 } from "./extras.js";
 import {
   canonicalUserId,
@@ -1809,15 +1811,7 @@ class BaileysSession implements WhatsAppSession {
   private async handleReceipts(
     receipts: MessageUserReceiptUpdate[],
   ): Promise<void> {
-    const groups = new Map<
-      string,
-      {
-        chatId: string;
-        status: "sent" | "delivered" | "read";
-        ids: Set<string>;
-        timestampMs: number;
-      }
-    >();
+    const entries: ReceiptEntry[] = [];
 
     for (const entry of receipts) {
       const { remoteId: chatId } = await this.resolveChat(
@@ -1848,32 +1842,25 @@ class BaileysSession implements WhatsAppSession {
       }
       if (status === null) continue;
 
-      const key = `${chatId}|${status}`;
-      const timestampMs = timestampToMs(timestampValue);
-      const group = groups.get(key);
-      if (group === undefined) {
-        groups.set(key, {
-          chatId,
-          status,
-          ids: new Set([messageId]),
-          timestampMs,
-        });
-      } else {
-        group.ids.add(messageId);
-        group.timestampMs = Math.max(group.timestampMs, timestampMs);
-      }
+      // Group receipts carry the participant who read the message. It is the
+      // same LID/PN identity the server resolves for senders; a 1:1 ack names
+      // the recipient, which the server ignores because reads are only shown
+      // on group messages.
+      const readerId =
+        typeof receipt.userJid === "string" && receipt.userJid.trim() !== ""
+          ? canonicalUserId(receipt.userJid)
+          : undefined;
+      entries.push({
+        chatId,
+        messageId,
+        status,
+        timestampMs: timestampToMs(timestampValue),
+        ...(readerId === undefined ? {} : { readerId }),
+      });
     }
 
-    for (const group of groups.values()) {
-      this.emit({
-        type: "receipt",
-        data: receiptEvent(
-          group.chatId,
-          [...group.ids],
-          group.status,
-          new Date(group.timestampMs).toISOString(),
-        ),
-      });
+    for (const data of receiptEvents(entries)) {
+      this.emit({ type: "receipt", data });
     }
   }
 

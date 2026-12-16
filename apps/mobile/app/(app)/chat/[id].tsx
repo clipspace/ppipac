@@ -42,6 +42,7 @@ import { MessageActionsSheet } from "@/components/message-actions-sheet";
 import { AlbumRow, MessageRow } from "@/components/message-row";
 import { PollComposer } from "@/components/poll-composer";
 import { ScheduleSheet } from "@/components/schedule-sheet";
+import { SeenBySheet } from "@/components/seen-by-sheet";
 import { ThreadSheet } from "@/components/thread-sheet";
 import { OfflineBanner } from "@/components/offline-banner";
 import { TypingDots } from "@/components/typing-indicator";
@@ -379,6 +380,7 @@ export default function ConversationScreen() {
   const [actionMessage, setActionMessage] = useState<BetaMessage | null>(null);
   /** The group sender whose profile sheet is open, if any. */
   const [profileSender, setProfileSender] = useState<BetaMessage | null>(null);
+  const [seenByMessage, setSeenByMessage] = useState<BetaMessage | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [pollOpen, setPollOpen] = useState(false);
   const [pollBusyId, setPollBusyId] = useState<string | null>(null);
@@ -1579,6 +1581,7 @@ export default function ConversationScreen() {
           pollBusy={pollBusyId === item.message.id}
           onReply={setReplyTo}
           onActions={setActionMessage}
+          onOpenSeenBy={setSeenByMessage}
           onSenderPress={setProfileSender}
           onRetry={retry}
           onViewed={markViewed}
@@ -2054,6 +2057,10 @@ export default function ConversationScreen() {
         }}
         onMarkRead={sendRead}
         onExport={() => void exportConversation()}
+      />
+      <SeenBySheet
+        message={seenByMessage}
+        onClose={() => setSeenByMessage(null)}
       />
       <ContactProfileSheet
         chatId={chatId}

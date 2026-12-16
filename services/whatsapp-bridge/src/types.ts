@@ -481,11 +481,24 @@ export interface NewsletterEventData {
 
 export type ReceiptStatus = "sent" | "delivered" | "read" | "failed";
 
+/** One participant who read (or played) a message, as WhatsApp named them. */
+export interface ReceiptReaderData {
+  message_remote_id: string;
+  user_remote_id: string;
+  timestamp: string;
+}
+
 export interface ReceiptEventData {
   chat_remote_id: string;
   message_remote_ids: string[];
   status: ReceiptStatus;
   timestamp: string;
+  /**
+   * Per-reader identity for group read receipts. Empty when WhatsApp sends
+   * only an aggregate ack (1:1, or a device that hides read receipts), so the
+   * server never has to invent names.
+   */
+  readers: ReceiptReaderData[];
 }
 
 export interface PresenceEventData {
