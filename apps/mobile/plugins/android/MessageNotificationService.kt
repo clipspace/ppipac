@@ -11,6 +11,10 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -22,6 +26,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
+import androidx.core.graphics.drawable.IconCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import expo.modules.notifications.notifications.model.NotificationAction
@@ -92,7 +97,13 @@ private const val EXTRA_CANCEL_GROUP = "cancel_group"
 private const val EXTRA_NOTIFICATION_BYTES = "notification_bytes"
 
 /** One message line kept per conversation. */
-private data class ThreadLine(val at: Long, val sender: String, val text: String)
+private data class ThreadLine(
+  val at: Long,
+  val sender: String,
+  val senderId: String,
+  val avatar: String,
+  val text: String,
+)
 
 /** A conversation's recent messages, newest last. */
 private data class Thread(val title: String, val lines: List<ThreadLine>)
@@ -124,19 +135,42 @@ class MessageNotificationService : FirebaseMessagingService() {
 
     val chatId = data["chat_id"]
     val senderName = data["sender_name"]?.trim().orEmpty()
+    val senderId = data["sender_id"]?.trim().orEmpty()
     val text = data["text"]?.trim().orEmpty().ifEmpty { body }
     val timestamp = data["timestamp"]?.toLongOrNull() ?: System.currentTimeMillis()
+    val isGroup = data["is_group"] == "true"
+    val senderAvatar = data["sender_avatar"]
+    val chatAvatar = data["avatar"]
 
-    // Prefer the sender's face; a direct chat's conversation photo is often
-    // the same person anyway, and groups still get a picture.
-    val avatar = data["sender_avatar"]?.let(::fetchBitmap)
-      ?: data["avatar"]?.let(::fetchBitmap)
+    // One download per URL for this banner: the conversation icon and a
+    // message bubble often want the same photo.
+    val faces = HashMap<String, Bitmap?>()
+    fun face(url: String?): Bitmap? {
+      if (url.isNullOrEmpty()) return null
+      if (!faces.containsKey(url)) faces[url] = fetchBitmap(url)
+      return faces[url]
+    }
+
+    // A group's conversation icon is the group's own photo, never one
+    // member's face; a 1:1 prefers the sender, whose photo is the chat.
+    val conversationUrl = if (isGroup) chatAvatar else senderAvatar ?: chatAvatar
+    val conversationIcon = face(conversationUrl)
+      ?: if (isGroup) groupGlyph() else null
     val picture = data["picture"]?.let(::fetchBitmap)
 
     val expo = expoNotification(message, chatId)
     val conversationTitle = title.ifEmpty { senderName.ifEmpty { "ppipac" } }
     val thread = chatId?.let {
-      appendThreadLine(this, it, conversationTitle, senderName.ifEmpty { conversationTitle }, text, timestamp)
+      appendThreadLine(
+        this,
+        it,
+        conversationTitle,
+        senderName.ifEmpty { conversationTitle },
+        senderId,
+        senderAvatar.orEmpty(),
+        text,
+        timestamp,
+      )
     }
 
     val builder = NotificationCompat.Builder(this, ensureChannel(this))
@@ -152,8 +186,8 @@ class MessageNotificationService : FirebaseMessagingService() {
       .setGroup(GROUP_KEY)
       .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
 
-    if (avatar != null) {
-      builder.setLargeIcon(avatar)
+    if (conversationIcon != null) {
+      builder.setLargeIcon(conversationIcon)
     }
 
     if (thread != null) {
@@ -161,7 +195,14 @@ class MessageNotificationService : FirebaseMessagingService() {
         Person.Builder().setName("You").setKey("me").build(),
       ).setConversationTitle(conversationTitle)
       for (line in thread.lines) {
-        val person = Person.Builder().setName(line.sender).setKey(line.sender).build()
+        val person = Person.Builder()
+          .setName(line.sender)
+          .setKey(line.senderId.ifEmpty { line.sender })
+          .apply {
+            val icon = face(line.avatar)
+            if (icon != null) setIcon(IconCompat.createWithBitmap(icon))
+          }
+          .build()
         style.addMessage(line.text, line.at, person)
       }
       builder.setStyle(style)
@@ -306,6 +347,38 @@ class MessageNotificationService : FirebaseMessagingService() {
 }
 
 /**
+ * A neutral mark for a group whose photo could not be downloaded: two
+ * overlapping people on a grey circle. The app icon would read as "ppipac",
+ * not as "this group", so it is deliberately never the fallback here.
+ */
+private fun groupGlyph(): Bitmap {
+  val size = 192
+  val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+  val canvas = Canvas(bitmap)
+  val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+  paint.color = 0xFF5B6472.toInt()
+  canvas.drawCircle(size / 2f, size / 2f, size / 2f, paint)
+  paint.color = Color.WHITE
+  val head = size * 0.13f
+  // The back person first, then the front one, so the overlap reads as a group.
+  canvas.drawCircle(size * 0.62f, size * 0.36f, head, paint)
+  canvas.drawRoundRect(
+    RectF(size * 0.48f, size * 0.52f, size * 0.76f, size * 0.76f),
+    head,
+    head,
+    paint,
+  )
+  canvas.drawCircle(size * 0.38f, size * 0.40f, head, paint)
+  canvas.drawRoundRect(
+    RectF(size * 0.24f, size * 0.56f, size * 0.52f, size * 0.80f),
+    head,
+    head,
+    paint,
+  )
+  return bitmap
+}
+
+/**
  * Runs a banner button. Cancelling the notification here - not in JS - is what
  * stops the system's reply spinner even when the app is locked, killed or the
  * JS handler never runs. The action is then forwarded to expo's response
@@ -392,11 +465,13 @@ private fun appendThreadLine(
   chatId: String,
   title: String,
   sender: String,
+  senderId: String,
+  avatar: String,
   text: String,
   at: Long,
 ): Thread {
   val existing = readThreads(context)[chatId]
-  val lines = ((existing?.lines ?: emptyList()) + ThreadLine(at, sender, text))
+  val lines = ((existing?.lines ?: emptyList()) + ThreadLine(at, sender, senderId, avatar, text))
     .takeLast(MAX_HISTORY)
   val thread = Thread(title, lines)
   val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -438,7 +513,20 @@ private fun readThreads(context: Context): LinkedHashMap<String, Thread> {
         val line = array.optJSONObject(index) ?: continue
         val at = line.optLong("at")
         if (now - at > LINE_TTL_MS) continue
-        lines.add(ThreadLine(at, line.optString("sender"), line.optString("text")))
+        val senderId = line.optString("sender_id")
+        val avatar = line.optString("avatar")
+        // Lines written before per-sender icons existed cannot be attributed
+        // to a sender; dropping them beats one face on every row.
+        if (senderId.isEmpty() && avatar.isEmpty()) continue
+        lines.add(
+          ThreadLine(
+            at,
+            line.optString("sender"),
+            senderId,
+            avatar,
+            line.optString("text"),
+          ),
+        )
       }
       if (lines.isEmpty()) continue
       threads[key.removePrefix(THREAD_PREFIX)] = Thread(objectValue.optString("title"), lines)
@@ -456,6 +544,8 @@ private fun encodeThread(thread: Thread): String {
       JSONObject()
         .put("at", line.at)
         .put("sender", line.sender)
+        .put("sender_id", line.senderId)
+        .put("avatar", line.avatar)
         .put("text", line.text),
     )
   }

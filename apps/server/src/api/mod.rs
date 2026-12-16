@@ -8538,6 +8538,16 @@ mod tests {
         assert!(url.starts_with(&server.state.config.public_url), "{url}");
         assert!(url.contains(&sig), "{url}");
         assert!(url.contains(&hex_encode(sender)), "{url}");
+
+        // Two senders in the same chat must never share a signed URL: the
+        // token is over the sender id, so a reused URL would show one face on
+        // every row (Jachym's screenshot).
+        let other = "15550002222@s.whatsapp.net";
+        let other_url =
+            notification_sender_avatar_url(&server.state, &user, chat.id, other).expect("url");
+        assert_ne!(url, other_url);
+        assert!(!other_url.contains(&sig), "{other_url}");
+        assert!(other_url.contains(&hex_encode(other)), "{other_url}");
     }
 
     fn plain_image() -> MediaRef {

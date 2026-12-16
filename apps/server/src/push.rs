@@ -418,6 +418,58 @@ mod tests {
     }
 
     #[test]
+    fn every_sender_keeps_its_own_avatar_url() {
+        // Jachym's screenshot: three people in one group, one photo on all
+        // three rows. The payload must keep a distinct signed URL per sender,
+        // and never hand a bubble the group's own icon.
+        let chat = "https://ppipac.test/api/v1/notify/avatar/u/c/t";
+        let people = [
+            (
+                "Patrik",
+                "patrik@s.whatsapp.net",
+                "https://ppipac.test/api/v1/notify/sender/u/c/70617472696b/t1",
+            ),
+            (
+                "Daniel",
+                "daniel@s.whatsapp.net",
+                "https://ppipac.test/api/v1/notify/sender/u/c/64616e69656c/t2",
+            ),
+            (
+                "Damian",
+                "damian@s.whatsapp.net",
+                "https://ppipac.test/api/v1/notify/sender/u/c/64616d69616e/t3",
+            ),
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for (name, id, avatar) in people {
+            let body = format!("{name}: hello");
+            let banner = Banner {
+                title: "Bacha na ...",
+                body: &body,
+                avatar: Some(chat),
+                is_group: Some(true),
+                sender: Sender {
+                    name: Some(name),
+                    id: Some(id),
+                    avatar: Some(avatar),
+                    ..Sender::default()
+                },
+                ..Banner::default()
+            };
+            let message = payload("device-token", &banner);
+            let data = &message["message"]["data"];
+            assert_eq!(data["is_group"], "true");
+            // The conversation icon stays the group's.
+            assert_eq!(data["avatar"], chat);
+            // Each sender's photo is their own, not the group photo and not
+            // the previous sender's.
+            assert_eq!(data["sender_avatar"], avatar);
+            assert_ne!(data["sender_avatar"], data["avatar"]);
+            assert!(seen.insert(avatar.to_owned()), "avatar reused for {name}");
+        }
+    }
+
+    #[test]
     fn a_group_banner_carries_the_chat_icon_and_the_group_flag() {
         // Jachym: "ať tady vidím ikonku skupiny a ne člověka který píše na
         // skupinu" -- the phone needs to know it is a group, and it needs the
