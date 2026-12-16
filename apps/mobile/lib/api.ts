@@ -22,6 +22,7 @@ import type {
   LockResponse,
   LoginRequest,
   LoginResponse,
+  MarkAllReadRequest,
   MediaKind,
   MediaRef,
   MediaResponse,
@@ -44,6 +45,7 @@ import type {
   ScheduledMessage,
   ScheduledMessagesResponse,
   SessionResponse,
+  Source,
   UnlockResponse,
   UserPreferences,
   UsernameCheckRequest,
@@ -791,6 +793,19 @@ export const api = {
       if (isUnsupported(error)) return;
       throw error;
     }
+  },
+
+  /**
+   * Clear ppipac's unread counters, for one bridge source or everything.
+   *
+   * The server never forwards a read receipt to the network for this call, and
+   * it answers with the chats it cleared so the inbox can update in place.
+   */
+  markAllRead: (source?: Source): Promise<ChatsResponse> => {
+    const body: MarkAllReadRequest = source ? { source } : {};
+    return guarded(() =>
+      requireClient().post<ChatsResponse>(`${API}/chats/read`, body),
+    );
   },
 
   async sendTyping(chatId: string, isTyping: boolean): Promise<void> {

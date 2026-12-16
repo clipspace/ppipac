@@ -441,6 +441,15 @@ export function credentialFields(
   );
 }
 
+/**
+ * Fields the main credential form renders. A `session` field is an
+ * alternative sign-in path, not an optional extra: it gets its own import
+ * step, so it never sits in the password form pretending to be optional.
+ */
+export function loginFormFields(fields: CredentialField[]): CredentialField[] {
+  return fields.filter((field) => field.name !== "session");
+}
+
 /** Trimmed, non-empty credential values plus the sign-in mode tag. */
 export function buildAccountCredentials(
   fields: CredentialField[],
@@ -602,6 +611,26 @@ export function loginPanelFor(flow: AccountLoginFlow): LoginPanel {
         importSession: false,
       };
   }
+}
+
+export type LoginStep = "form" | "import" | "failed";
+
+/**
+ * Which body the login window shows. The import step wins: it is opened from
+ * the failed panel and owns the whole body until it finishes or is cancelled.
+ * A started login that ended in `error` shows the failed panel; everything
+ * else stays on the credential form (or its code/password step).
+ */
+export function loginStepFor(input: {
+  /** A login account exists: the bridge created one for this sign-in. */
+  started: boolean;
+  /** The person opened the saved-session import step. */
+  importing: boolean;
+  flow: AccountLoginFlow;
+}): LoginStep {
+  if (input.importing) return "import";
+  if (input.started && input.flow.phase === "error") return "failed";
+  return "form";
 }
 
 /** Build the `login/verify` body, or null when the step has no usable input. */
@@ -1233,15 +1262,57 @@ export function pollTotals(poll: Poll): PollTotal[] {
   }));
 }
 
+/**
+ * Merge this instance's own ballot into the network's per-option totals.
+ *
+ * A native poll carries two different tallies: `totals` is what the bridge
+ * counted on the wire, while `votes` only ever holds this instance's own
+ * ballot (WhatsApp polls are anonymous, so no bridge sends anyone else's). The
+ * network total is the count, so it is never replaced; the local ballot only
+ * fills an option the network clearly never saw (a zero). A total that already
+ * counts the option is left alone, so a ballot the bridge decrypted is not
+ * counted twice.
+ */
+export function mergePollTotals(poll: Poll): PollTotal[] {
+  const totals = pollTotals(poll);
+  if (!poll.native || poll.votes.length === 0) return totals;
+  const own = new Map<string, number>();
+  for (const vote of poll.votes) {
+    own.set(vote.option_id, (own.get(vote.option_id) ?? 0) + 1);
+  }
+  return totals.map((total) => {
+    const mine = own.get(total.option_id) ?? 0;
+    return mine > total.count ? { ...total, count: mine } : total;
+  });
+}
+
 export function pollVoteCount(poll: Poll): number {
+  // A native tally belongs to the network: counting the local ballot instead
+  // would replace a real tally with one vote. The merge only fills options the
+  // network left at zero.
+  if (poll.native) {
+    return mergePollTotals(poll).reduce((sum, total) => sum + total.count, 0);
+  }
   if (poll.votes.length > 0) {
     if (poll.multiple) {
       return pollTotals(poll).reduce((sum, total) => sum + total.count, 0);
     }
     return new Set(poll.votes.map((vote) => vote.voter_id)).size;
   }
-  // Native polls may only expose totals, not individual votes.
   return pollTotals(poll).reduce((sum, total) => sum + total.count, 0);
+}
+
+/**
+ * Fold a `poll_update` into the poll on screen.
+ *
+ * The network's update is anonymous: it reports every option's total but never
+ * this instance's own ballot. Replacing the poll outright would erase "your
+ * vote"; recomputing the tally from the ballot would erase everyone else's. So
+ * the incoming body wins and the local ballot is kept.
+ */
+export function mergePollUpdate(current: Poll, incoming: Poll): Poll {
+  if (!current.native || !incoming.native) return incoming;
+  return { ...incoming, votes: current.votes };
 }
 
 export function pollPercent(count: number, total: number): number {

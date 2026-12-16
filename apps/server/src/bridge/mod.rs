@@ -811,17 +811,55 @@ impl From<BridgeError> for AppError {
             BridgeError::Status { status: 401 } | BridgeError::Rejected { status: 401, .. } => {
                 AppError::unauthorized("the bridge rejected the request")
             }
-            BridgeError::Rejected { code, .. }
-                if code.as_deref() == Some("login_not_supported") =>
-            {
-                AppError::conflict_code(
+            BridgeError::Rejected {
+                status,
+                code,
+                message,
+            } => match code.as_deref() {
+                Some("login_not_supported") => AppError::conflict_code(
                     "login_not_supported",
                     "this source has no interactive login",
-                )
-            }
-            other => {
-                // The sidecar can echo request fragments in its body; never log
-                // the raw error text or response body.
+                ),
+                // A poll that aged out of the bridge cache can never be voted
+                // from here; say so instead of pretending the ballot was sent.
+                Some("poll_too_old") => AppError::gone(
+                    message.unwrap_or_else(|| "this poll is too old to vote from here".to_owned()),
+                ),
+                Some("unsupported_capability") => {
+                    AppError::unsupported_capability(message.unwrap_or_else(|| {
+                        "this source does not support that poll action".to_owned()
+                    }))
+                }
+                _ if status == 404 => {
+                    AppError::not_found("the WhatsApp poll is no longer available")
+                }
+                _ if status == 400 => AppError::bad_request(
+                    message.unwrap_or_else(|| "the bridge rejected the request".to_owned()),
+                ),
+                _ if status == 409 => AppError::conflict(
+                    message.unwrap_or_else(|| "the WhatsApp poll is closed".to_owned()),
+                ),
+                _ if status == 410 => AppError::gone(
+                    message
+                        .unwrap_or_else(|| "the WhatsApp poll is no longer available".to_owned()),
+                ),
+                _ => {
+                    // The sidecar can echo request fragments in its body; never
+                    // log the raw error text or response body.
+                    tracing::warn!(kind = "rejected", "bridge request failed");
+                    AppError::bad_gateway("WhatsApp bridge is unavailable")
+                }
+            },
+            BridgeError::Status { status } => match status {
+                404 => AppError::not_found("the bridge resource was not found"),
+                410 => AppError::gone("the WhatsApp poll is no longer available"),
+                429 => AppError::too_many_requests("the bridge is rate limiting requests"),
+                _ => {
+                    tracing::warn!(kind = "status", "bridge request failed");
+                    AppError::bad_gateway("WhatsApp bridge is unavailable")
+                }
+            },
+            other @ (BridgeError::Config(_) | BridgeError::Transport(_)) => {
                 tracing::warn!(kind = bridge_error_kind(&other), "bridge request failed");
                 AppError::bad_gateway("WhatsApp bridge is unavailable")
             }
@@ -835,5 +873,69 @@ const fn bridge_error_kind(error: &BridgeError) -> &'static str {
         BridgeError::Transport(_) => "transport",
         BridgeError::Status { .. } => "status",
         BridgeError::Rejected { .. } => "rejected",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::StatusCode;
+
+    fn rejected(status: u16, code: &str, message: &str) -> AppError {
+        BridgeError::Rejected {
+            status,
+            code: Some(code.to_owned()),
+            message: Some(message.to_owned()),
+        }
+        .into()
+    }
+
+    #[test]
+    fn poll_too_old_keeps_410_and_reason() {
+        let error = rejected(
+            410,
+            "poll_too_old",
+            "This poll is too old to vote from here.",
+        );
+        assert_eq!(error.status(), StatusCode::GONE);
+        assert_eq!(error.message(), "This poll is too old to vote from here.");
+    }
+
+    #[test]
+    fn maps_bridge_rejections_to_real_client_statuses() {
+        assert_eq!(
+            rejected(409, "unsupported_capability", "no").status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            rejected(400, "bad_request", "unknown poll option").status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            rejected(404, "not_found", "gone").status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            rejected(502, "internal_error", "x").status(),
+            StatusCode::BAD_GATEWAY
+        );
+        assert_eq!(rejected(423, "locked", "x").status(), StatusCode::LOCKED);
+        assert_eq!(
+            rejected(401, "unauthorized", "x").status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[test]
+    fn bare_status_keeps_gone() {
+        let error: AppError = BridgeError::Status { status: 410 }.into();
+        assert_eq!(error.status(), StatusCode::GONE);
+    }
+
+    #[test]
+    fn login_not_supported_stays_conflict() {
+        let error = rejected(409, "login_not_supported", "x");
+        assert_eq!(error.status(), StatusCode::CONFLICT);
+        assert_eq!(error.code(), "login_not_supported");
     }
 }

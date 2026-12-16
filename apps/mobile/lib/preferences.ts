@@ -13,6 +13,7 @@ import {
   PREFERENCE_DEFAULTS,
   PREFERENCE_KEYS,
   type PreferenceKey,
+  type PreferencePatch,
   type PreferenceValue,
   type UserPreferences,
 } from "@ppipac/contracts";
@@ -38,7 +39,12 @@ export interface PreferenceGroup {
 export const PREFERENCE_GROUPS: readonly PreferenceGroup[] = [
   {
     id: "privacy",
-    keys: ["privacy.read_receipts", "privacy.typing_indicators", "privacy.incognito"],
+    keys: [
+      "privacy.read_receipts",
+      "privacy.whatsapp_read_receipts",
+      "privacy.typing_indicators",
+      "privacy.incognito",
+    ],
   },
   {
     id: "archive",
@@ -93,6 +99,7 @@ export const PREFERENCE_OPTIONS: Partial<
 
 /** Keys that carry an explainer under the label. */
 export type PreferenceHintKey =
+  | "privacy.whatsapp_read_receipts"
   | "privacy.incognito"
   | "archive.keep_deleted"
   | "archive.keep_view_once"
@@ -101,6 +108,7 @@ export type PreferenceHintKey =
   | "system.auto_lock_minutes";
 
 const PREFERENCE_HINT_KEYS: readonly PreferenceHintKey[] = [
+  "privacy.whatsapp_read_receipts",
   "privacy.incognito",
   "archive.keep_deleted",
   "archive.keep_view_once",
@@ -121,6 +129,14 @@ export function preferenceControl(key: PreferenceKey): PreferenceControl {
   if (typeof fallback === "boolean") return "switch";
   if (typeof fallback === "number") return "number";
   return "choice";
+}
+
+/** The one-key patch a settings control sends; the server merges it flat. */
+export function preferencePatch(
+  key: PreferenceKey,
+  value: PreferenceValue,
+): PreferencePatch {
+  return { [key]: value };
 }
 
 /**

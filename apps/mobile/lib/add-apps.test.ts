@@ -11,13 +11,16 @@ import {
   connectedSources,
   contentReveal,
   fieldDelay,
+  launcherSources,
   morphGeometry,
   notConnectedSources,
   otpPasteOffer,
+  sourceConnected,
   tileDelay,
   worstAccountStatus,
+  worstStatus,
 } from "./add-apps";
-import { SOURCE_META } from "./beta";
+import { SOURCE_IDS, SOURCE_META } from "./beta";
 import type { AccountStatus, BridgeAccount, Source } from "./types";
 
 function account(
@@ -135,6 +138,42 @@ describe("add-apps source classification", () => {
   });
 });
 
+describe("add-apps launcher entries", () => {
+  it("offers WhatsApp exactly once, in the section matching the bridge", () => {
+    expect(launcherSources([], false, "connected")).toEqual([]);
+    expect(launcherSources([], false, "disconnected")[0]).toBe("whatsapp");
+    expect(launcherSources([], true, "connected")[0]).toBe("whatsapp");
+    expect(launcherSources([], true, "disconnected")).not.toContain("whatsapp");
+  });
+
+  it("partitions every source into exactly one section", () => {
+    const accounts = [account("telegram"), account("facebook", "error")];
+    for (const whatsappConnected of [false, true]) {
+      const connected = launcherSources(
+        accounts,
+        whatsappConnected,
+        "connected",
+      );
+      const rest = launcherSources(
+        accounts,
+        whatsappConnected,
+        "disconnected",
+      );
+      expect([...connected, ...rest].sort()).toEqual([...SOURCE_IDS].sort());
+      expect(connected.filter((source) => rest.includes(source))).toEqual([]);
+    }
+  });
+
+  it("counts WhatsApp from the bridge, other sources from accounts", () => {
+    expect(sourceConnected("whatsapp", [], false)).toBe(false);
+    expect(sourceConnected("whatsapp", [], true)).toBe(true);
+    expect(sourceConnected("telegram", [account("telegram")], false)).toBe(
+      true,
+    );
+    expect(sourceConnected("telegram", [], false)).toBe(false);
+  });
+});
+
 describe("worst account status", () => {
   it("returns null with no accounts", () => {
     expect(worstAccountStatus([])).toBeNull();
@@ -164,6 +203,12 @@ describe("worst account status", () => {
     expect(
       worstAccountStatus([account("telegram"), account("discord")]),
     ).toBe("connected");
+  });
+
+  it("ranks a bare status list the same way", () => {
+    expect(worstStatus([])).toBeNull();
+    expect(worstStatus(["connected", "connecting", "error"])).toBe("error");
+    expect(worstStatus(["connected", "disconnected"])).toBe("disconnected");
   });
 });
 

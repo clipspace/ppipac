@@ -180,7 +180,7 @@ export function decryptHistoryVotes(
       continue;
     }
 
-    const hashes = openVote(update.vote, {
+    const hashes = openPollVote(update.vote, {
       pollMessageId: update.pollMessageId,
       pollCreatorJid: source.creatorJid,
       voterJid,
@@ -206,25 +206,28 @@ export function decryptHistoryVotes(
  * Try the JID forms an addon key can use. WA seals a ballot against
  * `"<creator>\u0000<voter>"`, and the two sides are not always stored in the
  * same form (PN vs LID) — Baileys' own decryptor walks the same candidates.
+ *
+ * `creatorJids` / `voterJids` carry the alternates a caller knows about (the
+ * key's `participantAlt` / `remoteJidAlt`, our own LID, …). Every combination is
+ * tried because only the sealed pair opens the payload; the order only decides
+ * which one is reported as used.
  */
-function openVote(
+export function openPollVote(
   vote: { encPayload: Uint8Array | null; encIv: Uint8Array | null },
   context: {
     pollMessageId: string;
     pollCreatorJid: string;
     voterJid: string;
     messageSecret: Uint8Array;
+    creatorJids?: readonly (string | null | undefined)[];
+    voterJids?: readonly (string | null | undefined)[];
   },
 ): string[] | null {
   if (vote.encPayload === null || vote.encIv === null) return null;
-  const creators = new Set([
-    context.pollCreatorJid,
-    jidNormalizedUser(context.pollCreatorJid),
-  ]);
-  const voters = new Set([context.voterJid, jidNormalizedUser(context.voterJid)]);
+  const creators = jidForms(context.pollCreatorJid, context.creatorJids);
+  const voters = jidForms(context.voterJid, context.voterJids);
   for (const pollCreatorJid of creators) {
     for (const voterJid of voters) {
-      if (pollCreatorJid === "" || voterJid === "") continue;
       try {
         const decrypted = decryptPollVote(
           { encPayload: vote.encPayload, encIv: vote.encIv },
@@ -242,4 +245,19 @@ function openVote(
     }
   }
   return null;
+}
+
+/** A JID plus its normalized form and any known LID/PN alternates. */
+function jidForms(
+  primary: string,
+  alternates: readonly (string | null | undefined)[] = [],
+): string[] {
+  const forms = new Set<string>();
+  for (const candidate of [primary, ...alternates]) {
+    if (typeof candidate !== "string" || candidate === "") continue;
+    forms.add(candidate);
+    const normalized = jidNormalizedUser(candidate);
+    if (normalized !== "") forms.add(normalized);
+  }
+  return [...forms];
 }

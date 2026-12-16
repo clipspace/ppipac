@@ -19,6 +19,7 @@ import { Icon, type IconName } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
 import { Screen } from "@/components/ui/screen";
 import { useAuth } from "@/lib/auth";
+import { decideAuthRoute } from "@/lib/auth-route";
 import { formatBytes } from "@/lib/format";
 import { queryKeys, useCachedData } from "@/lib/query";
 import { shareIntentAvailable, materializeSharedAssets, useShareIntentValue } from "@/lib/share-intent-native";
@@ -106,11 +107,9 @@ export default function ShareScreen() {
     [openChat],
   );
 
-  if (status === "booting") return <BootScreen message="Opening…" />;
-  if (status === "needs_setup") return <Redirect href="/setup" />;
-  if (status === "restore_failed") return <Redirect href="/" />;
-  if (status === "signed_out") return <Redirect href="/(auth)/login" />;
-  if (status === "locked") return <Redirect href="/(auth)/unlock" />;
+  const decision = decideAuthRoute(status, "app");
+  if (decision.kind === "boot") return <BootScreen message="Opening…" />;
+  if (decision.kind === "redirect") return <Redirect href={decision.href} />;
 
   const canSend = assets.length > 0;
   const busyTitle = busyChatId

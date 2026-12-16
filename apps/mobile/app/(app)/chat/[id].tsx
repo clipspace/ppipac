@@ -67,6 +67,7 @@ import {
   toggleReaction,
 } from "@/lib/beta";
 import {
+  anchorDisabledAtTail,
   listBottomInset,
   nextTailPin,
   REPLY_BANNER_HEIGHT,
@@ -102,6 +103,7 @@ import { setActiveChatForNotifications } from "@/lib/push";
 import { useAccounts, useSources } from "@/lib/use-beta";
 import { useOffline } from "@/lib/use-offline";
 import { offlineCopy, isOfflineNotice } from "@/lib/offline";
+import { rollbackPollVote } from "@/lib/poll-error";
 import { useRealtime, useTyping, removeCachedMessage } from "@/lib/realtime";
 import { updateChat } from "@/lib/sync";
 import { useKeyboardCoveredInset } from "@/lib/use-keyboard";
@@ -230,9 +232,10 @@ const PIN_SLACK = 48;
  *
  * Only `disabled` is honoured by FlashList v2's own offset correction
  * (`applyOffsetCorrection` pins `firstVisibleItemKey`, never a threshold), so
- * the threshold below only reaches the native scroll view (iOS). The send path
- * therefore owns the pin itself: `scrollToIndex(0)` pauses that correction and
- * `onContentGrow` is the belt when it does not.
+ * the threshold below only reaches the native scroll view (iOS). The screen
+ * therefore disables the anchor at the tail (`anchorDisabledAtTail`), owns the
+ * pin itself with `scrollToOffset(0)`, and `onContentGrow` is the belt when the
+ * pause does not hold.
  *
  * A module constant, not a literal in JSX: a fresh object would re-configure the
  * native anchor on every render and drop it mid-fling.
@@ -279,6 +282,24 @@ export default function ConversationScreen() {
   // the reader is up the history and the "back to the newest" pill is useful.
   const [showJump, setShowJump] = useState(false);
   const jumpShown = useRef(false);
+  /**
+   * Whether the reader sits within `PIN_SLACK` of the newest message. Drives
+   * `maintainVisibleContentPosition.disabled`: at the tail the anchor must be
+   * off, up the history it must be on. Kept in a ref as well so the scroll
+   * handler only re-renders when the answer flips, not every frame.
+   */
+  const [atTail, setAtTail] = useState(true);
+  const atTailRef = useRef(true);
+  /**
+   * A fresh object per `atTail` flip, not per render: the native anchor is
+   * re-configured whenever this prop's identity changes, and dropping it
+   * mid-fling would be exactly the teleport this fixes. At the tail it is
+   * disabled; up the history it keeps the reader's row in place.
+   */
+  const listAnchor = useMemo(
+    () => ({ ...LIST_ANCHOR, disabled: atTail }),
+    [atTail],
+  );
   const reducedMotion = useReducedMotion();
   const dialog = useDialog();
   // Android needs the IME covered height by hand; see `useKeyboardCoveredInset`.
@@ -804,15 +825,13 @@ export default function ConversationScreen() {
       ) {
         /*
          * The reader is on the newest message: hold the tail for the next
-         * 600 ms. `scrollToIndex(0)` pauses FlashList v2's offset correction
-         * for the next 200 ms, and that correction is what re-anchors the
-         * *previous* top row after the cache insert (`applyOffsetCorrection`
-         * scrolls by the new row's height to keep it where it was). That scroll
-         * is the shift in the report: the new bubble keeps its top and loses
-         * its body under the composer. The deadline pin re-asserts offset 0 on
-         * every content change and tick, so a second send inside the window
-         * cannot lose it. `animated: false` because the list is already at the
-         * target; only the pause is wanted.
+         * 600 ms. The anchor is disabled at the tail (`listAnchor`), so the
+         * cache insert cannot re-anchor the *previous* row, and offset 0 is
+         * the newest bubble itself — in an inverted list `index: 0` resolves
+         * to the top padding (the composer's height), which is how the new
+         * bubble used to land under the bar. The deadline pin re-asserts
+         * offset 0 on every content change and tick, so a second send inside
+         * the window cannot lose it.
          */
         holdTailPin({
           type: "content",
@@ -820,13 +839,13 @@ export default function ConversationScreen() {
           offsetFromBottom: listMetrics.current.offset,
           threshold: PIN_SLACK,
         });
-        void listRef.current?.scrollToIndex({ index: 0, animated: false });
+        void listRef.current?.scrollToOffset({ offset: 0, animated: false });
       } else {
         // Sending from up the history: the new bubble is out of view, so go to
-        // it the way every chat app does. A bare offset would be corrected back
-        // a frame later; `scrollToIndex` pauses that correction for the jump.
+        // it the way every chat app does. An explicit offset, because index 0
+        // is the composer padding, not the newest message.
         stopTailPin();
-        void listRef.current?.scrollToIndex({ index: 0, animated: true });
+        void listRef.current?.scrollToOffset({ offset: 0, animated: true });
       }
 
       // The composer awaits each body of a photo batch, so returning the
@@ -1110,10 +1129,15 @@ export default function ConversationScreen() {
         const updated = await api.votePoll(message.id, optionIds);
         patchInCache({ ...message, poll: updated });
       } catch (cause) {
-        // Put the server's ballot back, then let the card roll its selection
-        // back and show the reason inline instead of a chat-wide error.
+        // Put the pre-vote ballot back first, independent of the network: a
+        // refresh that also fails (offline) must not leave the refused vote in
+        // the cache. The card rolls its selection back from the same truth.
+        patchInCache(message);
+        // A fresh read can still add the server's real ballot and totals; it
+        // improves the rollback, but is never what performs it.
         const fresh = await api.poll(message.id).catch(() => null);
-        if (fresh) patchInCache({ ...message, poll: fresh });
+        const restored = rollbackPollVote(message.poll, fresh);
+        if (restored !== message.poll) patchInCache({ ...message, poll: restored });
         // The card maps the code itself (`voteErrorMessage`) so a raw server
         // string never becomes the line printed inside the poll.
         throw cause;
@@ -1447,6 +1471,17 @@ export default function ConversationScreen() {
       listMetrics.current.offset = contentOffset.y;
       listMetrics.current.contentHeight = contentSize.height;
       listMetrics.current.visibleLength = layoutMeasurement.height;
+      // The anchor's answer: off at the tail (an insert must not re-anchor the
+      // old newest row), on up the history (keep the reader's row in place).
+      // Only a flip touches React state; the scroll handler stays allocation-free.
+      const nextAtTail = anchorDisabledAtTail({
+        offsetFromBottom: contentOffset.y,
+        threshold: PIN_SLACK,
+      });
+      if (nextAtTail !== atTailRef.current) {
+        atTailRef.current = nextAtTail;
+        setAtTail(nextAtTail);
+      }
       const next = contentOffset.y > 480;
       // Only touch React state when the pill actually has to appear or go; a
       // setState per scroll frame is what makes a reversal stutter.
@@ -1763,9 +1798,10 @@ export default function ConversationScreen() {
             onScrollBeginDrag={onScrollBeginDrag}
             onContentSizeChange={onContentGrow}
             scrollEventThrottle={32}
-            // Keep the reader's place while they are up the history; the send
-            // path owns the pin at the tail (see LIST_ANCHOR).
-            maintainVisibleContentPosition={LIST_ANCHOR}
+            // Keep the reader's place while they are up the history; at the
+            // tail it is disabled so an insert cannot push the newest bubble
+            // under the composer (see `listAnchor` and `LIST_ANCHOR`).
+            maintainVisibleContentPosition={listAnchor}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
             showsVerticalScrollIndicator={false}

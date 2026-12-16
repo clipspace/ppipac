@@ -17,6 +17,7 @@ use crate::error::AppError;
 
 pub const KEY_INCOGNITO: &str = "privacy.incognito";
 pub const KEY_READ_RECEIPTS: &str = "privacy.read_receipts";
+pub const KEY_WHATSAPP_READ_RECEIPTS: &str = "privacy.whatsapp_read_receipts";
 pub const KEY_TYPING: &str = "privacy.typing_indicators";
 
 /// The type of a preference and, implicitly, how it is validated.
@@ -44,6 +45,14 @@ pub const PREFERENCES: &[PrefDef] = &[
         key: KEY_READ_RECEIPTS,
         kind: PrefKind::Bool,
         default: "true",
+    },
+    // Reading a chat in ppipac must not tell WhatsApp that the messages were
+    // read unless the user explicitly asks for it, so this is a second gate
+    // on top of `privacy.read_receipts` and starts off.
+    PrefDef {
+        key: KEY_WHATSAPP_READ_RECEIPTS,
+        kind: PrefKind::Bool,
+        default: "false",
     },
     PrefDef {
         key: KEY_TYPING,
@@ -246,6 +255,17 @@ pub fn read_receipts_enabled(values: &Map<String, Value>) -> bool {
     outbound_enabled(values, KEY_READ_RECEIPTS)
 }
 
+/// Whether a read here may be acknowledged to `WhatsApp`.
+///
+/// Deliberately stricter than [`read_receipts_enabled`]: even with read
+/// receipts on, nothing is sent to the network unless the user opted in to
+/// `privacy.whatsapp_read_receipts` as well. Local ppipac rooms keep using the
+/// general switch, because a receipt there never leaves the instance.
+#[must_use]
+pub fn whatsapp_read_receipts_enabled(values: &Map<String, Value>) -> bool {
+    read_receipts_enabled(values) && outbound_enabled(values, KEY_WHATSAPP_READ_RECEIPTS)
+}
+
 #[must_use]
 pub fn typing_enabled(values: &Map<String, Value>) -> bool {
     outbound_enabled(values, KEY_TYPING)
@@ -260,6 +280,7 @@ mod tests {
     fn defaults_resolve_without_any_rows() {
         let values = resolve(&[]);
         assert_eq!(values[KEY_READ_RECEIPTS], json!(true));
+        assert_eq!(values[KEY_WHATSAPP_READ_RECEIPTS], json!(false));
         assert_eq!(values["system.auto_lock_minutes"], json!(15));
         assert_eq!(values["system.update_channel"], json!("beta"));
         assert_eq!(values.len(), PREFERENCES.len());
@@ -344,5 +365,23 @@ mod tests {
         values.insert(KEY_INCOGNITO.to_owned(), json!(true));
         assert!(!read_receipts_enabled(&values));
         assert!(!typing_enabled(&values));
+    }
+
+    #[test]
+    fn whatsapp_read_receipts_need_the_explicit_opt_in() {
+        let mut values = resolve(&[]);
+        // The general switch is on by default; the network one is not.
+        assert!(read_receipts_enabled(&values));
+        assert!(!whatsapp_read_receipts_enabled(&values));
+
+        values.insert(KEY_WHATSAPP_READ_RECEIPTS.to_owned(), json!(true));
+        assert!(whatsapp_read_receipts_enabled(&values));
+
+        // Either of the other switches turns it back off.
+        values.insert(KEY_READ_RECEIPTS.to_owned(), json!(false));
+        assert!(!whatsapp_read_receipts_enabled(&values));
+        values.insert(KEY_READ_RECEIPTS.to_owned(), json!(true));
+        values.insert(KEY_INCOGNITO.to_owned(), json!(true));
+        assert!(!whatsapp_read_receipts_enabled(&values));
     }
 }

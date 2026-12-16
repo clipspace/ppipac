@@ -22,9 +22,13 @@ import {
   groupReactions,
   loginAcceptsInput,
   loginErrorText,
+  loginFormFields,
   loginPanelFor,
   loginRequestFor,
+  loginStepFor,
   mediaUnavailableText,
+  mergePollTotals,
+  mergePollUpdate,
   normalizeAccount,
   normalizeChat,
   normalizeCredentialFields,
@@ -322,6 +326,49 @@ describe("poll helpers", () => {
     expect(pollTotals(p).map((total) => total.count)).toEqual([2, 1]);
     expect(pollVoteCount(p)).toBe(3);
     expect(pollPercent(2, 3)).toBe(67);
+  });
+
+  it("counts a native poll from the network, not from the one local ballot", () => {
+    const p = poll({
+      native: true,
+      votes: [
+        { option_id: "a", voter_id: "u1", at: "2026-01-01T10:00:00Z" },
+      ],
+      totals: [
+        { option_id: "a", count: 5 },
+        { option_id: "b", count: 3 },
+      ],
+    });
+    expect(pollVoteCount(p)).toBe(8);
+    expect(mergePollTotals(p).map((total) => total.count)).toEqual([5, 3]);
+  });
+
+  it("folds a poll update into the poll on screen without losing the ballot", () => {
+    const current = poll({
+      native: true,
+      votes: [
+        { option_id: "a", voter_id: "u1", at: "2026-01-01T10:00:00Z" },
+      ],
+      totals: [
+        { option_id: "a", count: 1 },
+        { option_id: "b", count: 0 },
+      ],
+    });
+    // The bridge's update is anonymous: full totals, no local ballot.
+    const incoming = poll({
+      native: true,
+      votes: [],
+      totals: [
+        { option_id: "a", count: 4 },
+        { option_id: "b", count: 2 },
+      ],
+    });
+    const merged = mergePollUpdate(current, incoming);
+    expect(merged.totals.map((total) => total.count)).toEqual([4, 2]);
+    expect(selectedPollOptions(merged, "u1")).toEqual(["a"]);
+    // A local poll update is the whole poll, ballot included.
+    const local = poll({ votes: [] });
+    expect(mergePollUpdate(poll(), local)).toBe(local);
   });
 
   it("lets a local poll be voted, replaced and closed", () => {
@@ -794,6 +841,41 @@ describe("interactive login", () => {
     });
     // The first step has nothing to type yet; it only sends the code.
     expect(panel("start")).toMatchObject({ heading: null, input: null, resend: true });
+  });
+
+  it("decides between the password form, the import screen and the failed panel", () => {
+    const step = (
+      started: boolean,
+      importing: boolean,
+      phase: "start" | "code" | "password" | "connected" | "error",
+    ) =>
+      loginStepFor({
+        started,
+        importing,
+        flow: { phase, detail: null, error: null },
+      });
+
+    // Nothing started yet: the credential form.
+    expect(step(false, false, "start")).toBe("form");
+    // A started login that still accepts input stays on the same body.
+    expect(step(true, false, "code")).toBe("form");
+    expect(step(true, false, "password")).toBe("form");
+    // A terminal error is the failed panel, never the form.
+    expect(step(true, false, "error")).toBe("failed");
+    // Importing is a step of its own even before an account exists...
+    expect(step(false, true, "start")).toBe("import");
+    // ...and it wins over the failed panel it was opened from.
+    expect(step(true, true, "error")).toBe("import");
+  });
+
+  it("keeps the session field out of the password form", () => {
+    const fields = credentialFields(
+      SOURCE_META.instagram.credential_fields,
+      "user",
+    );
+    const visible = loginFormFields(fields).map((field) => field.name);
+    expect(visible).toEqual(["username", "password"]);
+    expect(visible).not.toContain("session");
   });
 });
 

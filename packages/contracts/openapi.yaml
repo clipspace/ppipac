@@ -843,6 +843,38 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/chats/read:
+    post:
+      tags: [chats]
+      operationId: markAllChatsRead
+      summary: Mark every chat as read
+      description: |
+        Clears the unread counter on every chat, or only on chats of one
+        source when `source` is given. Each updated chat is broadcast over the
+        WebSocket as `chat.updated`. No read receipt is sent to any network,
+        regardless of the privacy preferences.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MarkAllReadRequest"
+      responses:
+        "200":
+          description: Chats whose unread counter was cleared
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/v1/chats/direct:
     post:
       tags: [chats]
@@ -1061,8 +1093,10 @@ paths:
       operationId: markChatRead
       summary: Mark a chat as read
       description: |
-        Clears the unread counter and, for WhatsApp chats, acknowledges the
-        recent incoming messages through the bridge.
+        Clears the unread counter locally. A read receipt is only sent when
+        the chat's source supports it, `privacy.read_receipts` is on, and (for
+        WhatsApp) `privacy.whatsapp_read_receipts` is explicitly on as well;
+        by default reading in ppipac acknowledges nothing on WhatsApp.
       parameters:
         - $ref: "#/components/parameters/ChatId"
       responses:
@@ -2811,6 +2845,10 @@ components:
         Effective per-user feature preferences. Every key is always present;
         a stored value overrides the documented default. `privacy.incognito`
         wins over `privacy.read_receipts` and `privacy.typing_indicators`.
+        `privacy.read_receipts` controls receipts in general (including local
+        ppipac rooms); `privacy.whatsapp_read_receipts` is a second, explicit
+        opt-in before a read here is acknowledged to WhatsApp, and is off by
+        default.
       additionalProperties:
         oneOf:
           - type: boolean
@@ -2818,6 +2856,7 @@ components:
           - type: string
       properties:
         "privacy.read_receipts": { type: boolean, default: true }
+        "privacy.whatsapp_read_receipts": { type: boolean, default: false }
         "privacy.typing_indicators": { type: boolean, default: true }
         "privacy.incognito": { type: boolean, default: false }
         "archive.keep_deleted": { type: boolean, default: true }
@@ -3190,6 +3229,15 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Chat"
+
+    MarkAllReadRequest:
+      type: object
+      description: |
+        Optional filter for `POST /chats/read`. An absent body, `{}` or an
+        empty source all mean "every chat"; an unknown source returns 400.
+      properties:
+        source:
+          $ref: "#/components/schemas/Source"
 
     ChatParticipant:
       type: object

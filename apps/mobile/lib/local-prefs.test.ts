@@ -17,6 +17,7 @@ vi.mock("./settings", () => ({
 }));
 
 const PREFS_KEY = "ppipac.localChatPrefs.v1";
+const DEVICE_KEY = "ppipac.devicePrefs.v1";
 
 function stored(): unknown {
   return JSON.parse(store.data.get(PREFS_KEY) ?? "{}");
@@ -59,5 +60,41 @@ describe("clearing chat wallpapers", () => {
     await setChatWallpaper("a", null);
 
     expect(stored()).toEqual({});
+  });
+});
+
+describe("device preferences", () => {
+  it("persists haptics and the app icon in one map", async () => {
+    const { setDevicePref, getDevicePrefs } = await import("./local-prefs");
+
+    await setDevicePref("haptics", "strong");
+    await setDevicePref("appIcon", "brass");
+
+    expect(getDevicePrefs()).toEqual({ haptics: "strong", appIcon: "brass" });
+    expect(JSON.parse(store.data.get(DEVICE_KEY) ?? "{}")).toEqual({
+      haptics: "strong",
+      appIcon: "brass",
+    });
+  });
+
+  it("reads back a stored map and repairs unknown values", async () => {
+    store.data.set(
+      DEVICE_KEY,
+      JSON.stringify({ haptics: "loud", appIcon: "mono" }),
+    );
+    const { getDevicePrefs, ensureDevicePrefs } = await import("./local-prefs");
+
+    await ensureDevicePrefs();
+
+    expect(getDevicePrefs()).toEqual({ haptics: "medium", appIcon: "mono" });
+  });
+
+  it("falls back to defaults when storage is corrupt", async () => {
+    store.data.set(DEVICE_KEY, "{not json");
+    const { getDevicePrefs, ensureDevicePrefs } = await import("./local-prefs");
+
+    await ensureDevicePrefs();
+
+    expect(getDevicePrefs()).toEqual({ haptics: "medium", appIcon: "default" });
   });
 });

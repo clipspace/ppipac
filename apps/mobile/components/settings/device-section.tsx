@@ -1,17 +1,28 @@
 import { useEffect, useState } from "react";
-import { Linking, StyleSheet, View } from "react-native";
+import { Linking, Pressable, StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
 import Constants from "expo-constants";
+import { Image } from "expo-image";
 import * as Updates from "expo-updates";
 
 import { LanguagePicker } from "@/components/language-picker";
+import { Segmented } from "@/components/ui/field";
 import { RowList, SettingsRow } from "@/components/ui/settings-row";
 import { AppText } from "@/components/ui/app-text";
 import { useDialog } from "@/components/ui/dialog";
 import { PreferenceGroupRows } from "@/components/settings/preference-rows";
 import { currentBuildNumber, latestApkRelease } from "@/lib/app-update";
+import { appIconAvailable, applyAppIcon, readAppIcon } from "@/lib/app-icon";
 import { useAuth } from "@/lib/auth";
+import {
+  APP_ICON_CHOICES,
+  HAPTIC_STRENGTHS,
+  type AppIconChoice,
+  type HapticStrength,
+} from "@/lib/device-prefs";
+import { previewHaptic, tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
+import { setDevicePref, useDevicePrefs } from "@/lib/local-prefs";
 import { offlineCopy, isOfflineNotice } from "@/lib/offline";
 import {
   applyJsUpdate,
@@ -31,9 +42,30 @@ import {
   type DiagnosticsInput,
   type OtaHistory,
 } from "@/lib/update-diagnostics";
-import { colors } from "@/lib/theme";
+import { colors, radius } from "@/lib/theme";
 import { useOffline } from "@/lib/use-offline";
 import { useSettingsPreferences } from "@/lib/use-settings-preferences";
+
+/** Labels for the two device-local controls, kept next to the previews. */
+const HAPTIC_LABEL: Record<HapticStrength, string> = {
+  off: "Off",
+  light: "Light",
+  medium: "Medium",
+  strong: "Strong",
+};
+
+const ICON_LABEL: Record<AppIconChoice, string> = {
+  default: "Default",
+  brass: "Brass",
+  mono: "Mono",
+};
+
+/** Metro needs a literal require per file; these are the generated alternates. */
+const ICON_PREVIEW: Record<AppIconChoice, number> = {
+  default: require("../../assets/icon.png"),
+  brass: require("../../assets/icon-brass.png"),
+  mono: require("../../assets/icon-mono.png"),
+};
 
 export function DeviceSection() {
   const auth = useAuth();
@@ -42,6 +74,7 @@ export function DeviceSection() {
   const { t } = useI18n();
   const { offline } = useOffline();
   const updateState = Updates.useUpdates();
+  const device = useDevicePrefs();
   const { preferences, unavailable, savingKeys, save } =
     useSettingsPreferences();
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -50,6 +83,34 @@ export function DeviceSection() {
   /** The newest APK the server advertises; `null` until it has been read. */
   const [apk, setApk] = useState<ApkReleaseFacts | null>(null);
   const [showDetails, setShowDetails] = useState(false);
+
+  /**
+   * The native alias is the truth once the APK supports switching: a restored
+   * phone may have an icon chosen before its preferences were wiped, so read
+   * it once and write it back into the local prefs the row displays.
+   */
+  useEffect(() => {
+    if (!appIconAvailable) return;
+    const actual = readAppIcon();
+    if (actual !== device.appIcon) void setDevicePref("appIcon", actual);
+    // One reconciliation on mount; later changes come from the row itself.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function chooseAppIcon(choice: AppIconChoice) {
+    if (!appIconAvailable) return;
+    tapLight();
+    void setDevicePref("appIcon", choice);
+    applyAppIcon(choice);
+  }
+
+  function chooseHaptics(next: HapticStrength) {
+    const wasOff = device.haptics === "off";
+    void setDevicePref("haptics", next);
+    // The segmented control already ticks for a non-off current setting; when
+    // the old setting was silent, demonstrate the new level instead.
+    if (wasOff) previewHaptic(next);
+  }
 
   const version = Constants.expoConfig?.version ?? "0.1.0";
   const build = currentBuildNumber();
@@ -253,6 +314,69 @@ export function DeviceSection() {
       </View>
 
       <View style={styles.preferenceGroup}>
+        <AppText variant="label">Feedback</AppText>
+        <Segmented
+          label="Haptic feedback"
+          variant="pill"
+          value={device.haptics}
+          options={HAPTIC_STRENGTHS.map((strength) => ({
+            value: strength,
+            label: HAPTIC_LABEL[strength],
+          }))}
+          onChange={chooseHaptics}
+        />
+        <AppText variant="meta">
+          Off silences every haptic. Light, Medium and Strong map to expo-haptics
+          Light, Medium and Heavy impacts; notifications keep their own pattern.
+        </AppText>
+      </View>
+
+      <View style={styles.preferenceGroup}>
+        <AppText variant="label">App icon</AppText>
+        <View style={styles.iconChoices}>
+          {APP_ICON_CHOICES.map((choice) => {
+            const active = device.appIcon === choice;
+            return (
+              <Pressable
+                key={choice}
+                accessibilityRole="radio"
+                accessibilityLabel={`${ICON_LABEL[choice]} app icon`}
+                accessibilityState={{
+                  selected: active,
+                  disabled: !appIconAvailable,
+                }}
+                disabled={!appIconAvailable}
+                onPress={() => chooseAppIcon(choice)}
+                style={[
+                  styles.iconChoice,
+                  active ? styles.iconChoiceActive : null,
+                  appIconAvailable ? null : styles.iconChoiceDisabled,
+                ]}
+              >
+                <Image
+                  source={ICON_PREVIEW[choice]}
+                  style={styles.iconPreview}
+                  contentFit="cover"
+                  accessibilityIgnoresInvertColors
+                />
+                <AppText
+                  variant="micro"
+                  color={active ? colors.ink : colors.moss}
+                >
+                  {ICON_LABEL[choice]}
+                </AppText>
+              </Pressable>
+            );
+          })}
+        </View>
+        <AppText variant="meta">
+          {appIconAvailable
+            ? "Android changes the launcher icon; some launchers take a moment or need a restart."
+            : "This app build has no icon switch yet. The next APK adds it; Android only (iOS keeps its icon)."}
+        </AppText>
+      </View>
+
+      <View style={styles.preferenceGroup}>
         <RowList>
           <SettingsRow label="Server" onPress={() => router.push("/setup")} />
         </RowList>
@@ -336,4 +460,19 @@ const styles = StyleSheet.create({
   body: { gap: 7 },
   preferenceGroup: { gap: 10, paddingTop: 4 },
   details: { gap: 3, paddingTop: 2 },
+  iconChoices: { flexDirection: "row", gap: 10 },
+  iconChoice: {
+    alignItems: "center",
+    gap: 6,
+    padding: 6,
+    borderRadius: radius.card,
+    borderWidth: 1,
+    borderColor: "transparent",
+  },
+  iconChoiceActive: {
+    borderColor: colors.signal,
+    backgroundColor: colors.raised,
+  },
+  iconChoiceDisabled: { opacity: 0.45 },
+  iconPreview: { width: 56, height: 56, borderRadius: 14 },
 });

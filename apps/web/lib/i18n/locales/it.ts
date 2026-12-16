@@ -289,6 +289,7 @@ export const it: Record<TranslationKey, string> = {
   "prefs.group.system": "Sistema",
 
   "prefs.privacy.read_receipts": "Conferme di lettura",
+  "prefs.privacy.whatsapp_read_receipts": "Invia conferme di lettura a WhatsApp",
   "prefs.privacy.typing_indicators": "Indicatori di digitazione",
   "prefs.privacy.incognito": "Modalità incognito",
   "prefs.archive.keep_deleted": "Mantieni messaggi eliminati",

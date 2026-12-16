@@ -1,7 +1,7 @@
 # ppipac project status
 
-Last updated: 2026-12-15
-Branch: `beta` (0.6.10: sign-in that unlocks, Beeper-style Appearance options)
+Last updated: 2026-12-16
+Branch: `beta` (0.6.12: poll votes, Instagram import, brand icons, haptics, app icon)
 
 ## What ppipac is
 

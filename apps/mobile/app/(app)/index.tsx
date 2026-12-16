@@ -19,14 +19,14 @@ import Animated, {
 } from "react-native-reanimated";
 
 import { ChatRowItem } from "@/components/chat-row";
-import { AddApps } from "@/components/add-apps";
+import { AddAppsLauncher } from "@/components/add-apps";
 import { DirectSheet } from "@/components/direct-sheet";
 import { FabMenu } from "@/components/fab-menu";
 import { OfflineBanner } from "@/components/offline-banner";
 import { ScheduleSheet } from "@/components/schedule-sheet";
-import { SourceRail } from "@/components/source-rail";
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
+import { useDialog } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
@@ -36,21 +36,22 @@ import { Sheet } from "@/components/ui/sheet";
 import { SkeletonBlock } from "@/components/ui/skeleton";
 import { api, describeError } from "@/lib/api";
 import { openAssistantChat } from "@/lib/assistant";
-import { chatMatchesFilters, normalizeChat, SOURCE_IDS } from "@/lib/beta";
+import { normalizeChat } from "@/lib/beta";
 import { useChatPrefs, useDrafts } from "@/lib/local-prefs";
+import { applyReadChats, planMarkAllRead } from "@/lib/mark-all-read";
 import { compareChatRows, normalizeChatRows } from "@/lib/message-cache";
 import { offlineCopy, offlineEmptyCopy } from "@/lib/offline";
 import { queryClient, queryKeys, useCachedData } from "@/lib/query";
 import { useRealtime } from "@/lib/realtime";
 import { updateChat } from "@/lib/sync";
-import { useAccounts } from "@/lib/use-beta";
+import { useAccounts, useSources } from "@/lib/use-beta";
 import { useOffline } from "@/lib/use-offline";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 import { appearanceMode, chromeTokens, colors, fonts, scheme, variant } from "@/lib/theme";
 import { modeChromeOverrides, showsSourceTag } from "@/lib/variant-style";
 import { motion } from "@/lib/motion";
-import type { ChatRow, ChatSource, Source } from "@/lib/types";
+import type { ChatRow, Source } from "@/lib/types";
 import type { WhatsAppStatus } from "@ppipac/contracts";
 import { isSnoozed } from "@/lib/scheduling";
 
@@ -123,13 +124,13 @@ export default function ChatListScreen() {
   const realtime = useRealtime();
   const { offline, retry: probeConnection } = useOffline();
   const rows = useCachedData<ChatRow[]>(queryKeys.chats);
-  const { accounts, refetch: refetchAccounts } = useAccounts();
+  const { accounts, supported, refetch: refetchAccounts } = useAccounts();
+  const { sources } = useSources();
   const { prefs, setPin } = useChatPrefs();
   const drafts = useDrafts();
+  const dialog = useDialog();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
-  const [sourceFilter, setSourceFilter] = useState<ChatSource | "all">("all");
-  const [accountFilter, setAccountFilter] = useState<string | "all">("all");
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
@@ -142,6 +143,11 @@ export default function ChatListScreen() {
   const [directOpen, setDirectOpen] = useState(false);
   const [assistantError, setAssistantError] = useState<string | null>(null);
   const [fabOpen, setFabOpen] = useState(false);
+  /** Result of the last "Mark all as read", shown under the header. */
+  const [markAllStatus, setMarkAllStatus] = useState<{
+    tone: "signal" | "danger";
+    text: string;
+  } | null>(null);
 
   const reducedMotion = useReducedMotion();
   /** One driver for the first-load row entrance; later mounts see 1. */
@@ -208,48 +214,21 @@ export default function ChatListScreen() {
     return map;
   }, [accounts]);
 
-  const availableSources = useMemo(() => {
-    const seen = new Set<ChatSource>();
-    for (const row of rows ?? []) seen.add(row.chat.source);
-    for (const account of accounts) seen.add(account.source);
-    if (seen.size === 0) {
-      return ["whatsapp"] as ChatSource[];
-    }
-    const ordered: ChatSource[] = SOURCE_IDS.filter((source) => seen.has(source));
-    if (seen.has("local")) ordered.push("local");
-    return ordered;
-  }, [accounts, rows]);
-
-  /** Sources with an actual chat; a mode hides the rail when it repeats one. */
-  const activeSourceCount = useMemo(() => {
-    const seen = new Set<ChatSource>();
+  /** Distinct chat sources; a row shows its source tag only when there is more than one. */
+  const sourceCount = useMemo(() => {
+    const seen = new Set<string>();
     for (const row of rows ?? []) seen.add(row.chat.source);
     return seen.size;
   }, [rows]);
-
-  /**
-   * WhatsApp's inbox has no network rail: keep it only when it can actually
-   * switch between sources that have chats, not when a second account exists
-   * with an empty list.
-   */
-  const showSourceRail =
-    availableSources.length > 1 &&
-    (appearanceMode.id !== "whatsapp" || activeSourceCount > 1);
 
   const unreadTotal = useMemo(
     () =>
       (rows ?? []).reduce(
         (sum, row) =>
-          !isSnoozed(row.chat, nowMs) &&
-          chatMatchesFilters(row.chat, {
-            source: sourceFilter,
-            accountId: accountFilter,
-          })
-            ? sum + row.chat.unread_count
-            : sum,
+          !isSnoozed(row.chat, nowMs) ? sum + row.chat.unread_count : sum,
         0,
       ),
-    [accountFilter, nowMs, rows, sourceFilter],
+    [nowMs, rows],
   );
 
   const snoozedTotal = useMemo(
@@ -266,14 +245,6 @@ export default function ChatListScreen() {
         if (!snoozed) return false;
       } else if (snoozed) {
         // Snoozed chats leave the inbox; the Snoozed tab keeps them reachable.
-        return false;
-      }
-      if (
-        !chatMatchesFilters(row.chat, {
-          source: sourceFilter,
-          accountId: accountFilter,
-        })
-      ) {
         return false;
       }
       if (filter === "unread" && row.chat.unread_count === 0) return false;
@@ -306,14 +277,12 @@ export default function ChatListScreen() {
       return compareChatRows(a, b);
     });
   }, [
-    accountFilter,
     accountNames,
     filter,
     nowMs,
     prefs,
     query,
     rows,
-    sourceFilter,
   ]);
 
   const openChat = useCallback(
@@ -346,13 +315,13 @@ export default function ChatListScreen() {
           pinned={Boolean(local.pinned || item.chat.pinned)}
           draft={drafts[item.chat.id] ?? ""}
           labels={local.labels ?? NO_LABELS}
-          showSource={showsSourceTag(appearanceMode.id, availableSources.length)}
+          showSource={showsSourceTag(appearanceMode.id, sourceCount)}
           entrance={entrance}
           entranceIndex={index}
         />
       );
     },
-    [accountNames, availableSources.length, drafts, entrance, openChat, prefs],
+    [accountNames, sourceCount, drafts, entrance, openChat, prefs],
   );
 
   /** The bottom padding follows the insets and the IME; keep one object per value. */
@@ -451,6 +420,50 @@ export default function ChatListScreen() {
       setSnoozeBusy(false);
     }
   }, []);
+
+  /**
+   * Clear unread counters everywhere. The server sends no read receipt to any
+   * network and answers with the chats it cleared, so the inbox updates in
+   * place; `chat.updated` events from other devices arrive through realtime.
+   */
+  const markAllRead = useCallback(async () => {
+    setMarkAllStatus(null);
+    try {
+      const response = await api.markAllRead();
+      const updated = response.chats.flatMap((raw) => {
+        const chat = normalizeChat(raw);
+        return chat ? [chat] : [];
+      });
+      queryClient.setQueryData<ChatRow[]>(queryKeys.chats, (current) =>
+        applyReadChats(current ?? [], updated),
+      );
+      for (const chat of updated) {
+        queryClient.setQueryData(queryKeys.chat(chat.id), chat);
+      }
+      setMarkAllStatus({
+        tone: "signal",
+        text:
+          updated.length === 0
+            ? "Nothing was unread."
+            : updated.length === 1
+              ? "1 chat marked read."
+              : `${updated.length} chats marked read.`,
+      });
+    } catch (cause) {
+      setMarkAllStatus({ tone: "danger", text: describeError(cause) });
+    }
+  }, []);
+
+  const confirmMarkAllRead = useCallback(() => {
+    dialog.show(planMarkAllRead(() => void markAllRead()));
+  }, [dialog, markAllRead]);
+
+  // The success line is a receipt, not a banner: it goes away by itself.
+  useEffect(() => {
+    if (!markAllStatus) return;
+    const timer = setTimeout(() => setMarkAllStatus(null), 4_000);
+    return () => clearTimeout(timer);
+  }, [markAllStatus]);
 
   const refresh = useCallback(async () => {
     setRefreshing(true);
@@ -611,20 +624,6 @@ export default function ChatListScreen() {
         })}
       </ScrollView>
 
-      {showSourceRail ? (
-        <SourceRail
-          sources={availableSources}
-          activeSource={sourceFilter}
-          onSelectSource={(source) => {
-            setSourceFilter(source);
-            setAccountFilter("all");
-          }}
-          accounts={accounts}
-          activeAccountId={accountFilter}
-          onSelectAccount={setAccountFilter}
-        />
-      ) : null}
-
       {bridgeDown ? (
         <View style={styles.bridgeNotice}>
           <Notice
@@ -753,8 +752,6 @@ export default function ChatListScreen() {
             onPress={() => {
               setQuery("");
               setFilter("all");
-              setSourceFilter("all");
-              setAccountFilter("all");
             }}
           >
             {t("chat.clearFilters")}
@@ -793,11 +790,34 @@ export default function ChatListScreen() {
         setAddAppsOpen(true);
       },
     },
+    {
+      key: "mark-all-read",
+      label: "Mark all as read",
+      icon: "checks" as const,
+      onPress: () => {
+        setFabOpen(false);
+        confirmMarkAllRead();
+      },
+    },
   ];
 
   return (
     <Screen edges={["top"]} style={styles.inbox}>
       {header}
+      {markAllStatus ? (
+        <View style={styles.inlineError}>
+          <Notice
+            tone={markAllStatus.tone}
+            action={
+              <TextButton onPress={() => setMarkAllStatus(null)} color={colors.ink}>
+                Dismiss
+              </TextButton>
+            }
+          >
+            {markAllStatus.text}
+          </Notice>
+        </View>
+      ) : null}
       {assistantError ? (
         <View style={styles.inlineError}>
           <Notice
@@ -962,10 +982,12 @@ export default function ChatListScreen() {
         maxHeightRatio={0.72}
       >
         <AppText variant="section">{t("chat.connectSource")}</AppText>
-        <AddApps
+        <AddAppsLauncher
           accounts={accounts}
           whatsappConnected={whatsapp?.state === "connected"}
-          onOpen={(source) => {
+          sources={sources}
+          supported={supported}
+          onPick={(source) => {
             setAddAppsOpen(false);
             openSource(source);
           }}

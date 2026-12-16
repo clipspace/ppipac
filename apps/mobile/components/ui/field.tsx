@@ -8,6 +8,7 @@ import {
 } from "react-native";
 
 import { colors, fonts, layout, radius, type as scale } from "@/lib/theme";
+import { selection } from "@/lib/haptics";
 import { AppText } from "./app-text";
 
 interface FieldProps extends TextInputProps {
@@ -130,7 +131,11 @@ export function Segmented<T extends string>({
             accessibilityState={{ checked: active, disabled }}
             accessibilityLabel={option.label}
             disabled={disabled}
-            onPress={() => onChange(option.value)}
+            onPress={() => {
+              if (disabled) return;
+              selection();
+              onChange(option.value);
+            }}
             style={({ pressed }) => [
               styles.segment,
               pill ? styles.segmentPill : null,

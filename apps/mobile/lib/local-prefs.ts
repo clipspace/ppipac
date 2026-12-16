@@ -10,9 +10,15 @@ import { useCallback, useSyncExternalStore } from "react";
 
 import { kvStore } from "./settings";
 import { restoredDraft, storedDraft } from "./composer-draft";
+import {
+  DEFAULT_DEVICE_PREFS,
+  mergeDevicePrefs,
+  type DevicePrefs,
+} from "./device-prefs";
 
 const PREFS_KEY = "ppipac.localChatPrefs.v1";
 const DRAFTS_KEY = "ppipac.localDrafts.v1";
+const DEVICE_PREFS_KEY = "ppipac.devicePrefs.v1";
 
 export interface LocalChatPrefs {
   starred?: boolean;
@@ -294,5 +300,77 @@ export function useDrafts(): DraftsMap {
     subscribeDrafts,
     () => drafts ?? EMPTY_DRAFTS,
     () => drafts ?? EMPTY_DRAFTS,
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Device preferences                                                         */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Haptics and the app icon belong to this phone, not the account: a tablet
+ * with no vibration motor should not turn the phone's haptics off. Same
+ * storage, same shape as the per-chat prefs above, one flat map.
+ */
+let devicePrefs: DevicePrefs | null = null;
+let deviceLoading: Promise<void> | null = null;
+const deviceListeners = new Set<() => void>();
+
+async function loadDevicePrefs(): Promise<void> {
+  if (devicePrefs) return;
+  deviceLoading ??= (async () => {
+    try {
+      const raw = await kvStore.getItem(DEVICE_PREFS_KEY);
+      devicePrefs = mergeDevicePrefs(raw ? (JSON.parse(raw) as unknown) : null);
+    } catch {
+      devicePrefs = { ...DEFAULT_DEVICE_PREFS };
+    }
+    notify(deviceListeners);
+  })();
+  await deviceLoading;
+}
+
+/**
+ * Start the read without awaiting it. `haptics.ts` calls this when it loads so
+ * the first tap already honours a stored "Off" instead of the default.
+ */
+export function ensureDevicePrefs(): Promise<void> {
+  return loadDevicePrefs();
+}
+
+/** The current values; defaults until the stored map has been read. */
+export function getDevicePrefs(): DevicePrefs {
+  return devicePrefs ?? DEFAULT_DEVICE_PREFS;
+}
+
+function subscribeDevicePrefs(listener: () => void) {
+  void loadDevicePrefs();
+  deviceListeners.add(listener);
+  return () => {
+    deviceListeners.delete(listener);
+  };
+}
+
+export async function setDevicePref<K extends keyof DevicePrefs>(
+  key: K,
+  value: DevicePrefs[K],
+): Promise<void> {
+  await loadDevicePrefs();
+  const current = devicePrefs ?? DEFAULT_DEVICE_PREFS;
+  if (current[key] === value) return;
+  devicePrefs = { ...current, [key]: value };
+  notify(deviceListeners);
+  try {
+    await kvStore.setItem(DEVICE_PREFS_KEY, JSON.stringify(devicePrefs));
+  } catch {
+    // The in-memory choice still applies for this run.
+  }
+}
+
+export function useDevicePrefs(): DevicePrefs {
+  return useSyncExternalStore(
+    subscribeDevicePrefs,
+    getDevicePrefs,
+    getDevicePrefs,
   );
 }

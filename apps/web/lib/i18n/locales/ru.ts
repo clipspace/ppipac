@@ -285,6 +285,7 @@ export const ru: Record<TranslationKey, string> = {
   "prefs.group.system": "Система",
 
   "prefs.privacy.read_receipts": "Уведомления о прочтении",
+  "prefs.privacy.whatsapp_read_receipts": "Отправлять отчёты о прочтении в WhatsApp",
   "prefs.privacy.typing_indicators": "Индикаторы набора",
   "prefs.privacy.incognito": "Режим инкогнито",
   "prefs.archive.keep_deleted": "Хранить удалённые сообщения",

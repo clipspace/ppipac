@@ -26,7 +26,12 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { motion } from "@/lib/motion";
-import { resolveSnapRelease, snapPixelHeights } from "@/lib/sheet-snap";
+import { tapLight } from "@/lib/haptics";
+import {
+  resolveOpenIndex,
+  resolveSnapRelease,
+  snapPixelHeights,
+} from "@/lib/sheet-snap";
 import { colors } from "@/lib/theme";
 
 /**
@@ -34,6 +39,13 @@ import { colors } from "@/lib/theme";
  *
  * It deliberately does not use a modal library: the sheet must behave the same
  * on native and in the web smoke build, and it must respect reduce motion.
+ *
+ * Snapping never animates layout. The panel is sized once to the tallest snap
+ * and the sheet moves with `translateY` only: animating `height` from a
+ * Reanimated style forces a Yoga pass on the UI thread every frame, and with a
+ * ScrollView inside a Modal that is how the details sheet froze on Fabric.
+ * The scroll area gets a bottom pad for the part of the panel that hangs below
+ * the screen, so every row stays reachable at every snap.
  */
 export function Sheet({
   visible,
@@ -58,6 +70,9 @@ export function Sheet({
    * Heights the sheet can rest at, as ratios of the available screen, e.g.
    * `[0.5, 0.9, 1]`. The last ratio is the fully expanded height. With one or
    * no point the sheet keeps its content-sized behaviour.
+   *
+   * A footer stays at the bottom of the tallest snap, so combine the two only
+   * when the sheet opens on that snap.
    */
   snapPoints?: readonly number[];
   /** Which snap point the sheet opens at. Clamped to the available points. */
@@ -71,13 +86,19 @@ export function Sheet({
   const [closing, setClosing] = useState(false);
   /** Android IME height; see the comment on the keyboard container below. */
   const [keyboardInset, setKeyboardInset] = useState(0);
+  /** The snap the sheet rests on; drives the scroll area's bottom pad. */
+  const [restIndex, setRestIndex] = useState(initialSnapIndex);
+  /** The entrance finished and the content is laid out; drags only start then. */
+  const [settled, setSettled] = useState(false);
+  const [contentReady, setContentReady] = useState(false);
+
   const progress = useSharedValue(0);
   const fade = useSharedValue(0);
   const drag = useSharedValue(0);
-  /** Panel height while the sheet rests on a snap point. */
-  const height = useSharedValue(0);
-  /** Panel height when the current drag started. */
-  const startHeight = useSharedValue(0);
+  /** How far the panel sits below the fully expanded position, in px. */
+  const offset = useSharedValue(0);
+  /** `offset` when the current drag started. */
+  const dragStart = useSharedValue(0);
 
   const panelHeight = Math.min(
     640,
@@ -103,10 +124,13 @@ export function Sheet({
   const maxSnapHeight = expandable
     ? (snapHeights[snapHeights.length - 1] ?? 0)
     : 0;
-  const openIndex = expandable
-    ? Math.min(Math.max(initialSnapIndex, 0), snapHeights.length - 1)
+  const openIndex = resolveOpenIndex(snapHeights, initialSnapIndex);
+  const initialHeight = snapHeights[openIndex] ?? maxSnapHeight;
+  const restHeight = expandable
+    ? (snapHeights[Math.min(restIndex, snapHeights.length - 1)] ?? maxSnapHeight)
     : 0;
-  const initialHeight = expandable ? (snapHeights[openIndex] ?? 0) : 0;
+  /** How much of the panel hangs below the screen at the resting snap. */
+  const hiddenBelow = expandable ? Math.max(0, maxSnapHeight - restHeight) : 0;
   /** Whether the sheet was already open on the previous effect run. */
   const wasVisible = useRef(false);
 
@@ -131,26 +155,42 @@ export function Sheet({
     if (visible) {
       setClosing(true);
       if (!wasVisible.current) {
-        drag.value = 0;
-        if (expandable) height.value = initialHeight;
+        tapLight();
+        if (expandable) {
+          // Open straight on a snap: `offset` is set once and the entrance
+          // only animates the transform, never the panel height.
+          setRestIndex(openIndex);
+          setSettled(reduced);
+          offset.value = maxSnapHeight - initialHeight;
+          progress.value = reduced
+            ? 1
+            : withSpring(1, motion.spring.snap, (finished) => {
+                if (finished) runOnJS(setSettled)(true);
+              });
+        } else {
+          drag.value = 0;
+          progress.value = reduced ? 1 : withSpring(1, motion.spring.snap);
+        }
+        // The panel is the only thing with a spring; the backdrop stays on a
+        // timing curve because it animates opacity.
+        fade.value = reduced
+          ? 1
+          : withTiming(1, {
+              duration: motion.duration.base,
+              easing: motion.easing.out,
+            });
       } else if (expandable) {
-        // The keyboard or a rotation changed the available height; keep the
-        // sheet on screen instead of yanking it back to the opening snap.
-        height.value = Math.min(height.value, maxSnapHeight);
+        // A rotation or the keyboard changed the available height; keep the
+        // panel on screen instead of letting a stale offset push it off.
+        offset.value = Math.min(offset.value, maxSnapHeight);
       }
       wasVisible.current = true;
-      // The panel is the only thing with a spring; the backdrop stays on a
-      // timing curve because it animates opacity.
-      progress.value = reduced ? 1 : withSpring(1, motion.spring.snap);
-      fade.value = reduced
-        ? 1
-        : withTiming(1, {
-            duration: motion.duration.base,
-            easing: motion.easing.out,
-          });
     } else if (closing) {
       wasVisible.current = false;
-      drag.value = withTiming(0, { duration: motion.duration.quick });
+      setSettled(false);
+      setContentReady(false);
+      tapLight();
+      drag.value = reduced ? 0 : withTiming(0, { duration: motion.duration.quick });
       progress.value = withTiming(
         0,
         { duration: reduced ? 0 : motion.duration.base },
@@ -165,9 +205,10 @@ export function Sheet({
     drag,
     expandable,
     fade,
-    height,
     initialHeight,
     maxSnapHeight,
+    offset,
+    openIndex,
     progress,
     reduced,
     visible,
@@ -179,11 +220,16 @@ export function Sheet({
 
   const panelStyle = useAnimatedStyle(() => {
     if (expandable) {
-      // Height is the snap position; the entrance/exit slides the whole panel
-      // down by its own height so closing still reads as a sheet leaving.
+      // `offset` is the snap position; the entrance adds the visible height
+      // so the sheet slides in from exactly below the screen. Both are
+      // transforms - the panel height is a static style.
       return {
-        height: height.value,
-        transform: [{ translateY: (1 - progress.value) * (height.value + 40) }],
+        transform: [
+          {
+            translateY:
+              offset.value + (1 - progress.value) * (maxSnapHeight - offset.value),
+          },
+        ],
       };
     }
     return {
@@ -193,16 +239,27 @@ export function Sheet({
     };
   });
 
+  /**
+   * Snapping waits for the entrance to settle and the content to lay out, so a
+   * fast finger cannot drag a panel that is still arriving, and the gesture
+   * lives on the handle only - it never competes with the ScrollView.
+   */
+  const draggable = dismissible && (!expandable || (settled && contentReady));
+
   const pan = Gesture.Pan()
-    .enabled(dismissible)
+    .enabled(draggable)
+    // A tap on the handle stays a tap, and a horizontal swipe is left to
+    // whatever is underneath instead of moving the sheet.
+    .activeOffsetY([-6, 6])
+    .failOffsetX([-16, 16])
     .onBegin(() => {
-      startHeight.value = expandable ? height.value : 0;
+      dragStart.value = expandable ? offset.value : 0;
     })
     .onUpdate((event) => {
       if (expandable) {
-        height.value = Math.min(
-          maxSnapHeight,
-          Math.max(0, startHeight.value - event.translationY),
+        offset.value = Math.max(
+          0,
+          Math.min(maxSnapHeight, dragStart.value + event.translationY),
         );
         return;
       }
@@ -212,16 +269,26 @@ export function Sheet({
       if (expandable) {
         const target = resolveSnapRelease({
           heights: snapHeights,
-          height: height.value,
+          height: maxSnapHeight - offset.value,
           velocityY: event.velocityY,
         });
         if (target < 0) {
           runOnJS(onClose)();
+          return;
+        }
+        const targetOffset =
+          maxSnapHeight - (snapHeights[target] ?? maxSnapHeight);
+        if (reduced) {
+          offset.value = targetOffset;
+          runOnJS(setRestIndex)(target);
         } else {
-          const targetHeight = snapHeights[target] ?? maxSnapHeight;
-          height.value = reduced
-            ? targetHeight
-            : withSpring(targetHeight, motion.spring.snap);
+          offset.value = withSpring(
+            targetOffset,
+            motion.spring.snap,
+            (finished) => {
+              if (finished) runOnJS(setRestIndex)(target);
+            },
+          );
         }
         return;
       }
@@ -274,7 +341,7 @@ export function Sheet({
           <Animated.View
             style={[
               styles.panel,
-              { maxHeight: expandable ? maxSnapHeight : panelHeight },
+              expandable ? { height: maxSnapHeight } : { maxHeight: panelHeight },
               panelStyle,
             ]}
             accessibilityViewIsModal
@@ -293,12 +360,15 @@ export function Sheet({
                 {
                   paddingBottom: footer
                     ? 8
-                    : Math.max(insets.bottom, 16) + 20,
+                    : Math.max(insets.bottom, 16) + 20 + hiddenBelow,
                 },
               ]}
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+              onContentSizeChange={
+                expandable ? () => setContentReady(true) : undefined
+              }
             >
               {children}
             </ScrollView>

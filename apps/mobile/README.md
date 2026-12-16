@@ -246,7 +246,11 @@ printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
 and splash mipmaps during `prebuild`. Re-run `scripts/sync-android-icons.mjs`
 after changing `assets/icon.png`, the adaptive layers or the splash mark,
 otherwise the APK keeps the previous artwork (this is how 0.4.9 shipped the old
-`pp` icon).
+`pp` icon). The same script writes the alternate launcher icons
+(`ic_launcher_brass`, `ic_launcher_mono`) and their previews
+(`assets/icon-brass.png`, `assets/icon-mono.png`) used by Settings → This device
+→ App icon. The manifest aliases come from `plugins/with-app-icons.js`, so a
+fresh prebuild keeps them; the Kotlin switch lives in `modules/app-icon`.
 
 ### Self-update
 

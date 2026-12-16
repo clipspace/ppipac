@@ -299,6 +299,9 @@ export const uk: Record<TranslationKey, string> = {
   "prefs.option.stable": "Стабільний",
   "prefs.option.beta": "Бета",
   "prefs.privacy.read_receipts": "Звіти про прочитання",
+  "prefs.privacy.whatsapp_read_receipts": "Надсилати звіти про прочитання у WhatsApp",
+  "prefs.privacy.whatsapp_read_receipts.hint":
+    "Коли вимкнено, читання в ppipac ніколи не позначає повідомлення прочитаними у WhatsApp.",
   "prefs.privacy.typing_indicators": "Індикатори набору",
   "prefs.privacy.incognito": "Інкогніто",
   "prefs.privacy.incognito.hint":

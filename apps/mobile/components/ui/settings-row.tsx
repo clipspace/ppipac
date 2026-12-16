@@ -2,6 +2,7 @@ import { Children, Fragment, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
 import { colors, rules } from "@/lib/theme";
+import { tapLight } from "@/lib/haptics";
 import { AppText } from "./app-text";
 import { Icon, type IconName } from "./icons";
 import { Rule } from "./rule";
@@ -30,7 +31,10 @@ export function SettingsRow({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={value ? `${label}, ${value}` : label}
-      onPress={onPress}
+      onPress={() => {
+        tapLight();
+        onPress();
+      }}
       style={({ pressed }) => [styles.row, pressed ? styles.pressed : null]}
     >
       <View style={styles.rowMain}>

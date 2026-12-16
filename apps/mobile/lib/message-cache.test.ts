@@ -1,7 +1,13 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { describe, expect, it } from "vitest";
 
-import { applyReceipt, isHeadStale, sortChats, type MessagePages } from "./message-cache";
+import {
+  applyReceipt,
+  applyReceiptToChats,
+  isHeadStale,
+  sortChats,
+  type MessagePages,
+} from "./message-cache";
 import type { BetaChat, BetaMessage, ChatRow } from "./types";
 
 function message(
@@ -144,6 +150,25 @@ describe("applyReceipt", () => {
       "failed",
     );
     expect(next.pages[0]!.messages[0]!.status).toBe("read");
+  });
+});
+
+describe("applyReceiptToChats", () => {
+  it("moves the preview tick forward with the receipt", () => {
+    const rows = [row(message("m1", "2026-12-14T09:00:00.000Z", "sent"))];
+    const next = applyReceiptToChats(rows, "c1", ["m1"], "delivered");
+    expect(next[0]!.last_message?.status).toBe("delivered");
+  });
+
+  it("never steps a read preview back to delivered", () => {
+    const rows = [row(message("m1", "2026-12-14T09:00:00.000Z", "read"))];
+    expect(applyReceiptToChats(rows, "c1", ["m1"], "delivered")).toBe(rows);
+  });
+
+  it("ignores receipts for another chat or another message", () => {
+    const rows = [row(message("m1", "2026-12-14T09:00:00.000Z", "sent"))];
+    expect(applyReceiptToChats(rows, "c2", ["m1"], "read")).toBe(rows);
+    expect(applyReceiptToChats(rows, "c1", ["m2"], "read")).toBe(rows);
   });
 });
 

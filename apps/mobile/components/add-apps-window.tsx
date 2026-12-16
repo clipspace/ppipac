@@ -22,41 +22,27 @@ import Animated, {
 
 import { AppText } from "@/components/ui/app-text";
 import { IconButton } from "@/components/ui/button";
-import { Notice } from "@/components/ui/notice";
-import { PressableScale } from "@/components/ui/pressable-scale";
 import { Reveal } from "@/components/ui/reveal";
 import { SourceGlyph } from "@/components/ui/source-glyph";
+import { AddAppsLauncher } from "@/components/add-apps";
 import {
-  accountStatusLabel,
   accountsForSource,
   sourceLabel,
 } from "@/lib/beta";
 import {
   addAppsHeader,
-  connectedSources,
   morphGeometry,
-  notConnectedSources,
-  tileDelay,
-  worstAccountStatus,
   type AddAppsPhase,
   type Rect,
 } from "@/lib/add-apps";
 import { motion } from "@/lib/motion";
-import { colors, fonts, radius } from "@/lib/theme";
+import { colors, radius } from "@/lib/theme";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 import type {
-  AccountStatus,
   BridgeAccount,
   Source,
   SourceInfo,
 } from "@/lib/types";
-
-function statusTone(status: AccountStatus): string {
-  if (status === "connected") return colors.success;
-  if (status === "error") return colors.danger;
-  if (status === "connecting") return colors.signal;
-  return colors.edge;
-}
 
 /**
  * The Add-apps window: one Modal owned by the accounts screen.
@@ -73,6 +59,7 @@ export function AddAppsWindow({
   direct = false,
   accounts,
   sources,
+  whatsappConnected = false,
   supported = true,
   notice,
   busy = false,
@@ -90,6 +77,8 @@ export function AddAppsWindow({
   direct?: boolean;
   accounts: BridgeAccount[];
   sources: SourceInfo[];
+  /** The live WhatsApp bridge; it is a launcher tile like any other app. */
+  whatsappConnected?: boolean;
   supported?: boolean;
   /** An inline message, e.g. why a source cannot be added. */
   notice?: string | null;
@@ -227,12 +216,10 @@ export function AddAppsWindow({
     ? (headerInfo?.label ?? sourceLabel(headerSource))
     : "";
   const headerConnected = headerSource
-    ? accountsForSource(accounts, headerSource).length > 0
+    ? headerSource === "whatsapp"
+      ? whatsappConnected
+      : accountsForSource(accounts, headerSource).length > 0
     : false;
-  const tileWidth = Math.max(
-    56,
-    Math.floor((width - 40 - 3 * 16) / 4),
-  );
 
   return (
     <Modal
@@ -287,32 +274,14 @@ export function AddAppsWindow({
                         showsVerticalScrollIndicator={false}
                       >
                         <Animated.View style={[styles.launcherBody, launcherStyle]}>
-                          {!supported ? (
-                            <Notice tone="warn">
-                              This server only supports WhatsApp.
-                            </Notice>
-                          ) : null}
-                          {notice ? <Notice tone="plain">{notice}</Notice> : null}
-                          <LauncherSection
-                            title="Connected"
+                          <AddAppsLauncher
                             accounts={accounts}
+                            whatsappConnected={whatsappConnected}
                             sources={sources}
                             supported={supported}
-                            detail={detail}
-                            tileWidth={tileWidth}
+                            notice={notice}
+                            progress={detail}
                             reduced={reduced}
-                            which="connected"
-                            onPick={onPick}
-                          />
-                          <LauncherSection
-                            title="Not connected"
-                            accounts={accounts}
-                            sources={sources}
-                            supported={supported}
-                            detail={detail}
-                            tileWidth={tileWidth}
-                            reduced={reduced}
-                            which="disconnected"
                             onPick={onPick}
                           />
                         </Animated.View>
@@ -441,157 +410,6 @@ function HeaderTitle({
   );
 }
 
-function LauncherSection({
-  title,
-  which,
-  accounts,
-  sources,
-  supported,
-  detail,
-  tileWidth,
-  reduced,
-  onPick,
-}: {
-  title: string;
-  which: "connected" | "disconnected";
-  accounts: BridgeAccount[];
-  sources: SourceInfo[];
-  supported: boolean;
-  detail: SharedValue<number>;
-  tileWidth: number;
-  reduced: boolean;
-  onPick: (source: Source) => void;
-}) {
-  const connected = which === "connected";
-  const list = connected
-    ? connectedSources(accounts)
-    : notConnectedSources(accounts);
-  if (list.length === 0) return null;
-
-  // A connected section speaks with the worst voice in it: one error is not
-  // hidden by three healthy accounts.
-  const status = connected
-    ? worstAccountStatus(
-        list.flatMap((source) => accountsForSource(accounts, source)),
-      )
-    : null;
-
-  return (
-    <Reveal distance={6} style={styles.section}>
-      <View style={styles.sectionHead}>
-        <AppText variant="label">{title}</AppText>
-        {status ? (
-          <AppText variant="micro" color={statusTone(status)}>
-            {accountStatusLabel(status)}
-          </AppText>
-        ) : null}
-      </View>
-      <View style={styles.grid}>
-        {list.map((source, index) => {
-          const sourceAccounts = accountsForSource(accounts, source);
-          const isConnected = sourceAccounts.length > 0;
-          const worst = worstAccountStatus(sourceAccounts);
-          const available =
-            supported && sources.some((entry) => entry.id === source);
-          return (
-            <LauncherTile
-              key={source}
-              source={source}
-              index={index}
-              connected={isConnected}
-              available={available}
-              status={worst}
-              detail={detail}
-              tileWidth={tileWidth}
-              reduced={reduced}
-              onPick={onPick}
-            />
-          );
-        })}
-      </View>
-    </Reveal>
-  );
-}
-
-function LauncherTile({
-  source,
-  index,
-  connected,
-  available,
-  status,
-  detail,
-  tileWidth,
-  reduced,
-  onPick,
-}: {
-  source: Source;
-  index: number;
-  connected: boolean;
-  available: boolean;
-  status: AccountStatus | null;
-  detail: SharedValue<number>;
-  tileWidth: number;
-  reduced: boolean;
-  onPick: (source: Source) => void;
-}) {
-  // The tile leaves (and returns) with an 18 ms stagger driven by the shared
-  // `detail` progress, so no layout animation is needed and web behaves too.
-  // `detail` runs for one quick duration; the delay is expressed as a fraction
-  // of it.
-  const start = Math.min(tileDelay(index) / motion.duration.quick, 0.9);
-  const animated = useAnimatedStyle(() => {
-    if (reduced) {
-      return { opacity: 1 - detail.value, transform: [{ scale: 1 }] };
-    }
-    const t =
-      detail.value <= start
-        ? 0
-        : Math.min(1, (detail.value - start) / (1 - start));
-    return {
-      opacity: 1 - t,
-      transform: [{ scale: 1 - 0.06 * t }],
-    };
-  });
-
-  return (
-    <Animated.View style={[animated, { width: tileWidth }]}>
-      {/* The 0.4 sits on the inner copy so it multiplies with, instead of
-          overriding, the animated exit opacity. */}
-      <View style={available ? undefined : styles.unavailable}>
-        <PressableScale
-          onPress={() => onPick(source)}
-          pressedScale={0.94}
-          accessibilityRole="button"
-          accessibilityLabel={`${sourceLabel(source)}, ${
-            !available
-              ? "unavailable"
-              : connected
-                ? accountStatusLabel(status ?? "connected")
-                : "not connected"
-          }`}
-          containerStyle={styles.tile}
-        >
-          <SourceGlyph
-            source={source}
-            connected={connected}
-            statusColor={
-              connected && status ? statusTone(status) : undefined
-            }
-          />
-          <AppText
-            variant="micro"
-            numberOfLines={1}
-            color={connected ? colors.ink : colors.moss}
-            style={styles.tileLabel}
-          >
-            {available ? sourceLabel(source) : "Unavailable"}
-          </AppText>
-        </PressableScale>
-      </View>
-    </Animated.View>
-  );
-}
-
 const styles = StyleSheet.create({
   root: { flex: 1 },
   backdrop: {
@@ -652,26 +470,6 @@ const styles = StyleSheet.create({
   detailName: { flex: 1 },
   launcher: { paddingHorizontal: 20, paddingTop: 10, paddingBottom: 40 },
   launcherBody: { gap: 26 },
-  section: { gap: 12 },
-  sectionHead: {
-    flexDirection: "row",
-    alignItems: "baseline",
-    justifyContent: "space-between",
-    gap: 12,
-  },
-  grid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    columnGap: 16,
-    rowGap: 20,
-  },
-  tile: { alignItems: "center", gap: 6 },
-  tileLabel: {
-    fontFamily: fonts.uiMedium,
-    textAlign: "center",
-    maxWidth: "100%",
-  },
-  unavailable: { opacity: 0.4 },
   detailBody: {
     paddingHorizontal: 20,
     paddingTop: 8,

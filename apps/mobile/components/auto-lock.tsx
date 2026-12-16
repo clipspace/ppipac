@@ -9,10 +9,33 @@ import {
   lastActivity,
   markActivity,
 } from "@/lib/auto-lock";
+import { shouldRetryRestoreOnActive } from "@/lib/startup";
 import { usePreferences } from "@/lib/use-preferences";
 
 /** Checking more often than this buys nothing on a phone. */
 const MAX_CHECK_MS = 15_000;
+
+/**
+ * Coming back to the app retries a restore that was stuck or failed. On a
+ * phone the process can be frozen for hours; without this a hung restore left
+ * the app on the boot screen until it was killed.
+ */
+export function RestoreOnResume() {
+  const { status, retryRestore } = useAuth();
+  const statusRef = useRef(status);
+  statusRef.current = status;
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (next) => {
+      if (next !== "active") return;
+      if (!shouldRetryRestoreOnActive(statusRef.current)) return;
+      void retryRestore();
+    });
+    return () => subscription.remove();
+  }, [retryRestore]);
+
+  return null;
+}
 
 /**
  * Lock the vault after `system.auto_lock_minutes` without input.

@@ -292,6 +292,9 @@ export const en = {
   "prefs.option.stable": "Stable",
   "prefs.option.beta": "Beta",
   "prefs.privacy.read_receipts": "Read receipts",
+  "prefs.privacy.whatsapp_read_receipts": "Send read receipts to WhatsApp",
+  "prefs.privacy.whatsapp_read_receipts.hint":
+    "When off, reading in ppipac never marks messages read on WhatsApp.",
   "prefs.privacy.typing_indicators": "Typing indicators",
   "prefs.privacy.incognito": "Incognito",
   "prefs.privacy.incognito.hint":

@@ -13,6 +13,7 @@ import Animated, {
 import { AppText } from "@/components/ui/app-text";
 import { Icon, type IconName } from "@/components/ui/icons";
 import { useI18n } from "@/lib/i18n";
+import { tapLight } from "@/lib/haptics";
 import { motion } from "@/lib/motion";
 import { colors } from "@/lib/theme";
 
@@ -120,7 +121,10 @@ export function FabMenu({
           accessibilityRole="button"
           accessibilityLabel={open ? t("compose.close") : t("compose.open")}
           accessibilityState={{ expanded: open }}
-          onPress={onToggle}
+          onPress={() => {
+            tapLight();
+            onToggle();
+          }}
           onPressIn={() => {
             if (!reduced) {
               press.value = withTiming(1, {
@@ -197,7 +201,10 @@ function Pill({
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={item.label}
-        onPress={item.onPress}
+        onPress={() => {
+          tapLight();
+          item.onPress();
+        }}
         style={({ pressed }) => [
           styles.pill,
           pressed ? styles.pillPressed : null,
