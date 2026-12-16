@@ -6,6 +6,24 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.14: Instagram and Discord signed in from inside the app, a dock that springs, smaller updates (2026-12-16)
+
+Mobile **1079 across 80 files**, server **309 passed + 1 ignored**, WhatsApp bridge **168 across 18**, chat bridge **113 across 10**, Meta bridge **69 across 8**, web **214 across 20** and desktop **162** on `beta`. `runtimeVersion` stays `0.6.0`; `versionCode` is `43` because the WebView and cookie modules are new native code.
+
+- **Instagram signs in from the app.** The accounts screen opens Instagram's own login in an in-app browser (`react-native-webview`), reads back the web session cookie and hands it to the Meta bridge, which builds the Instagram web session from it (`instagram-login-sheet.tsx`, `lib/instagram-session.ts`, `services/bridge-meta/src/instagram-user/web-session.ts`, `login.ts`). The old session-JSON import is gone, and sign-in errors now match what the source actually returned.
+- **The Discord captcha is answered in the app.** The chat bridge reports the hCaptcha challenge from Discord's login, and a captcha sheet renders it with hCaptcha so the solve can be sent back (`components/captcha-sheet.tsx`, `lib/captcha.ts`, `services/bridge-chat/src/accounts/discord-login.ts`).
+- **A dock that springs.** The bottom dock moves with a spring between Messages, Settings and Account, and its badge counts the same unread the inbox shows (`components/app-dock.tsx`, `lib/app-dock.ts`).
+- **Clip pal has its own face.** The header and the dock show clip pal's avatar instead of a generic icon (`components/chat-avatar.tsx`, `lib/clip-pal-avatar.ts`, `assets/clip-pal.png`).
+- **Inline replies send when the vault is unlocked.** The reply action is passed as a `Parcelable` (so Kotlin picks the right `putExtra`) and the notification settles exactly once (`lib/notification-actions.ts`, `MessageNotificationService.kt`).
+- **The right avatar per notification.** A direct message shows its sender's picture and a group shows the group icon, taken from the push payload (`apps/server/src/push.rs`, `api/mod.rs`, `MessageNotificationService.kt`).
+- **Smaller updates.** OTA bundles, assets and the manifest are gzipped on the fly by the API (`flate2`), with `Vary: accept-encoding` and no ranges on the compressed response; the 7.0 MB Hermes bundle becomes 2.9 MB (~58 % smaller) (`apps/server/src/downloads.rs`, `updates.rs`).
+
+Honest limits:
+
+- **The WebView sign-ins need a device.** This machine has no Android device or emulator, so the Instagram and Discord flows are unit-tested and type-checked, but the real browser cookie handoff and captcha rendering have not run on a phone.
+- **Cookie and session handling is best-effort.** Instagram can change, expire or challenge its web session; the bridge uses the session as it is and reports a failure instead of pretending it worked.
+- **OTA compression is verified over HTTP, not on a phone.** The gzip headers, hash and decompressed size are checked against the public URL; whether the expo-updates client applies the update is a device check.
+
 ### 0.6.13: notification replies that finish, a bottom dock, clip pal on the same model chain, no more green window (2026-12-16)
 
 Mobile **1036 across 77 files**, server **300 passed + 1 ignored**, WhatsApp bridge **168 across 18**, chat bridge **112 across 10**, Meta bridge **64 across 8**, web **214 across 20** and desktop **162** on `beta`. `runtimeVersion` stays `0.6.0`; `versionCode` is `42` because the notification receiver and channel code changed in the Android manifest and Kotlin.
