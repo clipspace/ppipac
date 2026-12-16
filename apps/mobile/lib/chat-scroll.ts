@@ -166,3 +166,67 @@ export function nextTailPin(
       return tailPinActive(event.now, until) ? until : 0;
   }
 }
+
+/** How long a quote jump keeps its tint on the target row. */
+export const QUOTE_HIGHLIGHT_MS = 600;
+
+/** Length of each fade of that tint (in and out). */
+export const QUOTE_HIGHLIGHT_FADE_MS = 150;
+
+export interface QuoteHighlightTiming {
+  /** Total time the tint stays on the row. */
+  holdMs: number;
+  /** Length of one fade; 0 under reduced motion, which keeps a steady tint. */
+  fadeMs: number;
+}
+
+/**
+ * Timing for the quote jump's highlight.
+ *
+ * Reduced motion keeps the tint, because it is the answer to "where did I
+ * land", but drops the fade so nothing pulses.
+ */
+export function quoteHighlightTiming(
+  reducedMotion: boolean,
+): QuoteHighlightTiming {
+  return {
+    holdMs: QUOTE_HIGHLIGHT_MS,
+    fadeMs: reducedMotion ? 0 : QUOTE_HIGHLIGHT_FADE_MS,
+  };
+}
+
+/** One rendered row and the message ids it draws (an album draws several). */
+export interface QuoteRow {
+  ids: readonly string[];
+}
+
+export type QuoteJumpPlan =
+  | { kind: "jump"; index: number }
+  | { kind: "fetch" }
+  | { kind: "unreachable" };
+
+/**
+ * What a tap on a quote should do.
+ *
+ * Usually the original is a few rows away, so the list can scroll straight to
+ * it. A reply may also point at a message older than the loaded page: then one
+ * context fetch is allowed. After that (`fetchTried`), or when there is no way
+ * to fetch, the honest answer is that the message is further up instead of a
+ * silent no-op.
+ */
+export function planQuoteJump({
+  targetId,
+  rows,
+  canFetch,
+  fetchTried,
+}: {
+  targetId: string;
+  rows: readonly QuoteRow[];
+  canFetch: boolean;
+  fetchTried: boolean;
+}): QuoteJumpPlan {
+  const index = rows.findIndex((row) => row.ids.includes(targetId));
+  if (index >= 0) return { kind: "jump", index };
+  if (canFetch && !fetchTried) return { kind: "fetch" };
+  return { kind: "unreachable" };
+}

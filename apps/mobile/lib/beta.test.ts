@@ -22,10 +22,10 @@ import {
   groupReactions,
   loginAcceptsInput,
   loginErrorText,
+  loginFailureNote,
   loginFormFields,
   loginPanelFor,
   loginRequestFor,
-  loginStepFor,
   mediaUnavailableText,
   mergePollTotals,
   mergePollUpdate,
@@ -619,7 +619,6 @@ describe("connections", () => {
     expect(names("instagram")).toEqual([
       "username",
       "password",
-      "session",
       "ig_user_id",
       "access_token",
     ]);
@@ -646,22 +645,19 @@ describe("connections", () => {
       credentialFields(fields, signInModeFor("instagram", mode)).map(
         (field) => field.name,
       );
-    expect(names("user")).toEqual(["username", "password", "session"]);
+    expect(names("user")).toEqual(["username", "password"]);
     expect(names("bot")).toEqual(["ig_user_id", "access_token"]);
   });
 
-  it("accepts an imported Instagram session in place of the password", () => {
+  it("never lets a session stand in for the password", () => {
     const fields = credentialFields(SOURCE_META.instagram.credential_fields, "user");
     expect(firstMissingCredential(fields, { username: "me" })?.name).toBe(
       "password",
     );
     expect(
-      firstMissingCredential(fields, { username: "me", session: '{"cookies":[]}' }),
-    ).toBeNull();
-    // The username still labels the session.
-    expect(firstMissingCredential(fields, { session: "{}" })?.name).toBe(
-      "username",
-    );
+      firstMissingCredential(fields, { username: "me", session: '{"cookies":[]}' })
+        ?.name,
+    ).toBe("password");
   });
 
   it("sends trimmed values plus the mode tag", () => {
@@ -826,13 +822,11 @@ describe("interactive login", () => {
     const panel = (phase: AccountLoginFlow["phase"]) =>
       loginPanelFor({ phase, detail: null, error: null });
 
-    // A 404 is terminal: no code prompt, no retry that would repeat it, but
-    // importing a saved session stays on offer.
+    // A 404 is terminal: no code prompt and no retry that would repeat it.
     expect(panel("error")).toEqual({
       heading: "failed",
       input: null,
       resend: false,
-      importSession: true,
     });
     expect(panel("code")).toMatchObject({ heading: "code", input: "code" });
     expect(panel("password")).toMatchObject({
@@ -843,36 +837,27 @@ describe("interactive login", () => {
     expect(panel("start")).toMatchObject({ heading: null, input: null, resend: true });
   });
 
-  it("decides between the password form, the import screen and the failed panel", () => {
-    const step = (
-      started: boolean,
-      importing: boolean,
-      phase: "start" | "code" | "password" | "connected" | "error",
-    ) =>
-      loginStepFor({
-        started,
-        importing,
-        flow: { phase, detail: null, error: null },
-      });
-
-    // Nothing started yet: the credential form.
-    expect(step(false, false, "start")).toBe("form");
-    // A started login that still accepts input stays on the same body.
-    expect(step(true, false, "code")).toBe("form");
-    expect(step(true, false, "password")).toBe("form");
-    // A terminal error is the failed panel, never the form.
-    expect(step(true, false, "error")).toBe("failed");
-    // Importing is a step of its own even before an account exists...
-    expect(step(false, true, "start")).toBe("import");
-    // ...and it wins over the failed panel it was opened from.
-    expect(step(true, true, "error")).toBe("import");
+  it("blames the source that failed, never another app", () => {
+    expect(loginFailureNote("discord")).toMatch(/^Discord wants a captcha/);
+    expect(loginFailureNote("discord")).toContain("QR code");
+    expect(loginFailureNote("instagram")).toMatch(/^Instagram cannot be linked/);
+    expect(loginFailureNote("telegram")).toBeNull();
   });
 
-  it("keeps the session field out of the password form", () => {
-    const fields = credentialFields(
-      SOURCE_META.instagram.credential_fields,
-      "user",
-    );
+  it("keeps a server-advertised session field out of the password form", () => {
+    const fields = [
+      ...credentialFields(SOURCE_META.instagram.credential_fields, "user"),
+      {
+        name: "session",
+        label: "Session",
+        type: "password" as const,
+        required: false,
+        placeholder: null,
+        help: null,
+        options: null,
+        when: null,
+      },
+    ];
     const visible = loginFormFields(fields).map((field) => field.name);
     expect(visible).toEqual(["username", "password"]);
     expect(visible).not.toContain("session");

@@ -1238,6 +1238,12 @@ fn notification_text(
     (title, body)
 }
 
+/// A conversation whose icon belongs to the chat, not to one sender: a group
+/// (or a channel) never shows a member's face as the conversation icon.
+fn is_group_kind(kind: ChatKind) -> bool {
+    matches!(kind, ChatKind::Group | ChatKind::Channel)
+}
+
 /// Decide whether this account wants a push for an inbound message, then hand
 /// it to the relay without blocking message ingestion.
 pub(crate) async fn notify_incoming(
@@ -1282,6 +1288,8 @@ pub(crate) async fn notify_incoming(
         }
         _ => None,
     };
+    // A group's conversation icon is the group's, never one member's face.
+    let is_group = chat.as_ref().map(|chat| is_group_kind(chat.kind));
     deliver_push(
         state,
         user,
@@ -1299,6 +1307,7 @@ pub(crate) async fn notify_incoming(
             kind: Some(message.kind.as_str().to_owned()),
             timestamp: Some(message.timestamp.timestamp_millis().to_string()),
             sender_avatar,
+            is_group,
         },
     )
     .await;
@@ -1334,6 +1343,7 @@ pub(crate) async fn notify_locked_local(
             kind: Some(pending.kind.as_str().to_owned()),
             timestamp: Some(pending.timestamp.timestamp_millis().to_string()),
             sender_avatar: None,
+            is_group: None,
         },
     )
     .await;
@@ -1437,6 +1447,7 @@ async fn queue_locked_event(
                 kind: Some(event.message.kind.as_str().to_owned()),
                 timestamp: Some(timestamp_ms.to_string()),
                 sender_avatar: None,
+                is_group: None,
             },
         )
         .await;
@@ -1506,6 +1517,8 @@ struct BannerMeta {
     kind: Option<String>,
     timestamp: Option<String>,
     sender_avatar: Option<String>,
+    /// Group/channel chats get the chat icon; a 1:1 keeps the sender photo.
+    is_group: Option<bool>,
 }
 
 /// One notification to ntfy and every registered phone, after
@@ -1582,6 +1595,7 @@ async fn deliver_push(
             avatar: avatar.as_deref(),
             picture: picture.as_deref(),
             text: meta.text.as_deref(),
+            is_group: meta.is_group,
             sender: crate::push::Sender {
                 name: meta.sender_name.as_deref(),
                 id: meta.sender_id.as_deref(),
@@ -5329,9 +5343,15 @@ async fn message_transcript(
 /* ------------------------------------------------------------------------- */
 
 fn avatar_response(bytes: Vec<u8>) -> Response {
+    // Bridged photos are JPEG; the assistant's bundled mark is a PNG.
+    let content_type = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else {
+        "image/jpeg"
+    };
     (
         [
-            (CONTENT_TYPE, HeaderValue::from_static("image/jpeg")),
+            (CONTENT_TYPE, HeaderValue::from_static(content_type)),
             (
                 CACHE_CONTROL,
                 HeaderValue::from_static("private, max-age=86400"),
@@ -5402,6 +5422,15 @@ async fn resolve_chat_avatar(
     if let Some(bytes) = storage.cached_avatar(chat.id) {
         return Ok(bytes);
     }
+    // clip pal has no bridged profile photo; a DM with it shows the bundled
+    // mark instead. Cache it like a fetched photo so later requests stay cheap.
+    if is_assistant_chat(state, chat).await? {
+        let bytes = crate::assistant::AVATAR_PNG;
+        if let Err(error) = storage.store_avatar(chat.id, bytes) {
+            tracing::debug!(%error, "could not cache the assistant avatar");
+        }
+        return Ok(bytes.to_vec());
+    }
     if storage.avatar_known_missing(chat.id) {
         return Err(AppError::not_found("avatar not available"));
     }
@@ -5441,6 +5470,28 @@ async fn resolve_chat_avatar(
         tracing::debug!(%error, "could not cache the chat avatar");
     }
     Ok(bytes.to_vec())
+}
+
+/// True when the chat is a 1:1 room that includes the instance assistant.
+///
+/// The room id carries both participant ids, so this needs no extra table and
+/// works for either side's copy of the conversation.
+async fn is_assistant_chat(state: &Arc<AppState>, chat: &Chat) -> Result<bool, AppError> {
+    let Some((first, second)) = chat
+        .remote_id
+        .as_deref()
+        .and_then(crate::local::dm_participants)
+    else {
+        return Ok(false);
+    };
+    let Some(assistant) = state
+        .db
+        .find_user_by_username(crate::assistant::USERNAME)
+        .await?
+    else {
+        return Ok(false);
+    };
+    Ok(first == assistant.id || second == assistant.id)
 }
 
 /// The chat photo behind a notification banner.
@@ -8398,7 +8449,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             headers.get(CONTENT_TYPE).expect("content type"),
-            "image/jpeg"
+            "image/png"
         );
         assert_eq!(bytes, tiny_png());
 
@@ -8451,7 +8502,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             headers.get(CONTENT_TYPE).expect("content type"),
-            "image/jpeg"
+            "image/png"
         );
         assert_eq!(bytes, tiny_png());
 
@@ -8487,6 +8538,16 @@ mod tests {
         assert!(url.starts_with(&server.state.config.public_url), "{url}");
         assert!(url.contains(&sig), "{url}");
         assert!(url.contains(&hex_encode(sender)), "{url}");
+
+        // Two senders in the same chat must never share a signed URL: the
+        // token is over the sender id, so a reused URL would show one face on
+        // every row (Jachym's screenshot).
+        let other = "15550002222@s.whatsapp.net";
+        let other_url =
+            notification_sender_avatar_url(&server.state, &user, chat.id, other).expect("url");
+        assert_ne!(url, other_url);
+        assert!(!other_url.contains(&sig), "{other_url}");
+        assert!(other_url.contains(&hex_encode(other)), "{other_url}");
     }
 
     fn plain_image() -> MediaRef {
@@ -19468,6 +19529,67 @@ mod tests {
             .expect("delivered copy");
         assert_eq!(copy.text.as_deref(), Some("hello clip pal"));
         assert_eq!(copy.direction, Direction::Incoming);
+    }
+
+    #[tokio::test]
+    async fn the_assistant_chat_shows_its_bundled_avatar() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (alice_token, _alice) = register_plain(&server, "alice").await;
+        let (status, chat) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/assistant/chat",
+                &json!({}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{chat}");
+        let chat_id = chat["id"].as_str().expect("chat id").to_owned();
+
+        let (status, headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{chat_id}/avatar"),
+                &alice_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get(CONTENT_TYPE).expect("content type"),
+            "image/png"
+        );
+        assert_eq!(bytes, crate::assistant::AVATAR_PNG);
+
+        // The second request is served from the cached copy, byte-identical.
+        let (status, _, again) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{chat_id}/avatar"),
+                &alice_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(again, crate::assistant::AVATAR_PNG);
+
+        // A normal DM still takes the bridged path. There is no bridge photo
+        // in tests, so it is a 404, never the assistant's mark.
+        let (_bob_token, _bob) = register_plain(&server, "bob").await;
+        let (status, direct) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct",
+                &json!({"username": "bob"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{direct}");
+        let direct_id = direct["id"].as_str().expect("direct chat id");
+        let (status, _, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{direct_id}/avatar"),
+                &alice_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_ne!(bytes, crate::assistant::AVATAR_PNG);
     }
 
     #[tokio::test]

@@ -1,7 +1,8 @@
-import { Redirect, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import { StyleSheet, View } from "react-native";
 
 import { BootScreen } from "@/components/boot-screen";
+import { AuthRedirect } from "@/components/error-boundary";
 import { AppText } from "@/components/ui/app-text";
 import { Button, TextButton } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
@@ -19,7 +20,7 @@ export default function Entry() {
     return <BootScreen message="Opening…" />;
   }
   if (decision.kind === "redirect") {
-    return <Redirect href={decision.href} />;
+    return <AuthRedirect href={decision.href} />;
   }
 
   /*

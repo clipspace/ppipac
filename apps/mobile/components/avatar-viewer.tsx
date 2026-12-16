@@ -29,7 +29,7 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { api } from "@/lib/api";
-import { allowsBackdropClose, closeDecision } from "@/lib/close-guard";
+import { allowsBackdropClose, closeAction, closeDecision, type ClosePhase } from "@/lib/close-guard";
 import {
   downloadAuthenticatedFile,
   savePhotoFile,
@@ -114,8 +114,6 @@ function measureInWindow(node: ViewHandle | null): Promise<AvatarRect | null> {
 
 const waitFrame = () => new Promise<void>((resolve) => setTimeout(resolve, FRAME_MS));
 
-type Phase = "idle" | "measuring" | "open" | "closing";
-
 /**
  * A profile photo reads too small in the header, in the contact sheet and in the
  * inbox, so tapping one enlarges it the way WhatsApp does: full screen, tap
@@ -132,7 +130,7 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
   const rootRef = useRef<ViewHandle>(null);
   const photoRef = useRef<ViewHandle>(null);
   /** One state machine, so a second tap can never run two timings at once. */
-  const phase = useRef<Phase>("idle");
+  const phase = useRef<ClosePhase>("idle");
   /** The pinch/double-tap layer inside the photo; reset before the shrink. */
   const zoomRef = useRef<ZoomableImageHandle>(null);
   /** Fingers on the photo, written from the pinch worklets. */
@@ -194,6 +192,20 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
     setRequest(null);
   }, [pointers, progress, zooming]);
 
+  /**
+   * The shrink reached its end. If fingers came down while it ran, the photo
+   * is still a live gesture handler: keep it mounted and let `handlePinchEnd`
+   * finish once the pinch is over instead of tearing it down mid-gesture.
+   */
+  const handleCloseEnd = useCallback(() => {
+    const action = closeAction(pointers.value, phase.current);
+    if (action === "defer") {
+      pendingClose.current = true;
+      return;
+    }
+    if (action === "finish") finishClose();
+  }, [finishClose, pointers]);
+
   const close = useCallback(() => {
     if (phase.current === "idle") return;
     const decision = closeDecision(
@@ -222,15 +234,22 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
       0,
       { duration: motion.duration.base, easing: motion.easing.in },
       (finished) => {
-        if (finished) runOnJS(finishClose)();
+        if (finished) runOnJS(handleCloseEnd)();
       },
     );
-  }, [finishClose, pointers, progress]);
+  }, [finishClose, handleCloseEnd, pointers, progress]);
 
   /** A queued close runs only once the pinch is over and the fingers settle. */
   const handlePinchEnd = useCallback(() => {
-    if (pendingClose.current) close();
-  }, [close]);
+    if (!pendingClose.current) return;
+    if (phase.current === "closing") {
+      // The shrink already ended under the fingers: unmount now that the
+      // pinch is over instead of leaving the viewer half-closed.
+      finishClose();
+      return;
+    }
+    close();
+  }, [close, finishClose]);
 
   useEffect(() => {
     if (!notice) return;

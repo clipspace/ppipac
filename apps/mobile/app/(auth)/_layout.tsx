@@ -1,6 +1,7 @@
-import { Redirect, Stack, usePathname } from "expo-router";
+import { Stack, usePathname } from "expo-router";
 
 import { BootScreen } from "@/components/boot-screen";
+import { AuthRedirect } from "@/components/error-boundary";
 import { useAuth } from "@/lib/auth";
 import { decideAuthRoute } from "@/lib/auth-route";
 import { colors } from "@/lib/theme";
@@ -14,7 +15,7 @@ export default function AuthLayout() {
     return <BootScreen message="Opening the workspace…" />;
   }
   if (decision.kind === "redirect") {
-    return <Redirect href={decision.href} />;
+    return <AuthRedirect href={decision.href} />;
   }
 
   return (

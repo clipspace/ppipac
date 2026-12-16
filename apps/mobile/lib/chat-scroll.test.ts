@@ -6,6 +6,10 @@ import {
   COMPOSER_TAIL,
   listBottomInset,
   nextTailPin,
+  planQuoteJump,
+  QUOTE_HIGHLIGHT_FADE_MS,
+  QUOTE_HIGHLIGHT_MS,
+  quoteHighlightTiming,
   REPLY_BANNER_HEIGHT,
   shouldFollowTail,
   tailPinActive,
@@ -242,5 +246,59 @@ describe("tail pin", () => {
     expect(
       nextTailPin(Number.NaN, { type: "content", now, offsetFromBottom: 0, threshold }),
     ).toBe(now + TAIL_PIN_MS);
+  });
+});
+
+describe("quote jump", () => {
+  const rows = [
+    { ids: ["newest"] },
+    { ids: ["photo-a", "photo-b"] },
+    { ids: ["older"] },
+  ];
+
+  it("jumps to a loaded row, album members included", () => {
+    expect(
+      planQuoteJump({ targetId: "older", rows, canFetch: true, fetchTried: false }),
+    ).toEqual({ kind: "jump", index: 2 });
+    expect(
+      planQuoteJump({ targetId: "photo-b", rows, canFetch: false, fetchTried: false }),
+    ).toEqual({ kind: "jump", index: 1 });
+  });
+
+  it("fetches once when the original is older than the loaded page", () => {
+    expect(
+      planQuoteJump({ targetId: "ancient", rows, canFetch: true, fetchTried: false }),
+    ).toEqual({ kind: "fetch" });
+  });
+
+  it("is honest when the target cannot be reached", () => {
+    expect(
+      planQuoteJump({ targetId: "ancient", rows, canFetch: true, fetchTried: true }),
+    ).toEqual({ kind: "unreachable" });
+    expect(
+      planQuoteJump({ targetId: "ancient", rows, canFetch: false, fetchTried: false }),
+    ).toEqual({ kind: "unreachable" });
+  });
+
+  it("prefers a loaded row over a fetch", () => {
+    expect(
+      planQuoteJump({ targetId: "photo-a", rows, canFetch: false, fetchTried: true }),
+    ).toEqual({ kind: "jump", index: 1 });
+  });
+});
+
+describe("quote highlight timing", () => {
+  it("holds the tint for about half a second and fades both ways", () => {
+    const timing = quoteHighlightTiming(false);
+    expect(timing.holdMs).toBe(QUOTE_HIGHLIGHT_MS);
+    expect(timing.fadeMs).toBe(QUOTE_HIGHLIGHT_FADE_MS);
+    expect(timing.fadeMs * 2).toBeLessThan(timing.holdMs);
+  });
+
+  it("keeps the tint but drops the fade under reduced motion", () => {
+    expect(quoteHighlightTiming(true)).toEqual({
+      holdMs: QUOTE_HIGHLIGHT_MS,
+      fadeMs: 0,
+    });
   });
 });

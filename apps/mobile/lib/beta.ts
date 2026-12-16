@@ -322,13 +322,6 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
         when: "user",
         help: "Used once to sign in; the session is kept encrypted instead.",
       }),
-      // The private API no longer signs in, but a session saved by a
-      // logged-in client still authenticates: it replaces the password.
-      field("session", "Session", "password", {
-        when: "user",
-        required: false,
-        help: "Import the saved session from a logged-in Instagram account.",
-      }),
       field("ig_user_id", "Instagram user id", "text", {
         when: "bot",
         placeholder: "1784…",
@@ -342,7 +335,7 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
     ],
     docs_url: null,
     limit:
-      "Password sign-in no longer works: Instagram's private API is gone. Import a saved session instead.",
+      "Password sign-in no longer works: Instagram's private API is gone.",
     partial: ["reactions", "replies", "edits", "typing", "polls"],
   },
   facebook: {
@@ -442,9 +435,8 @@ export function credentialFields(
 }
 
 /**
- * Fields the main credential form renders. A `session` field is an
- * alternative sign-in path, not an optional extra: it gets its own import
- * step, so it never sits in the password form pretending to be optional.
+ * Fields the main credential form renders. A `session` field is never shown:
+ * the app does not offer importing one, even when the server still accepts it.
  */
 export function loginFormFields(fields: CredentialField[]): CredentialField[] {
   return fields.filter((field) => field.name !== "session");
@@ -469,15 +461,13 @@ export function buildAccountCredentials(
  * The first required field still empty, or null when the form can be sent.
  * Discord also accepts a pasted `user_token` in place of the username and
  * password pair, so a filled token satisfies those two instead of forcing the
- * person to type both. Instagram accepts an imported `session` in place of the
- * password, because its private API no longer signs in.
+ * person to type both.
  */
 export function firstMissingCredential(
   fields: CredentialField[],
   values: Record<string, string>,
 ): CredentialField | null {
   const token = (values.user_token ?? "").trim();
-  const session = (values.session ?? "").trim();
   return (
     fields.find((candidate) => {
       if (!candidate.required) return false;
@@ -485,9 +475,7 @@ export function firstMissingCredential(
       const replacedByToken =
         token.length > 0 &&
         (candidate.name === "username" || candidate.name === "password");
-      const replacedBySession =
-        session.length > 0 && candidate.name === "password";
-      return !replacedByToken && !replacedBySession;
+      return !replacedByToken;
     }) ?? null
   );
 }
@@ -564,73 +552,43 @@ export interface LoginPanel {
   input: "code" | "password" | null;
   /** Offer sending (or resending) a code. */
   resend: boolean;
-  /** Offer importing a saved session instead of retrying a dead login. */
-  importSession: boolean;
 }
 
 /**
  * A terminal `error` can never send a code (Instagram's private API answers
- * 404), so a retry would repeat the same failure. Offer importing a saved
- * session instead; the screen drops the half-created account before switching.
+ * 404), so a retry would repeat the same failure: the failed panel has no
+ * input and no resend button.
  */
 export function loginPanelFor(flow: AccountLoginFlow): LoginPanel {
   switch (flow.phase) {
     case "code":
-      return {
-        heading: "code",
-        input: "code",
-        resend: false,
-        importSession: false,
-      };
+      return { heading: "code", input: "code", resend: false };
     case "password":
-      return {
-        heading: "password",
-        input: "password",
-        resend: false,
-        importSession: false,
-      };
+      return { heading: "password", input: "password", resend: false };
     case "error":
-      return {
-        heading: "failed",
-        input: null,
-        resend: false,
-        importSession: true,
-      };
+      return { heading: "failed", input: null, resend: false };
     case "start":
-      return {
-        heading: null,
-        input: null,
-        resend: true,
-        importSession: false,
-      };
+      return { heading: null, input: null, resend: true };
     default:
-      return {
-        heading: null,
-        input: null,
-        resend: false,
-        importSession: false,
-      };
+      return { heading: null, input: null, resend: false };
   }
 }
 
-export type LoginStep = "form" | "import" | "failed";
-
 /**
- * Which body the login window shows. The import step wins: it is opened from
- * the failed panel and owns the whole body until it finishes or is cancelled.
- * A started login that ended in `error` shows the failed panel; everything
- * else stays on the credential form (or its code/password step).
+ * The honest one-liner under a failed sign-in. The shared failed panel used to
+ * print Instagram's story for every source, so a Discord captcha failure
+ * blamed Instagram. Each source gets its own sentence, or none when the error
+ * bar already says everything.
  */
-export function loginStepFor(input: {
-  /** A login account exists: the bridge created one for this sign-in. */
-  started: boolean;
-  /** The person opened the saved-session import step. */
-  importing: boolean;
-  flow: AccountLoginFlow;
-}): LoginStep {
-  if (input.importing) return "import";
-  if (input.started && input.flow.phase === "error") return "failed";
-  return "form";
+export function loginFailureNote(source: Source): string | null {
+  switch (source) {
+    case "instagram":
+      return "Instagram cannot be linked right now: its private API is gone.";
+    case "discord":
+      return "Discord wants a captcha from this server. Use the QR code instead.";
+    default:
+      return null;
+  }
 }
 
 /** Build the `login/verify` body, or null when the step has no usable input. */

@@ -49,7 +49,7 @@ npm run build --workspace @ppipac/whatsapp-bridge >/dev/null
 npm --prefix services/bridge-chat run build >/dev/null
 npm --prefix services/bridge-meta run build >/dev/null
 
-for pidfile in .run/server.pid .run/bridge.pid .run/bridge-chat.pid .run/bridge-meta.pid .run/web.pid; do
+for pidfile in .run/server.pid .run/bridge.pid .run/bridge-chat.pid .run/bridge-meta.pid .run/web.pid .run/clip-pal-agent.pid; do
   if [[ -f "$pidfile" ]]; then
     kill "$(cat "$pidfile")" 2>/dev/null || true
     rm -f "$pidfile"
@@ -98,9 +98,30 @@ echo "starting web on 127.0.0.1:$WEB_PORT"
   echo $! > ../../.run/web.pid
 )
 
+# clip pal answers its DMs through opencode's model chain (the same primary
+# model and fallback order as the main session; its profile has no tools).
+# CLIP_PAL_AGENT=0 keeps the account but stops the replies.
+if [[ "${CLIP_PAL_AGENT:-1}" != "0" ]]; then
+  echo "starting clip pal agent"
+  rotate_log .run/clip-pal-agent.log
+  # flock(1) is the single-instance guard; node has no flock binding. The inner
+  # shell records node's pid after exec, so the pidfile names the loop itself.
+  nohup flock -n .run/clip-pal-agent.lock sh -c \
+    'echo $$ > .run/clip-pal-agent.pid; exec node scripts/clip-pal-agent.mjs' \
+    < /dev/null >> .run/clip-pal-agent.log 2>&1 &
+fi
+
 sleep 2
 curl -fsS "http://127.0.0.1:$PORT/api/v1/health" && echo
 curl -fsS "http://127.0.0.1:${BRIDGE_CHAT_PORT:-18101}/health" >/dev/null && echo "chat bridge ok"
 curl -fsS "http://127.0.0.1:${BRIDGE_META_PORT:-18102}/health" >/dev/null && echo "Meta bridge ok"
 curl -fsS "http://127.0.0.1:$WEB_PORT/" >/dev/null && echo "web ok"
-echo "logs: .run/server.log .run/bridge.log .run/bridge-chat.log .run/bridge-meta.log .run/web.log"
+if [[ "${CLIP_PAL_AGENT:-1}" != "0" ]]; then
+  # Health is simply "the loop is alive"; its log has the per-reply lines.
+  if kill -0 "$(cat .run/clip-pal-agent.pid 2>/dev/null || echo 0)" 2>/dev/null; then
+    echo "clip pal agent ok"
+  else
+    echo "clip pal agent not running (see .run/clip-pal-agent.log)" >&2
+  fi
+fi
+echo "logs: .run/server.log .run/bridge.log .run/bridge-chat.log .run/bridge-meta.log .run/web.log .run/clip-pal-agent.log"

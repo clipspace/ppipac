@@ -25,6 +25,8 @@ export type AuthDecision =
 
 const UNLOCK_PATH = "/unlock";
 const WELCOME_PATH = "/welcome";
+const LOGIN_PATH = "/login";
+const SETUP_PATH = "/setup";
 
 export function decideAuthRoute(
   status: AuthStatus,
@@ -58,4 +60,19 @@ export function decideAuthRoute(
     return { kind: "render" };
   }
   return { kind: "redirect", href: "/(auth)/login" };
+}
+
+/**
+ * What a redirecting surface paints while the replace is in flight.
+ *
+ * `<Redirect>` itself renders null: for a frame before the router swaps the
+ * screen, and forever when the navigation is a no-op (after a resume, say).
+ * Every surface pairs the redirect with this copy, so a stuck redirect shows a
+ * boot screen instead of the bare window colour.
+ */
+export function redirectMessage(href: string): string {
+  if (href.includes(UNLOCK_PATH)) return "Waiting for your key…";
+  if (href.includes(LOGIN_PATH)) return "Opening sign-in…";
+  if (href.includes(SETUP_PATH)) return "Choosing a server…";
+  return "Opening the workspace…";
 }

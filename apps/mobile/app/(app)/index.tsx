@@ -1019,7 +1019,8 @@ export default function ChatListScreen() {
           target under the keys. */}
       {keyboardInset > 0 ? null : appearanceMode.id === "whatsapp" ? (
         <View
-          style={[styles.waFabWrap, { bottom: insets.bottom + 18 }]}
+          /* The dock below the stack already owns the bottom inset. */
+          style={[styles.waFabWrap, { bottom: 18 }]}
           pointerEvents="box-none"
         >
           {fabOpen ? (
@@ -1061,7 +1062,7 @@ export default function ChatListScreen() {
       ) : (
         <FabMenu
           open={fabOpen}
-          bottom={insets.bottom + 18}
+          bottom={18}
           onToggle={() => setFabOpen((v) => !v)}
           items={fabItems}
         />

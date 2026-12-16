@@ -1,0 +1,158 @@
+/**
+ * What a notification button should do, as data.
+ *
+ * Android hands the response to JS after the user taps Reply / Mark as Read /
+ * Mute (or the banner itself). The decision - send, save a draft, open the
+ * chat, queue until the vault is unlocked - is pure so the whole matrix can be
+ * tested without a device; `push-bridge` only executes the steps.
+ *
+ * Every plan starts with `dismiss`. On Android the inline reply leaves a
+ * progress spinner in the notification until the app cancels or updates it,
+ * so even an empty reply or an unknown action must dismiss the banner. The
+ * native receiver already cancels it in most cases; this is the JS half.
+ */
+
+/** Action ids shared with `plugins/android/MessageNotificationService.kt`. */
+export const NOTIFICATION_ACTIONS = {
+  reply: "ppipac-reply",
+  markRead: "ppipac-mark-read",
+  mute: "ppipac-mute",
+  markAllRead: "ppipac-mark-all-read",
+} as const;
+
+export type NotificationAction =
+  (typeof NOTIFICATION_ACTIONS)[keyof typeof NOTIFICATION_ACTIONS];
+
+export type NotificationStep =
+  | { type: "dismiss" }
+  | { type: "open-chat"; chatId: string }
+  | { type: "open-updates" }
+  | { type: "send"; chatId: string; text: string }
+  | { type: "draft"; chatId: string; text: string }
+  | { type: "mark-read"; chatId: string }
+  | { type: "mute"; chatId: string }
+  | { type: "mark-all-read" }
+  | { type: "queue-open-chat"; chatId: string }
+  | { type: "queue-chat-action"; chatId: string; action: string }
+  | { type: "queue-route"; route: "updates" }
+  | { type: "queue-mark-all-read" };
+
+export interface NotificationResponseInput {
+  /** `actionIdentifier` from expo, or `ppipac-reply` / `ppipac-mark-read` / ... */
+  action: string;
+  /** The tap on the banner body, as opposed to a button. */
+  isDefaultAction: boolean;
+  chatId: string | null;
+  /** Inline reply text; ignored for every other action. */
+  text?: string;
+  /** `data.route` from the notification payload (the update notice). */
+  route?: string | null;
+  /** The vault is open, so the API can be called now. */
+  unlocked: boolean;
+  /**
+   * The chat currently on screen, if any. Kept for the tests and callers that
+   * describe the reader's position; a reply no longer depends on it.
+   */
+  activeChatId: string | null;
+}
+
+/** What an inline reply leaves behind once its send attempt resolves. */
+export interface ReplySendOutcome {
+  /** Text to keep as a draft, or null when the message went out. */
+  draft: { chatId: string; text: string } | null;
+  /** The short toast to show - a background action has no UI of its own. */
+  notice: string;
+}
+
+/**
+ * The result of sending an inline reply: a "Sent" toast on success, and on
+ * failure the text kept as a draft plus an honest toast, so nothing is lost.
+ */
+export function planReplySendOutcome(
+  chatId: string,
+  text: string,
+  sent: boolean,
+): ReplySendOutcome {
+  return sent
+    ? { draft: null, notice: "Sent" }
+    : { draft: { chatId, text }, notice: "Reply not sent - saved as draft" };
+}
+
+/** The steps to run, in order. The first is always `dismiss`. */
+export function planNotificationResponse(
+  input: NotificationResponseInput,
+): NotificationStep[] {
+  const steps: NotificationStep[] = [{ type: "dismiss" }];
+  const chatId = input.chatId;
+  const text = input.text?.trim() ?? "";
+
+  // The summary's action is about the whole stack, not one chat.
+  if (input.action === NOTIFICATION_ACTIONS.markAllRead) {
+    steps.push(
+      input.unlocked
+        ? { type: "mark-all-read" }
+        : { type: "queue-mark-all-read" },
+    );
+    return steps;
+  }
+
+  // The short update notice: a tap belongs in Settings, not in a chat.
+  if (input.route === "updates") {
+    if (input.isDefaultAction) {
+      steps.push(
+        input.unlocked
+          ? { type: "open-updates" }
+          : { type: "queue-route", route: "updates" },
+      );
+    }
+    return steps;
+  }
+
+  if (!chatId) return steps;
+
+  if (input.isDefaultAction) {
+    steps.push(
+      input.unlocked
+        ? { type: "open-chat", chatId }
+        : { type: "queue-open-chat", chatId },
+    );
+    return steps;
+  }
+
+  if (input.action === NOTIFICATION_ACTIONS.reply) {
+    // An empty reply still dismisses, but there is nothing to send or save.
+    if (!text) return steps;
+    if (input.unlocked) {
+      // The DEK is in memory, so the message can go to the target chat even
+      // when its screen is not open - no need to navigate first.
+      steps.push({ type: "send", chatId, text });
+    } else {
+      // Locked: the text becomes a draft and the chat opens after unlock,
+      // with the composer seeded from it.
+      steps.push({ type: "draft", chatId, text });
+      steps.push({ type: "queue-open-chat", chatId });
+    }
+    return steps;
+  }
+
+  if (
+    input.action === NOTIFICATION_ACTIONS.markRead ||
+    input.action === NOTIFICATION_ACTIONS.mute
+  ) {
+    if (input.unlocked) {
+      steps.push(
+        input.action === NOTIFICATION_ACTIONS.markRead
+          ? { type: "mark-read", chatId }
+          : { type: "mute", chatId },
+      );
+    } else {
+      steps.push({
+        type: "queue-chat-action",
+        chatId,
+        action: input.action,
+      });
+    }
+  }
+
+  return steps;
+}

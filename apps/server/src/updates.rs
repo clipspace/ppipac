@@ -18,6 +18,7 @@ use std::{io, path::Path};
 
 use axum::{
     body::Body,
+    extract::Path as UrlPath,
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
@@ -29,7 +30,15 @@ const PROTOCOL: &str = "1";
 const BOUNDARY: &str = "ppipac-updates-boundary";
 
 pub fn router() -> Router {
-    Router::new().route("/api/v1/updates/manifest", get(manifest))
+    Router::new()
+        .route("/api/v1/updates/manifest", get(manifest))
+        // The manifest's asset URLs are rewritten to this route so the bundle
+        // travels through the API (which can gzip it) instead of a static file
+        // server that may not compress `application/vnd.hbci`.
+        .route(
+            "/api/v1/updates/asset/{runtime}/{platform}/{*path}",
+            get(asset),
+        )
 }
 
 async fn manifest(headers: HeaderMap) -> Response {
@@ -40,7 +49,7 @@ async fn manifest(headers: HeaderMap) -> Response {
     let current = header(&headers, "expo-current-update-id");
 
     match read_manifest(&crate::downloads::directory(), platform, runtime, current).await {
-        Ok(Some(json)) => multipart(json),
+        Ok(Some(json)) => multipart(json, runtime, platform, &headers),
         Ok(None) => no_update(),
         Err(error) => {
             tracing::warn!(%error, "could not read the update manifest");
@@ -49,12 +58,29 @@ async fn manifest(headers: HeaderMap) -> Response {
     }
 }
 
+async fn asset(
+    UrlPath((runtime, platform, path)): UrlPath<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if !valid_platform(&platform)
+        || !valid_runtime(&runtime)
+        || !crate::downloads::valid_ota_path(&path)
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let dir = crate::downloads::directory()
+        .join("ota")
+        .join(runtime)
+        .join(platform);
+    crate::downloads::serve_ota(&dir, &path, &headers).await
+}
+
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name)?.to_str().ok()
 }
 
 /// `runtimeVersion` is developer-controlled but it is also a path segment.
-fn valid_runtime(runtime: &str) -> bool {
+pub(crate) fn valid_runtime(runtime: &str) -> bool {
     !runtime.is_empty()
         && runtime.len() <= 64
         && runtime
@@ -62,7 +88,7 @@ fn valid_runtime(runtime: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
-fn valid_platform(platform: &str) -> bool {
+pub(crate) fn valid_platform(platform: &str) -> bool {
     matches!(platform, "android" | "ios")
 }
 
@@ -106,7 +132,11 @@ fn no_update() -> Response {
     response
 }
 
-fn multipart(manifest: String) -> Response {
+fn multipart(manifest: String, runtime: &str, platform: &str, headers: &HeaderMap) -> Response {
+    // Point the bundle and assets at the API route, which can gzip the Hermes
+    // bundle. The manifest hash is over the decompressed bytes, so the client
+    // verifies the same content either way.
+    let manifest = rewrite_asset_urls(&manifest, runtime, platform);
     // Protocol v1 answers with multipart/mixed: a `manifest` part and an
     // `extensions` part (empty asset headers are fine).
     let body = format!(
@@ -122,11 +152,31 @@ fn multipart(manifest: String) -> Response {
          {{\"assetRequestHeaders\":{{}}}}\r\n\
          --{BOUNDARY}--\r\n"
     );
-    let mut response = Response::new(Body::from(body));
+    let mut response = if crate::downloads::accepts_gzip(headers) {
+        match crate::downloads::gzip_bytes(body.as_bytes()) {
+            Some(encoded) if encoded.len() < body.len() => {
+                let length = encoded.len();
+                let mut response = Response::new(Body::from(encoded));
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+                if let Ok(value) = HeaderValue::from_str(&length.to_string()) {
+                    response.headers_mut().insert(header::CONTENT_LENGTH, value);
+                }
+                response
+            }
+            _ => Response::new(Body::from(body)),
+        }
+    } else {
+        Response::new(Body::from(body))
+    };
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("multipart/mixed; boundary=ppipac-updates-boundary"),
     );
+    response
+        .headers_mut()
+        .insert(header::VARY, HeaderValue::from_static("accept-encoding"));
     response
         .headers_mut()
         .insert("expo-protocol-version", HeaderValue::from_static(PROTOCOL));
@@ -138,6 +188,30 @@ fn multipart(manifest: String) -> Response {
         HeaderValue::from_static("private, max-age=0"),
     );
     response
+}
+
+/// Rewrite `/downloads/ota/<runtime>/<platform>/…` URLs to the API asset route,
+/// keeping scheme and host. Anything that does not match is left alone.
+fn rewrite_asset_urls(manifest: &str, runtime: &str, platform: &str) -> String {
+    let Ok(mut value) = serde_json::from_str::<Value>(manifest) else {
+        return manifest.to_owned();
+    };
+    let from = format!("/downloads/ota/{runtime}/{platform}/");
+    let to = format!("/api/v1/updates/asset/{runtime}/{platform}/");
+    fn walk(value: &mut Value, from: &str, to: &str) {
+        match value {
+            Value::String(text) => {
+                if let Some((prefix, rest)) = text.split_once(from) {
+                    *text = format!("{prefix}{to}{rest}");
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| walk(item, from, to)),
+            Value::Object(fields) => fields.values_mut().for_each(|item| walk(item, from, to)),
+            _ => {}
+        }
+    }
+    walk(&mut value, &from, &to);
+    value.to_string()
 }
 
 #[cfg(test)]
@@ -191,7 +265,12 @@ mod tests {
 
     #[tokio::test]
     async fn multipart_contains_both_parts() {
-        let response = multipart(r#"{"id":"abc"}"#.to_owned());
+        let response = multipart(
+            r#"{"id":"abc"}"#.to_owned(),
+            "0.4.20",
+            "android",
+            &HeaderMap::new(),
+        );
         assert_eq!(response.headers()["expo-protocol-version"], "1");
         assert!(response.headers()[header::CONTENT_TYPE]
             .to_str()
@@ -203,5 +282,65 @@ mod tests {
         assert!(text.contains("name=\"extensions\""));
         assert!(text.contains("{\"id\":\"abc\"}"));
         assert!(text.ends_with("--ppipac-updates-boundary--\r\n"));
+    }
+
+    #[test]
+    fn asset_urls_move_to_the_api_route() {
+        let manifest = r#"{
+            "launchAsset": {"url": "https://ppipac.solta.tech/downloads/ota/0.4.20/android/_expo/static/js/android/index-abc.hbc"},
+            "assets": [{"url": "https://ppipac.solta.tech/downloads/ota/0.4.20/android/assets/abc.png"}],
+            "extra": {"scopeKey": "https://ppipac.solta.tech"}
+        }"#;
+        let rewritten = rewrite_asset_urls(manifest, "0.4.20", "android");
+        assert!(rewritten.contains(
+            "https://ppipac.solta.tech/api/v1/updates/asset/0.4.20/android/_expo/static/js/android/index-abc.hbc"
+        ));
+        assert!(rewritten.contains(
+            "https://ppipac.solta.tech/api/v1/updates/asset/0.4.20/android/assets/abc.png"
+        ));
+        // The scope key is not an asset URL and must not move.
+        assert!(rewritten.contains("\"scopeKey\":\"https://ppipac.solta.tech\""));
+        // A different runtime keeps its original URL.
+        let other = rewrite_asset_urls(manifest, "0.5.0", "android");
+        assert!(other.contains("/downloads/ota/0.4.20/android/"));
+    }
+
+    #[tokio::test]
+    async fn manifest_is_gzipped_only_when_accepted() {
+        use std::io::Read;
+
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+        let response = multipart(r#"{"id":"abc"}"#.to_owned(), "0.4.20", "android", &headers);
+        assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(response.headers()[header::VARY], "accept-encoding");
+        let declared: usize = response.headers()[header::CONTENT_LENGTH]
+            .to_str()
+            .expect("header")
+            .parse()
+            .expect("number");
+        let encoded = to_bytes(response.into_body(), 4096).await.expect("body");
+        assert_eq!(
+            declared,
+            encoded.len(),
+            "content-length must describe the encoded body"
+        );
+        let mut decoded = String::new();
+        flate2::read::GzDecoder::new(&encoded[..])
+            .read_to_string(&mut decoded)
+            .expect("gunzip");
+        assert!(decoded.contains("{\"id\":\"abc\"}"));
+
+        let plain = multipart(
+            r#"{"id":"abc"}"#.to_owned(),
+            "0.4.20",
+            "android",
+            &HeaderMap::new(),
+        );
+        assert!(plain.headers().get(header::CONTENT_ENCODING).is_none());
+        let body = to_bytes(plain.into_body(), 4096).await.expect("body");
+        assert!(String::from_utf8(body.to_vec())
+            .expect("utf8")
+            .contains("name=\"manifest\""));
     }
 }

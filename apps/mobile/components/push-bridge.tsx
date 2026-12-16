@@ -1,5 +1,6 @@
 //Co-created by ai SubQ Savant 1.4
 import { useEffect, useRef } from "react";
+import { Platform, ToastAndroid } from "react-native";
 import { useRouter } from "expo-router";
 import * as Notifications from "expo-notifications";
 
@@ -8,10 +9,20 @@ import { useAuth } from "@/lib/auth";
 import { saveDraft } from "@/lib/local-prefs";
 import {
   NOTIFICATION_ACTIONS,
+  planNotificationResponse,
+  planReplySendOutcome,
+  type NotificationStep,
+} from "@/lib/notification-actions";
+import {
   chatIdFromNotification,
   getActiveChatForNotifications,
   registerPushToken,
 } from "@/lib/push";
+
+/** A short honest result, since a background action has no UI of its own. */
+function notice(text: string): void {
+  if (Platform.OS === "android") ToastAndroid.show(text, ToastAndroid.LONG);
+}
 
 /** Mark as Read / Mute, once the vault is open and the API can be used. */
 async function applyChatAction(chatId: string, action: string): Promise<void> {
@@ -20,10 +31,14 @@ async function applyChatAction(chatId: string, action: string): Promise<void> {
       await api.markRead(chatId);
     } else if (action === NOTIFICATION_ACTIONS.mute) {
       await api.updateChat(chatId, { muted: true });
+      notice("Chat muted");
     }
   } catch {
-    // Offline or the chat is gone: the banner is already dismissed and the
-    // reader can still do it in the chat.
+    notice(
+      action === NOTIFICATION_ACTIONS.mute
+        ? "Could not mute the chat"
+        : "Could not mark the chat as read",
+    );
   }
 }
 
@@ -38,9 +53,8 @@ export function PushBridge() {
   const router = useRouter();
   const statusRef = useRef(status);
   const handled = useRef<string | null>(null);
-  const pendingChat = useRef<string | null>(null);
-  const pendingRoute = useRef<string | null>(null);
-  const pendingActions = useRef<{ chatId: string; action: string }[]>([]);
+  /** Steps that need the vault, replayed by the unlock effect. */
+  const queued = useRef<NotificationStep[]>([]);
 
   useEffect(() => {
     statusRef.current = status;
@@ -60,94 +74,143 @@ export function PushBridge() {
         params: { section: "device" },
       });
     };
-    const open = (response: Notifications.NotificationResponse) => {
+
+    const handle = async (response: Notifications.NotificationResponse) => {
+      const identifier = response.notification.request.identifier;
       // The listener and `getLastNotificationResponseAsync` can hand the same
-      // response over twice; an action's text is part of its identity.
+      // response over twice; its date, action and text identify it.
       const key = [
-        response.notification.request.identifier,
+        identifier,
+        response.notification.date,
         response.actionIdentifier,
         response.userText ?? "",
       ].join(":");
       if (handled.current === key) return;
       handled.current = key;
-      // An action button does not dismiss the banner by itself.
-      void Notifications.dismissNotificationAsync(
-        response.notification.request.identifier,
-      ).catch(() => {});
 
       const data = response.notification.request.content.data as
         | Record<string, unknown>
         | undefined;
-      if (data?.route === "updates") {
-        // The short update notice: tapping it belongs in Settings, not in a
-        // chat. A locked vault defers it like a chat tap.
-        if (statusRef.current === "unlocked") openUpdates();
-        else pendingRoute.current = "updates";
-        return;
-      }
+      const steps = planNotificationResponse({
+        action: response.actionIdentifier,
+        isDefaultAction:
+          response.actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER,
+        chatId: chatIdFromNotification(response),
+        text: response.userText ?? "",
+        route: typeof data?.route === "string" ? data.route : null,
+        unlocked: statusRef.current === "unlocked",
+        activeChatId: getActiveChatForNotifications(),
+      });
 
-      const chatId = chatIdFromNotification(response);
-      if (!chatId) return;
-
-      const action = response.actionIdentifier;
-      if (action === Notifications.DEFAULT_ACTION_IDENTIFIER) {
-        if (statusRef.current === "unlocked") openChat(chatId);
-        else pendingChat.current = chatId;
-        return;
-      }
-
-      if (action === NOTIFICATION_ACTIONS.reply) {
-        const text = response.userText?.trim() ?? "";
-        if (!text) return;
-        if (
-          statusRef.current === "unlocked" &&
-          getActiveChatForNotifications() === chatId
-        ) {
-          // The reader is already in this conversation: send it like the
-          // composer would, and fall back to a draft if that fails.
-          void api.sendMessage(chatId, { text }).catch(() => saveDraft(chatId, text));
-          return;
+      for (const step of steps) {
+        switch (step.type) {
+          case "dismiss":
+            // Ends the system's reply spinner. The native receiver usually
+            // did this already; a failure here must not stop the rest.
+            await Notifications.dismissNotificationAsync(identifier).catch(
+              () => {},
+            );
+            break;
+          case "open-chat":
+            openChat(step.chatId);
+            break;
+          case "open-updates":
+            openUpdates();
+            break;
+          case "send": {
+            let sent = true;
+            try {
+              await api.sendMessage(step.chatId, { text: step.text });
+            } catch {
+              sent = false;
+            }
+            const outcome = planReplySendOutcome(
+              step.chatId,
+              step.text,
+              sent,
+            );
+            if (outcome.draft) {
+              await saveDraft(outcome.draft.chatId, outcome.draft.text);
+            }
+            notice(outcome.notice);
+            break;
+          }
+          case "draft":
+            await saveDraft(step.chatId, step.text);
+            break;
+          case "mark-read":
+            await applyChatAction(step.chatId, NOTIFICATION_ACTIONS.markRead);
+            break;
+          case "mute":
+            await applyChatAction(step.chatId, NOTIFICATION_ACTIONS.mute);
+            break;
+          case "mark-all-read":
+            try {
+              await api.markAllRead();
+            } catch {
+              notice("Could not mark all chats as read");
+            }
+            break;
+          case "queue-open-chat":
+            // Only the last chat the reader picked should open on unlock.
+            queued.current = queued.current.filter(
+              (item) => item.type !== "queue-open-chat",
+            );
+            queued.current.push(step);
+            break;
+          case "queue-chat-action":
+          case "queue-route":
+          case "queue-mark-all-read":
+            queued.current.push(step);
+            break;
         }
-        // Anywhere else the vault may be locked or the chat closed, so the
-        // text becomes a draft the composer seeds when the chat opens.
-        void saveDraft(chatId, text);
-        if (statusRef.current === "unlocked") openChat(chatId);
-        else pendingChat.current = chatId;
-        return;
       }
 
-      if (statusRef.current === "unlocked") {
-        void applyChatAction(chatId, action);
-      } else {
-        pendingActions.current.push({ chatId, action });
+      // Do not replay the same response on the next app start.
+      try {
+        Notifications.clearLastNotificationResponse();
+      } catch {
+        // Older expo-notifications: the `handled` key still covers this run.
       }
     };
 
     const subscription =
-      Notifications.addNotificationResponseReceivedListener(open);
+      Notifications.addNotificationResponseReceivedListener((response) => {
+        void handle(response);
+      });
     void Notifications.getLastNotificationResponseAsync().then((response) => {
-      if (response) open(response);
+      if (response) void handle(response);
     });
     return () => subscription.remove();
   }, [router]);
 
   useEffect(() => {
     if (status !== "unlocked") return;
-    const queued = pendingActions.current;
-    pendingActions.current = [];
-    for (const item of queued) void applyChatAction(item.chatId, item.action);
-    if (pendingRoute.current === "updates") {
-      pendingRoute.current = null;
-      router.push({
-        pathname: "/(app)/settings/[section]",
-        params: { section: "device" },
-      });
-      return;
-    }
-    const chatId = pendingChat.current;
-    if (!chatId) return;
-    pendingChat.current = null;
-    router.push({ pathname: "/(app)/chat/[id]", params: { id: chatId } });
+    const steps = queued.current;
+    queued.current = [];
+    void (async () => {
+      for (const step of steps) {
+        if (step.type === "queue-open-chat") {
+          router.push({
+            pathname: "/(app)/chat/[id]",
+            params: { id: step.chatId },
+          });
+        } else if (step.type === "queue-chat-action") {
+          await applyChatAction(step.chatId, step.action);
+        } else if (step.type === "queue-route") {
+          router.push({
+            pathname: "/(app)/settings/[section]",
+            params: { section: step.route },
+          });
+        } else if (step.type === "queue-mark-all-read") {
+          try {
+            await api.markAllRead();
+          } catch {
+            notice("Could not mark all chats as read");
+          }
+        }
+      }
+    })();
   }, [router, status]);
 
   return null;

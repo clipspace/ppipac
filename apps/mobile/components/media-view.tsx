@@ -27,7 +27,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { BetaMessage } from "@/lib/types";
 import { ephemeralLabel } from "@/lib/beta";
-import { closeDecision } from "@/lib/close-guard";
+import { closeAction, closeDecision } from "@/lib/close-guard";
 import {
   downloadMedia,
   fetchMediaObjectUrl,
@@ -155,6 +155,8 @@ function MediaViewBody({
   const pointers = useSharedValue(0);
   /** A close asked for mid-pinch, to run once the pinch finalizes. */
   const pendingClose = useRef(false);
+  /** The fade ended mid-pinch, so the unmount waits for `onPinchEnd`. */
+  const pendingUnmount = useRef(false);
   const insets = useSafeAreaInsets();
 
   /*
@@ -227,6 +229,7 @@ function MediaViewBody({
     if (!fullOpen) return;
     pointers.value = 0;
     pendingClose.current = false;
+    pendingUnmount.current = false;
     setViewerMounted(true);
     if (reduced) {
       viewer.value = 1;
@@ -240,6 +243,20 @@ function MediaViewBody({
     viewerScale.value = withSpring(1, motion.spring.snap);
   }, [fullOpen, pointers, reduced, viewer, viewerScale]);
 
+  /**
+   * The fade reached its end. A pinch started while it ran means the detector
+   * is still live, so keep the modal mounted and let `handlePinchEnd` unmount
+   * it instead of tearing the gesture handler down mid-pinch.
+   */
+  const handleFadeEnd = useCallback(() => {
+    const action = closeAction(pointers.value, "closing");
+    if (action === "defer") {
+      pendingUnmount.current = true;
+      return;
+    }
+    if (action === "finish") setViewerMounted(false);
+  }, [pointers]);
+
   useEffect(() => {
     if (fullOpen || !viewerMounted) return;
     if (reduced) {
@@ -248,17 +265,20 @@ function MediaViewBody({
       setViewerMounted(false);
       return;
     }
-    // The scale snaps back under the fade; the fade alone decides when the
+    // The scale settles under the fade; the fade alone decides when the
     // modal may unmount.
-    viewerScale.value = withSpring(0.985, motion.spring.snap);
+    viewerScale.value = withTiming(0.985, {
+      duration: motion.duration.quick,
+      easing: motion.easing.in,
+    });
     viewer.value = withTiming(
       0,
       { duration: motion.duration.quick, easing: motion.easing.in },
       (finished) => {
-        if (finished) runOnJS(setViewerMounted)(false);
+        if (finished) runOnJS(handleFadeEnd)();
       },
     );
-  }, [fullOpen, reduced, viewer, viewerScale, viewerMounted]);
+  }, [fullOpen, handleFadeEnd, reduced, viewer, viewerScale, viewerMounted]);
 
   const viewerStyle = useAnimatedStyle(() => ({ opacity: viewer.value }));
   const viewerContentStyle = useAnimatedStyle(() => ({
@@ -282,6 +302,11 @@ function MediaViewBody({
   }, [fullOpen, pointers]);
 
   const handlePinchEnd = useCallback(() => {
+    if (pendingUnmount.current) {
+      pendingUnmount.current = false;
+      setViewerMounted(false);
+      return;
+    }
     if (pendingClose.current) closeViewer();
   }, [closeViewer]);
 

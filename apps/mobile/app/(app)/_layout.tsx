@@ -1,8 +1,10 @@
-import { Redirect, Stack } from "expo-router";
+import { Stack } from "expo-router";
 import { View } from "react-native";
 
+import { AppDock } from "@/components/app-dock";
 import { AvatarViewerProvider } from "@/components/avatar-viewer";
 import { BootScreen } from "@/components/boot-screen";
+import { AuthRedirect } from "@/components/error-boundary";
 import { InAppNotice } from "@/components/in-app-notice";
 import { ReactionBurst } from "@/components/reaction-burst";
 import { useAuth } from "@/lib/auth";
@@ -18,14 +20,14 @@ export default function WorkspaceLayout() {
     return <BootScreen message="Opening the workspace…" />;
   }
   if (decision.kind === "redirect") {
-    return <Redirect href={decision.href} />;
+    return <AuthRedirect href={decision.href} />;
   }
   /*
    * First run, before the inbox: one design screen. The flag lives on this
    * device, so a second login never sees it and a fresh install sees it once.
    * `lib/onboarding.ts` spells out the four cases; Skip writes the flag.
    */
-  if (shouldShowOnboarding()) return <Redirect href="/(auth)/welcome" />;
+  if (shouldShowOnboarding()) return <AuthRedirect href="/(auth)/welcome" />;
 
   return (
     <AvatarViewerProvider>
@@ -64,6 +66,8 @@ export default function WorkspaceLayout() {
             options={{ presentation: "modal", animation: "slide_from_bottom" }}
           />
         </Stack>
+        {/* Below the stack, so screens (and the inbox FAB) end above it. */}
+        <AppDock />
         <InAppNotice />
         <ReactionBurst />
       </View>

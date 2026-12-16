@@ -10,6 +10,12 @@
 /** What a close request should do right now. */
 export type CloseDecision = "close" | "defer" | "ignore";
 
+/** The viewer lifecycle, as the close animation sees it. */
+export type ClosePhase = "idle" | "measuring" | "open" | "closing";
+
+/** What a finished close animation should do with the viewer. */
+export type CloseAction = "finish" | "ignore" | "defer";
+
 /**
  * Decide a close request.
  *
@@ -25,6 +31,24 @@ export function closeDecision(
   if (closing) return "ignore";
   if (pointers > 1) return "defer";
   return "close";
+}
+
+/**
+ * Decide what a closing viewer does when its shrink/fade reaches the end.
+ *
+ * The animation takes a couple of hundred milliseconds, and the photo stays
+ * interactive while it runs: a pinch can start after the close began. The
+ * animation callback then asks this helper instead of unmounting blindly.
+ *
+ * - `ignore`: no close is running, so there is nothing to finish.
+ * - `defer`: the close is running but fingers are still on the photo; the
+ *   caller keeps the viewer mounted and retries from `onPinchEnd`.
+ * - `finish`: the close is running and the photo is free; unmount.
+ */
+export function closeAction(pointers: number, phase: ClosePhase): CloseAction {
+  if (phase !== "closing") return "ignore";
+  if (pointers > 0) return "defer";
+  return "finish";
 }
 
 /**

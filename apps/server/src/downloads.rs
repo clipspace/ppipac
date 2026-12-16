@@ -17,7 +17,7 @@
 //! much is read.
 
 use std::{
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -30,11 +30,16 @@ use axum::{
     Router,
 };
 use bytes::Bytes;
+use flate2::{write::GzEncoder, Compression};
 use futures_util::{stream, Stream};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, Take};
 
 const APK_TYPE: &str = "application/vnd.android.package-archive";
 const CHUNK: usize = 64 * 1024;
+/// Compressing a file means holding both copies in memory for a moment. The
+/// OTA bundle is ~7 MB; this cap keeps a stray huge file from becoming a memory
+/// spike while still leaving room for years of bundle growth.
+const MAX_COMPRESS: u64 = 64 * 1024 * 1024;
 
 /// Directory configured by `DOWNLOAD_DIR`, falling back to `./downloads`
 /// next to the server process.
@@ -49,6 +54,10 @@ pub fn router() -> Router {
     Router::new()
         .route("/downloads/latest.json", get(latest))
         .route("/downloads/{file}", get(apk))
+        // Expo OTA files (bundle, assets) live under `ota/<runtime>/<platform>`.
+        // The proxy may serve them statically too; this route is the origin
+        // that can gzip the Hermes bundle on the fly.
+        .route("/downloads/ota/{runtime}/{platform}/{*path}", get(ota))
 }
 
 async fn latest(headers: HeaderMap) -> Response {
@@ -60,6 +69,20 @@ async fn apk(UrlPath(file): UrlPath<String>, headers: HeaderMap) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     }
     serve(&directory(), &file, range_header(&headers)).await
+}
+
+async fn ota(
+    UrlPath((runtime, platform, path)): UrlPath<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if !crate::updates::valid_platform(&platform)
+        || !crate::updates::valid_runtime(&runtime)
+        || !valid_ota_path(&path)
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let dir = directory().join("ota").join(runtime).join(platform);
+    serve_ota(&dir, &path, &headers).await
 }
 
 fn range_header(headers: &HeaderMap) -> Option<&str> {
@@ -143,40 +166,133 @@ fn valid_apk_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
-async fn serve(dir: &Path, name: &str, range: Option<&str>) -> Response {
-    if name != "latest.json" && !valid_apk_name(name) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let path = dir.join(name);
-    // Resolve symlinks once and refuse anything that escapes DOWNLOAD_DIR. The
-    // download directory can be group-writable, so a stray symlink named
-    // `*.apk` must not become a read of an arbitrary host file.
+/// Resolve `relative` inside `dir` and open it, refusing anything that escapes.
+/// The download directory can be group-writable, so a stray symlink must not
+/// become a read of an arbitrary host file.
+async fn open_under(
+    dir: &Path,
+    relative: &str,
+) -> Result<(PathBuf, tokio::fs::File, u64), Response> {
+    let path = dir.join(relative);
     let (Ok(root), Ok(resolved)) = (
         tokio::fs::canonicalize(dir).await,
         tokio::fs::canonicalize(&path).await,
     ) else {
-        return StatusCode::NOT_FOUND.into_response();
+        return Err(StatusCode::NOT_FOUND.into_response());
     };
     if !resolved.starts_with(&root) {
         tracing::warn!(file = %path.display(), "download file resolves outside DOWNLOAD_DIR");
-        return StatusCode::NOT_FOUND.into_response();
+        return Err(StatusCode::NOT_FOUND.into_response());
     }
     let metadata = match tokio::fs::metadata(&resolved).await {
         Ok(metadata) if metadata.is_file() => metadata,
-        _ => return StatusCode::NOT_FOUND.into_response(),
+        _ => return Err(StatusCode::NOT_FOUND.into_response()),
     };
-    let mut file = match tokio::fs::File::open(&resolved).await {
+    let file = match tokio::fs::File::open(&resolved).await {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return StatusCode::NOT_FOUND.into_response();
+            return Err(StatusCode::NOT_FOUND.into_response());
         }
         Err(error) => {
             tracing::warn!(%error, file = %path.display(), "download file could not be opened");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
         }
     };
+    Ok((resolved, file, metadata.len()))
+}
 
-    let length = metadata.len();
+async fn serve(dir: &Path, name: &str, range: Option<&str>) -> Response {
+    if name != "latest.json" && !valid_apk_name(name) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let (_path, file, length) = match open_under(dir, name).await {
+        Ok(opened) => opened,
+        Err(response) => return response,
+    };
+    let is_json = name.ends_with(".json");
+    let content_type = if is_json {
+        "application/json"
+    } else {
+        APK_TYPE
+    };
+    let cache = if is_json || name.contains("latest") {
+        "no-cache"
+    } else {
+        "public, max-age=300"
+    };
+    ranged(file, length, range, content_type, cache).await
+}
+
+/// Serve an OTA file, gzip-encoding it when the client accepts that and the
+/// file is worth compressing.
+///
+/// expo-updates hashes the *decompressed* bytes against the manifest, so gzip
+/// is transparent by construction as long as the body decodes exactly. Two
+/// rules keep it safe: a `Range` request is answered uncompressed (resume
+/// semantics stay intact), and a compressed answer never advertises
+/// `Accept-Ranges`, because byte offsets into the gzip stream are meaningless.
+pub(crate) async fn serve_ota(dir: &Path, relative: &str, headers: &HeaderMap) -> Response {
+    let (resolved, file, length) = match open_under(dir, relative).await {
+        Ok(opened) => opened,
+        Err(response) => return response,
+    };
+    let content_type = content_type_for(relative);
+    let cache = "public, max-age=300";
+    let range = range_header(headers);
+    let can_compress = range.is_none()
+        && length <= MAX_COMPRESS
+        && compressible(relative)
+        && accepts_gzip(headers);
+
+    if can_compress {
+        let mut file = file;
+        let mut bytes = Vec::with_capacity(length as usize);
+        if file.read_to_end(&mut bytes).await.is_ok() {
+            let original = bytes.len();
+            if let Ok(Some(body)) = tokio::task::spawn_blocking(move || gzip_bytes(&bytes)).await {
+                if body.len() < original {
+                    let encoded_length = body.len();
+                    let mut response = Response::new(Body::from(body));
+                    let headers = response.headers_mut();
+                    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+                    headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+                    if let Ok(value) = HeaderValue::from_str(&encoded_length.to_string()) {
+                        headers.insert(header::CONTENT_LENGTH, value);
+                    }
+                    headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+                    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+                    return response;
+                }
+            }
+        }
+        // Compression did not pay off (or failed): reopen and send the file.
+        let Ok(file) = tokio::fs::File::open(&resolved).await else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        let mut response = ranged(file, length, None, content_type, cache).await;
+        response
+            .headers_mut()
+            .insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+        return response;
+    }
+
+    let mut response = ranged(file, length, range, content_type, cache).await;
+    if compressible(relative) {
+        // A cache must not hand a gzip body to a client that did not ask.
+        response
+            .headers_mut()
+            .insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    }
+    response
+}
+
+async fn ranged(
+    mut file: tokio::fs::File,
+    length: u64,
+    range: Option<&str>,
+    content_type: &'static str,
+    cache: &'static str,
+) -> Response {
     let requested = parse_range(range, length);
     // A range with no bytes to send never opens a body.
     let unsatisfiable = requested == RangeRequest::Unsatisfiable;
@@ -185,7 +301,7 @@ async fn serve(dir: &Path, name: &str, range: Option<&str>) -> Response {
         content_range = Some(format!("bytes {start}-{end}/{length}"));
         if start > 0 {
             if let Err(error) = file.seek(io::SeekFrom::Start(start)).await {
-                tracing::warn!(%error, file = %path.display(), "download file could not be seeked");
+                tracing::warn!(%error, "download file could not be seeked");
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
             }
         }
@@ -196,7 +312,6 @@ async fn serve(dir: &Path, name: &str, range: Option<&str>) -> Response {
         RangeRequest::Unsatisfiable => 0,
     };
 
-    let is_json = name.ends_with(".json");
     let mut response = if unsatisfiable {
         // RFC 9110 §14.4: an unsatisfied range is `416` and says how long the
         // file actually is, so the client can restart cleanly.
@@ -224,25 +339,95 @@ async fn serve(dir: &Path, name: &str, range: Option<&str>) -> Response {
     response
         .headers_mut()
         .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(if is_json {
-            "application/json"
-        } else {
-            APK_TYPE
-        }),
-    );
-    // Release files are versioned, but `latest.json` and the `-latest` alias
-    // change in place.
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static(if is_json || name.contains("latest") {
-            "no-cache"
-        } else {
-            "public, max-age=300"
-        }),
-    );
     response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    response
+}
+
+/// `true` when the request explicitly accepts `gzip` (or `*`) with q > 0.
+pub(crate) fn accepts_gzip(headers: &HeaderMap) -> bool {
+    let Some(value) = headers.get(header::ACCEPT_ENCODING) else {
+        return false;
+    };
+    let Ok(value) = value.to_str() else {
+        return false;
+    };
+    let mut gzip = None;
+    let mut any = None;
+    for item in value.split(',') {
+        let mut parts = item.trim().split(';');
+        let name = parts.next().unwrap_or("").trim();
+        let mut quality = 1.0_f32;
+        for parameter in parts {
+            if let Some((key, value)) = parameter.trim().split_once('=') {
+                if key.trim().eq_ignore_ascii_case("q") {
+                    quality = value.trim().parse().unwrap_or(0.0);
+                }
+            }
+        }
+        if name.eq_ignore_ascii_case("gzip") || name.eq_ignore_ascii_case("x-gzip") {
+            gzip = Some(quality);
+        } else if name == "*" {
+            any = Some(quality);
+        }
+    }
+    gzip.or(any).unwrap_or(0.0) > 0.0
+}
+
+/// Gzip `bytes` at maximum compression. `None` only when the encoder fails.
+pub(crate) fn gzip_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(bytes).ok()?;
+    encoder.finish().ok()
+}
+
+/// A relative OTA path: no empty, hidden or traversing segments.
+pub(crate) fn valid_ota_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.split('/').all(|segment| {
+            !segment.is_empty()
+                && !segment.starts_with('.')
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        })
+}
+
+/// Extensions that are text-like enough that gzip reliably shrinks them.
+/// Images, fonts and archives are already compressed and are left alone.
+fn compressible(name: &str) -> bool {
+    matches!(
+        extension(name).as_str(),
+        "hbc" | "js" | "mjs" | "json" | "xml" | "svg" | "txt" | "html" | "css" | "map"
+    )
+}
+
+fn extension(name: &str) -> String {
+    name.rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+fn content_type_for(name: &str) -> &'static str {
+    match extension(name).as_str() {
+        "hbc" | "js" | "mjs" => "application/javascript",
+        "json" | "map" => "application/json",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "xml" => "application/xml",
+        _ => "application/octet-stream",
+    }
 }
 
 /// Stream the file in fixed chunks so a 100 MB APK never has to fit in memory.
@@ -512,5 +697,142 @@ mod tests {
         // rejects the slash before `valid_apk_name` would allow a lookup.
         let response = serve(dir.path(), "../secret.apk", None).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    async fn collected(response: Response, limit: usize) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = to_bytes(response.into_body(), limit)
+            .await
+            .expect("body")
+            .to_vec();
+        (status, headers, body)
+    }
+
+    async fn ota_response(
+        dir: &Path,
+        name: &str,
+        headers: HeaderMap,
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
+        collected(serve_ota(dir, name, &headers).await, 1 << 20).await
+    }
+
+    fn gzip_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+        headers
+    }
+
+    #[tokio::test]
+    async fn ota_bundle_is_gzipped_only_when_accepted() {
+        use std::io::Read;
+
+        let body = b"console.log('ppipac');\n".repeat(512);
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("bundle.hbc"), &body).expect("bundle");
+
+        let (status, headers, encoded) =
+            ota_response(dir.path(), "bundle.hbc", gzip_headers()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(headers[header::VARY], "accept-encoding");
+        assert!(
+            headers.get(header::ACCEPT_RANGES).is_none(),
+            "byte offsets into a gzip stream are meaningless"
+        );
+        let declared: usize = headers[header::CONTENT_LENGTH]
+            .to_str()
+            .expect("header")
+            .parse()
+            .expect("number");
+        assert_eq!(declared, encoded.len(), "content-length is the encoded one");
+        assert!(encoded.len() < body.len());
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(&encoded[..])
+            .read_to_end(&mut decoded)
+            .expect("gunzip");
+        assert_eq!(decoded, body, "the client hashes the decompressed bytes");
+
+        // Without the header the file is sent as-is, ranges included.
+        let (status, headers, plain) =
+            ota_response(dir.path(), "bundle.hbc", HeaderMap::new()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(headers.get(header::CONTENT_ENCODING).is_none());
+        assert_eq!(headers[header::ACCEPT_RANGES], "bytes");
+        assert_eq!(
+            headers[header::CONTENT_LENGTH],
+            body.len().to_string().as_str()
+        );
+        assert_eq!(plain, body);
+    }
+
+    #[tokio::test]
+    async fn ota_ranges_and_binary_assets_stay_uncompressed() {
+        let body = b"0123456789abcdefghij".repeat(8);
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("bundle.hbc"), &body).expect("bundle");
+        std::fs::write(dir.path().join("icon.png"), &body).expect("icon");
+
+        let mut headers = gzip_headers();
+        headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-9"));
+        let (status, headers, ranged) = ota_response(dir.path(), "bundle.hbc", headers).await;
+        assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+        assert!(headers.get(header::CONTENT_ENCODING).is_none());
+        assert_eq!(headers[header::CONTENT_RANGE], "bytes 0-9/160");
+        assert_eq!(ranged, b"0123456789");
+
+        // A PNG is already compressed; gzip would only waste CPU.
+        let (status, headers, image) = ota_response(dir.path(), "icon.png", gzip_headers()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(headers.get(header::CONTENT_ENCODING).is_none());
+        assert_eq!(headers[header::CONTENT_TYPE], "image/png");
+        assert_eq!(image, body);
+    }
+
+    #[tokio::test]
+    async fn ota_paths_cannot_escape_the_ota_directory() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let outside = tempfile::tempdir().expect("outside dir");
+        std::fs::write(outside.path().join("secret.hbc"), b"not yours").expect("secret");
+
+        let safe = valid_ota_path("_expo/static/js/android/index-abc.hbc");
+        assert!(safe);
+        for bad in ["", "../secret.hbc", "_expo//x.hbc", ".hidden/x.hbc", "a\\b"] {
+            assert!(!valid_ota_path(bad), "{bad}");
+        }
+
+        // Even if a caller skips the name check, canonicalization refuses it.
+        let response = serve_ota(dir.path(), "../secret.hbc", &HeaderMap::new()).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn gzip_is_negotiated_from_the_header() {
+        let mut headers = HeaderMap::new();
+        assert!(!accepts_gzip(&headers));
+        headers.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("br, gzip;q=0.8"),
+        );
+        assert!(accepts_gzip(&headers));
+        headers.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("gzip;q=0"),
+        );
+        assert!(!accepts_gzip(&headers));
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("*"));
+        assert!(accepts_gzip(&headers));
+        headers.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("identity"),
+        );
+        assert!(!accepts_gzip(&headers));
+    }
+
+    /// `/downloads/{file}` and `/downloads/ota/...` share a prefix; matchit
+    /// would panic here if the two patterns conflicted.
+    #[test]
+    fn the_ota_route_sits_next_to_the_apk_route() {
+        let _ = router();
     }
 }

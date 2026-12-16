@@ -5,31 +5,27 @@ import * as SecureStore from "expo-secure-store";
 
 import { api } from "./api";
 import { kv } from "./kv";
+import { NOTIFICATION_ACTIONS } from "./notification-actions";
 import { shouldNotifyUpdate, updateNoticeBody } from "./update-notice";
 
 const TOKEN_KEY = "ppipac.push.token";
 
 /**
  * Versioned because Android never lets a channel's sound change once it
- * exists: `messages` (0.5.0) played the system sound, `messages-v2` plays
- * `blub`. The native builder in `plugins/android/MessageNotificationService.kt`
- * posts to the same id.
+ * exists: `messages` (0.5.0) and `messages-v2` (the custom `blub` sound) are
+ * retired in favour of a channel with the normal system notification sound.
+ * The native builder in `plugins/android/MessageNotificationService.kt` posts
+ * to the same id.
  */
-const CHANNEL_ID = "messages-v2";
-const RETIRED_CHANNEL_ID = "messages";
-/** `res/raw/blub`, copied at prebuild by `plugins/with-message-notifications`. */
-const SOUND = "blub";
+const CHANNEL_ID = "messages-v3";
+const RETIRED_CHANNEL_IDS = ["messages", "messages-v2"];
 
 /**
- * The buttons the native builder attaches to a message banner. The ids are
- * shared with `plugins/android/MessageNotificationService.kt`; the category is
- * registered for locally presented notifications too.
+ * The buttons the native builder attaches to a message banner. The ids live in
+ * `notification-actions.ts` (shared with `MessageNotificationService.kt`); the
+ * category below is registered for locally presented notifications too.
  */
-export const NOTIFICATION_ACTIONS = {
-  reply: "ppipac-reply",
-  markRead: "ppipac-mark-read",
-  mute: "ppipac-mute",
-} as const;
+export { NOTIFICATION_ACTIONS };
 
 const CATEGORY_ID = "ppipac-message";
 
@@ -92,15 +88,16 @@ export async function registerPushToken(): Promise<void> {
     await Notifications.setNotificationChannelAsync(CHANNEL_ID, {
       name: "Messages",
       importance: Notifications.AndroidImportance.HIGH,
-      sound: SOUND,
+      // No `sound`: omitting it keeps the system default notification sound.
+      // `sound: null` would make the channel silent.
       vibrationPattern: [0, 180, 120, 180],
       lightColor: "#C9A227",
     });
-    // The 0.5.0 channel cannot be changed in place; drop it so Settings shows
-    // one message channel with the new sound.
-    await Notifications.deleteNotificationChannelAsync(RETIRED_CHANNEL_ID).catch(
-      () => {},
-    );
+    // The old channels cannot be changed in place; drop them so Settings shows
+    // one message channel with the normal system sound.
+    for (const id of RETIRED_CHANNEL_IDS) {
+      await Notifications.deleteNotificationChannelAsync(id).catch(() => {});
+    }
 
     // Same three buttons the native builder attaches; a local notification
     // that names this category gets them without any Kotlin.
