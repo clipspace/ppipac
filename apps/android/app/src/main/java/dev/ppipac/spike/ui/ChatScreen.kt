@@ -3,6 +3,9 @@ package dev.ppipac.spike.ui
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.DragInteraction
@@ -70,6 +73,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextLayoutResult
@@ -461,15 +465,17 @@ private fun MessageList(
         }) { row ->
             when (row) {
                 is Row.Day -> DaySeparator(row.label)
-                is Row.Msg -> Bubble(
-                    message = row.message,
-                    lastOfGroup = row.lastOfGroup,
-                    sender = row.sender,
-                    downloadingMedia = downloadingMedia,
-                    downloadProgress = downloadProgress,
-                    onRetry = { onRetry(row.message.id) },
-                    onOpenMedia = onOpenMedia,
-                )
+                is Row.Msg -> FreshEntrance(row.message.timestamp) {
+                    Bubble(
+                        message = row.message,
+                        lastOfGroup = row.lastOfGroup,
+                        sender = row.sender,
+                        downloadingMedia = downloadingMedia,
+                        downloadProgress = downloadProgress,
+                        onRetry = { onRetry(row.message.id) },
+                        onOpenMedia = onOpenMedia,
+                    )
+                }
                 is Row.Missing -> MissingRow(row.message)
                 Row.Older -> if (loadingOlder) {
                     LoadingBlock("Loading older messages…")
@@ -487,6 +493,33 @@ private fun MessageList(
                 }
             }
         }
+    }
+}
+
+/**
+ * One-shot bubble entrance, `FRESH_BUBBLE_ENTRANCE` in `message-row.tsx`: a
+ * fresh row fades up 25 dp over 220 ms. The decision is latched once per
+ * mount, exactly as `freshRef` is, so a recycled row cannot replay it.
+ * Reduced motion is not read: the port has no reduced-motion source.
+ */
+@Composable
+private fun FreshEntrance(timestamp: String, content: @Composable () -> Unit) {
+    val fresh = remember { isFresh(timestamp, System.currentTimeMillis()) }
+    if (!fresh) {
+        content()
+        return
+    }
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        progress.animateTo(1f, tween(FRESH_ENTRANCE_MS, easing = FastOutSlowInEasing))
+    }
+    Box(
+        Modifier.graphicsLayer {
+            alpha = progress.value
+            translationY = (1f - progress.value) * FRESH_ENTRANCE_RISE_DP.dp.toPx()
+        },
+    ) {
+        content()
     }
 }
 
