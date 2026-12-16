@@ -18,6 +18,11 @@ export interface LocalChatPrefs {
   starred?: boolean;
   pinned?: boolean;
   labels?: string[];
+  /**
+   * This chat's own wallpaper (a file uri), overriding the global one. Absent
+   * means "use the default", which is also what the Use default action writes.
+   */
+  wallpaper?: string;
 }
 
 type PrefsMap = Record<string, LocalChatPrefs>;
@@ -149,6 +154,44 @@ export async function setChatLabels(
     ...current,
     [chatId]: { ...entry, labels: cleaned },
   });
+}
+
+/** Set or clear one chat's wallpaper override. `null` restores the default. */
+export async function setChatWallpaper(
+  chatId: string,
+  uri: string | null,
+): Promise<void> {
+  await loadPrefs();
+  const current = prefs ?? {};
+  const entry = current[chatId] ?? {};
+  if ((entry.wallpaper ?? null) === uri) return;
+  const nextEntry = { ...entry };
+  if (uri) nextEntry.wallpaper = uri;
+  else delete nextEntry.wallpaper;
+  const next = { ...current };
+  // Clearing the last pref must remove the chat, not leave a `{}` entry.
+  if (Object.keys(nextEntry).length > 0) next[chatId] = nextEntry;
+  else delete next[chatId];
+  await writePrefs(next);
+}
+
+/**
+ * Drop every per-chat wallpaper and hand back the file uris so the caller can
+ * delete the images. Other local prefs (star, pin, labels) are kept, and a chat
+ * whose only pref was the wallpaper disappears instead of becoming `{}`.
+ */
+export async function clearAllChatWallpapers(): Promise<string[]> {
+  await loadPrefs();
+  const current = prefs ?? {};
+  const removed: string[] = [];
+  const next: PrefsMap = {};
+  for (const [chatId, entry] of Object.entries(current)) {
+    if (entry.wallpaper) removed.push(entry.wallpaper);
+    const { wallpaper: _wallpaper, ...rest } = entry;
+    if (Object.keys(rest).length > 0) next[chatId] = rest;
+  }
+  await writePrefs(next);
+  return removed;
 }
 
 export function useChatPrefs(): {

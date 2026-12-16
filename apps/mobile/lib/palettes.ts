@@ -683,6 +683,20 @@ export function writePaletteId(id: PaletteId): void {
   }
 }
 
+/**
+ * Back to the default look and forget the stored custom colours. The plain id
+ * writer keeps them on purpose so a user can return; a reset means gone.
+ */
+export function resetPalette(): void {
+  try {
+    const file = paletteFile();
+    if (!file) return;
+    file.writeSync(DEFAULT_PALETTE);
+  } catch {
+    // A missing document directory only affects the web smoke build.
+  }
+}
+
 /** Persist a custom choice and select it, keeping the four colours inline. */
 export function writeCustomPalette(choice: CustomPaletteChoice): void {
   try {

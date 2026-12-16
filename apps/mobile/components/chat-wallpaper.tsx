@@ -1,21 +1,35 @@
 import { StyleSheet, View } from "react-native";
+import { Image } from "expo-image";
 import Svg, { Defs, Path, Pattern, Rect } from "react-native-svg";
 
-import { scheme } from "@/lib/theme";
+import { useChatWallpaper } from "@/lib/appearance-extras";
+import { colors, scheme, variant } from "@/lib/theme";
 
 /**
- * WhatsApp's chat wall is a doodle over a flat colour. The artwork is
- * proprietary, so this is a procedural stand-in: a handful of line-art motifs
- * (cup, star, leaf, speech bubble, heart, note, sun) on one 160 pt tile, tiled
- * by SVG `Pattern` as a single static layer. No text, no asset, one draw call.
+ * The chat wall, two layers that can coexist:
+ *
+ * - the user's wallpaper image (global, or this chat's own), drawn full-bleed
+ *   and then tinted with the mode's wall colour so the sender names and day
+ *   separators stay readable over any photo;
+ * - WhatsApp's doodle, still procedural because the artwork is proprietary: a
+ *   handful of line-art motifs (cup, star, leaf, speech bubble, heart, note,
+ *   sun) on one 160 pt tile, tiled by SVG `Pattern` as a single static layer.
+ *   No text, no asset, one draw call.
  *
  * The layer is painted behind the thread; `theme.ts` makes the message rows'
- * wall-coloured container transparent in this mode so the tile is not hidden
- * behind every row. Opacity stays in the measured 4–6 % band.
+ * wall-coloured container transparent in doodle mode so the tile is not hidden
+ * behind every row, and the row does the same while a wallpaper image is set.
+ * Doodle opacity stays in the measured 4–6 % band.
  */
 const TILE = 160;
 /** WhatsApp's doodle reads at ~5 % ink; below 4 % it disappears on OLED. */
 const OPACITY = 0.05;
+
+/**
+ * How much of the wall colour sits over a photo. Half keeps the image legible
+ * while giving light text on a light photo (and dark on a dark one) a ground.
+ */
+export const WALLPAPER_TINT = 0.55;
 
 const GLYPHS = [
   /* Coffee cup with a saucer and two steam curls. */
@@ -48,7 +62,10 @@ const GLYPHS = [
   "M84 128h10a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-4l-3 3v-3h-3a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2z",
 ];
 
-export function ChatWallpaper() {
+export function ChatWallpaper({ chatId }: { chatId?: string | null }) {
+  const image = useChatWallpaper(chatId);
+  const doodle = variant["chat.wallpaper"];
+  if (!image && !doodle) return null;
   /* The doodle is ink on the wall: light ink on the dark wall, dark on linen. */
   const ink = scheme === "dark" ? "#E9EDEF" : "#111B21";
   return (
@@ -58,30 +75,45 @@ export function ChatWallpaper() {
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
     >
-      <Svg width="100%" height="100%">
-        <Defs>
-          <Pattern
-            id="ppipac-doodle"
-            width={TILE}
-            height={TILE}
-            patternUnits="userSpaceOnUse"
-          >
-            {GLYPHS.map((d, index) => (
-              <Path
-                key={index}
-                d={d}
-                fill="none"
-                stroke={ink}
-                strokeWidth={1.1}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                opacity={OPACITY}
-              />
-            ))}
-          </Pattern>
-        </Defs>
-        <Rect width="100%" height="100%" fill="url(#ppipac-doodle)" />
-      </Svg>
+      {image ? (
+        <>
+          <Image
+            source={{ uri: image }}
+            style={StyleSheet.absoluteFill}
+            contentFit="cover"
+            transition={120}
+            accessibilityIgnoresInvertColors
+          />
+          {/* The mode's own ground over the photo: bubbles stay readable. */}
+          <View style={[StyleSheet.absoluteFill, styles.tint]} />
+        </>
+      ) : null}
+      {doodle ? (
+        <Svg width="100%" height="100%">
+          <Defs>
+            <Pattern
+              id="ppipac-doodle"
+              width={TILE}
+              height={TILE}
+              patternUnits="userSpaceOnUse"
+            >
+              {GLYPHS.map((d, index) => (
+                <Path
+                  key={index}
+                  d={d}
+                  fill="none"
+                  stroke={ink}
+                  strokeWidth={1.1}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  opacity={OPACITY}
+                />
+              ))}
+            </Pattern>
+          </Defs>
+          <Rect width="100%" height="100%" fill="url(#ppipac-doodle)" />
+        </Svg>
+      ) : null}
     </View>
   );
 }
@@ -95,4 +127,5 @@ const styles = StyleSheet.create({
     bottom: 0,
     overflow: "hidden",
   },
+  tint: { backgroundColor: colors.wall, opacity: WALLPAPER_TINT },
 });

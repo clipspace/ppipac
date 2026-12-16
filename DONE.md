@@ -6,6 +6,26 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.11: review fixes on the sign-in and appearance batch (2026-12-15)
+
+- **Review fixes.** Wallpaper copies get a timestamped file name and delete the old file after copying; wallpaper prefs are cleared before the files and missing files fall back to the global wallpaper; the Details line keeps the server message for login 401/409; a "Check the password" hint; Reset clears stored custom-palette colours and empty wallpaper maps; three new auth tests cover the token-clear and PIN paths.
+
+### 0.6.10: sign-in that actually unlocks, and Appearance options like Beeper (2026-12-15)
+
+Mobile **912 across 66 files**, server **287 passed + 1 ignored** on `beta`.
+JavaScript only: `runtimeVersion` stays `0.6.0` and `versionCode` stays `40`, so
+this ships as an OTA update with no new APK.
+
+- **A fresh sign-in sends its token before unlocking.** `signIn` now sets the API token right after login instead of waiting for `adoptSession`, which only runs once the vault is open. A first sign-in used to call `api.unlock` with no Authorization header, get a 401 and show "server did not unlock the vault". If the unlock still fails, the session is adopted `locked`: the user lands on the unlock screen with a working token and can retry there, like a stored-but-locked session (`lib/auth.tsx`, `lib/auth.test.ts`).
+- **Sign-in says what failed, and where.** The login screen shows the real reason (HTTP status plus the server's message, or the vault error), a step line with a thin progress bar (`Signing in → Opening your vault → Unlocking on the server`), and a **Details** line with the technical code and UTC stamp (`lib/sign-in.ts`, `lib/sign-in.test.ts`, `app/(auth)/login.tsx`).
+- **Beeper-style Appearance extras.** A chat wallpaper (one global image in Appearance, or a per-chat override in the details sheet), an avatar shape (circle / rounded / square, also used by the avatar viewer), an emoji-only bubble toggle, and **Reset to defaults**. Images are copied into the document directory; the choices live in `ppipac.appearanceExtras.v1` and the per-chat overrides in `ppipac.localChatPrefs.v1` (`chat-wallpaper.tsx`, `chat-avatar.tsx`, `message-row.tsx`, `appearance-options.tsx`, `lib/appearance-extras.ts`, `lib/appearance-choices.ts`, `lib/local-prefs.ts`).
+- **Unlock and login failures leave a trace.** The server logs a status and a reason code (`verifier_mismatch`, `bad_password`, `vault_read_failed`, …) and never the submitted key, verifier or anything derived from them (`apps/server/src/auth/mod.rs`).
+
+Honest limits:
+
+- **The wallpaper and avatar shape need a phone to judge.** Tests cover the parsing, file naming and radius maths, not how a photo looks behind the bubbles.
+- **The unlock fix came from a user report.** The token ordering is covered by a unit test; the original 401 was reproduced on a real device, not in the suite.
+
 ### 0.6.9: native WhatsApp polls, Instagram session import, real sender names, a contact profile, a pinch that cannot crash (2026-12-15)
 
 Mobile **887 across 63 files**, server **287 passed + 1 ignored**, WhatsApp bridge **165 across 18 files**, chat bridge **112 across 10**, Meta bridge **64 across 8**, web **214 across 20** and desktop **162** on `beta`. `runtimeVersion` stays `0.6.0`; `react-native-gesture-handler` moves to `~3.4.0`, which is native code, so this one needs APK `versionCode` `40`.

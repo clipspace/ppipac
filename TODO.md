@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-15
-Branch: `beta` (0.6.9: native WhatsApp polls, Instagram session import, real sender names)
+Branch: `beta` (0.6.10: sign-in that unlocks, Beeper-style Appearance options)
 
 ## What ppipac is
 
@@ -33,14 +33,11 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
    would additionally need a native module.
 4. **Clip pal replies and avatar.** Replies are still one-shot, and clip pal
    has no avatar of its own.
-5. **Wallpaper images (global + per-chat).** A per-look wall is still a plain
-   tinted colour; an uploaded image is the next step. The `wall` token in
-   `lib/palettes.ts` is the hook.
-6. **The remaining parity batches** in `docs/PARITY.md` §10 (B1–B15), in rank
+5. **The remaining parity batches** in `docs/PARITY.md` §10 (B1–B15), in rank
    order; most wait for one reference screenshot each.
-7. **`autoResumedRef` re-arm.** `components/update-gate.tsx` sets it once and
+6. **`autoResumedRef` re-arm.** `components/update-gate.tsx` sets it once and
    never clears it, so a second update in the same session does not auto-resume.
-8. **Review the "fix soon" items** in `docs/REVIEW-3-VERDICT.md` (#2, #4 and
+7. **Review the "fix soon" items** in `docs/REVIEW-3-VERDICT.md` (#2, #4 and
    the rest of the list).
 
 ## Deployment notes

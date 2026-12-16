@@ -44,6 +44,7 @@ import {
   paletteById,
   readCustomPalette,
   readPaletteId,
+  resetPalette,
   USER_PALETTES,
   writeCustomPalette,
   writePaletteId,
@@ -171,6 +172,14 @@ describe("custom palette storage", () => {
     expect(paletteById("custom").colors.ground).toBe(
       paletteById("graphite").colors.ground,
     );
+  });
+
+  it("forgets the custom colours on a full reset", () => {
+    writeCustomPalette(CUSTOM);
+    resetPalette();
+    expect(readPaletteId()).toBe("graphite");
+    // Gone, not merely deselected: picking "custom" later cannot revive them.
+    expect(readCustomPalette()).toBeNull();
   });
 
   it("repaints once through the same writer", async () => {

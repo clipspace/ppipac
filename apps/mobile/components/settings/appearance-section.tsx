@@ -5,8 +5,14 @@ import { useRouter } from "expo-router";
 import { AppearanceCard } from "@/components/appearance-preview";
 import { PaletteEditor } from "@/components/settings/palette-editor";
 import { PaletteStrip } from "@/components/settings/palette-strip";
+import {
+  AvatarShapeSetting,
+  EmojiBackgroundSetting,
+  WallpaperSetting,
+} from "@/components/settings/appearance-options";
 import { RowList, SettingsRow } from "@/components/ui/settings-row";
 import { AppText } from "@/components/ui/app-text";
+import { useDialog } from "@/components/ui/dialog";
 import { Segmented } from "@/components/ui/field";
 import {
   APPEARANCES,
@@ -15,13 +21,22 @@ import {
   appearanceOverridesPalette,
   readAppearanceMode,
   readSchemePreference,
+  writeAppearanceMode,
+  writeSchemePreference,
   type AppearanceMode,
 } from "@/lib/appearance";
 import { appearancePreviewTokens } from "@/lib/appearance-preview";
 import {
+  removeWallpaperFiles,
+  resetAppearanceExtras,
+} from "@/lib/appearance-extras";
+import { clearAllChatWallpapers } from "@/lib/local-prefs";
+import {
   applyPalette,
   paletteById,
   readPaletteId,
+  reloadBundle,
+  resetPalette,
   USER_PALETTES,
   type PaletteId,
 } from "@/lib/palettes";
@@ -51,6 +66,7 @@ const SCHEME_OPTIONS: Array<{ value: SchemePreference; label: string }> = [
  */
 export function AppearanceSection() {
   const router = useRouter();
+  const dialog = useDialog();
   const [mode, setMode] = useState<AppearanceMode>(() => readAppearanceMode());
   const [schemePreference, setSchemePreference] = useState<SchemePreference>(
     () => readSchemePreference(),
@@ -61,6 +77,43 @@ export function AppearanceSection() {
   const palette = paletteById(paletteId);
   const customPalette = paletteById("custom");
   const overridesPalette = appearanceOverridesPalette(mode);
+
+  /**
+   * Back to what a fresh install has: ppipac, graphite, the device scheme, no
+   * wallpaper, circle avatars, emoji bubbles bare. The three file-backed
+   * choices are written first, then the kv ones (a reload must not race an
+   * unfinished write), then the bundle restarts once so baked styles follow.
+   */
+  async function performReset() {
+    writeAppearanceMode("ppipac");
+    // Drops the saved custom colours too, so picking "custom" later cannot
+    // revive a palette the reset was supposed to forget.
+    resetPalette();
+    writeSchemePreference("system");
+    setMode("ppipac");
+    setPaletteId("graphite");
+    setSchemePreference("system");
+    const chatWallpapers = await clearAllChatWallpapers();
+    removeWallpaperFiles(chatWallpapers);
+    await resetAppearanceExtras();
+    reloadBundle();
+  }
+
+  function confirmReset() {
+    dialog.show({
+      title: "Reset appearance?",
+      message:
+        "Mode, palette, colour scheme, wallpapers, avatar shape and the emoji background go back to their defaults. The app restarts once.",
+      actions: [
+        { label: "Cancel", cancel: true },
+        {
+          label: "Reset",
+          destructive: true,
+          onPress: () => void performReset(),
+        },
+      ],
+    });
+  }
 
   return (
     <View style={styles.body}>
@@ -137,6 +190,19 @@ export function AppearanceSection() {
         </View>
       </View>
 
+      {/* Wallpaper, avatar shape and the emoji bubble: the Beeper extras. */}
+      <View style={styles.block}>
+        <WallpaperSetting />
+      </View>
+
+      <View style={styles.block}>
+        <AvatarShapeSetting />
+      </View>
+
+      <View style={styles.block}>
+        <EmojiBackgroundSetting />
+      </View>
+
       {/*
         The first-run picker stays reachable: it is the one place that shows
         all four looks with System / Light / Dark at once. Opening it from here
@@ -154,6 +220,17 @@ export function AppearanceSection() {
                 params: { from: "settings" },
               })
             }
+          />
+        </RowList>
+      </View>
+
+      <View style={styles.block}>
+        <RowList>
+          <SettingsRow
+            label="Reset to defaults"
+            value="Appearance"
+            danger
+            onPress={confirmReset}
           />
         </RowList>
       </View>

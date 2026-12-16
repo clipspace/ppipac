@@ -63,6 +63,11 @@ interface AvatarRequest {
    * site that never measured still opens the photo, just without the zoom.
    */
   rect?: AvatarRect;
+  /**
+   * The avatar's own corner radius, so a rounded or square avatar grows into
+   * the photo from the shape it really has instead of always a circle.
+   */
+  radius?: number;
 }
 
 interface AvatarViewerApi {
@@ -343,9 +348,18 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
           1,
           Math.max(0.02, start.width / target.width),
         );
-        // A circle: `fromRadius` is the radius of the photo before it is
-        // scaled, so scaling it down by `fromScale` shows the avatar's circle.
-        fromRadius.value = target.width / 2;
+        /*
+         * The photo starts as the avatar it grew out of. `fromRadius` is in the
+         * photo's unscaled units and the transform scales it, so divide the
+         * avatar's real corner by `fromScale`; the circle is half the width.
+         */
+        fromRadius.value =
+          request?.radius === undefined
+            ? target.width / 2
+            : Math.min(
+                target.width / 2,
+                Math.max(0, request.radius) / fromScale.value,
+              );
         zooming.value = 1;
         phase.current = "open";
         progress.value = withTiming(1, {
