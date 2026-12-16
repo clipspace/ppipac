@@ -15,7 +15,7 @@ import {
   selectedPollOptions,
   votersForOption,
 } from "@/lib/beta";
-import { voteErrorMessage } from "@/lib/poll-error";
+import { pollVoteFailure } from "@/lib/poll-error";
 import { ballotToSend, nextPollBallot, sameBallot } from "@/lib/poll-select";
 import {
   pollCountLabel,
@@ -88,8 +88,9 @@ export function PollCard({
     } catch (cause) {
       // Put the previous ballot back so the card never shows a selection the
       // server refused, then explain the reason inline.
-      setSelected(previous);
-      setError(voteErrorMessage(cause));
+      const failure = pollVoteFailure(previous, cause);
+      setSelected(failure.selected);
+      setError(failure.error);
     } finally {
       setPending(false);
     }
@@ -181,7 +182,11 @@ export function PollCard({
                 >
                   {option.text}
                 </AppText>
-                <AppText variant="micro" color={colors.muted}>
+                <AppText
+                  variant="micro"
+                  color={colors.muted}
+                  style={styles.optionCount}
+                >
                   {pollCountLabel(count, tally)}
                   {tally.known && totalVotes > 0 ? ` · ${percent}%` : ""}
                 </AppText>
@@ -287,7 +292,8 @@ function PollBar({ percent }: { percent: number }) {
 }
 
 const styles = StyleSheet.create({
-  poll: { gap: 5, paddingTop: 1 },
+  // The bubble pins the width; the card always takes all of it.
+  poll: { gap: 5, paddingTop: 1, alignSelf: "stretch" },
   question: { fontFamily: fonts.uiMedium, fontSize: 16, lineHeight: 21 },
   options: { gap: 2, marginTop: 1 },
   // Options are rows on the bubble, not boxes: the result bar is the only fill,
@@ -319,8 +325,10 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
   },
-  optionText: { flex: 1, fontSize: 14, lineHeight: 19 },
+  optionText: { flex: 1, minWidth: 0, fontSize: 14, lineHeight: 19 },
   optionTextChecked: { fontFamily: fonts.uiMedium },
+  // The count stays on the right edge and never gets squeezed by a long option.
+  optionCount: { flexShrink: 0 },
   check: {
     width: 15,
     height: 15,

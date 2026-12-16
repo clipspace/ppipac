@@ -25,6 +25,7 @@ import type { ScheduledMessage, WhatsAppStatus } from "@ppipac/contracts";
 import { api } from "./api";
 import { useAuth } from "./auth";
 import {
+  mergePollUpdate,
   normalizeAccount,
   normalizeChat,
   normalizeMessage,
@@ -35,6 +36,7 @@ import {
   applyDeleted,
   applyMessageToChats,
   applyReceipt,
+  applyReceiptToChats,
   insertMessage,
   patchMessage,
   readMessagePages,
@@ -356,6 +358,21 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
               applyReceipt(cache, event.message_ids, event.status),
             );
           }
+          // The inbox tick comes from the row, so patch its preview with the
+          // same forward-only rule instead of leaving it stale until a refetch.
+          const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats);
+          if (rows) {
+            const patched = applyReceiptToChats(
+              rows,
+              event.chat_id,
+              event.message_ids,
+              event.status,
+            );
+            if (patched !== rows) {
+              queryClient.setQueryData(queryKeys.chats, patched);
+              scheduleQueryCacheSave();
+            }
+          }
           return;
         }
         case "typing": {
@@ -568,9 +585,17 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
             queryClient.getQueryData(queryKeys.messages(chatId)),
           );
           if (cache) {
+            // The network's update is anonymous but carries every option's
+            // total. Merge it so the local ballot (and "your vote") survives
+            // while a friend's vote still lands on all the bars.
+            const current = cache.pages
+              .flatMap((page) => page.messages)
+              .find((item) => item.id === messageId)?.poll;
             queryClient.setQueryData(
               queryKeys.messages(chatId),
-              patchMessage(cache, messageId, { poll }),
+              patchMessage(cache, messageId, {
+                poll: current ? mergePollUpdate(current, poll) : poll,
+              }),
             );
           }
           const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];

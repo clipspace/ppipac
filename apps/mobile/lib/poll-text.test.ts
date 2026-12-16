@@ -128,6 +128,57 @@ describe("poll copy", () => {
     expect(pollFooter(local, pollTally(local))).toBe("0 votes");
   });
 
+  it("keeps the network tally when this account also voted", () => {
+    // The bridge counted 5 and 3; the local ballot is one more view of the
+    // same poll, not a replacement for those totals.
+    const native = poll({
+      native: true,
+      votes: MY_VOTE,
+      totals: [
+        { option_id: "a", count: 5 },
+        { option_id: "b", count: 3 },
+      ],
+    });
+    const tally = pollTally(native);
+    expect(tally.total).toBe(8);
+    expect(tally.known).toBe(true);
+    expect(tally.counts.map((count) => count.count)).toEqual([5, 3]);
+    // Every option's total is kept, so a friend's vote shows on its own bar.
+    expect(pollCountLabel(3, tally)).toBe("3");
+    expect(pollFooter(native, tally)).toBe("8 votes");
+  });
+
+  it("merges a local ballot into a network tally that missed it", () => {
+    const seen = poll({
+      native: true,
+      counts_partial: true,
+      votes: MY_VOTE,
+      totals: [
+        { option_id: "a", count: 0 },
+        { option_id: "b", count: 2 },
+      ],
+    });
+    const tally = pollTally(seen);
+    // The bridge counted nothing on a, so the local ballot fills that zero;
+    // b keeps the network count instead of being recomputed from the ballot.
+    expect(tally.counts.map((count) => count.count)).toEqual([1, 2]);
+    expect(tally.total).toBe(3);
+    expect(tally.known).toBe(true);
+    expect(pollFooter(seen, tally)).toBe("3 votes · partial");
+  });
+
+  it("never turns a partial zero into a confident count, even with a ballot", () => {
+    const blind = poll({
+      native: true,
+      counts_partial: true,
+      votes: MY_VOTE,
+    });
+    const tally = pollTally(blind);
+    expect(tally.known).toBe(false);
+    expect(pollFooter(blind, tally)).toBe("Votes hidden");
+    expect(pollCountLabel(tally.counts[0]?.count ?? 0, tally)).toBe("–");
+  });
+
   it("settles the ballot after this account voted", () => {
     expect(pollVoteAffordance(poll({ votes: MY_VOTE }), TELEGRAM, "u1", "telegram")).toBe(
       "settled",

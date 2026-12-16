@@ -8,6 +8,7 @@
 import {
   canVoteInPoll,
   hasVotedInPoll,
+  mergePollTotals,
   pollExpiryLabel,
   pollIsOpen,
   pollTotals,
@@ -67,12 +68,18 @@ export interface PollTally {
  */
 export function pollTally(poll: Poll): PollTally {
   const partial = poll.native === true && poll.counts_partial === true;
+  // The network tally is the count; the local ballot only fills a zero it
+  // clearly missed.
+  const counts = mergePollTotals(poll);
   const total = pollVoteCount(poll);
+  // Knownness is the network's, not the local ballot's: a partial tally that
+  // counted nothing is unknown even when this device knows its own vote.
+  const network = pollTotals(poll).reduce((sum, entry) => sum + entry.count, 0);
   return {
-    counts: pollTotals(poll),
+    counts,
     total,
     partial,
-    known: !partial || total > 0,
+    known: !partial || network > 0,
   };
 }
 

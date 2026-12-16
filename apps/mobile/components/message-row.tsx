@@ -29,6 +29,7 @@ import {
   createMeasureCache,
   GROUP_GUTTER,
   mediaBoxWidth,
+  MESSAGE_ROW_INSET,
   metaFitsOnLastLine,
   metaReserve,
   type CachedBubbleMeasure,
@@ -56,8 +57,9 @@ import {
 import { mentionSnippet } from "@/lib/mentions";
 import { isFresh } from "@/lib/message-fresh";
 import { hasSenderIdentity, senderLabel, type SenderContext } from "@/lib/sender-label";
-import { tapLight } from "@/lib/haptics";
-import { bubbleTokens, colors, fonts, variant } from "@/lib/theme";
+import { tapLight, tapMedium } from "@/lib/haptics";
+import { senderColor } from "@/lib/sender-color";
+import { bubbleTokens, colors, fonts, scheme, variant } from "@/lib/theme";
 import { bubbleFrame, bubbleMetaInk, bubbleTextInk, tickInk } from "@/lib/variant-style";
 import { AppText } from "./ui/app-text";
 import { Icon } from "./ui/icons";
@@ -245,6 +247,7 @@ export const MessageRow = memo(function MessageRow({
   onToggleReaction,
 }: MessageRowProps) {
   const reduced = useReducedMotion();
+  const { width: screenWidth } = useWindowDimensions();
   /** Appearance extras are live: a toggle repaints without a bundle reload. */
   const emojiOnlyEnabled = useEmojiOnlyBackground();
   const wallpaper = useChatWallpaper(message.chat_id);
@@ -378,6 +381,20 @@ export const MessageRow = memo(function MessageRow({
 
   const showPoll = Boolean(message.poll) && !message.deleted;
   /**
+   * A poll is a card, not a line of text: WhatsApp gives it the whole bubble
+   * column. Same width as a media/text bubble gets from the mode's max-width
+   * share, after the group avatar gutter, and with no content-sized shrink.
+   */
+  const pollGutter = !direct && !outgoing ? GROUP_GUTTER : 0;
+  const pollBubbleWidth = Math.max(
+    0,
+    Math.floor(
+      ((screenWidth - MESSAGE_ROW_INSET * 2 - pollGutter) *
+        variant["bubble.maxWidthPct"]) /
+        100,
+    ),
+  );
+  /**
    * Decided once per mount. A virtualised cell is recycled for another
    * message, and `Date.now()` on every render would restamp an old message as
    * fresh and replay its entrance.
@@ -461,6 +478,16 @@ export const MessageRow = memo(function MessageRow({
   const senderName = outgoing
     ? "You"
     : senderLabel(message, senderContext);
+  /**
+   * One colour per person, so a group reads as several authors instead of one
+   * yellow wall. A 1:1 chat keeps the mode's single token: it never repeats a
+   * name anyway.
+   */
+  const senderInk = senderColor(
+    direct ? "" : message.sender_id,
+    scheme,
+    bubbleTokens.senderNameColor,
+  );
 
   const composedLabel = [
     senderName,
@@ -600,7 +627,10 @@ export const MessageRow = memo(function MessageRow({
 
   const body = (
     <Pressable
-      onLongPress={() => onActions(message)}
+      onLongPress={() => {
+        tapMedium();
+        onActions(message);
+      }}
       delayLongPress={350}
       accessibilityRole="text"
       accessibilityLabel={composedLabel}
@@ -672,7 +702,7 @@ export const MessageRow = memo(function MessageRow({
         {showMeta && !direct && !outgoing ? (
           <AppText
             variant="micro"
-            color={bubbleTokens.senderNameColor}
+            color={senderInk}
             style={styles.sender}
           >
             {senderName}
@@ -696,6 +726,7 @@ export const MessageRow = memo(function MessageRow({
           onLongPress={() => {
             // A long press must not leave a stale first tap armed.
             doubleTapRef.current.reset();
+            tapMedium();
             onActions(message);
           }}
           delayLongPress={350}
@@ -716,6 +747,9 @@ export const MessageRow = memo(function MessageRow({
               // Chips hang over the bottom edge, so the time needs breathing
               // room above them to never share that band.
               reserveChipBand ? styles.bubbleWithReactions : null,
+              // A poll takes the full bubble column instead of hugging its
+              // content: options, counts and the vote bar all get the width.
+              showPoll ? { width: pollBubbleWidth } : null,
             ]}
           >
           {message.reply_to ? (
@@ -911,7 +945,10 @@ export const MessageRow = memo(function MessageRow({
                 >
                   <Pressable
                     disabled={!interactive}
-                    onPress={() => onToggleReaction?.(message, group.emoji)}
+                    onPress={() => {
+                      tapLight();
+                      onToggleReaction?.(message, group.emoji);
+                    }}
                     accessibilityRole={interactive ? "button" : "text"}
                     accessibilityLabel={`${group.emoji} ${group.count}${
                       group.names.length > 0
@@ -1126,7 +1163,11 @@ export function AlbumRow({
           {showMeta && !direct && !outgoing ? (
             <AppText
               variant="micro"
-              color={bubbleTokens.senderNameColor}
+              color={senderColor(
+                oldest.sender_id,
+                scheme,
+                bubbleTokens.senderNameColor,
+              )}
               style={styles.sender}
             >
               {senderName}
