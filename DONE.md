@@ -6,6 +6,29 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.12: poll votes, Instagram import, brand icons, haptics, app icon (2026-12-16)
+
+Mobile **1002 across 75 files**, server **298 passed + 1 ignored**, WhatsApp bridge **168 across 18**, chat bridge **112 across 10**, Meta bridge **64 across 8**, web **214 across 20** and desktop **162** on `beta`. `runtimeVersion` stays `0.6.0`; `versionCode` is `41` because the app-icon aliases and the predictive-back flag are manifest changes.
+
+- **WhatsApp poll votes with real totals.** A native poll keeps the bridge's per-option tally as the total and only fills options the network left at zero with this instance's own ballot, so a real tally is never replaced or double-counted (`poll-card.tsx`, `lib/poll-text.ts`, `lib/beta.ts`, `services/whatsapp-bridge/src/whatsapp/poll-vote.ts`, `apps/server/src/bridge/mod.rs`).
+- **Instagram session import.** The failed-login panel offers **Import session** (the serialized `instagram-private-api` state JSON); the session field is kept out of the password form and gets its own step (`accounts.tsx`, `lib/beta.ts`, i18n).
+- **Brand icons and one Add apps window.** Source glyphs come from a shared brand-icon set, and the Add apps entry is a single launcher instead of a separate source rail (`brand-icons.tsx`, `source-glyph.tsx`, `add-apps-window.tsx`, `app/(app)/index.tsx`).
+- **Beeper-style appearance and haptics.** A central haptics module with a device-level switch, a Preferences section for it, and the appearance controls in Settings (`lib/haptics.ts`, `lib/device-prefs.ts`, `lib/local-prefs.ts`, `components/settings/**`).
+- **The app icon switches in Settings.** Android icon aliases are generated from the brand set by a config plugin and a sync script; the chosen alias is persisted locally (`lib/app-icon.ts`, `plugins/with-app-icons.js`, `scripts/sync-android-icons.mjs`).
+- **Chat scroll and reply fixes.** The chat list keeps its place, the reply state survives a re-render, the in-app notice is dismissible, sender colours are stable, the message cache is bounded, and the sheet snap points are shared (`lib/chat-scroll.ts`, `lib/composer-reply.ts`, `lib/sender-color.ts`, `lib/message-cache.ts`, `lib/notice-copy.ts`, `lib/sheet-snap.ts`).
+- **A boot deadline instead of a blank screen.** A stuck vault restore now times out into a retryable error and is retried when the app comes back to the foreground (`lib/auth.tsx`, `lib/auth-route.ts`, `lib/startup.ts`, `components/auto-lock.tsx`).
+- **Mark all read.** `POST /chats/read` clears ppipac's unread counters (one source or all) without ever sending a read receipt to a network, and the inbox updates in place (`lib/mark-all-read.ts`, `lib/api.ts`, `app/(app)/index.tsx`, `packages/contracts`).
+- **WhatsApp read receipts are opt-in.** `privacy.whatsapp_read_receipts` defaults off and is a second gate on top of `privacy.read_receipts`, so reading here never marks messages read on WhatsApp unless asked (`apps/server/src/prefs.rs`, `lib/preferences.ts`).
+- **Predictive back is enabled.** `predictiveBackGestureEnabled` is now `true` for Android's system back animation; version `0.6.12` / `versionCode` `41`.
+
+Honest limits:
+
+- **The in-app predictive-back peek is not supported by our stack.** Only the system animation is enabled.
+- **Poll totals are the network's, not a vote list.** WhatsApp polls are anonymous, so the app can only merge its own ballot into the bridge's tally.
+- **Appearance, haptics and the icon switch need a phone to judge.** Tests cover parsing, preferences and icon selection, not how they feel.
+- **The boot deadline is unit-tested.** A frozen phone process was the original report, not something the suite reproduces.
+- **Instagram still needs a session.** Raw `sessionid` cookies and web login are still unsupported (see TODO).
+
 ### 0.6.11: review fixes on the sign-in and appearance batch (2026-12-15)
 
 - **Review fixes.** Wallpaper copies get a timestamped file name and delete the old file after copying; wallpaper prefs are cleared before the files and missing files fall back to the global wallpaper; the Details line keeps the server message for login 401/409; a "Check the password" hint; Reset clears stored custom-palette colours and empty wallpaper maps; three new auth tests cover the token-clear and PIN paths.
