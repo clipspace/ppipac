@@ -62,6 +62,11 @@ data class Message(
      * itself (totals, votes, capability flags) is row 21.
      */
     val pollQuestion: String? = null,
+    /**
+     * Why the attachment is missing (`raw_metadata`), for the bubble's
+     * placeholder. Null when the bridge stored no explanation.
+     */
+    val mediaUnavailable: MediaUnavailableMeta? = null,
     /** Set locally for the optimistic bubble until the server answers. */
     val pending: Boolean = false,
     val failed: Boolean = false,
@@ -134,6 +139,13 @@ internal fun JSONObject.toMessage(): Message = Message(
         }
     } ?: emptyList(),
     pollQuestion = optJSONObject("poll")?.optStringOrNull("question"),
+    mediaUnavailable = optJSONObject("raw_metadata")?.let { raw ->
+        MediaUnavailableMeta(
+            reason = raw.optStringOrNull("media_unavailable_reason"),
+            // RN tests `typeof … === "number"`: a string is ignored.
+            sizeBytes = (raw.opt("media_unavailable_size") as? Number)?.toDouble(),
+        )
+    }?.takeIf { it.reason != null || it.sizeBytes != null },
 )
 
 internal fun JSONObject.toChat(): Chat = Chat(

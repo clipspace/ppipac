@@ -87,6 +87,7 @@ import androidx.compose.ui.unit.sp
 import dev.ppipac.spike.data.KEEP_VIEW_ONCE_DEFAULT
 import dev.ppipac.spike.data.MediaPreview
 import dev.ppipac.spike.data.MediaPreviewInput
+import dev.ppipac.spike.data.MediaUnavailableText
 import dev.ppipac.spike.data.Message
 import dev.ppipac.spike.data.Realtime
 import dev.ppipac.spike.data.dayKey
@@ -98,6 +99,7 @@ import dev.ppipac.spike.data.isOfflineNotice
 import dev.ppipac.spike.data.isWhatsAppPlaceholder
 import dev.ppipac.spike.data.mediaKindLabel
 import dev.ppipac.spike.data.mediaPreview
+import dev.ppipac.spike.data.mediaUnavailableText
 import dev.ppipac.spike.data.messageTime
 import dev.ppipac.spike.data.parseInstant
 import dev.ppipac.spike.data.senderKey
@@ -601,6 +603,19 @@ private fun Bubble(
     // (`meta.everyBubble` is false), and a failed send always keeps its row.
     val showMeta = lastOfGroup || message.status == "failed" || message.failed
     val body = message.text ?: if (message.deleted) "Message deleted" else null
+    // `missingMedia` in message-row.tsx: a history import skips media and a
+    // live download can fail, so an attachment-less media row explains itself
+    // instead of drawing an empty bubble. `mediaUnavailableText` answers null
+    // for a kind that has no placeholder.
+    val unavailableMedia = if (message.media == null &&
+        !message.deleted &&
+        message.status != "pending"
+    ) {
+        mediaUnavailableText(message.kind, message.mediaUnavailable)
+    } else {
+        null
+    }
+    val missingMedia = unavailableMedia != null
     // `bareEmoji` in message-row.tsx: an emoji-only message keeps its box,
     // padding and radius but drops the fill, so it sits on the wall. The
     // preference behind it is row 34 and defaults to on.
@@ -608,10 +623,12 @@ private fun Bubble(
         !message.deleted &&
         !emojiOnlyBackground(message.text, enabled = true)
     // The time can only hug the text when the text is the last thing in the
-    // bubble: media, a tombstone or a failed row needs the row below it.
+    // bubble: media, a missing attachment, a tombstone or a failed row needs
+    // the row below it.
     val timeCanHug = body != null &&
         !message.deleted &&
         message.media == null &&
+        !missingMedia &&
         message.status != "failed" &&
         !message.failed
 
@@ -685,6 +702,10 @@ private fun Bubble(
                             }
                         },
                     )
+                    if (!message.text.isNullOrEmpty()) Spacer(Modifier.height(4.dp))
+                }
+                if (unavailableMedia != null) {
+                    MissingMediaCard(kind = message.kind, text = unavailableMedia)
                     if (!message.text.isNullOrEmpty()) Spacer(Modifier.height(4.dp))
                 }
                 if (body != null) {
@@ -870,6 +891,54 @@ private fun MediaCard(
                 modifier = Modifier.fillMaxWidth().height(3.dp),
                 color = Ppipac.accent,
                 trackColor = Ppipac.tintSoft,
+            )
+        }
+    }
+}
+
+/**
+ * The placeholder for an attachment the server never archived, from the
+ * `missingMedia` branch of `message-row.tsx`. The kind glyph is the label's
+ * initial: material-icons-core has no image/video/audio/document icon and the
+ * build deliberately does not add material-icons-extended.
+ */
+@Composable
+private fun MissingMediaCard(kind: String, text: MediaUnavailableText) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .widthIn(min = 190.dp)
+            .padding(vertical = 5.dp, horizontal = 1.dp),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(Ppipac.tintSoft),
+        ) {
+            Text(
+                text = mediaKindLabel(kind).take(1),
+                style = MaterialTheme.typography.labelSmall,
+                color = Ppipac.muted,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        Column(
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+            modifier = Modifier.weight(1f, fill = false),
+        ) {
+            Text(
+                text = text.title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = Ppipac.text,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = text.detail,
+                style = MaterialTheme.typography.labelSmall,
+                color = Ppipac.muted,
             )
         }
     }

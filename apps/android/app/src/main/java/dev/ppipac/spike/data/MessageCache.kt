@@ -62,7 +62,7 @@ class CacheFile(private val file: File) : CacheStore {
 
 object MessageCache {
 
-    const val VERSION = 3
+    const val VERSION = 4
     const val MAX_AGE_MS = 24L * 60 * 60 * 1000
 
     private const val HEADER = "ppipac-cache"
@@ -70,8 +70,11 @@ object MessageCache {
     private const val MESSAGE = "m"
     /** Ten chat fields plus the four preview-mark facts (v3). */
     private const val CHAT_FIELDS = 14
-    /** Eleven message fields plus the attachment ref the bubble draws. */
-    private const val MESSAGE_FIELDS = 23
+    /**
+     * Eleven message fields, the attachment ref the bubble draws, and the
+     * missing-attachment reason/size pair (v4).
+     */
+    private const val MESSAGE_FIELDS = 25
 
     /** Load and hydrate the previous cache. A corrupt file is disposable. */
     fun load(store: CacheStore, now: Long): CachedWorkspace? {
@@ -188,6 +191,8 @@ object MessageCache {
                 appendField(media?.durationMs?.toString().orEmpty())
                 appendField(media?.thumbnailAvailable?.toString().orEmpty())
                 appendField(media?.viewOnce?.toString().orEmpty())
+                appendField(message.mediaUnavailable?.reason.orEmpty())
+                appendField(message.mediaUnavailable?.sizeBytes?.toString().orEmpty())
                 append('\n')
             }
         }
@@ -256,6 +261,11 @@ object MessageCache {
             media = media,
             viewOnce = fields[11] == "true",
             viewedAt = unescape(fields[12]).ifEmpty { null },
+            mediaUnavailable = run {
+                val reason = unescape(fields[23]).ifEmpty { null }
+                val size = fields[24].toDoubleOrNull()
+                if (reason == null && size == null) null else MediaUnavailableMeta(reason, size)
+            },
         )
     }
 

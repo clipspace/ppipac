@@ -4,6 +4,7 @@ import dev.ppipac.spike.data.CacheFile
 import dev.ppipac.spike.data.CacheStore
 import dev.ppipac.spike.data.CachedWorkspace
 import dev.ppipac.spike.data.Chat
+import dev.ppipac.spike.data.MediaUnavailableMeta
 import dev.ppipac.spike.data.Message
 import dev.ppipac.spike.data.MediaRef
 import dev.ppipac.spike.data.MessageCache
@@ -51,6 +52,7 @@ class MessageCacheTest {
         media: MediaRef? = null,
         viewOnce: Boolean = false,
         viewedAt: String? = null,
+        mediaUnavailable: MediaUnavailableMeta? = null,
     ) = Message(
         id = id,
         chatId = chatId,
@@ -65,6 +67,7 @@ class MessageCacheTest {
         media = media,
         viewOnce = viewOnce,
         viewedAt = viewedAt,
+        mediaUnavailable = mediaUnavailable,
     )
 
     @Test
@@ -108,6 +111,26 @@ class MessageCacheTest {
         )
         val decoded = MessageCache.decode(MessageCache.encode(cache), now)
         assertEquals("failed", decoded!!.messages.getValue("chat-1").single().status)
+    }
+
+    @Test
+    fun aMissingAttachmentReasonSurvivesTheCache() {
+        val cache = CachedWorkspace(
+            savedAt = now,
+            chats = listOf(chat()),
+            messages = mapOf(
+                "chat-1" to listOf(
+                    message(
+                        mediaUnavailable = MediaUnavailableMeta(
+                            reason = "upload_failed(413)",
+                            sizeBytes = 12.0 * 1024 * 1024,
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val decoded = MessageCache.decode(MessageCache.encode(cache), now)
+        assertEquals(cache.messages, decoded!!.messages)
     }
 
     @Test
