@@ -55,6 +55,83 @@ export function findClipPalChatId(
   return null;
 }
 
+/** One dock item's measured frame, in the dock row's coordinates. */
+export interface DockCell {
+  x: number;
+  width: number;
+}
+
+/** Where the one shared active pill sits, and whether it can be drawn yet. */
+export interface DockIndicator {
+  x: number;
+  width: number;
+  visible: boolean;
+}
+
+/** Keep the pill off the cell edges so two neighbours never touch. */
+const PILL_INSET = 4;
+
+/**
+ * Centre the shared active pill inside the active item's cell.
+ *
+ * `cells` is in dock order and may have holes before the first layout pass;
+ * `pillWidth` is the measured width of the item's content (icon + label), so
+ * the pill hugs the content instead of the whole flex cell. Returns
+ * `visible: false` until both measurements exist, which is what keeps the pill
+ * from flashing at x=0 on the first frame.
+ */
+export function dockIndicatorGeometry(
+  cells: readonly (DockCell | undefined)[],
+  index: number,
+  pillWidth: number,
+): DockIndicator {
+  const hidden: DockIndicator = { x: 0, width: 0, visible: false };
+  if (index < 0 || index >= cells.length) return hidden;
+  const cell = cells[index];
+  if (!cell || cell.width <= 0 || pillWidth <= 0) return hidden;
+  const width = Math.min(pillWidth, cell.width - PILL_INSET * 2);
+  if (width <= 0) return hidden;
+  return { x: cell.x + (cell.width - width) / 2, width, visible: true };
+}
+
+/** A conversation row, as far as the dock's unread badge is concerned. */
+export interface DockUnreadRow {
+  chat: { unread_count?: number | null };
+}
+
+/** Total unread messages across the cached inbox; 0 before it has loaded. */
+export function dockUnreadCount(
+  rows: readonly DockUnreadRow[] | undefined,
+): number {
+  let total = 0;
+  for (const row of rows ?? []) {
+    const count = row.chat.unread_count ?? 0;
+    if (count > 0) total += count;
+  }
+  return total;
+}
+
+/** The badge text, or null when there is nothing to show; 99+ is the cap. */
+export function unreadBadgeLabel(count: number): string | null {
+  if (count <= 0) return null;
+  return count > 99 ? "99+" : String(count);
+}
+
+/**
+ * `#RRGGBB` at `alpha` as `#RRGGBBAA` (React Native's hex-with-alpha). A value
+ * that is not a six-digit hex colour is returned untouched, so tokens like
+ * `transparent` or an already-alpha colour never turn into garbage.
+ */
+export function withAlpha(color: string, alpha: number): string {
+  const hex = color.trim().replace(/^#/, "").slice(0, 6).toUpperCase();
+  if (!/^[0-9A-F]{6}$/.test(hex)) return color;
+  const channel = Math.round(Math.min(1, Math.max(0, alpha)) * 255)
+    .toString(16)
+    .padStart(2, "0")
+    .toUpperCase();
+  return `#${hex}${channel}`;
+}
+
 /**
  * The dock item a route belongs to, or null where the dock is hidden.
  *

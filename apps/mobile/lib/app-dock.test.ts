@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  dockIndicatorGeometry,
   dockItemForRoute,
   dockSegments,
+  dockUnreadCount,
   findClipPalChatId,
   isClipPalChat,
+  unreadBadgeLabel,
+  withAlpha,
 } from "./app-dock";
 
 const CLIP_PAL = "chat-clip-pal";
@@ -109,5 +113,100 @@ describe("findClipPalChatId", () => {
   it("returns null before the inbox has loaded", () => {
     expect(findClipPalChatId(undefined)).toBeNull();
     expect(findClipPalChatId([])).toBeNull();
+  });
+});
+
+describe("dockIndicatorGeometry", () => {
+  const cells = [
+    { x: 0, width: 90 },
+    { x: 90, width: 90 },
+    { x: 180, width: 90 },
+    { x: 270, width: 90 },
+  ];
+
+  it("centres the pill in the active cell", () => {
+    expect(dockIndicatorGeometry(cells, 1, 70)).toEqual({
+      x: 100,
+      width: 70,
+      visible: true,
+    });
+  });
+
+  it("moves with the index and keeps the pill width", () => {
+    expect(dockIndicatorGeometry(cells, 3, 70)).toEqual({
+      x: 280,
+      width: 70,
+      visible: true,
+    });
+  });
+
+  it("clamps a pill wider than its cell", () => {
+    expect(dockIndicatorGeometry(cells, 0, 120)).toEqual({
+      x: 4,
+      width: 82,
+      visible: true,
+    });
+  });
+
+  it("stays hidden until the cell and the pill are measured", () => {
+    expect(dockIndicatorGeometry([], 0, 70).visible).toBe(false);
+    expect(dockIndicatorGeometry([undefined, cells[1]], 0, 70).visible).toBe(
+      false,
+    );
+    expect(dockIndicatorGeometry(cells, 0, 0).visible).toBe(false);
+    expect(dockIndicatorGeometry(cells, -1, 70).visible).toBe(false);
+    expect(dockIndicatorGeometry(cells, 4, 70).visible).toBe(false);
+    expect(dockIndicatorGeometry([{ x: 0, width: 0 }], 0, 70).visible).toBe(
+      false,
+    );
+  });
+});
+
+describe("dockUnreadCount", () => {
+  it("sums the positive unread counters", () => {
+    expect(
+      dockUnreadCount([
+        { chat: { unread_count: 3 } },
+        { chat: { unread_count: 0 } },
+        { chat: { unread_count: 2 } },
+      ]),
+    ).toBe(5);
+  });
+
+  it("treats a missing counter or a missing cache as zero", () => {
+    expect(dockUnreadCount([{ chat: {} }, { chat: { unread_count: null } }])).toBe(
+      0,
+    );
+    expect(dockUnreadCount(undefined)).toBe(0);
+    expect(dockUnreadCount([])).toBe(0);
+  });
+});
+
+describe("unreadBadgeLabel", () => {
+  it("hides at zero and caps at 99+", () => {
+    expect(unreadBadgeLabel(0)).toBeNull();
+    expect(unreadBadgeLabel(-1)).toBeNull();
+    expect(unreadBadgeLabel(1)).toBe("1");
+    expect(unreadBadgeLabel(99)).toBe("99");
+    expect(unreadBadgeLabel(100)).toBe("99+");
+  });
+});
+
+describe("withAlpha", () => {
+  it("appends the alpha channel as hex", () => {
+    expect(withAlpha("#141312", 1)).toBe("#141312FF");
+    expect(withAlpha("#141312", 0)).toBe("#14131200");
+    expect(withAlpha("141312", 0.5)).toBe("#14131280");
+  });
+
+  it("clamps and replaces an existing alpha", () => {
+    expect(withAlpha("#FFFFFF14", 1)).toBe("#FFFFFF" + "FF");
+    expect(withAlpha("#FFFFFF", 2)).toBe("#FFFFFFFF");
+    expect(withAlpha("#FFFFFF", -1)).toBe("#FFFFFF00");
+  });
+
+  it("leaves a non-hex token untouched", () => {
+    expect(withAlpha("transparent", 0.5)).toBe("transparent");
+    expect(withAlpha("rgba(0,0,0,0.4)", 0.5)).toBe("rgba(0,0,0,0.4)");
   });
 });
