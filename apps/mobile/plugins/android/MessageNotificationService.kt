@@ -15,6 +15,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Parcel
+import android.os.Parcelable
 import android.os.Process
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -601,7 +602,7 @@ private fun forward(
   }
   val seed = Intent().apply {
     putExtra(NotificationsService.NOTIFICATION_KEY, notification)
-    putExtra(NotificationsService.NOTIFICATION_ACTION_KEY, action)
+    putExtra(NotificationsService.NOTIFICATION_ACTION_KEY, action as Parcelable)
     if (text != null) {
       val remoteInput = RemoteInput.Builder(USER_TEXT_KEY).build()
       val results = Bundle().apply { putString(USER_TEXT_KEY, text) }
