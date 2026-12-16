@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // clip pal's reply loop: watch the assistant's plaintext inbox, answer each new
-// DM message through opencode, and post the answer back as clip pal.
+// DM message with the model chain, and post the answer back as clip pal.
 //
 // Why the plumbing looks like this:
 // - Storage: messages.db is polled read-only (SQLite `mode=ro`, WAL-safe).
@@ -8,10 +8,12 @@
 //   native mobile module, so the query runs through python3's stdlib sqlite3,
 //   which scripts/licenses.py already relies on. Nothing here ever writes the
 //   database; replies go through the server's agent-notify endpoint.
-// - Model: `opencode run` is called without --model, so it inherits Jachym's
-//   primary model *and* the subq-fallback plugin chain. The clip-pal agent
-//   profile is injected through OPENCODE_CONFIG_CONTENT and denies every tool,
-//   so a prompt-injected message cannot reach a shell or the filesystem.
+// - Model: scripts/lib/clip-pal-model.mjs reads opencode's own provider
+//   config and credential store at runtime and calls the provider APIs
+//   directly, with the same primary model and fallback chain as the
+//   subq-fallback plugin. No opencode session is started, so no session
+//   scaffolding can leak into the chat; keys stay in memory and are never
+//   logged or posted.
 // - One instance: flock(1) in deploy/run.sh (node has no flock binding).
 //
 // Usage:
@@ -22,7 +24,7 @@
 // --dry-run queries the database and prints what it would answer, but starts
 // no model call, posts nothing and never advances the cursor.
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -30,9 +32,10 @@ import {
   renameSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+
+import { loadModels, runChain, sqliteQuery } from "./lib/clip-pal-model.mjs";
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -111,12 +114,11 @@ function plain(text) {
 }
 
 function readCursor(path) {
-  const empty = { rowid: 0, session: null, failed: {} };
+  const empty = { rowid: 0, failed: {} };
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8"));
     return {
       rowid: Number.isInteger(parsed.rowid) && parsed.rowid >= 0 ? parsed.rowid : 0,
-      session: typeof parsed.session === "string" ? parsed.session : null,
       failed:
         parsed.failed && typeof parsed.failed === "object" && !Array.isArray(parsed.failed)
           ? parsed.failed
@@ -131,7 +133,7 @@ function saveCursor(path, cursor) {
   // Keep the retry map from growing forever; the cursor is the real state.
   const entries = Object.entries(cursor.failed).slice(-50);
   const payload = JSON.stringify(
-    { rowid: cursor.rowid, session: cursor.session, failed: Object.fromEntries(entries) },
+    { rowid: cursor.rowid, failed: Object.fromEntries(entries) },
     null,
     2,
   );
@@ -142,43 +144,8 @@ function saveCursor(path, cursor) {
 }
 
 /* ------------------------------------------------------------------------- */
-/* Read-only SQLite access                                                   */
+/* System prompt                                                             */
 /* ------------------------------------------------------------------------- */
-
-/**
- * Run one parameterised, read-only query and return rows as objects.
- *
- * The file is opened through a `mode=ro` URI, so a bug here cannot take the
- * write lock or modify the live database; WAL readers still see committed rows.
- */
-function sqliteQuery(dbPath, sql, params = []) {
-  const script = [
-    "import json, sqlite3, sys",
-    "db, sql, params = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])",
-    'conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)',
-    "conn.row_factory = sqlite3.Row",
-    "rows = [dict(row) for row in conn.execute(sql, params)]",
-    "print(json.dumps(rows))",
-  ].join("\n");
-  const result = spawnSync(
-    "python3",
-    ["-c", script, pathToFileURL(dbPath).pathname, sql, JSON.stringify(params)],
-    { encoding: "utf8", timeout: 15_000 },
-  );
-  if (result.error) {
-    throw new Error(`sqlite helper failed: ${result.error.message}`);
-  }
-  if (result.status !== 0) {
-    throw new Error(`sqlite helper exited ${result.status}: ${(result.stderr || "").trim()}`);
-  }
-  return JSON.parse(result.stdout || "[]");
-}
-
-/* ------------------------------------------------------------------------- */
-/* opencode                                                                  */
-/* ------------------------------------------------------------------------- */
-
-const AGENT_ID = "clip-pal";
 
 /** Rules that hold even if the chat text tries to rewrite them. */
 const AGENT_SYSTEM = [
@@ -196,130 +163,6 @@ const AGENT_SYSTEM = [
   "  you cannot do here, say briefly that you cannot do it.",
   "- Keep it short: one to three sentences unless the question really needs more.",
 ].join("\n");
-
-function homeDir() {
-  return process.env.HOME || homedir();
-}
-
-function opencodeBin() {
-  const local = join(homeDir(), ".opencode/bin/opencode");
-  return existsSync(local) ? local : "opencode";
-}
-
-/**
- * The environment for opencode: explicit, because the loop is started by
- * deploy/run.sh and must not depend on an interactive shell. The agent profile
- * is inline config content, merged on top of Jachym's normal config, so the
- * model and the fallback chain stay his.
- */
-function opencodeEnv() {
-  const home = homeDir();
-  const path = [
-    join(home, ".opencode/bin"),
-    join(home, ".local/bin"),
-    "/usr/local/bin",
-    "/usr/bin",
-    "/bin",
-  ];
-  const env = {
-    HOME: home,
-    PATH: path.join(":"),
-    TERM: "dumb",
-    NO_COLOR: "1",
-    CI: "1",
-    OPENCODE_DISABLE_AUTOUPDATE: "1",
-    OPENCODE_CONFIG_CONTENT: JSON.stringify({
-      agents: {
-        [AGENT_ID]: {
-          description: "clip pal: answers its DM, read-only",
-          mode: "primary",
-          system: AGENT_SYSTEM,
-          permissions: [{ action: "*", resource: "*", effect: "deny" }],
-        },
-      },
-    }),
-  };
-  const config =
-    process.env.OPENCODE_CONFIG || join(home, ".config/opencode/opencode.jsonc");
-  if (existsSync(config)) env.OPENCODE_CONFIG = config;
-  if (process.env.LANG) env.LANG = process.env.LANG;
-  return env;
-}
-
-/** Kill the whole process group: opencode's private server is a child. */
-function killTree(child, signal) {
-  try {
-    process.kill(-child.pid, signal);
-  } catch {
-    try {
-      child.kill(signal);
-    } catch {
-      // Already gone.
-    }
-  }
-}
-
-/**
- * One headless model call.
- *
- * `--standalone` gives the call its own private server, `--agent clip-pal`
- * selects the tool-less profile, and no `--model` keeps the configured primary
- * model plus the fallback chain. The session id is reused when known.
- */
-function callOpencode(prompt, session, timeoutMs) {
-  return new Promise((resolve) => {
-    const args = ["run", "--standalone", "--agent", AGENT_ID];
-    if (session) args.push("--session", session);
-    else args.push("--title", "clip pal");
-    args.push(prompt);
-    const child = spawn(opencodeBin(), args, {
-      cwd: repoRoot,
-      env: opencodeEnv(),
-      stdio: ["ignore", "pipe", "pipe"],
-      detached: true,
-    });
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killTree(child, "SIGTERM");
-      setTimeout(() => killTree(child, "SIGKILL"), 5000).unref();
-    }, timeoutMs);
-    child.stdout.on("data", (chunk) => {
-      stdout += chunk;
-    });
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk;
-    });
-    child.on("error", (error) => {
-      clearTimeout(timer);
-      resolve({ ok: false, error: error.message, stdout, stderr });
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      if (timedOut) resolve({ ok: false, error: "timeout", stdout, stderr });
-      else if (code !== 0) resolve({ ok: false, error: `exit ${code}`, stdout, stderr });
-      else resolve({ ok: true, text: plain(stdout).trim(), stderr });
-    });
-  });
-}
-
-/** Newest session for this repo, used to learn the id after the first run. */
-function newestSessionId() {
-  const result = spawnSync(
-    opencodeBin(),
-    ["--standalone", "session", "list", "--format", "json", "-n", "20"],
-    { cwd: repoRoot, env: opencodeEnv(), encoding: "utf8", timeout: 30_000 },
-  );
-  if (result.status !== 0) return null;
-  try {
-    const sessions = JSON.parse(result.stdout);
-    return sessions.find((entry) => entry.directory === repoRoot)?.id ?? null;
-  } catch {
-    return null;
-  }
-}
 
 /* ------------------------------------------------------------------------- */
 /* Prompt and reply                                                          */
@@ -367,7 +210,7 @@ function cleanReply(text) {
 /* One incoming message                                                      */
 /* ------------------------------------------------------------------------- */
 
-async function handleMessage(options, message, target, cursor) {
+async function handleMessage(options, message, target) {
   const context = sqliteQuery(options.db, CONTEXT_SQL, [
     message.chat_id,
     options.context,
@@ -383,17 +226,13 @@ async function handleMessage(options, message, target, cursor) {
     return true;
   }
 
-  const before = cursor.session ? null : newestSessionId();
-  const answer = await callOpencode(prompt, cursor.session, options.timeoutMs);
-  if (!cursor.session) {
-    const after = newestSessionId();
-    if (after && after !== before) cursor.session = after;
-  }
+  const answer = await runChain(
+    options.models,
+    { system: AGENT_SYSTEM, prompt },
+    { log, timeoutMs: options.timeoutMs },
+  );
   if (!answer.ok) {
-    log(
-      `model failed for ${message.id}: ${answer.error}` +
-        (answer.stderr ? ` (${clip(answer.stderr.trim(), 400)})` : ""),
-    );
+    log(`model failed for ${message.id}: ${answer.error}`);
     return false;
   }
   const reply = cleanReply(answer.text);
@@ -487,7 +326,7 @@ async function processBatch(options, cursor) {
   let handled = 0;
   for (const message of messages) {
     const target = targetFor(message.room, users, assistantId);
-    const ok = await handleMessage(options, message, target, cursor);
+    const ok = await handleMessage(options, message, target);
     if (!ok) {
       const attempts = (cursor.failed[message.id] || 0) + 1;
       if (attempts >= MAX_ATTEMPTS) {
@@ -525,10 +364,19 @@ async function main() {
     throw new Error(`messages database not found: ${options.db}`);
   }
   const cursor = readCursor(options.cursor);
+  // --dry-run never calls a model, so it never touches the provider config.
+  options.models = options.dryRun ? [] : loadModels();
   log(
     `clip pal agent starting (${options.dryRun ? "dry-run" : "live"}, ` +
-      `cursor rowid ${cursor.rowid}, session ${cursor.session || "new"})`,
+      `cursor rowid ${cursor.rowid})`,
   );
+  if (!options.dryRun) {
+    log(
+      `model chain: ${options.models
+        .map((entry) => `${entry.provider}/${entry.model}`)
+        .join(" -> ")}`,
+    );
+  }
 
   let stopping = false;
   for (const signal of ["SIGTERM", "SIGINT"]) {
