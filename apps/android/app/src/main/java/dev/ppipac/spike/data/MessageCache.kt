@@ -121,6 +121,32 @@ object MessageCache {
         return if (statusRank(incoming) <= statusRank(current)) current else incoming
     }
 
+    /**
+     * Apply a receipt to an inbox row's last-message preview, exactly
+     * `applyReceiptToChats()` in `apps/mobile/lib/message-cache.ts`.
+     *
+     * The inbox draws its tick from the row, not from the message log, so a
+     * receipt that only patched the log left the preview stale until a
+     * refetch. Only the row whose last message is one of [ids] changes, and it
+     * follows the same forward-only ladder as [applyReceipt], so a late
+     * `delivered` cannot step a `read` back. Every other row is unchanged.
+     */
+    fun applyReceiptToChats(
+        chats: List<Chat>,
+        chatId: String,
+        ids: Set<String>,
+        status: String,
+    ): List<Chat> = chats.map { chat ->
+        val lastId = chat.lastMessageId
+        if (chat.id != chatId || lastId == null || lastId !in ids) {
+            chat
+        } else {
+            val current = chat.lastStatus ?: return@map chat
+            val promoted = applyReceipt(current, status)
+            if (promoted == current) chat else chat.copy(lastStatus = promoted)
+        }
+    }
+
     /** `null` for a missing, too old, wrong-version or corrupt cache. */
     fun decode(raw: String?, now: Long): CachedWorkspace? {
         if (raw.isNullOrEmpty()) return null

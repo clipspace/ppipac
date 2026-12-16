@@ -868,6 +868,10 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                             it
                         }
                     },
+                    // The inbox row draws its own tick, so patch the preview
+                    // too (applyReceiptToChats) or it stays stale until a
+                    // refetch.
+                    chats = MessageCache.applyReceiptToChats(state.chats, chatId, set, status),
                 )
                 rememberWorkspace()
             }

@@ -32,6 +32,7 @@ class MessageCacheTest {
         preview: String? = "hello",
         lastMessageId: String? = "m-2",
         lastDirection: String? = "incoming",
+        lastStatus: String? = null,
     ) = Chat(
         id = id,
         title = title,
@@ -42,6 +43,7 @@ class MessageCacheTest {
         preview = preview,
         lastMessageId = lastMessageId,
         lastDirection = lastDirection,
+        lastStatus = lastStatus,
     )
 
     private fun message(
@@ -100,6 +102,38 @@ class MessageCacheTest {
     fun anUnknownStatusRanksLikePending() {
         assertEquals("pending", MessageCache.applyReceipt("pending", "weird"))
         assertEquals("weird", MessageCache.applyReceipt("weird", "pending"))
+    }
+
+    @Test
+    fun aReceiptPatchesTheInboxPreviewForwardOnly() {
+        val row = chat(lastStatus = "sent")
+        assertEquals(
+            "read",
+            MessageCache.applyReceiptToChats(listOf(row), "chat-1", setOf("m-2"), "read").single().lastStatus,
+        )
+        val read = row.copy(lastStatus = "read")
+        assertEquals(
+            "read",
+            MessageCache.applyReceiptToChats(listOf(read), "chat-1", setOf("m-2"), "delivered").single().lastStatus,
+        )
+    }
+
+    @Test
+    fun aReceiptLeavesOtherRowsAndMessagesAlone() {
+        val row = chat(lastStatus = "sent")
+        assertEquals(
+            listOf(row),
+            MessageCache.applyReceiptToChats(listOf(row), "chat-1", setOf("m-1"), "read"),
+        )
+        assertEquals(
+            listOf(row),
+            MessageCache.applyReceiptToChats(listOf(row), "chat-2", setOf("m-2"), "read"),
+        )
+        val other = chat(id = "chat-2", lastStatus = "sent")
+        assertEquals(
+            listOf(row, other),
+            MessageCache.applyReceiptToChats(listOf(row, other), "chat-1", setOf("m-2"), "sent"),
+        )
     }
 
     @Test
