@@ -8,6 +8,7 @@ import {
 } from "react-native";
 
 import { checkboxNext } from "@/lib/checkbox";
+import { selection } from "@/lib/haptics";
 import { colors, radius } from "@/lib/theme";
 import { AppText } from "./app-text";
 import { Icon } from "./icons";
@@ -37,7 +38,9 @@ export function Checkbox({
     <Pressable
       onPress={() => {
         const next = checkboxNext(checked, disabled);
-        if (next !== null) onChange(next);
+        if (next === null) return;
+        selection();
+        onChange(next);
       }}
       disabled={disabled}
       accessibilityRole="checkbox"

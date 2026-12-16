@@ -9,6 +9,7 @@ import Animated, {
 } from "react-native-reanimated";
 
 import { motion } from "@/lib/motion";
+import { tapLight } from "@/lib/haptics";
 
 /**
  * Press feedback for rows and cards: the surface gives a fraction of a
@@ -24,6 +25,7 @@ export function PressableScale({
   containerStyle,
   pressedScale = 0.985,
   disabled,
+  onPress,
   onPressIn,
   onPressOut,
   ...rest
@@ -45,6 +47,10 @@ export function PressableScale({
       <Pressable
         {...rest}
         disabled={disabled}
+        onPress={(event) => {
+          if (!disabled) tapLight();
+          onPress?.(event);
+        }}
         onPressIn={(event) => {
           if (!reduced && !disabled) {
             held.value = withSpring(1, motion.spring.press);

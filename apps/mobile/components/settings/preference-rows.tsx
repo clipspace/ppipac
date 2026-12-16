@@ -20,6 +20,7 @@ import {
   type PreferenceOptionValue,
 } from "@/lib/preferences";
 import { useI18n } from "@/lib/i18n";
+import { selection, tapLight } from "@/lib/haptics";
 import { colors, fonts, radius } from "@/lib/theme";
 
 interface ControlProps {
@@ -72,7 +73,10 @@ function AutoLockStepper({
         accessibilityRole="button"
         accessibilityLabel={`${label} −`}
         disabled={disabled}
-        onPress={() => commit(String(value - 15))}
+        onPress={() => {
+          tapLight();
+          commit(String(value - 15));
+        }}
         style={({ pressed }) => [
           styles.stepperButton,
           pressed ? styles.pressed : null,
@@ -97,7 +101,10 @@ function AutoLockStepper({
         accessibilityRole="button"
         accessibilityLabel={`${label} +`}
         disabled={disabled}
-        onPress={() => commit(String(value + 15))}
+        onPress={() => {
+          tapLight();
+          commit(String(value + 15));
+        }}
         style={({ pressed }) => [
           styles.stepperButton,
           pressed ? styles.pressed : null,
@@ -158,7 +165,10 @@ export function PreferenceRow({
         <Switch
           accessibilityLabel={label}
           value={value === true}
-          onValueChange={(next) => onSave(prefKey, next)}
+          onValueChange={(next) => {
+            selection();
+            onSave(prefKey, next);
+          }}
           disabled={disabled}
           trackColor={{ false: colors.wash, true: colors.signal }}
           thumbColor={colors.ink}

@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  APP_ICON_CHOICES,
+  DEFAULT_DEVICE_PREFS,
+  HAPTIC_STRENGTHS,
+  mergeDevicePrefs,
+  normalizeAppIconChoice,
+  normalizeHapticStrength,
+} from "./device-prefs";
+
+describe("device preference values", () => {
+  it("keeps every known choice", () => {
+    for (const strength of HAPTIC_STRENGTHS) {
+      expect(normalizeHapticStrength(strength)).toBe(strength);
+    }
+    for (const choice of APP_ICON_CHOICES) {
+      expect(normalizeAppIconChoice(choice)).toBe(choice);
+    }
+  });
+
+  it("falls back per key instead of dropping the whole map", () => {
+    expect(normalizeHapticStrength("loud")).toBe(DEFAULT_DEVICE_PREFS.haptics);
+    expect(normalizeHapticStrength(undefined)).toBe(DEFAULT_DEVICE_PREFS.haptics);
+    expect(normalizeAppIconChoice("neon")).toBe(DEFAULT_DEVICE_PREFS.appIcon);
+    expect(normalizeAppIconChoice(42)).toBe(DEFAULT_DEVICE_PREFS.appIcon);
+  });
+
+  it("merges a stored map over the defaults", () => {
+    expect(mergeDevicePrefs({ haptics: "strong" })).toEqual({
+      haptics: "strong",
+      appIcon: "default",
+    });
+    expect(mergeDevicePrefs({ haptics: "off", appIcon: "mono" })).toEqual({
+      haptics: "off",
+      appIcon: "mono",
+    });
+  });
+
+  it("survives corrupt storage", () => {
+    expect(mergeDevicePrefs(null)).toEqual(DEFAULT_DEVICE_PREFS);
+    expect(mergeDevicePrefs("not a map")).toEqual(DEFAULT_DEVICE_PREFS);
+    expect(mergeDevicePrefs([1, 2, 3])).toEqual(DEFAULT_DEVICE_PREFS);
+    expect(mergeDevicePrefs({ haptics: 1, appIcon: {} })).toEqual(
+      DEFAULT_DEVICE_PREFS,
+    );
+  });
+
+  it("does not share the default object with a caller that mutates it", () => {
+    const merged = mergeDevicePrefs(null);
+    merged.haptics = "off";
+    expect(DEFAULT_DEVICE_PREFS.haptics).toBe("medium");
+  });
+});

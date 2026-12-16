@@ -10,6 +10,7 @@ import {
 } from "react-native";
 
 import { colors, fonts, layout, radius } from "@/lib/theme";
+import { tapLight } from "@/lib/haptics";
 import { AppText } from "./app-text";
 import { Icon, type IconName } from "./icons";
 import { PressableScale } from "./pressable-scale";
@@ -118,6 +119,10 @@ export function IconButton({
       disabled={disabled}
       hitSlop={6}
       {...rest}
+      onPress={(event) => {
+        if (!disabled) tapLight();
+        rest.onPress?.(event);
+      }}
       style={({ pressed }) => [
         styles.iconButton,
         pressed ? { opacity: 0.6 } : null,
@@ -151,7 +156,10 @@ export function TextButton({
       accessibilityLabel={accessibilityLabel ?? children}
       accessibilityState={{ disabled: Boolean(disabled) }}
       disabled={disabled}
-      onPress={onPress}
+      onPress={() => {
+        if (!disabled) tapLight();
+        onPress();
+      }}
       hitSlop={8}
       style={({ pressed }) => [
         styles.textButton,

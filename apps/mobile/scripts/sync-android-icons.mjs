@@ -1,7 +1,8 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 //
 // Regenerate the Android launcher and splash resources from the brand PNGs in
-// apps/mobile/assets.
+// apps/mobile/assets, including the alternate launcher icons the App icon
+// setting switches between.
 //
 // `apps/mobile/android/` is a gitignored prebuild artifact. Expo only writes
 // these mipmaps during `expo prebuild`, so a rebrand in brand/ never reached
@@ -45,17 +46,107 @@ const splashMark = path.join(assets, "splash-icon.png");
 
 const webp = { lossless: true };
 
+/**
+ * The alternate icons are recolours of the existing mark, never new artwork:
+ * the same paperclip, a different field. `brass` inverts the default (brass
+ * field, dark mark); `mono` is the cream monochrome mark on charcoal.
+ */
+const VARIANTS = {
+  brass: {
+    background: "#D9A441",
+    mark: "#131F1A",
+    monochrome: "#131F1A",
+    colorName: "iconBackgroundBrass",
+  },
+  mono: {
+    background: "#0E0E0E",
+    mark: "#F2EDE0",
+    monochrome: "#F2EDE0",
+    colorName: "iconBackgroundMono",
+  },
+};
+
+/** The two colours the shipped icon is made of. */
+const SOURCE_BACKGROUND = [19, 31, 26];
+const SOURCE_MARK = [217, 164, 65];
+
+function hexToRgb(hex) {
+  const value = hex.replace("#", "");
+  return [
+    Number.parseInt(value.slice(0, 2), 16),
+    Number.parseInt(value.slice(2, 4), 16),
+    Number.parseInt(value.slice(4, 6), 16),
+  ];
+}
+
+function distanceSquared(data, offset, rgb) {
+  const dr = data[offset] - rgb[0];
+  const dg = data[offset + 1] - rgb[1];
+  const db = data[offset + 2] - rgb[2];
+  return dr * dr + dg * dg + db * db;
+}
+
+/** Map the icon's two source colours onto a variant's field and mark. */
+async function recolorFullIcon(background, mark) {
+  const field = hexToRgb(background);
+  const glyph = hexToRgb(mark);
+  const { data, info } = await sharp(fullIcon)
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  for (let offset = 0; offset < data.length; offset += 4) {
+    if (data[offset + 3] === 0) continue;
+    const target =
+      distanceSquared(data, offset, SOURCE_BACKGROUND) <=
+      distanceSquared(data, offset, SOURCE_MARK)
+        ? field
+        : glyph;
+    data[offset] = target[0];
+    data[offset + 1] = target[1];
+    data[offset + 2] = target[2];
+  }
+  return sharp(data, {
+    raw: { width: info.width, height: info.height, channels: 4 },
+  })
+    .png()
+    .toBuffer();
+}
+
+/** Recolour a transparent mark, keeping its alpha (the shape stays exact). */
+async function recolorMark(file, hex) {
+  const rgb = hexToRgb(hex);
+  const { data, info } = await sharp(file)
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  for (let offset = 0; offset < data.length; offset += 4) {
+    if (data[offset + 3] === 0) continue;
+    data[offset] = rgb[0];
+    data[offset + 1] = rgb[1];
+    data[offset + 2] = rgb[2];
+  }
+  return sharp(data, {
+    raw: { width: info.width, height: info.height, channels: 4 },
+  })
+    .png()
+    .toBuffer();
+}
+
 /** A circular copy for the legacy `roundIcon` slots. Android does not mask it. */
-async function roundIcon(size) {
+async function roundIconFrom(source, size) {
   const mask = Buffer.from(
     `<svg width="${size}" height="${size}" xmlns="http://www.w3.org/2000/svg">` +
       `<circle cx="${size / 2}" cy="${size / 2}" r="${size / 2}" fill="#fff"/></svg>`,
   );
-  return sharp(fullIcon)
+  return sharp(source)
     .resize(size, size)
     .composite([{ input: mask, blend: "dest-in" }])
     .webp(webp)
     .toBuffer();
+}
+
+async function roundIcon(size) {
+  return roundIconFrom(fullIcon, size);
 }
 
 /** Transparent splash canvas with the mark centred, like Expo's own output. */
@@ -75,6 +166,34 @@ async function splash(size) {
     .composite([{ input: mark, gravity: "center" }])
     .png()
     .toBuffer();
+}
+
+const variantSources = {};
+for (const [name, variant] of Object.entries(VARIANTS)) {
+  const full = await recolorFullIcon(variant.background, variant.mark);
+  const adaptiveForeground = await recolorMark(foreground, variant.mark);
+  const adaptiveMonochrome = await recolorMark(monochrome, variant.monochrome);
+  variantSources[name] = { full, adaptiveForeground, adaptiveMonochrome };
+
+  // Metro needs a real file to show the preview in Settings → This device.
+  fs.writeFileSync(path.join(assets, `icon-${name}.png`), full);
+
+  const xml = (foregroundName) =>
+    `<?xml version="1.0" encoding="utf-8"?>\n` +
+    `<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n` +
+    `    <background android:drawable="@color/${variant.colorName}"/>\n` +
+    `    <foreground android:drawable="@mipmap/${foregroundName}"/>\n` +
+    `    <monochrome android:drawable="@mipmap/ic_launcher_${name}_monochrome"/>\n` +
+    `</adaptive-icon>\n`;
+  fs.mkdirSync(path.join(res, "mipmap-anydpi-v26"), { recursive: true });
+  fs.writeFileSync(
+    path.join(res, `mipmap-anydpi-v26/ic_launcher_${name}.xml`),
+    xml(`ic_launcher_${name}_foreground`),
+  );
+  fs.writeFileSync(
+    path.join(res, `mipmap-anydpi-v26/ic_launcher_${name}_round.xml`),
+    xml(`ic_launcher_${name}_foreground`),
+  );
 }
 
 for (const [density, factor, adaptiveSize] of DENSITIES) {
@@ -98,17 +217,49 @@ for (const [density, factor, adaptiveSize] of DENSITIES) {
     path.join(drawable, "splashscreen_logo.png"),
     await splash(Math.round(288 * factor)),
   );
+
+  for (const [name, source] of Object.entries(variantSources)) {
+    await sharp(source.full)
+      .resize(legacy, legacy)
+      .webp(webp)
+      .toFile(path.join(mipmap, `ic_launcher_${name}.webp`));
+    fs.writeFileSync(
+      path.join(mipmap, `ic_launcher_${name}_round.webp`),
+      await roundIconFrom(source.full, legacy),
+    );
+    await sharp(source.adaptiveForeground)
+      .resize(adaptiveSize, adaptiveSize)
+      .webp(webp)
+      .toFile(path.join(mipmap, `ic_launcher_${name}_foreground.webp`));
+    await sharp(source.adaptiveMonochrome)
+      .resize(adaptiveSize, adaptiveSize)
+      .webp(webp)
+      .toFile(path.join(mipmap, `ic_launcher_${name}_monochrome.webp`));
+  }
+
   console.log(`${density}: launcher ${legacy}px, adaptive ${adaptiveSize}px, splash ${Math.round(288 * factor)}px`);
 }
 
-// The dark brand field replaces the old light template colours.
+// The dark brand field replaces the old light template colours, and each
+// alternate icon gets its own field colour for the adaptive XML above.
 const colorsPath = path.join(res, "values/colors.xml");
-const colors = fs.readFileSync(colorsPath, "utf8");
-fs.writeFileSync(
-  colorsPath,
-  colors
-    .replace(/(<color name="iconBackground">)[^<]*(<\/color>)/, "$1#131F1A$2")
-    .replace(/(<color name="splashscreen_background">)[^<]*(<\/color>)/, "$1#131F1A$2")
-    .replace(/(<color name="activityBackground">)[^<]*(<\/color>)/, "$1#131F1A$2"),
-);
-console.log("colors.xml: dark icon and splash backgrounds");
+let colors = fs.readFileSync(colorsPath, "utf8");
+colors = colors
+  .replace(/(<color name="iconBackground">)[^<]*(<\/color>)/, "$1#131F1A$2")
+  .replace(/(<color name="splashscreen_background">)[^<]*(<\/color>)/, "$1#131F1A$2")
+  .replace(/(<color name="activityBackground">)[^<]*(<\/color>)/, "$1#131F1A$2");
+for (const variant of Object.values(VARIANTS)) {
+  if (colors.includes(`name="${variant.colorName}"`)) {
+    colors = colors.replace(
+      new RegExp(`(<color name="${variant.colorName}">)[^<]*(</color>)`),
+      `$1${variant.background}$2`,
+    );
+  } else {
+    colors = colors.replace(
+      "</resources>",
+      `  <color name="${variant.colorName}">${variant.background}</color>\n</resources>`,
+    );
+  }
+}
+fs.writeFileSync(colorsPath, colors);
+console.log("colors.xml: dark icon and splash backgrounds, alternate icon fields");

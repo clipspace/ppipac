@@ -23,6 +23,7 @@ import {
   type DialogAction,
   type DialogRequest,
 } from "@/lib/dialog";
+import { tapLight } from "@/lib/haptics";
 import { motion } from "@/lib/motion";
 import { colors, radius, space } from "@/lib/theme";
 
@@ -69,6 +70,7 @@ export function DialogProvider({ children }: { children: ReactNode }) {
   }));
 
   function press(action: DialogAction) {
+    tapLight();
     // Dismiss before the callback: one that opens another dialog should see
     // the queue, not the dialog it was pressed from.
     dispatch({ type: "dismiss" });
