@@ -69,6 +69,7 @@ import {
   normalizeSources,
   pollFromResponse,
 } from "./beta";
+import { normalizeCaptchaChallenge } from "./captcha";
 import { mergePreferences } from "./preferences";
 import type {
   AccountCreate,
@@ -300,7 +301,7 @@ function normalizeLoginResult(raw: unknown): AccountLoginResult {
     typeof record?.detail === "string" && record.detail.trim()
       ? record.detail
       : null;
-  return { state, detail };
+  return { state, detail, captcha: normalizeCaptchaChallenge(record?.captcha) };
 }
 
 /**

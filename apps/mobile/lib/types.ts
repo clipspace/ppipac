@@ -288,15 +288,32 @@ export interface AccountPatch {
   display_name?: string;
 }
 
+/**
+ * The captcha Discord asks for during a sign-in, rendered in the app's own
+ * browser. `rqdata`/`rqtoken` are opaque request tokens for the widget; they are
+ * passed through and never stored.
+ */
+export interface AccountLoginCaptcha {
+  sitekey: string;
+  service: string;
+  session_id?: string | null;
+  rqdata?: string | null;
+  rqtoken?: string | null;
+}
+
 /** Interactive login step response from `/accounts/{id}/login/*`. */
 export interface AccountLoginResult {
   state: string;
   detail: string | null;
+  /** Present when `state` is `captcha_required` and the challenge is usable. */
+  captcha?: AccountLoginCaptcha | null;
 }
 
 export interface AccountLoginVerifyRequest {
   code?: string;
   password?: string;
+  /** Token from the captcha widget; relayed once to the network. */
+  captcha?: string;
 }
 
 /**

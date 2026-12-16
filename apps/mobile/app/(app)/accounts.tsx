@@ -10,6 +10,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 
 import { AccountQrSheet } from "@/components/account-qr-sheet";
 import { AddAppsWindow } from "@/components/add-apps-window";
+import { CaptchaSheet, captchaAvailable } from "@/components/captcha-sheet";
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
 import { useDialog } from "@/components/ui/dialog";
@@ -42,6 +43,7 @@ import {
   loginFormFields,
   loginPanelFor,
   loginRequestFor,
+  loginWaitsForCaptcha,
   reconnectNeedsLogin,
   signInModeFor,
   sourceFromRouteParam,
@@ -110,6 +112,8 @@ export default function AccountsScreen() {
   const [otpOffer, setOtpOffer] = useState<string | null>(null);
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
+  /** The captcha browser is open over the login step. */
+  const [captchaOpen, setCaptchaOpen] = useState(false);
   const [loginPhone, setLoginPhone] = useState("");
   /** A QR sign-in needs an account first; it stays here while the sheet polls. */
   const [qrAccount, setQrAccount] = useState<BridgeAccount | null>(null);
@@ -159,6 +163,7 @@ export default function AccountsScreen() {
     setOtpOffer(null);
     setLoginBusy(false);
     setLoginError(null);
+    setCaptchaOpen(false);
     setLoginPhone("");
   }
 
@@ -455,6 +460,39 @@ export default function AccountsScreen() {
   }
 
   /**
+   * The captcha was solved in the in-app browser. Only the token goes to the
+   * server; the Discord password never passed through that page. The answer
+   * continues the same state machine as a code (2FA next, connected, error).
+   */
+  async function submitCaptcha(token: string) {
+    setCaptchaOpen(false);
+    if (!loginAccount || loginBusy) return;
+    setLoginBusy(true);
+    setLoginError(null);
+    try {
+      const result = await api.verifyAccountLogin(loginAccount.id, {
+        captcha: token,
+      });
+      const next = applyLoginResult(login, result);
+      setLogin(next);
+      if (next.phase === "connected") {
+        finishLogin();
+        return;
+      }
+      if (result.state === "code_invalid") {
+        setLoginError(result.detail ?? t("connections.login.codeInvalid"));
+        setLoginCode("");
+      } else if (next.phase === "error") {
+        setLoginError(result.detail ?? t("connections.login.failed"));
+      }
+    } catch (cause) {
+      setLoginError(describeError(cause));
+    } finally {
+      setLoginBusy(false);
+    }
+  }
+
+  /**
    * Reconnect. A Discord user account is not restarted: its stored blob is a
    * session token, and once Discord rejects it a start would replay the same
    * dead token. The QR sign-in mints a fresh one for the same account. Every
@@ -683,6 +721,19 @@ export default function AccountsScreen() {
                 </Button>
               </Reveal>
             </View>
+          ) : loginWaitsForCaptcha(login) && captchaAvailable ? (
+            <Button
+              variant="signal"
+              onPress={() => {
+                setLoginError(null);
+                setCaptchaOpen(true);
+              }}
+              loading={loginBusy}
+            >
+              <AppText variant="button" color={colors.accentInk}>
+                Solve captcha
+              </AppText>
+            </Button>
           ) : failureNote && failureNote !== loginError ? (
             <AppText variant="micro">{failureNote}</AppText>
           ) : panel.resend ? (
@@ -960,6 +1011,12 @@ export default function AccountsScreen() {
         account={qrAccount}
         onConnected={finishQrLogin}
         onCancel={cancelQrLogin}
+      />
+
+      <CaptchaSheet
+        challenge={captchaOpen ? (login.captcha ?? null) : null}
+        onToken={(token) => void submitCaptcha(token)}
+        onCancel={() => setCaptchaOpen(false)}
       />
     </Screen>
   );
