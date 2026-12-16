@@ -1,0 +1,108 @@
+/**
+ * Cold-start and resume arithmetic, kept free of React Native so it can run in
+ * Node tests.
+ *
+ * The app used to wait forever on two promises it does not control: the fonts
+ * and the query cache at boot, and the keystore/server during restore(). One
+ * that never settled left the window blank with no deadline. These helpers put
+ * a bound on both, and guard the auth lifecycle against stale async results.
+ */
+
+import type { AuthStatus } from "./auth-route";
+
+/** How long a cold start may wait for fonts and the query cache. */
+export const BOOT_DEADLINE_MS = 4_000;
+
+/** How long restore() may sit on the server or the device keystore. */
+export const RESTORE_DEADLINE_MS = 10_000;
+
+export interface BootSignals {
+  cacheReady: boolean;
+  fontsLoaded: boolean;
+  fontError: boolean;
+  /** The boot deadline passed; stop waiting and show something. */
+  timedOut: boolean;
+}
+
+export interface BootDecision {
+  /** Render the app tree. */
+  ready: boolean;
+}
+
+/**
+ * Whether the window may render yet.
+ *
+ * There is no font flag in the result: the theme's font tokens are baked into
+ * `StyleSheet.create` tables at module load, so switching them after boot
+ * would not repaint anything. React Native already falls back to the platform
+ * font for a family that never loaded, so rendering is the whole fallback.
+ */
+export function resolveBoot(signals: BootSignals): BootDecision {
+  const fontsSettled = signals.fontsLoaded || signals.fontError;
+  if (signals.cacheReady && fontsSettled) return { ready: true };
+  if (signals.timedOut) {
+    // Render anyway: a late cache can still hydrate, and unloaded fonts fall
+    // back to the platform default instead of taking the whole window down.
+    return { ready: true };
+  }
+  return { ready: false };
+}
+
+export type SettleResult = "done" | "timeout";
+
+/**
+ * Wait for `work`, but not longer than `ms`. The work is not cancelled (it may
+ * still finish and update a cache); the caller just stops blocking on it.
+ */
+export async function settleWithin(
+  work: Promise<unknown>,
+  ms: number,
+): Promise<SettleResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<SettleResult>((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), ms);
+  });
+  try {
+    return await Promise.race([
+      // A rejection still means the work settled; the caller handles errors.
+      work.then(
+        () => "done" as const,
+        () => "done" as const,
+      ),
+      deadline,
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/* --------------------------------------------------------- auth lifecycle */
+
+/**
+ * A monotonically increasing epoch for the auth lifecycle.
+ *
+ * A long-running action captures the epoch it started in. When it finishes it
+ * may only apply its result if the epoch is still the same, i.e. no unlock
+ * started in the meantime. Without this a slow lock() could call api.lock()
+ * and forget the device key after the user had already unlocked again.
+ */
+export function advanceEpoch(epoch: number): number {
+  return epoch + 1;
+}
+
+export function epochIsCurrent(startedAt: number, current: number): boolean {
+  return startedAt === current;
+}
+
+/**
+ * Coming back to the app retries only a restore that failed.
+ *
+ * `locked`, `signed_out` and `needs_setup` are settled states with a screen of
+ * their own: retrying there flips auth to `booting`, unmounts the form (a
+ * typed password is lost) and can land a locked user in `restore_failed` after
+ * the 10 s deadline. `unlocked` has nothing to restore, and `booting` is
+ * already a retry in flight.
+ */
+export function shouldRetryRestoreOnActive(status: AuthStatus): boolean {
+  return status === "restore_failed";
+}

@@ -22,7 +22,7 @@ import {
 
 import { AuthProvider } from "@/lib/auth";
 import { I18nProvider } from "@/lib/i18n";
-import { AutoLock } from "@/components/auto-lock";
+import { AutoLock, RestoreOnResume } from "@/components/auto-lock";
 import { DialogProvider } from "@/components/ui/dialog";
 import { PushBridge } from "@/components/push-bridge";
 import { markActivity } from "@/lib/auto-lock";
@@ -35,13 +35,21 @@ import {
 } from "@/lib/query";
 import { RealtimeProvider } from "@/lib/realtime";
 import { ShareIntentRoot } from "@/lib/share-intent-native";
+import { BOOT_DEADLINE_MS, resolveBoot } from "@/lib/startup";
 import { colors } from "@/lib/theme";
 
 void SplashScreen.preventAutoHideAsync().catch(() => {});
-configureNotificationHandling();
+try {
+  // A native notification handler is a convenience; a failure there must not
+  // take the whole window down before React ever renders.
+  configureNotificationHandling();
+} catch {
+  // Banners stay on the platform default.
+}
 
 export default function RootLayout() {
   const [cacheReady, setCacheReady] = useState(false);
+  const [bootTimedOut, setBootTimedOut] = useState(false);
   const [fontsLoaded, fontError] = useFonts({
     BricolageGrotesque_400Regular,
     BricolageGrotesque_600SemiBold,
@@ -67,13 +75,26 @@ export default function RootLayout() {
     };
   }, []);
 
-  const ready = cacheReady && (fontsLoaded || Boolean(fontError));
+  useEffect(() => {
+    const timer = setTimeout(() => setBootTimedOut(true), BOOT_DEADLINE_MS);
+    return () => clearTimeout(timer);
+  }, []);
+
+  const boot = resolveBoot({
+    cacheReady,
+    fontsLoaded,
+    fontError: Boolean(fontError),
+    timedOut: bootTimedOut,
+  });
 
   useEffect(() => {
-    if (ready) void SplashScreen.hideAsync().catch(() => {});
-  }, [ready]);
+    if (boot.ready) void SplashScreen.hideAsync().catch(() => {});
+  }, [boot.ready]);
 
-  if (!ready) return null;
+  // Never an endless null: after the deadline the tree renders, unloaded font
+  // families fall back to the platform default on their own, and a cache that
+  // hydrates later is still applied.
+  if (!boot.ready) return null;
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
@@ -119,6 +140,7 @@ export default function RootLayout() {
                       </Stack>
                     </View>
                     <AutoLock />
+                    <RestoreOnResume />
                     <UpdateGate />
                     <PushBridge />
                   </ShareIntentRoot>
