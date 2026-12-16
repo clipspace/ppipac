@@ -163,22 +163,60 @@ describe("dockIndicatorGeometry", () => {
 });
 
 describe("dockUnreadCount", () => {
+  const nowMs = Date.parse("2026-06-01T12:00:00.000Z");
+
   it("sums the positive unread counters", () => {
     expect(
-      dockUnreadCount([
-        { chat: { unread_count: 3 } },
-        { chat: { unread_count: 0 } },
-        { chat: { unread_count: 2 } },
-      ]),
+      dockUnreadCount(
+        [
+          { chat: { unread_count: 3 } },
+          { chat: { unread_count: 0 } },
+          { chat: { unread_count: 2 } },
+        ],
+        { nowMs },
+      ),
     ).toBe(5);
   });
 
+  it("skips archived chats", () => {
+    expect(
+      dockUnreadCount(
+        [
+          { chat: { unread_count: 3 } },
+          { chat: { unread_count: 4, archived: true } },
+          { chat: { unread_count: 2, archived: false } },
+        ],
+        { nowMs },
+      ),
+    ).toBe(5);
+  });
+
+  it("skips a running snooze and counts the chat once it runs out", () => {
+    const rows = [
+      { chat: { unread_count: 4, snoozed_until: "2026-06-01T13:00:00.000Z" } },
+      { chat: { unread_count: 2, snoozed_until: "2026-06-01T11:00:00.000Z" } },
+    ];
+    expect(dockUnreadCount(rows, { nowMs })).toBe(2);
+    expect(
+      dockUnreadCount(rows, { nowMs: Date.parse("2026-06-01T14:00:00.000Z") }),
+    ).toBe(6);
+  });
+
+  it("hides the badge while Messages is the active item", () => {
+    const rows = [{ chat: { unread_count: 3 } }];
+    expect(dockUnreadCount(rows, { nowMs, activeItem: "messages" })).toBe(0);
+    expect(dockUnreadCount(rows, { nowMs, activeItem: "settings" })).toBe(3);
+    expect(dockUnreadCount(rows, { nowMs, activeItem: null })).toBe(3);
+  });
+
   it("treats a missing counter or a missing cache as zero", () => {
-    expect(dockUnreadCount([{ chat: {} }, { chat: { unread_count: null } }])).toBe(
-      0,
-    );
-    expect(dockUnreadCount(undefined)).toBe(0);
-    expect(dockUnreadCount([])).toBe(0);
+    expect(
+      dockUnreadCount([{ chat: {} }, { chat: { unread_count: null } }], {
+        nowMs,
+      }),
+    ).toBe(0);
+    expect(dockUnreadCount(undefined, { nowMs })).toBe(0);
+    expect(dockUnreadCount([], { nowMs })).toBe(0);
   });
 });
 

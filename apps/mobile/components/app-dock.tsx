@@ -122,7 +122,12 @@ export function AppDock() {
     findClipPalChatId(rows) ??
     (openChat && isClipPalChat(openChat) ? openChat.id : null);
   const active = dockItemForRoute(segments, { clipPalChatId });
-  const unread = dockUnreadCount(rows);
+  // The badge mirrors the visible inbox and hides on its own tab; a snooze
+  // that runs out is picked up on the next render (a sync or a route change).
+  const unread = dockUnreadCount(rows, {
+    nowMs: Date.now(),
+    activeItem: active,
+  });
 
   const indicatorX = useSharedValue(0);
   const indicatorWidth = useSharedValue(0);

@@ -6,6 +6,8 @@
  * here means it can be unit-tested without React Native.
  */
 
+import { isSnoozed } from "./scheduling";
+
 /** The four destinations, in the order the dock draws them. */
 export type DockItemId = "messages" | "clipPal" | "settings" | "account";
 
@@ -96,15 +98,35 @@ export function dockIndicatorGeometry(
 
 /** A conversation row, as far as the dock's unread badge is concerned. */
 export interface DockUnreadRow {
-  chat: { unread_count?: number | null };
+  chat: {
+    unread_count?: number | null;
+    archived?: boolean | null;
+    snoozed_until?: string | null;
+  };
 }
 
-/** Total unread messages across the cached inbox; 0 before it has loaded. */
+/** What the badge needs to know besides the rows. */
+export interface DockUnreadOptions {
+  /** Now in ms, so a snooze that has run out counts again. */
+  nowMs: number;
+  /** The destination on screen: its own badge is hidden. */
+  activeItem?: DockItemId | null;
+}
+
+/**
+ * Total unread messages the inbox would show: archived and snoozed chats are
+ * skipped, and the active destination reports 0 because it is already on
+ * screen. A missing cache is 0, not a crash.
+ */
 export function dockUnreadCount(
   rows: readonly DockUnreadRow[] | undefined,
+  { nowMs, activeItem }: DockUnreadOptions,
 ): number {
+  if (activeItem === "messages") return 0;
   let total = 0;
   for (const row of rows ?? []) {
+    if (row.chat.archived) continue;
+    if (isSnoozed(row.chat, nowMs)) continue;
     const count = row.chat.unread_count ?? 0;
     if (count > 0) total += count;
   }
