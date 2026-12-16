@@ -30,6 +30,13 @@ pub const TITLE: &str = "clip pal";
 /// Not a PHC string, so `auth::verify_password` rejects every password.
 const PASSWORD_SENTINEL: &str = "!reserved-instance-account";
 
+/// Avatar shown for every conversation with clip pal.
+///
+/// Bundled with the binary: the assistant is an instance-local account with no
+/// bridged profile photo, so there is nothing to fetch from WhatsApp. The API
+/// caches it per chat like any other avatar.
+pub const AVATAR_PNG: &[u8] = include_bytes!("../../../brand/assistant/clip-pal.png");
+
 /// True when `username` names the reserved assistant seat.
 ///
 /// Case-insensitive on purpose: the account is created as `clippal`, and a
