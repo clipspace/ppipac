@@ -45,6 +45,7 @@ import {
   mediaKindLabel,
 } from "@/lib/format";
 import { fitMediaBox, mediaBoxWidth } from "@/lib/bubble-meta";
+import { videoFitRatio } from "@/lib/video-playback";
 import { bubbleTokens, colors, fonts, variant } from "@/lib/theme";
 import { motion } from "@/lib/motion";
 import { usePreferences } from "@/lib/use-preferences";
@@ -55,6 +56,7 @@ import { Icon, type IconName } from "./ui/icons";
 import { PhotoAction } from "./ui/photo-action";
 import { ProgressBar } from "./ui/progress-bar";
 import { ZoomableImage } from "./ui/zoomable-image";
+import { InlineVideo, inlineVideoAvailable } from "./video-player";
 import { VoiceNote } from "./voice-note";
 
 /** How long the photo's chrome stays before the picture is left alone. */
@@ -139,6 +141,8 @@ function MediaViewBody({
   const [videoHint, setVideoHint] = useState<string | null>(null);
   const [thumbUri, setThumbUri] = useState<string | null>(null);
   const [fullUri, setFullUri] = useState<string | null>(null);
+  /** The downloaded clip, once the inline player can take over from the poster. */
+  const [videoUri, setVideoUri] = useState<string | null>(null);
   const [preferFull, setPreferFull] = useState(false);
   const [imageState, setImageState] = useState<
     "loading" | "loading-full" | "loaded" | "error"
@@ -473,10 +477,14 @@ function MediaViewBody({
   // is never overrun (the old fixed 82 % clipped the right edge).
   const photoWidth =
     width ?? mediaBoxWidth(screenWidth, variant["bubble.maxWidthPct"], gutter);
+  // A video keeps its own ratio from the metadata; without one it keeps the
+  // square box every media gets, and `contentFit="contain"` never distorts it.
   const ratio =
-    media.width && media.height && media.height > 0
-      ? media.width / media.height
-      : 1;
+    media.kind === "video"
+      ? videoFitRatio(media)
+      : media.width && media.height && media.height > 0
+        ? media.width / media.height
+        : 1;
   // Fit, do not crop: cap the height, then let the width shrink to the ratio.
   // An album cell is the exception: a uniform tile keeps the grid even, and
   // the full photo is one tap away in the viewer.
@@ -538,6 +546,12 @@ function MediaViewBody({
           onProgress: setDownloadProgress,
         });
         recordView();
+        if (media!.kind === "video" && !viewOnce && inlineVideoAvailable) {
+          // The bytes are local and this build has a player: show it in the
+          // bubble instead of handing the file to another app.
+          setVideoUri(uri);
+          return;
+        }
         if (media!.kind === "video") {
           // The bytes are local now, so the only honest next step is a player.
           // Android opens the system video player on the cached file; the web
@@ -588,6 +602,27 @@ function MediaViewBody({
       return;
     }
     openImage();
+  }
+
+  /** The system-player path is kept reachable from the inline player. */
+  async function openVideoExternally(uri: string) {
+    setError(null);
+    setVideoHint(null);
+    try {
+      const target = await playMediaFile(uri, {
+        mimeType: media!.mime_type,
+        dialogTitle: "Play video",
+      });
+      if (target === "sheet") {
+        setVideoHint(
+          "This build has no video player — the file opened in the share sheet.",
+        );
+      }
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "The video could not be opened.",
+      );
+    }
   }
 
   function retryImage() {
@@ -758,6 +793,31 @@ function MediaViewBody({
           </AppText>
           <AppText variant="micro">Tap to open</AppText>
         </Pressable>
+      ) : posterIsVideo && videoUri && !viewOnce ? (
+        // The clip is downloaded: the poster becomes a real player in place.
+        <View style={styles.inlineVideo}>
+          <InlineVideo
+            id={message.id}
+            uri={videoUri}
+            width={photo.width}
+            height={photo.height}
+            poster={
+              Platform.OS === "web"
+                ? thumbUri
+                  ? { uri: thumbUri }
+                  : null
+                : imageSource(media.id, {
+                    thumbnail: true,
+                    reveal: revealArchived,
+                  })
+            }
+            label={`${label} from ${senderLabel}`}
+            onOpenExternal={() => void openVideoExternally(videoUri)}
+          />
+          <TextButton onPress={() => void openVideoExternally(videoUri)}>
+            Open in player
+          </TextButton>
+        </View>
       ) : thumbSource && canPreview ? (
         imageState === "error" ? (
           isSticker ? (
@@ -810,9 +870,11 @@ function MediaViewBody({
             }`}
             accessibilityHint={
               posterIsVideo
-                ? Platform.OS === "android"
-                  ? "Downloads, then plays the video in your video player"
-                  : "Downloads and opens the video"
+                ? inlineVideoAvailable
+                  ? "Downloads, then plays the video here"
+                  : Platform.OS === "android"
+                    ? "Downloads, then plays the video in your video player"
+                    : "Downloads and opens the video"
                 : "Opens the photo"
             }
             style={({ pressed }) => [pressed ? { opacity: 0.9 } : null]}
@@ -1189,6 +1251,7 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(0,0,0,0.48)",
   },
   videoProgressBar: { width: "76%", maxWidth: 180 },
+  inlineVideo: { gap: 4, alignItems: "flex-start" },
   durationPill: {
     position: "absolute",
     right: 8,
