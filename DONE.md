@@ -6,6 +6,26 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.13: notification replies that finish, a bottom dock, clip pal on the same model chain, no more green window (2026-12-16)
+
+Mobile **1036 across 77 files**, server **300 passed + 1 ignored**, WhatsApp bridge **168 across 18**, chat bridge **112 across 10**, Meta bridge **64 across 8**, web **214 across 20** and desktop **162** on `beta`. `runtimeVersion` stays `0.6.0`; `versionCode` is `42` because the notification receiver and channel code changed in the Android manifest and Kotlin.
+
+- **Inline replies always finish.** Every notification reply now settles exactly once: success, a real error, or a timeout, and the notification is updated honestly instead of hanging in "sending". Messages stack per chat, the action buttons are wired through one table, and the default sound channel is `messages-v3` (`messages` and `messages-v2` are retired) (`lib/notification-actions.ts`, `lib/push.ts`, `components/push-bridge.tsx`, `MessageNotificationService.kt`, `with-message-notifications.js`).
+- **A bottom dock.** Messages, Settings and Account sit in one dock at the bottom of the app shell, with the active tab derived from the route (`components/app-dock.tsx`, `lib/app-dock.ts`, `app/(app)/_layout.tsx`).
+- **Tap a quote to jump.** A quoted block in a message scrolls the chat to the original message and highlights it; the target is resolved from the loaded page with a bounded retry (`lib/chat-scroll.ts`, `app/(app)/chat/[id].tsx`, `message-row.tsx`).
+- **A group notification shows the group icon.** The push payload carries the chat's own picture and the notification prefers it over the sender avatar (`apps/server/src/push.rs`, `api/mod.rs`, `MessageNotificationService.kt`).
+- **The zoom viewer is never unmounted mid-gesture.** Closing is deferred until the gesture ends, so a pinch or pan cannot rip the viewer out from under the finger (`lib/close-guard.ts`, `avatar-viewer.tsx`, `media-view.tsx`).
+- **Never an empty green window.** A route-level error boundary and a guarded root layout show a real error (with retry) instead of the background colour when a screen throws or auth routing is unresolved (`components/error-boundary.tsx`, `app/_layout.tsx`, `lib/auth-route.ts`).
+- **Clip pal answers through opencode's model chain, with an avatar.** `scripts/clip-pal-agent.mjs` calls the same provider/model routing as opencode, the server posts assistant messages with the clip pal avatar, and `deploy/run.sh` starts the agent under `flock` with its own pid and log (`.run/clip-pal-agent.log`) (`apps/server/src/assistant.rs`, `api/mod.rs`, `brand/assistant/clip-pal.png`).
+- **The mute bell is gone from inbox rows.** Muting is still in the chat details, just no longer a bell on every row (`components/chat-row.tsx`).
+
+Honest limits:
+
+- **The Kotlin notification service is reviewed, not run.** This machine has no Android device or emulator, so the service compiles as part of the APK build but the actual notification behaviour is only checked by reading the code and the JS-side tests.
+- **The clip pal loop has not made a real model call here.** The agent start, the HTTP wiring and the message shape are tested; an actual provider round-trip is not.
+- **The dock, quote jump and zoom fixes need a device check.** Unit tests cover the tab resolution, scroll targeting and close guard, not how they feel under a finger.
+- **The group icon depends on the push payload.** If a chat has no picture the sender avatar is still the fallback.
+
 ### 0.6.12: poll votes, Instagram import, brand icons, haptics, app icon (2026-12-16)
 
 Mobile **1002 across 75 files**, server **298 passed + 1 ignored**, WhatsApp bridge **168 across 18**, chat bridge **112 across 10**, Meta bridge **64 across 8**, web **214 across 20** and desktop **162** on `beta`. `runtimeVersion` stays `0.6.0`; `versionCode` is `41` because the app-icon aliases and the predictive-back flag are manifest changes.
