@@ -22,7 +22,7 @@ Mobile **1036 across 77 files**, server **300 passed + 1 ignored**, WhatsApp bri
 Honest limits:
 
 - **The Kotlin notification service is reviewed, not run.** This machine has no Android device or emulator, so the service compiles as part of the APK build but the actual notification behaviour is only checked by reading the code and the JS-side tests.
-- **The clip pal loop has not made a real model call here.** The agent start, the HTTP wiring and the message shape are tested; an actual provider round-trip is not.
+- **The clip pal loop was only exercised against the backlog.** After deploy it answered three queued messages through a real opencode session, but nobody has sent it a fresh message from a phone yet; it also starts at cursor 0, so a first start can answer old messages.
 - **The dock, quote jump and zoom fixes need a device check.** Unit tests cover the tab resolution, scroll targeting and close guard, not how they feel under a finger.
 - **The group icon depends on the push payload.** If a chat has no picture the sender avatar is still the fallback.
 
