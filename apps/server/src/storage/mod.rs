@@ -1119,6 +1119,78 @@ impl UserStorage {
             .ok_or_else(|| AppError::internal("chat disappeared after update"))
     }
 
+    /// Clear the unread counter only if it still holds `expected`.
+    ///
+    /// A bridge `chat` snapshot describes an earlier moment: if a message lands
+    /// between the read and this update, the counter is already higher and the
+    /// newer unread must win. Returns the stored chat either way, because the
+    /// caller broadcasts it and a lost compare-and-swap still has news.
+    pub async fn mark_read_if_unread(
+        &self,
+        chat_id: Uuid,
+        expected: i64,
+    ) -> Result<Chat, AppError> {
+        sqlx::query(
+            "UPDATE chats SET unread_count = 0, updated_at = ? \
+             WHERE id = ? AND unread_count = ?",
+        )
+        .bind(now_ms())
+        .bind(chat_id.to_string())
+        .bind(expected)
+        .execute(&self.pool)
+        .await?;
+        self.get_chat(chat_id)
+            .await?
+            .ok_or_else(|| AppError::not_found("chat not found"))
+    }
+
+    /// Clear the unread counter on every chat, or only on chats of one source.
+    ///
+    /// Returns the updated chats (the ids are collected before the update) so
+    /// the caller can broadcast each one. It never talks to a bridge: marking
+    /// read here must not acknowledge anything on the network.
+    pub async fn mark_all_read(&self, source: Option<Source>) -> Result<Vec<Chat>, AppError> {
+        let filter = if source.is_some() {
+            " AND source = ?"
+        } else {
+            ""
+        };
+        let sql = format!("SELECT id FROM chats WHERE unread_count > 0{filter}");
+        let mut query = sqlx::query(&sql);
+        if let Some(source) = source {
+            query = query.bind(source.as_str());
+        }
+        let rows = query.fetch_all(&self.pool).await?;
+        let ids: Vec<Uuid> = rows
+            .iter()
+            .map(|row| {
+                let id: String = row.try_get("id")?;
+                Uuid::parse_str(&id)
+                    .map_err(|error| AppError::internal(format_args!("invalid chat id: {error}")))
+            })
+            .collect::<Result<_, AppError>>()?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let now = now_ms();
+        for id in &ids {
+            sqlx::query("UPDATE chats SET unread_count = 0, updated_at = ? WHERE id = ?")
+                .bind(now)
+                .bind(id.to_string())
+                .execute(&self.pool)
+                .await?;
+        }
+
+        let mut chats = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(chat) = self.get_chat(id).await? {
+                chats.push(chat);
+            }
+        }
+        Ok(chats)
+    }
+
     /// Update mutable chat metadata. `avatar_url = Some(None)` clears the
     /// avatar; `None` leaves it unchanged.
     #[allow(clippy::option_option, clippy::too_many_arguments)]
@@ -2179,6 +2251,30 @@ impl UserStorage {
             .ok_or_else(|| AppError::internal("message disappeared after poll update"))
     }
 
+    /// Check that [`Self::vote_poll`] would accept this ballot, without
+    /// recording it.
+    ///
+    /// A native vote is cast on WhatsApp before the local ballot is stored, so
+    /// a poll this server refuses (closed, expired, unknown option, more than
+    /// one choice) must be caught here first, or the network changes and the
+    /// caller still gets an error.
+    pub async fn validate_vote(
+        &self,
+        message_id: Uuid,
+        option_ids: &[String],
+        native_vote_supported: bool,
+    ) -> Result<Poll, AppError> {
+        let message = self
+            .get_message(message_id)
+            .await?
+            .ok_or_else(|| AppError::not_found("message not found"))?;
+        let poll = message
+            .poll
+            .ok_or_else(|| AppError::not_found("message has no poll"))?;
+        validate_ballot(&poll, option_ids, native_vote_supported)?;
+        Ok(poll)
+    }
+
     /// Record a poll vote, replacing the caller's previous ballot.
     ///
     /// Polls are not voted once: WhatsApp moves a ballot when the voter picks
@@ -2202,29 +2298,8 @@ impl UserStorage {
             .poll
             .clone()
             .ok_or_else(|| AppError::not_found("message has no poll"))?;
+        let unique = validate_ballot(&poll, option_ids, native_vote_supported)?;
         let at = crate::models::now();
-        if poll.closed || poll.is_expired(at) {
-            return Err(AppError::poll_closed("poll is closed"));
-        }
-        if poll.native && !native_vote_supported {
-            return Err(AppError::unsupported_capability(
-                "this source does not allow bot voting on native polls",
-            ));
-        }
-        let mut unique = Vec::new();
-        for option_id in option_ids {
-            if !unique.contains(option_id) {
-                unique.push(option_id.clone());
-            }
-        }
-        if !poll.multiple && unique.len() > 1 {
-            return Err(AppError::bad_request("this poll accepts a single option"));
-        }
-        for option_id in &unique {
-            if !poll.options.iter().any(|option| &option.id == option_id) {
-                return Err(AppError::bad_request("unknown option id"));
-            }
-        }
 
         // A ballot is a replacement, not an addition: WhatsApp moves the
         // voter's choice and lets them take it back. Keeping the old rows
@@ -4825,6 +4900,39 @@ fn verify_key_against_vault(
     Ok(())
 }
 
+/// Validate a ballot against a stored poll and return its deduplicated option
+/// ids. Shared by `validate_vote` (before the network cast) and `vote_poll`
+/// (before the local write) so both agree on what is allowed.
+fn validate_ballot(
+    poll: &Poll,
+    option_ids: &[String],
+    native_vote_supported: bool,
+) -> Result<Vec<String>, AppError> {
+    if poll.closed || poll.is_expired(crate::models::now()) {
+        return Err(AppError::poll_closed("poll is closed"));
+    }
+    if poll.native && !native_vote_supported {
+        return Err(AppError::unsupported_capability(
+            "this source does not allow bot voting on native polls",
+        ));
+    }
+    let mut unique = Vec::new();
+    for option_id in option_ids {
+        if !unique.contains(option_id) {
+            unique.push(option_id.clone());
+        }
+    }
+    if !poll.multiple && unique.len() > 1 {
+        return Err(AppError::bad_request("this poll accepts a single option"));
+    }
+    for option_id in &unique {
+        if !poll.options.iter().any(|option| &option.id == option_id) {
+            return Err(AppError::bad_request("unknown option id"));
+        }
+    }
+    Ok(unique)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5130,6 +5238,67 @@ mod tests {
         assert_eq!(updated.unread_count, 1);
         let read = storage.mark_read(chat.id).await.expect("read");
         assert_eq!(read.unread_count, 0);
+    }
+
+    #[tokio::test]
+    async fn mark_read_if_unread_never_clears_a_newer_unread() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = make_chat(&storage, "cas@s.whatsapp.net", "CAS").await;
+        storage.increment_unread(chat.id).await.expect("unread");
+        // A message lands after the bridge snapshot was read: the counter is
+        // now 2, and the snapshot that observed 1 must lose the swap.
+        storage.increment_unread(chat.id).await.expect("unread");
+        let chat = storage
+            .mark_read_if_unread(chat.id, 1)
+            .await
+            .expect("stale read");
+        assert_eq!(chat.unread_count, 2);
+        // A snapshot that observed the current value does clear it.
+        let chat = storage
+            .mark_read_if_unread(chat.id, 2)
+            .await
+            .expect("fresh read");
+        assert_eq!(chat.unread_count, 0);
+    }
+
+    #[tokio::test]
+    async fn mark_all_read_clears_every_chat_or_only_the_filtered_source() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let wa = make_chat(&storage, "wa@s.whatsapp.net", "WA").await;
+        let tg = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("tg-1".to_owned()),
+                title: "TG".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Telegram,
+                account_id: None,
+            })
+            .await
+            .expect("telegram chat");
+        for chat in [&wa, &tg] {
+            storage.increment_unread(chat.id).await.expect("unread");
+        }
+
+        let cleared = storage
+            .mark_all_read(Some(Source::Whatsapp))
+            .await
+            .expect("filtered");
+        assert_eq!(cleared.len(), 1);
+        assert_eq!(cleared[0].id, wa.id);
+        assert_eq!(cleared[0].unread_count, 0);
+        let tg_now = storage.get_chat(tg.id).await.expect("chat").expect("some");
+        assert_eq!(tg_now.unread_count, 1);
+
+        let cleared = storage.mark_all_read(None).await.expect("everything");
+        assert_eq!(cleared.len(), 1);
+        assert_eq!(cleared[0].id, tg.id);
+        let tg_now = storage.get_chat(tg.id).await.expect("chat").expect("some");
+        assert_eq!(tg_now.unread_count, 0);
+        // Nothing unread left, so a second sweep is a no-op.
+        let cleared = storage.mark_all_read(None).await.expect("empty");
+        assert_eq!(cleared, Vec::<Chat>::new());
     }
 
     #[tokio::test]

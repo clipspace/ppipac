@@ -268,6 +268,11 @@ export interface ChatEventData {
    */
   lid_remote_id?: string;
   unread_count?: number;
+  /**
+   * True when this is a snapshot replayed from history sync, not a live
+   * update. The server must not let it clear unread raised since.
+   */
+  historical?: boolean;
   last_message_at?: string;
   /** Local archive flag from WhatsApp (`chat.archived`). */
   archived?: boolean;

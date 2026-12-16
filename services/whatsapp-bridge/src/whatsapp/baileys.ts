@@ -1,7 +1,6 @@
 import makeWASocket, {
   Browsers,
   BufferJSON,
-  decryptPollVote,
   delay,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
@@ -112,6 +111,7 @@ import {
 import {
   buildPollVoteMessage,
   decryptHistoryVotes,
+  openPollVote,
 } from "./poll-vote.js";
 import {
   callEvent,
@@ -163,6 +163,27 @@ import {
 const QR_TTL_MS = 60_000;
 const MESSAGE_CACHE_LIMIT = 2_000;
 const POLL_STATE_LIMIT = 1_000;
+/**
+ * Bucket in the auth key-value store that keeps poll state across restarts.
+ * The store is the same opaque JSON blob the WhatsApp credentials live in, so
+ * no new file or endpoint is needed.
+ */
+const POLL_STATE_BUCKET = "ppipac:poll-state";
+const POLL_STATE_VERSION = 1;
+/**
+ * Polls kept in the persisted bucket. The credentials blob is capped at 2 MiB
+ * by the server, so the durable copy is deliberately smaller than the
+ * in-memory cache; the oldest poll simply falls back to `PollTooOldError`.
+ */
+const POLL_PERSIST_LIMIT = 100;
+/**
+ * Byte budget for the persisted poll bucket. The credentials blob is capped at
+ * 2 MiB by the server and JSON-encoded, so a count limit alone cannot bound it:
+ * a busy poll with hundreds of ballots serializes to tens of kilobytes, and
+ * once the blob crosses the cap every `saveCreds` fails and a restart falls
+ * back to stale Signal keys. 192 KiB leaves the keys the bulk of the blob.
+ */
+export const POLL_PERSIST_MAX_BYTES = 192 * 1024;
 /** Media whose first upload failed; retried while the bridge stays connected. */
 const PENDING_MEDIA_LIMIT = 24;
 const PENDING_MEDIA_RETRY_MS = 20_000;
@@ -228,6 +249,8 @@ interface PollSessionState {
   key: WAMessageKey;
   encKey: Uint8Array | null;
   partial: boolean;
+  /** WhatsApp timestamp of the creation message, when known. */
+  createdAtMs: number | null;
   /** voter jid → selected stable option ids (one ballot per voter). */
   ballots: Map<string, string[]>;
 }
@@ -279,6 +302,21 @@ class MemoryKeyStore implements SignalKeyStore {
 
   snapshot(): Record<string, Record<string, unknown>> {
     return this.data;
+  }
+
+  /** Read a non-Signal bucket (poll state) kept in the same persisted blob. */
+  readState(name: string): unknown {
+    return this.data[name];
+  }
+
+  /** Write or delete a non-Signal bucket and schedule a credentials save. */
+  writeState(name: string, value: unknown | null): void {
+    if (value === null || value === undefined) {
+      delete this.data[name];
+    } else {
+      this.data[name] = value as Record<string, unknown>;
+    }
+    this.onChange();
   }
 }
 
@@ -397,15 +435,30 @@ class BaileysSession implements WhatsAppSession {
       logger: this.logger as unknown as SocketConfig["logger"],
       getMessage: async (key: WAMessageKey) => {
         if (key.id === undefined || key.id === null) return undefined;
-        const cached = this.messageCache.get(key.id);
-        if (cached !== undefined) return cached.message ?? undefined;
         // A poll creation message can fall out of the message cache long
         // before its poll stops accepting votes. The bridge still holds the
         // poll's secret, which is all Baileys' addon decryptor reads from the
         // parent, so hand it a stand-in instead of failing the vote.
         const poll = this.polls.get(key.id);
-        if (poll?.encKey === undefined || poll.encKey === null) return undefined;
-        return { messageContextInfo: { messageSecret: poll.encKey } };
+        const secret = poll?.encKey ?? null;
+        const cached = this.messageCache.get(key.id);
+        if (cached !== undefined) {
+          const message = cached.message;
+          // A cached parent without its secret must not hide the one the
+          // bridge already holds: merge it in instead of returning as-is.
+          if (secret === null || getMessageSecret(message) !== undefined) {
+            return message ?? undefined;
+          }
+          return {
+            ...(message ?? {}),
+            messageContextInfo: {
+              ...(message?.messageContextInfo ?? {}),
+              messageSecret: secret,
+            },
+          };
+        }
+        if (secret === null) return undefined;
+        return { messageContextInfo: { messageSecret: secret } };
       },
       // No `cachedGroupMetadata` here on purpose. Baileys treats the answer as
       // authoritative: whenever the callback returns metadata with a
@@ -620,6 +673,7 @@ class BaileysSession implements WhatsAppSession {
       encKey: getMessageSecret(sent.message) ?? null,
       // Every ballot this poll ever gets reaches this connected device.
       partial: false,
+      createdAtMs: timestampToMs(sent.messageTimestamp),
       ballots: new Map(),
     });
     this.cacheMessage(sent);
@@ -804,6 +858,7 @@ class BaileysSession implements WhatsAppSession {
     // identity, so drop it while loading.
     const repaired = clearUnregisteredIdentity(parsed.creds);
     this.keyStore = new MemoryKeyStore(parsed.keys, () => this.scheduleSave());
+    this.loadPersistedPolls();
     this.authState = {
       creds: parsed.creds,
       keys: makeCacheableSignalKeyStore(
@@ -1312,22 +1367,30 @@ class BaileysSession implements WhatsAppSession {
       );
       return;
     }
-    // A poll imported from history may arrive without its message secret, and
-    // WhatsApp never resends the creation message. WA Web repeats the poll
-    // secret on every ballot envelope so a device that lost the parent can
-    // still open the vote; take it from the ballot and keep it for the ones
-    // that follow.
-    if (state.encKey === null) {
-      const recovered = extractPollSecret(message.message);
-      if (recovered !== null) {
-        state.encKey = recovered;
-        this.logger.debug(
-          { pollMessageId: update.pollMessageId },
-          "recovered the poll message secret from a ballot",
-        );
-      }
+
+    const meId = this.meId();
+    const voterJid = getKeyAuthor(message.key, meId);
+    if (voterJid === "") {
+      this.logger.debug(
+        { pollMessageId: update.pollMessageId },
+        "poll vote without a voter; ignoring",
+      );
+      return;
     }
-    if (state.encKey === null) {
+
+    // Try the secret this session holds first, then the one WA repeats on the
+    // ballot envelope. A poll imported from history may arrive without its
+    // secret, and WhatsApp never resends the creation message.
+    const secrets: Uint8Array[] = [];
+    if (state.encKey !== null) secrets.push(state.encKey);
+    const ballotSecret = extractPollSecret(message.message);
+    if (
+      ballotSecret !== null &&
+      !secrets.some((secret) => bytesEqual(secret, ballotSecret))
+    ) {
+      secrets.push(ballotSecret);
+    }
+    if (secrets.length === 0) {
       // Best effort: with no secret the tally cannot be counted, so it stays a
       // lower bound (the poll's `counts_partial` flag) instead of a guess.
       this.logger.warn(
@@ -1337,28 +1400,58 @@ class BaileysSession implements WhatsAppSession {
       return;
     }
 
-    const meId = this.meId();
-    const voterJid = getKeyAuthor(message.key, meId);
-    let vote: proto.Message.IPollVoteMessage;
-    try {
-      vote = decryptPollVote(update.vote, {
-        pollEncKey: state.encKey,
+    // The creator and voter can be stored in different JID forms (PN vs LID);
+    // the alternates on the keys are the bridge's only mapping between them.
+    const creatorJids = this.jidAlternates(state.key, state.creatorJid);
+    const voterJids = this.jidAlternates(message.key, voterJid);
+    for (const secret of secrets) {
+      const hashes = openPollVote(update.vote, {
+        pollMessageId: update.pollMessageId,
         pollCreatorJid: state.creatorJid,
-        pollMsgId: update.pollMessageId,
         voterJid,
+        messageSecret: secret,
+        creatorJids,
+        voterJids,
       });
-    } catch (error) {
-      this.logger.warn(
-        {
-          pollMessageId: update.pollMessageId,
-          error: safeErrorMessage(error),
-        },
-        "failed to decrypt poll vote",
-      );
+      if (hashes === null) continue;
+      if (state.encKey === null || !bytesEqual(state.encKey, secret)) {
+        state.encKey = secret;
+        this.persistPoll(state);
+        this.logger.debug(
+          { pollMessageId: update.pollMessageId },
+          "recovered the poll message secret from a ballot",
+        );
+      }
+      this.applyBallotHashes(state, voterJid, hashes);
       return;
     }
 
-    this.applyBallotHashes(state, voterJid, extractPollVoteHashes(vote));
+    this.logger.warn(
+      { pollMessageId: update.pollMessageId },
+      "failed to decrypt poll vote: no JID form or secret opened the ballot",
+    );
+  }
+
+  /** Key JIDs of one author: stored form, alternates, and our own LID. */
+  private jidAlternates(key: WAMessageKey, jid: string): string[] {
+    const candidates: Array<string | null | undefined> = [
+      key.participant,
+      key.participantAlt,
+      key.remoteJid,
+      key.remoteJidAlt,
+    ];
+    const me = this.sock?.user;
+    if (
+      me !== undefined &&
+      (jid === this.meId() ||
+        (me.id !== undefined && jid === jidNormalizedUser(me.id)))
+    ) {
+      candidates.push(me.lid);
+    }
+    return candidates.filter(
+      (candidate): candidate is string =>
+        typeof candidate === "string" && candidate !== "",
+    );
   }
 
   /** Apply poll updates delivered through `messages.update`. */
@@ -1428,6 +1521,7 @@ class BaileysSession implements WhatsAppSession {
       totalsFromBallots(state.poll.options, ballots),
     );
     state.poll = poll;
+    this.persistPoll(state);
     this.emit({
       type: "poll_update",
       data: {
@@ -1466,9 +1560,80 @@ class BaileysSession implements WhatsAppSession {
       partial,
     );
     this.polls.set(state.messageId, merged);
+    this.persistPoll(merged);
     if (this.polls.size > POLL_STATE_LIMIT) {
       const oldest = this.polls.keys().next();
-      if (!oldest.done) this.polls.delete(oldest.value);
+      if (!oldest.done) {
+        this.polls.delete(oldest.value);
+        this.forgetPersistedPoll(oldest.value);
+      }
+    }
+  }
+
+  /* ----------------------------------------------------------------------- */
+  /* Poll persistence                                                        */
+  /* ----------------------------------------------------------------------- */
+
+  /**
+   * Poll state lives in the same opaque JSON blob as the WhatsApp credentials,
+   * so a restart keeps the secrets and key material `vote()` needs. Only the
+   * fields required to seal a ballot and rebuild the tally are stored.
+   */
+  private persistPoll(state: PollSessionState): void {
+    const polls = this.persistedPolls();
+    if (polls === null) return;
+    // Re-insert so the map's insertion order is least-recently-used first.
+    delete polls[state.messageId];
+    polls[state.messageId] = serializePollState(state);
+    const ids = Object.keys(polls);
+    for (const id of ids.slice(0, Math.max(0, ids.length - POLL_PERSIST_LIMIT))) {
+      delete polls[id];
+    }
+    // The count cap does not bound the bytes: evict the oldest until the
+    // encoded bucket fits, but always keep the poll just stored.
+    let kept = Object.keys(polls);
+    while (
+      kept.length > 1 &&
+      Buffer.byteLength(JSON.stringify({ polls }), "utf8") >
+        POLL_PERSIST_MAX_BYTES
+    ) {
+      const oldest = kept[0]!;
+      delete polls[oldest];
+      kept = kept.slice(1);
+    }
+    this.keyStore?.writeState(POLL_STATE_BUCKET, { polls });
+  }
+
+  private forgetPersistedPoll(messageId: string): void {
+    const polls = this.persistedPolls();
+    if (polls === null || !(messageId in polls)) return;
+    delete polls[messageId];
+    this.keyStore?.writeState(POLL_STATE_BUCKET, { polls });
+  }
+
+  private persistedPolls(): Record<string, unknown> | null {
+    const store = this.keyStore;
+    if (store === null) return null;
+    const bucket = store.readState(POLL_STATE_BUCKET);
+    if (isRecord(bucket) && isRecord(bucket["polls"])) return bucket["polls"];
+    return {};
+  }
+
+  private loadPersistedPolls(): void {
+    const store = this.keyStore;
+    if (store === null) return;
+    const bucket = store.readState(POLL_STATE_BUCKET);
+    if (!isRecord(bucket) || !isRecord(bucket["polls"])) return;
+    for (const [messageId, value] of Object.entries(bucket["polls"])) {
+      const state = parsePersistedPollState(messageId, value);
+      if (state === null) {
+        this.logger.debug(
+          { pollMessageId: messageId },
+          "discarding unreadable persisted poll state",
+        );
+        continue;
+      }
+      this.polls.set(messageId, state);
     }
   }
 
@@ -1983,8 +2148,11 @@ class BaileysSession implements WhatsAppSession {
 
     const chats: ChatEventData[] = [];
     for (const conversation of history.chats ?? []) {
-      const data = await this.chatEventFromConversation(conversation);
-      if (data === null) continue;
+      const snapshot = await this.chatEventFromConversation(conversation);
+      if (snapshot === null) continue;
+      // Mark it: a history snapshot may be minutes old, and its unread count
+      // must not clear unread the server raised after it was taken.
+      const data: ChatEventData = { ...snapshot, historical: true };
       chats.push(data);
       this.emit({ type: "chat", data });
     }
@@ -2269,6 +2437,7 @@ class BaileysSession implements WhatsAppSession {
         encKey: secret,
         // A replayed poll may predate votes this device never received.
         partial,
+        createdAtMs: timestampToMs(message.messageTimestamp),
         ballots,
       });
     }
@@ -3260,6 +3429,105 @@ export function clearUnregisteredIdentity(creds: AuthenticationCreds): boolean {
   return changed;
 }
 
+/** Poll state as it is stored in the auth key-value bucket. */
+interface PersistedPollState {
+  version: number;
+  messageId: string;
+  chatId: string;
+  creatorJid: string;
+  key: WAMessageKey;
+  /** base64 of the 32-byte poll message secret. */
+  encKey: string | null;
+  partial: boolean;
+  createdAtMs: number | null;
+  poll: BridgePoll;
+  ballots: Array<[string, string[]]>;
+}
+
+function serializePollState(state: PollSessionState): PersistedPollState {
+  return {
+    version: POLL_STATE_VERSION,
+    messageId: state.messageId,
+    chatId: state.chatId,
+    creatorJid: state.creatorJid,
+    key: state.key,
+    encKey:
+      state.encKey === null
+        ? null
+        : Buffer.from(state.encKey).toString("base64"),
+    partial: state.partial,
+    createdAtMs: state.createdAtMs,
+    poll: state.poll,
+    ballots: [...state.ballots].map(([voter, optionIds]) => [
+      voter,
+      [...optionIds],
+    ]),
+  };
+}
+
+function parsePersistedPollState(
+  messageId: string,
+  value: unknown,
+): PollSessionState | null {
+  if (!isRecord(value) || value["version"] !== POLL_STATE_VERSION) return null;
+  if (value["messageId"] !== messageId) return null;
+  const chatId = value["chatId"];
+  const creatorJid = value["creatorJid"];
+  const key = value["key"];
+  if (typeof chatId !== "string" || chatId === "") return null;
+  if (typeof creatorJid !== "string") return null;
+  if (!isRecord(key) || typeof key["id"] !== "string") return null;
+  const poll = value["poll"];
+  if (
+    !isRecord(poll) ||
+    !Array.isArray(poll["options"]) ||
+    poll["options"].length === 0
+  ) {
+    return null;
+  }
+
+  const ballots = new Map<string, string[]>();
+  if (Array.isArray(value["ballots"])) {
+    for (const entry of value["ballots"]) {
+      if (!Array.isArray(entry) || entry.length !== 2) continue;
+      const [voter, optionIds] = entry;
+      if (typeof voter !== "string" || !Array.isArray(optionIds)) continue;
+      if (!optionIds.every((id): id is string => typeof id === "string")) {
+        continue;
+      }
+      ballots.set(voter, [...optionIds]);
+    }
+  }
+
+  const stored = poll as unknown as BridgePoll;
+  const partial = value["partial"] === true;
+  const createdAtMs =
+    typeof value["createdAtMs"] === "number" &&
+    Number.isFinite(value["createdAtMs"])
+      ? value["createdAtMs"]
+      : null;
+  return {
+    poll: withCountsPartial(
+      pollWithTotals(stored, totalsFromBallots(stored.options, ballots)),
+      partial,
+    ),
+    messageId,
+    chatId,
+    creatorJid,
+    key: key as unknown as WAMessageKey,
+    encKey: decodePollSecret(value["encKey"]),
+    partial,
+    createdAtMs,
+    ballots,
+  };
+}
+
+function decodePollSecret(value: unknown): Uint8Array | null {
+  if (typeof value !== "string" || value === "") return null;
+  const bytes = Buffer.from(value, "base64");
+  return bytes.length === 0 ? null : new Uint8Array(bytes);
+}
+
 function parseStoredAuthState(value: unknown): SerializedAuthState {
   const revived = reviveJson(value);
   if (isRecord(revived)) {
@@ -3337,6 +3605,14 @@ function looksLikeCreds(value: unknown): boolean {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
 }
 
 function disconnectStatusCode(error: unknown): number | undefined {

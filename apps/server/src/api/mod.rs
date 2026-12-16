@@ -134,6 +134,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/accounts/{id}/logout", post(logout_account))
         .route("/chats", get(list_chats))
         .route("/chats/direct", post(open_direct_chat))
+        .route("/chats/read", post(mark_all_chats_read))
         .route("/assistant/chat", post(open_assistant_chat))
         .route("/chats/{id}", get(get_chat).patch(patch_chat))
         .route("/chats/{id}/avatar", get(chat_avatar))
@@ -2679,16 +2680,22 @@ async fn read_chat(
     let preferences = crate::prefs::resolve(&state.db.user_preferences(session.user.id).await?);
 
     // The local read state always advances; only the outbound receipt honours
-    // the privacy switch, so turning receipts off never leaves unread badges.
+    // the privacy switches, so turning receipts off never leaves unread badges.
     let receipts_on =
         capabilities.read_receipts && crate::prefs::read_receipts_enabled(&preferences);
+    // A WhatsApp receipt is a second, explicit opt-in on top of the general
+    // switch: reading in ppipac must not tell the sender it was read. Other
+    // networks keep following `privacy.read_receipts` alone.
+    let network_receipts_on = receipts_on
+        && (source != Source::Whatsapp
+            || crate::prefs::whatsapp_read_receipts_enabled(&preferences));
     if receipts_on && crate::local::is_local_chat(&chat) {
         // A 1:1 ppipac room has no bridge to talk to: the receipt is written
         // into the sender's own copy and broadcast there.
         if let Err(error) = crate::local::deliver_read_receipt(&state, &session.user, &chat).await {
             tracing::debug!(code = error.code(), "local read receipt failed");
         }
-    } else if let (Some(remote_id), true) = (chat.remote_id.as_deref(), receipts_on) {
+    } else if let (Some(remote_id), true) = (chat.remote_id.as_deref(), network_receipts_on) {
         let ids = storage
             .remote_ids_for_direction(chat.id, Direction::Incoming, BRIDGE_READ_LIMIT)
             .await?;
@@ -2714,6 +2721,42 @@ async fn read_chat(
     Ok(Json(
         broadcast_chat(&state, &storage, session.user.id, chat).await?,
     ))
+}
+
+/// Optional filter for [`mark_all_chats_read`]. An absent body, `{}` or an
+/// empty source all mean "every chat".
+#[derive(Debug, Default, Deserialize)]
+struct MarkAllReadInput {
+    source: Option<String>,
+}
+
+/// Mark every chat read, or only the chats of one source.
+///
+/// This is the "Mark all as read" action: it clears ppipac's own counters and
+/// broadcasts each updated chat, but it deliberately sends no read receipt to
+/// any network. Clients confirm before calling because the change is global
+/// and not undoable per chat.
+async fn mark_all_chats_read(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    payload: Option<Json<MarkAllReadInput>>,
+) -> Result<Json<ChatsResponse>, AppError> {
+    let source = payload
+        .and_then(|Json(input)| input.source)
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            Source::parse(&value).ok_or_else(|| AppError::bad_request("unknown source filter"))
+        })
+        .transpose()?;
+
+    let storage = state.storage_for(&session.user).await?;
+    let chats = storage.mark_all_read(source).await?;
+    let mut updated = Vec::with_capacity(chats.len());
+    for chat in chats {
+        updated.push(broadcast_chat(&state, &storage, session.user.id, chat).await?);
+    }
+    Ok(Json(ChatsResponse { chats: updated }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -4114,27 +4157,29 @@ async fn vote_message(
         && source.supports_bot_voting()
         && chat_remote_id.is_some()
         && message_remote_id.is_some();
-    let (message, poll) = storage
-        .vote_poll(
-            id,
-            &input.option_ids,
-            &session.user.id.to_string(),
-            Some(&session.user.username),
-            native_vote_supported,
-        )
+
+    // Validate the stored poll before casting: a ballot this server would
+    // refuse (closed, expired, unknown option, too many choices on a
+    // single-choice poll) must never reach WhatsApp and change the network
+    // poll while the caller gets an error.
+    storage
+        .validate_vote(id, &input.option_ids, native_vote_supported)
         .await?;
 
+    // Cast the network ballot before storing the local one: if WhatsApp (or
+    // the bridge) rejects it, the caller must get the real error instead of a
+    // 200 for a vote that never left this server.
     if let (Some(remote_id), Some(message_remote_id), true) = (
         chat_remote_id,
         message_remote_id.as_deref(),
         native_vote_supported,
     ) {
-        let result = match account.as_ref() {
+        match account.as_ref() {
             Some(account) => {
                 state
                     .bridge_for(source)
                     .vote_account(account.id, remote_id, message_remote_id, &input.option_ids)
-                    .await
+                    .await?
             }
             // Legacy WhatsApp chats have no account row; their ballot goes
             // through the user's bridge session, like mute and reactions.
@@ -4147,18 +4192,20 @@ async fn vote_message(
                         message_remote_id,
                         &input.option_ids,
                     )
-                    .await
+                    .await?
             }
-        };
-        if let Err(error) = result {
-            // The local ballot is already stored, so the request still
-            // succeeds; the bridge is what could not reach the network. Log it
-            // by code (the sidecar text can echo request data) instead of
-            // dropping it silently.
-            let error: AppError = error.into();
-            tracing::warn!(code = error.code(), "bridge poll vote failed");
         }
     }
+
+    let (message, poll) = storage
+        .vote_poll(
+            id,
+            &input.option_ids,
+            &session.user.id.to_string(),
+            Some(&session.user.username),
+            native_vote_supported,
+        )
+        .await?;
 
     broadcast_message(&state, session.user.id, "message.updated", &message);
     broadcast_poll(&state, session.user.id, &message, &poll);
@@ -6366,6 +6413,17 @@ struct ChatEvent {
     /// never sent it, and clearing a mute on a guess would be wrong.
     #[serde(default, deserialize_with = "optional_stated")]
     muted_until: Option<Option<String>>,
+    /// Baileys' unread counter. `0` means the messages were read elsewhere
+    /// (phone, `WhatsApp` Web); `-1` means "marked unread" and a positive value
+    /// is the phone's own count. Kept as `i64` so `-1` cannot reject the whole
+    /// event, and only ever used to *clear* ppipac's counter.
+    #[serde(default)]
+    unread_count: Option<i64>,
+    /// A snapshot replayed from WhatsApp history, not a live update. It may
+    /// describe a moment minutes old, so its `unread_count` must never clear
+    /// unread raised since.
+    #[serde(default)]
+    historical: bool,
 }
 
 /// Deserialize a field that is either absent, `null`, or a string.
@@ -6921,7 +6979,17 @@ async fn bridge_events(
         }
         "chat" => {
             let data = parse_event_data::<ChatEvent>(envelope.data, "chat")?;
-            let chat = upsert_chat_event(&storage, &data, context).await?;
+            let mut chat = upsert_chat_event(&storage, &data, context).await?;
+            // Reading elsewhere clears the badge here, but only a zero is
+            // trusted: a positive count is the phone's own counter (ppipac
+            // tracks its own unread) and `-1` means "marked unread". History
+            // snapshots skip this, and the compare-and-swap makes a message
+            // that lands between the read and the update win.
+            if !data.historical && data.unread_count == Some(0) && chat.unread_count > 0 {
+                chat = storage
+                    .mark_read_if_unread(chat.id, i64::from(chat.unread_count))
+                    .await?;
+            }
             broadcast_chat(&state, &storage, user_id, chat).await?;
         }
         "message" => {
@@ -7563,13 +7631,21 @@ async fn handle_receipt(
     }
 
     if applied.is_empty() {
+        // `unknown` counts ids with no stored message. When it is smaller than
+        // the event, the rest were found but their status was already further
+        // along, which is not the same as "nothing matched".
+        let outcome = if unknown == event.message_remote_ids.len() {
+            "receipt matched no stored message; ignoring"
+        } else {
+            "receipt matched a message that was already further along"
+        };
         tracing::info!(
             kind = "receipt",
             chat_remote_id = %event.chat_remote_id,
             receipt_status = status.as_str(),
             unknown,
             total = event.message_remote_ids.len(),
-            "receipt matched no stored message; ignoring"
+            "{outcome}"
         );
         return Ok(());
     }
@@ -8796,6 +8872,35 @@ mod tests {
         format!("http://{addr}")
     }
 
+    /// Bridge stub that records every read-receipt call, so tests can prove
+    /// that reading in ppipac does (or does not) acknowledge anything on the
+    /// network. Both the legacy session path and the account path are covered.
+    async fn mock_bridge_capturing_read() -> (String, Arc<std::sync::Mutex<Vec<Value>>>) {
+        let captured: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(Default::default());
+        let mut app = Router::new();
+        for path in ["/sessions/{user}/messages/read", "/accounts/{id}/read"] {
+            let sink = Arc::clone(&captured);
+            app = app.route(
+                path,
+                post(move |Json(body): Json<Value>| {
+                    let sink = Arc::clone(&sink);
+                    async move {
+                        sink.lock().expect("capture lock").push(body);
+                        StatusCode::OK
+                    }
+                }),
+            );
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), captured)
+    }
+
     /// Bridge stub whose account start fails with the structured envelope
     /// bridge-chat sends for provider errors.
     async fn mock_bridge_start_error(status: StatusCode, code: &str, message: &str) -> String {
@@ -9931,6 +10036,373 @@ mod tests {
         assert_eq!(body["deleted"], true);
         assert!(body["text"].is_null());
         assert!(body["media"].is_null());
+    }
+
+    /// Reading elsewhere (phone, `WhatsApp` Web) clears the badge here, but the
+    /// sync is one-way: a positive count or "mark unread" never raises it, and
+    /// a history snapshot is ignored.
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn chat_update_unread_count_only_ever_clears() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "unread").await;
+        let chat_remote = "120363-unread@s.whatsapp.net";
+        let chat_data = json!({
+            "remote_id": chat_remote,
+            "title": "Unread",
+            "kind": "direct",
+        });
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-chat",
+                chat_data.clone(),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // One incoming message makes the chat unread.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-message",
+                json!({
+                    "chat": chat_data,
+                    "message": {
+                        "remote_id": "remote-unread-1",
+                        "sender_remote_id": "bob@s.whatsapp.net",
+                        "timestamp": "2026-12-02T18:01:00Z",
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "hello",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["chats"][0]["unread_count"], 1);
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+
+        // A positive count is the phone's own counter, never mirrored.
+        let (status, _body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-positive",
+                json!({
+                    "remote_id": chat_remote,
+                    "title": "Unread",
+                    "kind": "direct",
+                    "unread_count": 7,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(body["chats"][0]["unread_count"], 1);
+
+        // `-1` means "marked unread": accepted, but it changes nothing.
+        let (status, _body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-minus-one",
+                json!({
+                    "remote_id": chat_remote,
+                    "title": "Unread",
+                    "kind": "direct",
+                    "unread_count": -1,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(body["chats"][0]["unread_count"], 1);
+
+        // A history snapshot saying zero must not clear live unread.
+        let (status, _body) = server
+            .json(bridge_event(
+                &server,
+                "history",
+                user.id,
+                "evt-history",
+                json!({
+                    "chats": [{
+                        "remote_id": chat_remote,
+                        "title": "Unread",
+                        "kind": "direct",
+                        "unread_count": 0,
+                    }],
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(body["chats"][0]["unread_count"], 1);
+
+        // The bridge also emits one chat snapshot per conversation from
+        // history, not only the batch: it carries `historical` and its zero
+        // must not clear live unread either.
+        let (status, _body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-history-chat",
+                json!({
+                    "remote_id": chat_remote,
+                    "title": "Unread",
+                    "kind": "direct",
+                    "unread_count": 0,
+                    "historical": true,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(body["chats"][0]["unread_count"], 1);
+
+        // A live zero clears it.
+        let (status, _body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-zero",
+                json!({
+                    "remote_id": chat_remote,
+                    "title": "Unread",
+                    "kind": "direct",
+                    "unread_count": 0,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body) = server
+            .json(get_request(&format!("/api/v1/chats/{chat_id}"), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["unread_count"], 0);
+    }
+
+    /// Marking all read clears every chat (or one source) and never sends a
+    /// read receipt to the network.
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn mark_all_read_clears_chats_without_network_receipts() {
+        let (bridge_url, captured) = mock_bridge_capturing_read().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "sweeper").await;
+
+        for (index, remote) in [
+            "120363-sweep-a@s.whatsapp.net",
+            "120363-sweep-b@s.whatsapp.net",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (status, _body) = server
+                .json(bridge_event(
+                    &server,
+                    "chat",
+                    user.id,
+                    &format!("evt-sweep-chat-{index}"),
+                    json!({"remote_id": remote, "title": remote, "kind": "direct"}),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK);
+            let (status, _body) = server
+                .json(bridge_event(
+                    &server,
+                    "message",
+                    user.id,
+                    &format!("evt-sweep-msg-{index}"),
+                    json!({
+                        "chat": {"remote_id": remote, "title": remote, "kind": "direct"},
+                        "message": {
+                            "remote_id": format!("remote-sweep-{index}"),
+                            "sender_remote_id": "bob@s.whatsapp.net",
+                            "timestamp": "2026-12-02T18:01:00Z",
+                            "direction": "incoming",
+                            "kind": "text",
+                            "text": "hi",
+                        }
+                    }),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK);
+        }
+
+        // A Telegram chat with one unread, written directly: the source
+        // filter must leave it alone.
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let telegram = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("tg-1".to_owned()),
+                title: "Telegram".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Telegram,
+                account_id: None,
+            })
+            .await
+            .expect("telegram chat");
+        storage.increment_unread(telegram.id).await.expect("unread");
+
+        // Filtered: only the two WhatsApp chats are cleared.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/read",
+                &json!({"source": "whatsapp"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let chats = body["chats"].as_array().expect("chats");
+        assert_eq!(chats.len(), 2);
+        assert!(chats.iter().all(|chat| chat["unread_count"] == 0));
+        assert_eq!(
+            storage
+                .get_chat(telegram.id)
+                .await
+                .expect("chat")
+                .expect("some")
+                .unread_count,
+            1
+        );
+
+        // A typo clears nothing.
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/read",
+                &json!({"source": "nope"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // Unfiltered: everything left.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/read",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["chats"].as_array().expect("chats").len(), 1);
+        assert_eq!(
+            storage
+                .get_chat(telegram.id)
+                .await
+                .expect("chat")
+                .expect("some")
+                .unread_count,
+            0
+        );
+
+        // Neither call sent a read receipt to the bridge.
+        assert!(captured.lock().expect("capture").is_empty());
+    }
+
+    /// Reading in ppipac only acknowledges `WhatsApp` when the user opted in;
+    /// the general receipt switch alone is not enough.
+    #[tokio::test]
+    async fn whatsapp_read_receipt_needs_the_explicit_opt_in() {
+        let (bridge_url, captured) = mock_bridge_capturing_read().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "reader").await;
+        let chat_remote = "120363-receipt@s.whatsapp.net";
+        let (status, _body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-receipt-chat",
+                json!({"remote_id": chat_remote, "title": "Receipt", "kind": "direct"}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-receipt-msg",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Receipt", "kind": "direct"},
+                    "message": {
+                        "remote_id": "remote-receipt-1",
+                        "sender_remote_id": "bob@s.whatsapp.net",
+                        "timestamp": "2026-12-02T18:01:00Z",
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "read me",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, chats) = server.json(get_request("/api/v1/chats", &token)).await;
+        let chat_id = chats["chats"][0]["id"]
+            .as_str()
+            .expect("chat id")
+            .to_owned();
+
+        // Default: the badge clears locally, the network hears nothing.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/read"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["unread_count"], 0);
+        assert!(captured.lock().expect("capture").is_empty());
+
+        // Opt in explicitly; the general receipt switch is already on.
+        let (status, _body) = server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/preferences",
+                &json!({"privacy.whatsapp_read_receipts": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/read"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let sent = captured.lock().expect("capture");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["remote_id"], chat_remote);
+        assert_eq!(sent[0]["message_remote_ids"], json!(["remote-receipt-1"]));
     }
 
     /// A tombstone can be hidden for me, and that must not re-delete it for
@@ -15272,6 +15744,78 @@ mod tests {
         assert!(poll_update.is_some(), "vote must broadcast poll.updated");
     }
 
+    /// A vote the server refuses must not reach WhatsApp first: after the poll
+    /// is closed, the bridge sees no ballot at all.
+    #[tokio::test]
+    async fn native_poll_vote_is_validated_before_casting() {
+        let (bridge_url, captured) = mock_whatsapp_poll_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "wa-order").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("1203630@g.us".to_owned()),
+                title: "Lunch".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/polls", chat.id),
+                &json!({"question": "Lunch?", "options": ["Pizza", "Sushi"]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let message_id = body["id"].as_str().expect("id").to_owned();
+        let option = body["poll"]["options"][1]["id"]
+            .as_str()
+            .expect("opt")
+            .to_owned();
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{message_id}/poll/close"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{message_id}/vote"),
+                &json!({"option_ids": [option]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "poll_closed");
+        assert!(
+            captured.lock().expect("capture").votes.is_empty(),
+            "a refused vote must not reach the bridge"
+        );
+    }
+
     /// A WhatsApp deployment without account rows keeps its chats on the bridge
     /// session. A native poll received there must vote through
     /// `/sessions/:userId/messages/vote` — the same path mute and reactions use.
@@ -19875,6 +20419,8 @@ mod tests {
             avatar_url: None,
             pinned: None,
             muted_until: None,
+            unread_count: None,
+            historical: false,
         };
         let context = EventContext {
             source: Source::Whatsapp,

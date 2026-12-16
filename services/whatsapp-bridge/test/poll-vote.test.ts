@@ -15,7 +15,10 @@ import {
 import type { ServerClient } from "../src/server-client.js";
 import type { BridgePoll, EventEnvelope } from "../src/types.js";
 import type { SessionContext } from "../src/whatsapp/adapter.js";
-import { BaileysWhatsAppAdapter } from "../src/whatsapp/baileys.js";
+import {
+  BaileysWhatsAppAdapter,
+  POLL_PERSIST_MAX_BYTES,
+} from "../src/whatsapp/baileys.js";
 import {
   POLL_VOTE_IV_BYTES,
   decryptHistoryVotes,
@@ -50,14 +53,14 @@ const server: ServerClient = {
   listMissingMedia: async () => [],
 };
 
-function makeSession() {
+function makeSession(serverOverride: ServerClient = server) {
   const events: EventEnvelope[] = [];
   const context: SessionContext = {
     userId: USER_ID,
     internalBaseUrl: "http://127.0.0.1:9/internal",
     config: testConfig(),
     logger,
-    server,
+    server: serverOverride,
     callbacks: {
       onQr: () => {},
       onPairingCode: () => {},
@@ -117,12 +120,17 @@ interface PollStateForTest {
   key: WAMessageKey;
   encKey: Uint8Array | null;
   partial: boolean;
+  createdAtMs: number | null;
   ballots: Map<string, string[]>;
 }
 
 interface SessionInternals {
   sock: FakeSocket | null;
   polls: Map<string, PollStateForTest>;
+  keyStore: { readState(name: string): unknown } | null;
+  persistPoll(state: PollStateForTest): void;
+  ensureAuthState(): Promise<unknown>;
+  flushCreds(): Promise<void>;
   handleHistory(history: {
     chats: never[];
     contacts: never[];
@@ -159,6 +167,7 @@ function seedPoll(
         ? new Uint8Array(createHash("sha256").update("secret").digest())
         : options.encKey,
     partial,
+    createdAtMs: 1_700_000_000_000,
     ballots: new Map(),
   };
   internals.polls.set(POLL_ID, state);
@@ -544,6 +553,153 @@ describe("native poll voting", () => {
     expect(
       events.some((event) => event.type === "poll_update"),
     ).toBe(false);
+  });
+
+  it("decrypts a ballot sealed with mixed LID/PN forms", async () => {
+    // WA seals the addon against the creator and voter identities, and either
+    // side can be stored as a LID while the bridge knows the PN (or back).
+    const { session } = makeSession();
+    const { state } = seedPoll(session);
+    const creatorLid = "900001@lid";
+    const voterPn = "15550006666@s.whatsapp.net";
+    const voterLid = "900002@lid";
+    state.key.participantAlt = creatorLid;
+    const secret = new Uint8Array(createHash("sha256").update("lid-pair").digest());
+
+    await (session as unknown as SessionInternals).handleMessagesUpsert({
+      type: "notify",
+      messages: [
+        {
+          key: {
+            remoteJid: GROUP,
+            fromMe: false,
+            id: "wa-lid-vote",
+            participant: voterPn,
+            participantAlt: voterLid,
+          },
+          message: {
+            pollUpdateMessage: {
+              pollCreationMessageKey: {
+                remoteJid: GROUP,
+                fromMe: false,
+                id: POLL_ID,
+                participant: CREATOR,
+              },
+              vote: encryptPollBallot({
+                optionTexts: ["Sushi"],
+                pollMessageId: POLL_ID,
+                pollCreatorJid: creatorLid,
+                voterJid: voterLid,
+                messageSecret: secret,
+              }),
+            },
+            // The bridge's own secret is different, so this only opens with
+            // the secret repeated on the ballot.
+            messageContextInfo: { messageSecret: secret },
+          },
+          messageTimestamp: 1_700_000_300,
+        },
+      ],
+    });
+
+    // `getKeyAuthor` prefers the LID alternate, so that is the ballot owner.
+    expect(state.ballots.get(voterLid)).toEqual(["opt-2"]);
+    expect(state.encKey).toEqual(secret);
+  });
+
+  it("votes on a persisted poll after a restart", async () => {
+    let stored: unknown = null;
+    const persistentServer: ServerClient = {
+      ...server,
+      getCreds: async () => stored,
+      saveCreds: async (_baseUrl, _userId, creds) => {
+        stored = creds;
+      },
+    };
+    const secret = new Uint8Array(createHash("sha256").update("restart").digest());
+
+    const first = makeSession(persistentServer);
+    const firstInternals = first.session as unknown as SessionInternals;
+    await firstInternals.ensureAuthState();
+    firstInternals.sock = fakeSocket();
+    await firstInternals.handleHistory({
+      chats: [],
+      contacts: [],
+      messages: [historyPoll(secret)],
+    });
+    await firstInternals.flushCreds();
+    expect(stored).not.toBeNull();
+
+    // A new session object with the same stored credentials is a restart:
+    // the poll secret and key material must come back from the auth store.
+    const second = makeSession(persistentServer);
+    const secondInternals = second.session as unknown as SessionInternals;
+    await secondInternals.ensureAuthState();
+    expect(secondInternals.polls.has(POLL_ID)).toBe(true);
+
+    const sock = fakeSocket();
+    secondInternals.sock = sock;
+    await second.session.vote({
+      remote_id: GROUP,
+      message_remote_id: POLL_ID,
+      option_ids: ["opt-2"],
+    });
+    expect(sock.calls).toHaveLength(1);
+    expect(
+      decryptPollVote(sock.calls[0]!.message.pollUpdateMessage!.vote!, {
+        pollEncKey: secret,
+        pollCreatorJid: CREATOR,
+        pollMsgId: POLL_ID,
+        voterJid: ME,
+      }).selectedOptions,
+    ).toHaveLength(1);
+  });
+
+  it("evicts the oldest persisted polls to stay under the byte cap", async () => {
+    const { session } = makeSession();
+    const internals = session as unknown as SessionInternals;
+    await internals.ensureAuthState();
+
+    // A poll with hundreds of voters serializes large; the count cap alone
+    // would let the bucket grow past the credentials budget.
+    const ballots = new Map<string, string[]>();
+    for (let i = 0; i < 400; i += 1) {
+      ballots.set(`1555000${i}@s.whatsapp.net`, ["opt-1", "opt-2"]);
+    }
+    const ids: string[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      const messageId = `wa-poll-${i}`;
+      ids.push(messageId);
+      internals.persistPoll({
+        poll: fixturePoll(),
+        messageId,
+        chatId: GROUP,
+        creatorJid: CREATOR,
+        key: {
+          remoteJid: GROUP,
+          fromMe: false,
+          id: messageId,
+          participant: CREATOR,
+        },
+        encKey: new Uint8Array(32),
+        partial: false,
+        createdAtMs: 1_700_000_000_000 + i,
+        ballots,
+      });
+    }
+
+    const bucket = internals.keyStore?.readState("ppipac:poll-state") as
+      | { polls: Record<string, unknown> }
+      | undefined;
+    expect(bucket).toBeDefined();
+    const polls = bucket!.polls;
+    expect(
+      Buffer.byteLength(JSON.stringify({ polls }), "utf8"),
+    ).toBeLessThanOrEqual(POLL_PERSIST_MAX_BYTES);
+    const kept = Object.keys(polls);
+    expect(kept).toContain(ids[ids.length - 1]);
+    expect(kept).not.toContain(ids[0]);
+    expect(kept.length).toBeLessThan(ids.length);
   });
 
   it("marks a history poll without a secret as unknown, never a complete zero", async () => {
