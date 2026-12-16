@@ -7,6 +7,8 @@ import type {
   WhatsAppStatus,
 } from "@ppipac/contracts";
 
+import type { InstagramWebSession } from "./instagram-session";
+
 /* -------------------------------------------------------------------------- */
 /* Beta multi-source contract                                                 */
 /* -------------------------------------------------------------------------- */
@@ -281,7 +283,11 @@ export interface AccountsResponse {
 export interface AccountCreate {
   source: Source;
   display_name: string;
-  credentials: Record<string, string>;
+  /**
+   * Plain credential fields, plus Instagram's nested `web_session` cookie
+   * object when the account was signed in through the in-app browser.
+   */
+  credentials: Record<string, string | InstagramWebSession>;
 }
 
 export interface AccountPatch {

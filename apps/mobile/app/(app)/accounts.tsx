@@ -11,6 +11,10 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { AccountQrSheet } from "@/components/account-qr-sheet";
 import { AddAppsWindow } from "@/components/add-apps-window";
 import { CaptchaSheet, captchaAvailable } from "@/components/captcha-sheet";
+import {
+  InstagramLoginSheet,
+  instagramBrowserAvailable,
+} from "@/components/instagram-login-sheet";
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
 import { useDialog } from "@/components/ui/dialog";
@@ -55,6 +59,12 @@ import {
 } from "@/lib/beta";
 import { formatPhone } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
+import {
+  instagramAccountCredentials,
+  instagramLoginMessage,
+  instagramSessionError,
+  type InstagramWebSession,
+} from "@/lib/instagram-session";
 import { useRealtime } from "@/lib/realtime";
 import { colors, fonts, radius } from "@/lib/theme";
 import { useKeyboardInset } from "@/lib/use-keyboard";
@@ -114,6 +124,8 @@ export default function AccountsScreen() {
   const [loginError, setLoginError] = useState<string | null>(null);
   /** The captcha browser is open over the login step. */
   const [captchaOpen, setCaptchaOpen] = useState(false);
+  /** Instagram's own sign-in page is open over the form. */
+  const [instagramOpen, setInstagramOpen] = useState(false);
   const [loginPhone, setLoginPhone] = useState("");
   /** A QR sign-in needs an account first; it stays here while the sheet polls. */
   const [qrAccount, setQrAccount] = useState<BridgeAccount | null>(null);
@@ -152,7 +164,17 @@ export default function AccountsScreen() {
     : [];
   // The session field has its own import step; the password form never shows
   // it, so it cannot read as an optional extra next to the password.
-  const formFields = loginFormFields(fields);
+  //
+  // Instagram's password path only answers 404 now, so the browser is the
+  // only personal sign-in: the password field would be a dead end.
+  const formFields = loginFormFields(fields).filter(
+    (field) =>
+      !(
+        selected === "instagram" &&
+        activeMode === "user" &&
+        field.name === "password"
+      ),
+  );
   const requiredFields = formFields.filter((field) => field.required);
   const optionalFields = formFields.filter((field) => !field.required);
 
@@ -164,6 +186,7 @@ export default function AccountsScreen() {
     setLoginBusy(false);
     setLoginError(null);
     setCaptchaOpen(false);
+    setInstagramOpen(false);
     setLoginPhone("");
   }
 
@@ -377,6 +400,63 @@ export default function AccountsScreen() {
     refetch();
   }
 
+  /**
+   * Open Instagram's own page. The username is the one thing the server still
+   * needs from the form, because a cookie jar has no readable handle in it.
+   */
+  function openInstagramLogin() {
+    if (!instagramBrowserAvailable) {
+      setError(
+        "This app build cannot open Instagram's sign-in yet. Update the app.",
+      );
+      return;
+    }
+    if (!(credentials.username ?? "").trim()) {
+      setError("Instagram username required.");
+      return;
+    }
+    setError(null);
+    setInstagramOpen(true);
+  }
+
+  /**
+   * The browser produced a web session: create the account with the cookies
+   * instead of a password, then run the same login step. The cookies stay in
+   * this request; the bridge replaces them with a serialized session.
+   */
+  async function connectWithInstagramSession(session: InstagramWebSession) {
+    if (!selectedInfo) return;
+    const username = (credentials.username ?? "").trim();
+    if (!username) {
+      setError("Instagram username required.");
+      return;
+    }
+    setFormBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const account = await api.createAccount({
+        source: "instagram",
+        display_name: selectedInfo.label,
+        credentials: instagramAccountCredentials(username, session),
+      });
+      upsertAccountCache(account);
+      // The cookies are dropped once they are in the request; the login step
+      // keeps its own state.
+      setCredentials({});
+      // The login step is what turns the cookies into a real session, so it
+      // runs for every answer the server gives (a refusal is shown there).
+      setLoginAccount(account);
+      setLoginPhone("");
+      refetch();
+      await beginLogin(account);
+    } catch (cause) {
+      setError(instagramSessionError(cause) ?? describeError(cause));
+    } finally {
+      setFormBusy(false);
+    }
+  }
+
   function cancelQrLogin() {
     const pending = qrAccount;
     const reconnecting = qrReconnect;
@@ -414,7 +494,13 @@ export default function AccountsScreen() {
         return;
       }
       if (next.phase === "error") {
-        setLoginError(result.detail ?? t("connections.login.failed"));
+        // Instagram's bridge says whether the cookies expired or were signed
+        // out; keep that sentence instead of a generic failure.
+        const instagram =
+          account.source === "instagram" ? instagramLoginMessage(result) : null;
+        setLoginError(
+          instagram ?? result.detail ?? t("connections.login.failed"),
+        );
       }
     } catch (cause) {
       setLoginError(describeError(cause));
@@ -773,6 +859,14 @@ export default function AccountsScreen() {
           <Reveal delay={fieldDelay(0)} distance={4}>
             <AppText variant="micro">{sourceMeta(selected).limit}</AppText>
           </Reveal>
+          {selected === "instagram" && activeMode === "user" ? (
+            <Reveal delay={fieldDelay(0)} distance={4}>
+              <AppText variant="micro">
+                Sign in on Instagram's own page in the app; ppipac never sees
+                your password.
+              </AppText>
+            </Reveal>
+          ) : null}
 
           {requiredFields.length > 0 ? (
             <View style={styles.fieldGroup}>
@@ -870,16 +964,29 @@ export default function AccountsScreen() {
     selected &&
     selectedInfo &&
     !loginAccount ? (
-      <Button
-        variant="signal"
-        onPress={() => void connect()}
-        loading={formBusy}
-        disabled={!supported}
-      >
-        <AppText variant="button" color={colors.accentInk}>
-          {t("connections.login.continue")}
-        </AppText>
-      </Button>
+      selected === "instagram" && activeMode === "user" ? (
+        <Button
+          variant="signal"
+          onPress={openInstagramLogin}
+          loading={formBusy}
+          disabled={!supported}
+        >
+          <AppText variant="button" color={colors.accentInk}>
+            Sign in with Instagram
+          </AppText>
+        </Button>
+      ) : (
+        <Button
+          variant="signal"
+          onPress={() => void connect()}
+          loading={formBusy}
+          disabled={!supported}
+        >
+          <AppText variant="button" color={colors.accentInk}>
+            {t("connections.login.continue")}
+          </AppText>
+        </Button>
+      )
     ) : null;
 
   return (
@@ -1017,6 +1124,15 @@ export default function AccountsScreen() {
         challenge={captchaOpen ? (login.captcha ?? null) : null}
         onToken={(token) => void submitCaptcha(token)}
         onCancel={() => setCaptchaOpen(false)}
+      />
+
+      <InstagramLoginSheet
+        visible={instagramOpen}
+        onCancel={() => setInstagramOpen(false)}
+        onDone={(session) => {
+          setInstagramOpen(false);
+          void connectWithInstagramSession(session);
+        }}
       />
     </Screen>
   );
