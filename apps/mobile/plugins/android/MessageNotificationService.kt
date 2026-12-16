@@ -8,19 +8,19 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.Parcel
 import android.os.Process
-import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
-import androidx.core.graphics.drawable.IconCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import expo.modules.notifications.notifications.model.NotificationAction
@@ -34,15 +34,14 @@ import expo.modules.notifications.notifications.model.Notification as ExpoNotifi
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Date
+import org.json.JSONArray
 import org.json.JSONObject
 
 private const val TAG = "ppipac-push"
 
 /** Versioned because a channel's sound cannot be changed after creation. */
-private const val CHANNEL_ID = "messages-v2"
+private const val CHANNEL_ID = "messages-v3"
 
-/** `res/raw/blub`, copied by `plugins/with-message-notifications.js`. */
-private const val SOUND_NAME = "blub"
 private const val IMAGE_TIMEOUT_MS = 3000
 private const val MAX_IMAGE_EDGE = 512
 private const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
@@ -55,6 +54,7 @@ private const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
 private const val ACTION_REPLY = "ppipac-reply"
 private const val ACTION_MARK_READ = "ppipac-mark-read"
 private const val ACTION_MUTE = "ppipac-mute"
+private const val ACTION_MARK_ALL_READ = "ppipac-mark-all-read"
 
 /**
  * expo-notifications reads inline reply text from exactly this key
@@ -76,24 +76,36 @@ private const val SUMMARY_ID = 0x5050
 private const val CHILD_ID = 0
 
 private const val PREFS = "ppipac.notifications"
-private const val LINE_PREFIX = "line."
+private const val THREAD_PREFIX = "thread."
 private const val LINE_TTL_MS = 2 * 60 * 60 * 1000L
+
+/** How many messages one conversation keeps in its expanded notification. */
+private const val MAX_HISTORY = 5
 private const val MAX_SUMMARY_LINES = 5
+
 private const val EXTRA_CHAT_ID = "chat_id"
+private const val EXTRA_TAG = "notification_tag"
+private const val EXTRA_ID = "notification_id"
+private const val EXTRA_ACTION_ID = "notification_action"
+private const val EXTRA_CANCEL_GROUP = "cancel_group"
+private const val EXTRA_NOTIFICATION_BYTES = "notification_bytes"
+
+/** One message line kept per conversation. */
+private data class ThreadLine(val at: Long, val sender: String, val text: String)
+
+/** A conversation's recent messages, newest last. */
+private data class Thread(val title: String, val lines: List<ThreadLine>)
 
 /**
  * Builds message banners in the shade.
  *
  * The server sends data-only messages, so nothing is drawn by the Firebase SDK
- * before we get here. The banner is a `MessagingStyle` conversation: the
- * conversation photo is the large icon, the conversation name is the title and
- * every message keeps its own timestamp. In a group the conversation icon is
- * the group's, never the sender's face. Reply / Mark as Read / Mute are
- * expo-notifications response intents, so their result reaches the JS listener
- * that already handles taps (reply text included).
- *
- * The tap plumbing is expo-notifications' own response intent, so the JS side
- * keeps receiving `/chat/[id]` taps through the listener it already has.
+ * before we get here. Each conversation is a `MessagingStyle` notification with
+ * its last [MAX_HISTORY] messages, grouped under one inbox summary, like any
+ * messaging app. Reply / Mark as Read / Mute are broadcast intents to
+ * [NotificationActionReceiver]: the receiver cancels the banner first (that is
+ * what ends the system's reply spinner) and then hands the action to the JS
+ * listener that already handles taps.
  */
 class MessageNotificationService : FirebaseMessagingService() {
   override fun onMessageReceived(message: RemoteMessage) {
@@ -107,27 +119,29 @@ class MessageNotificationService : FirebaseMessagingService() {
 
     // While the app is on screen the in-app notice already announced this
     // message; a second banner over the conversation would just be noise.
-    if (isAppForeground()) return
+    if (isAppForeground(this)) return
 
     val chatId = data["chat_id"]
     val senderName = data["sender_name"]?.trim().orEmpty()
-    val senderId = data["sender_id"]
     val text = data["text"]?.trim().orEmpty().ifEmpty { body }
     val timestamp = data["timestamp"]?.toLongOrNull() ?: System.currentTimeMillis()
-    val isGroup = data["is_group"] == "true"
 
-    val chatAvatar = data["avatar"]?.let(::fetchBitmap)
-    val senderAvatar = data["sender_avatar"]?.let(::fetchBitmap)
-    // A group shows the group's icon; only a 1:1 prefers the sender's face.
-    val avatar = conversationAvatar(isGroup, chatAvatar, senderAvatar)
-    val personIcon = senderIcon(isGroup, chatAvatar, senderAvatar)
+    // Prefer the sender's face; a direct chat's conversation photo is often
+    // the same person anyway, and groups still get a picture.
+    val avatar = data["sender_avatar"]?.let(::fetchBitmap)
+      ?: data["avatar"]?.let(::fetchBitmap)
     val picture = data["picture"]?.let(::fetchBitmap)
 
     val expo = expoNotification(message, chatId)
+    val conversationTitle = title.ifEmpty { senderName.ifEmpty { "ppipac" } }
+    val thread = chatId?.let {
+      appendThreadLine(this, it, conversationTitle, senderName.ifEmpty { conversationTitle }, text, timestamp)
+    }
+
     val builder = NotificationCompat.Builder(this, ensureChannel(this))
       .setSmallIcon(applicationInfo.icon)
-      .setContentTitle(title.ifEmpty { "ppipac" })
-      .setContentText(body)
+      .setContentTitle(conversationTitle)
+      .setContentText(text)
       .setWhen(timestamp)
       .setShowWhen(true)
       .setAutoCancel(true)
@@ -141,28 +155,21 @@ class MessageNotificationService : FirebaseMessagingService() {
       builder.setLargeIcon(avatar)
     }
 
-    if (senderName.isNotEmpty()) {
-      val person = Person.Builder()
-        .setName(senderName)
-        .setKey(senderId ?: senderName)
-        .apply { if (personIcon != null) setIcon(IconCompat.createWithBitmap(personIcon)) }
-        .build()
+    if (thread != null) {
       val style = NotificationCompat.MessagingStyle(
         Person.Builder().setName("You").setKey("me").build(),
-      )
-        .addMessage(text, timestamp, person)
-      // In a 1:1 the conversation title is the sender's own name; printing it
-      // above the bubble would just repeat it. Groups keep their name.
-      if (title.isNotEmpty() && !title.equals(senderName, ignoreCase = true)) {
-        style.setConversationTitle(title)
+      ).setConversationTitle(conversationTitle)
+      for (line in thread.lines) {
+        val person = Person.Builder().setName(line.sender).setKey(line.sender).build()
+        style.addMessage(line.text, line.at, person)
       }
       builder.setStyle(style)
     } else if (picture != null) {
-      // No sender information (an old server or a silent payload): keep the
-      // promoted attachment picture instead of an empty conversation header.
+      // No conversation (an old server or a silent payload): keep the promoted
+      // attachment picture instead of an empty conversation header.
       builder.setStyle(NotificationCompat.BigPictureStyle().bigPicture(picture))
     } else {
-      builder.setStyle(NotificationCompat.BigTextStyle().bigText(body))
+      builder.setStyle(NotificationCompat.BigTextStyle().bigText(text))
     }
 
     if (expo != null) {
@@ -171,9 +178,9 @@ class MessageNotificationService : FirebaseMessagingService() {
         NotificationAction(NotificationResponse.DEFAULT_ACTION_IDENTIFIER, null, true),
       )?.let(builder::setContentIntent)
       if (chatId != null) {
-        replyAction(expo)?.let(builder::addAction)
-        buttonAction(expo, ACTION_MARK_READ, "Mark as Read")?.let(builder::addAction)
-        buttonAction(expo, ACTION_MUTE, "Mute")?.let(builder::addAction)
+        replyAction(this, expo, chatId)?.let(builder::addAction)
+        actionButton(this, expo, chatId, ACTION_MARK_READ, "Mark as Read")?.let(builder::addAction)
+        actionButton(this, expo, chatId, ACTION_MUTE, "Mute")?.let(builder::addAction)
       }
     }
 
@@ -182,7 +189,7 @@ class MessageNotificationService : FirebaseMessagingService() {
     }
 
     // One tag per chat: a new message replaces the banner for that
-    // conversation instead of stacking, and the grouping chevron still works.
+    // conversation instead of stacking, and the history inside it grows.
     val tag = chatId ?: message.messageId
     try {
       NotificationManagerCompat.from(this).notify(tag, CHILD_ID, builder.build())
@@ -191,10 +198,7 @@ class MessageNotificationService : FirebaseMessagingService() {
       Log.w(TAG, "could not post the banner", error)
       return
     }
-    if (chatId != null) {
-      rememberLine(this, chatId, title.ifEmpty { senderName.ifEmpty { "ppipac" } }, text)
-      updateSummary(this)
-    }
+    updateSummary(this, expo)
   }
 
   /**
@@ -218,6 +222,7 @@ class MessageNotificationService : FirebaseMessagingService() {
     null
   }
 
+  /** The default tap: expo's own response intent, as before. */
   private fun responseIntent(
     notification: ExpoNotification,
     action: NotificationAction,
@@ -229,38 +234,39 @@ class MessageNotificationService : FirebaseMessagingService() {
   }
 
   /** Inline reply: the system collects the text into [USER_TEXT_KEY]. */
-  private fun replyAction(notification: ExpoNotification): NotificationCompat.Action? {
-    val intent = responseIntent(
-      notification,
-      TextInputNotificationAction(ACTION_REPLY, "Reply", true, "Message"),
-    ) ?: return null
+  private fun replyAction(
+    context: Context,
+    notification: ExpoNotification,
+    chatId: String,
+  ): NotificationCompat.Action? {
+    val pending = actionPendingIntent(context, notification, chatId, ACTION_REPLY, mutable = true)
+      ?: return null
     val remoteInput = RemoteInput.Builder(USER_TEXT_KEY).setLabel("Reply").build()
-    return NotificationCompat.Action.Builder(applicationInfo.icon, "Reply", intent)
+    return NotificationCompat.Action.Builder(context.applicationInfo.icon, "Reply", pending)
       .addRemoteInput(remoteInput)
       .setAllowGeneratedReplies(true)
       .build()
   }
 
-  /**
-   * A plain button. `opensAppToForeground` is true: the work needs the vault
-   * and the API, so the honest fallback is to open the app with the action
-   * (JS then marks read / mutes), rather than pretend it happened in the
-   * background.
-   */
-  private fun buttonAction(
+  private fun actionButton(
+    context: Context,
     notification: ExpoNotification,
+    chatId: String,
     identifier: String,
     label: String,
   ): NotificationCompat.Action? {
-    val intent = responseIntent(notification, NotificationAction(identifier, label, true))
-      ?: return null
-    return NotificationCompat.Action.Builder(applicationInfo.icon, label, intent).build()
+    val pending = actionPendingIntent(context, notification, chatId, identifier) ?: return null
+    return NotificationCompat.Action.Builder(context.applicationInfo.icon, label, pending).build()
   }
 
   private fun deleteIntent(chatId: String): PendingIntent = PendingIntent.getBroadcast(
     this,
     chatId.hashCode(),
-    Intent(this, NotificationDeleteReceiver::class.java).putExtra(EXTRA_CHAT_ID, chatId),
+    Intent(this, NotificationDeleteReceiver::class.java).apply {
+      // The data URI keeps two chats with colliding hash codes apart.
+      data = Uri.parse("ppipac://notification/$chatId/delete")
+      putExtra(EXTRA_CHAT_ID, chatId)
+    },
     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
   )
 
@@ -296,14 +302,44 @@ class MessageNotificationService : FirebaseMessagingService() {
     val options = BitmapFactory.Options().apply { inSampleSize = sample }
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
   }
+}
 
-  private fun isAppForeground(): Boolean {
-    val manager = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
-    val pid = Process.myPid()
-    return manager.runningAppProcesses?.any { process ->
-      process.pid == pid &&
-        process.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
-    } == true
+/**
+ * Runs a banner button. Cancelling the notification here - not in JS - is what
+ * stops the system's reply spinner even when the app is locked, killed or the
+ * JS handler never runs. The action is then forwarded to expo's response
+ * listener so `push-bridge` can send, draft, mark read or mute.
+ */
+class NotificationActionReceiver : BroadcastReceiver() {
+  override fun onReceive(context: Context, intent: Intent) {
+    val actionId = intent.getStringExtra(EXTRA_ACTION_ID) ?: return
+    val tag = intent.getStringExtra(EXTRA_TAG)
+    val id = intent.getIntExtra(EXTRA_ID, CHILD_ID)
+    val chatId = intent.getStringExtra(EXTRA_CHAT_ID)
+    val manager = NotificationManagerCompat.from(context)
+
+    if (intent.getBooleanExtra(EXTRA_CANCEL_GROUP, false)) {
+      // "Mark all as read" is about the whole stack, not just the summary.
+      manager.activeNotifications
+        .filter { it.notification.group == GROUP_KEY }
+        .forEach { manager.cancel(it.tag, it.id) }
+      clearThreads(context)
+    } else if (tag != null) {
+      manager.cancel(tag, id)
+    }
+    if (chatId != null) removeThread(context, chatId)
+    updateSummary(context)
+
+    // The user dealt with this banner; give the reply back to the app.
+    val notification = unmarshalNotification(intent.getByteArrayExtra(EXTRA_NOTIFICATION_BYTES))
+    val text = RemoteInput.getResultsFromIntent(intent)
+      ?.getCharSequence(USER_TEXT_KEY)
+      ?.toString()
+    if (notification != null) {
+      forward(context, notification, actionId, text)
+    } else {
+      openApp(context)
+    }
   }
 }
 
@@ -314,33 +350,16 @@ class MessageNotificationService : FirebaseMessagingService() {
 class NotificationDeleteReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     val chatId = intent.getStringExtra(EXTRA_CHAT_ID) ?: return
-    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-      .edit()
-      .remove(LINE_PREFIX + chatId)
-      .apply()
+    removeThread(context, chatId)
     updateSummary(context)
   }
 }
 
 /**
- * The conversation icon (left of the banner). In a group it is always the
- * chat's own photo -- never a member's face -- and in a 1:1 the sender is the
- * conversation, so the sender photo wins with the chat photo as fallback.
- */
-internal fun conversationAvatar(isGroup: Boolean, chat: Bitmap?, sender: Bitmap?): Bitmap? =
-  if (isGroup) chat else sender ?: chat
-
-/**
- * The face next to one message bubble. A group already shows its own icon as
- * the conversation icon, so a bubble keeps only the sender's name; a 1:1
- * repeats the sender photo shown on the left.
- */
-internal fun senderIcon(isGroup: Boolean, chat: Bitmap?, sender: Bitmap?): Bitmap? =
-  if (isGroup) null else sender ?: chat
-
-/**
- * Create the message channel once. A missing `res/raw/blub` (the plugin could
- * not copy it) falls back to the system default sound instead of crashing.
+ * Create the message channel once. It keeps the default notification sound:
+ * a channel's sound is fixed at creation, so the custom `blub` channel is
+ * retired in favour of a new id instead of trying to change it. (`setSound`
+ * with null would make the channel silent - the default is what we want.)
  */
 private fun ensureChannel(context: Context): String {
   if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return CHANNEL_ID
@@ -351,13 +370,6 @@ private fun ensureChannel(context: Context): String {
     NotificationManager.IMPORTANCE_HIGH,
   ).apply {
     description = "New messages in ppipac conversations"
-    setSound(
-      soundUri(context),
-      AudioAttributes.Builder()
-        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-        .build(),
-    )
     enableVibration(true)
     vibrationPattern = longArrayOf(0, 180, 120, 180)
     enableLights(true)
@@ -367,70 +379,153 @@ private fun ensureChannel(context: Context): String {
   return CHANNEL_ID
 }
 
-private fun soundUri(context: Context): Uri {
-  val resource = context.resources.getIdentifier(SOUND_NAME, "raw", context.packageName)
-  return if (resource != 0) {
-    Uri.parse("android.resource://${context.packageName}/$resource")
-  } else {
-    Settings.System.DEFAULT_NOTIFICATION_URI
-  }
-}
+/* ------------------------------------------------------------ conversations */
 
-/** Remember the newest line per conversation for the collapsed summary. */
-private fun rememberLine(context: Context, chatId: String, title: String, text: String) {
+/**
+ * Add one message to a chat's history, keeping the newest [MAX_HISTORY]. The
+ * history lives in shared preferences so it survives the service being
+ * recreated between two messages.
+ */
+private fun appendThreadLine(
+  context: Context,
+  chatId: String,
+  title: String,
+  sender: String,
+  text: String,
+  at: Long,
+): Thread {
+  val existing = readThreads(context)[chatId]
+  val lines = ((existing?.lines ?: emptyList()) + ThreadLine(at, sender, text))
+    .takeLast(MAX_HISTORY)
+  val thread = Thread(title, lines)
   val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-  val now = System.currentTimeMillis()
   val editor = prefs.edit()
-  for ((key, value) in prefs.all) {
-    if (key.startsWith(LINE_PREFIX) && lineAge(value) > LINE_TTL_MS) editor.remove(key)
-  }
-  val line = JSONObject().put("at", now).put("title", title).put("text", text)
-  editor.putString(LINE_PREFIX + chatId, line.toString()).apply()
+  editor.putString(THREAD_PREFIX + chatId, encodeThread(thread))
+  pruneThreads(prefs, editor, THREAD_PREFIX + chatId)
+  editor.apply()
+  return thread
 }
 
-private fun lineAge(value: Any?): Long {
-  return try {
-    System.currentTimeMillis() - JSONObject(value as String).optLong("at")
-  } catch (error: Exception) {
-    Long.MAX_VALUE
+private fun removeThread(context: Context, chatId: String) {
+  context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    .edit()
+    .remove(THREAD_PREFIX + chatId)
+    .apply()
+}
+
+private fun clearThreads(context: Context) {
+  val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+  val editor = prefs.edit()
+  for (key in prefs.all.keys) {
+    if (key.startsWith(THREAD_PREFIX)) editor.remove(key)
+  }
+  editor.apply()
+}
+
+/** Every live conversation, oldest first. Expired lines are skipped. */
+private fun readThreads(context: Context): LinkedHashMap<String, Thread> {
+  val now = System.currentTimeMillis()
+  val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+  val threads = LinkedHashMap<String, Thread>()
+  for ((key, value) in prefs.all) {
+    if (!key.startsWith(THREAD_PREFIX)) continue
+    try {
+      val objectValue = JSONObject(value as String)
+      val array = objectValue.optJSONArray("lines") ?: continue
+      val lines = ArrayList<ThreadLine>()
+      for (index in 0 until array.length()) {
+        val line = array.optJSONObject(index) ?: continue
+        val at = line.optLong("at")
+        if (now - at > LINE_TTL_MS) continue
+        lines.add(ThreadLine(at, line.optString("sender"), line.optString("text")))
+      }
+      if (lines.isEmpty()) continue
+      threads[key.removePrefix(THREAD_PREFIX)] = Thread(objectValue.optString("title"), lines)
+    } catch (error: Exception) {
+      Log.w(TAG, "dropping a broken notification thread", error)
+    }
+  }
+  return threads
+}
+
+private fun encodeThread(thread: Thread): String {
+  val array = JSONArray()
+  for (line in thread.lines) {
+    array.put(
+      JSONObject()
+        .put("at", line.at)
+        .put("sender", line.sender)
+        .put("text", line.text),
+    )
+  }
+  return JSONObject().put("title", thread.title).put("lines", array).toString()
+}
+
+/** Drop conversations whose newest line is older than [LINE_TTL_MS]. */
+private fun pruneThreads(
+  prefs: SharedPreferences,
+  editor: SharedPreferences.Editor,
+  keepKey: String,
+) {
+  val now = System.currentTimeMillis()
+  for ((key, value) in prefs.all) {
+    if (!key.startsWith(THREAD_PREFIX) || key == keepKey) continue
+    val newest = try {
+      val array = JSONObject(value as String).optJSONArray("lines")
+      if (array == null || array.length() == 0) {
+        0L
+      } else {
+        array.optJSONObject(array.length() - 1)?.optLong("at") ?: 0L
+      }
+    } catch (error: Exception) {
+      0L
+    }
+    if (now - newest > LINE_TTL_MS) editor.remove(key)
   }
 }
 
 /** The summary row of the group: one line per conversation, newest first. */
-private fun updateSummary(context: Context) {
-  val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-  val lines = prefs.all
-    .filterKeys { it.startsWith(LINE_PREFIX) }
-    .mapNotNull { (_, value) ->
-      try {
-        val line = JSONObject(value as String)
-        if (System.currentTimeMillis() - line.optLong("at") > LINE_TTL_MS) return@mapNotNull null
-        line.optLong("at") to "${line.optString("title")}: ${line.optString("text")}"
-      } catch (error: Exception) {
-        null
-      }
-    }
-    .sortedByDescending { it.first }
-    .take(MAX_SUMMARY_LINES)
-    .map { it.second }
+private fun updateSummary(context: Context, expo: ExpoNotification? = null) {
+  val threads = readThreads(context)
+    .values
+    .filter { it.lines.isNotEmpty() }
+    .sortedByDescending { it.lines.last().at }
 
   val manager = NotificationManagerCompat.from(context)
-  if (lines.isEmpty()) {
+  if (threads.isEmpty()) {
     manager.cancel(SUMMARY_TAG, SUMMARY_ID)
     return
   }
+
   val inbox = NotificationCompat.InboxStyle().setBigContentTitle("ppipac")
-  lines.forEach(inbox::addLine)
+  threads.take(MAX_SUMMARY_LINES).forEach { thread ->
+    inbox.addLine("${thread.title}: ${thread.lines.last().text}")
+  }
+
   val builder = NotificationCompat.Builder(context, ensureChannel(context))
     .setSmallIcon(context.applicationInfo.icon)
     .setContentTitle("ppipac")
-    .setContentText(lines.first())
+    .setContentText(threads.first().lines.last().text)
     .setStyle(inbox)
     .setGroup(GROUP_KEY)
     .setGroupSummary(true)
     .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
     .setAutoCancel(true)
   summaryIntent(context)?.let(builder::setContentIntent)
+  // Reply and Mute need one conversation; the summary can still clear them all.
+  // It is only offered while a recent child notification is known, because the
+  // response has to travel through expo's notification model.
+  if (expo != null) {
+    pendingAction(context, expo, null, ACTION_MARK_ALL_READ, mutable = false, cancelGroup = true)
+      ?.let { pending ->
+        builder.addAction(
+          context.applicationInfo.icon,
+          "Mark all as Read",
+          pending,
+        )
+      }
+  }
+
   try {
     manager.notify(SUMMARY_TAG, SUMMARY_ID, builder.build())
   } catch (error: SecurityException) {
@@ -447,4 +542,137 @@ private fun summaryIntent(context: Context): PendingIntent? {
     launch,
     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
   )
+}
+
+/* ------------------------------------------------------------ action plumbing */
+
+/**
+ * A broadcast intent for one banner button. The pending intent carries the
+ * notification as a byte array (custom Parcelables do not survive every
+ * Android version through a PendingIntent), so the receiver can rebuild the
+ * expo response without the UI process.
+ */
+private fun pendingAction(
+  context: Context,
+  notification: ExpoNotification,
+  chatId: String?,
+  actionId: String,
+  mutable: Boolean,
+  cancelGroup: Boolean = false,
+): PendingIntent? {
+  val bytes = marshalNotification(notification) ?: return null
+  val target = chatId ?: SUMMARY_TAG
+  val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+    data = Uri.parse("ppipac://notification/$target/$actionId")
+    putExtra(EXTRA_CHAT_ID, chatId)
+    putExtra(EXTRA_TAG, target)
+    putExtra(EXTRA_ID, if (chatId != null) CHILD_ID else SUMMARY_ID)
+    putExtra(EXTRA_ACTION_ID, actionId)
+    putExtra(EXTRA_CANCEL_GROUP, cancelGroup)
+    putExtra(EXTRA_NOTIFICATION_BYTES, bytes)
+  }
+  var flags = PendingIntent.FLAG_UPDATE_CURRENT
+  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    flags = flags or if (mutable) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE
+  }
+  // Unique request code per conversation and action; the data URI keeps two
+  // chats with the same action apart even if the code collides.
+  return PendingIntent.getBroadcast(context, "$target:$actionId".hashCode(), intent, flags)
+}
+
+private fun actionPendingIntent(
+  context: Context,
+  notification: ExpoNotification,
+  chatId: String,
+  actionId: String,
+  mutable: Boolean = false,
+): PendingIntent? = pendingAction(context, notification, chatId, actionId, mutable)
+
+private fun forward(
+  context: Context,
+  notification: ExpoNotification,
+  actionId: String,
+  text: String?,
+) {
+  val action = if (text != null) {
+    TextInputNotificationAction(actionId, "Reply", false, "Message")
+  } else {
+    NotificationAction(actionId, actionLabel(actionId), false)
+  }
+  val seed = Intent().apply {
+    putExtra(NotificationsService.NOTIFICATION_KEY, notification)
+    putExtra(NotificationsService.NOTIFICATION_ACTION_KEY, action)
+    if (text != null) {
+      val remoteInput = RemoteInput.Builder(USER_TEXT_KEY).build()
+      val results = Bundle().apply { putString(USER_TEXT_KEY, text) }
+      RemoteInput.addResultsToIntent(arrayOf(remoteInput), this, results)
+    }
+  }
+  try {
+    val broadcast = NotificationsService.createNotificationResponseBroadcastIntent(context, seed)
+    val response = NotificationsService.getNotificationResponseFromBroadcastIntent(broadcast)
+    openApp(context, response)
+    context.sendBroadcast(broadcast)
+  } catch (error: Exception) {
+    Log.w(TAG, "could not forward a notification action", error)
+    openApp(context)
+  }
+}
+
+private fun actionLabel(actionId: String): String = when (actionId) {
+  ACTION_REPLY -> "Reply"
+  ACTION_MARK_READ -> "Mark as Read"
+  ACTION_MUTE -> "Mute"
+  ACTION_MARK_ALL_READ -> "Mark all as Read"
+  else -> actionId
+}
+
+/** Bring the app forward so the unlocked session can act on the response. */
+private fun openApp(context: Context, response: NotificationResponse? = null) {
+  if (isAppForeground(context)) return
+  val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
+  launch.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+  if (response != null) NotificationsService.setNotificationResponseToIntent(launch, response)
+  try {
+    context.startActivity(launch)
+  } catch (error: Exception) {
+    // The response is still queued inside expo; the next app start sees it.
+    Log.w(TAG, "could not bring the app forward", error)
+  }
+}
+
+private fun marshalNotification(notification: ExpoNotification): ByteArray? = try {
+  val parcel = Parcel.obtain()
+  notification.writeToParcel(parcel, 0)
+  val bytes = parcel.marshall()
+  parcel.recycle()
+  bytes
+} catch (error: Exception) {
+  Log.w(TAG, "could not marshal the notification for an action", error)
+  null
+}
+
+private fun unmarshalNotification(bytes: ByteArray?): ExpoNotification? {
+  if (bytes == null) return null
+  return try {
+    val parcel = Parcel.obtain()
+    parcel.unmarshall(bytes, 0, bytes.size)
+    parcel.setDataPosition(0)
+    val notification = ExpoNotification.CREATOR.createFromParcel(parcel)
+    parcel.recycle()
+    notification
+  } catch (error: Exception) {
+    Log.w(TAG, "could not restore the notification for an action", error)
+    null
+  }
+}
+
+/** The app is on screen, so a banner (or a foreground launch) is not needed. */
+private fun isAppForeground(context: Context): Boolean {
+  val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+  val pid = Process.myPid()
+  return manager.runningAppProcesses?.any { process ->
+    process.pid == pid &&
+      process.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+  } == true
 }

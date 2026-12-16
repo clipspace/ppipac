@@ -4,13 +4,12 @@
 // expanded picture), so the chat photo and the attachment cannot both be
 // declarative. This plugin prebuilds everything the native builder needs:
 //
-//   * `res/raw/blub.mp3` for the message channel sound,
-//   * `dev/ppipac/mobile/push/MessageNotificationService.kt`, and
+//   * `dev/ppipac/mobile/push/MessageNotificationService.kt` and its two
+//     receivers, and
 //   * a manifest that gives that service the MESSAGING_EVENT intent filter
 //     instead of expo-notifications' service.
 //
-// It is idempotent: prebuild can run as often as needed, and a missing sound
-// file only removes the stale copy (the channel then uses the default sound).
+// It is idempotent: prebuild can run as often as needed.
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -22,6 +21,7 @@ const {
 
 const SERVICE = "dev.ppipac.mobile.push.MessageNotificationService";
 const RECEIVER = "dev.ppipac.mobile.push.NotificationDeleteReceiver";
+const ACTION_RECEIVER = "dev.ppipac.mobile.push.NotificationActionReceiver";
 const EXPO_SERVICE = "expo.modules.notifications.service.ExpoFirebaseMessagingService";
 const SOUND = "blub.mp3";
 const MESSAGING_EVENT = "com.google.firebase.MESSAGING_EVENT";
@@ -55,14 +55,9 @@ function withMessageNotifications(config) {
       const root = mod.modRequest.projectRoot;
 
       const rawDir = path.join(root, "android", "app", "src", "main", "res", "raw");
-      const sound = path.join(rawDir, SOUND);
-      const source = path.join(root, "assets", "sounds", SOUND);
-      if (fs.existsSync(source)) {
-        fs.mkdirSync(rawDir, { recursive: true });
-        fs.copyFileSync(source, sound);
-      } else {
-        fs.rmSync(sound, { force: true });
-      }
+      // The message channel uses the system notification sound now; remove the
+      // custom one a previous prebuild copied.
+      fs.rmSync(path.join(rawDir, SOUND), { force: true });
 
       const kotlin = fs.readFileSync(
         path.join(__dirname, "android", "MessageNotificationService.kt"),
@@ -123,10 +118,18 @@ function withMessageNotifications(config) {
     // Swiping a banner away must also drop its line from the group summary.
     // The PendingIntent targets this receiver explicitly, so no intent filter.
     const receivers = (application.receiver ?? []).filter(
-      (receiver) => receiver.$?.["android:name"] !== RECEIVER,
+      (receiver) =>
+        receiver.$?.["android:name"] !== RECEIVER &&
+        receiver.$?.["android:name"] !== ACTION_RECEIVER,
     );
     receivers.push({
       $: { "android:name": RECEIVER, "android:exported": "false" },
+    });
+    // Reply / Mark as Read / Mute: the receiver cancels the banner (ending the
+    // system's reply spinner) and forwards the action to expo's response
+    // listener. Explicit broadcast intents, so no intent filter.
+    receivers.push({
+      $: { "android:name": ACTION_RECEIVER, "android:exported": "false" },
     });
     application.receiver = receivers;
     return mod;
