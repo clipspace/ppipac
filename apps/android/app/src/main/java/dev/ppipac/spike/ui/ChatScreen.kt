@@ -72,6 +72,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
@@ -90,6 +91,7 @@ import dev.ppipac.spike.data.Message
 import dev.ppipac.spike.data.Realtime
 import dev.ppipac.spike.data.dayKey
 import dev.ppipac.spike.data.dayLabel
+import dev.ppipac.spike.data.emojiOnlyBackground
 import dev.ppipac.spike.data.formatBytes
 import dev.ppipac.spike.data.formatDuration
 import dev.ppipac.spike.data.isOfflineNotice
@@ -599,6 +601,12 @@ private fun Bubble(
     // (`meta.everyBubble` is false), and a failed send always keeps its row.
     val showMeta = lastOfGroup || message.status == "failed" || message.failed
     val body = message.text ?: if (message.deleted) "Message deleted" else null
+    // `bareEmoji` in message-row.tsx: an emoji-only message keeps its box,
+    // padding and radius but drops the fill, so it sits on the wall. The
+    // preference behind it is row 34 and defaults to on.
+    val bareEmoji = message.media == null &&
+        !message.deleted &&
+        !emojiOnlyBackground(message.text, enabled = true)
     // The time can only hug the text when the text is the last thing in the
     // bubble: media, a tombstone or a failed row needs the row below it.
     val timeCanHug = body != null &&
@@ -647,7 +655,11 @@ private fun Bubble(
         horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start,
     ) {
         Surface(
-            color = if (outgoing) Ppipac.bubbleOut else Ppipac.bubbleIn,
+            color = when {
+                bareEmoji -> Color.Transparent
+                outgoing -> Ppipac.bubbleOut
+                else -> Ppipac.bubbleIn
+            },
             shape = shape,
             modifier = Modifier.widthIn(max = 296.dp),
         ) {
