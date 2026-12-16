@@ -280,6 +280,7 @@ export const cs: Record<TranslationKey, string> = {
   "prefs.group.system": "Systém",
 
   "prefs.privacy.read_receipts": "Potvrzení o přečtení",
+  "prefs.privacy.whatsapp_read_receipts": "Posílat potvrzení o přečtení do WhatsAppu",
   "prefs.privacy.typing_indicators": "Indikátor psaní",
   "prefs.privacy.incognito": "Režim inkognito",
   "prefs.archive.keep_deleted": "Zachovat smazané zprávy",

@@ -288,6 +288,7 @@ export const en = {
   "prefs.group.system": "System",
 
   "prefs.privacy.read_receipts": "Read receipts",
+  "prefs.privacy.whatsapp_read_receipts": "Send read receipts to WhatsApp",
   "prefs.privacy.typing_indicators": "Typing indicators",
   "prefs.privacy.incognito": "Incognito mode",
   "prefs.archive.keep_deleted": "Keep deleted messages",

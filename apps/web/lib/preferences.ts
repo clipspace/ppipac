@@ -32,6 +32,7 @@ export const PREFERENCE_GROUPS: readonly PreferenceGroup[] = [
     id: "privacy",
     keys: [
       "privacy.read_receipts",
+      "privacy.whatsapp_read_receipts",
       "privacy.typing_indicators",
       "privacy.incognito",
     ],
@@ -92,6 +93,7 @@ export const AUTO_LOCK_STEP_MINUTES = 5;
 /** Toggles that have no meaning while privacy.incognito is on. */
 const INCOGNITO_GATED_KEYS: readonly PreferenceKey[] = [
   "privacy.read_receipts",
+  "privacy.whatsapp_read_receipts",
   "privacy.typing_indicators",
 ];
 

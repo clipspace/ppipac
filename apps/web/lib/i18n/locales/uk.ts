@@ -287,6 +287,7 @@ export const uk: Record<TranslationKey, string> = {
   "prefs.group.system": "Система",
 
   "prefs.privacy.read_receipts": "Підтвердження прочитання",
+  "prefs.privacy.whatsapp_read_receipts": "Надсилати звіти про прочитання у WhatsApp",
   "prefs.privacy.typing_indicators": "Індикатори набору",
   "prefs.privacy.incognito": "Режим інкогніто",
   "prefs.archive.keep_deleted": "Зберігати видалені повідомлення",
