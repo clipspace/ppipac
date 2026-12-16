@@ -7,6 +7,7 @@ import {
   instagramHostAllowed,
   instagramLoginMessage,
   instagramOriginWhitelist,
+  instagramSessionAvailable,
   instagramSessionError,
   readInstagramSession,
 } from "./instagram-session";
@@ -119,6 +120,38 @@ describe("Instagram cookie reader", () => {
     const text = JSON.stringify(result);
     expect(text).not.toContain("secret");
     expect(text).toContain("ds_user_id");
+  });
+});
+
+describe("Instagram session availability", () => {
+  it("is true only when the handoff could succeed", () => {
+    expect(
+      instagramSessionAvailable({
+        sessionid: "sid",
+        ds_user_id: "42",
+        csrftoken: "csrf",
+      }),
+    ).toBe(true);
+    // Same rules as the reader: partial or unusable cookies are not a session.
+    expect(instagramSessionAvailable({ sessionid: "sid" })).toBe(false);
+    expect(
+      instagramSessionAvailable({ sessionid: " ", ds_user_id: "42", csrftoken: "csrf" }),
+    ).toBe(false);
+    expect(instagramSessionAvailable({})).toBe(false);
+    expect(instagramSessionAvailable(undefined)).toBe(false);
+  });
+
+  it("agrees with the reader for every jar", () => {
+    const jars = [
+      null,
+      {},
+      { sessionid: "sid" },
+      { sessionid: "sid", ds_user_id: "42", csrftoken: "csrf" },
+      { sessionid: "a;b", ds_user_id: "42", csrftoken: "csrf" },
+    ];
+    for (const jar of jars) {
+      expect(instagramSessionAvailable(jar)).toBe(readInstagramSession(jar).ok);
+    }
   });
 });
 

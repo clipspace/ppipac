@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentType } from "react";
+import { useEffect, useRef, useState, type ComponentType } from "react";
 import {
   ActivityIndicator,
   Modal,
@@ -19,6 +19,7 @@ import {
   INSTAGRAM_WEB_ORIGIN,
   instagramHostAllowed,
   instagramOriginWhitelist,
+  instagramSessionAvailable,
   readInstagramSession,
   type InstagramWebSession,
 } from "@/lib/instagram-session";
@@ -111,6 +112,10 @@ export function InstagramLoginSheet({
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [reading, setReading] = useState(false);
+  // Whether the browser already has the cookies the handoff needs. The finish
+  // button stays off until it does, so the person is not sent into an error.
+  const [signedIn, setSignedIn] = useState(false);
+  const checking = useRef(false);
 
   // Each opening starts clean; each closing drops the cookies the browser set.
   // The session handed to `onDone` lives only in memory and in one request.
@@ -118,8 +123,28 @@ export function InstagramLoginSheet({
     if (!visible) return;
     setError(null);
     setLoading(true);
+    setSignedIn(false);
     return () => clearBrowserData();
   }, [visible]);
+
+  /**
+   * Read the jar after a navigation and remember whether it holds a session.
+   * One read runs at a time: navigation events come in bursts, and a stale
+   * answer must not overwrite a newer one.
+   */
+  async function checkSession() {
+    if (!CookieManager || checking.current) return;
+    checking.current = true;
+    try {
+      const cookies = await CookieManager.get(INSTAGRAM_WEB_ORIGIN, true);
+      setSignedIn(instagramSessionAvailable(cookies));
+    } catch {
+      // A read can fail mid-navigation. The next navigation retries; the
+      // button simply stays off until one succeeds.
+    } finally {
+      checking.current = false;
+    }
+  }
 
   function cancel() {
     clearBrowserData();
@@ -185,7 +210,11 @@ export function InstagramLoginSheet({
                 instagramHostAllowed(request.url)
               }
               onLoadStart={() => setLoading(true)}
-              onLoadEnd={() => setLoading(false)}
+              onLoadEnd={() => {
+                setLoading(false);
+                void checkSession();
+              }}
+              onNavigationStateChange={() => void checkSession()}
               onError={() => {
                 setLoading(false);
                 setError(
@@ -212,11 +241,21 @@ export function InstagramLoginSheet({
             ) : null}
           </View>
         )}
+        {/*
+          The "Something went wrong" dialog after a failed passkey is
+          Instagram's own page content, not a native alert of ours. Nothing
+          here tries to dismiss it from JS: the page owns that flow, and
+          injecting a handler would fight the site.
+        */}
+        <AppText variant="micro" style={styles.hint}>
+          If Instagram offers a passkey and it fails, tap OK and choose 'Use
+          password' instead.
+        </AppText>
         <Button
           variant="signal"
           onPress={() => void finish()}
           loading={reading}
-          disabled={!Browser}
+          disabled={!Browser || !signedIn}
         >
           <AppText variant="button" color={colors.accentInk}>
             Done - I'm signed in

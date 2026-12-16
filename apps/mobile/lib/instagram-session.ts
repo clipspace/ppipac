@@ -149,6 +149,19 @@ export function readInstagramSession(cookies: unknown): InstagramCookieResult {
 }
 
 /**
+ * Whether the browser already holds a usable session.
+ *
+ * The sheet polls the cookie jar after navigations and enables its finish
+ * button only when this is true, so a person is not sent into the "not signed
+ * in yet" error with an empty jar. It shares the reader's rules: empty,
+ * malformed or separator-carrying cookies count as absent, and no value ever
+ * leaves this function.
+ */
+export function instagramSessionAvailable(cookies: unknown): boolean {
+  return readInstagramSession(cookies).ok;
+}
+
+/**
  * The `credentials` object `POST /accounts` expects for a browser sign-in.
  * The cookie object is nested exactly as the bridge reads it, and lives only
  * in this request body.
