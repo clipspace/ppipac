@@ -106,7 +106,10 @@ if [[ "${CLIP_PAL_AGENT:-1}" != "0" ]]; then
   rotate_log .run/clip-pal-agent.log
   # flock(1) is the single-instance guard; node has no flock binding. The inner
   # shell records node's pid after exec, so the pidfile names the loop itself.
-  nohup flock -n .run/clip-pal-agent.lock sh -c \
+  # -w, not -n: the previous instance can still hold the lock while it finishes
+  # its current message and shuts down, and a non-blocking start used to lose
+  # that race silently.
+  nohup flock -w 20 .run/clip-pal-agent.lock sh -c \
     'echo $$ > .run/clip-pal-agent.pid; exec node scripts/clip-pal-agent.mjs' \
     < /dev/null >> .run/clip-pal-agent.log 2>&1 &
 fi
@@ -116,12 +119,29 @@ curl -fsS "http://127.0.0.1:$PORT/api/v1/health" && echo
 curl -fsS "http://127.0.0.1:${BRIDGE_CHAT_PORT:-18101}/health" >/dev/null && echo "chat bridge ok"
 curl -fsS "http://127.0.0.1:${BRIDGE_META_PORT:-18102}/health" >/dev/null && echo "Meta bridge ok"
 curl -fsS "http://127.0.0.1:$WEB_PORT/" >/dev/null && echo "web ok"
+# Health is simply "the loop is alive". The pid must be validated first:
+# `kill -0 0` signals the caller's own process group and succeeds, which is how
+# this check once reported "ok" for a dead agent. A queued start can also be
+# waiting on the previous instance's lock, so give it a few seconds.
+clip_pal_agent_healthy() {
+  local pid=
+  pid="$(cat .run/clip-pal-agent.pid 2>/dev/null || true)"
+  case "$pid" in
+    '' | *[!0-9]*) return 1 ;;
+  esac
+  (( pid > 1 )) || return 1
+  kill -0 "$pid" 2>/dev/null
+}
 if [[ "${CLIP_PAL_AGENT:-1}" != "0" ]]; then
-  # Health is simply "the loop is alive"; its log has the per-reply lines.
-  if kill -0 "$(cat .run/clip-pal-agent.pid 2>/dev/null || echo 0)" 2>/dev/null; then
+  for _ in 1 2 3 4 5; do
+    clip_pal_agent_healthy && break
+    sleep 1
+  done
+  if clip_pal_agent_healthy; then
     echo "clip pal agent ok"
   else
     echo "clip pal agent not running (see .run/clip-pal-agent.log)" >&2
+    exit 1
   fi
 fi
 echo "logs: .run/server.log .run/bridge.log .run/bridge-chat.log .run/bridge-meta.log .run/web.log .run/clip-pal-agent.log"
