@@ -99,6 +99,38 @@ export function notConnectedSources(accounts: BridgeAccount[]): Source[] {
   );
 }
 
+/**
+ * Whether a source counts as connected in the launcher. WhatsApp is not a
+ * bridge account in the same sense: its state comes from the live bridge.
+ */
+export function sourceConnected(
+  source: Source,
+  accounts: BridgeAccount[],
+  whatsappConnected = false,
+): boolean {
+  if (source === "whatsapp") return whatsappConnected;
+  return accountsForSource(accounts, source).length > 0;
+}
+
+/**
+ * The tiles of one launcher section. WhatsApp is always offered exactly once
+ * (the inbox sheet used to list it as its own row), on top of the bridge
+ * sources, so both Add-apps surfaces show the same items.
+ */
+export function launcherSources(
+  accounts: BridgeAccount[],
+  whatsappConnected: boolean,
+  which: "connected" | "disconnected",
+): Source[] {
+  const rest =
+    which === "connected"
+      ? connectedSources(accounts)
+      : notConnectedSources(accounts);
+  const showWhatsApp =
+    which === "connected" ? whatsappConnected : !whatsappConnected;
+  return showWhatsApp ? ["whatsapp", ...rest] : rest;
+}
+
 /** Worst wins: an error hides a healthy account, a healthy one hides nothing. */
 const STATUS_RANK: Record<AccountStatus, number> = {
   connected: 0,
@@ -107,16 +139,21 @@ const STATUS_RANK: Record<AccountStatus, number> = {
   error: 3,
 };
 
-export function worstAccountStatus(
-  accounts: BridgeAccount[],
-): AccountStatus | null {
+/** The worst status in a list; null when the list is empty. */
+export function worstStatus(statuses: AccountStatus[]): AccountStatus | null {
   let worst: AccountStatus | null = null;
-  for (const account of accounts) {
-    if (worst === null || STATUS_RANK[account.status] > STATUS_RANK[worst]) {
-      worst = account.status;
+  for (const status of statuses) {
+    if (worst === null || STATUS_RANK[status] > STATUS_RANK[worst]) {
+      worst = status;
     }
   }
   return worst;
+}
+
+export function worstAccountStatus(
+  accounts: BridgeAccount[],
+): AccountStatus | null {
+  return worstStatus(accounts.map((account) => account.status));
 }
 
 /* -------------------------------------------------------------------------- */
