@@ -1,6 +1,7 @@
 import { Redirect, Stack } from "expo-router";
 import { View } from "react-native";
 
+import { AppDock } from "@/components/app-dock";
 import { AvatarViewerProvider } from "@/components/avatar-viewer";
 import { BootScreen } from "@/components/boot-screen";
 import { InAppNotice } from "@/components/in-app-notice";
@@ -64,6 +65,8 @@ export default function WorkspaceLayout() {
             options={{ presentation: "modal", animation: "slide_from_bottom" }}
           />
         </Stack>
+        {/* Below the stack, so screens (and the inbox FAB) end above it. */}
+        <AppDock />
         <InAppNotice />
         <ReactionBurst />
       </View>
