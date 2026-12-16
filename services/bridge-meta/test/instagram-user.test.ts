@@ -87,6 +87,7 @@ class FakeInstagram {
   readonly seen: string[] = [];
   readonly deleted: string[] = [];
   readonly uploads: Array<{ kind: string; bytes: number }> = [];
+  readonly cookies: string[] = [];
   pages: Json[][] = [];
   failInbox: Error | null = null;
 
@@ -94,6 +95,11 @@ class FakeInstagram {
     generateDevice: vi.fn(),
     deserialize: vi.fn(async () => undefined),
     serialize: vi.fn(async () => ({ cookies: ["sessionid=abc"] })),
+    cookieJar: {
+      setCookieSync: (cookie: string) => {
+        this.cookies.push(cookie);
+      },
+    },
   };
 
   readonly account = {
@@ -204,6 +210,33 @@ describe("Instagram user credentials", () => {
     ).toThrow(/password/i);
   });
 
+  it("accepts a browser web session instead of a password", () => {
+    const parsed = parseCredentials(
+      {
+        mode: "user",
+        username: "me",
+        web_session: {
+          sessionid: "sid",
+          ds_user_id: "42",
+          csrftoken: "csrf",
+        },
+      },
+      testConfig(),
+    );
+    expect(parsed.mode).toBe("user");
+    expect(parsed.username).toBe("me");
+    expect(parsed.password).toBeNull();
+  });
+
+  it("rejects an empty web session", () => {
+    expect(() =>
+      parseCredentials(
+        { mode: "user", username: "me", web_session: { sessionid: "" } },
+        testConfig(),
+      ),
+    ).toThrow(/web_session/);
+  });
+
   it("keeps the Graph credentials as the default mode", () => {
     const parsed = parseCredentials(
       {
@@ -220,6 +253,90 @@ describe("Instagram user credentials", () => {
 });
 
 describe("InstagramLoginManager", () => {
+  const webSession = {
+    sessionid: "sid",
+    ds_user_id: "42",
+    csrftoken: "csrf",
+    mid: "mid",
+    ig_did: "did",
+    rur: "rur",
+  };
+
+  it("signs in from browser cookies and stores the serialized state", async () => {
+    const client = new FakeInstagram();
+    const manager = new InstagramLoginManager({
+      logger,
+      clientFactory: () => client.asClient(),
+    });
+    const result = await manager.start("acc", {
+      mode: "user",
+      username: "me",
+      web_session: webSession,
+    });
+    expect(result.state).toBe("connected");
+    expect(client.state.generateDevice).toHaveBeenCalledWith("42");
+    expect(client.cookies).toEqual([
+      expect.stringContaining("sessionid=sid"),
+      expect.stringContaining("ds_user_id=42"),
+      expect.stringContaining("csrftoken=csrf"),
+      expect.stringContaining("mid=mid"),
+      expect.stringContaining("ig_did=did"),
+      expect.stringContaining("rur=rur"),
+    ]);
+    expect(client.account.currentUser).toHaveBeenCalled();
+    expect(result.credentials).toMatchObject({
+      mode: "user",
+      username: "me",
+      ig_user_id: "42",
+      display_name: "Me",
+    });
+    // The raw cookies are replaced by the state the server encrypts.
+    expect(result.credentials).not.toHaveProperty("web_session");
+    expect(result.credentials).not.toHaveProperty("password");
+    expect(String(result.credentials?.["session"])).toContain("sessionid");
+  });
+
+  it("explains an expired browser session instead of a generic failure", async () => {
+    const client = new FakeInstagram();
+    client.account.currentUser.mockRejectedValueOnce(
+      new IgResponseError(
+        fakeResponse(
+          { message: "login_required" },
+          { statusCode: 401, statusMessage: "Unauthorized" },
+        ),
+      ),
+    );
+    const manager = new InstagramLoginManager({
+      logger,
+      clientFactory: () => client.asClient(),
+    });
+    const result = await manager.start("acc", {
+      mode: "user",
+      username: "me",
+      web_session: webSession,
+    });
+    expect(result.state).toBe("error");
+    expect(result.detail).toMatch(/browser session/i);
+    expect(result.detail).toMatch(/expired|signed out/i);
+    expect(result.detail).not.toMatch(/sign-in failed \(IgResponseError/);
+  });
+
+  it("refuses empty browser cookies", async () => {
+    const client = new FakeInstagram();
+    const manager = new InstagramLoginManager({
+      logger,
+      clientFactory: () => client.asClient(),
+    });
+    const result = await manager.start("acc", {
+      mode: "user",
+      username: "me",
+      web_session: { sessionid: "", ds_user_id: "42", csrftoken: "csrf" },
+    });
+    expect(result.state).toBe("error");
+    expect(result.detail).toMatch(/web_session/);
+    expect(client.account.currentUser).not.toHaveBeenCalled();
+  });
+
   it("returns the serialized session after a password sign-in", async () => {
     const client = new FakeInstagram();
     const manager = new InstagramLoginManager({

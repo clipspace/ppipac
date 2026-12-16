@@ -110,6 +110,23 @@ pub struct AccountLoginVerifyRequest {
     pub code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    /// Token solved in the app's browser; relayed once and never stored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub captcha: Option<String>,
+}
+
+/// A captcha the app has to solve in its own browser. `rqdata` and `rqtoken`
+/// go straight to the widget: never logged, never persisted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountLoginCaptcha {
+    pub sitekey: String,
+    pub service: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rqdata: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rqtoken: Option<String>,
 }
 
 /// Bridge response for `POST /accounts/{id}/login/{start,verify}`. The
@@ -121,6 +138,9 @@ pub struct AccountLoginResult {
     pub detail: String,
     #[serde(default)]
     pub credentials: Option<Value>,
+    /// Present when `state == "captcha_required"`.
+    #[serde(default)]
+    pub captcha: Option<AccountLoginCaptcha>,
 }
 
 /// `POST /accounts/{id}/login/qr` body. The bridge only mints a code for the

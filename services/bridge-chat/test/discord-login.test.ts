@@ -80,12 +80,18 @@ interface FetchCall {
   url: string;
   method: string;
   body: unknown;
+  headers: Record<string, string>;
+}
+
+interface FetchRoute {
+  match: string;
+  reply?: FetchReply;
+  /** Consumed in order before falling back to `reply`. */
+  replies?: FetchReply[];
 }
 
 /** Route-by-substring fetch double; every call is captured for assertions. */
-function fakeFetch(
-  routes: Array<{ match: string; reply: FetchReply }>,
-): { fetchImpl: typeof fetch; calls: FetchCall[] } {
+function fakeFetch(routes: FetchRoute[]): { fetchImpl: typeof fetch; calls: FetchCall[] } {
   const calls: FetchCall[] = [];
   const impl = async (input: unknown, init: RequestInit = {}): Promise<Response> => {
     const url = String(input);
@@ -97,14 +103,25 @@ function fakeFetch(
         body = init.body;
       }
     }
-    calls.push({ url, method: init.method ?? "GET", body });
+    const headers: Record<string, string> = {};
+    if (init.headers instanceof Headers) {
+      init.headers.forEach((value, key) => {
+        headers[key.toLowerCase()] = value;
+      });
+    } else if (init.headers !== undefined) {
+      for (const [key, value] of Object.entries(init.headers as Record<string, string>)) {
+        headers[key.toLowerCase()] = value;
+      }
+    }
+    calls.push({ url, method: init.method ?? "GET", body, headers });
     const route = routes.find((candidate) => url.includes(candidate.match));
-    const status = route === undefined ? 404 : (route.reply.status ?? 200);
+    const reply = route?.replies?.shift() ?? route?.reply;
+    const status = reply === undefined ? 404 : (reply.status ?? 200);
     return {
       ok: status >= 200 && status < 300,
       status,
       headers: new Headers(),
-      json: async () => route?.reply.json ?? null,
+      json: async () => reply?.json ?? null,
     } as unknown as Response;
   };
   return { fetchImpl: impl as typeof fetch, calls };
@@ -189,7 +206,84 @@ describe("DiscordPasswordLoginManager", () => {
     expect(replay.state).toBe("error");
   });
 
-  it("reports a captcha honestly instead of pretending to sign in", async () => {
+  it("returns the captcha challenge and retries with the X-Captcha headers", async () => {
+    const { fetchImpl, calls } = fakeFetch([
+      {
+        match: "/auth/login",
+        replies: [
+          {
+            status: 400,
+            json: {
+              captcha_key: ["captcha-required"],
+              captcha_service: "hcaptcha",
+              captcha_sitekey: "site-key",
+              captcha_session_id: "session-id",
+              captcha_rqdata: "rq-data",
+              captcha_rqtoken: "rq-token",
+              should_serve_invisible: false,
+            },
+          },
+          { json: { token: "captcha-user-token" } },
+        ],
+      },
+    ]);
+    const manager = new DiscordPasswordLoginManager({ logger: silentLogger, fetchImpl });
+    const credentials = {
+      mode: "user",
+      username: "someone@example.com",
+      password: "hunter2",
+    };
+
+    const started = await manager.start(ACCOUNT_ID, credentials);
+
+    expect(started.state).toBe("captcha_required");
+    expect(started.detail).toBe("Discord wants a captcha; solve it to finish signing in.");
+    expect(started.detail).not.toContain("QR");
+    expect(started.credentials).toBeUndefined();
+    expect(started.captcha).toEqual({
+      sitekey: "site-key",
+      service: "hcaptcha",
+      session_id: "session-id",
+      rqdata: "rq-data",
+      rqtoken: "rq-token",
+    });
+
+    // No token yet: the challenge stays open and nothing is sent to Discord.
+    const stillWaiting = await manager.verify(ACCOUNT_ID, credentials, {});
+    expect(stillWaiting.state).toBe("captcha_required");
+    expect(stillWaiting.captcha).toEqual(started.captcha);
+    expect(calls).toHaveLength(1);
+
+    const finished = await manager.verify(ACCOUNT_ID, credentials, {
+      captcha: "solved-token",
+    });
+    expect(finished.state).toBe("connected");
+    expect(finished.credentials).toEqual({ mode: "user", user_token: "captcha-user-token" });
+    expect(finished.detail).not.toContain("solved-token");
+
+    expect(calls).toHaveLength(2);
+    const retry = calls[1];
+    expect(retry?.url).toBe("https://discord.com/api/v9/auth/login");
+    // The token travels in the headers, never in the body or the detail.
+    expect(retry?.headers["x-captcha-key"]).toBe("solved-token");
+    expect(retry?.headers["x-captcha-session-id"]).toBe("session-id");
+    expect(retry?.headers["x-captcha-rqtoken"]).toBe("rq-token");
+    expect(retry?.headers["x-captcha-rqdata"]).toBeUndefined();
+    expect(retry?.body).toEqual({
+      login: "someone@example.com",
+      password: "hunter2",
+      undeclared: true,
+      login_source: null,
+      gift_code_sku_id: null,
+    });
+    expect(JSON.stringify(retry?.body)).not.toContain("solved-token");
+
+    // Single use: the challenge is gone after a successful sign-in.
+    const replay = await manager.verify(ACCOUNT_ID, credentials, { captcha: "solved-token" });
+    expect(replay.state).toBe("error");
+  });
+
+  it("drops a pending captcha on clear so a cancelled sign-in cannot be replayed", async () => {
     const { fetchImpl } = fakeFetch([
       {
         match: "/auth/login",
@@ -200,18 +294,20 @@ describe("DiscordPasswordLoginManager", () => {
       },
     ]);
     const manager = new DiscordPasswordLoginManager({ logger: silentLogger, fetchImpl });
-
-    const result = await manager.start(ACCOUNT_ID, {
+    const credentials = {
       mode: "user",
       username: "someone@example.com",
       password: "hunter2",
-    });
+    };
 
-    expect(result.state).toBe("error");
-    expect(result.detail).toBe(
-      "Discord wants a captcha from this server. Use the QR code instead.",
-    );
-    expect(result.credentials).toBeUndefined();
+    const started = await manager.start(ACCOUNT_ID, credentials);
+    expect(started.state).toBe("captcha_required");
+
+    manager.clear(ACCOUNT_ID);
+    const afterCancel = await manager.verify(ACCOUNT_ID, credentials, {
+      captcha: "solved-token",
+    });
+    expect(afterCancel.state).toBe("error");
   });
 });
 

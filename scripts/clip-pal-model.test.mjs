@@ -1,0 +1,387 @@
+// Tests for scripts/lib/clip-pal-model.mjs.
+//
+// No external network and no real key: provider calls go to a local fake HTTP
+// server, credentials are literals like "test-key".
+
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { gzipSync } from "node:zlib";
+
+import {
+  callProvider,
+  credentialKey,
+  decodeCatalog,
+  isRetryable,
+  loadModels,
+  modelChain,
+  nextModel,
+  parseJsonc,
+  runChain,
+  UNUSABLE_STATUS,
+} from "./lib/clip-pal-model.mjs";
+
+/* ------------------------------------------------------------------------- */
+/* JSONC                                                                     */
+/* ------------------------------------------------------------------------- */
+
+test("parseJsonc: line comments, block comments and trailing commas", () => {
+  const text = `{
+    // primary model
+    "model": "opencode/subq-savant-1.4-free",
+    /* the chain */
+    "chain": ["a/b", "c/d",],
+    "url": "https://example.test/v1", // a // inside a string survives
+  }`;
+  assert.deepEqual(parseJsonc(text), {
+    model: "opencode/subq-savant-1.4-free",
+    chain: ["a/b", "c/d"],
+    url: "https://example.test/v1",
+  });
+});
+
+test("parseJsonc: string with comment markers is untouched", () => {
+  assert.deepEqual(parseJsonc('{"a":"// not a comment","b":"/* nor this */"}'), {
+    a: "// not a comment",
+    b: "/* nor this */",
+  });
+});
+
+/* ------------------------------------------------------------------------- */
+/* Chain                                                                     */
+/* ------------------------------------------------------------------------- */
+
+test("modelChain: primary first, then the subq-fallback plugin chain", () => {
+  const chain = modelChain({
+    model: "opencode/subq-savant-1.4-free",
+    plugins: [
+      { package: "/home/x/.config/opencode/plugins/path-guard" },
+      {
+        package: "/home/x/.config/opencode/plugins/subq-fallback",
+        options: { chain: ["opencode/deepseek-v4.1-flash-free", "tokenrouter/deepseek/x"] },
+      },
+    ],
+  });
+  assert.deepEqual(
+    chain.map((ref) => `${ref.providerID}/${ref.id}`),
+    ["opencode/subq-savant-1.4-free", "opencode/deepseek-v4.1-flash-free", "tokenrouter/deepseek/x"],
+  );
+});
+
+test("modelChain: default chain when the plugin has no options, de-duplicated", () => {
+  const chain = modelChain({ model: "opencode/deepseek-v4.1-flash-free" });
+  assert.equal(`${chain[0].providerID}/${chain[0].id}`, "opencode/deepseek-v4.1-flash-free");
+  assert.equal(`${chain[1].providerID}/${chain[1].id}`, "tokenrouter/deepseek/deepseek-v4.1-flash-1017-free");
+  assert.equal(chain.length, 3);
+});
+
+/* ------------------------------------------------------------------------- */
+/* Credentials                                                               */
+/* ------------------------------------------------------------------------- */
+
+test("credentialKey: api key, oauth token, expiry and missing entries", () => {
+  const now = 1_000_000;
+  assert.deepEqual(credentialKey({ type: "api", key: "k" }, now), { key: "k" });
+  assert.deepEqual(credentialKey({ type: "oauth", access: "a", expires: now + 120_000 }, now), {
+    key: "a",
+  });
+  assert.equal(credentialKey({ type: "oauth", access: "a", expires: now + 1 }, now).key, null);
+  assert.match(credentialKey({ type: "oauth", access: "a", expires: now + 1 }, now).reason, /expired/);
+  assert.equal(credentialKey(undefined, now).key, null);
+  assert.match(credentialKey(undefined, now).reason, /no credential/);
+});
+
+/* ------------------------------------------------------------------------- */
+/* Fallback decision                                                         */
+/* ------------------------------------------------------------------------- */
+
+test("isRetryable: every unusable status, and the non-retryable ones", () => {
+  for (const status of [401, 403, 429, 502, 503, 529]) {
+    assert.equal(UNUSABLE_STATUS.has(status), true);
+    assert.equal(isRetryable({ status }), true, `status ${status}`);
+  }
+  for (const status of [400, 404, 500, 501]) {
+    assert.equal(isRetryable({ status }), false, `status ${status}`);
+  }
+});
+
+test("isRetryable: auth/rate-limit/overload types and transport failures", () => {
+  assert.equal(isRetryable({ type: "provider.overloaded" }), true);
+  assert.equal(isRetryable({ type: "AI.Error.Authentication" }), true);
+  assert.equal(isRetryable({ type: "provider.rate_limit" }), true);
+  assert.equal(isRetryable({ message: "too many requests" }), true);
+  assert.equal(isRetryable({ message: "something else" }), false);
+  assert.equal(isRetryable({ network: true }), true);
+  assert.equal(isRetryable(null), false);
+});
+
+test("nextModel: keeps the order and stops at exhaustion or a final error", () => {
+  const models = [{}, {}, {}];
+  assert.equal(nextModel(models, 0, { status: 429 }), 1);
+  assert.equal(nextModel(models, 1, { status: 503 }), 2);
+  assert.equal(nextModel(models, 2, { status: 429 }), null);
+  assert.equal(nextModel(models, 0, { status: 400 }), null);
+});
+
+/* ------------------------------------------------------------------------- */
+/* runChain                                                                  */
+/* ------------------------------------------------------------------------- */
+
+function entry(provider, extra = {}) {
+  return {
+    provider,
+    model: `${provider}-model`,
+    baseURL: "http://127.0.0.1:1/v1",
+    apiKey: "test-key",
+    kind: "chat",
+    ...extra,
+  };
+}
+
+test("runChain: falls to the next provider on 429, skips one without a key", async () => {
+  const models = [
+    entry("a"),
+    entry("b", { apiKey: null, reason: "no credential" }),
+    entry("c"),
+  ];
+  const calls = [];
+  const logs = [];
+  const call = async (model) => {
+    calls.push(model.provider);
+    return model.provider === "a"
+      ? { ok: false, status: 429 }
+      : { ok: true, status: 200, text: "REPLY-TEXT" };
+  };
+  const result = await runChain(
+    models,
+    { system: "sys", prompt: "PROMPT-SECRET" },
+    { log: (line) => logs.push(line), delayMs: 0, call },
+  );
+  assert.deepEqual(calls, ["a", "c"]);
+  assert.equal(result.ok, true);
+  assert.equal(result.text, "REPLY-TEXT");
+  assert.ok(logs.some((line) => line.includes("skip") && line.includes("b") && line.includes("b-model")));
+  assert.ok(
+    logs.some((line) => line.includes("model failed") && line.includes("a-model") && line.includes("429")),
+  );
+  const all = logs.join("\n");
+  assert.ok(!all.includes("test-key"));
+  assert.ok(!all.includes("PROMPT-SECRET"));
+  assert.ok(!all.includes("REPLY-TEXT"));
+});
+
+test("runChain: stops on a non-retryable status", async () => {
+  const calls = [];
+  const call = async (model) => {
+    calls.push(model.provider);
+    return { ok: false, status: 400 };
+  };
+  const result = await runChain([entry("a"), entry("b")], { prompt: "p" }, { delayMs: 0, call });
+  assert.deepEqual(calls, ["a"]);
+  assert.equal(result.ok, false);
+});
+
+test("runChain: exhaustion reports every failed provider", async () => {
+  const call = async () => ({ ok: false, status: 503 });
+  const result = await runChain([entry("a"), entry("b")], { prompt: "p" }, { delayMs: 0, call });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /all providers failed/);
+  assert.match(result.error, /a\/a-model: 503/);
+  assert.match(result.error, /b\/b-model: 503/);
+});
+
+test("runChain: no key anywhere is a logged failure, not a throw", async () => {
+  const logs = [];
+  const result = await runChain(
+    [entry("a", { apiKey: null, reason: "oauth token expired" })],
+    { prompt: "p" },
+    { log: (line) => logs.push(line), delayMs: 0 },
+  );
+  assert.equal(result.ok, false);
+  assert.match(result.error, /no provider with a key/);
+  assert.ok(logs[0].includes("oauth token expired"));
+});
+
+/* ------------------------------------------------------------------------- */
+/* Request shape against a fake HTTP server                                  */
+/* ------------------------------------------------------------------------- */
+
+async function fakeServer(handler) {
+  const requests = [];
+  const server = createServer((request, response) => {
+    let raw = "";
+    request.on("data", (chunk) => {
+      raw += chunk;
+    });
+    request.on("end", () => {
+      const record = {
+        method: request.method,
+        url: request.url,
+        headers: request.headers,
+        body: raw ? JSON.parse(raw) : null,
+      };
+      requests.push(record);
+      handler(record, response);
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  return {
+    baseURL: `http://127.0.0.1:${port}/v1`,
+    requests,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+test("callProvider: chat-completions request and response", async () => {
+  const server = await fakeServer((request, response) => {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ choices: [{ message: { content: "ahoj" } }] }));
+  });
+  try {
+    const result = await callProvider(
+      entry("tokenrouter", { baseURL: server.baseURL, model: "deepseek/x" }),
+      { system: "system rules", prompt: "user text" },
+    );
+    assert.equal(result.ok, true);
+    assert.equal(result.text, "ahoj");
+    const [request] = server.requests;
+    assert.equal(request.url, "/v1/chat/completions");
+    assert.equal(request.headers.authorization, "Bearer test-key");
+    assert.equal(request.body.model, "deepseek/x");
+    assert.equal(request.body.stream, false);
+    assert.deepEqual(request.body.messages, [
+      { role: "system", content: "system rules" },
+      { role: "user", content: "user text" },
+    ]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("callProvider: responses request and output parsing", async () => {
+  const server = await fakeServer((request, response) => {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(
+      JSON.stringify({
+        output: [
+          { type: "reasoning", summary: [] },
+          { type: "message", content: [{ type: "output_text", text: "odpoved" }] },
+        ],
+      }),
+    );
+  });
+  try {
+    const result = await callProvider(
+      entry("opencode", { baseURL: server.baseURL, model: "subq-savant-1.4-free", kind: "responses" }),
+      { system: "system rules", prompt: "user text" },
+    );
+    assert.equal(result.ok, true);
+    assert.equal(result.text, "odpoved");
+    const [request] = server.requests;
+    assert.equal(request.url, "/v1/responses");
+    assert.equal(request.body.model, "subq-savant-1.4-free");
+    assert.equal(request.body.instructions, "system rules");
+    assert.equal(request.body.input, "user text");
+  } finally {
+    await server.close();
+  }
+});
+
+test("callProvider: an error body is never carried or echoed", async () => {
+  const server = await fakeServer((request, response) => {
+    response.writeHead(429, { "content-type": "application/json" });
+    response.end(
+      JSON.stringify({ error: { type: "rate_limit", message: "PROMPT-OR-KEY-LEAK" } }),
+    );
+  });
+  try {
+    const result = await callProvider(
+      entry("opencode", { baseURL: server.baseURL }),
+      { system: "s", prompt: "p" },
+    );
+    assert.equal(result.ok, false);
+    assert.equal(result.status, 429);
+    assert.equal(result.type, "rate_limit");
+    assert.equal(result.message, "HTTP 429");
+    assert.ok(!JSON.stringify(result).includes("PROMPT-OR-KEY-LEAK"));
+  } finally {
+    await server.close();
+  }
+});
+
+/* ------------------------------------------------------------------------- */
+/* loadModels / catalog                                                      */
+/* ------------------------------------------------------------------------- */
+
+test("decodeCatalog: gzip+base64 blob, and junk returns []", () => {
+  const providers = [
+    { info: { id: "opencode", settings: { baseURL: "https://opencode.example/v1" } }, models: [] },
+  ];
+  const encoded = JSON.stringify({ base: gzipSync(JSON.stringify(providers)).toString("base64") });
+  assert.deepEqual(decodeCatalog(encoded), providers);
+  assert.deepEqual(decodeCatalog("not json"), []);
+  assert.deepEqual(decodeCatalog(JSON.stringify({ base: "!!!" })), []);
+});
+
+test("loadModels: config chain + credential store, missing key kept with a reason", () => {
+  const dir = mkdtempSync(join(tmpdir(), "clip-pal-model-"));
+  const config = join(dir, "opencode.jsonc");
+  const auth = join(dir, "auth.json");
+  writeFileSync(
+    config,
+    `{
+      // primary
+      "model": "opencode/subq-savant-1.4-free",
+      "plugins": [
+        { "package": "/x/subq-fallback", "options": { "chain": ["tokenrouter/deepseek/x"] } },
+      ],
+      "providers": { "tokenrouter": { "options": { "baseURL": "https://router.example/v1/" } } },
+    }`,
+  );
+  writeFileSync(
+    auth,
+    JSON.stringify({
+      opencode: { type: "api", key: "test-key" },
+      tokenrouter: { type: "api", key: "test-key-2" },
+    }),
+  );
+  const models = loadModels({
+    env: { HOME: dir, OPENCODE_CONFIG: config, OPENCODE_AUTH: auth, OPENCODE_DB: join(dir, "none.db") },
+  });
+  assert.deepEqual(
+    models.map((model) => `${model.provider}/${model.model}`),
+    ["opencode/subq-savant-1.4-free", "tokenrouter/deepseek/x"],
+  );
+  assert.equal(models[0].baseURL, "https://opencode.ai/inference/openai/v1");
+  assert.equal(models[0].apiKey, "test-key");
+  assert.equal(models[0].kind, "chat");
+  // The config override wins and its trailing slash is trimmed.
+  assert.equal(models[1].baseURL, "https://router.example/v1");
+});
+
+test("loadModels: a provider without a credential is skipped later, not silently dropped", () => {
+  const dir = mkdtempSync(join(tmpdir(), "clip-pal-model-"));
+  const config = join(dir, "opencode.jsonc");
+  const auth = join(dir, "auth.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      model: "orcarouter/z-ai/glm-5.3-flash-free",
+      plugins: [{ package: "/x/subq-fallback", options: { chain: ["tokenrouter/deepseek/x"] } }],
+    }),
+  );
+  writeFileSync(auth, JSON.stringify({}));
+  const models = loadModels({
+    env: { HOME: dir, OPENCODE_CONFIG: config, OPENCODE_AUTH: auth, OPENCODE_DB: join(dir, "none.db") },
+  });
+  assert.equal(models.length, 2);
+  assert.equal(models[0].provider, "orcarouter");
+  assert.equal(models[0].apiKey, null);
+  assert.match(models[0].reason, /no credential/);
+  assert.equal(models[0].baseURL, "https://api.orcarouter.ai/v1");
+  assert.equal(models[1].provider, "tokenrouter");
+});

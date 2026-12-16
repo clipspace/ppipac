@@ -7,6 +7,8 @@ import type {
   WhatsAppStatus,
 } from "@ppipac/contracts";
 
+import type { InstagramWebSession } from "./instagram-session";
+
 /* -------------------------------------------------------------------------- */
 /* Beta multi-source contract                                                 */
 /* -------------------------------------------------------------------------- */
@@ -281,22 +283,43 @@ export interface AccountsResponse {
 export interface AccountCreate {
   source: Source;
   display_name: string;
-  credentials: Record<string, string>;
+  /**
+   * Plain credential fields, plus Instagram's nested `web_session` cookie
+   * object when the account was signed in through the in-app browser.
+   */
+  credentials: Record<string, string | InstagramWebSession>;
 }
 
 export interface AccountPatch {
   display_name?: string;
 }
 
+/**
+ * The captcha Discord asks for during a sign-in, rendered in the app's own
+ * browser. `rqdata`/`rqtoken` are opaque request tokens for the widget; they are
+ * passed through and never stored.
+ */
+export interface AccountLoginCaptcha {
+  sitekey: string;
+  service: string;
+  session_id?: string | null;
+  rqdata?: string | null;
+  rqtoken?: string | null;
+}
+
 /** Interactive login step response from `/accounts/{id}/login/*`. */
 export interface AccountLoginResult {
   state: string;
   detail: string | null;
+  /** Present when `state` is `captcha_required` and the challenge is usable. */
+  captcha?: AccountLoginCaptcha | null;
 }
 
 export interface AccountLoginVerifyRequest {
   code?: string;
   password?: string;
+  /** Token from the captcha widget; relayed once to the network. */
+  captcha?: string;
 }
 
 /**

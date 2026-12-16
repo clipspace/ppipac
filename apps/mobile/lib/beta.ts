@@ -9,7 +9,9 @@
 
 import type { Chat, Message, Reaction } from "@ppipac/contracts";
 
+import { normalizeCaptchaChallenge } from "./captcha";
 import type {
+  AccountLoginCaptcha,
   AccountLoginVerifyRequest,
   AccountQrStart,
   AccountQrStatus,
@@ -483,6 +485,7 @@ export function firstMissingCredential(
 export const ACCOUNT_LOGIN_STATES = [
   "code_sent",
   "password_required",
+  "captcha_required",
   "connected",
   "code_invalid",
   "error",
@@ -494,13 +497,19 @@ export type AccountLoginPhase =
   | "start"
   | "code"
   | "password"
+  | "captcha"
   | "connected"
   | "error";
+
+/** The captcha challenge shape, re-exported so login callers use one module. */
+export type { AccountLoginCaptcha };
 
 export interface AccountLoginFlow {
   phase: AccountLoginPhase;
   detail: string | null;
   error: string | null;
+  /** The hCaptcha challenge to render while `phase` is `captcha`. */
+  captcha?: AccountLoginCaptcha | null;
 }
 
 export const EMPTY_LOGIN_FLOW: AccountLoginFlow = {
@@ -515,6 +524,8 @@ export function loginPhaseFor(state: string): AccountLoginPhase {
       return "code";
     case "password_required":
       return "password";
+    case "captcha_required":
+      return "captcha";
     case "connected":
       return "connected";
     case "code_invalid":
@@ -528,20 +539,47 @@ export function loginPhaseFor(state: string): AccountLoginPhase {
 
 export function applyLoginResult(
   flow: AccountLoginFlow,
-  result: { state: string; detail?: string | null },
+  result: {
+    state: string;
+    detail?: string | null;
+    captcha?: AccountLoginCaptcha | null;
+  },
 ): AccountLoginFlow {
   const detail = result.detail?.trim() || null;
+  if (result.state === "captcha_required") {
+    // A challenge is not a failure: keep the previous one if this answer is
+    // missing or malformed, so the sheet can still be opened or retried.
+    return {
+      phase: "captcha",
+      detail,
+      error: null,
+      captcha: normalizeCaptchaChallenge(result.captcha) ?? flow.captcha ?? null,
+    };
+  }
   if (result.state === "code_invalid") {
-    return { phase: "code", detail, error: detail ?? flow.error };
+    return { phase: "code", detail, error: detail ?? flow.error, captcha: null };
   }
   if (result.state === "error") {
-    return { phase: "error", detail, error: detail };
+    return { phase: "error", detail, error: detail, captcha: null };
   }
-  return { phase: loginPhaseFor(result.state), detail, error: null };
+  return {
+    phase: loginPhaseFor(result.state),
+    detail,
+    error: null,
+    captcha: null,
+  };
 }
 
 export function loginAcceptsInput(flow: AccountLoginFlow): boolean {
   return flow.phase === "code" || flow.phase === "password";
+}
+
+/**
+ * The captcha step is interactive, but only through its own browser: there is
+ * nothing to type, and the button exists only when the challenge is renderable.
+ */
+export function loginWaitsForCaptcha(flow: AccountLoginFlow): boolean {
+  return flow.phase === "captcha" && flow.captcha != null;
 }
 
 /** What the login panel offers for the current phase. */
@@ -567,6 +605,9 @@ export function loginPanelFor(flow: AccountLoginFlow): LoginPanel {
       return { heading: "password", input: "password", resend: false };
     case "error":
       return { heading: "failed", input: null, resend: false };
+    // The captcha has its own browser, not a text input.
+    case "captcha":
+      return { heading: null, input: null, resend: false };
     case "start":
       return { heading: null, input: null, resend: true };
     default:

@@ -9,13 +9,28 @@ import { BridgeError } from "./errors.js";
 export type LoginState =
   | "code_sent"
   | "password_required"
+  | "captcha_required"
   | "connected"
   | "code_invalid"
   | "error";
 
+/**
+ * What the app's in-app browser needs to render a captcha. `rqdata` and
+ * `rqtoken` are handed to the widget, never logged, and never written to disk.
+ */
+export interface LoginCaptchaChallenge {
+  sitekey: string;
+  service: string;
+  session_id?: string;
+  rqdata?: string;
+  rqtoken?: string;
+}
+
 export interface LoginInput {
   code?: string;
   password?: string;
+  /** Token the captcha widget produced; sent back to the network once. */
+  captcha?: string;
 }
 
 export interface LoginResult {
@@ -27,6 +42,8 @@ export interface LoginResult {
    * the server encrypts and persists it before starting the account.
    */
   credentials?: Record<string, unknown>;
+  /** Challenge to render when `state` is `captcha_required`. */
+  captcha?: LoginCaptchaChallenge;
 }
 
 export interface InteractiveLogin {

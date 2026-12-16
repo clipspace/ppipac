@@ -184,6 +184,7 @@ export function buildServer(
         {
           ...(parsed.code !== undefined ? { code: parsed.code } : {}),
           ...(parsed.password !== undefined ? { password: parsed.password } : {}),
+          ...(parsed.captcha !== undefined ? { captcha: parsed.captcha } : {}),
         },
         parsed.source,
       );

@@ -450,6 +450,8 @@ export interface ParsedLoginRequest {
   credentials: Record<string, unknown>;
   code?: string;
   password?: string;
+  /** Captcha token solved in the app's browser; forwarded once, never stored. */
+  captcha?: string;
 }
 
 function parseLoginSource(record: Record<string, unknown>): Source | null {
@@ -488,6 +490,9 @@ export function parseLoginVerifyRequest(body: unknown): ParsedLoginRequest {
   if (code !== null) request.code = code;
   const password = optionalString(record, "password", 1_024);
   if (password !== null) request.password = password;
+  // hCaptcha tokens are long; Discord accepts them only as a header.
+  const captcha = optionalString(record, "captcha", 16_384);
+  if (captcha !== null) request.captcha = captcha;
   return request;
 }
 

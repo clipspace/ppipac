@@ -25,7 +25,9 @@ import {
   loginFailureNote,
   loginFormFields,
   loginPanelFor,
+  loginPhaseFor,
   loginRequestFor,
+  loginWaitsForCaptcha,
   mediaUnavailableText,
   mergePollTotals,
   mergePollUpdate,
@@ -779,6 +781,58 @@ describe("interactive login", () => {
     expect(password.phase).toBe("password");
     const done = applyLoginResult(password, { state: "connected", detail: null });
     expect(done.phase).toBe("connected");
+  });
+
+  it("treats a captcha challenge as an answerable step, not a failure", () => {
+    const next = applyLoginResult(EMPTY_LOGIN_FLOW, {
+      state: "captcha_required",
+      detail: "Solve the captcha.",
+      captcha: {
+        sitekey: "site-key",
+        service: "hcaptcha",
+        rqdata: "rq-data",
+      },
+    });
+    expect(next.phase).toBe("captcha");
+    expect(next.error).toBeNull();
+    expect(next.captcha).toMatchObject({
+      sitekey: "site-key",
+      rqdata: "rq-data",
+    });
+    expect(loginWaitsForCaptcha(next)).toBe(true);
+    expect(loginPanelFor(next)).toEqual({
+      heading: null,
+      input: null,
+      resend: false,
+    });
+    expect(loginPhaseFor("captcha_required")).toBe("captcha");
+  });
+
+  it("keeps the captcha step open when the answer asks for another", () => {
+    const first = applyLoginResult(EMPTY_LOGIN_FLOW, {
+      state: "captcha_required",
+      captcha: { sitekey: "site-key", service: "hcaptcha" },
+    });
+    const again = applyLoginResult(first, {
+      state: "captcha_required",
+      captcha: null,
+    });
+    expect(again.captcha?.sitekey).toBe("site-key");
+    expect(loginWaitsForCaptcha(again)).toBe(true);
+  });
+
+  it("clears the captcha once the sign-in moves on", () => {
+    const captcha = applyLoginResult(EMPTY_LOGIN_FLOW, {
+      state: "captcha_required",
+      captcha: { sitekey: "site-key", service: "hcaptcha" },
+    });
+    const code = applyLoginResult(captcha, {
+      state: "code_sent",
+      detail: "2FA code sent",
+    });
+    expect(code.phase).toBe("code");
+    expect(code.captcha).toBeNull();
+    expect(loginWaitsForCaptcha(code)).toBe(false);
   });
 
   it("keeps the code step after a rejected code", () => {
