@@ -581,10 +581,28 @@ export interface AccountsResponse {
   accounts: BridgeAccount[];
 }
 
+/**
+ * Cookies from an Instagram sign-in in the app's browser. The bridge turns
+ * them into a serialized session, so they are never stored or returned as-is.
+ * Treat them like a password.
+ */
+export interface InstagramWebSession {
+  sessionid: string;
+  ds_user_id: string;
+  csrftoken: string;
+  mid?: string;
+  ig_did?: string;
+  rur?: string;
+}
+
 export interface CreateAccountRequest {
   source: Source;
   display_name: string;
-  credentials: Record<string, string>;
+  /**
+   * Plain credential fields, plus Instagram's nested `web_session` cookie
+   * object when the account was signed in through the in-app browser.
+   */
+  credentials: Record<string, string | InstagramWebSession>;
 }
 
 export interface UpdateAccountRequest {

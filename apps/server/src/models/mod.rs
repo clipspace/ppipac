@@ -924,9 +924,10 @@ const MATRIX_CREDENTIALS: [CredentialField; 3] = [
 
 /// Instagram's private mobile API no longer accepts password logins
 /// (`i.instagram.com` returns 404 for the login call), so a personal account
-/// can only be linked by importing a saved session from a logged-in Instagram
-/// session. Meta's official Instagram Messaging API remains the other path; it
-/// needs a professional account linked to a Page.
+/// can only be linked by importing a saved session or by signing in to
+/// Instagram in the app's own browser and handing the bridge those cookies.
+/// Meta's official Instagram Messaging API remains the other path; it needs a
+/// professional account linked to a Page.
 const INSTAGRAM_CREDENTIALS: [CredentialField; 5] = [
     // The path most people take: their own account, like the phone app.
     CredentialField {

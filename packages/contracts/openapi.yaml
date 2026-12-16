@@ -2761,7 +2761,11 @@ components:
           type: string
         credentials:
           type: object
-          description: Credential JSON object; secret values are never returned.
+          description: >-
+            Credential JSON object; secret values are never returned.
+            Instagram user accounts may carry a nested `web_session` object
+            (`sessionid`, `ds_user_id`, `csrftoken`, optional `mid`, `ig_did`,
+            `rur`) from a sign-in in the app's browser instead of a password.
 
     UpdateAccountRequest:
       type: object

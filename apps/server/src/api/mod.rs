@@ -2872,6 +2872,21 @@ fn has_bot_token(credentials: &Value) -> bool {
     )
 }
 
+/// The cookie object from a sign-in in the app's browser. The private API
+/// authenticates with these three; `mid`, `ig_did` and `rur` are optional
+/// device hints that make the session look like the browser that minted it.
+fn valid_instagram_web_session(value: &Value) -> bool {
+    let Some(cookies) = value.as_object() else {
+        return false;
+    };
+    ["sessionid", "ds_user_id", "csrftoken"].iter().all(|name| {
+        cookies
+            .get(*name)
+            .and_then(Value::as_str)
+            .is_some_and(|cookie| !cookie.trim().is_empty())
+    })
+}
+
 fn validate_credentials(source: Source, credentials: &Value) -> Result<(), AppError> {
     let object = credentials
         .as_object()
@@ -2886,11 +2901,25 @@ fn validate_credentials(source: Source, credentials: &Value) -> Result<(), AppEr
         .get("session")
         .and_then(Value::as_str)
         .is_some_and(|value| !value.trim().is_empty());
+    // The in-app browser solves Instagram's challenge and hands back cookies.
+    // They replace the password just like an imported session does.
+    let has_web_session = object
+        .get("web_session")
+        .is_some_and(valid_instagram_web_session);
+    if source == Source::Instagram {
+        if let Some(web_session) = object.get("web_session") {
+            if !valid_instagram_web_session(web_session) {
+                return Err(AppError::bad_request(
+                    "web_session needs sessionid, ds_user_id and csrftoken",
+                ));
+            }
+        }
+    }
     for field in source.credential_fields() {
         if field.when.is_some_and(|when| when != mode) {
             continue;
         }
-        let satisfied_by_session = field.name == "password" && has_session;
+        let satisfied_by_session = field.name == "password" && (has_session || has_web_session);
         if field.required
             && !satisfied_by_session
             && object
@@ -8100,6 +8129,23 @@ mod tests {
             "mode": "user", "username": "me", "session": "{\"cookies\":\"...\"}"
         });
         validate_credentials(Source::Instagram, &personal).expect("imported session");
+        // A browser sign-in hands over cookies instead of a password.
+        let personal = serde_json::json!({
+            "mode": "user",
+            "username": "me",
+            "web_session": {
+                "sessionid": "sid",
+                "ds_user_id": "42",
+                "csrftoken": "csrf",
+            }
+        });
+        validate_credentials(Source::Instagram, &personal).expect("browser session");
+        let personal = serde_json::json!({
+            "mode": "user",
+            "username": "me",
+            "web_session": { "sessionid": "sid" }
+        });
+        assert!(validate_credentials(Source::Instagram, &personal).is_err());
         let personal = serde_json::json!({
             "mode": "user", "session": "{\"cookies\":\"...\"}"
         });

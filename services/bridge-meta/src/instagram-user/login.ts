@@ -5,6 +5,7 @@ import {
   IgCheckpointError,
   IgLoginBadPasswordError,
   IgLoginInvalidUserError,
+  IgLoginRequiredError,
   IgLoginTwoFactorRequiredError,
   IgNetworkError,
   IgNotFoundError,
@@ -21,6 +22,11 @@ import {
   type InstagramClient,
   type InstagramClientFactory,
 } from "./client.js";
+import {
+  hasWebSession,
+  readWebSession,
+  type WebSessionCookies,
+} from "./web-session.js";
 
 interface PendingLogin {
   ig: InstagramClient;
@@ -146,6 +152,75 @@ function describeFailure(error: unknown): string {
 }
 
 /**
+ * A web session that Instagram no longer accepts is not a mystery failure: the
+ * cookies expired or were signed out, and only a fresh browser sign-in helps.
+ */
+function describeWebSessionFailure(error: unknown): string {
+  const status = httpStatus(error);
+  if (
+    error instanceof IgLoginRequiredError ||
+    status === 401 ||
+    status === 403
+  ) {
+    return "Instagram rejected the browser session (HTTP 401). The cookies have expired or were signed out; sign in to Instagram in ppipac again.";
+  }
+  if (error instanceof IgCheckpointError) {
+    return "Instagram wants a security check for this session. Finish it in the browser in ppipac, then try again.";
+  }
+  if (error instanceof IgNetworkError) {
+    return "Could not reach Instagram. Check your connection.";
+  }
+  return describeFailure(error);
+}
+
+const IG_COOKIE_HOST = "https://www.instagram.com/";
+
+interface CookieJarLike {
+  setCookie?: (
+    cookie: string,
+    url: string,
+    callback: (error: Error | null) => void,
+  ) => void;
+  setCookieSync?: (cookie: string, url: string) => unknown;
+}
+
+/**
+ * Put the browser cookies into the client's jar. The jar is a tough-cookie
+ * instance, so the synchronous setter exists in production; the callback form
+ * is the fallback (and what older versions expose).
+ */
+async function applyWebCookies(
+  ig: InstagramClient,
+  cookies: WebSessionCookies,
+): Promise<void> {
+  const jar = ig.state.cookieJar as unknown as CookieJarLike;
+  const pairs: Array<[string, string]> = [
+    ["sessionid", cookies.sessionid],
+    ["ds_user_id", cookies.ds_user_id],
+    ["csrftoken", cookies.csrftoken],
+  ];
+  if (cookies.mid !== null) pairs.push(["mid", cookies.mid]);
+  if (cookies.ig_did !== null) pairs.push(["ig_did", cookies.ig_did]);
+  if (cookies.rur !== null) pairs.push(["rur", cookies.rur]);
+
+  for (const [name, value] of pairs) {
+    const cookie = `${name}=${value}; Domain=.instagram.com; Path=/; Secure; HttpOnly; SameSite=Lax`;
+    if (jar.setCookieSync !== undefined) {
+      jar.setCookieSync(cookie, IG_COOKIE_HOST);
+      continue;
+    }
+    if (jar.setCookie === undefined) {
+      throw new Error("the Instagram client has no cookie jar");
+    }
+    await new Promise<void>((resolve, reject) => {
+      jar.setCookie?.(cookie, IG_COOKIE_HOST, (error) =>
+        error === null ? resolve() : reject(error),
+      );
+    });
+  }
+}
+
+/**
  * Log-safe fields for a failed sign-in: the error name, the HTTP status and a
  * short body message. Never the raw body, headers or credentials.
  */
@@ -192,6 +267,9 @@ export class InstagramLoginManager {
     accountId: string,
     credentials: Record<string, unknown>,
   ): Promise<LoginResult> {
+    if (hasWebSession(credentials)) {
+      return this.startWebSession(accountId, credentials);
+    }
     const username = text(credentials["username"]);
     const password = text(credentials["password"]);
     if (username === null || password === null) {
@@ -270,6 +348,49 @@ export class InstagramLoginManager {
         "Instagram user login failed",
       );
       return loginErrorResult(describeFailure(error));
+    }
+  }
+
+  /**
+   * Sign in with the cookies a real browser produced. The browser already
+   * solved Instagram's captcha/challenge, so this only rebuilds the device
+   * fingerprint, fills the cookie jar and proves the session works.
+   */
+  private async startWebSession(
+    accountId: string,
+    credentials: Record<string, unknown>,
+  ): Promise<LoginResult> {
+    this.pending.delete(accountId);
+    let cookies: WebSessionCookies;
+    try {
+      cookies = readWebSession(credentials);
+    } catch (error) {
+      return loginErrorResult(
+        error instanceof Error
+          ? error.message
+          : "The Instagram browser session is incomplete.",
+      );
+    }
+
+    const ig = this.clientFactory();
+    try {
+      // The device fingerprint stays stable across restarts; ds_user_id is
+      // available even when the account has no username yet.
+      ig.state.generateDevice(cookies.ds_user_id);
+      await applyWebCookies(ig, cookies);
+      const user = await ig.account.currentUser();
+      return await this.finish(accountId, ig, credentials, user.username, null, {
+        pk: user.pk,
+        username: user.username,
+        full_name: user.full_name,
+      });
+    } catch (error) {
+      this.pending.delete(accountId);
+      this.logger.info(
+        { accountId, ...failureLogFields(error) },
+        "Instagram web session sign-in failed",
+      );
+      return loginErrorResult(describeWebSessionFailure(error));
     }
   }
 
@@ -361,7 +482,7 @@ export class InstagramLoginManager {
     ig: InstagramClient,
     credentials: Record<string, unknown>,
     username: string,
-    password: string,
+    password: string | null,
     user: { pk: number; username: string; full_name: string },
   ): Promise<LoginResult> {
     this.pending.delete(accountId);
@@ -377,14 +498,18 @@ export class InstagramLoginManager {
     }
     const displayName =
       user.full_name.trim() === "" ? user.username : user.full_name.trim();
+    // The browser cookies are replaced by the serialized state: never keep the
+    // raw sessionid in the credentials the server stores.
+    const stored: Record<string, unknown> = { ...credentials };
+    delete stored["web_session"];
     return {
       state: "connected",
       detail: `Signed in as @${user.username}.`,
       credentials: {
-        ...credentials,
+        ...stored,
         mode: "user",
         username,
-        password,
+        ...(password === null ? {} : { password }),
         session: serializeState(session),
         ig_user_id: String(user.pk),
         display_name: displayName,

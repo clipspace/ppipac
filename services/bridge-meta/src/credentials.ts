@@ -1,5 +1,9 @@
 import type { MetaConfig } from "./config.js";
 import { BadRequestError } from "./errors.js";
+import {
+  hasWebSession,
+  readWebSession,
+} from "./instagram-user/web-session.js";
 import type { MetaCredentials } from "./types.js";
 import {
   assertAllowedOrigin,
@@ -44,9 +48,12 @@ export function parseCredentials(
     }
     const password = optionalString(record, "password", 512);
     const session = optionalString(record, "session", SESSION_MAX_CHARS);
-    if (password === null && session === null) {
+    // A browser sign-in hands over cookies instead of a password; the login
+    // manager verifies them and replaces them with the serialized session.
+    const webSession = hasWebSession(record) ? readWebSession(record) : null;
+    if (password === null && session === null && webSession === null) {
       throw new BadRequestError(
-        "Instagram needs a password for the first sign-in, or an existing session",
+        "Instagram needs a password for the first sign-in, an existing session, or a browser session",
       );
     }
     return {
