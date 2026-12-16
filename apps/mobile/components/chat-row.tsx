@@ -191,9 +191,6 @@ export const ChatRowItem = memo(function ChatRowItem({
             >
               {chat.title}
             </AppText>
-            {chat.muted ? (
-              <Icon name="bellOff" size={12} color={colors.muted} />
-            ) : null}
             {pinned ? <Icon name="pin" size={12} color={colors.muted} /> : null}
             {snoozed ? <Icon name="clock" size={12} color={colors.accent} /> : null}
             {starred ? <Icon name="star" size={12} color={colors.accent} /> : null}
