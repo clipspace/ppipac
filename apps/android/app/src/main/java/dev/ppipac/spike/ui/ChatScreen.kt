@@ -113,6 +113,13 @@ private enum class Tick { Single, Double }
 /** Where the time/tick row sits relative to the text, as `message-row.tsx`. */
 private enum class MetaPlacement { Stacked, Row, Float }
 
+/**
+ * One measure cache for the whole app, as `message-row.tsx` keeps its
+ * module-level `const measureCache = createMeasureCache()`: a bubble that
+ * scrolled out of the list restores its numbers when it comes back.
+ */
+private val measureCache = MeasureCache()
+
 /** Screen 3: one conversation, newest at the bottom, composer glued to the IME. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -632,23 +639,56 @@ private fun Bubble(
         message.status != "failed" &&
         !message.failed
 
-    var lineCount by remember(message.id) { mutableStateOf(0) }
-    var lastLineWidth by remember(message.id) { mutableStateOf(0f) }
-    var lastLineX by remember(message.id) { mutableStateOf(0f) }
-    var textBoxWidth by remember(message.id) { mutableStateOf(0f) }
-    var metaWidth by remember(message.id) { mutableStateOf(0f) }
+    // A row that scrolled out lost its composition state; the cache hands its
+    // numbers back so it does not settle from stacked to inline again. Seed
+    // once per message, exactly as `message-row.tsx` reads `measureCache`.
+    val cached = remember(message.id) { measureCache.get(message.id) }
+    var lineCount by remember(message.id) { mutableStateOf(cached?.lastLine?.count ?: 0) }
+    var lastLineWidth by remember(message.id) { mutableStateOf(cached?.lastLine?.width ?: 0f) }
+    var lastLineX by remember(message.id) { mutableStateOf(cached?.lastLine?.x ?: 0f) }
+    var textBoxWidth by remember(message.id) { mutableStateOf(cached?.textBoxWidth ?: 0f) }
+    var metaWidth by remember(message.id) { mutableStateOf(cached?.metaWidth ?: 0f) }
     // A one-line bubble has no slack to measure: it has to grow for the time,
     // and that switch can re-wrap the line, so latch it and never flip back.
-    var timeJoinsLine by remember(message.id) { mutableStateOf(false) }
+    var timeJoinsLine by remember(message.id) { mutableStateOf(cached?.timeJoinsLine ?: false) }
+
+    // Write through only once the row has real geometry: the first render's
+    // empty measure must not overwrite a good cached entry.
+    LaunchedEffect(
+        message.id,
+        lineCount,
+        lastLineWidth,
+        lastLineX,
+        textBoxWidth,
+        metaWidth,
+        timeJoinsLine,
+    ) {
+        if (textBoxWidth <= 0f) return@LaunchedEffect
+        measureCache.set(
+            message.id,
+            CachedBubbleMeasure(
+                lastLine = if (lineCount > 0) LastLine(lineCount, lastLineWidth, lastLineX) else null,
+                textBoxWidth = textBoxWidth,
+                metaWidth = metaWidth,
+                timeJoinsLine = timeJoinsLine,
+            ),
+        )
+    }
 
     val measureText: (TextLayoutResult) -> Unit = { result ->
+        val width = result.size.width.toFloat()
+        if (textBoxWidth > 0f && textBoxWidth != width) {
+            // A measurement from another width (rotation, split screen) is not
+            // valid here: drop the latch, as `message-row.tsx` drops the line.
+            timeJoinsLine = false
+        }
         lineCount = result.lineCount
         val last = result.lineCount - 1
         if (last >= 0) {
             lastLineWidth = result.getLineRight(last) - result.getLineLeft(last)
             lastLineX = result.getLineLeft(last)
         }
-        textBoxWidth = result.size.width.toFloat()
+        textBoxWidth = width
         if (result.lineCount == 1) timeJoinsLine = true
     }
 

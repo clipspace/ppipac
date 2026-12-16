@@ -61,3 +61,53 @@ fun metaReserve(timeJoinsLine: Boolean, metaWidth: Float, gutter: Int): Float {
     if (!timeJoinsLine || metaWidth <= 0f) return 0f
     return metaWidth + maxOf(0, gutter)
 }
+
+/* -------------------------------------------------------------------------- */
+/* Measure cache                                                               */
+/* -------------------------------------------------------------------------- */
+
+/** The last laid-out text line, as `lastLine` in `lib/bubble-meta.ts`. */
+data class LastLine(val count: Int, val width: Float, val x: Float)
+
+/** The measured bubble geometry one message keeps across a list recycle. */
+data class CachedBubbleMeasure(
+    val lastLine: LastLine?,
+    val textBoxWidth: Float,
+    val metaWidth: Float,
+    /** Latched: a bubble with a single text line widens for the time. */
+    val timeJoinsLine: Boolean,
+)
+
+/**
+ * A tiny LRU keyed by message id, after `createMeasureCache()` in
+ * `lib/bubble-meta.ts`. A virtualised list disposes a row that scrolls out, so
+ * without it the row that scrolls back starts stacked and jumps inline again;
+ * with it the first composition already has the numbers from the last visit.
+ * Entries carry their own `textBoxWidth`, and the caller drops one measured at
+ * another width.
+ */
+class MeasureCache(limit: Int = DEFAULT_MEASURE_CACHE_LIMIT) {
+    /** RN's `createMeasureCache(limit = 60)`, floored so the cache always holds one. */
+    private val max = maxOf(1, limit)
+    private val entries = LinkedHashMap<String, CachedBubbleMeasure>()
+
+    fun get(messageId: String): CachedBubbleMeasure? {
+        // Touch: the most recently read entry is the last to be evicted.
+        val hit = entries.remove(messageId) ?: return null
+        entries[messageId] = hit
+        return hit
+    }
+
+    fun set(messageId: String, measure: CachedBubbleMeasure) {
+        entries.remove(messageId)
+        entries[messageId] = measure
+        while (entries.size > max) {
+            val oldest = entries.keys.firstOrNull() ?: break
+            entries.remove(oldest)
+        }
+    }
+
+    fun size(): Int = entries.size
+}
+
+const val DEFAULT_MEASURE_CACHE_LIMIT = 60
