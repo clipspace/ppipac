@@ -28,6 +28,9 @@ use crate::storage::UserStorage;
 
 /// Claims older than this are assumed to belong to a dead process.
 pub const STALE_CLAIM_MS: i64 = 5 * 60 * 1000;
+/// How long an outgoing message may wait for a WhatsApp receipt before it is
+/// shown as failed. The bridge id is not an ack.
+const ACK_TIMEOUT_MS: i64 = 60 * 1000;
 /// How long a row parked by a locked vault waits before being retried.
 const LOCKED_RETRY_MS: i64 = 30 * 1000;
 const CLAIM_BATCH: u32 = 32;
@@ -80,6 +83,10 @@ pub async fn tick(state: &AppState) -> Result<(), AppError> {
     // happened less than the cutoff before the next restart.
     recover_stale(state, now).await?;
 
+    // A send that only produced a bridge id is still unacked; without a
+    // receipt it must not keep a tick forever.
+    expire_unacked(state, now).await?;
+
     let claims = state.db.claim_due_scheduled(now, CLAIM_BATCH).await?;
     for claim in claims {
         let id = claim.id;
@@ -125,6 +132,35 @@ pub async fn tick(state: &AppState) -> Result<(), AppError> {
                 }
             }),
         );
+    }
+    Ok(())
+}
+
+/// Fail outgoing messages whose receipt never arrived.
+///
+/// Opens each user's storage the same way [`process`] does and skips a locked
+/// encrypted vault: there is nothing to read or write for it, and parking is
+/// for queued sends only. Every changed row is broadcast so an open client
+/// replaces the optimistic tick with "Not sent".
+async fn expire_unacked(state: &AppState, now: i64) -> Result<(), AppError> {
+    let cutoff = now.saturating_sub(ACK_TIMEOUT_MS);
+    for user in state.db.list_users().await? {
+        let key = match user.storage_mode {
+            StorageMode::Plain => None,
+            StorageMode::Encrypted => match state.unlocks.peek_key(user.id) {
+                Some(key) => Some(key),
+                None => continue,
+            },
+        };
+        let storage = match &key {
+            Some(key) => state.storage.open(&user, Some(key.clone())).await?,
+            None => state.storage.open_plain(&user).await?,
+        };
+        for id in storage.expire_pending_outgoing(cutoff).await? {
+            if let Some(message) = storage.get_message(id).await? {
+                crate::api::broadcast_message_event(state, user.id, "message.updated", &message);
+            }
+        }
     }
     Ok(())
 }
@@ -294,13 +330,15 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
     match delivery {
         Ok(result) => {
             let owner = if result.remote_message_id.is_empty() {
+                // Local delivery is synchronous and gets no receipt.
+                storage.set_status(message.id, DeliveryStatus::Sent).await?;
                 message.id
             } else {
+                // A bridge id is not an ack; leave it pending for handle_receipt.
                 storage
                     .set_remote_id(message.id, &result.remote_message_id)
                     .await?
             };
-            storage.set_status(owner, DeliveryStatus::Sent).await?;
             let message = storage
                 .get_message(owner)
                 .await?

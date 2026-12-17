@@ -2072,6 +2072,33 @@ impl UserStorage {
         Ok(result.rows_affected() > 0)
     }
 
+    /// Fail outgoing messages that have waited for a receipt since before
+    /// `cutoff_ms`.
+    ///
+    /// A bridge id only proves the send left this device; WhatsApp's receipt is
+    /// what proves it arrived. A late receipt may still promote `failed` back to
+    /// `sent`/`delivered` (see [`Self::promote_status`]), so this is not
+    /// terminal.
+    pub async fn expire_pending_outgoing(&self, cutoff_ms: i64) -> Result<Vec<Uuid>, AppError> {
+        let rows = sqlx::query(
+            "UPDATE messages SET status = 'failed', updated_at = ? \
+             WHERE direction = 'outgoing' AND status = 'pending' AND timestamp < ? \
+             RETURNING id",
+        )
+        .bind(now_ms())
+        .bind(cutoff_ms)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut ids = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id: String = row.try_get("id")?;
+            if let Ok(id) = Uuid::parse_str(&id) {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
+    }
+
     /// Record who read a message, idempotently.
     ///
     /// WhatsApp replays receipts after a reconnect and can deliver the same

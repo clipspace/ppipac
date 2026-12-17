@@ -2461,13 +2461,15 @@ async fn send_message(
             // our pending placeholder and returns the echo row, so every later
             // write must target that id instead of the optimistic one.
             let owner = if result.remote_message_id.is_empty() {
+                // Local delivery is synchronous and gets no receipt.
+                storage.set_status(message.id, DeliveryStatus::Sent).await?;
                 message.id
             } else {
+                // A bridge id is not an ack; leave it pending for handle_receipt.
                 storage
                     .set_remote_id(message.id, &result.remote_message_id)
                     .await?
             };
-            storage.set_status(owner, DeliveryStatus::Sent).await?;
             load_message(&storage, owner).await?
         }
         Err(error) => {
@@ -4492,13 +4494,15 @@ async fn create_chat_poll(
     let message = match delivery {
         Ok(result) => {
             let owner = if result.remote_message_id.is_empty() {
+                // Local delivery is synchronous and gets no receipt.
+                storage.set_status(message.id, DeliveryStatus::Sent).await?;
                 message.id
             } else {
+                // A bridge id is not an ack; leave it pending for handle_receipt.
                 storage
                     .set_remote_id(message.id, &result.remote_message_id)
                     .await?
             };
-            storage.set_status(owner, DeliveryStatus::Sent).await?;
             load_message(&storage, owner).await?
         }
         Err(error) => {
@@ -5663,13 +5667,15 @@ async fn forward_message(
     let message = match delivery {
         Ok(result) => {
             let owner = if result.remote_message_id.is_empty() {
+                // Local delivery is synchronous and gets no receipt.
+                storage.set_status(message.id, DeliveryStatus::Sent).await?;
                 message.id
             } else {
+                // A bridge id is not an ack; leave it pending for handle_receipt.
                 storage
                     .set_remote_id(message.id, &result.remote_message_id)
                     .await?
             };
-            storage.set_status(owner, DeliveryStatus::Sent).await?;
             load_message(&storage, owner).await?
         }
         Err(error) => {
@@ -10747,7 +10753,8 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
-        assert_eq!(body["status"], "sent");
+        // The bridge gave us an id, not a receipt: the tick waits for WhatsApp.
+        assert_eq!(body["status"], "pending");
         assert_eq!(body["direction"], "outgoing");
         assert_eq!(body["text"], "hello");
         let outgoing_id = body["id"].as_str().expect("message id").to_owned();
@@ -10836,6 +10843,37 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK);
 
+        // The first receipt is what ticks the outgoing message.
+        let (status, _body) = server
+            .json(bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                "evt-receipt-sent",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_ids": ["remote-1"],
+                    "status": "sent",
+                    "timestamp": "2026-12-02T18:03:30Z",
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let outgoing = body["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|message| message["id"] == outgoing_id)
+            .expect("outgoing message");
+        assert_eq!(outgoing["status"], "sent");
+
         // Receipt for the outgoing message.
         let (status, _body) = server
             .json(bridge_event(
@@ -10911,6 +10949,84 @@ mod tests {
         assert_eq!(body["deleted"], true);
         assert!(body["text"].is_null());
         assert!(body["media"].is_null());
+    }
+
+    /// A bridge id is not an ack: without a receipt the send stays pending, and
+    /// the scheduler's expiry turns it into a visible failure.
+    #[tokio::test]
+    async fn an_unacked_outgoing_message_needs_a_receipt_or_expires() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "erin").await;
+        let storage = server
+            .state
+            .storage
+            .open_plain(&user)
+            .await
+            .expect("storage");
+        let chat = seed_chat(&storage, "Erin").await;
+
+        let pending = |remote_id: &str| NewMessage {
+            id: None,
+            chat_id: chat.id,
+            remote_id: Some(remote_id.to_owned()),
+            sender_id: Some(user.id.to_string()),
+            sender_name: Some(user.username.clone()),
+            direction: Direction::Outgoing,
+            kind: MessageKind::Text,
+            text: Some("waiting".to_owned()),
+            media_id: None,
+            timestamp: now(),
+            view_once: false,
+            reply_to: None,
+            status: DeliveryStatus::Pending,
+            raw_metadata: None,
+            poll: None,
+            thread_id: None,
+            source: Source::Whatsapp,
+            account_id: None,
+        };
+
+        // A bridge id alone leaves it pending ...
+        let acked = storage
+            .insert_message(pending("remote-acked"))
+            .await
+            .expect("message");
+        let row = storage
+            .get_message(acked.id)
+            .await
+            .expect("get")
+            .expect("row");
+        assert_eq!(row.status, DeliveryStatus::Pending);
+        // ... and a receipt promotes it.
+        assert!(storage
+            .promote_status(acked.id, DeliveryStatus::Sent)
+            .await
+            .expect("promote"));
+        let row = storage
+            .get_message(acked.id)
+            .await
+            .expect("get")
+            .expect("row");
+        assert_eq!(row.status, DeliveryStatus::Sent);
+
+        // A second send gets no receipt, so a cutoff past it fails the row.
+        let unacked = storage
+            .insert_message(pending("remote-unacked"))
+            .await
+            .expect("message");
+        assert_eq!(
+            storage
+                .expire_pending_outgoing(i64::MAX)
+                .await
+                .expect("expire"),
+            vec![unacked.id]
+        );
+        let row = storage
+            .get_message(unacked.id)
+            .await
+            .expect("get")
+            .expect("row");
+        assert_eq!(row.status, DeliveryStatus::Failed);
     }
 
     /// Reading elsewhere (phone, `WhatsApp` Web) clears the badge here, but the
