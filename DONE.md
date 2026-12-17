@@ -6,6 +6,20 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.18: gallery picker and save, Instagram direct login, honest Discord/Instagram account errors (2026-12-17)
+
+Mobile **1175 across 89 files**, chat bridge **116 across 10**, Meta bridge **74 across 8** on `beta`; the server and WhatsApp bridge were not re-run because no file there changed. `runtimeVersion` stays `0.6.0`; `versionCode` is `47`.
+
+- **The gallery picker works and photos save to the gallery.** The media picker opens the system gallery and picked photos can be saved to the library; iOS gets the `NSPhotoLibraryAddUsageDescription` string it needs (`components/media-picker.tsx`, `lib/media-picker.ts`, `lib/media.ts`, `app/(app)/picker.tsx`, `app.json`).
+- **Instagram opens its login page directly.** The login sheet goes straight to the login page instead of a landing step (`components/instagram-login-sheet.tsx`, `lib/instagram-session.ts`).
+- **Honest account errors.** A Discord QR failure is explicit and offers the password fallback; a missing Instagram session is reported as an error instead of looking connected (`components/account-qr-sheet.tsx`, `services/bridge-chat/src/accounts/discord-qr.ts`, `services/bridge-meta/src/instagram-user/session.ts`).
+- **An incomplete account says Sign in again.** Accounts rows offer "Sign in again" instead of a dead Reconnect button (`app/(app)/accounts.tsx`, `lib/accounts-copy.ts`).
+
+Honest limits:
+
+- **The device flows are unit-tested.** Picking from and saving to the real gallery, Instagram's login page inside the WebView, and Discord's QR/password fallback need one pass on a phone.
+- **The fixes cover Discord only through the existing credentials flow.** Re-logging in an existing dead Discord account with a password without deleting it is not wired through the API yet.
+
 ### 0.6.17: offline no longer locks you out, no repeated JS downloads, clean group notifications (2026-12-17)
 
 Mobile **1155 across 88 files**, server **316 passed + 1 ignored**, WhatsApp bridge **178 across 19** on `beta`; the chat, Meta, web and desktop suites were not re-run because no file outside `apps/mobile` changed. `runtimeVersion` stays `0.6.0`; `versionCode` is `46` because the notification plugin changed (`plugins/android/MessageNotificationService.kt`).

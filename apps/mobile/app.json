@@ -3,7 +3,7 @@
     "name": "ppipac",
     "slug": "ppipac",
     "scheme": "ppipac",
-    "version": "0.6.17",
+    "version": "0.6.18",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -20,6 +20,7 @@
       "bundleIdentifier": "dev.ppipac.mobile",
       "infoPlist": {
         "NSPhotoLibraryUsageDescription": "ppipac needs access to your photos so you can send them in a conversation.",
+        "NSPhotoLibraryAddUsageDescription": "ppipac needs access to save photos from conversations to your library.",
         "NSFaceIDUsageDescription": "ppipac uses Face ID to release the vault key saved on this device."
       }
     },
@@ -31,7 +32,7 @@
         "foregroundImage": "./assets/android-icon-foreground.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "versionCode": 46,
+      "versionCode": 47,
       "permissions": [
         "REQUEST_INSTALL_PACKAGES",
         "READ_MEDIA_IMAGES",
