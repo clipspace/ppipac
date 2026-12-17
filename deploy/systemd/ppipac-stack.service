@@ -1,0 +1,17 @@
+[Unit]
+Description=ppipac stack (server, bridges, web, clip pal agent)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/jachym/ai_slop/ppipac (clipspace remaster)
+ExecStart="/home/jachym/ai_slop/ppipac (clipspace remaster)/deploy/systemd/ppipac-stack.sh"
+Restart=always
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=20
+Environment=HOME=/home/jachym
+
+[Install]
+WantedBy=default.target
