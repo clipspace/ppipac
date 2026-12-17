@@ -109,14 +109,14 @@ function cookieValue(raw: unknown): string | null {
 }
 
 /**
- * Read the cookie jar the WebView left behind.
+ * The usable cookie values from the WebView's jar.
  *
  * `CookieManager.get` returns `{ name: { value, ... } }`, but the reader only
  * needs the values, so plain strings are accepted too (and make the tests
  * readable). Unknown cookies are ignored: a real browser session carries many
  * more than the private API needs.
  */
-export function readInstagramSession(cookies: unknown): InstagramCookieResult {
+function cookieJar(cookies: unknown): Map<string, string> {
   const jar = new Map<string, string>();
   if (cookies && typeof cookies === "object") {
     for (const [name, raw] of Object.entries(cookies as Record<string, unknown>)) {
@@ -124,6 +124,14 @@ export function readInstagramSession(cookies: unknown): InstagramCookieResult {
       if (value !== null) jar.set(name, value);
     }
   }
+  return jar;
+}
+
+/**
+ * Read the cookie jar the WebView left behind.
+ */
+export function readInstagramSession(cookies: unknown): InstagramCookieResult {
+  const jar = cookieJar(cookies);
 
   const missing = INSTAGRAM_REQUIRED_COOKIES.filter((name) => !jar.has(name));
   if (missing.length > 0) return { ok: false, missing };
@@ -161,18 +169,56 @@ export function instagramSessionAvailable(cookies: unknown): boolean {
   return readInstagramSession(cookies).ok;
 }
 
+/** What the sheet can say about the browser jar without submitting it. */
+export interface InstagramLoginDetection {
+  /** Instagram set both cookies that identify a signed-in account. */
+  signedIn: boolean;
+  /** The numeric account id (`ds_user_id`), when the jar carries it. */
+  userId: string | null;
+  /**
+   * The handle, when a cookie happens to carry it. Instagram's web jar usually
+   * has only the numeric id, so this is null on most sign-ins.
+   */
+  username: string | null;
+}
+
+/**
+ * Whether the browser has finished signing in, decided from the cookie jar
+ * alone. It is deliberately weaker than {@link instagramSessionAvailable}:
+ * `sessionid` and `ds_user_id` appear as soon as the account is known, while
+ * `csrftoken` can land a moment later. The sheet uses this to show "signed in"
+ * and enable its finish button; the finish itself still validates the whole
+ * session before anything is sent.
+ */
+export function instagramLoginDetection(
+  cookies: unknown,
+): InstagramLoginDetection {
+  const jar = cookieJar(cookies);
+  const userId = jar.get("ds_user_id") ?? null;
+  // Best effort: some Instagram surfaces set a handle cookie, the main web
+  // login does not. No value ever leaves this function.
+  const username = jar.get("username") ?? jar.get("ds_user") ?? null;
+  return {
+    signedIn: jar.has("sessionid") && userId !== null,
+    userId,
+    username,
+  };
+}
+
 /**
  * The `credentials` object `POST /accounts` expects for a browser sign-in.
  * The cookie object is nested exactly as the bridge reads it, and lives only
- * in this request body.
+ * in this request body. The username is optional: the bridge resolves it from
+ * the cookies (`currentUser()`), so the form does not have to know it.
  */
 export function instagramAccountCredentials(
-  username: string,
+  username: string | null | undefined,
   session: InstagramWebSession,
 ): Record<string, string | InstagramWebSession> {
+  const handle = (username ?? "").trim();
   return {
     mode: "user",
-    username: username.trim(),
+    ...(handle === "" ? {} : { username: handle }),
     web_session: session,
   };
 }
@@ -192,7 +238,7 @@ export function instagramSessionError(error: unknown): string | null {
     return INSTAGRAM_NOT_SIGNED_IN;
   }
   if (
-    /expired or signed out|rejected the browser session|login_required|checkpoint/.test(
+    /expired or signed out|rejected the browser session|did not accept that session|not signed in in the browser|login_required|checkpoint/.test(
       text,
     )
   ) {

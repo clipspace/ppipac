@@ -42,15 +42,19 @@ export function parseCredentials(
   const mode = credentialMode(record);
 
   if (mode === "user") {
-    const username = requireString(record, "username", 128).trim();
-    if (username === "") {
-      throw new BadRequestError("username is required");
-    }
     const password = optionalString(record, "password", 512);
     const session = optionalString(record, "session", SESSION_MAX_CHARS);
     // A browser sign-in hands over cookies instead of a password; the login
     // manager verifies them and replaces them with the serialized session.
     const webSession = hasWebSession(record) ? readWebSession(record) : null;
+    const rawUsername = optionalString(record, "username", 128);
+    const username = rawUsername === null ? "" : rawUsername.trim();
+    // A browser session already identifies the account: the login manager
+    // resolves the handle from `currentUser()`. Every other path still needs
+    // the username to label and drive the account.
+    if (username === "" && webSession === null) {
+      throw new BadRequestError("username is required");
+    }
     if (password === null && session === null && webSession === null) {
       throw new BadRequestError(
         "Instagram needs a password for the first sign-in, an existing session, or a browser session",
@@ -59,7 +63,7 @@ export function parseCredentials(
     return {
       user_id: optionalUuid(record["user_id"], "credentials.user_id"),
       mode,
-      username,
+      username: username === "" ? null : username,
       password,
       session,
       app_id: optionalString(record, "app_id", 128),

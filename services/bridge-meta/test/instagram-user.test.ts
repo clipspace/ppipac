@@ -228,6 +228,24 @@ describe("Instagram user credentials", () => {
     expect(parsed.password).toBeNull();
   });
 
+  it("accepts a browser web session without a username", () => {
+    const parsed = parseCredentials(
+      {
+        mode: "user",
+        web_session: {
+          sessionid: "sid",
+          ds_user_id: "42",
+          csrftoken: "csrf",
+        },
+      },
+      testConfig(),
+    );
+    expect(parsed.mode).toBe("user");
+    // The bridge resolves the handle after the cookies are set.
+    expect(parsed.username).toBeNull();
+    expect(parsed.password).toBeNull();
+  });
+
   it("rejects an empty web session", () => {
     expect(() =>
       parseCredentials(
@@ -294,6 +312,68 @@ describe("InstagramLoginManager", () => {
     expect(result.credentials).not.toHaveProperty("web_session");
     expect(result.credentials).not.toHaveProperty("password");
     expect(String(result.credentials?.["session"])).toContain("sessionid");
+  });
+
+  it("resolves the username from Instagram when the form sent none", async () => {
+    const client = new FakeInstagram();
+    const manager = new InstagramLoginManager({
+      logger,
+      clientFactory: () => client.asClient(),
+    });
+    const result = await manager.start("acc", {
+      mode: "user",
+      web_session: webSession,
+    });
+    expect(result.state).toBe("connected");
+    expect(result.credentials).toMatchObject({
+      mode: "user",
+      username: "me",
+      ig_user_id: "42",
+      display_name: "Me",
+    });
+  });
+
+  it("falls back to ds_user_id when Instagram returns no handle", async () => {
+    const client = new FakeInstagram();
+    client.account.currentUser.mockResolvedValueOnce({
+      pk: 42,
+      username: "",
+      full_name: "",
+    });
+    const manager = new InstagramLoginManager({
+      logger,
+      clientFactory: () => client.asClient(),
+    });
+    const result = await manager.start("acc", {
+      mode: "user",
+      web_session: webSession,
+    });
+    expect(result.state).toBe("connected");
+    expect(result.credentials).toMatchObject({ username: "42" });
+  });
+
+  it("explains a logged-out 200 instead of the raw class and status", async () => {
+    const client = new FakeInstagram();
+    client.account.currentUser.mockRejectedValueOnce(
+      new IgResponseError(
+        fakeResponse(
+          { message: "checkpoint_required" },
+          { statusCode: 200, statusMessage: "OK" },
+        ),
+      ),
+    );
+    const manager = new InstagramLoginManager({
+      logger,
+      clientFactory: () => client.asClient(),
+    });
+    const result = await manager.start("acc", {
+      mode: "user",
+      username: "me",
+      web_session: webSession,
+    });
+    expect(result.state).toBe("error");
+    expect(result.detail).toMatch(/not signed in in the browser/i);
+    expect(result.detail).not.toMatch(/IgResponseError|HTTP 200/);
   });
 
   it("explains an expired browser session instead of a generic failure", async () => {

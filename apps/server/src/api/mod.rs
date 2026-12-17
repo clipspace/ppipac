@@ -2911,8 +2911,9 @@ fn validate_credentials(source: Source, credentials: &Value) -> Result<(), AppEr
     // chosen mode are required.
     let mode = credential_mode(credentials)?;
     // Instagram's private API no longer accepts password logins, so a saved
-    // session is the remaining personal path. A session replaces the password
-    // (the username is still needed to label and drive it).
+    // session is the remaining personal path. A session replaces the password;
+    // a browser session also identifies the account, so it replaces the
+    // username too (the bridge resolves the handle from the cookies).
     let has_session = object
         .get("session")
         .and_then(Value::as_str)
@@ -2935,7 +2936,8 @@ fn validate_credentials(source: Source, credentials: &Value) -> Result<(), AppEr
         if field.when.is_some_and(|when| when != mode) {
             continue;
         }
-        let satisfied_by_session = field.name == "password" && (has_session || has_web_session);
+        let satisfied_by_session = (field.name == "password" && (has_session || has_web_session))
+            || (field.name == "username" && has_web_session);
         if field.required
             && !satisfied_by_session
             && object
@@ -8666,7 +8668,18 @@ mod tests {
             "mode": "user", "username": "me", "session": "{\"cookies\":\"...\"}"
         });
         validate_credentials(Source::Instagram, &personal).expect("imported session");
-        // A browser sign-in hands over cookies instead of a password.
+        // A browser sign-in hands over cookies instead of a password. The
+        // browser session identifies the account, so no username is needed.
+        let personal = serde_json::json!({
+            "mode": "user",
+            "web_session": {
+                "sessionid": "sid",
+                "ds_user_id": "42",
+                "csrftoken": "csrf",
+            }
+        });
+        validate_credentials(Source::Instagram, &personal)
+            .expect("browser session without a username");
         let personal = serde_json::json!({
             "mode": "user",
             "username": "me",

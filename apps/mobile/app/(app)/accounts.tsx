@@ -166,13 +166,16 @@ export default function AccountsScreen() {
   // it, so it cannot read as an optional extra next to the password.
   //
   // Instagram's password path only answers 404 now, so the browser is the
-  // only personal sign-in: the password field would be a dead end.
+  // only personal sign-in: the password field would be a dead end. The
+  // username is not asked for either: the browser session already identifies
+  // the account, and the bridge resolves the handle from the cookies.
+  const browserOnly =
+    selected === "instagram" && activeMode === "user";
   const formFields = loginFormFields(fields).filter(
     (field) =>
       !(
-        selected === "instagram" &&
-        activeMode === "user" &&
-        field.name === "password"
+        browserOnly &&
+        (field.name === "password" || field.name === "username")
       ),
   );
   const requiredFields = formFields.filter((field) => field.required);
@@ -401,18 +404,14 @@ export default function AccountsScreen() {
   }
 
   /**
-   * Open Instagram's own page. The username is the one thing the server still
-   * needs from the form, because a cookie jar has no readable handle in it.
+   * Open Instagram's own page. Nothing is asked for first: the browser session
+   * identifies the account, and the bridge resolves the username from it.
    */
   function openInstagramLogin() {
     if (!instagramBrowserAvailable) {
       setError(
         "This app build cannot open Instagram's sign-in yet. Update the app.",
       );
-      return;
-    }
-    if (!(credentials.username ?? "").trim()) {
-      setError("Instagram username required.");
       return;
     }
     setError(null);
@@ -426,11 +425,6 @@ export default function AccountsScreen() {
    */
   async function connectWithInstagramSession(session: InstagramWebSession) {
     if (!selectedInfo) return;
-    const username = (credentials.username ?? "").trim();
-    if (!username) {
-      setError("Instagram username required.");
-      return;
-    }
     setFormBusy(true);
     setError(null);
     setNotice(null);
@@ -438,7 +432,7 @@ export default function AccountsScreen() {
       const account = await api.createAccount({
         source: "instagram",
         display_name: selectedInfo.label,
-        credentials: instagramAccountCredentials(username, session),
+        credentials: instagramAccountCredentials(credentials.username, session),
       });
       upsertAccountCache(account);
       // The cookies are dropped once they are in the request; the login step
