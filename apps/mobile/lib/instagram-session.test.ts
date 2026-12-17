@@ -12,6 +12,7 @@ import {
   instagramAuthRoute,
   instagramHostAllowed,
   instagramIsLoginUrl,
+  instagramLoginChromeVisible,
   instagramLoginClickNeeded,
   instagramLoginDetection,
   instagramLoginMessage,
@@ -478,6 +479,10 @@ describe("Instagram sign-in readiness", () => {
 
   it("keeps the hint copy for an unfinished sign-in", () => {
     expect(INSTAGRAM_FINISH_SIGN_IN_HINT).toBe("Finish signing in on Instagram's page.");
+  });
+  it("shows the header and hints until the X collapses them", () => {
+    expect(instagramLoginChromeVisible(false)).toBe(true);
+    expect(instagramLoginChromeVisible(true)).toBe(false);
   });
 });
 

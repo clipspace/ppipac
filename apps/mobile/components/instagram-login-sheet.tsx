@@ -7,6 +7,7 @@ import {
 } from "react";
 import {
   ActivityIndicator,
+  BackHandler,
   Modal,
   Platform,
   StyleSheet,
@@ -37,6 +38,7 @@ import {
   INSTAGRAM_PAGE_PROBE_TYPE,
   INSTAGRAM_WEB_ORIGIN,
   instagramHostAllowed,
+  instagramLoginChromeVisible,
   instagramLoginClickNeeded,
   instagramLoginDetection,
   instagramLoginPhase,
@@ -163,6 +165,9 @@ export function InstagramLoginSheet({
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [reading, setReading] = useState(false);
+  // Tapping the header X collapses the header and hint block so the Instagram
+  // page fills the screen. Starting a new opening brings the chrome back.
+  const [chromeHidden, setChromeHidden] = useState(false);
   // What the browser's cookie jar says about the sign-in. The finish button
   // stays off until Instagram has set the cookies that identify an account, so
   // the person is not sent into an error.
@@ -188,6 +193,7 @@ export function InstagramLoginSheet({
     if (!visible) {
       setDetection(NO_DETECTION);
       setReadiness(NO_READINESS);
+      setChromeHidden(false);
       compact.value = 0;
       return;
     }
@@ -195,6 +201,7 @@ export function InstagramLoginSheet({
     setLoading(true);
     setDetection(NO_DETECTION);
     setReadiness(NO_READINESS);
+    setChromeHidden(false);
     compact.value = 0;
     currentUrl.current = INSTAGRAM_LOGIN_URL;
     pageRef.current = null;
@@ -208,6 +215,21 @@ export function InstagramLoginSheet({
       clearBrowserData();
     };
   }, [compact, visible]);
+
+  // Android's hardware back closes and cancels the same way the back arrow
+  // does, even after the header is collapsed to fullscreen Instagram.
+  useEffect(() => {
+    if (!visible) return;
+    const subscription = BackHandler.addEventListener(
+      "hardwareBackPress",
+      () => {
+        clearBrowserData();
+        onCancel();
+        return true;
+      },
+    );
+    return () => subscription.remove();
+  }, [onCancel, visible]);
 
   // Fullscreen while signing in; once cookies and page agree, shrink to the
   // compact confirmation panel. Reduced motion jumps straight to the state.
@@ -359,6 +381,8 @@ export function InstagramLoginSheet({
   // flag alone does not narrow `WebView`.
   const Browser = instagramBrowserAvailable ? WebView : null;
 
+  const hideChrome = !instagramLoginChromeVisible(chromeHidden);
+
   return (
     <Modal
       visible
@@ -370,7 +394,10 @@ export function InstagramLoginSheet({
         <Animated.View
           style={[
             styles.fullscreen,
-            { paddingTop: insets.top, paddingBottom: insets.bottom },
+            {
+              paddingTop: insets.top,
+              paddingBottom: chromeHidden ? 0 : insets.bottom,
+            },
             fullscreenStyle,
           ]}
           pointerEvents={phase === "signedIn" ? "none" : "auto"}
@@ -379,31 +406,42 @@ export function InstagramLoginSheet({
             phase === "signedIn" ? "no-hide-descendants" : "auto"
           }
         >
-          <View style={styles.header}>
-            <AppText variant="section">Sign in to Instagram</AppText>
-            <IconButton icon="close" label="Close" onPress={cancel} />
-          </View>
-          <View style={styles.notes}>
-            <AppText variant="micro" style={styles.hint}>
-              Instagram's own page opens here. If it shows a captcha or a
-              security check, solve it in the page. ppipac never sees your
-              password.
-            </AppText>
-            {/*
-              The "Something went wrong" dialog after a failed passkey is
-              Instagram's own page content, not a native alert of ours. Nothing
-              here tries to dismiss it from JS: the page owns that flow, and
-              injecting a handler would fight the site.
-            */}
-            <AppText variant="micro" style={styles.hint}>
-              If Instagram offers a passkey and it fails, tap OK and choose 'Use
-              password' instead.
-            </AppText>
-            {readiness.needsPageSignIn ? (
-              <Notice tone="warn">{INSTAGRAM_FINISH_SIGN_IN_HINT}</Notice>
-            ) : null}
-            {error ? <Notice tone="danger">{error}</Notice> : null}
-          </View>
+          {hideChrome ? null : (
+            <>
+              <View style={styles.header}>
+                <IconButton icon="back" label="Back" onPress={cancel} />
+                <AppText variant="section" style={styles.headerTitle}>
+                  Sign in to Instagram
+                </AppText>
+                <IconButton
+                  icon="close"
+                  label="Hide header"
+                  onPress={() => setChromeHidden(true)}
+                />
+              </View>
+              <View style={styles.notes}>
+                <AppText variant="micro" style={styles.hint}>
+                  Instagram's own page opens here. If it shows a captcha or a
+                  security check, solve it in the page. ppipac never sees your
+                  password.
+                </AppText>
+                {/*
+                  The "Something went wrong" dialog after a failed passkey is
+                  Instagram's own page content, not a native alert of ours. Nothing
+                  here tries to dismiss it from JS: the page owns that flow, and
+                  injecting a handler would fight the site.
+                */}
+                <AppText variant="micro" style={styles.hint}>
+                  If Instagram offers a passkey and it fails, tap OK and choose
+                  'Use password' instead.
+                </AppText>
+                {readiness.needsPageSignIn ? (
+                  <Notice tone="warn">{INSTAGRAM_FINISH_SIGN_IN_HINT}</Notice>
+                ) : null}
+                {error ? <Notice tone="danger">{error}</Notice> : null}
+              </View>
+            </>
+          )}
           {!Browser ? (
             <View style={styles.noBrowser}>
               <Notice tone="warn">
@@ -534,6 +572,7 @@ const styles = StyleSheet.create({
     paddingTop: 8,
     paddingBottom: 4,
   },
+  headerTitle: { flex: 1 },
   notes: {
     paddingHorizontal: 20,
     gap: 8,

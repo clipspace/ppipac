@@ -386,6 +386,15 @@ export function instagramLoginDetection(
  */
 export type InstagramLoginPhase = "signingIn" | "signedIn";
 
+/**
+ * Whether the fullscreen sign-in shows the header and hint block above the
+ * WebView. Tapping the X collapses that chrome for the rest of the opening so
+ * Instagram's own page fills the screen; each new opening starts expanded.
+ */
+export function instagramLoginChromeVisible(chromeHidden: boolean): boolean {
+  return !chromeHidden;
+}
+
 export function instagramLoginPhase(
   detection: InstagramLoginDetection,
   readiness: InstagramSignInReadiness,
