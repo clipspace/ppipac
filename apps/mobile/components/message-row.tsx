@@ -33,9 +33,10 @@ import {
   GROUP_GUTTER,
   mediaBoxWidth,
   MESSAGE_ROW_INSET,
-  metaFitsOnLastLine,
   metaReserve,
   nextTimeRowDecision,
+  timePlacementFor,
+  type BubbleTimePlacement,
   type CachedBubbleMeasure,
 } from "@/lib/bubble-meta";
 import { quoteHighlightTiming } from "@/lib/chat-scroll";
@@ -132,7 +133,7 @@ const FRESH_BUBBLE_ENTRANCE = FadeInUp.duration(motion.duration.base);
 const REACTION_POP = ZoomIn.duration(motion.duration.quick);
 
 /** Where the time/tick row sits relative to the text. */
-type TimePlacement = "stacked" | "row" | "float";
+type TimePlacement = BubbleTimePlacement;
 
 /** Last-line and meta geometry for one message; see `lib/bubble-meta.ts`. */
 interface BubbleMeasure {
@@ -614,22 +615,19 @@ export const MessageRow = memo(function MessageRow({
     !ephemeral &&
     supports(capabilities, "reactions");
 
-  const timePlacement: TimePlacement =
-    !variant["meta.inline"] || !timeInside || !timeCanHugText
-      ? "stacked"
-      : measure.timeJoinsLine
-        ? "row"
-        : measure.lastLine &&
-            measure.lastLine.count > 1 &&
-            metaFitsOnLastLine({
-              lastLineWidth: measure.lastLine.width,
-              containerWidth: measure.textBoxWidth,
-              metaWidth: measure.metaWidth,
-              gap: variant["meta.gutter"],
-              lastLineX: measure.lastLine.x,
-            })
-          ? "float"
-          : "stacked";
+  const timePlacement: TimePlacement = timePlacementFor({
+    metaInline: variant["meta.inline"],
+    timeInside,
+    timeCanHugText,
+    // A quote header changes the bubble width, so the reply's meta always
+    // stays on its own footer row under the text.
+    hasQuote: Boolean(message.reply_to),
+    timeJoinsLine: measure.timeJoinsLine,
+    lastLine: measure.lastLine,
+    textBoxWidth: measure.textBoxWidth,
+    metaWidth: measure.metaWidth,
+    gutter: variant["meta.gutter"],
+  });
 
   /** Body, link and timestamp ink for this side of the conversation. */
   const ink = bubbleTextInk(bubbleTokens, outgoing);

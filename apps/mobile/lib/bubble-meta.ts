@@ -74,6 +74,67 @@ export function metaFitsOnLastLine({
   return free >= metaWidth + gap;
 }
 
+/** Where the time/tick row sits relative to the text inside one bubble. */
+export type BubbleTimePlacement = "stacked" | "row" | "float";
+
+export interface TimePlacementFit {
+  /** The mode wants the timestamp inline when the geometry allows it. */
+  metaInline: boolean;
+  /** The bubble draws a timestamp at all. */
+  timeInside: boolean;
+  /** The text is the last thing in the bubble (no media, poll, retry...). */
+  timeCanHugText: boolean;
+  /** A quoted reply block sits above the text inside the same bubble. */
+  hasQuote: boolean;
+  /** Latched: a single-line bubble can widen and share its line with time. */
+  timeJoinsLine: boolean;
+  /** Measured last text line; null before/after a rejected measurement. */
+  lastLine: { count: number; width: number; x: number } | null;
+  textBoxWidth: number;
+  metaWidth: number;
+  gutter: number;
+}
+
+/**
+ * Pick where the time row sits for one bubble.
+ *
+ * A quoted reply always gets its own footer row: the quote header above the
+ * text makes the bubble at least as wide as the quote, so a reserve derived
+ * from the text line alone does not describe the space the timestamp actually
+ * occupies. Keeping the meta below the text guarantees the reply text keeps its
+ * full width and line height (diacritics included) and can never be overlapped
+ * by the timestamp, whether the reply is one short word or wraps over lines.
+ */
+export function timePlacementFor({
+  metaInline,
+  timeInside,
+  timeCanHugText,
+  hasQuote,
+  timeJoinsLine,
+  lastLine,
+  textBoxWidth,
+  metaWidth,
+  gutter,
+}: TimePlacementFit): BubbleTimePlacement {
+  if (!metaInline || !timeInside || !timeCanHugText) return "stacked";
+  if (hasQuote) return "stacked";
+  if (timeJoinsLine) return "row";
+  if (
+    lastLine &&
+    lastLine.count > 1 &&
+    metaFitsOnLastLine({
+      lastLineWidth: lastLine.width,
+      containerWidth: textBoxWidth,
+      metaWidth,
+      gap: gutter,
+      lastLineX: lastLine.x,
+    })
+  ) {
+    return "float";
+  }
+  return "stacked";
+}
+
 /* -------------------------------------------------------------------------- */
 /* Media box                                                                   */
 /* -------------------------------------------------------------------------- */
