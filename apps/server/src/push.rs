@@ -263,6 +263,13 @@ pub struct Banner<'a> {
     /// icon as the conversation icon instead of one sender's face; in a 1:1
     /// the sender is the conversation, so the sender photo stays.
     pub is_group: Option<bool>,
+    /// The originating network (`whatsapp`, `telegram`, ...), drawn as a small
+    /// source badge on the conversation avatar like Beeper does.
+    pub source: Option<&'a str>,
+    /// Unread messages in the conversation at send time, shown in the
+    /// notification's count pill. Absent while the vault is locked or for
+    /// payloads that predate the field.
+    pub unread: Option<u32>,
     /// The message text without the `Sender: ` prefix the body carries, so a
     /// `MessagingStyle` bubble does not print the name twice.
     pub text: Option<&'a str>,
@@ -290,6 +297,7 @@ fn payload(token: &str, banner: &Banner<'_>) -> Value {
         ("kind", banner.sender.kind),
         ("timestamp", banner.sender.timestamp),
         ("sender_avatar", banner.sender.avatar),
+        ("source", banner.source),
         (
             "is_group",
             banner
@@ -300,6 +308,9 @@ fn payload(token: &str, banner: &Banner<'_>) -> Value {
         if let Some(value) = value {
             data.insert(key.to_owned(), text(value));
         }
+    }
+    if let Some(count) = banner.unread.filter(|count| *count > 0) {
+        data.insert("unread".to_owned(), text(&count.to_string()));
     }
     json!({
         "message": {
@@ -369,6 +380,8 @@ mod tests {
             picture: Some("https://ppipac.test/api/v1/notify/media/u/m/t"),
             text: Some("see you at six"),
             is_group: None,
+            source: None,
+            unread: None,
             sender: Sender {
                 name: Some("Anna"),
                 id: Some("anna@s.whatsapp.net"),
@@ -400,6 +413,8 @@ mod tests {
         assert_eq!(data["sender_avatar"], banner.sender.avatar.unwrap());
         // A 1:1 carries no group flag: the sender is the conversation.
         assert!(data.get("is_group").is_none());
+        assert!(data.get("source").is_none());
+        assert!(data.get("unread").is_none());
         // Every value FCM receives must be a string.
         for value in data.as_object().unwrap().values() {
             assert!(value.is_string(), "{value}");
@@ -501,6 +516,36 @@ mod tests {
         // The sender name stays, so a group bubble still says who wrote it.
         assert_eq!(data["sender_name"], "Anna");
         assert_eq!(data["text"], "see you at six");
+        assert!(data.get("source").is_none());
+        assert!(data.get("unread").is_none());
+    }
+
+    #[test]
+    fn a_banner_carries_the_source_badge_and_unread_count() {
+        let banner = Banner {
+            title: "Team",
+            body: "Anna: hi",
+            text: Some("hi"),
+            source: Some("whatsapp"),
+            unread: Some(8),
+            ..Banner::default()
+        };
+        let message = payload("device-token", &banner);
+        let data = &message["message"]["data"];
+        assert_eq!(data["source"], "whatsapp");
+        assert_eq!(data["unread"], "8");
+        assert!(data["unread"].is_string());
+
+        // Zero (or absent) unread keeps the pill empty instead of printing 0.
+        let zero = Banner {
+            source: Some("telegram"),
+            unread: Some(0),
+            ..banner
+        };
+        let message = payload("device-token", &zero);
+        let data = &message["message"]["data"];
+        assert_eq!(data["source"], "telegram");
+        assert!(data.get("unread").is_none());
     }
 
     /// Run by hand once a real phone has registered:

@@ -13,8 +13,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -27,6 +31,9 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.PathParser
 import androidx.core.graphics.drawable.IconCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -61,6 +68,9 @@ private const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
 private const val ACTION_REPLY = "ppipac-reply"
 private const val ACTION_MARK_READ = "ppipac-mark-read"
 private const val ACTION_MUTE = "ppipac-mute"
+/** Vector drawable bundled by `plugins/with-message-notifications.js`. */
+private const val OPEN_ICON = "ic_notification_open"
+
 private const val ACTION_MARK_ALL_READ = "ppipac-mark-all-read"
 
 /**
@@ -119,6 +129,7 @@ private data class Thread(
   val title: String,
   val lines: List<ThreadLine>,
   val isGroup: Boolean,
+  val unread: Int,
 )
 
 /**
@@ -166,21 +177,28 @@ class MessageNotificationService : FirebaseMessagingService() {
     val isGroup = data["is_group"] == "true"
     val senderAvatar = data["sender_avatar"]
     val chatAvatar = data["avatar"]
+    val source = data["source"]?.trim()?.lowercase().orEmpty()
+    val unread = data["unread"]?.toIntOrNull()?.takeIf { it > 0 }
 
     // One download per URL for this banner: the conversation icon and a
-    // message bubble often want the same photo.
+    // message bubble often want the same photo. Faces are cached across
+    // banners too, so rebuilding a thread does not re-download every sender.
     val faces = HashMap<String, Bitmap?>()
     fun face(url: String?): Bitmap? {
       if (url.isNullOrEmpty()) return null
-      if (!faces.containsKey(url)) faces[url] = fetchBitmap(url)
+      if (!faces.containsKey(url)) {
+        val cached = cachedFace(url)
+        faces[url] = cached ?: fetchBitmap(url)?.also { rememberFace(url, it) }
+      }
       return faces[url]
     }
 
     // A group's conversation icon is the group's own photo, never one
     // member's face; a 1:1 prefers the sender, whose photo is the chat.
     val conversationUrl = if (isGroup) chatAvatar else senderAvatar ?: chatAvatar
-    val conversationIcon = face(conversationUrl)
+    val photo = face(conversationUrl)
       ?: if (isGroup) groupGlyph() else null
+    val conversationIcon = photo?.let { conversationAvatar(it, source) }
     val picture = data["picture"]?.let(::fetchBitmap)
 
     val expo = expoNotification(message, chatId)
@@ -196,6 +214,7 @@ class MessageNotificationService : FirebaseMessagingService() {
         text,
         timestamp,
         isGroup,
+        unread,
       )
     }
 
@@ -215,22 +234,31 @@ class MessageNotificationService : FirebaseMessagingService() {
     if (conversationIcon != null) {
       builder.setLargeIcon(conversationIcon)
     }
+    if (chatId != null) {
+      // Android 11+ conversation notifications take the header avatar from
+      // the dynamic shortcut with the same id; without it Samsung shows the
+      // app icon next to "ppipac" instead of the group/chat photo.
+      if (photo != null) {
+        val shortcutIcon = IconCompat.createWithAdaptiveBitmap(shortcutBitmap(photo, source))
+        publishConversationShortcut(this, chatId, conversationTitle, shortcutIcon)
+      }
+      builder.setShortcutId(chatId)
+    }
 
     if (thread != null) {
       val style = NotificationCompat.MessagingStyle(
         Person.Builder().setName("You").setKey("me").build(),
       ).setConversationTitle(conversationTitle)
+      if (thread.unread > 0) builder.setNumber(thread.unread)
       for (line in thread.lines) {
         val person = Person.Builder()
           .setName(line.sender)
           .setKey(line.senderId.ifEmpty { line.sender })
           .apply {
-            // A group's message lines carry no member's face; the title row
-            // and large icon already show the group's own picture.
-            if (!thread.isGroup) {
-              val icon = face(line.avatar)
-              if (icon != null) setIcon(IconCompat.createWithBitmap(icon))
-            }
+            // Group rows show each sender's own circular face, like Beeper;
+            // the conversation icon is still the group photo.
+            val icon = face(line.avatar)
+            if (icon != null) setIcon(IconCompat.createWithBitmap(circleBitmap(icon)))
           }
           .build()
         style.addMessage(line.text, line.at, person)
@@ -253,6 +281,7 @@ class MessageNotificationService : FirebaseMessagingService() {
         replyAction(this, expo, chatId)?.let(builder::addAction)
         actionButton(this, expo, chatId, ACTION_MARK_READ, "Mark as Read")?.let(builder::addAction)
         actionButton(this, expo, chatId, ACTION_MUTE, "Mute")?.let(builder::addAction)
+        openAction(this, expo)?.let(builder::addAction)
       }
     }
 
@@ -331,6 +360,20 @@ class MessageNotificationService : FirebaseMessagingService() {
     return NotificationCompat.Action.Builder(context.applicationInfo.icon, label, pending).build()
   }
 
+  /** The icon-only "open" action at the end of the row; opens the chat. */
+  private fun openAction(
+    context: Context,
+    notification: ExpoNotification,
+  ): NotificationCompat.Action? {
+    val pending = responseIntent(
+      notification,
+      NotificationAction(NotificationResponse.DEFAULT_ACTION_IDENTIFIER, null, true),
+    ) ?: return null
+    val resource = context.resources.getIdentifier(OPEN_ICON, "drawable", context.packageName)
+    val icon = if (resource != 0) resource else context.applicationInfo.icon
+    return NotificationCompat.Action.Builder(icon, null, pending).build()
+  }
+
   private fun deleteIntent(chatId: String): PendingIntent = PendingIntent.getBroadcast(
     this,
     chatId.hashCode(),
@@ -373,6 +416,194 @@ class MessageNotificationService : FirebaseMessagingService() {
     }
     val options = BitmapFactory.Options().apply { inSampleSize = sample }
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+  }
+}
+
+/* ------------------------------------------------------------ avatar art */
+
+private const val FACE_CACHE_LIMIT = 32
+private const val PHONE_GLYPH_PATH =
+  "M6.62 10.79c1.44 2.83 3.76 5.14 6.59 6.59l2.2-2.2c.27-.27.67-.36 1.02-.24 " +
+    "1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20c0 .55-.45 1-1 1-9.39 " +
+    "0-17-7.61-17-17 0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 " +
+    "3.57.11.35.03.74-.25 1.02l-2.2 2.2z"
+
+private val FACE_CACHE = object : LinkedHashMap<String, Bitmap>(16, 0.75f, true) {
+  override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean =
+    size > FACE_CACHE_LIMIT
+}
+
+private fun cachedFace(url: String): Bitmap? = synchronized(FACE_CACHE) { FACE_CACHE[url] }
+
+private fun rememberFace(url: String, bitmap: Bitmap) {
+  synchronized(FACE_CACHE) { FACE_CACHE[url] = bitmap }
+}
+
+private fun sourceBadgeColor(source: String): Int? = when (source) {
+  "whatsapp" -> 0xFF25D366.toInt()
+  "telegram" -> 0xFF229ED9.toInt()
+  "discord" -> 0xFF5865F2.toInt()
+  "slack" -> 0xFF4A154B.toInt()
+  "matrix" -> 0xFF0DBD8B.toInt()
+  "instagram" -> 0xFFE1306C.toInt()
+  "facebook" -> 0xFF1877F2.toInt()
+  else -> null
+}
+
+/** Center-crop `src` into the square at `(left, top, size)`. */
+private fun drawCenterCrop(canvas: Canvas, src: Bitmap, left: Float, top: Float, size: Float) {
+  val width = src.width.toFloat()
+  val height = src.height.toFloat()
+  if (width <= 0f || height <= 0f || size <= 0f) return
+  val side = minOf(width, height)
+  val sx = (width - side) / 2f
+  val sy = (height - side) / 2f
+  val source = Rect(
+    sx.toInt(),
+    sy.toInt(),
+    (sx + side).toInt(),
+    (sy + side).toInt(),
+  )
+  val target = RectF(left, top, left + size, top + size)
+  canvas.drawBitmap(
+    src,
+    source,
+    target,
+    Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG),
+  )
+}
+
+/** A real person's avatar as a circular bitmap for a Person row. */
+private fun circleBitmap(src: Bitmap, size: Int = 160): Bitmap {
+  val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+  val canvas = Canvas(out)
+  val clip = Path().apply {
+    addCircle(size / 2f, size / 2f, size / 2f, Path.Direction.CW)
+  }
+  canvas.save()
+  canvas.clipPath(clip)
+  drawCenterCrop(canvas, src, 0f, 0f, size.toFloat())
+  canvas.restore()
+  return out
+}
+
+/** The conversation's large icon: rectangular crop masked into a circle. */
+private fun conversationAvatar(src: Bitmap, source: String): Bitmap {
+  val size = 256
+  val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+  val canvas = Canvas(out)
+  val radius = size / 2f
+  val clip = Path().apply { addCircle(radius, radius, radius, Path.Direction.CW) }
+  canvas.save()
+  canvas.clipPath(clip)
+  drawCenterCrop(canvas, src, 0f, 0f, size.toFloat())
+  drawSourceBadge(canvas, radius + radius * 0.472f, radius + radius * 0.472f, radius * 0.306f, source)
+  canvas.restore()
+  return out
+}
+
+/**
+ * The adaptive bitmap behind the dynamic conversation shortcut. Android's
+ * masked viewport is the middle 72 of the 108dp canvas, so the source badge
+ * sits in the bottom-right of that circle.
+ */
+private fun shortcutBitmap(src: Bitmap, source: String): Bitmap {
+  val size = 432
+  val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+  val canvas = Canvas(out)
+  drawCenterCrop(canvas, src, 0f, 0f, size.toFloat())
+  val visibleRadius = size / 3f
+  val center = size / 2f
+  drawSourceBadge(
+    canvas,
+    center + visibleRadius * 0.472f,
+    center + visibleRadius * 0.472f,
+    visibleRadius * 0.306f,
+    source,
+  )
+  return out
+}
+
+/** Small source badge (WhatsApp green glyph, ...) on the avatar's corner. */
+private fun drawSourceBadge(canvas: Canvas, cx: Float, cy: Float, radius: Float, source: String) {
+  val color = sourceBadgeColor(source) ?: return
+  val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+  paint.color = Color.WHITE
+  canvas.drawCircle(cx, cy, radius, paint)
+  val inner = radius * 0.86f
+  paint.color = color
+  canvas.drawCircle(cx, cy, inner, paint)
+  if (source == "whatsapp") {
+    drawPhoneGlyph(canvas, cx, cy, inner)
+  } else {
+    val label = source.take(1).uppercase()
+    paint.color = Color.WHITE
+    paint.textSize = inner * 1.12f
+    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    paint.textAlign = Paint.Align.CENTER
+    val baseline = cy - (paint.descent() + paint.ascent()) / 2f
+    canvas.drawText(label, cx, baseline, paint)
+  }
+}
+
+private fun drawPhoneGlyph(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
+  val path = try {
+    PathParser.createPathFromPathData(PHONE_GLYPH_PATH)
+  } catch (error: Throwable) {
+    return
+  }
+  val bounds = RectF()
+  path.computeBounds(bounds, true)
+  val span = maxOf(bounds.width(), bounds.height())
+  if (span <= 0f) return
+  val scale = (radius * 1.1f) / span
+  val matrix = Matrix()
+  matrix.postScale(scale, scale)
+  matrix.postTranslate(
+    cx - (bounds.left + bounds.width() / 2f) * scale,
+    cy - (bounds.top + bounds.height() / 2f) * scale,
+  )
+  path.transform(matrix)
+  canvas.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+}
+
+/**
+ * Publish the conversation as a dynamic shortcut so Android 11+ (and Samsung
+ * One UI) renders the chat/group photo in the notification header and keys
+ * the conversation in the shade.
+ */
+private fun publishConversationShortcut(
+  context: Context,
+  chatId: String,
+  title: String,
+  icon: IconCompat,
+) {
+  try {
+    val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
+    launch.action = Intent.ACTION_VIEW
+    launch.data = Uri.parse("ppipac://chat/$chatId")
+    launch.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+    val label = title.ifEmpty { "ppipac" }
+    val shortcut = ShortcutInfoCompat.Builder(context, chatId)
+      .setShortLabel(label)
+      .setLongLabel(label)
+      .setIcon(icon)
+      .setIntent(launch)
+      .setLongLived(true)
+      .build()
+    val existing = ShortcutManagerCompat.getDynamicShortcuts(context)
+    if (existing.none { it.id == chatId }) {
+      val max = ShortcutManagerCompat.getMaxShortcutCountPerActivity(context)
+      if (max > 0 && existing.size >= max) {
+        existing.lastOrNull()?.id?.let { oldest ->
+          ShortcutManagerCompat.removeDynamicShortcuts(context, listOf(oldest))
+        }
+      }
+    }
+    ShortcutManagerCompat.pushDynamicShortcut(context, shortcut)
+  } catch (error: Throwable) {
+    // A banner without a shortcut still works; it just keeps the app icon.
+    Log.w(TAG, "could not publish the conversation shortcut", error)
   }
 }
 
@@ -530,17 +761,18 @@ private fun appendThreadLine(
   text: String,
   at: Long,
   isGroup: Boolean,
+  unread: Int?,
 ): Thread {
   synchronized(STORE_LOCK) {
     val existing = readThreads(context)[chatId]
-    // A group never shows a member's face on a message line: a line cached by
-    // an older build that carries one is dropped as soon as the group posts.
-    val previous = (existing?.lines ?: emptyList())
-      .filter { !isGroup || it.avatar.isEmpty() }
-    val storedAvatar = if (isGroup) "" else avatar
-    val lines = (previous + ThreadLine(at, sender, senderId, storedAvatar, text))
+    // Group rows keep each sender's photo too: the expanded notification
+    // shows one face per message, like Beeper.
+    val previous = existing?.lines ?: emptyList()
+    val lines = (previous + ThreadLine(at, sender, senderId, avatar, text))
       .takeLast(MAX_HISTORY)
-    val thread = Thread(title, lines, isGroup)
+    val count = unread?.takeIf { it > 0 }
+      ?: ((existing?.unread ?: previous.size) + 1)
+    val thread = Thread(title, lines, isGroup, count)
     val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     val editor = prefs.edit()
     editor.putString(THREAD_PREFIX + chatId, encodeThread(thread))
@@ -602,8 +834,6 @@ private fun readThreads(context: Context): LinkedHashMap<String, Thread> {
         if (now - at > LINE_TTL_MS) continue
         val senderId = line.optString("sender_id")
         val avatar = line.optString("avatar")
-        // A group message line must not carry a member's face.
-        if (isGroup && avatar.isNotEmpty()) continue
         // Lines written before per-sender icons existed cannot be attributed
         // to a sender; dropping them beats one face on every row.
         if (!isGroup && senderId.isEmpty() && avatar.isEmpty()) continue
@@ -618,8 +848,9 @@ private fun readThreads(context: Context): LinkedHashMap<String, Thread> {
         )
       }
       if (lines.isEmpty()) continue
+      val unread = objectValue.optInt("unread", 0).takeIf { it > 0 } ?: lines.size
       threads[key.removePrefix(THREAD_PREFIX)] =
-        Thread(objectValue.optString("title"), lines, isGroup)
+        Thread(objectValue.optString("title"), lines, isGroup, unread)
     } catch (error: Exception) {
       Log.w(TAG, "dropping a broken notification thread", error)
     }
@@ -642,6 +873,7 @@ private fun encodeThread(thread: Thread): String {
   return JSONObject()
     .put("title", thread.title)
     .put("is_group", thread.isGroup)
+    .put("unread", thread.unread)
     .put("lines", array)
     .toString()
 }
@@ -707,10 +939,14 @@ private fun updateSummary(
     .setContentTitle("ppipac")
     .setContentText(threads.first().lines.last().text)
     .setStyle(inbox)
+    .setWhen(threads.first().lines.last().at)
+    .setShowWhen(true)
     .setGroup(GROUP_KEY)
     .setGroupSummary(true)
     .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
     .setAutoCancel(true)
+  val totalUnread = threads.sumOf { it.unread.coerceAtLeast(1) }
+  if (totalUnread > 0) builder.setNumber(totalUnread)
   summaryIntent(context)?.let(builder::setContentIntent)
   // Reply and Mute need one conversation; the summary can still clear them all.
   // It is only offered while a recent child notification is known, because the

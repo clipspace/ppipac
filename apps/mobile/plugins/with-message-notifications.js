@@ -31,6 +31,19 @@ const TOOLS_NS = "http://schemas.android.com/tools";
 // compile against; keep the version in step with expo-notifications'
 // android/build.gradle.
 const FIREBASE_MESSAGING = "com.google.firebase:firebase-messaging:25.0.1";
+// Material `open_in_new` for the icon-only Open action at the end of the
+// notification's button row (24dp, tinted by SystemUI).
+const OPEN_ICON_XML = `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M19,19H5V5h7V3H5a2,2 0,0 0,-2 2v14a2,2 0,0 0,2 2h14c1.1,0 2,-0.9 2,-2v-7h-2v7zM14,3v2h3.59l-9.83,9.83 1.41,1.41L19,6.41V10h2V3h-7z" />
+</vector>
+`;
 
 function writeFile(target, contents) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -74,6 +87,19 @@ function withMessageNotifications(config) {
           ...SERVICE.split("."),
         ) + ".kt",
         kotlin,
+      );
+      writeFile(
+        path.join(
+          root,
+          "android",
+          "app",
+          "src",
+          "main",
+          "res",
+          "drawable",
+          "ic_notification_open.xml",
+        ),
+        OPEN_ICON_XML,
       );
 
       return mod;
