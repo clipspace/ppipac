@@ -22,6 +22,8 @@ Honest limits:
 - **The native flows are unit-tested.** Wi-Fi-only downloads, the notification history drop on mute, the Spotlight dock, the fullscreen Instagram login and the 0.6.18 gallery flows need one pass on a phone.
 - **The chat and mute fixes need a live pair of devices.** Wrapping, the Latest pill, catch-up sync and a muted chat staying silent are covered by unit and server tests; real notifications and scrolling are a device check.
 
+**OTA-only follow-up (`e4e0651`, `ef62fc7`):** a JS-only hotfix for runtime 0.6.0 — no APK rebuild, no `versionCode` bump, `latest.json` untouched. A quoted reply's text and timestamp sit on their own rows so they never overlap or clip, and the yotim Spotlight dock (horizontal expanding pill with reflow) is ported (`components/app-dock.tsx`, `lib/app-dock.ts`, `app/(app)/chat/[id].tsx`, `components/message-row.tsx`, `lib/bubble-meta.ts`). Mobile **1205 across 90 files**, `tsc --noEmit` clean.
+
 ### 0.6.18: gallery picker and save, Instagram direct login, honest Discord/Instagram account errors (2026-12-17)
 
 Mobile **1175 across 89 files**, chat bridge **116 across 10**, Meta bridge **74 across 8** on `beta`; the server and WhatsApp bridge were not re-run because no file there changed. `runtimeVersion` stays `0.6.0`; `versionCode` is `47`.

@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-17
-Branch: `beta` (0.6.19: Wi-Fi-only updates, Spotlight dock, muted chats leak nothing, fullscreen Instagram login, chat render fixes)
+Branch: `beta` (0.6.19+OTA: yotim Spotlight dock, quote meta on its own row)
 
 ## What ppipac is
 
