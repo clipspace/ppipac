@@ -195,11 +195,7 @@ class MockSession implements WhatsAppSession {
       throw new BadRequestError("poll and media cannot be combined");
     }
     const remoteMessageId = `mock-poll-${randomUUID()}`;
-    const input = {
-      ...normalizePollInput(request.poll, remoteMessageId),
-      // Mirror WhatsApp: native polls are anonymous.
-      anonymous: true,
-    };
+    const input = normalizePollInput(request.poll, remoteMessageId);
     const poll = emptyPoll(input, { id: input.id, native: true });
     const chatId = request.remote_id;
     const timestamp = nowRfc3339();

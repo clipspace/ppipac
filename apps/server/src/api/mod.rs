@@ -8310,11 +8310,12 @@ async fn handle_poll_event(
 
 /// Fold a bridge update into the poll stored here.
 ///
-/// A native tally is anonymous on the wire: the bridge counts encrypted
-/// ballots and reports totals only, so the incoming payload never carries this
-/// instance's own vote. Keep the locally recorded ballot (the UI shows the
-/// choice, and a re-vote replaces it) while taking whatever the network knows
-/// about the counts, the voters and the poll body.
+/// A native tally comes from the bridge's encrypted-ballot count; the bridge
+/// can report totals (anonymous) or totals plus per-voter ballots (public).
+/// This instance's own vote never arrives as a voter body, so keep the locally
+/// recorded ballot (the UI shows the choice, and a re-vote replaces it) while
+/// taking whatever the network knows about the counts, the voters and the poll
+/// body.
 fn merge_native_poll(existing: Option<&Poll>, incoming: Poll) -> Poll {
     let Some(existing) = existing.filter(|existing| existing.native && incoming.native) else {
         return incoming;
@@ -8857,6 +8858,29 @@ mod tests {
         anonymous.anonymous = true;
         let hidden = merge_native_poll(Some(&removed), anonymous);
         assert!(hidden.voters.is_empty());
+    }
+
+    #[test]
+    fn default_public_poll_keeps_bridge_voters_through_the_merge() {
+        // Omitting `anonymous` on the create input must build a public poll,
+        // so the bridge's per-voter ballot list survives the merge.
+        let input: PollCreateInput = serde_json::from_value(json!({
+            "question": "Lunch?",
+            "options": ["Pizza", "Sushi"],
+        }))
+        .expect("poll create input");
+        let draft = parse_poll_draft(&input).expect("draft");
+        assert!(!draft.anonymous);
+        let created = build_poll(draft, true);
+
+        let anna = "111@s.whatsapp.net";
+        let first_option = created.options[0].id.clone();
+        let mut update = visible_native_poll(vec![voter(anna, &[first_option.as_str()])]);
+        update.options = created.options.clone();
+        let merged = merge_native_poll(Some(&created), update);
+        assert_eq!(merged.voters.len(), 1);
+        assert_eq!(merged.voters[0].id, anna);
+        assert_eq!(merged.voters[0].options, vec![first_option]);
     }
 
     #[test]
@@ -16694,6 +16718,8 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
         assert_eq!(body["poll"]["native"], true, "{body}");
+        // A poll created without an explicit audience choice is public.
+        assert_eq!(body["poll"]["anonymous"], false, "{body}");
     }
 
     #[tokio::test]

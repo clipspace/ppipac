@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+
 import makeWASocket, {
   Browsers,
   BufferJSON,
@@ -168,6 +170,35 @@ import {
 
 const QR_TTL_MS = 60_000;
 const MESSAGE_CACHE_LIMIT = 2_000;
+
+/**
+ * Poll creation message fields that can carry `hideParticipantName`.
+ *
+ * Baileys' own `poll` helper never sets that field (it sends the proto default,
+ * i.e. a public poll). We patch it onto the outgoing message ourselves for the
+ * explicit-anonymous case; see `withHiddenPollParticipants`.
+ */
+const POLL_CREATION_KEYS = [
+  "pollCreationMessage",
+  "pollCreationMessageV2",
+  "pollCreationMessageV3",
+  "pollCreationMessageV5",
+  "pollCreationMessageV6",
+] as const;
+
+/** Mark every poll creation body in `message` as hiding participant names. */
+export function withHiddenPollParticipants(
+  message: proto.IMessage,
+): proto.IMessage {
+  let next: proto.IMessage | null = null;
+  for (const key of POLL_CREATION_KEYS) {
+    const body = message[key];
+    if (body === undefined || body === null) continue;
+    next ??= { ...message };
+    next[key] = { ...body, hideParticipantName: true };
+  }
+  return next ?? message;
+}
 const POLL_STATE_LIMIT = 1_000;
 /**
  * Bucket in the auth key-value store that keeps poll state across restarts.
@@ -346,6 +377,13 @@ class BaileysSession implements WhatsAppSession {
   private readonly messageCache = new Map<string, WAMessage>();
   private readonly polls = new Map<string, PollSessionState>();
   /**
+   * Message secrets of polls sent with explicit `anonymous: true`. Baileys'
+   * poll helper cannot emit `hideParticipantName`, so `patchMessageBeforeSending`
+   * looks the outgoing poll up by its unique secret and adds the field. The
+   * secret is removed as soon as the send settles.
+   */
+  private readonly anonymousPollSecrets = new Set<string>();
+  /**
    * Media that could not be uploaded at first (usually because the vault was
    * locked). The message itself is already on the server, so a successful
    * retry only needs to attach the media and broadcast an update.
@@ -439,6 +477,8 @@ class BaileysSession implements WhatsAppSession {
       generateHighQualityLinkPreview: false,
       ...(version === undefined ? {} : { version }),
       logger: this.logger as unknown as SocketConfig["logger"],
+      patchMessageBeforeSending: (message: proto.IMessage) =>
+        this.patchOutgoingPoll(message),
       getMessage: async (key: WAMessageKey) => {
         if (key.id === undefined || key.id === null) return undefined;
         // A poll creation message can fall out of the message cache long
@@ -625,6 +665,19 @@ class BaileysSession implements WhatsAppSession {
   }
 
   /**
+   * Add `hideParticipantName` to an outgoing poll sent with explicit
+   * `anonymous: true`. Every send gets its own message secret, so concurrent
+   * sends cannot be confused with each other.
+   */
+  private patchOutgoingPoll(message: proto.IMessage): proto.IMessage {
+    const secret = message.messageContextInfo?.messageSecret;
+    if (secret === undefined || secret === null) return message;
+    const key = Buffer.from(secret).toString("hex");
+    if (!this.anonymousPollSecrets.has(key)) return message;
+    return withHiddenPollParticipants(message);
+  }
+
+  /**
    * Create a native WhatsApp poll.
    *
    * WhatsApp has no poll copyright/expiry field on the message: `expires_at`
@@ -644,27 +697,36 @@ class BaileysSession implements WhatsAppSession {
       throw new BadRequestError("poll is required");
     }
 
-    const input = {
-      ...normalizePollInput(request.poll, `poll-${Date.now()}`),
-      // WhatsApp native polls are always anonymous; never claim otherwise.
-      anonymous: true,
-    };
+    const input = normalizePollInput(request.poll, `poll-${Date.now()}`);
+    // WhatsApp's wire default is public (hideParticipantName unset), which is
+    // also what Baileys' `poll` helper emits. Only an explicit request for an
+    // anonymous poll needs the proto field patched in on the outgoing message.
+    const messageSecret = input.anonymous ? randomBytes(32) : null;
+    const anonymousKey =
+      messageSecret === null ? null : Buffer.from(messageSecret).toString("hex");
+    if (anonymousKey !== null) this.anonymousPollSecrets.add(anonymousKey);
     const options: MiscMessageGenerationOptions = {};
     if (request.reply_to_remote_id !== null) {
       options.quoted = this.quotedMessage(jid, request.reply_to_remote_id);
     }
 
-    const sent = await sock.sendMessage(
-      jid,
-      {
-        poll: {
-          name: input.question,
-          values: input.options.map((option) => option.text),
-          selectableCount: input.multiple ? input.options.length : 1,
+    let sent: WAMessage | undefined;
+    try {
+      sent = await sock.sendMessage(
+        jid,
+        {
+          poll: {
+            name: input.question,
+            values: input.options.map((option) => option.text),
+            selectableCount: input.multiple ? input.options.length : 1,
+            ...(messageSecret === null ? {} : { messageSecret }),
+          },
         },
-      },
-      options,
-    );
+        options,
+      );
+    } finally {
+      if (anonymousKey !== null) this.anonymousPollSecrets.delete(anonymousKey);
+    }
     if (sent === undefined || sent.key.id === undefined || sent.key.id === null) {
       throw new BridgeUnavailableError("WhatsApp did not return a message id", 502);
     }
