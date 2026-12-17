@@ -758,7 +758,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 deleted = false,
             )
             state = state.copy(draft = "", messages = state.messages + message)
-            patchChatPreview(route.id, message)
+            patchChatPreview(message)
             return
         }
         /*
@@ -804,7 +804,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                         messages = state.messages.map { if (it.id == localId) stored else it },
                         failure = null,
                     )
-                    patchChatPreview(route.id, stored)
+                    patchChatPreview(stored)
                     rememberWorkspace()
                 } catch (error: Exception) {
                     failedAtIndex = index
@@ -856,7 +856,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                     messages = state.messages.map { if (it.id == message.id) stored else it },
                     failure = null,
                 )
-                patchChatPreview(route.id, stored)
+                patchChatPreview(stored)
                 rememberWorkspace()
             } catch (error: Exception) {
                 state = state.copy(
@@ -1114,31 +1114,17 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 },
             )
         }
-        patchChatPreview(message.chatId, message)
+        patchChatPreview(message)
         rememberWorkspace()
     }
 
-    private fun patchChatPreview(chatId: String, message: Message) {
-        val chats = state.chats.map { chat ->
-            if (chat.id != chatId) chat
-            else chat.copy(
-                preview = chatPreview(chat.preview, message),
-                lastMessageAt = message.timestamp,
-                lastMessageId = message.id,
-                lastDirection = message.direction,
-                lastKind = message.kind,
-                lastMediaKind = message.media?.kind,
-                lastHasPoll = message.poll != null,
-                lastStatus = message.status,
-                unreadCount = if ((state.route as? Route.Chat)?.id == chatId) 0
-                else if (message.direction == "incoming" && !message.pending) chat.unreadCount + 1
-                else chat.unreadCount,
-            )
-        }
+    private fun patchChatPreview(message: Message) {
         state = state.copy(
-            chats = chats.sortedByDescending {
-                parseInstant(it.lastMessageAt)?.toEpochMilli() ?: 0L
-            },
+            chats = MessageCache.applyMessageToChats(
+                chats = state.chats,
+                message = message,
+                activeChatId = (state.route as? Route.Chat)?.id,
+            ),
         )
     }
 

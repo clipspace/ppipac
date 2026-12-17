@@ -36,12 +36,13 @@ class MessageCacheTest {
         lastMessageId: String? = "m-2",
         lastDirection: String? = "incoming",
         lastStatus: String? = null,
+        muted: Boolean = false,
     ) = Chat(
         id = id,
         title = title,
         kind = "direct",
         unreadCount = 2,
-        muted = false,
+        muted = muted,
         lastMessageAt = "2026-12-14T09:00:00Z",
         preview = preview,
         lastMessageId = lastMessageId,
@@ -59,15 +60,17 @@ class MessageCacheTest {
         viewedAt: String? = null,
         mediaUnavailable: MediaUnavailableMeta? = null,
         reads: List<MessageRead> = emptyList(),
+        direction: String = "incoming",
+        timestamp: String = "2026-12-14T09:00:00Z",
     ) = Message(
         id = id,
         chatId = chatId,
         senderId = "u-1",
         senderName = "Ada",
-        direction = "incoming",
+        direction = direction,
         kind = if (media != null) media.kind else "text",
         text = text,
-        timestamp = "2026-12-14T09:00:00Z",
+        timestamp = timestamp,
         status = status,
         deleted = false,
         media = media,
@@ -379,6 +382,74 @@ class MessageCacheTest {
         store.clear()
         assertFalse(file.exists())
         assertNull(MessageCache.load(store, now))
+    }
+
+    @Test
+    fun aMutedChatDoesNotRevealAnIncomingMessage() {
+        val row = chat(muted = true).copy(unreadCount = 3)
+        val incoming = message(id = "m-new", text = "new text", timestamp = "2026-12-14T10:00:00Z")
+        val next = MessageCache.applyMessageToChats(listOf(row), incoming, null).single()
+        assertEquals(3, next.unreadCount)
+        assertEquals("hello", next.preview)
+        assertEquals("m-2", next.lastMessageId)
+        // RN still moves the chat's activity stamp when the message is newest.
+        assertEquals("2026-12-14T10:00:00Z", next.lastMessageAt)
+    }
+
+    @Test
+    fun anUnmutedChatBumpsUnreadAndPreview() {
+        val incoming = message(id = "m-new", text = "new text", timestamp = "2026-12-14T10:00:00Z")
+        val next = MessageCache.applyMessageToChats(listOf(chat()), incoming, null).single()
+        assertEquals(3, next.unreadCount)
+        assertEquals("new text", next.preview)
+        assertEquals("m-new", next.lastMessageId)
+        assertEquals("2026-12-14T10:00:00Z", next.lastMessageAt)
+    }
+
+    @Test
+    fun aReplayedMessageIsNotCountedTwice() {
+        val incoming = message(id = "m-new", text = "new text", timestamp = "2026-12-14T10:00:00Z")
+        val once = MessageCache.applyMessageToChats(listOf(chat()), incoming, null)
+        assertEquals(3, once.single().unreadCount)
+        val twice = MessageCache.applyMessageToChats(once, incoming, null)
+        assertEquals(3, twice.single().unreadCount)
+        assertEquals("m-new", twice.single().lastMessageId)
+    }
+
+    @Test
+    fun anIncomingMessageForTheOpenChatDoesNotBumpUnread() {
+        val row = chat().copy(unreadCount = 0)
+        val incoming = message(id = "m-new", text = "new text", timestamp = "2026-12-14T10:00:00Z")
+        val next = MessageCache.applyMessageToChats(listOf(row), incoming, "chat-1").single()
+        assertEquals(0, next.unreadCount)
+        assertEquals("new text", next.preview)
+        assertEquals("m-new", next.lastMessageId)
+    }
+
+    @Test
+    fun anOutgoingMessageDoesNotBumpUnread() {
+        val outgoing = message(
+            id = "m-new",
+            text = "mine",
+            direction = "outgoing",
+            timestamp = "2026-12-14T10:00:00Z",
+        )
+        val next = MessageCache.applyMessageToChats(listOf(chat()), outgoing, null).single()
+        assertEquals(2, next.unreadCount)
+        assertEquals("mine", next.preview)
+    }
+
+    @Test
+    fun anOlderMessageLeavesThePreviewAndUnreadAlone() {
+        val row = chat()
+        val older = message(id = "m-0", text = "old", timestamp = "2026-12-14T08:00:00Z")
+        assertEquals(row, MessageCache.applyMessageToChats(listOf(row), older, null).single())
+    }
+
+    @Test
+    fun anUnknownChatIsIgnored() {
+        val rows = listOf(chat())
+        assertSame(rows, MessageCache.applyMessageToChats(rows, message(chatId = "chat-2"), null))
     }
 
     private class MemoryStore(private var raw: String?) : CacheStore {

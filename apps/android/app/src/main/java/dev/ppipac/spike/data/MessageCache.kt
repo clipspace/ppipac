@@ -150,6 +150,65 @@ object MessageCache {
         }
     }
 
+    /**
+     * Apply an incoming message to the chat list without waiting for
+     * `chat.updated`, exactly `applyMessageToChats()` in
+     * `apps/mobile/lib/message-cache.ts`:
+     *
+     * - a replay of the same message id never bumps the unread count twice;
+     * - a muted chat reveals nothing arrived: no unread bump, and the preview
+     *   and last-message facts stay as they were (the activity stamp still
+     *   moves when the message is newest, as RN's `last_message_at` does);
+     * - a message for the open chat does not bump unread;
+     * - only the newest message replaces the preview and last-message facts.
+     */
+    fun applyMessageToChats(
+        chats: List<Chat>,
+        message: Message,
+        activeChatId: String?,
+    ): List<Chat> {
+        val index = chats.indexOfFirst { it.id == message.chatId }
+        if (index < 0) return chats
+        val current = chats[index]
+        val isNewest = timeValue(message.timestamp) >= timeValue(current.lastMessageAt.orEmpty())
+        val alreadyCounted = current.lastMessageId == message.id
+        val muted = current.muted
+        val unread = if (
+            !alreadyCounted &&
+            !muted &&
+            message.direction == "incoming" &&
+            message.chatId != activeChatId &&
+            isNewest
+        ) {
+            current.unreadCount + 1
+        } else {
+            current.unreadCount
+        }
+        val chat = when {
+            muted -> current.copy(
+                unreadCount = unread,
+                lastMessageAt = if (isNewest) message.timestamp else current.lastMessageAt,
+            )
+            isNewest -> current.copy(
+                unreadCount = unread,
+                preview = chatPreview(current.preview, message),
+                lastMessageAt = message.timestamp,
+                lastMessageId = message.id,
+                lastDirection = message.direction,
+                lastKind = message.kind,
+                lastMediaKind = message.media?.kind,
+                lastHasPoll = message.poll != null,
+                lastStatus = message.status,
+            )
+            else -> current.copy(unreadCount = unread)
+        }
+        val next = chats.toMutableList()
+        next[index] = chat
+        return next.sortedByDescending {
+            parseInstant(it.lastMessageAt)?.toEpochMilli() ?: 0L
+        }
+    }
+
     /** `timeValue()` in `message-cache.ts`: epoch millis, 0 when unparseable. */
     private fun timeValue(raw: String): Long = try {
         java.time.OffsetDateTime.parse(raw).toInstant().toEpochMilli()
