@@ -6,6 +6,20 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.17: offline no longer locks you out, no repeated JS downloads, clean group notifications (2026-12-17)
+
+Mobile **1155 across 88 files**, server **316 passed + 1 ignored**, WhatsApp bridge **178 across 19** on `beta`; the chat, Meta, web and desktop suites were not re-run because no file outside `apps/mobile` changed. `runtimeVersion` stays `0.6.0`; `versionCode` is `46` because the notification plugin changed (`plugins/android/MessageNotificationService.kt`).
+
+- **Offline no longer locks you out.** A vault key verified on the device is kept when the unlock request never reached the server (no route, DNS, timeout) instead of being zeroized, so the device opens its vault offline and confirms the unlock when it is back (`lib/offline.ts` `decideUnlockKey`, `lib/auth.tsx`, `app/(auth)/unlock.tsx`, `lib/api.ts`). A server answer that rejects the key (`401`/`423`) still zeroizes it.
+- **No repeated JS download.** While an OTA bundle is already downloaded and pending a restart, the update check returns `downloaded` instead of fetching the bundle again (`lib/ota-decision.ts`, `lib/ota.ts`, `components/update-gate.tsx`). The manifest's `createdAt` stays fixed while content is byte-identical (`scripts/ota-manifest.mjs`, `scripts/publish-ota.mjs`).
+- **Clean group notifications.** A group's message lines no longer show a member's face; the group icon stays on the title and large icon, and lines cached by an older build with an avatar are dropped (`MessageNotificationService.kt`). The summary action and stale-action banner dismissal are kept.
+
+Honest limits:
+
+- **The native notification change needs a device.** The Kotlin service compiles and is reviewed, but the group-icon behaviour and the stale action button are not exercised on a phone here.
+- **The offline unlock is unit-tested.** `decideUnlockKey` and the auth state paths are covered; opening a real vault in airplane mode is a device check.
+- **The pending-update skip is unit-tested.** Whether a phone that has a pending bundle shows no repeated download is a device check.
+
 ### 0.6.16: a zoom that cannot crash silently, passkeys in the WebView, view-once that arrives (2026-12-17)
 
 Mobile **1143 across 86 files**, server **316 passed + 1 ignored**, WhatsApp bridge **178 across 19**, chat bridge **113 across 10**, Meta bridge **73 across 8**, web **214 across 20** and desktop **162** on `beta`. `runtimeVersion` stays `0.6.0`; `versionCode` is `45` because the WebView passkey support is a native patch.
