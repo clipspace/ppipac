@@ -1,0 +1,839 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ppipac — logo in motion</title>
+<meta name="description" content="Animated SVG variants of the ppipac paperclip-spectacles logo: standalone SMIL and CSS animations, plus download and copy buttons.">
+<link rel="icon" href="../ppipac-mark-light.svg" type="image/svg+xml">
+<style>
+  :root {
+    --paper: #0c1512;
+    --raised: #131f1a;
+    --raised-2: #1b2a23;
+    --wash: #22332b;
+    --ink: #f2ede0;
+    --moss: #9daa9f;
+    --rule: rgba(242, 237, 224, 0.10);
+    --rule-strong: rgba(242, 237, 224, 0.22);
+    --brass: #d9a441;
+    --brass-soft: rgba(217, 164, 65, 0.14);
+    --sans: "Instrument Sans", "Bricolage Grotesque", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --display: "Bricolage Grotesque", "Instrument Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+    --wrap: 1240px;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 15px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: inherit; }
+  .wrap { width: min(var(--wrap), calc(100% - 48px)); margin: 0 auto; }
+  .masthead { border-bottom: 1px solid var(--rule); background: #0b1411; }
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 18px;
+    padding: 22px 0 0;
+  }
+  .brand {
+    display: inline-flex; align-items: center; gap: 10px;
+    text-decoration: none; font-family: var(--display); font-weight: 650; font-size: 17px; letter-spacing: -0.01em;
+  }
+  .brand img { width: 30px; height: 30px; display: block; }
+  .brand .slash, .brand .muted { color: var(--moss); font-weight: 500; }
+  .topnav { display: flex; gap: 8px; flex-wrap: wrap; }
+  .topnav a {
+    text-decoration: none; font-size: 13px; color: var(--moss);
+    padding: 7px 11px; border-radius: 6px; border: 1px solid transparent;
+    transition: color .15s ease, border-color .15s ease, background .15s ease;
+  }
+  .topnav a:hover { color: var(--ink); border-color: var(--rule); background: rgba(242, 237, 224, 0.04); }
+  .hero { padding: 56px 0 42px; max-width: 1000px; }
+  .eyebrow {
+    margin: 0 0 14px; color: var(--brass); font-size: 12px; font-weight: 650;
+    letter-spacing: 0.14em; text-transform: uppercase;
+  }
+  h1 {
+    margin: 0 0 18px; font-family: var(--display); font-weight: 650;
+    font-size: clamp(38px, 6vw, 66px); line-height: 0.98; letter-spacing: -0.035em;
+  }
+  .lede { margin: 0 0 24px; max-width: 820px; color: #c9c2b1; font-size: clamp(15px, 1.6vw, 17px); line-height: 1.6; }
+  .meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+  .pill {
+    display: inline-flex; align-items: center; height: 30px; padding: 0 11px;
+    border: 1px solid var(--rule); border-radius: 999px;
+    color: var(--moss); font-size: 12px; letter-spacing: 0.01em; white-space: nowrap;
+  }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    height: 36px; padding: 0 13px; border-radius: 6px;
+    border: 1px solid var(--rule-strong); background: transparent; color: var(--ink);
+    font-family: var(--sans); font-size: 13px; font-weight: 600; line-height: 1;
+    text-decoration: none; cursor: pointer; white-space: nowrap;
+    transition: border-color .15s ease, background .15s ease, color .15s ease, transform .12s ease;
+  }
+  .btn svg { width: 15px; height: 15px; flex: none; }
+  .btn:hover { border-color: var(--ink); background: rgba(242, 237, 224, 0.06); }
+  .btn:active { transform: translateY(1px); }
+  .btn:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
+  .btn.primary { background: var(--brass); border-color: var(--brass); color: #131f1a; }
+  .btn.primary:hover { background: #e5b455; border-color: #e5b455; }
+  .btn.small { height: 32px; padding: 0 10px; font-size: 12px; gap: 6px; }
+  .btn.small svg { width: 13px; height: 13px; }
+  .btn.replaying svg { animation: spin .55s linear; }
+  .btn.copied { border-color: var(--brass); color: var(--brass); }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .filelist {
+    margin: 30px 0 0; border: 1px solid var(--rule); border-radius: 12px;
+    background: rgba(19, 31, 26, 0.62);
+  }
+  .filelist summary {
+    list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; padding: 13px 16px; font-size: 13px; font-weight: 600; color: var(--ink);
+  }
+  .filelist summary::-webkit-details-marker { display: none; }
+  .filelist summary::after { content: "+"; color: var(--brass); font-size: 18px; line-height: 1; }
+  .filelist[open] summary::after { content: "−"; }
+  .filelist summary .count { color: var(--moss); font-weight: 500; margin-left: 8px; white-space: nowrap; }
+  .filelist-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    gap: 1px; background: var(--rule); border-top: 1px solid var(--rule);
+    border-radius: 0 0 12px 12px; overflow: hidden;
+  }
+  .filelist-grid a {
+    display: flex; flex-direction: column; gap: 2px; padding: 11px 14px;
+    background: #0f1a16; text-decoration: none; transition: background .13s ease;
+  }
+  .filelist-grid a:hover { background: var(--raised-2); }
+  .fl-name { font-family: var(--mono); font-size: 12px; color: var(--ink); }
+  .fl-desc { font-size: 11.5px; color: var(--moss); }
+  main { padding: 36px 0 10px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 20px; }
+  .card {
+    display: flex; flex-direction: column; min-width: 0;
+    background: var(--raised); border: 1px solid var(--rule); border-radius: 12px;
+    overflow: hidden; transition: border-color .18s ease, transform .18s ease;
+  }
+  .card:hover { border-color: var(--rule-strong); transform: translateY(-2px); }
+  .card.wide { grid-column: span 2; }
+  .stage {
+    position: relative; aspect-ratio: 1 / 1; width: 100%;
+    background: var(--stage, #0b1511);
+    display: grid; place-items: center; padding: 24px;
+    border-bottom: 1px solid var(--rule);
+  }
+  .card.wide .stage { aspect-ratio: 16 / 6.4; padding: 20px 28px; }
+  @media (min-width: 900px) {
+    .card.wide { flex-direction: row; }
+    .card.wide .stage { width: 60%; aspect-ratio: auto; border-bottom: none; border-right: 1px solid var(--rule); padding: 26px 30px; }
+    .card.wide .card-body { flex: 1; padding: 22px 22px 20px; }
+    .card.wide p { flex: 0 1 auto; }
+    .card.wide .actions { margin-top: auto; }
+  }
+  .preview { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .file-badge {
+    position: absolute; left: 12px; bottom: 10px;
+    font-family: var(--mono); font-size: 10.5px; letter-spacing: -0.01em;
+    color: var(--moss); background: rgba(12, 21, 18, 0.78);
+    border: 1px solid var(--rule); padding: 3px 6px; border-radius: 4px;
+    opacity: 0; transition: opacity .15s ease; pointer-events: none;
+  }
+  .card:hover .file-badge { opacity: 1; }
+  .card-body { display: flex; flex-direction: column; gap: 10px; padding: 16px 16px 15px; flex: 1; }
+  .card-head { display: flex; flex-direction: column; gap: 8px; }
+  .card h2 { margin: 0; font-family: var(--display); font-weight: 600; font-size: 19px; line-height: 1.15; letter-spacing: -0.015em; }
+  .tags { display: flex; flex-wrap: wrap; gap: 5px; }
+  .tag {
+    display: inline-flex; align-items: center; height: 21px; padding: 0 7px;
+    border: 1px solid var(--rule); border-radius: 4px; color: var(--moss);
+    font-family: var(--mono); font-size: 10.5px;
+  }
+  .tag:first-child { color: var(--brass); border-color: rgba(217, 164, 65, 0.32); background: var(--brass-soft); }
+  .card p { margin: 0; color: var(--moss); font-size: 13.5px; line-height: 1.55; flex: 1; }
+  .actions { display: flex; flex-wrap: wrap; gap: 7px; padding-top: 4px; }
+  footer {
+    margin-top: 48px; padding: 26px 0 40px; border-top: 1px solid var(--rule);
+    display: flex; flex-wrap: wrap; gap: 16px 36px; justify-content: space-between;
+    color: var(--moss); font-size: 12.5px;
+  }
+  footer p { margin: 0; max-width: 640px; }
+  footer code {
+    font-family: var(--mono); font-size: 11.5px; color: var(--ink);
+    background: var(--raised-2); padding: 2px 5px; border-radius: 4px;
+  }
+  footer .foot-meta { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+  footer a { color: var(--ink); text-underline-offset: 3px; }
+  @media (max-width: 700px) {
+    .wrap { width: min(var(--wrap), calc(100% - 28px)); }
+    .hero { padding: 38px 0 30px; }
+    .topnav { display: none; }
+    .grid { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
+    .card.wide { grid-column: span 1; }
+    .card.wide .stage { aspect-ratio: 16 / 7; padding: 14px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    .card, .btn, .btn svg { transition: none !important; animation: none !important; }
+    .card:hover { transform: none; }
+  }
+</style>
+</head>
+<body>
+<header class="masthead" id="top">
+  <div class="wrap">
+    <div class="topbar">
+      <a class="brand" href="#top" aria-label="ppipac brand">
+        <img src="../ppipac-mark-light.svg" alt="">
+        <span>ppipac</span><span class="slash">/</span><span class="muted">brand · logo in motion</span>
+      </a>
+      <nav class="topnav" aria-label="Page sections">
+        <a href="#grid">Variants</a>
+        <a href="#all">All files</a>
+        <a href="ppipac-logo-animations.zip" download>Download .zip</a>
+      </nav>
+    </div>
+    <div class="hero">
+      <p class="eyebrow">Paperclip spectacles · logo motion kit</p>
+      <h1>ppipac, in motion.</h1>
+      <p class="lede">19 standalone SVG animations of the ppipac paperclip-spectacles mark — lines that fly in and curl, square corners that round off, wire that winds around two lens loops. SMIL and CSS only, no scripts or dependencies. Every file plays on load, and its final frame is the exact logo geometry.</p>
+      <div class="meta-row">
+        <span class="pill">19 variants</span>
+        <span class="pill">viewBox 0 0 1024 1024</span>
+        <span class="pill">SMIL + CSS</span>
+        <span class="pill">prefers-reduced-motion aware</span>
+        <button class="btn primary" id="replay-all" type="button">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.76M13.4 2.6v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          Replay all
+        </button>
+        <a class="btn" href="ppipac-logo-animations.zip" download>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3.1-3.1M8 10 4.9 6.9M3 13.2h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          Download all (.zip)
+        </a>
+      </div>
+    </div>
+    <details class="filelist" id="all">
+      <summary>Download all files individually <span class="count">19 SVGs · 66 KB</span></summary>
+      <div class="filelist-grid">
+        <a href="stroke-in-left.svg" download><span class="fl-name">stroke-in-left.svg</span><span class="fl-desc">Stroke in, left to right</span></a>
+        <a href="fly-in-line-curl.svg" download><span class="fl-name">fly-in-line-curl.svg</span><span class="fl-desc">Fly-in line curl</span></a>
+        <a href="corners-to-logo.svg" download><span class="fl-name">corners-to-logo.svg</span><span class="fl-desc">Corners to logo</span></a>
+        <a href="wire-trace.svg" download><span class="fl-name">wire-trace.svg</span><span class="fl-desc">Wire trace</span></a>
+        <a href="unfold.svg" download><span class="fl-name">unfold.svg</span><span class="fl-desc">Unfold</span></a>
+        <a href="glow-snap.svg" download><span class="fl-name">glow-snap.svg</span><span class="fl-desc">Glow snap</span></a>
+        <a href="draw-bounce.svg" download><span class="fl-name">draw-bounce.svg</span><span class="fl-desc">Draw &amp; bounce</span></a>
+        <a href="skeleton-assemble.svg" download><span class="fl-name">skeleton-assemble.svg</span><span class="fl-desc">Skeleton assemble</span></a>
+        <a href="orbit.svg" download><span class="fl-name">orbit.svg</span><span class="fl-desc">Orbit</span></a>
+        <a href="type-bridge.svg" download><span class="fl-name">type-bridge.svg</span><span class="fl-desc">Type bridge</span></a>
+        <a href="morph-square.svg" download><span class="fl-name">morph-square.svg</span><span class="fl-desc">Morph square</span></a>
+        <a href="pulse-idle.svg" download><span class="fl-name">pulse-idle.svg</span><span class="fl-desc">Pulse idle</span></a>
+        <a href="sweep.svg" download><span class="fl-name">sweep.svg</span><span class="fl-desc">Sweep</span></a>
+        <a href="light-tile.svg" download><span class="fl-name">light-tile.svg</span><span class="fl-desc">Light tile</span></a>
+        <a href="mono-line.svg" download><span class="fl-name">mono-line.svg</span><span class="fl-desc">Mono line — cream</span></a>
+        <a href="mono-line-ink.svg" download><span class="fl-name">mono-line-ink.svg</span><span class="fl-desc">Mono line — ink</span></a>
+        <a href="transparent-mark.svg" download><span class="fl-name">transparent-mark.svg</span><span class="fl-desc">Transparent mark</span></a>
+        <a href="mono-trace-loop.svg" download><span class="fl-name">mono-trace-loop.svg</span><span class="fl-desc">Mono trace loop</span></a>
+        <a href="lockup-reveal.svg" download><span class="fl-name">lockup-reveal.svg</span><span class="fl-desc">Lockup reveal</span></a>
+      </div>
+    </details>
+  </div>
+</header>
+<main class="wrap" id="grid">
+  <section class="grid" aria-label="Animated SVG variants">
+      <article class="card" data-file="stroke-in-left.svg">
+        <div class="stage" style="--stage:#0b1511">
+          <img class="preview" src="stroke-in-left.svg" alt="Animated ppipac logo — Stroke in, left to right" loading="lazy" decoding="async">
+          <span class="file-badge">stroke-in-left.svg</span>
+        </div>
+        <div class="card-body">
+          <div class="card-head">
+            <h2>Stroke in, left to right</h2>
+            <div class="tags"><span class="tag">CSS</span><span class="tag">draw</span></div>
+          </div>
+          <p>The tile fades in behind the brass wire as the left lens draws on, then the right lens, then the cream bridge.</p>
+          <div class="actions">
+            <button class="btn small replay" type="button" aria-label="Replay stroke-in-left.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.76M13.4 2.6v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Replay
+            </button>
+            <a class="btn small" href="stroke-in-left.svg" download>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3.1-3.1M8 10 4.9 6.9M3 13.2h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Download SVG
+            </a>
+            <button class="btn small copy" type="button" title="Copy SVG code" aria-label="Copy SVG code for stroke-in-left.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.2" y="5.2" width="7.3" height="8.3" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.4 5V4.1A1.4 1.4 0 0 0 9 2.7H4.6A1.4 1.4 0 0 0 3.2 4.1v6a1.4 1.4 0 0 0 1.4 1.4h.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <span class="btn-label">Copy</span>
+            </button>
+          </div>
+        </div>
+      </article>
+      <article class="card" data-file="fly-in-line-curl.svg">
+        <div class="stage" style="--stage:#0b1511">
+          <img class="preview" src="fly-in-line-curl.svg" alt="Animated ppipac logo — Fly-in line curl" loading="lazy" decoding="async">
+          <span class="file-badge">fly-in-line-curl.svg</span>
+        </div>
+        <div class="card-body">
+          <div class="card-head">
+            <h2>Fly-in line curl</h2>
+            <div class="tags"><span class="tag">SMIL</span><span class="tag">CSS</span><span class="tag">morph</span></div>
+          </div>
+          <p>A straight brass line flies in from off-canvas and its ends curl out into both lens loops while the stems drop and the bridge draws.</p>
+          <div class="actions">
+            <button class="btn small replay" type="button" aria-label="Replay fly-in-line-curl.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.76M13.4 2.6v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Replay
+            </button>
+            <a class="btn small" href="fly-in-line-curl.svg" download>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3.1-3.1M8 10 4.9 6.9M3 13.2h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Download SVG
+            </a>
+            <button class="btn small copy" type="button" title="Copy SVG code" aria-label="Copy SVG code for fly-in-line-curl.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.2" y="5.2" width="7.3" height="8.3" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.4 5V4.1A1.4 1.4 0 0 0 9 2.7H4.6A1.4 1.4 0 0 0 3.2 4.1v6a1.4 1.4 0 0 0 1.4 1.4h.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <span class="btn-label">Copy</span>
+            </button>
+          </div>
+        </div>
+      </article>
+      <article class="card" data-file="corners-to-logo.svg">
+        <div class="stage" style="--stage:#0b1511">
+          <img class="preview" src="corners-to-logo.svg" alt="Animated ppipac logo — Corners to logo" loading="lazy" decoding="async">
+          <span class="file-badge">corners-to-logo.svg</span>
+        </div>
+        <div class="card-body">
+          <div class="card-head">
+            <h2>Corners to logo</h2>
+            <div class="tags"><span class="tag">SMIL</span><span class="tag">morph</span></div>
+          </div>
+          <p>Sharp square corners soften: the tile rounds from rx 0 to 220 while angular rectangular p-frames bulge into lens loops and the capsule bridge.</p>
+          <div class="actions">
+            <button class="btn small replay" type="button" aria-label="Replay corners-to-logo.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.76M13.4 2.6v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Replay
+            </button>
+            <a class="btn small" href="corners-to-logo.svg" download>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3.1-3.1M8 10 4.9 6.9M3 13.2h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Download SVG
+            </a>
+            <button class="btn small copy" type="button" title="Copy SVG code" aria-label="Copy SVG code for corners-to-logo.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.2" y="5.2" width="7.3" height="8.3" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.4 5V4.1A1.4 1.4 0 0 0 9 2.7H4.6A1.4 1.4 0 0 0 3.2 4.1v6a1.4 1.4 0 0 0 1.4 1.4h.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <span class="btn-label">Copy</span>
+            </button>
+          </div>
+        </div>
+      </article>
+      <article class="card" data-file="wire-trace.svg">
+        <div class="stage" style="--stage:#0b1511">
+          <img class="preview" src="wire-trace.svg" alt="Animated ppipac logo — Wire trace" loading="lazy" decoding="async">
+          <span class="file-badge">wire-trace.svg</span>
+        </div>
+        <div class="card-body">
+          <div class="card-head">
+            <h2>Wire trace</h2>
+            <div class="tags"><span class="tag">SMIL</span><span class="tag">CSS</span><span class="tag">trace</span></div>
+          </div>
+          <p>A bright nib whips around both lens loops clockwise, like cable wound round two wheels, and the bridge pops in last.</p>
+          <div class="actions">
+            <button class="btn small replay" type="button" aria-label="Replay wire-trace.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.76M13.4 2.6v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Replay
+            </button>
+            <a class="btn small" href="wire-trace.svg" download>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3.1-3.1M8 10 4.9 6.9M3 13.2h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Download SVG
+            </a>
+            <button class="btn small copy" type="button" title="Copy SVG code" aria-label="Copy SVG code for wire-trace.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.2" y="5.2" width="7.3" height="8.3" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.4 5V4.1A1.4 1.4 0 0 0 9 2.7H4.6A1.4 1.4 0 0 0 3.2 4.1v6a1.4 1.4 0 0 0 1.4 1.4h.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <span class="btn-label">Copy</span>
+            </button>
+          </div>
+        </div>
+      </article>
+      <article class="card" data-file="unfold.svg">
+        <div class="stage" style="--stage:#0b1511">
+          <img class="preview" src="unfold.svg" alt="Animated ppipac logo — Unfold" loading="lazy" decoding="async">
+          <span class="file-badge">unfold.svg</span>
+        </div>
+        <div class="card-body">
+          <div class="card-head">
+            <h2>Unfold</h2>
+            <div class="tags"><span class="tag">SMIL</span><span class="tag">CSS</span><span class="tag">transform</span></div>
+          </div>
+          <p>The tile grows from a dot to a thin line and unfolds open; the wire springs out from the centre and draws its bridge.</p>
+          <div class="actions">
+            <button class="btn small replay" type="button" aria-label="Replay unfold.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.76M13.4 2.6v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Replay
+            </button>
+            <a class="btn small" href="unfold.svg" download>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3.1-3.1M8 10 4.9 6.9M3 13.2h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Download SVG
+            </a>
+            <button class="btn small copy" type="button" title="Copy SVG code" aria-label="Copy SVG code for unfold.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.2" y="5.2" width="7.3" height="8.3" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.4 5V4.1A1.4 1.4 0 0 0 9 2.7H4.6A1.4 1.4 0 0 0 3.2 4.1v6a1.4 1.4 0 0 0 1.4 1.4h.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <span class="btn-label">Copy</span>
+            </button>
+          </div>
+        </div>
+      </article>
+      <article class="card" data-file="glow-snap.svg">
+        <div class="stage" style="--stage:#0b1511">
+          <img class="preview" src="glow-snap.svg" alt="Animated ppipac logo — Glow snap" loading="lazy" decoding="async">
+          <span class="file-badge">glow-snap.svg</span>
+        </div>
+        <div class="card-body">
+          <div class="card-head">
+            <h2>Glow snap</h2>
+            <div class="tags"><span class="tag">CSS</span><span class="tag">spring</span></div>
+          </div>
+          <p>The two lenses and the bridge fly in from the sides, snap together with a tiny spring overshoot and a soft glow pulse.</p>
+          <div class="actions">
+            <button class="btn small replay" type="button" aria-label="Replay glow-snap.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.76M13.4 2.6v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Replay
+            </button>
+            <a class="btn small" href="glow-snap.svg" download>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3.1-3.1M8 10 4.9 6.9M3 13.2h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Download SVG
+            </a>
+            <button class="btn small copy" type="button" title="Copy SVG code" aria-label="Copy SVG code for glow-snap.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.2" y="5.2" width="7.3" height="8.3" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.4 5V4.1A1.4 1.4 0 0 0 9 2.7H4.6A1.4 1.4 0 0 0 3.2 4.1v6a1.4 1.4 0 0 0 1.4 1.4h.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <span class="btn-label">Copy</span>
+            </button>
+          </div>
+        </div>
+      </article>
+      <article class="card" data-file="draw-bounce.svg">
+        <div class="stage" style="--stage:#0b1511">
+          <img class="preview" src="draw-bounce.svg" alt="Animated ppipac logo — Draw &amp; bounce" loading="lazy" decoding="async">
+          <span class="file-badge">draw-bounce.svg</span>
+        </div>
+        <div class="card-body">
+          <div class="card-head">
+            <h2>Draw &amp; bounce</h2>
+            <div class="tags"><span class="tag">CSS</span><span class="tag">SMIL</span><span class="tag">spring</span></div>
+          </div>
+          <p>The tile pops and the wire draws on with a smooth ease; the finished mark gives a small springy bounce and the bridge swells briefly.</p>
+          <div class="actions">
+            <button class="btn small replay" type="button" aria-label="Replay draw-bounce.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.76M13.4 2.6v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Replay
+            </button>
+            <a class="btn small" href="draw-bounce.svg" download>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3.1-3.1M8 10 4.9 6.9M3 13.2h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Download SVG
+            </a>
+            <button class="btn small copy" type="button" title="Copy SVG code" aria-label="Copy SVG code for draw-bounce.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.2" y="5.2" width="7.3" height="8.3" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.4 5V4.1A1.4 1.4 0 0 0 9 2.7H4.6A1.4 1.4 0 0 0 3.2 4.1v6a1.4 1.4 0 0 0 1.4 1.4h.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <span class="btn-label">Copy</span>
+            </button>
+          </div>
+        </div>
+      </article>
+      <article class="card" data-file="skeleton-assemble.svg">
+        <div class="stage" style="--stage:#0b1511">
+          <img class="preview" src="skeleton-assemble.svg" alt="Animated ppipac logo — Skeleton assemble" loading="lazy" decoding="async">
+          <span class="file-badge">skeleton-assemble.svg</span>
+        </div>
+        <div class="card-body">
+          <div class="card-head">
+            <h2>Skeleton assemble</h2>
+            <div class="tags"><span class="tag">SMIL</span><span class="tag">CSS</span><span class="tag">build</span></div>
+          </div>
+          <p>Dashed blueprint segments rotate into alignment, then the solid brass and cream wire draws over them while the tile fades in.</p>
+          <div class="actions">
+            <button class="btn small replay" type="button" aria-label="Replay skeleton-assemble.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.76M13.4 2.6v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Replay
+            </button>
+            <a class="btn small" href="skeleton-assemble.svg" download>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3.1-3.1M8 10 4.9 6.9M3 13.2h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Download SVG
+            </a>
+            <button class="btn small copy" type="button" title="Copy SVG code" aria-label="Copy SVG code for skeleton-assemble.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.2" y="5.2" width="7.3" height="8.3" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.4 5V4.1A1.4 1.4 0 0 0 9 2.7H4.6A1.4 1.4 0 0 0 3.2 4.1v6a1.4 1.4 0 0 0 1.4 1.4h.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <span class="btn-label">Copy</span>
+            </button>
+          </div>
+        </div>
+      </article>
+      <article class="card" data-file="orbit.svg">
+        <div class="stage" style="--stage:#0b1511">
+          <img class="preview" src="orbit.svg" alt="Animated ppipac logo — Orbit" loading="lazy" decoding="async">
+          <span class="file-badge">orbit.svg</span>
+        </div>
+        <div class="card-body">
+          <div class="card-head">
+            <h2>Orbit</h2>
+            <div class="tags"><span class="tag">SMIL</span><span class="tag">transform</span></div>
+          </div>
+          <p>The two lens rings spin and scale into their own centres, the tile settles, and the bridge spins open last.</p>
+          <div class="actions">
+            <button class="btn small replay" type="button" aria-label="Replay orbit.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.76M13.4 2.6v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Replay
+            </button>
+            <a class="btn small" href="orbit.svg" download>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3.1-3.1M8 10 4.9 6.9M3 13.2h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Download SVG
+            </a>
+            <button class="btn small copy" type="button" title="Copy SVG code" aria-label="Copy SVG code for orbit.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.2" y="5.2" width="7.3" height="8.3" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.4 5V4.1A1.4 1.4 0 0 0 9 2.7H4.6A1.4 1.4 0 0 0 3.2 4.1v6a1.4 1.4 0 0 0 1.4 1.4h.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <span class="btn-label">Copy</span>
+            </button>
+          </div>
+        </div>
+      </article>
+      <article class="card" data-file="type-bridge.svg">
+        <div class="stage" style="--stage:#0b1511">
+          <img class="preview" src="type-bridge.svg" alt="Animated ppipac logo — Type bridge" loading="lazy" decoding="async">
+          <span class="file-badge">type-bridge.svg</span>
+        </div>
+        <div class="card-body">
+          <div class="card-head">
+            <h2>Type bridge</h2>
+            <div class="tags"><span class="tag">SMIL</span><span class="tag">CSS</span><span class="tag">bridge</span></div>
+          </div>
+          <p>Both lenses draw first; the cream capsule bridge stretches from its centre outward to link them, nudging the lenses as it snaps in.</p>
+          <div class="actions">
+            <button class="btn small replay" type="button" aria-label="Replay type-bridge.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.76M13.4 2.6v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Replay
+            </button>
+            <a class="btn small" href="type-bridge.svg" download>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3.1-3.1M8 10 4.9 6.9M3 13.2h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Download SVG
+            </a>
+            <button class="btn small copy" type="button" title="Copy SVG code" aria-label="Copy SVG code for type-bridge.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.2" y="5.2" width="7.3" height="8.3" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.4 5V4.1A1.4 1.4 0 0 0 9 2.7H4.6A1.4 1.4 0 0 0 3.2 4.1v6a1.4 1.4 0 0 0 1.4 1.4h.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <span class="btn-label">Copy</span>
+            </button>
+          </div>
+        </div>
+      </article>
+      <article class="card" data-file="morph-square.svg">
+        <div class="stage" style="--stage:#0b1511">
+          <img class="preview" src="morph-square.svg" alt="Animated ppipac logo — Morph square" loading="lazy" decoding="async">
+          <span class="file-badge">morph-square.svg</span>
+        </div>
+        <div class="card-body">
+          <div class="card-head">
+            <h2>Morph square</h2>
+            <div class="tags"><span class="tag">SMIL</span><span class="tag">morph</span></div>
+          </div>
+          <p>A small sharp rotated square spins and grows into the rounded tile, its corners curl out into the loop lenses, and the bridge forms.</p>
+          <div class="actions">
+            <button class="btn small replay" type="button" aria-label="Replay morph-square.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.76M13.4 2.6v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Replay
+            </button>
+            <a class="btn small" href="morph-square.svg" download>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3.1-3.1M8 10 4.9 6.9M3 13.2h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Download SVG
+            </a>
+            <button class="btn small copy" type="button" title="Copy SVG code" aria-label="Copy SVG code for morph-square.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.2" y="5.2" width="7.3" height="8.3" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.4 5V4.1A1.4 1.4 0 0 0 9 2.7H4.6A1.4 1.4 0 0 0 3.2 4.1v6a1.4 1.4 0 0 0 1.4 1.4h.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <span class="btn-label">Copy</span>
+            </button>
+          </div>
+        </div>
+      </article>
+      <article class="card" data-file="pulse-idle.svg">
+        <div class="stage" style="--stage:#0b1511">
+          <img class="preview" src="pulse-idle.svg" alt="Animated ppipac logo — Pulse idle" loading="lazy" decoding="async">
+          <span class="file-badge">pulse-idle.svg</span>
+        </div>
+        <div class="card-body">
+          <div class="card-head">
+            <h2>Pulse idle</h2>
+            <div class="tags"><span class="tag">CSS</span><span class="tag">loop</span></div>
+          </div>
+          <p>Draws once, then loops a slow breath: the brass wire gently thickens while a soft glow pulses behind it. Loops forever.</p>
+          <div class="actions">
+            <button class="btn small replay" type="button" aria-label="Replay pulse-idle.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.76M13.4 2.6v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Replay
+            </button>
+            <a class="btn small" href="pulse-idle.svg" download>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3.1-3.1M8 10 4.9 6.9M3 13.2h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Download SVG
+            </a>
+            <button class="btn small copy" type="button" title="Copy SVG code" aria-label="Copy SVG code for pulse-idle.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.2" y="5.2" width="7.3" height="8.3" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.4 5V4.1A1.4 1.4 0 0 0 9 2.7H4.6A1.4 1.4 0 0 0 3.2 4.1v6a1.4 1.4 0 0 0 1.4 1.4h.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <span class="btn-label">Copy</span>
+            </button>
+          </div>
+        </div>
+      </article>
+      <article class="card" data-file="sweep.svg">
+        <div class="stage" style="--stage:#0b1511">
+          <img class="preview" src="sweep.svg" alt="Animated ppipac logo — Sweep" loading="lazy" decoding="async">
+          <span class="file-badge">sweep.svg</span>
+        </div>
+        <div class="card-body">
+          <div class="card-head">
+            <h2>Sweep</h2>
+            <div class="tags"><span class="tag">CSS</span><span class="tag">SMIL</span><span class="tag">shine</span></div>
+          </div>
+          <p>A clean three-step draw, then a soft diagonal cream shine sweeps across the rounded racing-green tile.</p>
+          <div class="actions">
+            <button class="btn small replay" type="button" aria-label="Replay sweep.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.76M13.4 2.6v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Replay
+            </button>
+            <a class="btn small" href="sweep.svg" download>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3.1-3.1M8 10 4.9 6.9M3 13.2h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Download SVG
+            </a>
+            <button class="btn small copy" type="button" title="Copy SVG code" aria-label="Copy SVG code for sweep.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.2" y="5.2" width="7.3" height="8.3" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.4 5V4.1A1.4 1.4 0 0 0 9 2.7H4.6A1.4 1.4 0 0 0 3.2 4.1v6a1.4 1.4 0 0 0 1.4 1.4h.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <span class="btn-label">Copy</span>
+            </button>
+          </div>
+        </div>
+      </article>
+      <article class="card" data-file="light-tile.svg">
+        <div class="stage" style="--stage:#0b1511">
+          <img class="preview" src="light-tile.svg" alt="Animated ppipac logo — Light tile" loading="lazy" decoding="async">
+          <span class="file-badge">light-tile.svg</span>
+        </div>
+        <div class="card-body">
+          <div class="card-head">
+            <h2>Light tile</h2>
+            <div class="tags"><span class="tag">CSS</span><span class="tag">light</span></div>
+          </div>
+          <p>The light app icon: cream tile, racing-green wire and brass bridge, with the tile popping in and the wire drawing left then right.</p>
+          <div class="actions">
+            <button class="btn small replay" type="button" aria-label="Replay light-tile.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.76M13.4 2.6v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Replay
+            </button>
+            <a class="btn small" href="light-tile.svg" download>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3.1-3.1M8 10 4.9 6.9M3 13.2h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Download SVG
+            </a>
+            <button class="btn small copy" type="button" title="Copy SVG code" aria-label="Copy SVG code for light-tile.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.2" y="5.2" width="7.3" height="8.3" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.4 5V4.1A1.4 1.4 0 0 0 9 2.7H4.6A1.4 1.4 0 0 0 3.2 4.1v6a1.4 1.4 0 0 0 1.4 1.4h.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <span class="btn-label">Copy</span>
+            </button>
+          </div>
+        </div>
+      </article>
+      <article class="card" data-file="mono-line.svg">
+        <div class="stage" style="--stage:#0b1511">
+          <img class="preview" src="mono-line.svg" alt="Animated ppipac logo — Mono line — cream" loading="lazy" decoding="async">
+          <span class="file-badge">mono-line.svg</span>
+        </div>
+        <div class="card-body">
+          <div class="card-head">
+            <h2>Mono line — cream</h2>
+            <div class="tags"><span class="tag">CSS</span><span class="tag">transparent</span><span class="tag">mono</span></div>
+          </div>
+          <p>Transparent background, no tile, one cream stroke. Smooth draw left, right, then bridge for dark grounds.</p>
+          <div class="actions">
+            <button class="btn small replay" type="button" aria-label="Replay mono-line.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.76M13.4 2.6v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Replay
+            </button>
+            <a class="btn small" href="mono-line.svg" download>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3.1-3.1M8 10 4.9 6.9M3 13.2h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Download SVG
+            </a>
+            <button class="btn small copy" type="button" title="Copy SVG code" aria-label="Copy SVG code for mono-line.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.2" y="5.2" width="7.3" height="8.3" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.4 5V4.1A1.4 1.4 0 0 0 9 2.7H4.6A1.4 1.4 0 0 0 3.2 4.1v6a1.4 1.4 0 0 0 1.4 1.4h.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <span class="btn-label">Copy</span>
+            </button>
+          </div>
+        </div>
+      </article>
+      <article class="card" data-file="mono-line-ink.svg">
+        <div class="stage" style="--stage:#F2EDE0">
+          <img class="preview" src="mono-line-ink.svg" alt="Animated ppipac logo — Mono line — ink" loading="lazy" decoding="async">
+          <span class="file-badge">mono-line-ink.svg</span>
+        </div>
+        <div class="card-body">
+          <div class="card-head">
+            <h2>Mono line — ink</h2>
+            <div class="tags"><span class="tag">CSS</span><span class="tag">transparent</span><span class="tag">mono</span></div>
+          </div>
+          <p>Transparent background, one racing-green stroke for light grounds. Same smooth three-step stroke draw.</p>
+          <div class="actions">
+            <button class="btn small replay" type="button" aria-label="Replay mono-line-ink.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.76M13.4 2.6v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Replay
+            </button>
+            <a class="btn small" href="mono-line-ink.svg" download>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3.1-3.1M8 10 4.9 6.9M3 13.2h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Download SVG
+            </a>
+            <button class="btn small copy" type="button" title="Copy SVG code" aria-label="Copy SVG code for mono-line-ink.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.2" y="5.2" width="7.3" height="8.3" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.4 5V4.1A1.4 1.4 0 0 0 9 2.7H4.6A1.4 1.4 0 0 0 3.2 4.1v6a1.4 1.4 0 0 0 1.4 1.4h.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <span class="btn-label">Copy</span>
+            </button>
+          </div>
+        </div>
+      </article>
+      <article class="card" data-file="transparent-mark.svg">
+        <div class="stage" style="--stage:#0b1511">
+          <img class="preview" src="transparent-mark.svg" alt="Animated ppipac logo — Transparent mark" loading="lazy" decoding="async">
+          <span class="file-badge">transparent-mark.svg</span>
+        </div>
+        <div class="card-body">
+          <div class="card-head">
+            <h2>Transparent mark</h2>
+            <div class="tags"><span class="tag">CSS</span><span class="tag">transparent</span></div>
+          </div>
+          <p>The brass wire and cream bridge draw on with a single soft glow pulse, on a fully transparent background.</p>
+          <div class="actions">
+            <button class="btn small replay" type="button" aria-label="Replay transparent-mark.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.76M13.4 2.6v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Replay
+            </button>
+            <a class="btn small" href="transparent-mark.svg" download>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3.1-3.1M8 10 4.9 6.9M3 13.2h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Download SVG
+            </a>
+            <button class="btn small copy" type="button" title="Copy SVG code" aria-label="Copy SVG code for transparent-mark.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.2" y="5.2" width="7.3" height="8.3" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.4 5V4.1A1.4 1.4 0 0 0 9 2.7H4.6A1.4 1.4 0 0 0 3.2 4.1v6a1.4 1.4 0 0 0 1.4 1.4h.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <span class="btn-label">Copy</span>
+            </button>
+          </div>
+        </div>
+      </article>
+      <article class="card" data-file="mono-trace-loop.svg">
+        <div class="stage" style="--stage:#0b1511">
+          <img class="preview" src="mono-trace-loop.svg" alt="Animated ppipac logo — Mono trace loop" loading="lazy" decoding="async">
+          <span class="file-badge">mono-trace-loop.svg</span>
+        </div>
+        <div class="card-body">
+          <div class="card-head">
+            <h2>Mono trace loop</h2>
+            <div class="tags"><span class="tag">CSS</span><span class="tag">transparent</span><span class="tag">loop</span></div>
+          </div>
+          <p>Transparent background, single brass colour. A looping trace repeatedly draws the spectacles on, holds, and wipes them away.</p>
+          <div class="actions">
+            <button class="btn small replay" type="button" aria-label="Replay mono-trace-loop.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.76M13.4 2.6v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Replay
+            </button>
+            <a class="btn small" href="mono-trace-loop.svg" download>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3.1-3.1M8 10 4.9 6.9M3 13.2h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Download SVG
+            </a>
+            <button class="btn small copy" type="button" title="Copy SVG code" aria-label="Copy SVG code for mono-trace-loop.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.2" y="5.2" width="7.3" height="8.3" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.4 5V4.1A1.4 1.4 0 0 0 9 2.7H4.6A1.4 1.4 0 0 0 3.2 4.1v6a1.4 1.4 0 0 0 1.4 1.4h.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <span class="btn-label">Copy</span>
+            </button>
+          </div>
+        </div>
+      </article>
+      <article class="card wide" data-file="lockup-reveal.svg">
+        <div class="stage" style="--stage:#F2EDE0">
+          <img class="preview" src="lockup-reveal.svg" alt="Animated ppipac logo — Lockup reveal" loading="lazy" decoding="async">
+          <span class="file-badge">lockup-reveal.svg</span>
+        </div>
+        <div class="card-body">
+          <div class="card-head">
+            <h2>Lockup reveal</h2>
+            <div class="tags"><span class="tag">SMIL</span><span class="tag">CSS</span><span class="tag">lockup</span></div>
+          </div>
+          <p>The app tile and paperclip spectacles draw in, the ppipac wordmark wipes in from left to right, and the brass i-dot springs into place.</p>
+          <div class="actions">
+            <button class="btn small replay" type="button" aria-label="Replay lockup-reveal.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.76M13.4 2.6v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Replay
+            </button>
+            <a class="btn small" href="lockup-reveal.svg" download>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3.1-3.1M8 10 4.9 6.9M3 13.2h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Download SVG
+            </a>
+            <button class="btn small copy" type="button" title="Copy SVG code" aria-label="Copy SVG code for lockup-reveal.svg">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.2" y="5.2" width="7.3" height="8.3" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.4 5V4.1A1.4 1.4 0 0 0 9 2.7H4.6A1.4 1.4 0 0 0 3.2 4.1v6a1.4 1.4 0 0 0 1.4 1.4h.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              <span class="btn-label">Copy</span>
+            </button>
+          </div>
+        </div>
+      </article>
+  </section>
+  <footer>
+    <p>All files live in <code>/brand/logo/animate/</code> next to their static masters. Drop any SVG into <code>&lt;img src="…svg"&gt;</code> or <code>&lt;object&gt;</code> — it plays on load. Reload with a cache-busting query string to replay; no scripts inside the SVGs. Lockup preview is framed on cream because its wordmark is racing green.</p>
+    <div class="foot-meta">
+      <span>ppipac brand · paperclip spectacles</span>
+      <span>Brass <code>#D9A441</code> · cream <code>#F2EDE0</code> · racing green <code>#131F1A</code></span>
+    </div>
+  </footer>
+</main>
+<script>
+(function () {
+  var counter = 0;
+
+  function replayCard(card) {
+    var img = card.querySelector('.preview');
+    if (!img) return;
+    var file = card.getAttribute('data-file');
+    img.src = file + '?r=' + Date.now() + '-' + (++counter);
+    var btn = card.querySelector('.replay');
+    if (btn) {
+      btn.classList.remove('replaying');
+      void btn.offsetWidth;
+      btn.classList.add('replaying');
+      setTimeout(function () { btn.classList.remove('replaying'); }, 600);
+    }
+  }
+
+  document.querySelectorAll('.card').forEach(function (card) {
+    var replayBtn = card.querySelector('.replay');
+    if (replayBtn) replayBtn.addEventListener('click', function () { replayCard(card); });
+
+    var copyBtn = card.querySelector('.copy');
+    if (copyBtn) copyBtn.addEventListener('click', async function () {
+      var file = card.getAttribute('data-file');
+      try {
+        var res = await fetch(file + '?raw=' + Date.now(), { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        var text = await res.text();
+        var ok = false;
+        try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {}
+        if (!ok) {
+          var ta = document.createElement('textarea');
+          ta.value = text;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed'; ta.style.opacity = '0'; ta.style.pointerEvents = 'none';
+          document.body.appendChild(ta);
+          ta.select();
+          try { ok = document.execCommand('copy'); } catch (e) {}
+          ta.remove();
+        }
+        if (!ok) throw new Error('clipboard unavailable');
+        copyBtn.classList.add('copied');
+        copyBtn.querySelector('.btn-label').textContent = 'Copied';
+        setTimeout(function () {
+          copyBtn.classList.remove('copied');
+          copyBtn.querySelector('.btn-label').textContent = 'Copy';
+        }, 1500);
+      } catch (err) {
+        copyBtn.classList.add('copied');
+        copyBtn.querySelector('.btn-label').textContent = 'Failed';
+        setTimeout(function () {
+          copyBtn.classList.remove('copied');
+          copyBtn.querySelector('.btn-label').textContent = 'Copy';
+        }, 1800);
+      }
+    });
+  });
+
+  var all = document.getElementById('replay-all');
+  if (all) all.addEventListener('click', function () {
+    document.querySelectorAll('.card').forEach(function (card, i) {
+      setTimeout(function () { replayCard(card); }, i * 45);
+    });
+  });
+})();
+</script>
+</body>
+</html>
