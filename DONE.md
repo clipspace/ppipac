@@ -6,6 +6,22 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.19: Wi-Fi-only updates, Spotlight dock, muted chats leak nothing, fullscreen Instagram login, chat render fixes (2026-12-17)
+
+Mobile **1196 across 90 files**, server **317 passed + 1 ignored**, chat bridge **116 across 10**, Meta bridge **74 across 8** on `beta`; the WhatsApp bridge was not re-run because no file there changed. `runtimeVersion` stays `0.6.0`; `versionCode` is `48` because `expo-network` is a new native module and the notification service changed.
+
+- **Updates download on Wi-Fi only.** APK and JS bundle downloads wait for Wi-Fi/ethernet; automatic checks and the background task stay quiet on mobile data, and a manual Settings check can ask once to download on the current connection (`lib/update-network.ts`, `lib/update-network-state.ts`, `lib/app-update.ts`, `lib/ota.ts`, `lib/update-task.ts`, `components/update-gate.tsx`, `components/settings/device-section.tsx`, `expo-network`, `app.json` `checkAutomatically: WIFI_ONLY`).
+- **A floating Spotlight dock.** The bottom bar is a floating capsule with the active item expanded; muted chats are skipped in the unread badge total (`components/app-dock.tsx`, `lib/app-dock.ts`).
+- **A muted chat reveals nothing you missed.** Muted chats show no unread counts in the list, row or details sheet, push payloads carry nothing to reveal, and the native notification service drops stored history when a chat is muted (`app/(app)/index.tsx`, `components/chat-row.tsx`, `components/details-sheet.tsx`, `components/push-bridge.tsx`, `lib/push.ts`, `lib/message-cache.ts`, `lib/realtime.tsx`, `apps/server/src/api/mod.rs`, `plugins/android/MessageNotificationService.kt`).
+- **Instagram login is fullscreen and shrinks to a Done panel.** The login sheet fills the screen while signing in and collapses to a Done panel once signed in (`components/instagram-login-sheet.tsx`, `lib/instagram-session.ts`).
+- **No background clipboard read.** The clipboard is read only when the user explicitly pastes (`components/composer.tsx`, `lib/clipboard-image.ts`, `app/(app)/accounts.tsx`).
+- **The last word wraps visibly, missed replies appear, provenance matches.** A one-line bubble with the time fails its trial when the reserve wraps the text and stays stacked; a catch-up read and the Latest pill make missed replies land, and client/server provenance fields agree (`app/(app)/chat/[id].tsx`, `components/message-row.tsx`, `lib/bubble-meta.ts`, `lib/message-cache.ts`, `lib/realtime.tsx`, `apps/server/src/api/mod.rs`, `apps/server/src/engine.rs`, `apps/server/src/local.rs`, `apps/server/src/models/mod.rs`, `apps/server/src/state.rs`).
+
+Honest limits:
+
+- **The native flows are unit-tested.** Wi-Fi-only downloads, the notification history drop on mute, the Spotlight dock, the fullscreen Instagram login and the 0.6.18 gallery flows need one pass on a phone.
+- **The chat and mute fixes need a live pair of devices.** Wrapping, the Latest pill, catch-up sync and a muted chat staying silent are covered by unit and server tests; real notifications and scrolling are a device check.
+
 ### 0.6.18: gallery picker and save, Instagram direct login, honest Discord/Instagram account errors (2026-12-17)
 
 Mobile **1175 across 89 files**, chat bridge **116 across 10**, Meta bridge **74 across 8** on `beta`; the server and WhatsApp bridge were not re-run because no file there changed. `runtimeVersion` stays `0.6.0`; `versionCode` is `47`.

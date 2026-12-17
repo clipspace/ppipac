@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-17
-Branch: `beta` (0.6.18: gallery picker and save, Instagram direct login, honest Discord/Instagram account errors)
+Branch: `beta` (0.6.19: Wi-Fi-only updates, Spotlight dock, muted chats leak nothing, fullscreen Instagram login, chat render fixes)
 
 ## What ppipac is
 
@@ -35,28 +35,20 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
    never clears it, so a second update in the same session does not auto-resume.
 5. **Review the "fix soon" items** in `docs/REVIEW-3-VERDICT.md` (#2, #4 and
    the rest of the list).
-6. **Device-check the native flows.** The 0.6.13 notification service (inline
-   reply, stacking, group icon), the 0.6.14 Instagram WebView login and
-   Discord hCaptcha sheet, the 0.6.15 inline video player, the 0.6.16
-   pinch-zoom toggle, passkey sign-in and upload progress ring, and the 0.6.17
-   group-icon/stale-action notification fix are reviewed and unit-tested only;
-   nobody has run them on a phone yet.
-7. **Device-check group administration and the chat keyboard gap.** The bridge
-   routes, the server authorisation and the sheet helpers are unit-tested, but
-   promoting/removing a member, the announce/locked/approval toggles and
-   leaving a group still need one pass on a real group. The composer-to-keyboard
-   gap fix (`chatKeyboardPadding`, one inset owner in the chat screen) is
-   likewise only verified by unit tests — it needs an actual IME.
-8. **Device-check view-once, the honest tick and the 0.6.17 offline fixes.**
-   Baileys 7.2.3 and the server's acked-only tick are unit-tested; whether a
-   view-once photo really arrives and a grey tick stops lying needs a real
-   WhatsApp account. Opening the vault in airplane mode and skipping a repeated
-   pending-bundle download are likewise device checks.
-9. **Direct Discord password re-login.** Re-logging in an existing dead Discord
+6. **Device-check the native flows.** The notification service (inline
+   reply, stacking, group icon, history cleared on mute), the fullscreen
+   Instagram WebView login, gallery pick/save, Wi-Fi-only update downloads,
+   the inline video player, pinch-zoom toggle, passkey sign-in, upload progress
+   ring, group admin sheet and the chat keyboard gap are reviewed and
+   unit-tested only; nobody has run them on a phone yet.
+7. **Device-check the messaging and offline fixes.** View-once arrival, the
+   acknowledged-only tick, offline vault unlock, skipping a repeated
+   pending-bundle download, muted chats revealing nothing missed, the chat
+   wrap/Latest-pill/catch-up fixes and clipboard-only-on-paste are unit- and
+   server-tested; real WhatsApp and notifications need a phone.
+8. **Direct Discord password re-login.** Re-logging in an existing dead Discord
    account with a password without deleting it first is not wired through the
    API.
-10. **Wi-Fi-only update downloads.** The setting/mode for only downloading
-   updates over Wi-Fi is still not implemented.
 
 ## Deployment notes
 
