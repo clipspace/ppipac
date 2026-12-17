@@ -33,14 +33,29 @@ export default function WorkspaceLayout() {
     <AvatarViewerProvider>
       <View style={{ flex: 1 }}>
         <Stack
-          screenOptions={{
-            headerShown: false,
-            contentStyle: { backgroundColor: colors.paper },
-            animation: "slide_from_right",
-            animationDuration: 220,
+          screenOptions={({ route }) => {
+            // TabSwipe already animated the page off-screen before navigating;
+            // the stack must not add its own slide on top of that.
+            const tabSwipe =
+              (route.params as { tabSwipe?: string } | undefined)?.tabSwipe ===
+              "1";
+            return {
+              headerShown: false,
+              contentStyle: { backgroundColor: colors.paper },
+              animation: tabSwipe ? "none" : "slide_from_right",
+              animationDuration: tabSwipe ? 0 : 220,
+            };
           }}
         >
-          <Stack.Screen name="index" options={{ animation: "fade" }} />
+          <Stack.Screen
+            name="index"
+            options={({ route }) =>
+              (route.params as { tabSwipe?: string } | undefined)?.tabSwipe ===
+              "1"
+                ? { animation: "none", animationDuration: 0 }
+                : { animation: "fade", animationDuration: 220 }
+            }
+          />
           <Stack.Screen name="chat/[id]" />
           <Stack.Screen name="settings" />
           <Stack.Screen name="accounts" />

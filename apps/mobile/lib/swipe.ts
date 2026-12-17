@@ -23,8 +23,12 @@ export type ReplySwipeDecision =
   /** Wrong side or mostly vertical: no displacement, no cue, no reply. */
   | "ignore";
 
-/** px of horizontal travel before the row starts to move at all. */
-export const REPLY_SWIPE_SLOP = 20;
+/**
+ * px of horizontal travel before the row starts to move at all. Kept below
+ * the tab swipe's 10 px slop so a bubble drag wins before the pager (yotim:
+ * inner gestures beat the pager's paging slop).
+ */
+export const REPLY_SWIPE_SLOP = 8;
 
 /** px the bubble must travel on the reply side before a release replies. */
 export const REPLY_SWIPE_THRESHOLD = 64;
