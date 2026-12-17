@@ -17,6 +17,7 @@ import dev.ppipac.spike.data.CacheFile
 import dev.ppipac.spike.data.CacheStore
 import dev.ppipac.spike.data.CachedWorkspace
 import dev.ppipac.spike.data.Chat
+import dev.ppipac.spike.data.ChatParticipant
 import dev.ppipac.spike.data.ConnectivityChange
 import dev.ppipac.spike.data.ConnectivitySnapshot
 import dev.ppipac.spike.data.DemoData
@@ -45,6 +46,7 @@ import dev.ppipac.spike.data.rollbackPollVote
 import dev.ppipac.spike.data.chatPreview
 import dev.ppipac.spike.data.seedLastContact
 import dev.ppipac.spike.data.toChat
+import dev.ppipac.spike.data.toChatParticipants
 import dev.ppipac.spike.data.toMessage
 import dev.ppipac.spike.data.toPoll
 import java.io.File
@@ -95,6 +97,17 @@ data class UiState(
     val downloadProgress: Float = 0f,
     val mediaNotice: String? = null,
     val typing: Boolean = false,
+    /**
+     * Group members from `GET /chats/:id/participants`. Empty means "none
+     * known" (a direct chat, a source without mentions, or a failed fetch),
+     * never "the group is empty".
+     */
+    val participants: List<ChatParticipant> = emptyList(),
+    /**
+     * The last `presence` frame per chat id, as `realtime.presence` in
+     * `lib/realtime.tsx`. A chat with no frame reads as offline.
+     */
+    val presence: Map<String, Boolean> = emptyMap(),
     val vaultMs: Long? = null,
     /** The signed-in account, for "your vote" and the optimistic ballot. */
     val userId: String? = null,
@@ -327,6 +340,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 loadingMessages = false,
                 chats = state.chats.map { if (it.id == chat.id) it.copy(unreadCount = 0) else it },
                 draft = "",
+                participants = emptyList(),
             )
             return
         }
@@ -343,7 +357,22 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             attachError = null,
             mediaNotice = null,
             failure = null,
+            participants = emptyList(),
         )
+        if (chat.kind == "group") {
+            // The header's member count (later: the @-list and the profile
+            // sheet). A failure is quiet: the header falls back to the
+            // connection line, and the message load already reports failures.
+            viewModelScope.launch {
+                try {
+                    val members = api.participants(chat.id)
+                    if ((state.route as? Route.Chat)?.id != chat.id) return@launch
+                    state = state.copy(participants = members)
+                } catch (_: Exception) {
+                    // Nothing to draw.
+                }
+            }
+        }
         viewModelScope.launch {
             try {
                 val page = api.messages(chat.id, limit = 40)
@@ -918,6 +947,28 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 if (event.optString("chat_id") != route.id) return
                 val typing = event.optBoolean("is_typing", false)
                 state = state.copy(typing = typing)
+            }
+
+            "presence" -> {
+                // `presence` in lib/realtime.tsx keeps one flag per chat id.
+                val event = data ?: return
+                val chatId = event.optString("chat_id")
+                if (chatId.isEmpty()) return
+                state = state.copy(
+                    presence = state.presence + (chatId to (event.optString("status") == "online")),
+                )
+            }
+
+            "chat.participants" -> {
+                // The same members the participants endpoint returns, pushed
+                // when the group changes; only the open chat is kept.
+                val event = data ?: return
+                val route = state.route as? Route.Chat ?: return
+                if (event.optString("chat_id") != route.id) return
+                state = state.copy(
+                    participants = event.optJSONArray("participants")?.toChatParticipants()
+                        ?: emptyList(),
+                )
             }
 
             "chat.updated" -> {

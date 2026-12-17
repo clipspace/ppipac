@@ -283,13 +283,23 @@ fun ChatScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = when {
-                                state.typing -> "typing…"
-                                state.connection == Realtime.State.Open -> "live"
-                                else -> "offline · retrying"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (state.typing) Ppipac.accent else Ppipac.muted,
+                            text = chatSubtitle(
+                                direct = route.kind == "direct",
+                                participantCount = state.participants.size,
+                                typing = state.typing,
+                                online = state.presence[route.id] == true,
+                                // RN falls back to the source label; the port
+                                // has no source labels yet (row 43).
+                                fallback = if (state.connection == Realtime.State.Open) {
+                                    "live"
+                                } else {
+                                    "offline · retrying"
+                                },
+                            ),
+                            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp),
+                            color = Ppipac.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 },

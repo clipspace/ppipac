@@ -292,6 +292,16 @@ class Api {
         target
     }
 
+    /**
+     * `GET /chats/:id/participants`: group members. Empty for a direct chat or
+     * a source without the `mentions` capability, so callers treat it as "none
+     * known", never as "the group is empty".
+     */
+    suspend fun participants(chatId: String): List<ChatParticipant> {
+        val json = JSONObject(request("GET", "/chats/${enc(chatId)}/participants"))
+        return json.optJSONArray("participants")?.toChatParticipants() ?: emptyList()
+    }
+
     /** Best-effort: a server without the endpoint (404/405) is not an error here. */
     suspend fun markRead(chatId: String) {
         try {

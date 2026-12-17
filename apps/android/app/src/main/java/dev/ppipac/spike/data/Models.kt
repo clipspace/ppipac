@@ -37,6 +37,18 @@ data class Chat(
     val lastStatus: String? = null,
 )
 
+/**
+ * One member of a group chat, the Kotlin half of `ChatParticipant` in
+ * `packages/contracts`: the network id, the name and phone the bridge knows,
+ * and the admin role (`null` for a normal member).
+ */
+data class ChatParticipant(
+    val id: String,
+    val name: String? = null,
+    val phoneNumber: String? = null,
+    val admin: String? = null,
+)
+
 data class PollOption(val id: String, val text: String)
 
 data class PollVote(
@@ -254,6 +266,23 @@ internal fun JSONObject.toChat(): Chat = Chat(
     lastMessageId = null,
     lastDirection = null,
 )
+
+/** One member row; an entry without an id is dropped rather than guessed at. */
+internal fun JSONObject.toChatParticipant(): ChatParticipant? {
+    val id = optStringOrNull("id") ?: return null
+    return ChatParticipant(
+        id = id,
+        name = optStringOrNull("name"),
+        phoneNumber = optStringOrNull("phone_number"),
+        admin = optStringOrNull("admin"),
+    )
+}
+
+internal fun JSONArray.toChatParticipants(): List<ChatParticipant> = buildList {
+    for (index in 0 until length()) {
+        add(optJSONObject(index)?.toChatParticipant() ?: continue)
+    }
+}
 
 /* -------------------------------------------------------------- polls */
 
