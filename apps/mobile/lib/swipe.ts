@@ -52,7 +52,10 @@ export function replySide(direction: TextDirection): 1 | -1 {
 export function replySwipeDecision(
   translationX: number,
   translationY: number,
-  threshold: number = REPLY_SWIPE_THRESHOLD,
+  // Literals, not REPLY_SWIPE_THRESHOLD: worklet parameter defaults are
+  // evaluated before the worklets plugin binds closure variables, so a module
+  // constant there throws on the UI thread. Keep in sync with the export.
+  threshold: number = 64,
   direction: TextDirection = "ltr",
 ): ReplySwipeDecision {
   "worklet";
@@ -69,7 +72,7 @@ export function replySwipeDecision(
 export function replySwipeOffset(
   translationX: number,
   translationY: number,
-  threshold: number = REPLY_SWIPE_THRESHOLD,
+  threshold: number = 64,
   direction: TextDirection = "ltr",
 ): number {
   "worklet";
@@ -78,5 +81,6 @@ export function replySwipeOffset(
     "ignore";
   if (ignored) return 0;
   const side = replySide(direction);
-  return side * Math.min(translationX * side, threshold + REPLY_SWIPE_GIVE);
+  // Literal mirrors REPLY_SWIPE_GIVE.
+  return side * Math.min(translationX * side, threshold + 24);
 }

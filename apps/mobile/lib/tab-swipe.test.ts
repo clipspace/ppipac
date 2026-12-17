@@ -78,3 +78,15 @@ describe("swipeDragOffset", () => {
     expect(swipeDragOffset(1000, false)).toBe(SWIPE_RUBBER_LIMIT);
   });
 });
+
+describe("worklet constant pins", () => {
+  // The worklets inline these as literals because module constants in worklet
+  // default parameters are unbound on the UI runtime.
+  it("matches the literals compiled into swipeDirection/swipeDragOffset", () => {
+    expect(SWIPE_SLOP).toBe(12);
+    expect(SWIPE_COMMIT_DISTANCE).toBe(48);
+    expect(SWIPE_COMMIT_VELOCITY).toBe(500);
+    expect(SWIPE_FOLLOW_LIMIT).toBe(40);
+    expect(SWIPE_RUBBER_LIMIT).toBe(10);
+  });
+});

@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  REPLY_SWIPE_GIVE,
   REPLY_SWIPE_THRESHOLD,
   replySide,
   replySwipeDecision,
@@ -68,5 +69,14 @@ describe("reply swipe offset", () => {
 describe("threshold export", () => {
   it("stays a deliberate gesture", () => {
     expect(REPLY_SWIPE_THRESHOLD).toBeGreaterThanOrEqual(56);
+  });
+});
+
+describe("worklet constant pins", () => {
+  // The worklets inline these as literals because module constants in worklet
+  // default parameters are unbound on the UI runtime.
+  it("matches the literals in replySwipeDecision/replySwipeOffset", () => {
+    expect(REPLY_SWIPE_THRESHOLD).toBe(64);
+    expect(REPLY_SWIPE_GIVE).toBe(24);
   });
 });

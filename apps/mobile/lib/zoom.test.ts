@@ -12,6 +12,7 @@ import {
   ZOOM_DOUBLE_TAP,
   ZOOM_MAX,
   ZOOM_MIN,
+  ZOOM_REST_EPSILON,
   zoomAround,
   type Point,
   type Size,
@@ -321,5 +322,17 @@ describe("panTarget", () => {
     expect(
       panTarget({ x: 0, y: 0 }, { x: 120, y: 120 }, 1, container, portrait),
     ).toEqual({ x: 0, y: 0 });
+  });
+});
+
+describe("worklet constants", () => {
+  // The worklets inline literals for these values (module constants in a
+  // worklet or its default parameters are unbound on the UI runtime), so pin
+  // the exports the rest of the app and the tests read.
+  it("match the literals compiled into the worklets", () => {
+    expect(ZOOM_MIN).toBe(1);
+    expect(ZOOM_MAX).toBe(4);
+    expect(ZOOM_DOUBLE_TAP).toBe(2);
+    expect(ZOOM_REST_EPSILON).toBe(0.01);
   });
 });

@@ -48,10 +48,14 @@ export interface SwipeMetrics {
 export function swipeDirection(
   translationX: number,
   velocityX: number,
-  distance: number = SWIPE_COMMIT_DISTANCE,
-  velocity: number = SWIPE_COMMIT_VELOCITY,
+  // Literals, not the module constants: worklet parameter defaults run before
+  // the worklets plugin's closure binding, and an unbound module constant
+  // throws on the UI runtime. Keep in sync with SWIPE_COMMIT_* below.
+  distance: number = 48,
+  velocity: number = 500,
 ): TabDirection | null {
   "worklet";
+  const flickMinDistance = 12;
   if (!Number.isFinite(translationX) || !Number.isFinite(velocityX)) {
     return null;
   }
@@ -60,7 +64,7 @@ export function swipeDirection(
   }
   if (
     Math.abs(velocityX) >= velocity &&
-    Math.abs(translationX) >= SWIPE_FLICK_MIN_DISTANCE &&
+    Math.abs(translationX) >= flickMinDistance &&
     Math.sign(velocityX) === Math.sign(translationX)
   ) {
     return translationX < 0 ? "next" : "previous";
@@ -106,8 +110,9 @@ export function swipeDragOffset(
   hasTarget: boolean,
 ): number {
   "worklet";
-  const limit = hasTarget ? SWIPE_FOLLOW_LIMIT : SWIPE_RUBBER_LIMIT;
-  const damp = hasTarget ? SWIPE_FOLLOW : 0.12;
+  // Literals mirror SWIPE_FOLLOW / SWIPE_FOLLOW_LIMIT / SWIPE_RUBBER_LIMIT.
+  const limit = hasTarget ? 40 : 10;
+  const damp = hasTarget ? 0.35 : 0.12;
   const offset = translationX * damp;
   return Math.max(-limit, Math.min(limit, offset));
 }
