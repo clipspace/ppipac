@@ -25,12 +25,13 @@ import {
   useAudioRecorder,
   useAudioRecorderState,
 } from "expo-audio";
-import type { ChatParticipant, MediaRef } from "@ppipac/contracts";
+import type { ChatParticipant, MediaKind, MediaRef } from "@ppipac/contracts";
 
 import { canCreatePoll, supports } from "@/lib/beta";
 import type { Capabilities, UploadAsset } from "@/lib/types";
 import {
   imageSource,
+  kindForMime,
   pickAudio,
   pickCameraImage,
   pickDocument,
@@ -57,6 +58,14 @@ import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
 import { offlineCopy, isOfflineNotice } from "@/lib/offline";
 import { initialUploadQueue, stagedGlyph } from "@/lib/share-intent";
+import {
+  isPreviewable,
+  ringFraction,
+  uploadReducer,
+  UPLOAD_START,
+  type UploadEvent,
+  type UploadState,
+} from "@/lib/upload-preview";
 import { appearanceMode, chromeTokens, colors, fonts, radius, scheme, variant } from "@/lib/theme";
 import { modeChromeOverrides } from "@/lib/variant-style";
 import { AppText } from "./ui/app-text";
@@ -67,6 +76,7 @@ import { Notice } from "./ui/notice";
 import { PressableScale } from "./ui/pressable-scale";
 import { ProgressBar } from "./ui/progress-bar";
 import { Sheet } from "./ui/sheet";
+import { UploadPreview } from "./ui/upload-preview";
 import { ScheduleSheet } from "./schedule-sheet";
 import { MediaPicker } from "./media-picker";
 import type { BetaMessage, BetaMessageCreate } from "@/lib/types";
@@ -112,10 +122,18 @@ interface ComposerProps {
 }
 
 interface Staged {
-  media: MediaRef;
+  /** Stable local key: a media id only exists once the upload has landed. */
+  key: string;
+  /** The uploaded media; null while the upload is still running. */
+  media: MediaRef | null;
   name: string;
   /** Local asset URI so the preview appears before the upload finishes. */
   previewUri?: string;
+  /** From the asset's MIME while uploading, from the media ref afterwards. */
+  kind: MediaKind;
+  /** The picker's byte count, shown while `media` is absent. */
+  size?: number;
+  upload: UploadState;
 }
 
 /** The same ceiling WhatsApp uses for one photo message. */
@@ -247,6 +265,8 @@ export const Composer = memo(function Composer({
   const [pasteOffer, setPasteOffer] = useState<ClipboardOffer>("none");
   /** The user closed the chip for this clipboard generation. */
   const [pasteDismissed, setPasteDismissed] = useState(false);
+  /** Local keys for staged uploads; the server id is not known until they land. */
+  const uploadSeq = useRef(0);
 
   // expo-audio records to the platform default container (m4a on Android and
   // iOS). The server accepts audio/mp4 for exactly this path.
@@ -294,10 +314,18 @@ export const Composer = memo(function Composer({
     setText(seed);
   }, [owner, editing, initialText]);
 
+  /**
+   * The staged items that hold real media, i.e. what a send can actually
+   * carry. A failed upload stays in the strip (to retry or remove) but is not
+   * content.
+   */
+  const stagedReady = staged.filter(
+    (item): item is Staged & { media: MediaRef } => item.media !== null,
+  );
   const canSend =
     !uploading &&
     !recording &&
-    (text.trim().length > 0 || staged.length > 0) &&
+    (text.trim().length > 0 || stagedReady.length > 0) &&
     !editing?.deleted;
   const canPhoto = supports(capabilities, "media");
   const canFile = supports(capabilities, "attachments");
@@ -308,7 +336,7 @@ export const Composer = memo(function Composer({
    * a tap stops it; the recording bar carries discard and stop as well.
    */
   const action = composerAction({
-    hasContent: text.trim().length > 0 || staged.length > 0,
+    hasContent: text.trim().length > 0 || stagedReady.length > 0,
     canVoice,
     editing: Boolean(editing),
     recording,
@@ -502,43 +530,92 @@ export const Composer = memo(function Composer({
     });
   }
 
-  /** Upload photos one by one so the bar reports real, per-file progress. */
+  /** A fresh local key for one staged upload. */
+  function nextUploadKey(): string {
+    uploadSeq.current += 1;
+    return `upload-${uploadSeq.current}`;
+  }
+
+  /**
+   * Put an asset in the strip before its upload starts, so the thumbnail and
+   * its ring are visible for the whole transfer instead of appearing at the
+   * end. Returns the key the progress events address.
+   */
+  function stageUpload(asset: UploadAsset, kind: MediaKind): string {
+    const key = nextUploadKey();
+    const next: Staged = {
+      key,
+      media: null,
+      name: asset.name,
+      ...(isPreviewable(asset.type) ? { previewUri: asset.uri } : {}),
+      kind,
+      ...(asset.size !== undefined ? { size: asset.size } : {}),
+      upload: UPLOAD_START,
+    };
+    setStaged((current) => [...current, next].slice(0, MAX_PHOTOS));
+    return key;
+  }
+
+  /**
+   * Feed one event to a staged item through the reducer. The functional
+   * update sees the item's latest state, so a failure keeps the last progress
+   * even when progress events were still queued. A removed item is simply not
+   * found: a finished upload never resurrects it.
+   */
+  function applyUpload(key: string, event: UploadEvent, media?: MediaRef) {
+    setStaged((current) =>
+      current.map((item) =>
+        item.key === key
+          ? {
+              ...item,
+              upload: uploadReducer(item.upload, event),
+              ...(media ? { media } : {}),
+            }
+          : item,
+      ),
+    );
+  }
+
+  /** Upload photos one by one so every ring reports real, per-file progress. */
   async function uploadPhotos(assets: UploadAsset[]) {
     if (assets.length === 0) return;
     if (offline) {
       setError(offlineCopy("send-media"));
       return;
     }
+    const room = Math.max(0, MAX_PHOTOS - staged.length);
+    const batch = assets.slice(0, room);
+    if (batch.length === 0) return;
     setError(null);
     setUploading(true);
-    setUploadTotal(assets.length);
+    setUploadTotal(batch.length);
     setUploadIndex(1);
     setProgress(0);
-    const uploaded: Staged[] = [];
+    const entries = batch.map((asset) => ({
+      asset,
+      key: stageUpload(asset, kindForMime(asset.type)),
+    }));
     try {
-      for (const [index, asset] of assets.entries()) {
+      for (const [index, { asset, key }] of entries.entries()) {
         setUploadIndex(index + 1);
         setProgress(0);
-        const media = await uploadAsset(asset, {
-          viewOnce,
-          onProgress: setProgress,
-        });
-        uploaded.push({
-          media,
-          name: asset.name,
-          previewUri: asset.uri,
-        });
+        try {
+          const media = await uploadAsset(asset, {
+            viewOnce,
+            onProgress: (percent) => {
+              setProgress(percent);
+              applyUpload(key, { type: "progress", percent });
+            },
+          });
+          applyUpload(key, { type: "done" }, media);
+        } catch (cause) {
+          const message =
+            cause instanceof Error ? cause.message : t("composer.attachFailed");
+          applyUpload(key, { type: "failed", error: message });
+          setError(message);
+        }
       }
-    } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : t("composer.attachFailed"),
-      );
     } finally {
-      if (uploaded.length > 0) {
-        setStaged((current) =>
-          [...current, ...uploaded].slice(0, MAX_PHOTOS),
-        );
-      }
       setUploading(false);
       setProgress(0);
       setUploadIndex(0);
@@ -564,26 +641,38 @@ export const Composer = memo(function Composer({
     }
     setUploading(true);
     setProgress(0);
+    let key: string | null = null;
     try {
       const asset = source === "voice" ? await pickAudio() : await pickDocument();
       if (!asset) return;
+      const kind: MediaKind = source === "voice" ? "audio" : kindForMime(asset.type);
+      const uploadKey = stageUpload(asset, kind);
+      key = uploadKey;
       const media = await uploadAsset(asset, {
         ...(source === "voice" ? { kind: "audio" as const } : {}),
         viewOnce,
-        onProgress: setProgress,
+        onProgress: (percent) => {
+          setProgress(percent);
+          applyUpload(uploadKey, { type: "progress", percent });
+        },
       });
-      setUploadedFile({ media, name: asset.name });
+      applyUpload(key, { type: "done" }, media);
+      // A non-photo attachment is one per message: it replaces the strip once
+      // it lands, exactly as before. If it was removed mid-flight, keep the
+      // rest untouched.
+      setStaged((current) => {
+        const uploaded = current.find((item) => item.key === key);
+        return uploaded ? [uploaded] : current;
+      });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("composer.attachFailed"));
+      const message =
+        cause instanceof Error ? cause.message : t("composer.attachFailed");
+      if (key) applyUpload(key, { type: "failed", error: message });
+      setError(message);
     } finally {
       setUploading(false);
       setProgress(0);
     }
-  }
-
-  /** A non-photo attachment is one per message; it replaces the staged strip. */
-  function setUploadedFile(next: Staged) {
-    setStaged([next]);
   }
 
   /** Several photos from the gallery, uploaded in order. */
@@ -658,12 +747,20 @@ export const Composer = memo(function Composer({
     setError(null);
     setStaged((current) => {
       const next = [...current];
-      const seen = new Set(next.map((item) => item.media.id));
+      const seen = new Set(
+        next.flatMap((entry) => (entry.media ? [entry.media.id] : [])),
+      );
       for (const item of media) {
         if (next.length >= MAX_PHOTOS) break;
         if (seen.has(item.id)) continue;
         seen.add(item.id);
-        next.push({ media: item, name: item.file_name ?? "photo" });
+        next.push({
+          key: `media:${item.id}`,
+          media: item,
+          name: item.file_name ?? "photo",
+          kind: item.kind,
+          upload: { phase: "done", progress: 1 },
+        });
       }
       return next;
     });
@@ -713,19 +810,35 @@ export const Composer = memo(function Composer({
       };
       setUploading(true);
       setProgress(0);
-      const media = await uploadAsset(asset, {
-        kind: "audio",
-        viewOnce,
-        onProgress: setProgress,
-      });
-      setStaged([{ media, name: asset.name }]);
+      const uploadKey = stageUpload(asset, "audio");
+      try {
+        const media = await uploadAsset(asset, {
+          kind: "audio",
+          viewOnce,
+          onProgress: (percent) => {
+            setProgress(percent);
+            applyUpload(uploadKey, { type: "progress", percent });
+          },
+        });
+        applyUpload(uploadKey, { type: "done" }, media);
+        // One voice note per message, like a document: it takes the strip.
+        setStaged((current) => {
+          const uploaded = current.find((item) => item.key === uploadKey);
+          return uploaded ? [uploaded] : current;
+        });
+      } catch (cause) {
+        const message =
+          cause instanceof Error ? cause.message : t("composer.recordingFailed");
+        applyUpload(uploadKey, { type: "failed", error: message });
+        setError(message);
+      } finally {
+        setUploading(false);
+        setProgress(0);
+      }
     } catch (cause) {
       setError(
         cause instanceof Error ? cause.message : t("composer.recordingFailed"),
       );
-    } finally {
-      setUploading(false);
-      setProgress(0);
     }
   }
 
@@ -743,7 +856,7 @@ export const Composer = memo(function Composer({
       ...(viewOnce && viewOnceAllowed ? { view_once: true } : {}),
       ...(mentioned.length > 0 ? { mentions: mentioned } : {}),
     };
-    if (staged.length === 0) {
+    if (stagedReady.length === 0) {
       return [
         {
           ...(trimmed ? { text: trimmed } : {}),
@@ -751,7 +864,7 @@ export const Composer = memo(function Composer({
         } as BetaMessageCreate,
       ];
     }
-    return staged.map((item, index) => ({
+    return stagedReady.map((item, index) => ({
       ...(index === 0 && trimmed ? { text: trimmed } : {}),
       media_ids: [item.media.id],
       ...(index === 0 ? base : viewOnce && viewOnceAllowed ? { view_once: true } : {}),
@@ -826,8 +939,6 @@ export const Composer = memo(function Composer({
       await onSchedule(body, at);
     }
   }
-
-  const stagedIcon: IconName = stagedGlyph(staged[0]?.media.kind);
 
   /** The clipboard chip lives in the staged strip, as Android's own preview does. */
   const showPasteChip =
@@ -943,20 +1054,25 @@ export const Composer = memo(function Composer({
           {staged.map((item, index) => {
             const visual = item.previewUri
               ? { uri: item.previewUri }
-              : item.media.kind === "image"
+              : item.kind === "image" && item.media
                 ? imageSource(item.media.id, { thumbnail: true })
                 : null;
+            const busy = item.upload.phase === "uploading";
+            const failed = item.upload.phase === "failed";
+            /** Only files that went through this composer get an outcome badge. */
+            const fresh = item.previewUri !== undefined;
             return visual ? (
-              <View
-                key={`${item.media.id}:${index}`}
-                style={styles.stagedThumb}
-              >
+              <View key={item.key} style={styles.stagedThumb}>
                 <Image
                   source={visual}
                   style={styles.stagedImage}
                   contentFit="cover"
                   accessibilityIgnoresInvertColors
                 />
+                {/* pointerEvents none: remove stays tappable under the ring. */}
+                {busy || failed || fresh ? (
+                  <UploadPreview size={44} state={item.upload} />
+                ) : null}
                 <Pressable
                   onPress={() => {
                     tapLight();
@@ -978,18 +1094,34 @@ export const Composer = memo(function Composer({
                 ) : null}
               </View>
             ) : (
-              <View key={`${item.media.id}:${index}`} style={styles.stagedChip}>
+              <View key={item.key} style={styles.stagedChip}>
                 <View style={styles.stagedTile}>
-                  <Icon name={stagedIcon} size={18} color={colors.text} />
+                  <Icon name={stagedGlyph(item.kind)} size={18} color={colors.text} />
                 </View>
                 <View style={styles.stagedBody}>
                   <AppText variant="micro" color={colors.text} numberOfLines={1}>
                     {item.name}
                   </AppText>
-                  <AppText variant="micro">
-                    {formatBytes(item.media.size_bytes)}
-                  </AppText>
+                  {busy ? (
+                    <ProgressBar
+                      value={ringFraction(item.upload)}
+                      height={3}
+                      live
+                      label={`Uploading ${item.name}`}
+                    />
+                  ) : failed ? (
+                    <AppText variant="micro" color={colors.danger}>
+                      Upload failed
+                    </AppText>
+                  ) : (
+                    <AppText variant="micro">
+                      {formatBytes(item.media?.size_bytes ?? item.size ?? 0)}
+                    </AppText>
+                  )}
                 </View>
+                {failed ? (
+                  <Icon name="alert" size={14} color={colors.danger} />
+                ) : null}
                 <IconButton
                   icon="close"
                   label={t("composer.removeAttachment")}
