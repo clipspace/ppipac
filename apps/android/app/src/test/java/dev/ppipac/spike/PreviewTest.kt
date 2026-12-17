@@ -1,15 +1,19 @@
 package dev.ppipac.spike
 
+import dev.ppipac.spike.data.Chat
 import dev.ppipac.spike.data.MediaRef
 import dev.ppipac.spike.data.MentionRef
 import dev.ppipac.spike.data.Message
 import dev.ppipac.spike.data.Poll
 import dev.ppipac.spike.data.PollOption
+import dev.ppipac.spike.data.PreviewSemantics
 import dev.ppipac.spike.data.chatPreview
 import dev.ppipac.spike.data.isReactionOnlyText
 import dev.ppipac.spike.data.mentionSnippet
 import dev.ppipac.spike.data.mentionIndexFromRefs
 import dev.ppipac.spike.data.previewOf
+import dev.ppipac.spike.data.rowMarks
+import dev.ppipac.spike.data.rowPreviewText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -142,5 +146,27 @@ class PreviewTest {
         assertEquals("No messages yet", chatPreview("❤️", message(kind = "system", text = "❤️")))
         assertEquals("No messages yet", chatPreview(null, null))
         assertEquals("server copy", chatPreview("server copy", message(kind = "system", text = "❤️")))
+    }
+
+    @Test
+    fun aMutedRowReadsMutedAndDropsPreviewMarks() {
+        val muted = Chat(
+            id = "c1",
+            title = "Ada",
+            kind = "direct",
+            unreadCount = 3,
+            muted = true,
+            lastMessageAt = "2026-12-14T10:00:00Z",
+            preview = "hi",
+            lastMessageId = "m1",
+            lastDirection = "outgoing",
+            lastKind = "text",
+            lastStatus = "read",
+        )
+        assertEquals("Muted", muted.rowPreviewText())
+        assertEquals(PreviewSemantics(null, null), muted.rowMarks())
+        val open = muted.copy(muted = false)
+        assertEquals("hi", open.rowPreviewText())
+        assertEquals("read", open.rowMarks().receipt)
     }
 }

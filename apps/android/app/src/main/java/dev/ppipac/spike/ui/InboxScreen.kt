@@ -62,7 +62,9 @@ import dev.ppipac.spike.data.colorForKey
 import dev.ppipac.spike.data.inboxTime
 import dev.ppipac.spike.data.initials
 import dev.ppipac.spike.data.offlineEmptyCopy
-import dev.ppipac.spike.data.previewMarks
+import dev.ppipac.spike.data.rowMarks
+import dev.ppipac.spike.data.rowPreviewText
+import dev.ppipac.spike.data.rowUnread
 import dev.ppipac.spike.data.truncate
 import dev.ppipac.spike.data.unreadBadgeLabel
 
@@ -202,7 +204,8 @@ private fun ChatRow(
     // only make the bottom of the list arrive late (RN caps the index at 8).
     val stagger = minOf(entranceIndex, 8) * 0.055f
     val progress = ((entrance - stagger) / (1f - stagger)).coerceIn(0f, 1f)
-    val marks = chat.previewMarks()
+    val marks = chat.rowMarks()
+    val unread = rowUnread(chat.muted, chat.unreadCount)
     Column {
         Row(
             modifier = Modifier
@@ -227,7 +230,7 @@ private fun ChatRow(
                         text = chat.title,
                         fontSize = 16.sp,
                         lineHeight = 21.sp,
-                        fontWeight = if (chat.unreadCount > 0) FontWeight.SemiBold else FontWeight.Normal,
+                        fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
                         color = Ppipac.text,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -251,7 +254,7 @@ private fun ChatRow(
                     marks.glyph?.let { PreviewGlyph(it) }
                     marks.receipt?.let { PreviewReceipt(it) }
                     Text(
-                        text = truncate(chat.preview.orEmpty(), 90),
+                        text = truncate(chat.rowPreviewText(), 90),
                         fontSize = 13.5.sp,
                         lineHeight = 18.sp,
                         color = Ppipac.muted,
@@ -259,7 +262,7 @@ private fun ChatRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (chat.unreadCount > 0) UnreadBadge(chat.unreadCount)
+                    if (unread) UnreadBadge(chat.unreadCount)
                 }
             }
         }

@@ -439,6 +439,9 @@ internal fun inboxTime(raw: String?, now: Instant = Instant.now()): String {
 /** The unread pill's cap, as `chat-row.tsx`: the count up to 99, then `99+`. */
 internal fun unreadBadgeLabel(count: Int): String = if (count > 99) "99+" else count.toString()
 
+/** `chat-row.tsx`: a muted chat reveals nothing missed, so no unread styling or badge. */
+internal fun rowUnread(muted: Boolean, unreadCount: Int): Boolean = !muted && unreadCount > 0
+
 internal fun messageTime(raw: String): String {
     val instant = parseInstant(raw) ?: return ""
     return clockFormat.format(LocalDateTime.ofInstant(instant, zone))

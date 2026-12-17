@@ -43,3 +43,11 @@ internal fun previewSemantics(
 /** The marks for a chat row, from the last message facts it keeps. */
 internal fun Chat.previewMarks(): PreviewSemantics =
     previewSemantics(lastKind, lastMediaKind, lastHasPoll, lastDirection, lastStatus)
+
+/** `chat-row.tsx`: a muted row draws no preview glyph or receipt. */
+internal fun Chat.rowMarks(): PreviewSemantics =
+    if (muted) PreviewSemantics(null, null) else previewMarks()
+
+/** `chat-row.tsx`: a muted row's preview is the quiet "Muted" copy. */
+internal fun Chat.rowPreviewText(): String =
+    if (muted) "Muted" else preview.orEmpty()
