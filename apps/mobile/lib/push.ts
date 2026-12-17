@@ -150,6 +150,80 @@ export function chatIdFromNotification(
   return typeof chatId === "string" && chatId.length > 0 ? chatId : null;
 }
 
+/**
+ * Remove a chat's banner from the shade (best effort).
+ *
+ * The Android builder tags each conversation's child with `tag = chat_id`, so
+ * `dismissNotificationAsync(chat_id)` matches it. A second pass by data
+ * `chat_id` catches any banner expo stored under another identifier.
+ */
+export async function dismissChatNotification(chatId: string): Promise<void> {
+  if (!chatId) return;
+  await Notifications.dismissNotificationAsync(chatId).catch(() => {});
+  try {
+    const presented = await Notifications.getPresentedNotificationsAsync();
+    for (const notification of presented) {
+      const data = notification.request.content.data as
+        | Record<string, unknown>
+        | undefined;
+      if (data?.chat_id !== chatId) continue;
+      await Notifications.dismissNotificationAsync(
+        notification.request.identifier,
+      ).catch(() => {});
+    }
+  } catch {
+    // No permission or unsupported platform: dismissal is best effort.
+  }
+}
+
+/**
+ * Dismiss any banner belonging to a muted chat. Called after unlock and when
+ * the chat list changes, because a banner posted while the vault was locked
+ * could not be checked against the mute flag on the server. A banner without
+ * a `chat_id` (the locked-vault path) falls back to matching the chat title.
+ */
+export async function dismissMutedChatNotifications(
+  chats: ReadonlyArray<{
+    id: string;
+    title: string;
+    muted?: boolean | null;
+  }>,
+): Promise<void> {
+  const muted = chats.filter((chat) => chat.muted);
+  if (muted.length === 0) return;
+  const ids = new Set(muted.map((chat) => chat.id));
+  const titles = new Set(
+    muted
+      .map((chat) => chat.title.trim().toLowerCase())
+      .filter((title) => title.length > 0),
+  );
+  for (const id of ids) {
+    await Notifications.dismissNotificationAsync(id).catch(() => {});
+  }
+  try {
+    const presented = await Notifications.getPresentedNotificationsAsync();
+    for (const notification of presented) {
+      const data = notification.request.content.data as
+        | Record<string, unknown>
+        | undefined;
+      const chatId = typeof data?.chat_id === "string" ? data.chat_id : null;
+      const title =
+        typeof notification.request.content.title === "string"
+          ? notification.request.content.title.trim().toLowerCase()
+          : "";
+      const matches = chatId
+        ? ids.has(chatId)
+        : title.length > 0 && titles.has(title);
+      if (!matches) continue;
+      await Notifications.dismissNotificationAsync(
+        notification.request.identifier,
+      ).catch(() => {});
+    }
+  } catch {
+    // No permission or unsupported platform: dismissal is best effort.
+  }
+}
+
 /* ---------------------------------------------------------------- updates */
 
 /** Quiet channel for update notices; never the message channel. */

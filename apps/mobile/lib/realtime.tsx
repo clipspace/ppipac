@@ -237,11 +237,13 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           );
 
           const chat = rows.find((row) => row.chat.id === message.chat_id)?.chat;
+          // No foreground notice unless the chat is known to be unmuted: an
+          // unknown chat could be muted, and muted means no missed-message leak.
           if (
             message.direction === "incoming" &&
             message.chat_id !== activeChatRef.current &&
             AppState.currentState === "active" &&
-            !chat?.muted
+            Boolean(chat && !chat.muted)
           ) {
             setNotice({
               chatId: message.chat_id,
@@ -324,6 +326,11 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           );
           if (chat?.id) {
             updateChat(chat);
+            if (chat.muted) {
+              setNotice((current) =>
+                current?.chatId === chat.id ? null : current,
+              );
+            }
             scheduleQueryCacheSave();
           }
           return;

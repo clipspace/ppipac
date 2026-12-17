@@ -221,15 +221,17 @@ export default function ChatListScreen() {
     return seen.size;
   }, [rows]);
 
-  const unreadTotal = useMemo(
-    () =>
-      (rows ?? []).reduce(
-        (sum, row) =>
-          !isSnoozed(row.chat, nowMs) ? sum + row.chat.unread_count : sum,
-        0,
-      ),
-    [nowMs, rows],
-  );
+    const unreadTotal = useMemo(
+      () =>
+        (rows ?? []).reduce(
+          (sum, row) =>
+            !row.chat.muted && !isSnoozed(row.chat, nowMs)
+              ? sum + row.chat.unread_count
+              : sum,
+          0,
+        ),
+      [nowMs, rows],
+    );
 
   const snoozedTotal = useMemo(
     () => (rows ?? []).filter((row) => isSnoozed(row.chat, nowMs)).length,
@@ -247,14 +249,20 @@ export default function ChatListScreen() {
         // Snoozed chats leave the inbox; the Snoozed tab keeps them reachable.
         return false;
       }
-      if (filter === "unread" && row.chat.unread_count === 0) return false;
+      if (
+        filter === "unread" &&
+        (row.chat.muted || row.chat.unread_count === 0)
+      ) {
+        return false;
+      }
       if (filter === "archived" && !row.chat.archived) return false;
       if (filter === "starred" && !prefs[row.chat.id]?.starred) return false;
       if (!needle) return true;
       const haystack = [
         row.chat.title,
-        row.chat.last_message_preview ?? "",
-        row.last_message?.text ?? "",
+        // Search must not expose what arrived in a muted conversation.
+        row.chat.muted ? "" : (row.chat.last_message_preview ?? ""),
+        row.chat.muted ? "" : (row.last_message?.text ?? ""),
         row.chat.source,
         row.chat.account_id ? (accountNames.get(row.chat.account_id) ?? "") : "",
         ...(prefs[row.chat.id]?.labels ?? []),

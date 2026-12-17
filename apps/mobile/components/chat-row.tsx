@@ -71,7 +71,10 @@ export const ChatRowItem = memo(function ChatRowItem({
   entranceIndex = 0,
 }: ChatRowItemProps) {
   const { chat, last_message } = row;
-  const unread = chat.unread_count > 0;
+  const muted = Boolean(chat.muted);
+  // A muted chat reveals nothing missed: no unread styling, badge, dot, count
+  // or preview text. Its row reads as a quiet "Muted".
+  const unread = !muted && chat.unread_count > 0;
   const whatsapp = appearanceMode.id === "whatsapp";
   const unreadPlacement = variant["row.unreadPlacement"];
   const badgeOnPreview = unread && unreadPlacement === "preview";
@@ -97,7 +100,7 @@ export const ChatRowItem = memo(function ChatRowItem({
   // A row the bridge could not attribute has no name to show, so the prefix is
   // dropped instead of repeating the title or saying "Unknown member".
   const lastSender =
-    chat.kind === "group" && last_message?.direction === "incoming"
+    !muted && chat.kind === "group" && last_message?.direction === "incoming"
       ? senderLabel(last_message, { chatTitle: chat.title, direct: false })
       : "";
   const senderPrefix =
@@ -106,17 +109,21 @@ export const ChatRowItem = memo(function ChatRowItem({
       : "";
   // WhatsApp prefixes your own last message too, so the row reads tick,
   // "You:", glyph, text. The sender prefix only exists on incoming groups.
-  const youPrefix = whatsapp && last_message?.direction === "outgoing" ? "You: " : "";
+  const youPrefix =
+    !muted && whatsapp && last_message?.direction === "outgoing" ? "You: " : "";
   // A draft is the row's subject; a sender prefix would read "You: Draft:".
   const textPrefix = draft ? "" : youPrefix || senderPrefix;
   const previewBody = draft
     ? truncate(`Draft: ${draft}`, 90)
-    : truncate(chatPreview(chat.last_message_preview, last_message), 90);
+    : muted
+      ? "Muted"
+      : truncate(chatPreview(chat.last_message_preview, last_message), 90);
   const preview = `${textPrefix}${previewBody}`;
   const time = formatRelativeTime(chat.last_message_at ?? last_message?.timestamp ?? "");
-  const semantics = draft
-    ? { glyph: null, receipt: null }
-    : previewSemantics(last_message);
+  const semantics =
+    draft || muted
+      ? { glyph: null, receipt: null }
+      : previewSemantics(last_message);
   /** WhatsApp's read receipt is blue; every other mode keeps its accent. */
   const receiptInk =
     semantics.receipt === "read" ? tickInk(variant, colors.accent) : colors.muted;
@@ -141,9 +148,15 @@ export const ChatRowItem = memo(function ChatRowItem({
         onLongPress={onLongPress ? () => onLongPress(row) : undefined}
         delayLongPress={350}
         accessibilityRole="button"
-        accessibilityLabel={`${chat.title}.${context ? ` ${context}.` : ""} ${preview}.${time ? ` ${time}.` : ""}${
-          unread ? ` ${chat.unread_count} unread.` : ""
-        }${starred ? " Starred." : ""}${chat.muted ? " Muted." : ""}`}
+        accessibilityLabel={
+          muted
+            ? `${chat.title}.${context ? ` ${context}.` : ""}${
+                draft ? ` ${preview}.` : ""
+              }${time ? ` ${time}.` : ""}${starred ? " Starred." : ""}`
+            : `${chat.title}.${context ? ` ${context}.` : ""} ${preview}.${time ? ` ${time}.` : ""}${
+                unread ? ` ${chat.unread_count} unread.` : ""
+              }${starred ? " Starred." : ""}`
+        }
         accessibilityHint={onLongPress ? "Opens this conversation. Long press for actions." : "Opens this conversation"}
         containerStyle={styles.rowWrap}
         style={({ pressed }) => [styles.row, pressed ? styles.pressed : null]}
