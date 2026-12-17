@@ -154,15 +154,24 @@ function describeFailure(error: unknown): string {
 /**
  * A web session that Instagram no longer accepts is not a mystery failure: the
  * cookies expired or were signed out, and only a fresh browser sign-in helps.
+ *
+ * A 200 is the confusing one: Instagram answers a logged-out browser request
+ * with its HTML login/checkpoint page, and the private API throws
+ * `IgResponseError` because it expected JSON. The status alone says "success",
+ * so the message has to explain that the session, not the request, is the
+ * problem.
  */
 function describeWebSessionFailure(error: unknown): string {
   const status = httpStatus(error);
+  if (status === 200) {
+    return "Instagram did not accept that session - it looks like you are not signed in in the browser. Sign in on Instagram's page, then try again.";
+  }
   if (
     error instanceof IgLoginRequiredError ||
     status === 401 ||
     status === 403
   ) {
-    return "Instagram rejected the browser session (HTTP 401). The cookies have expired or were signed out; sign in to Instagram in ppipac again.";
+    return "Instagram rejected the browser session. The cookies have expired or were signed out; sign in to Instagram in ppipac again.";
   }
   if (error instanceof IgCheckpointError) {
     return "Instagram wants a security check for this session. Finish it in the browser in ppipac, then try again.";
@@ -379,9 +388,13 @@ export class InstagramLoginManager {
       ig.state.generateDevice(cookies.ds_user_id);
       await applyWebCookies(ig, cookies);
       const user = await ig.account.currentUser();
-      return await this.finish(accountId, ig, credentials, user.username, null, {
+      // The browser session is the identity: the handle comes from Instagram
+      // itself, falling back to ds_user_id if the payload has no username.
+      const username =
+        user.username.trim() === "" ? cookies.ds_user_id : user.username;
+      return await this.finish(accountId, ig, credentials, username, null, {
         pk: user.pk,
-        username: user.username,
+        username,
         full_name: user.full_name,
       });
     } catch (error) {

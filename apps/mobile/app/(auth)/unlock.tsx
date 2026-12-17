@@ -9,19 +9,23 @@ import { useDialog } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icons";
 import { Field } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
+import { getConnectivity } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { offlineCopy } from "@/lib/offline";
 import {
   QuickUnlockError,
   deviceUnlock,
   QUICK_PIN_PATTERN,
 } from "@/lib/quick-unlock";
 import { colors } from "@/lib/theme";
+import { useOffline } from "@/lib/use-offline";
 
 type Mode = "quick" | "vault";
 
 export default function UnlockScreen() {
   const auth = useAuth();
   const dialog = useDialog();
+  const { offline } = useOffline();
   const [secret, setSecret] = useState("");
   const [mode, setMode] = useState<Mode>("vault");
   const [error, setError] = useState<string | null>(null);
@@ -52,13 +56,13 @@ export default function UnlockScreen() {
   // usable instead of popping the sensor again on every render.
   const autoPrompted = useRef(false);
   useEffect(() => {
-    if (autoPrompted.current || mode !== "quick" || !quick?.bio) return;
+    if (offline || autoPrompted.current || mode !== "quick" || !quick?.bio) return;
     autoPrompted.current = true;
     const timer = setTimeout(() => void unlockWithDevice(), 450);
     return () => clearTimeout(timer);
     // `unlockWithDevice` reads the latest auth state and is stable enough here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, quick?.bio]);
+  }, [mode, quick?.bio, offline]);
 
   const inQuickMode = mode === "quick" && quickReady;
   const secretLabel = inQuickMode
@@ -69,6 +73,10 @@ export default function UnlockScreen() {
 
   async function submit() {
     if (busy) return;
+    if (getConnectivity().state === "offline") {
+      setError(offlineCopy("unlock"));
+      return;
+    }
     if (!secret) {
       setError(
         inQuickMode
@@ -101,6 +109,10 @@ export default function UnlockScreen() {
 
   async function unlockWithDevice() {
     if (bioBusy || busy) return;
+    if (getConnectivity().state === "offline") {
+      setError(offlineCopy("unlock"));
+      return;
+    }
     setBioBusy(true);
     setError(null);
     setHintVisible(false);
@@ -181,14 +193,14 @@ export default function UnlockScreen() {
       {inQuickMode && quick?.bio ? (
         <Pressable
           onPress={() => void unlockWithDevice()}
-          disabled={busy || bioBusy}
+          disabled={busy || bioBusy || offline}
           accessibilityRole="button"
           accessibilityLabel={`Unlock with ${deviceLabel.toLowerCase()}`}
           accessibilityHint="Opens this device's fingerprint or face prompt"
           style={({ pressed }) => [
             styles.bio,
             pressed ? { opacity: 0.72 } : null,
-            busy || bioBusy ? { opacity: 0.6 } : null,
+            busy || bioBusy || offline ? { opacity: 0.6 } : null,
           ]}
         >
           <View style={styles.bioRing}>
@@ -225,14 +237,14 @@ export default function UnlockScreen() {
             textContentType="none"
             returnKeyType="go"
             onSubmitEditing={() => void submit()}
-            editable={!busy && !bioBusy}
+            editable={!busy && !bioBusy && !offline}
             error={error}
           />
           <Button
             variant={quick?.bio ? "outline" : "signal"}
             onPress={() => void submit()}
             loading={busy}
-            disabled={bioBusy}
+            disabled={bioBusy || offline}
           >
             Unlock with PIN
           </Button>
@@ -259,18 +271,25 @@ export default function UnlockScreen() {
           textContentType="password"
           returnKeyType="go"
           onSubmitEditing={() => void submit()}
-          editable={!busy}
+          editable={!busy && !offline}
           error={error}
         />
       ) : null}
 
       {!inQuickMode ? (
-        <Button variant="signal" onPress={() => void submit()} loading={busy}>
+        <Button
+          variant="signal"
+          onPress={() => void submit()}
+          loading={busy}
+          disabled={offline}
+        >
           Unlock
         </Button>
       ) : null}
 
-      {busy ? (
+      {offline ? (
+        <Notice tone="plain">{offlineCopy("unlock")}</Notice>
+      ) : busy ? (
         <AppText variant="meta" color={colors.moss}>
           Unlocking…
         </AppText>

@@ -2,18 +2,24 @@ import { useEffect, useState } from "react";
 import { Linking, Pressable, StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
 import Constants from "expo-constants";
+import * as Clipboard from "expo-clipboard";
 import { Image } from "expo-image";
 import * as Updates from "expo-updates";
 
 import { LanguagePicker } from "@/components/language-picker";
 import { Segmented } from "@/components/ui/field";
-import { RowList, SettingsRow } from "@/components/ui/settings-row";
+import {
+  RowList,
+  SettingsRow,
+  SettingsSwitchRow,
+} from "@/components/ui/settings-row";
 import { AppText } from "@/components/ui/app-text";
 import { useDialog } from "@/components/ui/dialog";
 import { PreferenceGroupRows } from "@/components/settings/preference-rows";
 import { currentBuildNumber, latestApkRelease } from "@/lib/app-update";
 import { appIconAvailable, applyAppIcon, readAppIcon } from "@/lib/app-icon";
 import { useAuth } from "@/lib/auth";
+import { formatCrash, useLastCrash } from "@/lib/crash-report";
 import {
   APP_ICON_CHOICES,
   HAPTIC_STRENGTHS,
@@ -75,6 +81,8 @@ export function DeviceSection() {
   const { offline } = useOffline();
   const updateState = Updates.useUpdates();
   const device = useDevicePrefs();
+  const crash = useLastCrash();
+  const [crashCopied, setCrashCopied] = useState(false);
   const { preferences, unavailable, savingKeys, save } =
     useSettingsPreferences();
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -96,6 +104,12 @@ export function DeviceSection() {
     // One reconciliation on mount; later changes come from the row itself.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!crashCopied) return;
+    const timer = setTimeout(() => setCrashCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [crashCopied]);
 
   function chooseAppIcon(choice: AppIconChoice) {
     if (!appIconAvailable) return;
@@ -374,6 +388,41 @@ export function DeviceSection() {
             ? "Android changes the launcher icon; some launchers take a moment or need a restart."
             : "This app build has no icon switch yet. The next APK adds it; Android only (iOS keeps its icon)."}
         </AppText>
+      </View>
+
+      <View style={styles.preferenceGroup}>
+        <AppText variant="label">Photos</AppText>
+        <SettingsSwitchRow
+          label="Pinch to zoom"
+          hint="Off keeps double-tap zoom but does not mount the pinch gesture. Use it to tell a pinch crash from an image crash."
+          value={device.pinchZoom}
+          onValueChange={(next) => void setDevicePref("pinchZoom", next)}
+        />
+      </View>
+
+      <View style={styles.preferenceGroup}>
+        <AppText variant="label">Diagnostics</AppText>
+        <RowList>
+          <SettingsRow
+            label="Last app error"
+            value={crash ? (crashCopied ? "Copied" : "Tap to copy") : "None"}
+            onPress={() => {
+              if (!crash) return;
+              void Clipboard.setStringAsync(formatCrash(crash)).then(() =>
+                setCrashCopied(true),
+              );
+            }}
+          />
+        </RowList>
+        {crash ? (
+          <AppText variant="micro" color={colors.moss} selectable>
+            {crash.message}
+          </AppText>
+        ) : (
+          <AppText variant="meta">
+            No uncaught JavaScript error has been recorded on this device.
+          </AppText>
+        )}
       </View>
 
       <View style={styles.preferenceGroup}>

@@ -2,6 +2,7 @@ import * as Updates from "expo-updates";
 import { Platform } from "react-native";
 
 import { kv } from "./kv";
+import { decideJsUpdate } from "./ota-decision";
 import type { OtaFacts } from "./ota-state";
 import {
   EMPTY_OTA_HISTORY,
@@ -124,19 +125,35 @@ export async function downloadJsUpdate(
      * progress, so callers can only show that work is happening.
      */
     onDownloadStart?: () => void;
+    /**
+     * The native pending state (`Updates.useUpdates().isUpdatePending`). If a
+     * bundle is already downloaded and waiting for a restart, the check below
+     * would still report one available because expo-updates compares the
+     * manifest with the *running* bundle; return it without fetching again.
+     */
+    isUpdatePending?: boolean;
   } = {},
 ): Promise<JsUpdateResult> {
   if (!hasJsUpdates()) return "unavailable";
+  if (
+    decideJsUpdate({ pending: options.isUpdatePending ?? false, available: false }) ===
+    "already-pending"
+  ) {
+    return "downloaded";
+  }
   try {
     const check = await Updates.checkForUpdateAsync();
-    if (!check.isAvailable) {
+    const decision = decideJsUpdate({
+      pending: options.isUpdatePending ?? false,
+      available: check.isAvailable,
+    });
+    if (decision === "already-pending") return "downloaded";
+    if (decision === "none") {
       await rememberCheck(check.reason ?? null, null);
       return "none";
     }
-    // `isNew === false` does not mean "up to date": expo-updates checks on
-    // launch and may have fetched this bundle before we asked. It is still
-    // waiting for a restart, and calling it "up to date" is what made the app
-    // look like it refused to update itself.
+    // expo-updates reports no byte progress, so callers only learn that work
+    // starts when a fetch is really needed.
     options.onDownloadStart?.();
     await Updates.fetchUpdateAsync();
     await rememberCheck(null, null);

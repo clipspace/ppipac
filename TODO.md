@@ -1,7 +1,7 @@
 # ppipac project status
 
-Last updated: 2026-12-16
-Branch: `beta` (0.6.15: inline video, named poll voters, seen-by, group admin controls)
+Last updated: 2026-12-17
+Branch: `beta` (0.6.17: offline unlock, no repeated JS download, clean group notifications)
 
 ## What ppipac is
 
@@ -37,14 +37,21 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
    the rest of the list).
 6. **Device-check the native flows.** The 0.6.13 notification service (inline
    reply, stacking, group icon), the 0.6.14 Instagram WebView login and
-   Discord hCaptcha sheet, and the 0.6.15 inline video player are reviewed and
-   unit-tested only; nobody has run them on a phone yet.
+   Discord hCaptcha sheet, the 0.6.15 inline video player, the 0.6.16
+   pinch-zoom toggle, passkey sign-in and upload progress ring, and the 0.6.17
+   group-icon/stale-action notification fix are reviewed and unit-tested only;
+   nobody has run them on a phone yet.
 7. **Device-check group administration and the chat keyboard gap.** The bridge
    routes, the server authorisation and the sheet helpers are unit-tested, but
    promoting/removing a member, the announce/locked/approval toggles and
    leaving a group still need one pass on a real group. The composer-to-keyboard
    gap fix (`chatKeyboardPadding`, one inset owner in the chat screen) is
    likewise only verified by unit tests — it needs an actual IME.
+8. **Device-check view-once, the honest tick and the 0.6.17 offline fixes.**
+   Baileys 7.2.3 and the server's acked-only tick are unit-tested; whether a
+   view-once photo really arrives and a grey tick stops lying needs a real
+   WhatsApp account. Opening the vault in airplane mode and skipping a repeated
+   pending-bundle download are likewise device checks.
 
 ## Deployment notes
 

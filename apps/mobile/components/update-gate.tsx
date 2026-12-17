@@ -78,6 +78,15 @@ export function UpdateGate() {
    * update.
    */
   const native = Updates.useUpdates();
+  /**
+   * `pullJsUpdate` is stable and cannot depend on hook state, so keep the
+   * native pending flag in a ref: it must skip a fetch while a bundle waits
+   * for its restart.
+   */
+  const nativePendingRef = useRef(native.isUpdatePending);
+  useEffect(() => {
+    nativePendingRef.current = native.isUpdatePending;
+  }, [native.isUpdatePending]);
   const preferences = usePreferences();
   const autoUpdate = preferences["system.auto_update"] !== false;
   /**
@@ -272,6 +281,7 @@ export function UpdateGate() {
     let timer: ReturnType<typeof setTimeout> | null = null;
     try {
       const result = await downloadJsUpdate({
+        isUpdatePending: nativePendingRef.current,
         onDownloadStart: () => {
           timer = setTimeout(() => {
             if (mountedRef.current) setJsDownloading(true);
@@ -377,7 +387,7 @@ export function UpdateGate() {
     return () => clearInterval(timer);
   }, [phase]);
 
-  if (jsDownloading && !update) {
+  if (jsDownloading && native.isDownloading && !update) {
     const later = () => {
       jsDismissedRef.current = true;
       setJsDownloading(false);

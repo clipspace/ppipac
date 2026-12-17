@@ -36,6 +36,7 @@ import {
   shareFile,
 } from "@/lib/media";
 import { motion } from "@/lib/motion";
+import { useDevicePrefs } from "@/lib/local-prefs";
 import { colors } from "@/lib/theme";
 
 import { AppText } from "./ui/app-text";
@@ -126,6 +127,7 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const reduced = useReducedMotion();
+  const device = useDevicePrefs();
 
   const rootRef = useRef<ViewHandle>(null);
   const photoRef = useRef<ViewHandle>(null);
@@ -515,7 +517,13 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
                     source={{ uri: request.uri, headers: api.mediaHeaders() }}
                     resetKey={request.uri}
                     accessibilityLabel={`Profile photo of ${request.title}`}
-                    accessibilityHint="Pinch or double-tap to zoom. Tap to close at rest."
+                    accessibilityHint={
+                      device.pinchZoom
+                        ? "Pinch or double-tap to zoom. Tap to close at rest."
+                        : "Double-tap to zoom. Tap to close at rest."
+                    }
+                    pinchEnabled={device.pinchZoom}
+                    allowDownscaling
                     pointers={pointers}
                     onPinchEnd={handlePinchEnd}
                     onTap={close}
@@ -586,7 +594,9 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
                     />
                   </View>
                   <AppText variant="micro" style={styles.zoomHint}>
-                    Pinch or double-tap to zoom
+                    {device.pinchZoom
+                      ? "Pinch or double-tap to zoom"
+                      : "Double-tap to zoom"}
                   </AppText>
                 </Animated.View>
               ) : null}

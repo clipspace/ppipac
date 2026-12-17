@@ -487,9 +487,11 @@ export const api = {
     guarded(() => requireClient().get<SessionResponse>(`${API}/auth/session`)),
 
   unlock: (dekB64: string): Promise<UnlockResponse> =>
-    requireClient().post<UnlockResponse>(`${API}/auth/unlock`, {
-      dek_b64: dekB64,
-    }),
+    guarded(() =>
+      requireClient().post<UnlockResponse>(`${API}/auth/unlock`, {
+        dek_b64: dekB64,
+      }),
+    ),
 
   /** Replace the stored vault after the client re-wraps its DEK. */
   replaceVault: (vault: EncryptedVault): Promise<{ vault: Vault }> =>

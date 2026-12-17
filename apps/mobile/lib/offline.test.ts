@@ -4,6 +4,7 @@ import {
   OFFLINE_ACTIONS,
   applyOutcome,
   classifyFailure,
+  decideUnlockKey,
   formatLastSync,
   isNetworkFailure,
   isOfflineNotice,
@@ -114,6 +115,29 @@ describe("connectivity state", () => {
     });
     const up = applyOutcome(down, { kind: "contact", at: 9_000 });
     expect(up).toEqual({ state: "online", lastContactAt: 9_000 });
+  });
+});
+
+describe("what happens to a vault key after the server unlock attempt", () => {
+  it("unlocks when the server accepted the key and there was no error", () => {
+    expect(decideUnlockKey()).toBe("unlock");
+    expect(decideUnlockKey(null)).toBe("unlock");
+  });
+
+  it("keeps the key pending when the request never reached the server", () => {
+    expect(decideUnlockKey(networkError)).toBe("keep");
+    expect(decideUnlockKey(timeoutError)).toBe("keep");
+  });
+
+  it("zeroizes the key when the server rejected it", () => {
+    expect(decideUnlockKey(unauthorized)).toBe("zeroize");
+    expect(decideUnlockKey({ status: 423, code: "locked" })).toBe("zeroize");
+  });
+
+  it("zeroizes on any other non-transport failure", () => {
+    expect(decideUnlockKey(serverError)).toBe("zeroize");
+    expect(decideUnlockKey({ status: 0, code: "not_configured" })).toBe("zeroize");
+    expect(decideUnlockKey(new Error("A local bug"))).toBe("zeroize");
   });
 });
 

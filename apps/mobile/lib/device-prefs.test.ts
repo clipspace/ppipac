@@ -7,6 +7,7 @@ import {
   mergeDevicePrefs,
   normalizeAppIconChoice,
   normalizeHapticStrength,
+  normalizePinchZoom,
 } from "./device-prefs";
 
 describe("device preference values", () => {
@@ -30,11 +31,22 @@ describe("device preference values", () => {
     expect(mergeDevicePrefs({ haptics: "strong" })).toEqual({
       haptics: "strong",
       appIcon: "default",
+      pinchZoom: true,
     });
     expect(mergeDevicePrefs({ haptics: "off", appIcon: "mono" })).toEqual({
       haptics: "off",
       appIcon: "mono",
+      pinchZoom: true,
     });
+  });
+
+  it("keeps pinch on unless it was explicitly turned off", () => {
+    expect(DEFAULT_DEVICE_PREFS.pinchZoom).toBe(true);
+    expect(normalizePinchZoom(undefined)).toBe(true);
+    expect(normalizePinchZoom("off")).toBe(true);
+    expect(normalizePinchZoom(true)).toBe(true);
+    expect(normalizePinchZoom(false)).toBe(false);
+    expect(mergeDevicePrefs({ pinchZoom: false }).pinchZoom).toBe(false);
   });
 
   it("survives corrupt storage", () => {

@@ -34,6 +34,7 @@ import {
   doubleTapTarget,
   isZoomed,
   panTarget,
+  pinchHasTwoPointers,
   pinchTarget,
   zoomAround,
   type Point,
@@ -71,6 +72,16 @@ export interface ZoomableImageProps {
   onPinchEnd?: () => void;
   /** Changing this returns the photo to 1× — pass the media id. */
   resetKey?: string | number;
+  /**
+   * Whether the pinch gesture is mounted at all. Off leaves double-tap and
+   * drag, which is the fallback when a native pinch crash is suspected.
+   */
+  pinchEnabled?: boolean;
+  /**
+   * Let expo-image decode at the drawn size instead of the photo's intrinsic
+   * pixels. On by default: a full-size photo plus zoom is a phone OOM.
+   */
+  allowDownscaling?: boolean;
   cachePolicy?: "none" | "memory" | "memory-disk";
   onLoad?: () => void;
   onError?: () => void;
@@ -102,6 +113,8 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
       pointers,
       onPinchEnd,
       resetKey,
+      pinchEnabled = true,
+      allowDownscaling = true,
       cachePolicy,
       onLoad,
       onError,
@@ -124,6 +137,9 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
     const startScale = useSharedValue(1);
     const startX = useSharedValue(0);
     const startY = useSharedValue(0);
+    // Fingers currently on the photo, written from the pinch touch callbacks.
+    // A pinch frame is only applied at two or more; see `pinchHasTwoPointers`.
+    const touchCount = useSharedValue(0);
 
     const imageWidth = imageSize?.width ?? 0;
     const imageHeight = imageSize?.height ?? 0;
@@ -335,12 +351,16 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
     const pinch = Gesture.Pinch()
       .onStart(() => {
         "worklet";
+        // A fresh pinch always starts from where the photo is on screen.
         startScale.value = scale.value;
         startX.value = translateX.value;
         startY.value = translateY.value;
       })
       .onUpdate((event) => {
         "worklet";
+        // One finger left: RNGH can still deliver frames with a stale origin
+        // and a jumping focal point. Keep the last committed transform.
+        if (!pinchHasTwoPointers(touchCount.value)) return;
         const target = pinchTarget(
           startScale.value,
           event.scale,
@@ -355,18 +375,21 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
       })
       .onTouchesDown((event) => {
         "worklet";
+        touchCount.value = event.numberOfTouches;
         if (pointers) pointers.value = event.numberOfTouches;
       })
-      .onTouchesUp((event, state) => {
+      .onTouchesUp((event) => {
         "worklet";
+        touchCount.value = event.numberOfTouches;
         if (pointers) pointers.value = event.numberOfTouches;
-        // RNGH can keep a pinch active with a stale two-pointer count after
-        // one finger lifts (#3435): the focal point jumps and the handler
-        // stays live long enough to be torn down mid-gesture. End it here.
-        if (event.numberOfTouches < 2) state.end();
+        // No `state.end()` here: ending on every finger-up (a one-finger tap
+        // included) tears the handler down while RNGH may still own it, which
+        // is the crash this viewer kept hitting. The count guard above is the
+        // bound instead, and `onFinalize` still re-bases the origin.
       })
       .onTouchesCancelled(() => {
         "worklet";
+        touchCount.value = 0;
         if (pointers) pointers.value = 0;
       })
       .onEnd(() => {
@@ -381,14 +404,17 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
         startScale.value = scale.value;
         startX.value = translateX.value;
         startY.value = translateY.value;
+        touchCount.value = 0;
+        if (pointers) pointers.value = 0;
         if (onPinchEnd) runOnJS(onPinchEnd)();
       });
 
-    const gesture = Gesture.Simultaneous(
-      pinch,
-      drag,
-      Gesture.Exclusive(doubleTap, singleTap),
-    );
+    const taps = Gesture.Exclusive(doubleTap, singleTap);
+    // Pinch off is a real fallback, not a dead toggle: the gesture is not
+    // mounted, so a native pinch crash cannot happen, and double-tap still zooms.
+    const gesture = pinchEnabled
+      ? Gesture.Simultaneous(pinch, drag, taps)
+      : Gesture.Simultaneous(drag, taps);
 
     return (
       <GestureDetector gesture={gesture}>
@@ -410,6 +436,7 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
               source={source}
               style={styles.image}
               contentFit="contain"
+              allowDownscaling={allowDownscaling}
               // The viewer owns the arrival; the zoom must not fight it.
               transition={0}
               {...(cachePolicy ? { cachePolicy } : {})}

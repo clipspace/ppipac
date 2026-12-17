@@ -1,14 +1,13 @@
-//Co-created by ai DeepSeek V4.1 Flash 1017
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-// `patches/baileys+*.patch` fixes four upstream bugs that make "Link with
-// phone number" fail with "Couldn't link device". The patches live in
-// node_modules, so this test fails loudly if they are not applied (a fresh
-// clone that skipped `npm install`, a version bump that dropped them, …).
+// Guards the Baileys behaviours ppipac depends on. These used to be local
+// patch-package hunks (`patches/baileys+7.1.1.patch`) but are upstream as of
+// 7.2.3, so the test now fails loudly if a dependency change drops them again.
+// Baileys is read from node_modules because these are its internals, not ours.
 const require = createRequire(import.meta.url);
 const packageRoot = path.resolve(
   path.dirname(require.resolve("baileys")),
@@ -19,7 +18,7 @@ function read(relative: string): string {
   return readFileSync(path.join(packageRoot, relative), "utf8");
 }
 
-describe("baileys pairing patch", () => {
+describe("baileys behaviours ppipac relies on", () => {
   it("sends a NUL byte as link_code_pairing_nonce", () => {
     const socket = read("lib/Socket/socket.js");
     const nonce = socket.slice(socket.indexOf("tag: 'link_code_pairing_nonce'"));
@@ -33,9 +32,18 @@ describe("baileys pairing patch", () => {
 
   it("waits for WhatsApp to accept the pairing request", () => {
     const socket = read("lib/Socket/socket.js");
-    const request = socket.slice(
-      socket.indexOf("const requestPairingCode = async"),
-    );
-    expect(request.slice(0, 2500)).toContain("await query({");
+    const hello = socket.slice(socket.indexOf("const sendCompanionHello = async"));
+    expect(hello.slice(0, 600)).toContain("return query({");
+  });
+
+  it("tags view-once media with its real media type", () => {
+    const send = read("lib/Socket/messages-send.js");
+    // getEncMediaType must unwrap the view-once container before picking the
+    // <enc mediatype>; deriving it from the wrapper made WhatsApp drop the
+    // stanza silently (no ack, no echo).
+    const encMediaType = send.slice(send.indexOf("const getEncMediaType ="));
+    expect(encMediaType.slice(0, 2000)).toContain("message.viewOnceMessage ||");
+    // The stanza also carries view_once, like WA Web.
+    expect(send).toContain("attrs: { view_once: 'true' }");
   });
 });

@@ -48,6 +48,7 @@ import { fitMediaBox, mediaBoxWidth } from "@/lib/bubble-meta";
 import { videoFitRatio } from "@/lib/video-playback";
 import { bubbleTokens, colors, fonts, variant } from "@/lib/theme";
 import { motion } from "@/lib/motion";
+import { useDevicePrefs } from "@/lib/local-prefs";
 import { usePreferences } from "@/lib/use-preferences";
 import { AppText } from "./ui/app-text";
 import { IconButton, TextButton } from "./ui/button";
@@ -320,6 +321,8 @@ function MediaViewBody({
   // "Keep opened view-once media" turns a spent view into the archived copy
   // instead of the placeholder, exactly like the reveal action does.
   const keepViewOnce = usePreferences()["archive.keep_view_once"] !== false;
+  // Off unmounts the pinch entirely; double-tap zoom still works.
+  const device = useDevicePrefs();
   const previewState = mediaPreview({
     viewOnce,
     viewed: alreadyViewed,
@@ -1067,7 +1070,16 @@ function MediaViewBody({
                     }
                     resetKey={message.id}
                     accessibilityLabel={`${label} from ${senderLabel}`}
-                    accessibilityHint="Pinch or double-tap to zoom. Drag with one finger while zoomed. Tap to show the buttons."
+                    accessibilityHint={
+                      device.pinchZoom
+                        ? "Pinch or double-tap to zoom. Drag with one finger while zoomed. Tap to show the buttons."
+                        : "Double-tap to zoom. Drag with one finger while zoomed. Tap to show the buttons."
+                    }
+                    // Bound the decode: the viewer fills the screen, so decoding
+                    // the camera's full resolution is wasted memory, and zoom
+                    // scales the already-decoded bitmap rather than re-decoding.
+                    allowDownscaling
+                    pinchEnabled={device.pinchZoom}
                     // An opened view-once image is never persisted to disk.
                     cachePolicy={viewOnce ? "memory" : "memory-disk"}
                     pointers={pointers}
@@ -1174,7 +1186,9 @@ function MediaViewBody({
                           : ""}
                       </AppText>
                       <AppText variant="micro" numberOfLines={1}>
-                        Pinch or double-tap to zoom
+                        {device.pinchZoom
+                          ? "Pinch or double-tap to zoom"
+                          : "Double-tap to zoom"}
                       </AppText>
                     </View>
                   </View>

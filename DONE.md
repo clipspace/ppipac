@@ -6,6 +6,39 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.17: offline no longer locks you out, no repeated JS downloads, clean group notifications (2026-12-17)
+
+Mobile **1155 across 88 files**, server **316 passed + 1 ignored**, WhatsApp bridge **178 across 19** on `beta`; the chat, Meta, web and desktop suites were not re-run because no file outside `apps/mobile` changed. `runtimeVersion` stays `0.6.0`; `versionCode` is `46` because the notification plugin changed (`plugins/android/MessageNotificationService.kt`).
+
+- **Offline no longer locks you out.** A vault key verified on the device is kept when the unlock request never reached the server (no route, DNS, timeout) instead of being zeroized, so the device opens its vault offline and confirms the unlock when it is back (`lib/offline.ts` `decideUnlockKey`, `lib/auth.tsx`, `app/(auth)/unlock.tsx`, `lib/api.ts`). A server answer that rejects the key (`401`/`423`) still zeroizes it.
+- **No repeated JS download.** While an OTA bundle is already downloaded and pending a restart, the update check returns `downloaded` instead of fetching the bundle again (`lib/ota-decision.ts`, `lib/ota.ts`, `components/update-gate.tsx`). The manifest's `createdAt` stays fixed while content is byte-identical (`scripts/ota-manifest.mjs`, `scripts/publish-ota.mjs`).
+- **Clean group notifications.** A group's message lines no longer show a member's face; the group icon stays on the title and large icon, and lines cached by an older build with an avatar are dropped (`MessageNotificationService.kt`). The summary action and stale-action banner dismissal are kept.
+
+Honest limits:
+
+- **The native notification change needs a device.** The Kotlin service compiles and is reviewed, but the group-icon behaviour and the stale action button are not exercised on a phone here.
+- **The offline unlock is unit-tested.** `decideUnlockKey` and the auth state paths are covered; opening a real vault in airplane mode is a device check.
+- **The pending-update skip is unit-tested.** Whether a phone that has a pending bundle shows no repeated download is a device check.
+
+### 0.6.16: a zoom that cannot crash silently, passkeys in the WebView, view-once that arrives (2026-12-17)
+
+Mobile **1143 across 86 files**, server **316 passed + 1 ignored**, WhatsApp bridge **178 across 19**, chat bridge **113 across 10**, Meta bridge **73 across 8**, web **214 across 20** and desktop **162** on `beta`. `runtimeVersion` stays `0.6.0`; `versionCode` is `45` because the WebView passkey support is a native patch.
+
+- **A photo zoom that is bounded and cannot fail silently.** The pinch is clamped to the configured range, the image's JavaScript errors are captured instead of vanishing, and pinch can be turned off in Settings → This device (`components/ui/zoomable-image.tsx`, `lib/zoom.ts`, `lib/device-prefs.ts`, `components/media-view.tsx`, `components/avatar-viewer.tsx`).
+- **The last JS error is readable on the device.** No token lives in the app, so nothing is uploaded: the handler keeps the last uncaught error (message, stack, time, fatal flag) and Settings → This device shows it with a copy button, so the next crash can be read without logcat (`lib/crash-report.ts`, `app/_layout.tsx`, `components/settings/device-section.tsx`).
+- **An upload preview with a progress ring.** Picking a photo shows it in the composer with a ring that tracks the upload, instead of a bare spinner (`components/ui/upload-preview.tsx`, `lib/upload-preview.ts`, `components/composer.tsx`).
+- **Passkeys work in the in-app browser.** The patched `react-native-webview` opts its WebView into passkey support, so Instagram's sign-in can offer one (`patches/react-native-webview+14.0.1.patch`).
+- **Instagram sign-in without typing a username.** The sheet detects a completed browser sign-in from the cookie jar (numeric account id; a handle only when Instagram sets one), says "signed in" and enables its button, and the bridge resolves the handle from the cookies with `currentUser()`. A logged-out 200 from the bridge is now reported honestly instead of as a success (`components/instagram-login-sheet.tsx`, `lib/instagram-session.ts`, `services/bridge-meta/src/instagram-user/login.ts`, `services/bridge-meta/src/credentials.ts`, `apps/server/src/api/mod.rs`).
+- **View-once photos arrive.** Baileys is 7.2.3 and the local 7.1.1 patch is gone; view-once media is delivered instead of dropped (`services/whatsapp-bridge/package.json`, `test/baileys-patch.test.ts`).
+- **A tick means WhatsApp acknowledged it.** The server only marks a message sent when the ack actually arrives, and the scheduler stops retrying one that is already acknowledged, so a grey tick no longer claims a delivery that did not happen (`apps/server/src/api/mod.rs`, `apps/server/src/scheduler.rs`, `apps/server/src/storage/mod.rs`).
+
+Honest limits:
+
+- **The native flows need a device.** Pinch on a photo (and the off switch), the passkey prompt on Instagram, the upload ring and view-once delivery are unit-tested and type-checked; no phone has run them here.
+- **The tick is only as honest as the ack.** If WhatsApp never sends one, the message stays pending rather than turning into a false sent tick.
+- **The crash capture sees JavaScript errors.** A native crash (Java/Kotlin/Swift) is not recorded by it.
+- **Instagram's handle is best effort.** The main web login sets only the numeric id, so the account list may show an id-derived label until the bridge fills the handle.
+
 ### 0.6.15: videos in the bubble, named poll voters, seen-by, group admin controls (2026-12-16)
 
 Mobile **1119 across 84 files**, server **315 passed + 1 ignored**, WhatsApp bridge **177 across 19**, chat bridge **113 across 10**, Meta bridge **69 across 8**, web **214 across 20** and desktop **162** on `beta`. `runtimeVersion` stays `0.6.0`; `versionCode` is `44` because `expo-video` is new native code.

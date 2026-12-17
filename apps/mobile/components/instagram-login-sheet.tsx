@@ -18,9 +18,10 @@ import {
   INSTAGRAM_NOT_SIGNED_IN,
   INSTAGRAM_WEB_ORIGIN,
   instagramHostAllowed,
+  instagramLoginDetection,
   instagramOriginWhitelist,
-  instagramSessionAvailable,
   readInstagramSession,
+  type InstagramLoginDetection,
   type InstagramWebSession,
 } from "@/lib/instagram-session";
 import { colors } from "@/lib/theme";
@@ -75,6 +76,19 @@ const CookieManager = loadCookieManager();
 
 const ORIGIN_WHITELIST = instagramOriginWhitelist();
 
+/**
+ * Navigation events arrive in bursts while a page loads, and Instagram sets its
+ * cookies across several redirects. Waiting for a quiet moment keeps a
+ * half-loaded page from being read as the final state.
+ */
+const SESSION_CHECK_DEBOUNCE_MS = 700;
+
+const NO_DETECTION: InstagramLoginDetection = {
+  signedIn: false,
+  userId: null,
+  username: null,
+};
+
 /** False on the web and on every APK that predates the browser or its cookies. */
 export const instagramBrowserAvailable =
   WebView !== null && CookieManager !== null;
@@ -112,10 +126,13 @@ export function InstagramLoginSheet({
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [reading, setReading] = useState(false);
-  // Whether the browser already has the cookies the handoff needs. The finish
-  // button stays off until it does, so the person is not sent into an error.
-  const [signedIn, setSignedIn] = useState(false);
+  // What the browser's cookie jar says about the sign-in. The finish button
+  // stays off until Instagram has set the cookies that identify an account, so
+  // the person is not sent into an error.
+  const [detection, setDetection] =
+    useState<InstagramLoginDetection>(NO_DETECTION);
   const checking = useRef(false);
+  const checkTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Each opening starts clean; each closing drops the cookies the browser set.
   // The session handed to `onDone` lives only in memory and in one request.
@@ -123,8 +140,14 @@ export function InstagramLoginSheet({
     if (!visible) return;
     setError(null);
     setLoading(true);
-    setSignedIn(false);
-    return () => clearBrowserData();
+    setDetection(NO_DETECTION);
+    return () => {
+      if (checkTimer.current !== null) {
+        clearTimeout(checkTimer.current);
+        checkTimer.current = null;
+      }
+      clearBrowserData();
+    };
   }, [visible]);
 
   /**
@@ -137,13 +160,22 @@ export function InstagramLoginSheet({
     checking.current = true;
     try {
       const cookies = await CookieManager.get(INSTAGRAM_WEB_ORIGIN, true);
-      setSignedIn(instagramSessionAvailable(cookies));
+      setDetection(instagramLoginDetection(cookies));
     } catch {
       // A read can fail mid-navigation. The next navigation retries; the
       // button simply stays off until one succeeds.
     } finally {
       checking.current = false;
     }
+  }
+
+  /** Debounced check: the last navigation wins, not every redirect. */
+  function scheduleSessionCheck() {
+    if (checkTimer.current !== null) clearTimeout(checkTimer.current);
+    checkTimer.current = setTimeout(() => {
+      checkTimer.current = null;
+      void checkSession();
+    }, SESSION_CHECK_DEBOUNCE_MS);
   }
 
   function cancel() {
@@ -161,7 +193,13 @@ export function InstagramLoginSheet({
       const cookies = await CookieManager.get(INSTAGRAM_WEB_ORIGIN, true);
       const result = readInstagramSession(cookies);
       if (!result.ok) {
-        setError(INSTAGRAM_NOT_SIGNED_IN);
+        // `sessionid` + `ds_user_id` can land before `csrftoken`; the person is
+        // signed in, the page just has not finished writing the jar.
+        setError(
+          result.missing.includes("csrftoken")
+            ? "Instagram is still finishing the sign-in. Wait a moment, then tap Done again."
+            : INSTAGRAM_NOT_SIGNED_IN,
+        );
         return;
       }
       clearBrowserData();
@@ -212,9 +250,9 @@ export function InstagramLoginSheet({
               onLoadStart={() => setLoading(true)}
               onLoadEnd={() => {
                 setLoading(false);
-                void checkSession();
+                scheduleSessionCheck();
               }}
-              onNavigationStateChange={() => void checkSession()}
+              onNavigationStateChange={() => scheduleSessionCheck()}
               onError={() => {
                 setLoading(false);
                 setError(
@@ -251,11 +289,18 @@ export function InstagramLoginSheet({
           If Instagram offers a passkey and it fails, tap OK and choose 'Use
           password' instead.
         </AppText>
+        {detection.signedIn ? (
+          <Notice tone="signal">
+            {detection.username
+              ? `Signed in as @${detection.username}. Tap Done to finish.`
+              : "Signed in on Instagram. Tap Done to finish."}
+          </Notice>
+        ) : null}
         <Button
           variant="signal"
           onPress={() => void finish()}
           loading={reading}
-          disabled={!Browser || !signedIn}
+          disabled={!Browser || !detection.signedIn}
         >
           <AppText variant="button" color={colors.accentInk}>
             Done - I'm signed in

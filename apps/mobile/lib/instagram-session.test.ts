@@ -5,6 +5,7 @@ import {
   INSTAGRAM_SESSION_REJECTED,
   instagramAccountCredentials,
   instagramHostAllowed,
+  instagramLoginDetection,
   instagramLoginMessage,
   instagramOriginWhitelist,
   instagramSessionAvailable,
@@ -155,6 +156,46 @@ describe("Instagram session availability", () => {
   });
 });
 
+describe("Instagram sign-in detection", () => {
+  it("reports a signed-in browser from sessionid + ds_user_id", () => {
+    expect(
+      instagramLoginDetection({
+        sessionid: { value: "sid" },
+        ds_user_id: { value: "42" },
+      }),
+    ).toEqual({ signedIn: true, userId: "42", username: null });
+  });
+
+  it("uses a handle cookie only when one is there", () => {
+    expect(
+      instagramLoginDetection({
+        sessionid: "sid",
+        ds_user_id: "42",
+        username: "me",
+      }),
+    ).toEqual({ signedIn: true, userId: "42", username: "me" });
+  });
+
+  it("is not signed in while the jar is partial or unusable", () => {
+    for (const jar of [
+      null,
+      {},
+      { sessionid: "sid" },
+      { ds_user_id: "42" },
+      { sessionid: " ", ds_user_id: "42" },
+      { sessionid: "a;b", ds_user_id: "42" },
+    ]) {
+      expect(instagramLoginDetection(jar).signedIn).toBe(false);
+    }
+  });
+
+  it("is weaker than the handoff: csrftoken may still be missing", () => {
+    const jar = { sessionid: "sid", ds_user_id: "42" };
+    expect(instagramLoginDetection(jar).signedIn).toBe(true);
+    expect(instagramSessionAvailable(jar)).toBe(false);
+  });
+});
+
 describe("Instagram credentials and errors", () => {
   const session = {
     sessionid: "sid",
@@ -167,6 +208,16 @@ describe("Instagram credentials and errors", () => {
     expect(instagramAccountCredentials("  me  ", session)).toEqual({
       mode: "user",
       username: "me",
+      web_session: session,
+    });
+    // The browser session identifies the account; no username is sent when
+    // the form has none.
+    expect(instagramAccountCredentials(undefined, session)).toEqual({
+      mode: "user",
+      web_session: session,
+    });
+    expect(instagramAccountCredentials("   ", session)).toEqual({
+      mode: "user",
       web_session: session,
     });
     // The optional hints travel only when the browser had them.
@@ -205,6 +256,12 @@ describe("Instagram credentials and errors", () => {
       instagramSessionError({
         code: "login_required",
         message: "login required",
+      }),
+    ).toBe(INSTAGRAM_SESSION_REJECTED);
+    expect(
+      instagramSessionError({
+        message:
+          "Instagram did not accept that session - it looks like you are not signed in in the browser.",
       }),
     ).toBe(INSTAGRAM_SESSION_REJECTED);
     expect(instagramSessionError({ message: "The request failed." })).toBeNull();

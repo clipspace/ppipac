@@ -16,6 +16,11 @@ export type AppIconChoice = "default" | "brass" | "mono";
 export interface DevicePrefs {
   haptics: HapticStrength;
   appIcon: AppIconChoice;
+  /**
+   * Whether the photo viewers mount the pinch gesture. Off leaves double-tap
+   * zoom working, so a native pinch crash can be isolated without losing zoom.
+   */
+  pinchZoom: boolean;
 }
 
 export const HAPTIC_STRENGTHS: readonly HapticStrength[] = [
@@ -35,6 +40,7 @@ export const APP_ICON_CHOICES: readonly AppIconChoice[] = [
 export const DEFAULT_DEVICE_PREFS: DevicePrefs = {
   haptics: "medium",
   appIcon: "default",
+  pinchZoom: true,
 };
 
 export function normalizeHapticStrength(value: unknown): HapticStrength {
@@ -49,6 +55,11 @@ export function normalizeAppIconChoice(value: unknown): AppIconChoice {
     : DEFAULT_DEVICE_PREFS.appIcon;
 }
 
+/** Anything but an explicit `false` keeps pinch on: the safe, capable default. */
+export function normalizePinchZoom(value: unknown): boolean {
+  return value === false ? false : DEFAULT_DEVICE_PREFS.pinchZoom;
+}
+
 /**
  * Defaults overlaid with whatever the stored JSON still has valid. A missing,
  * corrupt or older value falls back per key instead of dropping the whole map.
@@ -61,5 +72,6 @@ export function mergeDevicePrefs(value: unknown): DevicePrefs {
   return {
     haptics: normalizeHapticStrength(record.haptics),
     appIcon: normalizeAppIconChoice(record.appIcon),
+    pinchZoom: normalizePinchZoom(record.pinchZoom),
   };
 }

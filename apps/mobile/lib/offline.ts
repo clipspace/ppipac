@@ -55,6 +55,22 @@ export function isNetworkFailure(error: unknown): boolean {
 }
 
 /**
+ * What to do with a vault key after asking the server to unlock the session.
+ *
+ * - `unlock`: the server accepted the key (or there was nothing to send).
+ * - `keep`: the request never reached the server (no route, DNS, timeout). The
+ *   key is locally verified, so the device may use it now and confirm later.
+ * - `zeroize`: the server answered and rejected the key (401/423) or gave any
+ *   other non-transport error. Key material must never be kept in that case.
+ */
+export type UnlockKeyDecision = "unlock" | "keep" | "zeroize";
+
+export function decideUnlockKey(error?: unknown): UnlockKeyDecision {
+  if (error === undefined || error === null) return "unlock";
+  return isNetworkFailure(error) ? "keep" : "zeroize";
+}
+
+/**
  * A request either proves contact (something came back, even an error) or
  * failed. Only a network-class failure flips the app offline; a 401 or a 500
  * leaves the state alone, because it says nothing about the connection.

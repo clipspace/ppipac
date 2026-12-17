@@ -21,6 +21,7 @@ import android.os.Bundle
 import android.os.Parcel
 import android.os.Parcelable
 import android.os.Process
+import android.util.Base64
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -83,6 +84,7 @@ private const val CHILD_ID = 0
 
 private const val PREFS = "ppipac.notifications"
 private const val THREAD_PREFIX = "thread."
+private const val SUMMARY_EXPO_KEY = "summary.expo"
 private const val LINE_TTL_MS = 2 * 60 * 60 * 1000L
 
 /** How many messages one conversation keeps in its expanded notification. */
@@ -106,7 +108,11 @@ private data class ThreadLine(
 )
 
 /** A conversation's recent messages, newest last. */
-private data class Thread(val title: String, val lines: List<ThreadLine>)
+private data class Thread(
+  val title: String,
+  val lines: List<ThreadLine>,
+  val isGroup: Boolean,
+)
 
 /**
  * Builds message banners in the shade.
@@ -170,6 +176,7 @@ class MessageNotificationService : FirebaseMessagingService() {
         senderAvatar.orEmpty(),
         text,
         timestamp,
+        isGroup,
       )
     }
 
@@ -199,8 +206,12 @@ class MessageNotificationService : FirebaseMessagingService() {
           .setName(line.sender)
           .setKey(line.senderId.ifEmpty { line.sender })
           .apply {
-            val icon = face(line.avatar)
-            if (icon != null) setIcon(IconCompat.createWithBitmap(icon))
+            // A group's message lines carry no member's face; the title row
+            // and large icon already show the group's own picture.
+            if (!thread.isGroup) {
+              val icon = face(line.avatar)
+              if (icon != null) setIcon(IconCompat.createWithBitmap(icon))
+            }
           }
           .build()
         style.addMessage(line.text, line.at, person)
@@ -386,11 +397,19 @@ private fun groupGlyph(): Bitmap {
  */
 class NotificationActionReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
-    val actionId = intent.getStringExtra(EXTRA_ACTION_ID) ?: return
+    val actionId = intent.getStringExtra(EXTRA_ACTION_ID)
     val tag = intent.getStringExtra(EXTRA_TAG)
     val id = intent.getIntExtra(EXTRA_ID, CHILD_ID)
     val chatId = intent.getStringExtra(EXTRA_CHAT_ID)
     val manager = NotificationManagerCompat.from(context)
+
+    if (actionId == null) {
+      // A button left in the shade by an older APK: still dismiss the banner
+      // so the inline reply spinner cannot hang on a stale action.
+      if (tag != null) manager.cancel(tag, id)
+      if (chatId != null) manager.cancel(chatId, CHILD_ID)
+      return
+    }
 
     if (intent.getBooleanExtra(EXTRA_CANCEL_GROUP, false)) {
       // "Mark all as read" is about the whole stack, not just the summary.
@@ -402,10 +421,16 @@ class NotificationActionReceiver : BroadcastReceiver() {
       manager.cancel(tag, id)
     }
     if (chatId != null) removeThread(context, chatId)
-    updateSummary(context)
 
     // The user dealt with this banner; give the reply back to the app.
     val notification = unmarshalNotification(intent.getByteArrayExtra(EXTRA_NOTIFICATION_BYTES))
+    updateSummary(context, notification)
+
+    // A PendingIntent cached by an older APK can carry a stale tag/id; cancel
+    // the conversation's own slot again before forwarding so the reply
+    // spinner always ends.
+    if (chatId != null) manager.cancel(chatId, CHILD_ID)
+
     val text = RemoteInput.getResultsFromIntent(intent)
       ?.getCharSequence(USER_TEXT_KEY)
       ?.toString()
@@ -469,11 +494,17 @@ private fun appendThreadLine(
   avatar: String,
   text: String,
   at: Long,
+  isGroup: Boolean,
 ): Thread {
   val existing = readThreads(context)[chatId]
-  val lines = ((existing?.lines ?: emptyList()) + ThreadLine(at, sender, senderId, avatar, text))
+  // A group never shows a member's face on a message line: a line cached by
+  // an older build that carries one is dropped as soon as the group posts.
+  val previous = (existing?.lines ?: emptyList())
+    .filter { !isGroup || it.avatar.isEmpty() }
+  val storedAvatar = if (isGroup) "" else avatar
+  val lines = (previous + ThreadLine(at, sender, senderId, storedAvatar, text))
     .takeLast(MAX_HISTORY)
-  val thread = Thread(title, lines)
+  val thread = Thread(title, lines, isGroup)
   val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
   val editor = prefs.edit()
   editor.putString(THREAD_PREFIX + chatId, encodeThread(thread))
@@ -508,6 +539,7 @@ private fun readThreads(context: Context): LinkedHashMap<String, Thread> {
     try {
       val objectValue = JSONObject(value as String)
       val array = objectValue.optJSONArray("lines") ?: continue
+      val isGroup = objectValue.optBoolean("is_group", false)
       val lines = ArrayList<ThreadLine>()
       for (index in 0 until array.length()) {
         val line = array.optJSONObject(index) ?: continue
@@ -515,9 +547,11 @@ private fun readThreads(context: Context): LinkedHashMap<String, Thread> {
         if (now - at > LINE_TTL_MS) continue
         val senderId = line.optString("sender_id")
         val avatar = line.optString("avatar")
+        // A group message line must not carry a member's face.
+        if (isGroup && avatar.isNotEmpty()) continue
         // Lines written before per-sender icons existed cannot be attributed
         // to a sender; dropping them beats one face on every row.
-        if (senderId.isEmpty() && avatar.isEmpty()) continue
+        if (!isGroup && senderId.isEmpty() && avatar.isEmpty()) continue
         lines.add(
           ThreadLine(
             at,
@@ -529,7 +563,8 @@ private fun readThreads(context: Context): LinkedHashMap<String, Thread> {
         )
       }
       if (lines.isEmpty()) continue
-      threads[key.removePrefix(THREAD_PREFIX)] = Thread(objectValue.optString("title"), lines)
+      threads[key.removePrefix(THREAD_PREFIX)] =
+        Thread(objectValue.optString("title"), lines, isGroup)
     } catch (error: Exception) {
       Log.w(TAG, "dropping a broken notification thread", error)
     }
@@ -549,7 +584,11 @@ private fun encodeThread(thread: Thread): String {
         .put("text", line.text),
     )
   }
-  return JSONObject().put("title", thread.title).put("lines", array).toString()
+  return JSONObject()
+    .put("title", thread.title)
+    .put("is_group", thread.isGroup)
+    .put("lines", array)
+    .toString()
 }
 
 /** Drop conversations whose newest line is older than [LINE_TTL_MS]. */
@@ -587,6 +626,10 @@ private fun updateSummary(context: Context, expo: ExpoNotification? = null) {
     manager.cancel(SUMMARY_TAG, SUMMARY_ID)
     return
   }
+  // A re-post (after a button or a swipe) keeps the action using the same
+  // expo notification the summary was last built with.
+  val summaryExpo = expo ?: readSummaryNotification(context)
+  if (expo != null) rememberSummaryNotification(context, expo)
 
   val inbox = NotificationCompat.InboxStyle().setBigContentTitle("ppipac")
   threads.take(MAX_SUMMARY_LINES).forEach { thread ->
@@ -606,8 +649,8 @@ private fun updateSummary(context: Context, expo: ExpoNotification? = null) {
   // Reply and Mute need one conversation; the summary can still clear them all.
   // It is only offered while a recent child notification is known, because the
   // response has to travel through expo's notification model.
-  if (expo != null) {
-    pendingAction(context, expo, null, ACTION_MARK_ALL_READ, mutable = false, cancelGroup = true)
+  if (summaryExpo != null) {
+    pendingAction(context, summaryExpo, null, ACTION_MARK_ALL_READ, mutable = false, cancelGroup = true)
       ?.let { pending ->
         builder.addAction(
           context.applicationInfo.icon,
@@ -621,6 +664,27 @@ private fun updateSummary(context: Context, expo: ExpoNotification? = null) {
     manager.notify(SUMMARY_TAG, SUMMARY_ID, builder.build())
   } catch (error: SecurityException) {
     Log.w(TAG, "could not post the group summary", error)
+  }
+}
+
+/** Remember the notification behind the summary so a re-post can offer its action. */
+private fun rememberSummaryNotification(context: Context, notification: ExpoNotification) {
+  val bytes = marshalNotification(notification) ?: return
+  val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+  context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    .edit()
+    .putString(SUMMARY_EXPO_KEY, encoded)
+    .apply()
+}
+
+private fun readSummaryNotification(context: Context): ExpoNotification? {
+  val encoded = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    .getString(SUMMARY_EXPO_KEY, null) ?: return null
+  return try {
+    unmarshalNotification(Base64.decode(encoded, Base64.NO_WRAP))
+  } catch (error: Exception) {
+    Log.w(TAG, "dropping a stored summary notification", error)
+    null
   }
 }
 

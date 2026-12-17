@@ -64,6 +64,17 @@ export function isZoomed(scale: number): boolean {
 }
 
 /**
+ * A pinch frame only means something with two fingers down. RNGH keeps the
+ * pinch active for a moment after one finger lifts and reports a jumping focal
+ * point; ignoring those frames keeps the last committed scale and translation
+ * instead of snapping the photo to a stale gesture origin.
+ */
+export function pinchHasTwoPointers(pointerCount: number): boolean {
+  "worklet";
+  return pointerCount >= 2;
+}
+
+/**
  * The photo's drawn size at 1×: `contain` fit inside the container. A missing
  * or degenerate size yields 0, and callers treat that as "not laid out yet".
  */
