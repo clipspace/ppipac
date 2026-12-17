@@ -24,6 +24,8 @@ Honest limits:
 
 **OTA-only follow-up (`e4e0651`, `ef62fc7`):** a JS-only hotfix for runtime 0.6.0 — no APK rebuild, no `versionCode` bump, `latest.json` untouched. A quoted reply's text and timestamp sit on their own rows so they never overlap or clip, and the yotim Spotlight dock (horizontal expanding pill with reflow) is ported (`components/app-dock.tsx`, `lib/app-dock.ts`, `app/(app)/chat/[id].tsx`, `components/message-row.tsx`, `lib/bubble-meta.ts`). Mobile **1205 across 90 files**, `tsc --noEmit` clean.
 
+**OTA-only follow-up (`a1b5563`):** a JS-only update for runtime 0.6.0 — no APK rebuild, no `versionCode` bump, `latest.json` untouched. Swiping horizontally on the content or dragging the dock switches between primary destinations (`components/tab-swipe.tsx`, `app/(app)/accounts.tsx`, `app/(app)/chat/[id].tsx`, `app/(app)/index.tsx`, `app/(app)/settings.tsx`, `components/app-dock.tsx`, `lib/app-dock.ts`, `lib/tab-swipe.ts`, `lib/tab-swipe.test.ts`). Mobile **1212 across 91 files**, `tsc --noEmit` clean.
+
 ### 0.6.18: gallery picker and save, Instagram direct login, honest Discord/Instagram account errors (2026-12-17)
 
 Mobile **1175 across 89 files**, chat bridge **116 across 10**, Meta bridge **74 across 8** on `beta`; the server and WhatsApp bridge were not re-run because no file there changed. `runtimeVersion` stays `0.6.0`; `versionCode` is `47`.
