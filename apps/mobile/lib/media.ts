@@ -79,6 +79,9 @@ export async function pickCameraImage(): Promise<UploadAsset | null> {
   if (result.canceled) return null;
   const asset = result.assets[0];
   if (!asset) return null;
+  // Keep a copy in the phone's gallery by default, the same way the system
+  // camera app would. A denied permission must not block attaching the shot.
+  await archiveCapturedPhoto(asset.uri);
   const mime = asset.mimeType ?? "image/jpeg";
   return {
     uri: asset.uri,
@@ -87,6 +90,23 @@ export async function pickCameraImage(): Promise<UploadAsset | null> {
     ...(asset.fileSize ? { size: asset.fileSize } : {}),
     ...(asset.file ? { file: asset.file } : {}),
   };
+}
+
+/**
+ * Best-effort gallery copy for a camera capture: the photo still attaches when
+ * the user has not allowed gallery writes. Downloads that the user explicitly
+ * saves use `savePhotoFile`, which reports a denied permission honestly.
+ */
+async function archiveCapturedPhoto(uri: string): Promise<void> {
+  if (Platform.OS === "web") return;
+  try {
+    const MediaLibrary = await import("expo-media-library");
+    const permission = await MediaLibrary.requestPermissionsAsync(true);
+    if (!permission.granted) return;
+    await MediaLibrary.Asset.create(uri);
+  } catch {
+    // The capture is already in cache and will still upload.
+  }
 }
 
 export async function pickDocument(): Promise<UploadAsset | null> {
@@ -388,14 +408,13 @@ export type SaveOutcome = "gallery" | "sheet" | "opened";
 /**
  * Save a downloaded photo where the user will find it again.
  *
- * Android is the one place with a real gallery write: `expo-media-library` is a
- * dependency of this app (it powers the in-app gallery picker), and the import
- * is lazy so a build that predates the native module falls back to the share
- * sheet instead of failing at startup. The request is write-only: ppipac never
- * reads the camera roll from here.
+ * On a phone the destination is the gallery on both platforms:
+ * `expo-media-library` is a dependency of this app (it powers the gallery
+ * picker), and the import is lazy so a build that predates the native module
+ * falls back to the share sheet instead of failing at startup. The request is
+ * write-only: exporting a photo never asks ppipac to read the camera roll.
  *
- * iOS keeps the platform's own path — the share sheet's "Save Image" — because
- * that needs no extra Info.plist key and no photo-library read access.
+ * The web has no gallery write; it keeps the browser/share path.
  *
  * Only `"gallery"` means the photo is in the gallery. `"sheet"` means the sheet
  * was shown and the user chose a destination (or dismissed it); callers must
@@ -405,17 +424,22 @@ export async function savePhotoFile(
   uri: string,
   options: { dialogTitle: string; mimeType?: string },
 ): Promise<SaveOutcome> {
-  if (Platform.OS === "android") {
+  if (Platform.OS !== "web") {
+    let MediaLibrary: typeof import("expo-media-library") | null = null;
     try {
-      const MediaLibrary = await import("expo-media-library");
-      const permission = await MediaLibrary.requestPermissionsAsync(true);
-      if (permission.granted) {
-        await MediaLibrary.Asset.create(uri);
-        return "gallery";
-      }
+      MediaLibrary = await import("expo-media-library");
     } catch {
-      // No native module in this build, or the phone refused: the share sheet
-      // below is still a real save target ("Save to Files").
+      MediaLibrary = null;
+    }
+    if (MediaLibrary) {
+      const permission = await MediaLibrary.requestPermissionsAsync(true);
+      if (!permission.granted) {
+        throw new Error(
+          "Saving to the gallery needs photo access. Allow Photos for ppipac in the system settings.",
+        );
+      }
+      await MediaLibrary.Asset.create(uri);
+      return "gallery";
     }
   }
   const outcome = await shareFile(uri, options);

@@ -410,5 +410,17 @@ export function resolveAccessState(input: {
   return "blocked";
 }
 
+/**
+ * `sortBy` for `MediaLibrary.getAssetsAsync` (legacy API).
+ *
+ * The legacy JS wrapper expects an array of `SortByValue` entries; each entry
+ * is either a key string or a `[key, ascending]` pair. Passing a flat
+ * `[key, false]` makes the wrapper stringify `false` as a second sort key and
+ * throw `Invalid sortBy key: false`.
+ */
+export function gallerySortBy(): Array<["creationTime", boolean]> {
+  return [["creationTime", false]];
+}
+
 /** Page size for `getAssetsAsync`; small enough to show the first tiles fast. */
 export const GALLERY_PAGE_SIZE = 60;
