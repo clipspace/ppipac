@@ -6,6 +6,19 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.20: Beeper-style notifications, server unread/source/contact-name payload, APK 49 (2026-12-17)
+
+Mobile **1246 across 93 files**, server **319 passed + 1 ignored**, chat bridge **116 across 10**, Meta bridge **74 across 8** on `beta`; web, desktop and the WhatsApp bridge were not re-run because no code there changed. `runtimeVersion` stays `0.6.0`; `versionCode` is `49` because the native notification service and its drawable changed.
+
+- **Notifications match Beeper's card.** Each conversation shows its conversation avatar (with a source badge) and an unread count pill, a group lists sender faces with contact names from the address book, and the button row ends with an Open icon action (`plugins/android/MessageNotificationService.kt`, `plugins/with-message-notifications.js`, drawable `ic_notification_open.xml`, `lib/push.ts`).
+- **The push payload carries what the card needs.** The FCM data now includes `source`, `unread` (omitted when zero or while locked) and `notification_sender_name` preferring the saved contact name over the message push name (`apps/server/src/api/mod.rs`, `apps/server/src/push.rs`, `apps/server/src/storage/mod.rs`). The server must be rebuilt/restarted for these fields to arrive.
+- **Logo animation gallery.** The static gallery of animated SVG logo variants is served under `/brand/logo/animate/` (`apps/web/public/brand/logo/animate/`). Web public only.
+
+Honest limits:
+
+- **The notification card needs a phone.** The avatar/badge, count pill, sender faces, contact names and Open action are unit-tested and build-verified only; real FCM delivery and the collapsed/expanded layouts need one pass on a device.
+- **Restarting the server locks the vault.** The new server build is live only after the deploy restart, and the vault must be unlocked again from the phone.
+
 ### 0.6.19: Wi-Fi-only updates, Spotlight dock, muted chats leak nothing, fullscreen Instagram login, chat render fixes (2026-12-17)
 
 Mobile **1196 across 90 files**, server **317 passed + 1 ignored**, chat bridge **116 across 10**, Meta bridge **74 across 8** on `beta`; the WhatsApp bridge was not re-run because no file there changed. `runtimeVersion` stays `0.6.0`; `versionCode` is `48` because `expo-network` is a new native module and the notification service changed.
@@ -23,6 +36,10 @@ Honest limits:
 - **The chat and mute fixes need a live pair of devices.** Wrapping, the Latest pill, catch-up sync and a muted chat staying silent are covered by unit and server tests; real notifications and scrolling are a device check.
 
 **OTA-only follow-up (`e4e0651`, `ef62fc7`):** a JS-only hotfix for runtime 0.6.0 — no APK rebuild, no `versionCode` bump, `latest.json` untouched. A quoted reply's text and timestamp sit on their own rows so they never overlap or clip, and the yotim Spotlight dock (horizontal expanding pill with reflow) is ported (`components/app-dock.tsx`, `lib/app-dock.ts`, `app/(app)/chat/[id].tsx`, `components/message-row.tsx`, `lib/bubble-meta.ts`). Mobile **1205 across 90 files**, `tsc --noEmit` clean.
+
+**OTA-only follow-up (`a1b5563`):** a JS-only update for runtime 0.6.0 — no APK rebuild, no `versionCode` bump, `latest.json` untouched. Swiping horizontally on the content or dragging the dock switches between primary destinations (`components/tab-swipe.tsx`, `app/(app)/accounts.tsx`, `app/(app)/chat/[id].tsx`, `app/(app)/index.tsx`, `app/(app)/settings.tsx`, `components/app-dock.tsx`, `lib/app-dock.ts`, `lib/tab-swipe.ts`, `lib/tab-swipe.test.ts`). Mobile **1212 across 91 files**, `tsc --noEmit` clean.
+
+**OTA-only follow-up (`8394cc8`, `05a2323`, `80ac3e4`, `373e557`, `4c60e17`):** a JS-only update for runtime 0.6.0 — no APK rebuild, no `versionCode` bump, `latest.json` untouched. The Instagram login header's X collapses to fullscreen Instagram and the back arrow leaves the sheet; the YORD look from yotim ships as an appearance option with its own fonts; unlock paints boot instead of a bare window around the biometric prompt and never leaves an empty frame; pinch-zoom and tab-swipe gestures are stabilized so they cannot crash mid-finalize; and sharing a gallery photo into ppipac opens the share screen (`components/instagram-login-sheet.tsx`, `lib/yord.ts`, `lib/palettes.ts`, `lib/quick-unlock.ts`, `lib/auth-route.ts`, `lib/startup.ts`, `components/ui/zoomable-image.tsx`, `components/tab-swipe.tsx`, `lib/share-intent-native.ts`, `app/share.tsx`). Mobile **1246 across 93 files**, `tsc --noEmit` clean.
 
 ### 0.6.18: gallery picker and save, Instagram direct login, honest Discord/Instagram account errors (2026-12-17)
 

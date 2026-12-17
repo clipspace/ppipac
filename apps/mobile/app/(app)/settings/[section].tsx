@@ -1,9 +1,10 @@
 import type { ComponentType } from "react";
 import { Platform, ScrollView, StyleSheet, View } from "react-native";
-import { Redirect, useLocalSearchParams, useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 
 import { AccountSection } from "@/components/settings/account-section";
 import { AppearanceSection } from "@/components/settings/appearance-section";
+import { AuthRedirect } from "@/components/error-boundary";
 import { AutomationSection } from "@/components/settings/automation-section";
 import { BackupSection } from "@/components/settings/backup-section";
 import { ChatsSection } from "@/components/settings/chats-section";
@@ -50,7 +51,7 @@ export default function SettingsSectionScreen() {
 
   if (!raw || !isSettingsSectionId(raw)) {
     // A stale link should land on the index, not on a blank screen.
-    return <Redirect href="/(app)/settings" />;
+    return <AuthRedirect href="/(app)/settings" />;
   }
 
   const Body = SECTION_BODIES[raw];

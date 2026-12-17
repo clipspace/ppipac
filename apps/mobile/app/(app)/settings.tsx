@@ -3,6 +3,7 @@ import { useRouter } from "expo-router";
 import Constants from "expo-constants";
 
 import { Section } from "@/components/settings/section";
+import { TabSwipe } from "@/components/tab-swipe";
 import { AppText } from "@/components/ui/app-text";
 import { IconButton } from "@/components/ui/button";
 import { type IconName } from "@/components/ui/icons";
@@ -82,6 +83,7 @@ export default function SettingsScreen() {
   const rows = sections(state, t);
 
   return (
+    <TabSwipe current="settings">
     <Screen edges={["top"]}>
       <View style={styles.header}>
         <IconButton
@@ -133,6 +135,7 @@ export default function SettingsScreen() {
         </View>
       </ScrollView>
     </Screen>
+    </TabSwipe>
   );
 }
 

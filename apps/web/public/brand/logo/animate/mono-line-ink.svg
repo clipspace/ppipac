@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1024 1024" role="img" aria-labelledby="title">
+<title id="title">ppipac logo — mono line ink</title>
+<desc>Transparent background, no tile, one racing-green colour for light grounds. Same smooth three-step stroke draw.</desc>
+<style>
+
+.draw { stroke-dasharray: 100 200; stroke-dashoffset: 101; }
+.l { animation: draw .9s cubic-bezier(.65,0,.35,1) .15s both; }
+.r { animation: draw .9s cubic-bezier(.65,0,.35,1) .5s both; }
+.b { animation: draw .5s cubic-bezier(.2,.8,.3,1) 1.25s both; }
+@keyframes draw { to { stroke-dashoffset: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .draw { animation: none !important; stroke-dasharray: none !important; stroke-dashoffset: 0 !important; }
+}
+
+</style>
+<g transform="translate(128,90) scale(12)">
+<path class="draw l" d="M7 55V25 A9 9 0 0 1 25 25 A9 9 0 0 1 7 25 A9 9 0 0 1 25 25" fill="none" stroke="#131F1A" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pathLength="100"/>
+<path class="draw r" d="M39 25 A9 9 0 0 1 57 25 A9 9 0 0 1 39 25 V55" fill="none" stroke="#131F1A" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pathLength="100"/>
+<path class="draw b" d="M25 25 A4 4 0 0 1 29 21 H35 A4 4 0 0 1 39 25 A4 4 0 0 1 35 29 H29 A4 4 0 0 1 25 25Z" fill="none" stroke="#131F1A" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" pathLength="100"/>
+</g>
+</svg>

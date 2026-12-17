@@ -42,6 +42,7 @@ import { AlbumRow, MessageRow } from "@/components/message-row";
 import { PollComposer } from "@/components/poll-composer";
 import { ScheduleSheet } from "@/components/schedule-sheet";
 import { SeenBySheet } from "@/components/seen-by-sheet";
+import { TabSwipe } from "@/components/tab-swipe";
 import { ThreadSheet } from "@/components/thread-sheet";
 import { OfflineBanner } from "@/components/offline-banner";
 import { TypingDots } from "@/components/typing-indicator";
@@ -54,6 +55,7 @@ import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError, isUnsupported } from "@/lib/api";
+import { isClipPalChat } from "@/lib/app-dock";
 import { useAuth } from "@/lib/auth";
 import {
   accountForChat,
@@ -476,6 +478,9 @@ export default function ConversationScreen() {
 
   const chat: BetaChat | null = row?.chat ?? chatQuery.data ?? null;
   const chatTitle = chat?.title ?? "Conversation";
+  // Only the clip pal room is a primary destination: other chats must keep
+  // their own reply-swipe gestures and never page between tabs.
+  const clipPalRoom = isClipPalChat(chat);
   // `capabilitiesForChat` reads only the chat's source, kind and account — and
   // it builds a fresh object for a local 1:1 room. Keying the memo on those
   // three instead of the chat object keeps the identity stable when a message
@@ -1883,6 +1888,7 @@ export default function ConversationScreen() {
   );
 
   return (
+    <TabSwipe current={clipPalRoom ? "clipPal" : null} slop={24}>
     <Screen edges={["top"]}>
       {/* The doodle only exists in WhatsApp mode, but a wallpaper image is a
           user choice and shows in every chat. The component returns null when
@@ -2193,6 +2199,7 @@ export default function ConversationScreen() {
         onSend={sendThreadReply}
       />
     </Screen>
+    </TabSwipe>
   );
 }
 

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { decideAuthRoute, redirectMessage, type AuthStatus } from "./auth-route";
+import {
+  decideAuthRoute,
+  redirectAlreadyAt,
+  redirectMessage,
+  type AuthStatus,
+} from "./auth-route";
 
 describe("auth routing", () => {
   it("shows the boot screen while the session is restoring", () => {
@@ -136,5 +141,23 @@ describe("auth routing", () => {
     expect(redirectMessage("/setup")).toBe("Choosing a server…");
     expect(redirectMessage("/(app)")).toBe("Opening the workspace…");
     expect(redirectMessage("/")).toBe("Opening the workspace…");
+  });
+
+  it("does not re-issue a redirect when the pathname is already the target", () => {
+    expect(redirectAlreadyAt("/unlock", "/(auth)/unlock")).toBe(true);
+    expect(redirectAlreadyAt("/(auth)/unlock", "/(auth)/unlock")).toBe(true);
+    expect(redirectAlreadyAt("/login", "/(auth)/login")).toBe(true);
+    expect(redirectAlreadyAt("/setup", "/setup")).toBe(true);
+    expect(redirectAlreadyAt("/welcome", "/(auth)/welcome")).toBe(true);
+    expect(redirectAlreadyAt("/chat/abc", "/(auth)/unlock")).toBe(false);
+    expect(redirectAlreadyAt("", "/(auth)/unlock")).toBe(false);
+  });
+
+  it("keeps redirecting away from an ambiguous index pathname", () => {
+    // Entry `/` and the app group index `/(app)` share `/`; skipping would
+    // strand app/index.tsx on its fallback forever.
+    expect(redirectAlreadyAt("/", "/(app)")).toBe(false);
+    expect(redirectAlreadyAt("/", "/")).toBe(false);
+    expect(redirectAlreadyAt("/settings", "/(app)")).toBe(false);
   });
 });

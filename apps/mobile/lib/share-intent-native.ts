@@ -1,64 +1,206 @@
 /**
- * The native edge of the share sheet: module lookup, the provider, and the
+ * The native edge of the share sheet: incoming shares, the provider, and the
  * one-time copy of shared files into ppipac's cache.
  *
- * `expo-share-intent` is a native module, and the JS ships over OTA
- * independently of the APK. On APK 38 (and the web) the module is absent, so
- * it is only required after a `requireOptionalNativeModule` check and the
- * provider falls back to a plain fragment. The share UI then simply never
- * activates; nothing throws at import time.
+ * Expo SDK 58's `expo-sharing` already ships an Android receiver for
+ * `ACTION_SEND` / `ACTION_SEND_MULTIPLE` (it stores the intent in
+ * `SharingSingleton` from the activity lifecycle listener). We read that
+ * receiver through `requireOptionalNativeModule`, with a fallback no-op when
+ * the native module is absent (the web, or an APK from before incoming shares
+ * were supported). The older `expo-share-intent` JS hook is not used for the
+ * event stream because it drops/mis-shapes Android shares; the manifest
+ * intent filters still come from its config plugin.
  */
 
-import { createElement, Fragment, useEffect, useRef, type ReactNode } from "react";
-import { Platform } from "react-native";
+import {
+  createContext,
+  createElement,
+  Fragment,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { AppState, Platform } from "react-native";
 import { requireOptionalNativeModule } from "expo";
 import * as FileSystem from "expo-file-system/legacy";
 import { usePathname, useRouter } from "expo-router";
+import type { ShareIntent } from "expo-share-intent";
 
 import { useAuth } from "./auth";
-import { shareIntentEnabled } from "./share-intent";
+import {
+  shareIntentEnabled,
+  shareIntentFromPayloads,
+  shareIntentHasContent,
+  type SharedPayloadLike,
+} from "./share-intent";
 import type { UploadAsset } from "./types";
 
-type ShareIntentModule = typeof import("expo-share-intent");
-type ShareIntentValue = ReturnType<ShareIntentModule["useShareIntentContext"]>;
-
-const nativeModule =
-  Platform.OS === "web" ? null : requireOptionalNativeModule("ExpoShareIntentModule");
-
-/** False on APK 38 and the web; the share route is then unreachable. */
-export const shareIntentAvailable = shareIntentEnabled({
-  platform: Platform.OS,
-  nativeModule,
-});
-
-/** The JS package, loaded only when its native half exists. */
-function loadShareIntent(): ShareIntentModule | null {
-  if (!shareIntentAvailable) return null;
-  return require("expo-share-intent") as ShareIntentModule;
+interface SharingShareModule {
+  getSharedPayloads?: () => SharedPayloadLike[];
+  clearSharedPayloads?: () => void;
 }
 
-const shareIntentModule = loadShareIntent();
+interface LegacyShareIntentModule {
+  addListener?: (
+    event: string,
+    listener: () => void,
+  ) => { remove?: () => void } | undefined;
+}
+
+const sharingNative =
+  Platform.OS === "web"
+    ? null
+    : (requireOptionalNativeModule("ExpoSharing") as SharingShareModule | null);
+
+const canReadShares =
+  typeof sharingNative?.getSharedPayloads === "function" &&
+  typeof sharingNative?.clearSharedPayloads === "function";
+
+/** False on the web and on APKs without the native share receiver. */
+export const shareIntentAvailable = shareIntentEnabled({
+  platform: Platform.OS,
+  nativeModule: canReadShares ? sharingNative : null,
+});
+
+export interface ShareIntentContextValue {
+  isReady: boolean;
+  hasShareIntent: boolean;
+  shareIntent: ShareIntent;
+  resetShareIntent: () => void;
+  error: string | null;
+}
+
+const EMPTY_SHARE_INTENT: ShareIntent = {
+  files: null,
+  text: null,
+  webUrl: null,
+  type: null,
+};
 
 /** What the context would say with no provider: nothing was shared. */
-const NO_SHARE_INTENT: ShareIntentValue = {
+const NO_SHARE_INTENT: ShareIntentContextValue = {
   isReady: false,
   hasShareIntent: false,
-  shareIntent: { files: null, text: null, webUrl: null, type: null },
+  shareIntent: EMPTY_SHARE_INTENT,
   resetShareIntent: () => {},
   error: null,
 };
 
-const useShareIntentContext =
-  shareIntentModule?.useShareIntentContext ?? (() => NO_SHARE_INTENT);
+const ShareIntentContext =
+  createContext<ShareIntentContextValue>(NO_SHARE_INTENT);
 
 /** The shared files and the reset action, with a no-op fallback on old APKs. */
-export function useShareIntentValue(): ShareIntentValue {
-  return useShareIntentContext();
+export function useShareIntentValue(): ShareIntentContextValue {
+  return useContext(ShareIntentContext);
+}
+
+function payloadKey(payloads: readonly SharedPayloadLike[]): string {
+  return JSON.stringify(
+    payloads.map((payload) => [
+      payload.shareType,
+      payload.mimeType ?? "",
+      payload.value,
+    ]),
+  );
+}
+
+function ShareIntentProvider({ children }: { children: ReactNode }) {
+  const [shareIntent, setShareIntent] =
+    useState<ShareIntent>(EMPTY_SHARE_INTENT);
+  const [error, setError] = useState<string | null>(null);
+  const [isReady, setIsReady] = useState(false);
+  const seen = useRef<string | null>(null);
+  const mounted = useRef(true);
+
+  const refresh = useCallback(() => {
+    if (!sharingNative) return;
+    let payloads: SharedPayloadLike[];
+    try {
+      payloads = sharingNative.getSharedPayloads?.() ?? [];
+    } catch (cause) {
+      if (!mounted.current) return;
+      setIsReady(true);
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : "Could not read the shared content.",
+      );
+      return;
+    }
+    if (!mounted.current) return;
+    setIsReady(true);
+    const key = payloadKey(payloads);
+    if (key === seen.current) return;
+    seen.current = key;
+    if (payloads.length === 0) {
+      setShareIntent(EMPTY_SHARE_INTENT);
+      setError(null);
+      return;
+    }
+    setShareIntent(shareIntentFromPayloads(payloads));
+    setError(null);
+  }, []);
+
+  const resetShareIntent = useCallback(() => {
+    seen.current = null;
+    try {
+      sharingNative?.clearSharedPayloads?.();
+    } catch {
+      // The JS state is cleared below regardless; the next share replaces the
+      // native intent on its own.
+    }
+    setShareIntent(EMPTY_SHARE_INTENT);
+    setError(null);
+  }, []);
+
+  useEffect(() => {
+    mounted.current = true;
+    refresh();
+    const subscription = AppState.addEventListener("change", (next) => {
+      if (next === "active") refresh();
+    });
+    return () => {
+      mounted.current = false;
+      subscription.remove();
+    };
+  }, [refresh]);
+
+  // The legacy expo-share-intent native module still sees `onNewIntent` when
+  // the app is already alive. Use its event only as a prompt to re-read the
+  // expo-sharing receiver (which stores the intent before any module runs),
+  // so a share delivered while the activity never left the foreground still
+  // lands. Its own returned payload is ignored.
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+    const legacy = requireOptionalNativeModule(
+      "ExpoShareIntentModule",
+    ) as LegacyShareIntentModule | null;
+    if (typeof legacy?.addListener !== "function") return;
+    const subscription = legacy.addListener("onChange", () => refresh());
+    return () => subscription?.remove?.();
+  }, [refresh]);
+
+  const value: ShareIntentContextValue = {
+    isReady,
+    hasShareIntent: shareIntentHasContent(shareIntent),
+    shareIntent,
+    resetShareIntent,
+    error,
+  };
+
+  return createElement(
+    ShareIntentContext.Provider,
+    { value },
+    children,
+  );
 }
 
 /**
  * Route a freshly shared file to the share screen once the workspace is
- * unlocked. A share that arrives while locked waits in the native module
+ * unlocked. A share that arrives while locked waits in the native receiver
  * while the person unlocks; the effect runs again when `status` changes.
  *
  * The pushed intent is remembered by content, not just by a boolean: backing
@@ -105,11 +247,10 @@ function ShareIntentGate() {
  */
 export function ShareIntentRoot({ children }: { children: ReactNode }) {
   const gate = createElement(ShareIntentGate);
-  if (!shareIntentModule) {
+  if (!shareIntentAvailable) {
     return createElement(Fragment, null, gate, children);
   }
-  const Provider = shareIntentModule.ShareIntentProvider;
-  return createElement(Provider, null, gate, children);
+  return createElement(ShareIntentProvider, null, gate, children);
 }
 
 /**

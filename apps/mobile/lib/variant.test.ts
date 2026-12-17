@@ -86,6 +86,7 @@ describe("variant coverage", () => {
       "instagram",
       "ppipac",
       "whatsapp",
+      "yord",
     ]);
   });
 });

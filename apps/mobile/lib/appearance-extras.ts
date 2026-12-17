@@ -17,6 +17,10 @@
 import { useSyncExternalStore } from "react";
 import { File, Paths } from "expo-file-system";
 
+import {
+  appearanceOwnsBackground,
+  readAppearanceMode,
+} from "./appearance";
 import { kvStore } from "./settings";
 import { setChatWallpaper, useChatPrefs } from "./local-prefs";
 import {
@@ -30,6 +34,15 @@ import {
 } from "./appearance-choices";
 
 const EXTRAS_KEY = "ppipac.appearanceExtras.v1";
+
+/**
+ * YORD owns its canvas, so a user wallpaper image is ignored while it is
+ * active. Read once at bundle load, like the theme's palette/mode choice; a
+ * mode switch reloads the bundle.
+ */
+const appearanceOwnsBackgroundAtLoad = appearanceOwnsBackground(
+  readAppearanceMode(),
+);
 
 let extras: AppearanceExtras | null = null;
 let loading: Promise<void> | null = null;
@@ -107,6 +120,7 @@ function existingWallpaper(uri: string | null | undefined): string | null {
 export function useChatWallpaper(chatId?: string | null): string | null {
   const { wallpaper } = useAppearanceExtras();
   const { prefs } = useChatPrefs();
+  if (appearanceOwnsBackgroundAtLoad) return null;
   const id = chatId ?? "";
   const own = id ? prefs[id]?.wallpaper : undefined;
   // A dangling chat override must fall through to the global image instead of

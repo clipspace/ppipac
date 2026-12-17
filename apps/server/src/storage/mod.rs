@@ -3334,6 +3334,77 @@ impl UserStorage {
             .collect())
     }
 
+    /// The saved contact name for a sender, preferred by notification banners
+    /// over the WhatsApp push name stored on the message.
+    ///
+    /// WhatsApp's contact sync carries the phone's address-book name (Beeper
+    /// shows "Kubík" where the message says "Jakub Sixta"). Messages only keep
+    /// the push name, so the banner looks the sender up in `contacts`, first
+    /// directly or through the LID alias, then by the participant's phone
+    /// number. Group metadata's participant name is the last fallback.
+    pub async fn notification_sender_name(
+        &self,
+        chat_id: Uuid,
+        sender_id: &str,
+        account_id: Option<Uuid>,
+    ) -> Result<Option<String>, AppError> {
+        let sender_id = sender_id.trim();
+        if sender_id.is_empty() {
+            return Ok(None);
+        }
+        let canonical = self.canonical_remote_id(sender_id, account_id).await?;
+        let canonical = canonical.as_deref().unwrap_or(sender_id);
+        let non_empty = |value: String| {
+            let trimmed = value.trim().to_owned();
+            (!trimmed.is_empty()).then_some(trimmed)
+        };
+        let direct: Option<String> = sqlx::query_scalar(
+            "SELECT name FROM contacts \
+             WHERE TRIM(COALESCE(name, '')) <> '' \
+               AND (remote_id = ? OR remote_id = ?) \
+             ORDER BY updated_at DESC LIMIT 1",
+        )
+        .bind(sender_id)
+        .bind(canonical)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(name) = direct.and_then(&non_empty) {
+            return Ok(Some(name));
+        }
+        let by_phone: Option<String> = sqlx::query_scalar(
+            "SELECT c.name FROM chat_participants p \
+             JOIN contacts c ON c.phone_number IS NOT NULL \
+               AND p.phone_number IS NOT NULL \
+               AND REPLACE(REPLACE(REPLACE(c.phone_number, ' ', ''), '-', ''), '+', '') = \
+                   REPLACE(REPLACE(REPLACE(p.phone_number, ' ', ''), '-', ''), '+', '') \
+             WHERE p.chat_id = ? \
+               AND (p.remote_id = ? OR p.remote_id = ?) \
+               AND TRIM(COALESCE(c.name, '')) <> '' \
+             LIMIT 1",
+        )
+        .bind(chat_id.to_string())
+        .bind(sender_id)
+        .bind(canonical)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(name) = by_phone.and_then(&non_empty) {
+            return Ok(Some(name));
+        }
+        let participant: Option<String> = sqlx::query_scalar(
+            "SELECT name FROM chat_participants \
+             WHERE chat_id = ? \
+               AND (remote_id = ? OR remote_id = ?) \
+               AND TRIM(COALESCE(name, '')) <> '' \
+             LIMIT 1",
+        )
+        .bind(chat_id.to_string())
+        .bind(sender_id)
+        .bind(canonical)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(participant.and_then(&non_empty))
+    }
+
     /// A contact name also repairs a direct chat that only had its phone number.
     pub async fn rename_direct_chat(&self, remote_id: &str, name: &str) -> Result<(), AppError> {
         let name = name.trim();
@@ -5953,6 +6024,66 @@ mod tests {
         assert_eq!(
             storage.get_setting("theme").await.expect("get").as_deref(),
             Some("dark")
+        );
+    }
+
+    #[tokio::test]
+    async fn notification_sender_name_prefers_the_saved_contact_name() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = make_chat(&storage, "group@g.us", "Team").await;
+        let sender = "420606666758@lid";
+        let canonical = "420606666758@s.whatsapp.net";
+        storage
+            .upsert_contacts(vec![NewContact {
+                remote_id: Some(canonical.to_owned()),
+                name: Some("Kubík".to_owned()),
+                phone_number: Some("+420606666758".to_owned()),
+                avatar_url: None,
+            }])
+            .await
+            .expect("contact");
+        // The LID alias links the message's sender id to the saved contact.
+        storage
+            .upsert_chat_alias(sender, canonical, None)
+            .await
+            .expect("alias");
+        assert_eq!(
+            storage
+                .notification_sender_name(chat.id, sender, None)
+                .await
+                .expect("name")
+                .as_deref(),
+            Some("Kubík")
+        );
+
+        // A participant's name is used only when no saved contact exists.
+        storage
+            .upsert_chat_participants(
+                chat.id,
+                &[ChatParticipant {
+                    id: "15550001111@s.whatsapp.net".to_owned(),
+                    name: Some("Dandul".to_owned()),
+                    phone_number: None,
+                    admin: None,
+                }],
+            )
+            .await
+            .expect("participants");
+        assert_eq!(
+            storage
+                .notification_sender_name(chat.id, "15550001111@s.whatsapp.net", None)
+                .await
+                .expect("name")
+                .as_deref(),
+            Some("Dandul")
+        );
+        // Unknown senders return None so the caller keeps the push name.
+        assert_eq!(
+            storage
+                .notification_sender_name(chat.id, "15550009999@s.whatsapp.net", None)
+                .await
+                .expect("name"),
+            None
         );
     }
 

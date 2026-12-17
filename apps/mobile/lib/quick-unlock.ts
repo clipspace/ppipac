@@ -71,6 +71,7 @@ export type QuickUnlockErrorCode =
   | "missing"
   | "stale"
   | "canceled"
+  | "timeout"
   | "unsupported";
 
 export class QuickUnlockError extends Error {
@@ -93,9 +94,30 @@ export function isQuickUnlockSupported(): boolean {
   return Platform.OS === "android" || Platform.OS === "ios";
 }
 
-function isCancel(error: unknown): boolean {
+/**
+ * Whether a native auth error means the user backed out or the system
+ * dismissed the prompt. Android's `BiometricPrompt.ERROR_CANCELED` (5) is not
+ * in expo-secure-store's message table and arrives as "Unknown error (code:
+ * 5)"; treat that and any code carrying ERROR_CANCELED as a quiet cancel.
+ */
+export function isCancel(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return /cancel|dismiss/i.test(message);
+  if (/cancel|dismiss/i.test(message)) return true;
+  if (/\(\s*code\s*:\s*5\s*\)/i.test(message)) return true;
+  if (/ERROR_CANCELED/i.test(message)) return true;
+
+  if (typeof error === "object" && error !== null) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === "number" && code === 5) return true;
+    if (typeof code === "string") {
+      const trimmed = code.trim();
+      if (trimmed === "5") return true;
+      if (/ERROR_CANCELED/i.test(trimmed)) return true;
+      // Native bridge shapes sometimes prefix/suffix the numeric code.
+      if (/(?:^|[:_-])5$/.test(trimmed)) return true;
+    }
+  }
+  return false;
 }
 
 async function readMeta(): Promise<Meta> {

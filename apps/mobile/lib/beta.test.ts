@@ -656,7 +656,7 @@ describe("connections", () => {
         (field) => field.name,
       );
     expect(names("telegram")).toEqual(["phone", "api_id", "api_hash"]);
-    expect(names("discord")).toEqual(["username", "password", "user_token"]);
+    expect(names("discord")).toEqual(["username", "password"]);
     expect(names("slack")).toEqual(["user_token", "cookie"]);
     expect(names("matrix")).toEqual(["homeserver_url", "username", "password"]);
     expect(names("instagram")).toEqual([
@@ -742,38 +742,58 @@ describe("connections", () => {
     expect(supportsQrLogin("whatsapp")).toBe(false);
   });
 
-  it("shows Discord's username and password, with a token as the alternative", () => {
+  it("shows Discord's username and password only", () => {
     const fields = SOURCE_META.discord.credential_fields;
     const visible = credentialFields(fields, signInModeFor("discord"));
     expect(visible.map((field) => field.name)).toEqual([
       "username",
       "password",
-      "user_token",
     ]);
     expect(visible.every((field) => field.when === "user")).toBe(true);
     expect(visible.find((field) => field.name === "password")?.type).toBe("password");
-    // A token is an alternative, never a requirement, and the sign-in form is
-    // a username/password one so no mode switch appears.
-    expect(visible.find((field) => field.name === "user_token")?.required).toBe(false);
-    expect(visible.find((field) => field.name === "user_token")?.help).toMatch(
-      /paste a token/i,
-    );
+    expect(visible.some((field) => field.name === "user_token")).toBe(false);
     expect(credentialFields(fields, "bot")).toEqual([]);
   });
 
-  it("sends Discord a mode-only account when only the token is given", () => {
-    const fields = SOURCE_META.discord.credential_fields;
+  it("hides a server-advertised Discord token field, leaving Slack's", () => {
+    const discord = normalizeCredentialFields([
+      { name: "username", label: "Discord username or email", kind: "string", required: false, when: "user" },
+      { name: "password", label: "Password", kind: "secret", secret: true, required: false, when: "user" },
+      { name: "user_token", label: "Account token", kind: "secret", secret: true, required: false, when: "user" },
+    ]);
+    expect(loginFormFields(discord, "discord").map((field) => field.name)).toEqual([
+      "username",
+      "password",
+    ]);
+    const slack = normalizeCredentialFields([
+      { name: "user_token", label: "Session token", kind: "secret", secret: true, required: true },
+    ]);
+    expect(loginFormFields(slack, "slack").map((field) => field.name)).toEqual([
+      "user_token",
+    ]);
+  });
+
+  it("sends Discord's username and password without the token field", () => {
+    const fields = loginFormFields(
+      SOURCE_META.discord.credential_fields,
+      "discord",
+    );
     expect(
-      buildAccountCredentials(fields, { user_token: " abc " }, "user"),
-    ).toEqual({ user_token: "abc", mode: "user" });
+      buildAccountCredentials(
+        fields,
+        { username: " me ", password: " pw ", user_token: " abc " },
+        "user",
+      ),
+    ).toEqual({ username: "me", password: "pw", mode: "user" });
     expect(buildAccountCredentials(fields, {}, "user")).toEqual({ mode: "user" });
   });
 
-  it("accepts a Discord token in place of username and password", () => {
-    const fields = credentialFields(
-      SOURCE_META.discord.credential_fields,
-      "user",
+  it("requires Discord's username and password, keeping the legacy token fallback", () => {
+    const fields = loginFormFields(
+      credentialFields(SOURCE_META.discord.credential_fields, "user"),
+      "discord",
     );
+    expect(fields.map((field) => field.name)).toEqual(["username", "password"]);
     expect(firstMissingCredential(fields, {})?.name).toBe("username");
     expect(
       firstMissingCredential(fields, { username: "me" })?.name,
@@ -781,7 +801,7 @@ describe("connections", () => {
     expect(
       firstMissingCredential(fields, { username: "me", password: "hunter2" }),
     ).toBeNull();
-    // A pasted token replaces the pair it stands in for.
+    // A stored or pasted token still satisfies the pair on the server path.
     expect(firstMissingCredential(fields, { user_token: "abc" })).toBeNull();
     // Every other source keeps its required fields.
     const matrix = credentialFields(SOURCE_META.matrix.credential_fields, "user");

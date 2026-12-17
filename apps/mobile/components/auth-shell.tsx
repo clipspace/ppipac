@@ -5,6 +5,8 @@ import {
   ScrollView,
   StyleSheet,
   View,
+  type StyleProp,
+  type ViewStyle,
 } from "react-native";
 
 import { useAuth } from "@/lib/auth";
@@ -17,18 +19,42 @@ import { Reveal } from "./ui/reveal";
 import { Rule } from "./ui/rule";
 import { LanguageSwitcher } from "./language-picker";
 
+function ShellBlock({
+  animate,
+  delay,
+  style,
+  children,
+}: {
+  animate: boolean;
+  delay?: number;
+  style?: StyleProp<ViewStyle>;
+  children: ReactNode;
+}) {
+  // The unlock screen skips the entrance fade: while the OS biometric prompt
+  // owns the window Reanimated frames may not advance, which would leave an
+  // opacity-0 form behind a bare window. Plain views paint on the first frame.
+  if (!animate) return <View style={style}>{children}</View>;
+  return (
+    <Reveal delay={delay} style={style}>
+      {children}
+    </Reveal>
+  );
+}
+
 export function AuthShell({
   title,
   lede,
   children,
   aside,
   letterhead = true,
+  animate = true,
 }: {
   title: string;
   lede?: string;
   children: ReactNode;
   aside?: ReactNode;
   letterhead?: boolean;
+  animate?: boolean;
 }) {
   const { serverUrl } = useAuth();
   const { t } = useI18n();
@@ -57,7 +83,7 @@ export function AuthShell({
           keyboardDismissMode="interactive"
           showsVerticalScrollIndicator={false}
         >
-          <Reveal>
+          <ShellBlock animate={animate}>
             <AppText variant="display" style={styles.wordmark}>
               ppipac
             </AppText>
@@ -66,9 +92,9 @@ export function AuthShell({
                 {t("common.appTagline")}
               </AppText>
             ) : null}
-          </Reveal>
+          </ShellBlock>
 
-          <Reveal delay={40} style={styles.form}>
+          <ShellBlock animate={animate} delay={40} style={styles.form}>
             <Rule />
             <View style={styles.formInner}>
               <AppText variant="title" style={styles.title}>
@@ -81,16 +107,16 @@ export function AuthShell({
               ) : null}
               <View style={styles.fields}>{children}</View>
             </View>
-          </Reveal>
+          </ShellBlock>
 
           {aside ? (
-            <Reveal delay={80} style={styles.aside}>
+            <ShellBlock animate={animate} delay={80} style={styles.aside}>
               <Rule />
               <View style={styles.asideInner}>{aside}</View>
-            </Reveal>
+            </ShellBlock>
           ) : null}
 
-          <Reveal delay={120} style={styles.footer}>
+          <ShellBlock animate={animate} delay={120} style={styles.footer}>
             <AppText variant="micro">
               {t("common.noCloudAccount")} {t("common.noTelemetry")}{" "}
               {t("common.yourServer")}
@@ -101,7 +127,7 @@ export function AuthShell({
                 {serverUrl}
               </AppText>
             ) : null}
-          </Reveal>
+          </ShellBlock>
         </ScrollView>
       </KeyboardAvoidingView>
     </Screen>

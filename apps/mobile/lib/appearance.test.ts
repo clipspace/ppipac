@@ -100,18 +100,20 @@ beforeEach(() => {
 });
 
 describe("appearance mode registry", () => {
-  it("offers the four documented modes in order", () => {
+  it("offers the documented modes in order, YORD last", () => {
     expect(APPEARANCE_MODES).toEqual([
       "ppipac",
       "beeper",
       "whatsapp",
       "instagram",
+      "yord",
     ]);
     expect(APPEARANCES.map((mode) => mode.name)).toEqual([
       "ppipac",
       "Beeper",
       "WhatsApp",
       "Instagram",
+      "YORD",
     ]);
   });
 
@@ -269,7 +271,7 @@ describe("bubble geometry", () => {
     // Radius separates the modes: WhatsApp 10, ppipac 16, the two rounded
     // imitations 18. Beeper and Instagram share a box and differ in paint.
     expect(APPEARANCES.map((mode) => mode.bubble.bubbleRadius)).toEqual([
-      16, 18, 10, 18,
+      16, 18, 10, 18, 16,
     ]);
     // Only ppipac draws a tail corner; the imitation modes square it off.
     expect(APPEARANCES.filter((mode) => mode.bubble.tailRadius > 0)).toHaveLength(1);
@@ -422,15 +424,26 @@ describe("palettes the modes need", () => {
   });
 
   it("gives light schemes a visible rule and a skeleton fill", () => {
-    for (const palette of PALETTES.filter((entry) => entry.scheme === "light")) {
+    for (const palette of PALETTES.filter(
+      (entry) => entry.scheme === "light" && !entry.id.startsWith("yord"),
+    )) {
       expect(palette.colors.rule, palette.id).toMatch(/^#000000/);
       expect(palette.colors.ruleStrong, palette.id).toMatch(/^#000000/);
       expect(palette.colors.skeleton, palette.id).toMatch(/^#000000/);
       expect(contrast(palette.colors.rule.slice(0, 7), palette.colors.wall)).toBeGreaterThan(1.15);
     }
-    for (const palette of PALETTES.filter((entry) => entry.scheme === "dark")) {
+    for (const palette of PALETTES.filter(
+      (entry) => entry.scheme === "dark" && !entry.id.startsWith("yord"),
+    )) {
       expect(palette.colors.rule, palette.id).toMatch(/^#FFFFFF/);
       expect(palette.colors.skeleton, palette.id).toMatch(/^#FFFFFF/);
+    }
+    /* YORD carries yotim's own hairline tokens rather than white/black alpha:
+     * still visible over its canvas in both schemes. */
+    for (const id of ["yord", "yord-light"] as const) {
+      const colors = paletteById(id).colors;
+      expect(contrast(colors.rule, colors.wall), id).toBeGreaterThan(1.15);
+      expect(colors.skeleton, id).toBeTruthy();
     }
   });
 

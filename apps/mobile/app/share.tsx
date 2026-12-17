@@ -6,12 +6,13 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { BackHandler, ScrollView, StyleSheet, View } from "react-native";
-import { Redirect, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import { FlashList } from "@shopify/flash-list";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ChatRowItem } from "@/components/chat-row";
 import { BootScreen } from "@/components/boot-screen";
+import { AuthRedirect } from "@/components/error-boundary";
 import { AppText } from "@/components/ui/app-text";
 import { IconButton, TextButton } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -109,7 +110,7 @@ export default function ShareScreen() {
 
   const decision = decideAuthRoute(status, "app");
   if (decision.kind === "boot") return <BootScreen message="Opening…" />;
-  if (decision.kind === "redirect") return <Redirect href={decision.href} />;
+  if (decision.kind === "redirect") return <AuthRedirect href={decision.href} />;
 
   const canSend = assets.length > 0;
   const busyTitle = busyChatId

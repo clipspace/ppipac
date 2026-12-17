@@ -1320,6 +1320,20 @@ pub(crate) async fn notify_incoming(
             return;
         }
     };
+    // The saved address-book name from WhatsApp's contact sync reads better
+    // than the push name stored on the message ("Kubík" vs "Jakub Sixta").
+    // Fall back to the message's own sender name when no contact matches.
+    let saved_sender = match (&chat, message.sender_id.as_str()) {
+        (Some(chat), sender) if !sender.trim().is_empty() => storage
+            .notification_sender_name(chat.id, sender, chat.account_id)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::debug!(code = error.code(), "could not look up a contact name");
+                None
+            }),
+        _ => None,
+    };
+    let sender_name = saved_sender.as_deref().or(sender_name);
     let text = message.text.as_deref();
     let media = message.media.as_ref();
     let (title, body) = notification_text(chat_title, sender_name, text, media);
@@ -1336,6 +1350,11 @@ pub(crate) async fn notify_incoming(
     };
     // A group's conversation icon is the group's, never one member's face.
     let is_group = chat.as_ref().map(|chat| is_group_kind(chat.kind));
+    let source = chat.as_ref().map(|chat| chat.source.as_str().to_owned());
+    let unread = chat
+        .as_ref()
+        .map(|chat| chat.unread_count)
+        .filter(|count| *count > 0);
     deliver_push(
         state,
         user,
@@ -1354,6 +1373,8 @@ pub(crate) async fn notify_incoming(
             timestamp: Some(message.timestamp.timestamp_millis().to_string()),
             sender_avatar,
             is_group,
+            source,
+            unread,
         },
     )
     .await;
@@ -1390,6 +1411,8 @@ pub(crate) async fn notify_locked_local(
             timestamp: Some(pending.timestamp.timestamp_millis().to_string()),
             sender_avatar: None,
             is_group: None,
+            source: Some(Source::Local.as_str().to_owned()),
+            unread: None,
         },
     )
     .await;
@@ -1431,6 +1454,7 @@ async fn queue_locked_event(
     let text = event.message.text.clone();
     let media = event.message.media.clone();
     let incoming = event.message.direction == Direction::Incoming;
+    let source_name = context.source.as_str().to_owned();
     let timestamp_ms = envelope
         .timestamp
         .as_deref()
@@ -1494,6 +1518,8 @@ async fn queue_locked_event(
                 timestamp: Some(timestamp_ms.to_string()),
                 sender_avatar: None,
                 is_group: None,
+                source: Some(source_name),
+                unread: None,
             },
         )
         .await;
@@ -1565,6 +1591,10 @@ struct BannerMeta {
     sender_avatar: Option<String>,
     /// Group/channel chats get the chat icon; a 1:1 keeps the sender photo.
     is_group: Option<bool>,
+    /// Network source (`whatsapp`, ...), drawn as a badge on the avatar.
+    source: Option<String>,
+    /// Unread messages in the chat at send time, for the count pill.
+    unread: Option<u32>,
 }
 
 /// One notification to ntfy and every registered phone, after
@@ -1642,6 +1672,8 @@ async fn deliver_push(
             picture: picture.as_deref(),
             text: meta.text.as_deref(),
             is_group: meta.is_group,
+            source: meta.source.as_deref(),
+            unread: meta.unread,
             sender: crate::push::Sender {
                 name: meta.sender_name.as_deref(),
                 id: meta.sender_id.as_deref(),

@@ -9,9 +9,16 @@
  */
 
 import type { MediaKind } from "@ppipac/contracts";
-import type { ShareIntentFile } from "expo-share-intent";
+import type { ShareIntent, ShareIntentFile } from "expo-share-intent";
 
 import type { UploadAsset } from "./types";
+
+/** One entry as `expo-sharing`'s Android receiver returns it. */
+export interface SharedPayloadLike {
+  value: string;
+  shareType: string;
+  mimeType?: string;
+}
 
 /** A file waiting for the chat that will upload it. */
 export interface SharedStash {
@@ -42,6 +49,90 @@ function extensionForMime(mime: string): string {
   if (type.includes("pdf")) return "pdf";
   if (type.includes("zip")) return "zip";
   return "bin";
+}
+
+/**
+ * A file name from the shared URI, or an extension matching the MIME when the
+ * URI is a bare provider id (Android media URIs look like `.../media/1001`).
+ */
+function fileNameFromSharedUri(
+  uri: string,
+  mimeType: string,
+  index: number,
+): string {
+  const clean = uri.split(/[?#]/)[0] ?? uri;
+  const last = clean.slice(clean.lastIndexOf("/") + 1);
+  let decoded = last;
+  try {
+    decoded = decodeURIComponent(last);
+  } catch {
+    // Keep the raw segment when it is not percent-encoded.
+  }
+  if (decoded && /\.[a-zA-Z0-9]{1,8}$/.test(decoded)) return decoded;
+  return `shared-${index + 1}.${extensionForMime(mimeType)}`;
+}
+
+/**
+ * Normalize the payloads from Expo's native Android share receiver into the
+ * same shape the share screen already consumes.
+ *
+ * The native receiver reports files by `content://` (or `file://`) URI plus a
+ * MIME type; the name is reconstructed from the URI when it carries one, and
+ * otherwise gets an extension matching the type. Text payloads are kept as
+ * text so the share screen can explain that text is not sent yet.
+ */
+export function shareIntentFromPayloads(
+  payloads: readonly SharedPayloadLike[] | null | undefined,
+): ShareIntent {
+  const files: ShareIntentFile[] = [];
+  const texts: string[] = [];
+  for (const payload of payloads ?? []) {
+    const value = typeof payload?.value === "string" ? payload.value : "";
+    if (!value) continue;
+    const shareType = (payload.shareType ?? "").toLowerCase();
+    if (shareType === "text" || shareType === "url") {
+      texts.push(value);
+      continue;
+    }
+    const mimeType = payload.mimeType?.trim() || "application/octet-stream";
+    files.push({
+      path: value,
+      mimeType,
+      fileName: fileNameFromSharedUri(value, mimeType, files.length),
+      size: null,
+      width: null,
+      height: null,
+      duration: null,
+    });
+  }
+  const text = texts.length > 0 ? texts.join("\n") : null;
+  const isMedia =
+    files.length > 0 &&
+    files.every(
+      (file) =>
+        file.mimeType.startsWith("image/") ||
+        file.mimeType.startsWith("video/"),
+    );
+  return {
+    files: files.length > 0 ? files : null,
+    text,
+    webUrl: null,
+    type:
+      files.length > 0
+        ? isMedia
+          ? "media"
+          : "file"
+        : text
+          ? "text"
+          : null,
+  };
+}
+
+/** Whether a share intent carries anything the share screen can show. */
+export function shareIntentHasContent(intent: ShareIntent): boolean {
+  return Boolean(
+    intent.text || intent.webUrl || (intent.files && intent.files.length > 0),
+  );
 }
 
 /**

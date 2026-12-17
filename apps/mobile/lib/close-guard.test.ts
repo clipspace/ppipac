@@ -1,6 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { allowsBackdropClose, closeAction, closeDecision } from "./close-guard";
+import {
+  afterGesture,
+  allowsBackdropClose,
+  closeAction,
+  closeDecision,
+} from "./close-guard";
 
 describe("closeDecision", () => {
   it("closes when nothing is in the way", () => {
@@ -50,5 +55,34 @@ describe("allowsBackdropClose", () => {
   it("refuses a tap that was ever multi-touch on the backdrop", () => {
     expect(allowsBackdropClose(0, 2)).toBe(false);
     expect(allowsBackdropClose(1, 2)).toBe(false);
+  });
+});
+
+describe("afterGesture", () => {
+  it("defers navigation or unmount past the gesture callback stack", () => {
+    vi.useFakeTimers();
+    try {
+      const order: string[] = [];
+      afterGesture(() => order.push("deferred"));
+      order.push("gesture");
+      expect(order).toEqual(["gesture"]);
+      vi.runAllTimers();
+      expect(order).toEqual(["gesture", "deferred"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("can be cancelled before it runs", () => {
+    vi.useFakeTimers();
+    try {
+      const run = vi.fn();
+      const cancel = afterGesture(run);
+      cancel();
+      vi.runAllTimers();
+      expect(run).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

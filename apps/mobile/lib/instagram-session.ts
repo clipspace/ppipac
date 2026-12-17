@@ -25,6 +25,22 @@ export const INSTAGRAM_MOBILE_USER_AGENT =
 /** Message type the injected page probe sends through `ReactNativeWebView`. */
 export const INSTAGRAM_PAGE_PROBE_TYPE = "ppipac-instagram-page";
 
+/**
+ * Message type sent when the page tries to use a passkey. The WebView cannot
+ * complete WebAuthn for instagram.com (Android's FOR_APP mode needs Digital
+ * Asset Links that Instagram does not publish for ppipac), so the injected
+ * script rejects the request and the sheet explains the password fallback.
+ */
+export const INSTAGRAM_PASSKEY_BLOCKED_TYPE = "ppipac-instagram-passkey-blocked";
+
+/** Shown in the sheet before the person signs in. */
+export const INSTAGRAM_PASSWORD_ONLY_HINT =
+  "Passkeys cannot work in ppipac's browser. Sign in with your Instagram password; if Instagram offers a passkey, choose 'Try another way' or 'Use password'.";
+
+/** Shown when Instagram's page still tried to start a passkey flow. */
+export const INSTAGRAM_PASSKEY_BLOCKED_HINT =
+  "Passkeys cannot work in ppipac. Go back and choose 'Try another way' or sign in with your password.";
+
 /** What Jáchym is told while the cookies exist but the page is not signed in. */
 export const INSTAGRAM_FINISH_SIGN_IN_HINT =
   "Finish signing in on Instagram's page.";
@@ -197,6 +213,72 @@ export const INSTAGRAM_LOGIN_CLICK_SCRIPT = `(function () {
   } catch (e) {}
 })();
 true;`;
+
+/**
+ * Runs before Instagram's own scripts. Plain Android WebView WebAuthn either
+ * refuses or hands off to Credential Manager, which fails for instagram.com
+ * because our package is not in Instagram's Digital Asset Links. Removing the
+ * WebAuthn surface makes Instagram fall back to its password form, and any
+ * remaining passkey call rejects immediately instead of opening the broken
+ * system prompt. The rejection also tells the sheet to explain the fallback.
+ */
+export const INSTAGRAM_PASSKEY_BLOCKED_SCRIPT = `(function () {
+  try {
+    var notify = function () {
+      try {
+        if (window.ReactNativeWebView) {
+          window.ReactNativeWebView.postMessage(JSON.stringify({
+            type: "${INSTAGRAM_PASSKEY_BLOCKED_TYPE}"
+          }));
+        }
+      } catch (e) {}
+    };
+    var reject = function () {
+      notify();
+      try {
+        return Promise.reject(new DOMException("Passkeys are not available in this browser.", "NotSupportedError"));
+      } catch (e) {
+        return Promise.reject(new Error("Passkeys are not available in this browser."));
+      }
+    };
+    try {
+      Object.defineProperty(window, "PublicKeyCredential", {
+        value: undefined,
+        configurable: true,
+        writable: true
+      });
+    } catch (e) {}
+    var credentials = navigator.credentials;
+    if (credentials) {
+      try {
+        Object.defineProperty(credentials, "get", {
+          value: reject,
+          configurable: true,
+          writable: true
+        });
+        Object.defineProperty(credentials, "create", {
+          value: reject,
+          configurable: true,
+          writable: true
+        });
+      } catch (e) {}
+    }
+  } catch (e) {}
+})();
+true;`;
+
+/** Whether an injected-page message reports a blocked passkey attempt. */
+export function isInstagramPasskeyBlockedMessage(raw: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return false;
+    return (
+      (parsed as Record<string, unknown>).type === INSTAGRAM_PASSKEY_BLOCKED_TYPE
+    );
+  } catch {
+    return false;
+  }
+}
 
 const LOGIN_LINK_LABEL = /log\s*in\s+or\s+sign\s+up/i;
 
@@ -385,6 +467,15 @@ export function instagramLoginDetection(
  * Done once the cookies and the loaded page both prove the account is in.
  */
 export type InstagramLoginPhase = "signingIn" | "signedIn";
+
+/**
+ * Whether the fullscreen sign-in shows the header and hint block above the
+ * WebView. Tapping the X collapses that chrome for the rest of the opening so
+ * Instagram's own page fills the screen; each new opening starts expanded.
+ */
+export function instagramLoginChromeVisible(chromeHidden: boolean): boolean {
+  return !chromeHidden;
+}
 
 export function instagramLoginPhase(
   detection: InstagramLoginDetection,

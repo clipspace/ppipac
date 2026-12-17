@@ -95,7 +95,16 @@ vi.mock("./push", () => ({ unregisterPushToken: vi.fn() }));
 
 vi.mock("./quick-unlock", () => ({
   MAX_PIN_ATTEMPTS: 5,
-  QuickUnlockError: class QuickUnlockError extends Error {},
+  QuickUnlockError: class QuickUnlockError extends Error {
+    readonly code: string;
+    readonly attemptsLeft: number | null;
+    constructor(code: string, message: string, attemptsLeft: number | null = null) {
+      super(message);
+      this.name = "QuickUnlockError";
+      this.code = code;
+      this.attemptsLeft = attemptsLeft;
+    }
+  },
   disableQuickBio: vi.fn(),
   disableQuickDevice: vi.fn(),
   disableQuickPin: vi.fn(),
@@ -168,6 +177,7 @@ vi.mock("@ppipac/client-core", () => {
 
 import { AuthProvider, useAuth } from "./auth";
 import { isSignInError } from "./sign-in";
+import { BIO_PROMPT_TIMEOUT_MS } from "./startup";
 
 /** Render the provider once and hand back the context value it produced. */
 function captureAuth(): ReturnType<typeof useAuth> {
@@ -312,5 +322,25 @@ describe("lock racing an unlock", () => {
 
     // The stale lock neither refreshed over the new key nor locked the server.
     expect(state.events).not.toContain("lock");
+  });
+});
+
+describe("biometric prompt timeout", () => {
+  it("rejects with a retryable timeout when the native prompt never settles", async () => {
+    const auth = captureAuth();
+    await auth.signIn("alice", "correct horse");
+    const { openQuickBio } = await import("./quick-unlock");
+    vi.mocked(openQuickBio).mockImplementationOnce(
+      () => new Promise<Uint8Array>(() => {}),
+    );
+
+    vi.useFakeTimers();
+    try {
+      const pending = auth.unlockWithQuickBio().catch((cause: unknown) => cause);
+      await vi.advanceTimersByTimeAsync(BIO_PROMPT_TIMEOUT_MS);
+      await expect(pending).resolves.toMatchObject({ code: "timeout" });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

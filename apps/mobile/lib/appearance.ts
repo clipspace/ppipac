@@ -37,7 +37,7 @@ import {
   type SchemePreference,
 } from "./scheme";
 
-export type AppearanceMode = "ppipac" | "beeper" | "whatsapp" | "instagram";
+export type AppearanceMode = "ppipac" | "beeper" | "whatsapp" | "instagram" | "yord";
 
 export interface BubbleTokens {
   bubbleRadius: number;
@@ -315,6 +315,50 @@ export const APPEARANCES: AppearanceModeDefinition[] = [
       chipActive: "#D81B60",
       chipActiveInk: "#000000",
     },
+  },  {
+    id: "yord",
+    name: "YORD",
+    note: "Black studio canvas, dark cards, hot pink accent — the YORD look",
+    scheme: "dark",
+    paletteId: "yord",
+    lightPaletteId: "yord-light",
+    inkFromPalette: false,
+    bubble: {
+      bubbleRadius: 16,
+      tailRadius: 0,
+      padX: 11,
+      padY: 8,
+      padBottom: 10,
+      incomingColor: "#100f11",
+      outgoingColor: "#ec2555",
+      incomingText: "#ffffff",
+      /* White on #ec2555 is 4.2:1; the palette's on-accent ink is black. */
+      outgoingText: "#000000",
+      incomingLink: "#ec2555",
+      outgoingLink: "#000000",
+      incomingMeta: "#a4a3a6",
+      outgoingMeta: "#000000",
+      senderNameColor: "#ec2555",
+      chipColor: "#100f11",
+      chipText: "#c0b9bb",
+      wallColor: "#000000",
+      timestamp: "inline",
+    },
+    chrome: {
+      scheme: "dark",
+      listColor: "#000000",
+      listPressed: "#100f11",
+      unreadBadge: "#ec2555",
+      unreadBadgeText: "#000000",
+      composerColor: "#100f11",
+      composerRadius: 22,
+      sendColor: "#ec2555",
+      sendInk: "#000000",
+      chipColor: "#0b0b0b",
+      chipInk: "#a4a3a6",
+      chipActive: "#ec2555",
+      chipActiveInk: "#000000",
+    },
   },
 ];
 
@@ -422,6 +466,15 @@ export function appearanceById(id: string): AppearanceModeDefinition {
 /** An imitation mode pins its palette, so the palette picker is out of play. */
 export function appearanceOverridesPalette(id: AppearanceMode): boolean {
   return !appearanceById(id).inkFromPalette;
+}
+
+/**
+ * Whether the look owns its whole background, including ignoring a user
+ * wallpaper image: YORD's black (or derived light) canvas is the scene, as on
+ * yordstudio.com. Other looks keep the user's wallpaper choice.
+ */
+export function appearanceOwnsBackground(id: AppearanceMode): boolean {
+  return id === "yord";
 }
 
 /** The palette the mode paints: pinned for imitations, the user's for ppipac. */

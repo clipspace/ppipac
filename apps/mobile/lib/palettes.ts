@@ -40,6 +40,7 @@ import {
   type CustomPaletteChoice,
   type UserPaletteId,
 } from "./palette-custom";
+import { YORD_DARK, YORD_LIGHT, yordPaletteColors } from "./yord";
 
 export type { UserPaletteId };
 
@@ -49,7 +50,9 @@ export type ModePaletteId =
   | "whatsapp-night"
   | "beeper"
   | "instagram-day"
-  | "instagram-night";
+  | "instagram-night"
+  | "yord"
+  | "yord-light";
 
 export type PaletteId = UserPaletteId | ModePaletteId | typeof CUSTOM_PALETTE_ID;
 
@@ -101,6 +104,40 @@ export interface PaletteColors {
   sheen: string;
   /** Accent wash, stronger step (the "mine" reaction chip). */
   highlightStrong: string;
+  /*
+   * yotim YORD tokens ppipac's original roles do not cover: the dock shell
+   * material, accent hover/tint steps and the raw warning/error/shape steps.
+   * Optional so every existing palette keeps its exact object shape.
+   */
+  accentHover?: string;
+  accentTint6?: string;
+  accentTint10?: string;
+  accentTint15?: string;
+  accentTint90?: string;
+  shell?: string;
+  shell2?: string;
+  shell3?: string;
+  shellLine?: string;
+  shellText?: string;
+  shellStrong?: string;
+  onSolid?: string;
+  backdrop?: string;
+  fill?: string;
+  lineSoft?: string;
+  stroke?: string;
+  ink2?: string;
+  faint?: string;
+  shimmer?: string;
+  warn?: string;
+  warnText?: string;
+  warnBg?: string;
+  warnBorder?: string;
+  bad?: string;
+  badBg?: string;
+  badBorder?: string;
+  okSolid?: string;
+  badSolid?: string;
+  pressOverlay?: string;
 }
 
 export interface Palette {
@@ -576,6 +613,27 @@ export const PALETTES: Palette[] = [
       sheen: "#FFFFFF8C",
       highlightStrong: "#D81B6066",
     },
+  },
+  /**
+   * YORD look (Settings → Appearance), ported from yotim's `yordDark` /
+   * `yordLight`. Mode-only: YORD pins both schemes so its black canvas and hot
+   * pink stay exact and the user's ppipac palette is untouched.
+   */
+  {
+    id: "yord",
+    name: "YORD",
+    note: "Black canvas, dark cards, hot pink accent — the YORD studio theme",
+    scheme: "dark",
+    modeOnly: true,
+    colors: yordPaletteColors(YORD_DARK),
+  },
+  {
+    id: "yord-light",
+    name: "YORD Light",
+    note: "Derived light YORD palette, same pink accent and black dock",
+    scheme: "light",
+    modeOnly: true,
+    colors: yordPaletteColors(YORD_LIGHT),
   },
 ];
 

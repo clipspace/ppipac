@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1024 1024" role="img" aria-labelledby="title">
+<title id="title">ppipac logo — glow snap</title>
+<desc>The two lenses and the bridge fly in from the sides and snap together with a tiny spring overshoot and a soft glow pulse.</desc>
+<style>
+
+.tile { animation: fadeIn .5s ease-out both; }
+.piece { animation-duration: .95s; animation-timing-function: cubic-bezier(.4,0,.6,1); animation-fill-mode: both; }
+.pl { animation-name: snapLeft; animation-delay: .05s; }
+.pr { animation-name: snapRight; animation-delay: .2s; }
+.pb { animation-name: snapDown; animation-delay: .36s; animation-duration: .82s; }
+.glow { opacity: 0; animation: glowPulse 1.05s cubic-bezier(.3,.1,.3,1) 1.02s both; }
+@keyframes snapLeft {
+  0% { opacity: 0; transform: translate(-96px, 13px); animation-timing-function: cubic-bezier(.16,.84,.28,1); }
+  10% { opacity: 1; }
+  58% { transform: translate(4.8px, -2.2px); animation-timing-function: cubic-bezier(.4,0,.6,1); }
+  76% { transform: translate(-1.9px, .9px); animation-timing-function: cubic-bezier(.4,0,.6,1); }
+  90% { transform: translate(.7px, -.35px); animation-timing-function: cubic-bezier(.4,0,.6,1); }
+  100% { opacity: 1; transform: translate(0,0); }
+}
+@keyframes snapRight {
+  0% { opacity: 0; transform: translate(96px, 13px); animation-timing-function: cubic-bezier(.16,.84,.28,1); }
+  10% { opacity: 1; }
+  58% { transform: translate(-4.8px, -2.2px); animation-timing-function: cubic-bezier(.4,0,.6,1); }
+  76% { transform: translate(1.9px, .9px); animation-timing-function: cubic-bezier(.4,0,.6,1); }
+  90% { transform: translate(-.7px, -.35px); animation-timing-function: cubic-bezier(.4,0,.6,1); }
+  100% { opacity: 1; transform: translate(0,0); }
+}
+@keyframes snapDown {
+  0% { opacity: 0; transform: translate(0, 56px); animation-timing-function: cubic-bezier(.16,.84,.28,1); }
+  10% { opacity: 1; }
+  60% { transform: translate(0, -3.6px); animation-timing-function: cubic-bezier(.4,0,.6,1); }
+  78% { transform: translate(0, 1.4px); animation-timing-function: cubic-bezier(.4,0,.6,1); }
+  100% { opacity: 1; transform: translate(0,0); }
+}
+@keyframes glowPulse { 0% { opacity: 0; } 28% { opacity: .9; } 100% { opacity: 0; } }
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .tile, .piece { animation: none !important; opacity: 1 !important; transform: none !important; }
+  .glow { animation: none !important; opacity: 0 !important; }
+}
+
+</style>
+<defs><filter id="softGlow" x="-70%" y="-70%" width="240%" height="240%"><feGaussianBlur stdDeviation="3.2"/></filter></defs>
+<rect class="tile" width="1024" height="1024" rx="220" fill="#131F1A"/>
+<g transform="translate(128,90) scale(12)">
+<g class="glow" filter="url(#softGlow)">
+  <path d="M7 55V25 A9 9 0 0 1 25 25 A9 9 0 0 1 7 25 A9 9 0 0 1 25 25" fill="none" stroke="#D9A441" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M39 25 A9 9 0 0 1 57 25 A9 9 0 0 1 39 25 V55" fill="none" stroke="#D9A441" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M25 25 A4 4 0 0 1 29 21 H35 A4 4 0 0 1 39 25 A4 4 0 0 1 35 29 H29 A4 4 0 0 1 25 25Z" fill="none" stroke="#F2EDE0" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g class="piece pl"><path d="M7 55V25 A9 9 0 0 1 25 25 A9 9 0 0 1 7 25 A9 9 0 0 1 25 25" fill="none" stroke="#D9A441" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/></g>
+<g class="piece pr"><path d="M39 25 A9 9 0 0 1 57 25 A9 9 0 0 1 39 25 V55" fill="none" stroke="#D9A441" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/></g>
+<g class="piece pb"><path d="M25 25 A4 4 0 0 1 29 21 H35 A4 4 0 0 1 39 25 A4 4 0 0 1 35 29 H29 A4 4 0 0 1 25 25Z" fill="none" stroke="#F2EDE0" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/></g>
+</g>
+</svg>

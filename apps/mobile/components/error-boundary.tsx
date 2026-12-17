@@ -1,12 +1,18 @@
-import { Component, useEffect, type ErrorInfo, type ReactNode } from "react";
+import {
+  Component,
+  useEffect,
+  useRef,
+  type ErrorInfo,
+  type ReactNode,
+} from "react";
 import { AppState, StyleSheet, View } from "react-native";
-import { useRouter } from "expo-router";
+import { usePathname, useRouter } from "expo-router";
 
 import { BootScreen } from "@/components/boot-screen";
 import { AppText } from "@/components/ui/app-text";
 import { Button } from "@/components/ui/button";
 import { Screen } from "@/components/ui/screen";
-import { redirectMessage } from "@/lib/auth-route";
+import { redirectAlreadyAt, redirectMessage } from "@/lib/auth-route";
 import { reloadBundle } from "@/lib/palettes";
 import { colors, space } from "@/lib/theme";
 
@@ -77,9 +83,15 @@ export class AppErrorBoundary extends Component<
  */
 export function AuthRedirect({ href }: { href: string }) {
   const router = useRouter();
+  const pathname = usePathname();
+  const pathnameRef = useRef(pathname);
+  pathnameRef.current = pathname;
 
   useEffect(() => {
     const go = () => {
+      // The system biometric prompt returns focus with AppState "active"; if
+      // the redirect already landed, re-issuing it would churn the route.
+      if (redirectAlreadyAt(pathnameRef.current, href)) return;
       try {
         router.replace(href);
       } catch {

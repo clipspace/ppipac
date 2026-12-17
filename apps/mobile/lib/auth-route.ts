@@ -76,3 +76,28 @@ export function redirectMessage(href: string): string {
   if (href.includes(SETUP_PATH)) return "Choosing a server…";
   return "Opening the workspace…";
 }
+
+const GROUP_SEGMENT = /^\([^)]+\)$/;
+
+/** Path without route-group segments, query or hash, for destination checks. */
+function routeKey(value: string): string {
+  const clean = value.split("?")[0]?.split("#")[0] ?? "";
+  const parts = clean
+    .split("/")
+    .filter((part) => part.length > 0 && !GROUP_SEGMENT.test(part));
+  return `/${parts.join("/")}`;
+}
+
+/**
+ * Whether `pathname` is already the redirect target.
+ *
+ * The entry screen (`/`) and the app group index (`/(app)`) share `/` once
+ * group segments are stripped, so they are never treated as a match; skipping
+ * the replace there would strand `app/index.tsx` on its redirect fallback.
+ */
+export function redirectAlreadyAt(pathname: string, href: string): boolean {
+  if (!pathname) return false;
+  const target = routeKey(href);
+  if (target === "/") return false;
+  return routeKey(pathname) === target;
+}

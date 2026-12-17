@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1024 1024" role="img" aria-labelledby="title">
+<title id="title">ppipac logo — sweep</title>
+<desc>The icon assembles with a clean stroke draw, then a soft cream shine sweeps diagonally across the rounded racing-green tile.</desc>
+<style>
+
+.tile { transform-origin: 512px 512px; animation: tileIn .6s cubic-bezier(.16,1,.3,1) both; }
+.draw { stroke-dasharray: 100 200; stroke-dashoffset: 101; }
+.l { animation: draw .85s cubic-bezier(.6,0,.3,1) .25s both; }
+.r { animation: draw .85s cubic-bezier(.6,0,.3,1) .55s both; }
+.b { animation: draw .45s cubic-bezier(.2,.8,.3,1) 1.2s both; }
+@keyframes tileIn { 0% { opacity: 0; transform: scale(.9); } 100% { opacity: 1; transform: scale(1); } }
+@keyframes draw { to { stroke-dashoffset: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .draw { animation: none !important; stroke-dasharray: none !important; stroke-dashoffset: 0 !important; }
+  .tile { animation: none !important; opacity: 1 !important; transform: none !important; }
+  .shine-wrap { display: none; }
+}
+
+</style>
+<defs>
+  <clipPath id="tileClip"><rect width="1024" height="1024" rx="220"/></clipPath>
+  <linearGradient id="shineGrad" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#F2EDE0" stop-opacity="0"/>
+    <stop offset="0.5" stop-color="#F2EDE0" stop-opacity="0.27"/>
+    <stop offset="1" stop-color="#F2EDE0" stop-opacity="0"/>
+  </linearGradient>
+</defs>
+<rect class="tile" width="1024" height="1024" rx="220" fill="#131F1A"/>
+<g class="shine-wrap" clip-path="url(#tileClip)">
+  <g transform="translate(-620 0)">
+    <animateTransform attributeName="transform" type="translate" values="-620 0;2260 0" dur="1.05s" begin="1.48s" calcMode="spline" keyTimes="0;1" keySplines=".32 .08 .3 1" fill="freeze"/>
+    <rect x="-160" y="-100" width="260" height="1300" fill="url(#shineGrad)" transform="skewX(-22)"/>
+  </g>
+</g>
+<g transform="translate(128,90) scale(12)">
+<path class="draw l" d="M7 55V25 A9 9 0 0 1 25 25 A9 9 0 0 1 7 25 A9 9 0 0 1 25 25" fill="none" stroke="#D9A441" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pathLength="100"/>
+<path class="draw r" d="M39 25 A9 9 0 0 1 57 25 A9 9 0 0 1 39 25 V55" fill="none" stroke="#D9A441" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pathLength="100"/>
+<path class="draw b" d="M25 25 A4 4 0 0 1 29 21 H35 A4 4 0 0 1 39 25 A4 4 0 0 1 35 29 H29 A4 4 0 0 1 25 25Z" fill="none" stroke="#F2EDE0" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" pathLength="100"/>
+</g>
+</svg>

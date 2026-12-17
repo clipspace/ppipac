@@ -57,7 +57,7 @@ const SCHEME_OPTIONS: Array<{ value: SchemePreference; label: string }> = [
  *    most people came for, and because the named swatch list that used to sit
  *    at the bottom is exactly what let ppipac look like Instagram.
  * 2. the light/dark preference — it applies to every look.
- * 3. the mode gallery — the four looks, each with its own live miniature.
+ * 3. the look gallery — every look, each with its own live miniature.
  * 4. the first-run picker, still reachable, as a look back.
  *
  * The palette row is disabled while an imitation mode owns the paint: those
@@ -161,7 +161,8 @@ export function AppearanceSection() {
 
       <View style={styles.block}>
         <AppText variant="micro" color={colors.moss}>
-          Each mode approximates another app's wall, bubbles and shapes.
+          Each look brings its own palette, wall, bubbles and shapes; YORD is
+          the studio theme from yotim.
         </AppText>
         <View
           style={styles.gallery}

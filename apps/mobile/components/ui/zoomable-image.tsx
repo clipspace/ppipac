@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
   type ComponentProps,
@@ -27,6 +28,7 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 
+import { afterGesture } from "@/lib/close-guard";
 import { motion } from "@/lib/motion";
 import {
   clampScale,
@@ -93,9 +95,15 @@ export interface ZoomableImageProps {
  *
  * All of it runs on the UI thread: scale and both translations are shared
  * values written from gesture worklets, and the only React renders are the ones
- * that change behaviour (crossing 1×, which enables dragging and re-routes
- * taps). The math lives in `lib/zoom.ts`, so the limits are tested without a
- * device and the worklets cannot drift from the tests.
+ * that change behaviour (crossing 1×, which re-routes taps). The math lives in
+ * `lib/zoom.ts`, so the limits are tested without a device and the worklets
+ * cannot drift from the tests.
+ *
+ * The gesture objects are created once and never replaced while the detector
+ * stays mounted: RNGH 3.4 crashes when a live handler's gesture is swapped out
+ * from its own end/finalize callback. Latest layout and callbacks therefore
+ * travel through shared values and refs, and every JS hand-off is deferred one
+ * turn with `afterGesture`.
  *
  * The box this fills is the photo's frame: pass the photo's aspect through
  * `imageSize` and the pan clamp can tell a letterboxed edge from a real one.
@@ -127,7 +135,6 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
       width: 0,
       height: 0,
     });
-    const [zoomed, setZoomed] = useState(false);
 
     const scale = useSharedValue(1);
     const translateX = useSharedValue(0);
@@ -137,9 +144,11 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
     const startScale = useSharedValue(1);
     const startX = useSharedValue(0);
     const startY = useSharedValue(0);
-    // Fingers currently on the photo, written from the pinch touch callbacks.
-    // A pinch frame is only applied at two or more; see `pinchHasTwoPointers`.
-    const touchCount = useSharedValue(0);
+    // Layout and motion settings mirrored for the UI-thread worklets, so the
+    // gesture objects never have to be rebuilt when React state changes.
+    const containerSV = useSharedValue<Size>({ width: 0, height: 0 });
+    const contentSV = useSharedValue<Size>({ width: 0, height: 0 });
+    const reducedSV = useSharedValue(reduced);
 
     const imageWidth = imageSize?.width ?? 0;
     const imageHeight = imageSize?.height ?? 0;
@@ -147,6 +156,39 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
       imageWidth > 0 && imageHeight > 0
         ? { width: imageWidth, height: imageHeight }
         : container;
+
+    // Latest callbacks, read on the JS thread after the gesture has finalized.
+    const onTapRef = useRef(onTap);
+    const onZoomedTapRef = useRef(onZoomedTap);
+    const onZoomChangeRef = useRef(onZoomChange);
+    const onPinchEndRef = useRef(onPinchEnd);
+    onTapRef.current = onTap;
+    onZoomedTapRef.current = onZoomedTap;
+    onZoomChangeRef.current = onZoomChange;
+    onPinchEndRef.current = onPinchEnd;
+
+    const aliveRef = useRef(true);
+    useEffect(() => {
+      aliveRef.current = true;
+      return () => {
+        aliveRef.current = false;
+      };
+    }, []);
+
+    useEffect(() => {
+      containerSV.value = { width: container.width, height: container.height };
+      contentSV.value = { width: content.width, height: content.height };
+      reducedSV.value = reduced;
+    }, [
+      container.width,
+      container.height,
+      content.width,
+      content.height,
+      reduced,
+      containerSV,
+      contentSV,
+      reducedSV,
+    ]);
 
     const handleLayout = useCallback((event: LayoutChangeEvent) => {
       const { width, height } = event.nativeEvent.layout;
@@ -157,23 +199,27 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
       );
     }, []);
 
-    /** Tell React (and the caller) that the photo crossed the 1× boundary. */
-    const reportZoom = useCallback(
-      (next: boolean) => {
-        setZoomed((current) => (current === next ? current : next));
-        onZoomChange?.(next);
-      },
-      [onZoomChange],
-    );
+    /** Tell the caller that the photo crossed the 1× boundary. */
+    const reportZoom = useCallback((next: boolean) => {
+      afterGesture(() => {
+        if (aliveRef.current) onZoomChangeRef.current?.(next);
+      });
+    }, []);
 
     /** A tap: one callback, so the worklet captures a single host function. */
-    const handleTap = useCallback(
-      (atZoom: boolean) => {
-        if (atZoom) (onZoomedTap ?? onTap)?.();
-        else onTap?.();
-      },
-      [onTap, onZoomedTap],
-    );
+    const handleTap = useCallback((atZoom: boolean) => {
+      afterGesture(() => {
+        if (!aliveRef.current) return;
+        if (atZoom) (onZoomedTapRef.current ?? onTapRef.current)?.();
+        else onTapRef.current?.();
+      });
+    }, []);
+
+    const notifyPinchEnd = useCallback(() => {
+      afterGesture(() => {
+        if (aliveRef.current) onPinchEndRef.current?.();
+      });
+    }, []);
 
     /**
      * Move to a target scale/translation. A worklet, because double tap and the
@@ -182,7 +228,7 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
     const settle = useCallback(
       (targetScale: number, target: Point) => {
         "worklet";
-        if (reduced) {
+        if (reducedSV.value) {
           scale.value = targetScale;
           translateX.value = target.x;
           translateY.value = target.y;
@@ -194,7 +240,7 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
         }
         runOnJS(reportZoom)(isZoomed(targetScale));
       },
-      [reduced, reportZoom, scale, translateX, translateY],
+      [reducedSV, reportZoom, scale, translateX, translateY],
     );
 
     const reset = useCallback(
@@ -203,7 +249,7 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
           // Already whole: do not wake the parent on a fresh mount.
           return;
         }
-        if (animated && !reduced) {
+        if (animated && !reducedSV.value) {
           const timing = {
             duration: motion.duration.quick,
             easing: motion.easing.out,
@@ -218,7 +264,7 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
         }
         reportZoom(false);
       },
-      [reduced, reportZoom, scale, translateX, translateY],
+      [reducedSV, reportZoom, scale, translateX, translateY],
     );
 
     useImperativeHandle(ref, () => ({ reset: () => reset(false) }), [reset]);
@@ -298,123 +344,128 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
     );
 
     /*
-     * Gestures are rebuilt on render, like `ui/sheet.tsx` does. That happens
-     * only when behaviour changes (layout, crossing 1×), never per frame — the
-     * frames themselves never touch React.
+     * One stable gesture set for the lifetime of the detector (rebuilt only if
+     * the pinch fallback toggles). React state, layout and prop callbacks all
+     * live in shared values/refs, so a render can never replace a handler that
+     * is still finalizing its gesture.
      */
-    const doubleTap = Gesture.Tap()
-      .numberOfTaps(2)
-      .maxDelay(260)
-      .onEnd((event, success) => {
-        "worklet";
-        if (!success) return;
-        const target = doubleTapTarget(
-          scale.value,
-          { x: translateX.value, y: translateY.value },
-          { x: event.x, y: event.y },
-          container,
-          content,
-        );
-        settle(target.scale, target.translate);
-      });
+    const gesture = useMemo(() => {
+      const doubleTap = Gesture.Tap()
+        .numberOfTaps(2)
+        .maxDelay(260)
+        .onEnd((event, success) => {
+          "worklet";
+          if (!success) return;
+          const target = doubleTapTarget(
+            scale.value,
+            { x: translateX.value, y: translateY.value },
+            { x: event.x, y: event.y },
+            containerSV.value,
+            contentSV.value,
+          );
+          settle(target.scale, target.translate);
+        });
 
-    const singleTap = Gesture.Tap()
-      .onEnd((_event, success) => {
-        "worklet";
-        if (!success) return;
-        runOnJS(handleTap)(isZoomed(scale.value));
-      });
+      const singleTap = Gesture.Tap()
+        .onEnd((_event, success) => {
+          "worklet";
+          if (!success) return;
+          runOnJS(handleTap)(isZoomed(scale.value));
+        });
 
-    // Dragging only exists while zoomed. At 1× the gesture is disabled outright,
-    // so a swipe on the photo reaches the viewer and a tap still closes it.
-    const drag = Gesture.Pan()
-      .enabled(zoomed)
-      .maxPointers(1)
-      .onStart(() => {
-        "worklet";
-        startX.value = translateX.value;
-        startY.value = translateY.value;
-      })
-      .onUpdate((event) => {
-        "worklet";
-        const next = panTarget(
-          { x: startX.value, y: startY.value },
-          { x: event.translationX, y: event.translationY },
-          scale.value,
-          container,
-          content,
-        );
-        translateX.value = next.x;
-        translateY.value = next.y;
-      });
+      // At 1× a drag is ignored in the worklets, so the photo lets the viewer
+      // and the tap gesture keep their touches while the handler stays mounted.
+      const drag = Gesture.Pan()
+        .maxPointers(1)
+        .onStart(() => {
+          "worklet";
+          if (!isZoomed(scale.value)) return;
+          startX.value = translateX.value;
+          startY.value = translateY.value;
+        })
+        .onUpdate((event) => {
+          "worklet";
+          if (!isZoomed(scale.value)) return;
+          const next = panTarget(
+            { x: startX.value, y: startY.value },
+            { x: event.translationX, y: event.translationY },
+            scale.value,
+            containerSV.value,
+            contentSV.value,
+          );
+          translateX.value = next.x;
+          translateY.value = next.y;
+        });
 
-    const pinch = Gesture.Pinch()
-      .onStart(() => {
-        "worklet";
-        // A fresh pinch always starts from where the photo is on screen.
-        startScale.value = scale.value;
-        startX.value = translateX.value;
-        startY.value = translateY.value;
-      })
-      .onUpdate((event) => {
-        "worklet";
-        // One finger left: RNGH can still deliver frames with a stale origin
-        // and a jumping focal point. Keep the last committed transform.
-        if (!pinchHasTwoPointers(touchCount.value)) return;
-        const target = pinchTarget(
-          startScale.value,
-          event.scale,
-          { x: startX.value, y: startY.value },
-          { x: event.focalX, y: event.focalY },
-          container,
-          content,
-        );
-        scale.value = target.scale;
-        translateX.value = target.translate.x;
-        translateY.value = target.translate.y;
-      })
-      .onTouchesDown((event) => {
-        "worklet";
-        touchCount.value = event.numberOfTouches;
-        if (pointers) pointers.value = event.numberOfTouches;
-      })
-      .onTouchesUp((event) => {
-        "worklet";
-        touchCount.value = event.numberOfTouches;
-        if (pointers) pointers.value = event.numberOfTouches;
-        // No `state.end()` here: ending on every finger-up (a one-finger tap
-        // included) tears the handler down while RNGH may still own it, which
-        // is the crash this viewer kept hitting. The count guard above is the
-        // bound instead, and `onFinalize` still re-bases the origin.
-      })
-      .onTouchesCancelled(() => {
-        "worklet";
-        touchCount.value = 0;
-        if (pointers) pointers.value = 0;
-      })
-      .onEnd(() => {
-        "worklet";
-        // Crossing back under 2× means the next drag belongs to the viewer.
-        runOnJS(reportZoom)(isZoomed(scale.value));
-      })
-      .onFinalize(() => {
-        "worklet";
-        // A forced end can skip `onStart`: start the next pinch from where the
-        // photo actually is, never from a stale origin.
-        startScale.value = scale.value;
-        startX.value = translateX.value;
-        startY.value = translateY.value;
-        touchCount.value = 0;
-        if (pointers) pointers.value = 0;
-        if (onPinchEnd) runOnJS(onPinchEnd)();
-      });
+      const pinch = Gesture.Pinch()
+        .onStart((event) => {
+          "worklet";
+          // A fresh pinch always starts from where the photo is on screen.
+          startScale.value = scale.value;
+          startX.value = translateX.value;
+          startY.value = translateY.value;
+          if (pointers) pointers.value = Math.max(event.numberOfPointers, 2);
+        })
+        .onUpdate((event) => {
+          "worklet";
+          // Pinch is active: keep the close guards deferring until finalize,
+          // even if one finger has already lifted.
+          if (pointers) pointers.value = Math.max(event.numberOfPointers, 2);
+          // One finger left: RNGH can still deliver frames with a stale origin
+          // and a jumping focal point. Keep the last committed transform.
+          if (!pinchHasTwoPointers(event.numberOfPointers)) return;
+          const target = pinchTarget(
+            startScale.value,
+            event.scale,
+            { x: startX.value, y: startY.value },
+            { x: event.focalX, y: event.focalY },
+            containerSV.value,
+            contentSV.value,
+          );
+          scale.value = target.scale;
+          translateX.value = target.translate.x;
+          translateY.value = target.translate.y;
+        })
+        .onEnd(() => {
+          "worklet";
+          // Crossing back under 2× means the next drag belongs to the viewer.
+          runOnJS(reportZoom)(isZoomed(scale.value));
+        })
+        .onFinalize(() => {
+          "worklet";
+          // A forced end can skip `onStart`: start the next pinch from where the
+          // photo actually is, never from a stale origin.
+          startScale.value = scale.value;
+          startX.value = translateX.value;
+          startY.value = translateY.value;
+          if (pointers) pointers.value = 0;
+          // Always deliver the end on JS, but one turn later: the native handler
+          // must finish finalizing before a viewer navigates or unmounts it.
+          runOnJS(notifyPinchEnd)();
+        });
 
-    const taps = Gesture.Exclusive(doubleTap, singleTap);
-    // Pinch off is a real fallback, not a dead toggle: the gesture is not
-    // mounted, so a native pinch crash cannot happen, and double-tap still zooms.
-    const gesture = pinchEnabled
-      ? Gesture.Simultaneous(pinch, drag, taps)
-      : Gesture.Simultaneous(drag, taps);
+      const taps = Gesture.Exclusive(doubleTap, singleTap);
+      // Pinch off is a real fallback, not a dead toggle: the gesture is not
+      // mounted, so a native pinch crash cannot happen, and double-tap still zooms.
+      return pinchEnabled
+        ? Gesture.Simultaneous(pinch, drag, taps)
+        : Gesture.Simultaneous(drag, taps);
+    }, [
+      pinchEnabled,
+      scale,
+      translateX,
+      translateY,
+      startScale,
+      startX,
+      startY,
+      containerSV,
+      contentSV,
+      pointers,
+      settle,
+      reportZoom,
+      handleTap,
+      notifyPinchEnd,
+    ]);
 
     return (
       <GestureDetector gesture={gesture}>
