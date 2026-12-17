@@ -16,6 +16,12 @@ export const BOOT_DEADLINE_MS = 4_000;
 /** How long restore() may sit on the server or the device keystore. */
 export const RESTORE_DEADLINE_MS = 10_000;
 
+/** How long the OS biometric prompt may hold the quick-unlock read. */
+export const BIO_PROMPT_TIMEOUT_MS = 20_000;
+
+/** Copy painted by the root window while boot is still pending. */
+export const BOOT_FALLBACK_TEXT = "Opening the workspace…";
+
 export interface BootSignals {
   cacheReady: boolean;
   fontsLoaded: boolean;
@@ -48,6 +54,24 @@ export function resolveBoot(signals: BootSignals): BootDecision {
   return { ready: false };
 }
 
+export interface BootSurface extends BootDecision {
+  /** What the root layout paints while `ready` is false; never empty. */
+  fallback: string | null;
+}
+
+/**
+ * Boot decision plus the fallback copy for the native window. The root layout
+ * used to return null while boot was pending; on an Activity re-creation the
+ * one-shot splash was already spent, so null left a bare window until fonts
+ * and cache settled.
+ */
+export function resolveBootSurface(signals: BootSignals): BootSurface {
+  const decision = resolveBoot(signals);
+  return decision.ready
+    ? { ready: true, fallback: null }
+    : { ready: false, fallback: BOOT_FALLBACK_TEXT };
+}
+
 export type SettleResult = "done" | "timeout";
 
 /**
@@ -69,6 +93,33 @@ export async function settleWithin(
         () => "done" as const,
         () => "done" as const,
       ),
+      deadline,
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export type TimedResult<T> =
+  | { status: "done"; value: T }
+  | { status: "timeout" };
+
+/**
+ * Like `settleWithin`, but carries the value and lets a rejection propagate.
+ * Used where a native prompt can park a promise forever and the caller needs
+ * to clean up its busy state and any key that arrives late.
+ */
+export async function resultWithin<T>(
+  work: Promise<T>,
+  ms: number,
+): Promise<TimedResult<T>> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<TimedResult<T>>((resolve) => {
+    timer = setTimeout(() => resolve({ status: "timeout" }), ms);
+  });
+  try {
+    return await Promise.race([
+      work.then((value) => ({ status: "done" as const, value })),
       deadline,
     ]);
   } finally {

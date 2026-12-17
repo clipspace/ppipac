@@ -1,11 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  BIO_PROMPT_TIMEOUT_MS,
   BOOT_DEADLINE_MS,
+  BOOT_FALLBACK_TEXT,
   RESTORE_DEADLINE_MS,
   advanceEpoch,
   epochIsCurrent,
   resolveBoot,
+  resolveBootSurface,
+  resultWithin,
   settleWithin,
   shouldRetryRestoreOnActive,
 } from "./startup";
@@ -52,6 +56,58 @@ describe("boot deadline", () => {
     expect(BOOT_DEADLINE_MS).toBeLessThanOrEqual(5_000);
     expect(RESTORE_DEADLINE_MS).toBeGreaterThan(0);
     expect(RESTORE_DEADLINE_MS).toBeLessThanOrEqual(15_000);
+    expect(BIO_PROMPT_TIMEOUT_MS).toBeGreaterThanOrEqual(15_000);
+    expect(BIO_PROMPT_TIMEOUT_MS).toBeLessThanOrEqual(30_000);
+  });
+});
+
+describe("boot fallback", () => {
+  const cold = {
+    cacheReady: false,
+    fontsLoaded: false,
+    fontError: false,
+    timedOut: false,
+  };
+
+  it("always carries non-empty copy while boot is pending", () => {
+    expect(resolveBootSurface(cold)).toEqual({
+      ready: false,
+      fallback: BOOT_FALLBACK_TEXT,
+    });
+    expect(BOOT_FALLBACK_TEXT.length).toBeGreaterThan(0);
+  });
+
+  it("drops the fallback once the app tree can paint", () => {
+    expect(
+      resolveBootSurface({ ...cold, cacheReady: true, fontsLoaded: true }),
+    ).toEqual({ ready: true, fallback: null });
+    expect(resolveBootSurface({ ...cold, timedOut: true })).toEqual({
+      ready: true,
+      fallback: null,
+    });
+  });
+});
+
+describe("resultWithin", () => {
+  it("returns the value when the work finishes in time", async () => {
+    await expect(resultWithin(Promise.resolve(42), 10_000)).resolves.toEqual({
+      status: "done",
+      value: 42,
+    });
+  });
+
+  it("propagates a rejection", async () => {
+    await expect(
+      resultWithin(Promise.reject(new Error("boop")), 10_000),
+    ).rejects.toThrow("boop");
+  });
+
+  it("reports a timeout when a native prompt never settles", async () => {
+    vi.useFakeTimers();
+    const never = new Promise<string>(() => {});
+    const pending = resultWithin(never, 20_000);
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(pending).resolves.toEqual({ status: "timeout" });
   });
 });
 

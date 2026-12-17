@@ -74,9 +74,11 @@ import {
   type StoredSession,
 } from "./settings";
 import {
+  BIO_PROMPT_TIMEOUT_MS,
   RESTORE_DEADLINE_MS,
   advanceEpoch,
   epochIsCurrent,
+  resultWithin,
   settleWithin,
 } from "./startup";
 
@@ -721,8 +723,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         throw new Error("Sign in first.");
       }
       try {
-        const dek = await openQuickBio(session.user.username, session.vault);
-        await unlockWithCachedDek(dek);
+        const prompt = openQuickBio(session.user.username, session.vault);
+        const outcome = await resultWithin(prompt, BIO_PROMPT_TIMEOUT_MS);
+        if (outcome.status === "timeout") {
+          // The native prompt may still settle later; never keep its key.
+          void prompt.then(
+            (late) => zeroize(late),
+            () => undefined,
+          );
+          throw new QuickUnlockError(
+            "timeout",
+            "Device unlock timed out. Tap the fingerprint to try again.",
+          );
+        }
+        await unlockWithCachedDek(outcome.value);
       } finally {
         await refreshQuickUnlock();
       }

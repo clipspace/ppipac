@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AppState, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -40,7 +40,11 @@ import {
 } from "@/lib/query";
 import { RealtimeProvider } from "@/lib/realtime";
 import { ShareIntentRoot } from "@/lib/share-intent-native";
-import { BOOT_DEADLINE_MS, resolveBoot } from "@/lib/startup";
+import {
+  BOOT_DEADLINE_MS,
+  BOOT_FALLBACK_TEXT,
+  resolveBootSurface,
+} from "@/lib/startup";
 import { installCrashHandler } from "@/lib/crash-report";
 import { colors, scheme } from "@/lib/theme";
 
@@ -55,6 +59,46 @@ try {
 } catch {
   // Banners stay on the platform default.
 }
+
+function BootFallback({ message }: { message: string }) {
+  // Deliberately plain View/Text: no providers, fonts, or Reanimated have
+  // mounted yet when the root layout is still waiting on boot.
+  return (
+    <>
+      <StatusBar style={scheme === "light" ? "dark" : "light"} />
+      <View style={bootStyles.wrap}>
+        <View>
+          <Text style={bootStyles.wordmark}>ppipac</Text>
+          <Text style={bootStyles.message}>{message}</Text>
+        </View>
+      </View>
+    </>
+  );
+}
+
+const bootStyles = StyleSheet.create({
+  wrap: {
+    flex: 1,
+    backgroundColor: colors.wall,
+    paddingHorizontal: 24,
+    paddingTop: 64,
+    paddingBottom: 32,
+    justifyContent: "space-between",
+  },
+  wordmark: {
+    color: colors.ink,
+    fontSize: 34,
+    lineHeight: 36,
+    fontWeight: "600",
+    letterSpacing: -1.5,
+  },
+  message: {
+    color: colors.moss,
+    fontSize: 15,
+    lineHeight: 21,
+    marginTop: 14,
+  },
+});
 
 export default function RootLayout() {
   const [cacheReady, setCacheReady] = useState(false);
@@ -93,7 +137,7 @@ export default function RootLayout() {
     return () => clearTimeout(timer);
   }, []);
 
-  const boot = resolveBoot({
+  const boot = resolveBootSurface({
     cacheReady,
     fontsLoaded,
     fontError: Boolean(fontError),
@@ -103,18 +147,14 @@ export default function RootLayout() {
   useEffect(() => {
     if (!boot.ready) return;
     void SplashScreen.hideAsync().catch(() => {});
-    // A re-created Activity can put the splash back; hiding it only at boot
-    // would leave the app sitting on the splash after a long pause.
-    const subscription = AppState.addEventListener("change", (next) => {
-      if (next === "active") void SplashScreen.hideAsync().catch(() => {});
-    });
-    return () => subscription.remove();
   }, [boot.ready]);
 
-  // Never an endless null: after the deadline the tree renders, unloaded font
-  // families fall back to the platform default on their own, and a cache that
-  // hydrates later is still applied.
-  if (!boot.ready) return null;
+  // Paint the wordmark while boot is pending. The splash is one-shot per
+  // process, so an Activity re-creation (or an OTA reload in the same process)
+  // would otherwise leave the window bare until fonts and cache settle.
+  if (!boot.ready) {
+    return <BootFallback message={boot.fallback ?? BOOT_FALLBACK_TEXT} />;
+  }
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>

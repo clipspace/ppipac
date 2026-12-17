@@ -27,7 +27,9 @@ export default function UnlockScreen() {
   const dialog = useDialog();
   const { offline } = useOffline();
   const [secret, setSecret] = useState("");
-  const [mode, setMode] = useState<Mode>("vault");
+  const [mode, setMode] = useState<Mode>(() =>
+    auth.quickUnlock?.pin || auth.quickUnlock?.bio ? "quick" : "vault",
+  );
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [bioBusy, setBioBusy] = useState(false);
@@ -50,19 +52,6 @@ export default function UnlockScreen() {
     if (quick?.pin || quick?.bio) setMode("quick");
     else if (mode === "quick") setMode("vault");
   }, [quick?.pin, quick?.bio, mode]);
-
-  // Ask the OS for the fingerprint as soon as the unlock screen is up. The
-  // prompt is deliberately one-shot: backing out must leave the PIN form
-  // usable instead of popping the sensor again on every render.
-  const autoPrompted = useRef(false);
-  useEffect(() => {
-    if (offline || autoPrompted.current || mode !== "quick" || !quick?.bio) return;
-    autoPrompted.current = true;
-    const timer = setTimeout(() => void unlockWithDevice(), 450);
-    return () => clearTimeout(timer);
-    // `unlockWithDevice` reads the latest auth state and is stable enough here.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, quick?.bio, offline]);
 
   const inQuickMode = mode === "quick" && quickReady;
   const secretLabel = inQuickMode
@@ -125,7 +114,9 @@ export default function UnlockScreen() {
         return;
       }
       setError(describeUnlockError(cause, true, usesPassword));
-      setHintVisible(true);
+      setHintVisible(
+        !(cause instanceof QuickUnlockError && cause.code === "timeout"),
+      );
     } finally {
       setBioBusy(false);
     }
@@ -148,6 +139,7 @@ export default function UnlockScreen() {
 
   return (
     <AuthShell
+      animate={false}
       title={
         inQuickMode
           ? quick?.bio
