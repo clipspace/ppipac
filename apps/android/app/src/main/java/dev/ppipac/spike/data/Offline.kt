@@ -52,6 +52,24 @@ fun classifyFailure(error: Throwable?): FailureKind {
 
 fun isNetworkFailure(error: Throwable?): Boolean = classifyFailure(error) == FailureKind.Network
 
+/**
+ * What to do with a vault key after asking the server to unlock the session,
+ * from `decideUnlockKey` in `lib/offline.ts`.
+ *
+ * - [Unlock]: the server accepted the key (or there was nothing to send).
+ * - [Keep]: the request never reached the server (no route, DNS, timeout). The
+ *   key is locally verified, so the device may use it now and confirm later.
+ * - [Zeroize]: the server answered and rejected the key (401/423) or gave any
+ *   other non-transport error. Key material must never be kept in that case.
+ */
+enum class UnlockKeyDecision { Unlock, Keep, Zeroize }
+
+fun decideUnlockKey(error: Throwable?): UnlockKeyDecision = when {
+    error == null -> UnlockKeyDecision.Unlock
+    isNetworkFailure(error) -> UnlockKeyDecision.Keep
+    else -> UnlockKeyDecision.Zeroize
+}
+
 sealed interface ConnectivityChange {
     data class Contact(val at: Long) : ConnectivityChange
     data class Failure(val at: Long, val error: Throwable?) : ConnectivityChange

@@ -6,8 +6,10 @@ import dev.ppipac.spike.data.ConnectivitySnapshot
 import dev.ppipac.spike.data.ConnectivityState
 import dev.ppipac.spike.data.FailureKind
 import dev.ppipac.spike.data.OfflineAction
+import dev.ppipac.spike.data.UnlockKeyDecision
 import dev.ppipac.spike.data.applyOutcome
 import dev.ppipac.spike.data.classifyFailure
+import dev.ppipac.spike.data.decideUnlockKey
 import dev.ppipac.spike.data.formatLastSync
 import dev.ppipac.spike.data.isNetworkFailure
 import dev.ppipac.spike.data.isOfflineNotice
@@ -71,6 +73,18 @@ class OfflineTest {
         assertEquals(empty, seedLastContact(empty, null))
         val live = ConnectivitySnapshot(lastContactAt = 9_000L)
         assertEquals(9_000L, seedLastContact(live, 7_000L).lastContactAt)
+    }
+
+    @Test
+    fun vaultKeySurvivesATransportFailureAndIsZeroizedWhenTheServerRejectsIt() {
+        assertEquals(UnlockKeyDecision.Unlock, decideUnlockKey(null))
+        assertEquals(UnlockKeyDecision.Keep, decideUnlockKey(error(0, "network_error")))
+        assertEquals(UnlockKeyDecision.Keep, decideUnlockKey(error(0, "timeout")))
+        assertEquals(UnlockKeyDecision.Zeroize, decideUnlockKey(error(401, "unauthorized")))
+        assertEquals(UnlockKeyDecision.Zeroize, decideUnlockKey(error(423, "locked")))
+        assertEquals(UnlockKeyDecision.Zeroize, decideUnlockKey(error(500, "internal")))
+        assertEquals(UnlockKeyDecision.Zeroize, decideUnlockKey(error(0, "not_configured")))
+        assertEquals(UnlockKeyDecision.Zeroize, decideUnlockKey(IllegalStateException("boom")))
     }
 
     @Test

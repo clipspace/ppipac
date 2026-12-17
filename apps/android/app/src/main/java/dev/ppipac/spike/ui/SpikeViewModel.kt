@@ -20,6 +20,7 @@ import dev.ppipac.spike.data.Chat
 import dev.ppipac.spike.data.ChatParticipant
 import dev.ppipac.spike.data.ConnectivityChange
 import dev.ppipac.spike.data.ConnectivitySnapshot
+import dev.ppipac.spike.data.ConnectivityState
 import dev.ppipac.spike.data.DemoData
 import dev.ppipac.spike.data.KEEP_VIEW_ONCE_DEFAULT
 import dev.ppipac.spike.data.MediaRef
@@ -29,11 +30,13 @@ import dev.ppipac.spike.data.OfflineAction
 import dev.ppipac.spike.data.PlaybackTarget
 import dev.ppipac.spike.data.Poll
 import dev.ppipac.spike.data.Realtime
+import dev.ppipac.spike.data.UnlockKeyDecision
 import dev.ppipac.spike.data.UploadAsset
 import dev.ppipac.spike.data.VaultCrypto
 import dev.ppipac.spike.data.VaultException
 import dev.ppipac.spike.data.applyOutcome
 import dev.ppipac.spike.data.applyPollVote
+import dev.ppipac.spike.data.decideUnlockKey
 import dev.ppipac.spike.data.isNetworkFailure
 import dev.ppipac.spike.data.kindForMime
 import dev.ppipac.spike.data.mergePollUpdate
@@ -115,8 +118,14 @@ data class UiState(
     val pollBusyId: String? = null,
     /** Fixture mode: no server, no network, used to check the keyboard on a device. */
     val demo: Boolean = false,
+    /**
+     * The vault opened locally while `/auth/unlock` was unreachable; the
+     * server confirmation is retried on the next contact, as
+     * `serverCheckPending` in `lib/auth.tsx`.
+     */
+    val serverCheckPending: Boolean = false,
 ) {
-    val offline: Boolean get() = connectivity.state == dev.ppipac.spike.data.ConnectivityState.Offline
+    val offline: Boolean get() = connectivity.state == ConnectivityState.Offline
     val canSend: Boolean get() = draft.isNotBlank() || staged.isNotEmpty()
 }
 
@@ -135,6 +144,9 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     private var cache: CachedWorkspace? = null
     private var saveJob: Job? = null
     private var pending = 0
+    /** A locally verified DEK waiting for its server unlock confirmation. */
+    private var pendingServerDek: ByteArray? = null
+    private var confirmingServerUnlock = false
 
     var state by mutableStateOf(UiState())
         private set
@@ -152,11 +164,13 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun connect(url: String, username: String, password: String) {
         if (state.busy) return
+        clearPendingServerUnlock()
         state = state.copy(
             busy = true,
             failure = null,
             failureDetails = null,
             notice = null,
+            serverCheckPending = false,
             signInStep = SignInStep.SigningIn,
         )
         viewModelScope.launch {
@@ -184,7 +198,34 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     stage = SignInStage.Server
                     state = state.copy(signInStep = SignInStep.UnlockingServer)
-                    api.unlock(dek)
+                    val unlockError: Exception? = try {
+                        api.unlock(dek)
+                        null
+                    } catch (error: Exception) {
+                        error
+                    }
+                    /*
+                     * A transport failure is not a rejected key: the password
+                     * just verified the vault locally, so keep the DEK and
+                     * confirm with the server on the next contact. Any server
+                     * answer (401/423/…) zeroizes it.
+                     */
+                    when (decideUnlockKey(unlockError)) {
+                        UnlockKeyDecision.Zeroize -> {
+                            dek.fill(0)
+                            throw unlockError ?: IllegalStateException("Unlock failed.")
+                        }
+                        UnlockKeyDecision.Keep -> {
+                            pendingServerDek?.fill(0)
+                            pendingServerDek = dek
+                            state = state.copy(serverCheckPending = true)
+                        }
+                        UnlockKeyDecision.Unlock -> {
+                            pendingServerDek?.fill(0)
+                            pendingServerDek = null
+                            state = state.copy(serverCheckPending = false)
+                        }
+                    }
                     state = state.copy(vaultMs = System.currentTimeMillis() - now)
                 }
                 signedIn = true
@@ -263,7 +304,47 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         val change = if (error == null) ConnectivityChange.Contact(at)
         else ConnectivityChange.Failure(at, error)
         val next = applyOutcome(state.connectivity, change)
-        if (next != state.connectivity) state = state.copy(connectivity = next)
+        if (next != state.connectivity) {
+            state = state.copy(connectivity = next)
+            if (next.state == ConnectivityState.Online && state.serverCheckPending) {
+                viewModelScope.launch { confirmPendingServerUnlock() }
+            }
+        }
+    }
+
+    /** Zero the retained DEK; callers update [UiState.serverCheckPending] themselves. */
+    private fun clearPendingServerUnlock() {
+        pendingServerDek?.fill(0)
+        pendingServerDek = null
+    }
+
+    /**
+     * Confirm a locally opened vault with the server once connectivity
+     * returns. A transport failure leaves the key and the pending flag in
+     * place; any server rejection locks and drops the key material, as
+     * `confirmPendingServerUnlock` in `lib/auth.tsx`.
+     */
+    private suspend fun confirmPendingServerUnlock() {
+        if (!state.serverCheckPending || confirmingServerUnlock) return
+        val dek = pendingServerDek ?: return
+        confirmingServerUnlock = true
+        try {
+            api.unlock(dek)
+            pendingServerDek = null
+            state = state.copy(serverCheckPending = false)
+        } catch (error: Exception) {
+            if (decideUnlockKey(error) != UnlockKeyDecision.Zeroize) return
+            pendingServerDek?.fill(0)
+            pendingServerDek = null
+            state = state.copy(serverCheckPending = false)
+            api.clearSession()
+            realtime.stop()
+            cache = cache?.copy(messages = emptyMap())
+            scheduleSave(0L)
+            state = UiState(server = state.server, failure = "The vault was locked. Sign in again.")
+        } finally {
+            confirmingServerUnlock = false
+        }
     }
 
     /** The banner's Retry: ask the server directly, like `probeConnectivity`. */
@@ -1011,6 +1092,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             "vault.locked" -> {
                 api.clearSession()
                 realtime.stop()
+                clearPendingServerUnlock()
                 // Plaintext bodies and media refs do not outlive the vault.
                 cache = cache?.copy(messages = emptyMap())
                 scheduleSave(0L)
