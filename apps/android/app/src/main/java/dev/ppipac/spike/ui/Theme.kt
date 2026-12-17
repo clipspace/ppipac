@@ -35,6 +35,7 @@ object Ppipac {
     val mutedStrong = Color(0xFFBDB6AA)
     val edge = Color(0xFF4A4540)
     val accent = Color(0xFFD9A441)
+    const val accentHex = "#D9A441"
     val accentInk = Color(0xFF171512)
     val danger = Color(0xFFE8897D)
     val success = Color(0xFF93C0A3)

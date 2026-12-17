@@ -579,13 +579,17 @@ private val AVATAR_COLORS = listOf(
     "#DF9A9A", "#76C7BE", "#CBB07A", "#A3A0DE",
 )
 
-internal fun colorForKey(key: String): String {
+internal fun fnv1a(text: String): Int {
     var hash = 0x811C9DC5.toInt()
-    for (character in key) {
+    for (character in text) {
         hash = hash xor character.code
         hash *= 16_777_619
     }
-    return AVATAR_COLORS[((hash.toLong() and 0xFFFF_FFFFL) % AVATAR_COLORS.size).toInt()]
+    return hash
+}
+
+internal fun colorForKey(key: String): String {
+    return AVATAR_COLORS[((fnv1a(key).toLong() and 0xFFFF_FFFFL) % AVATAR_COLORS.size).toInt()]
 }
 
 /** `truncate()` from `lib/format.ts`: cut to [max] and mark the cut with `…`. */

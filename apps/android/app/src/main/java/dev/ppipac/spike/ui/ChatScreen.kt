@@ -133,6 +133,8 @@ import dev.ppipac.spike.data.readerLabel
 import dev.ppipac.spike.data.sameBallot
 import dev.ppipac.spike.data.seenBySummary
 import dev.ppipac.spike.data.selectedPollOptions
+import dev.ppipac.spike.data.SenderScheme
+import dev.ppipac.spike.data.senderColor
 import dev.ppipac.spike.data.senderKey
 import dev.ppipac.spike.data.senderLabel
 import dev.ppipac.spike.data.videoLoadingLabel
@@ -813,10 +815,14 @@ private fun Bubble(
         ) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
                 if (sender != null) {
+                    // `senderColor(message.sender_id, scheme, senderNameColor)`:
+                    // one stable colour per group author; a 1:1 keeps the
+                    // mode's single token.
+                    val senderInk = senderColor(message.senderId, SenderScheme.Dark, Ppipac.accentHex)
                     Text(
                         text = sender,
                         style = MaterialTheme.typography.labelSmall,
-                        color = Ppipac.accent,
+                        color = Color(android.graphics.Color.parseColor(senderInk)),
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
