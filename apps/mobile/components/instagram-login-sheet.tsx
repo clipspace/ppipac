@@ -36,6 +36,9 @@ import {
   INSTAGRAM_NOT_SIGNED_IN,
   INSTAGRAM_PAGE_PROBE_SCRIPT,
   INSTAGRAM_PAGE_PROBE_TYPE,
+  INSTAGRAM_PASSKEY_BLOCKED_HINT,
+  INSTAGRAM_PASSKEY_BLOCKED_SCRIPT,
+  INSTAGRAM_PASSWORD_ONLY_HINT,
   INSTAGRAM_WEB_ORIGIN,
   instagramHostAllowed,
   instagramLoginChromeVisible,
@@ -44,6 +47,7 @@ import {
   instagramLoginPhase,
   instagramOriginWhitelist,
   instagramSignInReady,
+  isInstagramPasskeyBlockedMessage,
   readInstagramSession,
   type InstagramLoginDetection,
   type InstagramPageState,
@@ -175,6 +179,7 @@ export function InstagramLoginSheet({
     useState<InstagramLoginDetection>(NO_DETECTION);
   const [readiness, setReadiness] =
     useState<InstagramSignInReadiness>(NO_READINESS);
+  const [passkeyBlocked, setPasskeyBlocked] = useState(false);
   const checking = useRef(false);
   const checkTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const webRef = useRef<WebViewHandle | null>(null);
@@ -193,6 +198,7 @@ export function InstagramLoginSheet({
     if (!visible) {
       setDetection(NO_DETECTION);
       setReadiness(NO_READINESS);
+      setPasskeyBlocked(false);
       setChromeHidden(false);
       compact.value = 0;
       return;
@@ -201,6 +207,7 @@ export function InstagramLoginSheet({
     setLoading(true);
     setDetection(NO_DETECTION);
     setReadiness(NO_READINESS);
+    setPasskeyBlocked(false);
     setChromeHidden(false);
     compact.value = 0;
     currentUrl.current = INSTAGRAM_LOGIN_URL;
@@ -328,6 +335,10 @@ export function InstagramLoginSheet({
   }
 
   function handleMessage(event: WebViewMessageEvent) {
+    if (isInstagramPasskeyBlockedMessage(event.nativeEvent.data)) {
+      setPasskeyBlocked(true);
+      return;
+    }
     handlePageProbe(event.nativeEvent.data);
   }
 
@@ -426,15 +437,17 @@ export function InstagramLoginSheet({
                   password.
                 </AppText>
                 {/*
-                  The "Something went wrong" dialog after a failed passkey is
-                  Instagram's own page content, not a native alert of ours. Nothing
-                  here tries to dismiss it from JS: the page owns that flow, and
-                  injecting a handler would fight the site.
+                  Android's WebView cannot complete WebAuthn for instagram.com:
+                  the FOR_APP bridge needs Digital Asset Links that Instagram
+                  does not publish for ppipac. A pre-load script removes the
+                  passkey surface so the page offers its password form instead.
                 */}
                 <AppText variant="micro" style={styles.hint}>
-                  If Instagram offers a passkey and it fails, tap OK and choose
-                  'Use password' instead.
+                  {INSTAGRAM_PASSWORD_ONLY_HINT}
                 </AppText>
+                {passkeyBlocked ? (
+                  <Notice tone="warn">{INSTAGRAM_PASSKEY_BLOCKED_HINT}</Notice>
+                ) : null}
                 {readiness.needsPageSignIn ? (
                   <Notice tone="warn">{INSTAGRAM_FINISH_SIGN_IN_HINT}</Notice>
                 ) : null}
@@ -456,6 +469,10 @@ export function InstagramLoginSheet({
                 style={styles.web}
                 source={{ uri: INSTAGRAM_LOGIN_URL }}
                 userAgent={INSTAGRAM_MOBILE_USER_AGENT}
+                injectedJavaScriptBeforeContentLoaded={
+                  INSTAGRAM_PASSKEY_BLOCKED_SCRIPT
+                }
+                injectedJavaScriptBeforeContentLoadedForMainFrameOnly
                 originWhitelist={ORIGIN_WHITELIST}
                 onShouldStartLoadWithRequest={(request) =>
                   instagramHostAllowed(request.url)
@@ -468,6 +485,7 @@ export function InstagramLoginSheet({
                   lastCookiesRef.current = null;
                   setDetection(NO_DETECTION);
                   setReadiness(NO_READINESS);
+                  setPasskeyBlocked(false);
                 }}
                 onLoadEnd={(event) => {
                   setLoading(false);

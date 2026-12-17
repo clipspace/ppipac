@@ -7,6 +7,10 @@ import {
   INSTAGRAM_MOBILE_USER_AGENT,
   INSTAGRAM_NOT_SIGNED_IN,
   INSTAGRAM_PAGE_PROBE_SCRIPT,
+  INSTAGRAM_PASSWORD_ONLY_HINT,
+  INSTAGRAM_PASSKEY_BLOCKED_HINT,
+  INSTAGRAM_PASSKEY_BLOCKED_SCRIPT,
+  INSTAGRAM_PASSKEY_BLOCKED_TYPE,
   INSTAGRAM_SESSION_REJECTED,
   instagramAccountCredentials,
   instagramAuthRoute,
@@ -21,6 +25,7 @@ import {
   instagramSessionAvailable,
   instagramSessionError,
   instagramSignInReady,
+  isInstagramPasskeyBlockedMessage,
   readInstagramSession,
 } from "./instagram-session";
 
@@ -374,6 +379,37 @@ describe("Instagram login page direct entry", () => {
     expect(INSTAGRAM_LOGIN_CLICK_SCRIPT).toContain("__ppipacInstagramLoginClicked");
     expect(INSTAGRAM_LOGIN_CLICK_SCRIPT).toContain(".click()");
     expect(INSTAGRAM_LOGIN_CLICK_SCRIPT.trimEnd().endsWith("true;")).toBe(true);
+  });
+
+  it("blocks WebAuthn before the page loads and reports the attempt", () => {
+    expect(INSTAGRAM_PASSKEY_BLOCKED_SCRIPT).toContain("PublicKeyCredential");
+    expect(INSTAGRAM_PASSKEY_BLOCKED_SCRIPT).toContain("navigator.credentials");
+    expect(INSTAGRAM_PASSKEY_BLOCKED_SCRIPT).toContain("NotSupportedError");
+    expect(INSTAGRAM_PASSKEY_BLOCKED_SCRIPT).toContain(
+      INSTAGRAM_PASSKEY_BLOCKED_TYPE,
+    );
+    expect(INSTAGRAM_PASSKEY_BLOCKED_SCRIPT).toContain(
+      "ReactNativeWebView.postMessage",
+    );
+    expect(INSTAGRAM_PASSKEY_BLOCKED_SCRIPT.trimEnd().endsWith("true;")).toBe(
+      true,
+    );
+
+    expect(
+      isInstagramPasskeyBlockedMessage(
+        JSON.stringify({ type: INSTAGRAM_PASSKEY_BLOCKED_TYPE }),
+      ),
+    ).toBe(true);
+    expect(
+      isInstagramPasskeyBlockedMessage(JSON.stringify({ type: "other" })),
+    ).toBe(false);
+    expect(isInstagramPasskeyBlockedMessage("not json")).toBe(false);
+    expect(isInstagramPasskeyBlockedMessage("null")).toBe(false);
+
+    expect(INSTAGRAM_PASSWORD_ONLY_HINT).toMatch(/password/i);
+    expect(INSTAGRAM_PASSWORD_ONLY_HINT).toMatch(/Try another way/i);
+    expect(INSTAGRAM_PASSKEY_BLOCKED_HINT).toMatch(/password/i);
+    expect(INSTAGRAM_PASSKEY_BLOCKED_HINT).toMatch(/Try another way/i);
   });
 });
 
