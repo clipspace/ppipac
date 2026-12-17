@@ -62,3 +62,20 @@ export function allowsBackdropClose(
 ): boolean {
   return pointers < 2 && backdropPointers < 2;
 }
+
+/**
+ * Run `run` after the current gesture callback stack has unwound.
+ *
+ * RNGH 3.4 can crash when a handler is detached or its state changes inside the
+ * native `onEnd`/`onFinalize` callback stack. A `runOnJS` call is forwarded to
+ * the JS thread asynchronously, but scheduling it one turn later (via a zero
+ * timeout) guarantees the native handler has finished finalizing before the
+ * caller navigates or unmounts the detector.
+ *
+ * Returns a cancel function, so a component can drop a queued callback on
+ * unmount or when a new gesture supersedes it.
+ */
+export function afterGesture(run: () => void): () => void {
+  const timer = setTimeout(run, 0);
+  return () => clearTimeout(timer);
+}

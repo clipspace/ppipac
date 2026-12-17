@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { StyleSheet } from "react-native";
 import { useRouter } from "expo-router";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
@@ -12,10 +12,11 @@ import Animated, {
 
 import { DOCK_ORDER, findClipPalChatId, type DockItemId } from "@/lib/app-dock";
 import { openAssistantChat } from "@/lib/assistant";
+import { afterGesture } from "@/lib/close-guard";
 import { tapLight } from "@/lib/haptics";
 import { motion } from "@/lib/motion";
 import { queryKeys, useCachedData } from "@/lib/query";
-import { adjacentTab, SWIPE_SLOP, swipeDirection, swipeDragOffset } from "@/lib/tab-swipe";
+import { adjacentTab, SWIPE_SLOP, swipeDragOffset, swipeTarget } from "@/lib/tab-swipe";
 import type { ChatRow } from "@/lib/types";
 
 /** The dock destination's route: primary tabs navigate straight there. */
@@ -38,7 +39,12 @@ function openDestination(
  * gestures. A drag follows the finger a little (rubber-banded at the ends) and
  * on release pages only on a long or fast swipe; the ends clamp instead of
  * wrapping. `current` is null on a normal conversation: the wrapper stays in
- * the tree (same layout, no remount) but its gesture is disabled.
+ * the tree (same layout, no remount) and its worklets ignore touches.
+ *
+ * The pan is created once and never replaced on render: current/index/reduced
+ * live in shared values and navigation is read through a ref, then deferred
+ * one turn with `afterGesture` so the native gesture finishes before the route
+ * change unmounts the detector.
  */
 export function TabSwipe({
   current,
@@ -86,38 +92,83 @@ export function TabSwipe({
     [current, router, rows],
   );
 
+  const goToRef = useRef(goTo);
+  goToRef.current = goTo;
+
+  // `slop` is a fixed per-screen constant (12 for tabs, 24 for clip pal chat):
+  // the native activation offset is captured once with the stable pan.
+  const initialSlop = useRef(slop).current;
+
   const dragX = useSharedValue(0);
+  const enabledSV = useSharedValue(current !== null && index >= 0);
+  const indexSV = useSharedValue(index);
+  const reducedSV = useSharedValue(reduced);
+
+  useEffect(() => {
+    enabledSV.value = current !== null && index >= 0;
+    indexSV.value = index;
+    reducedSV.value = reduced;
+  }, [current, index, reduced, enabledSV, indexSV, reducedSV]);
+
+  const cancelPage = useRef<(() => void) | null>(null);
+  const pageTo = useCallback((target: DockItemId) => {
+    cancelPage.current?.();
+    cancelPage.current = afterGesture(() => {
+      cancelPage.current = null;
+      goToRef.current(target);
+    });
+  }, []);
+
+  useEffect(
+    () => () => {
+      cancelPage.current?.();
+      cancelPage.current = null;
+    },
+    [],
+  );
+
   const pan = useMemo(
     () =>
       Gesture.Pan()
-        .enabled(current !== null && index >= 0)
-        .activeOffsetX([-slop, slop])
-        .failOffsetY([-slop, slop])
+        .activeOffsetX([-initialSlop, initialSlop])
+        .failOffsetY([-initialSlop, initialSlop])
         .onUpdate((event) => {
-          if (reduced) {
+          "worklet";
+          if (!enabledSV.value) {
+            dragX.value = 0;
+            return;
+          }
+          if (reducedSV.value) {
             dragX.value = 0;
             return;
           }
           const direction = event.translationX < 0 ? "next" : "previous";
-          const hasTarget = adjacentTab(DOCK_ORDER, index, direction) !== null;
+          const hasTarget =
+            adjacentTab(DOCK_ORDER, indexSV.value, direction) !== null;
           dragX.value = swipeDragOffset(event.translationX, hasTarget);
         })
         .onEnd((event) => {
-          const direction = swipeDirection(event.translationX, event.velocityX);
-          const target = direction
-            ? adjacentTab(DOCK_ORDER, index, direction)
-            : null;
-          dragX.value = reduced ? 0 : withSpring(0, motion.spring.snap);
+          "worklet";
+          if (!enabledSV.value) {
+            dragX.value = 0;
+            return;
+          }
+          const target = swipeTarget(DOCK_ORDER, indexSV.value, {
+            translationX: event.translationX,
+            velocityX: event.velocityX,
+          });
+          dragX.value = reducedSV.value ? 0 : withSpring(0, motion.spring.snap);
           if (!target) return;
           dragX.value = 0;
-          runOnJS(goTo)(target);
+          runOnJS(pageTo)(target);
         })
         .onFinalize((_event, success) => {
+          "worklet";
           if (!success) {
-            dragX.value = reduced ? 0 : withSpring(0, motion.spring.snap);
+            dragX.value = reducedSV.value ? 0 : withSpring(0, motion.spring.snap);
           }
         }),
-    [current, index, slop, reduced, goTo, dragX],
+    [dragX, enabledSV, indexSV, initialSlop, pageTo, reducedSV],
   );
 
   const dragStyle = useAnimatedStyle(() => ({

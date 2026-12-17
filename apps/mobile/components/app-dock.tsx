@@ -40,6 +40,7 @@ import {
   type DockItemId,
 } from "@/lib/app-dock";
 import { openAssistantChat } from "@/lib/assistant";
+import { afterGesture } from "@/lib/close-guard";
 import { selection, tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
@@ -127,8 +128,17 @@ export function AppDock() {
   const pressAmount = useSharedValue(0);
   /** Tab currently under a dragging finger (-1: none); the pill hops there. */
   const hover = useSharedValue(-1);
+  /** Latest focused index for the stable dock gesture worklets. */
+  const activeIndexSV = useSharedValue(Math.max(0, activeIndex));
+  /** Reduced-motion flag mirrored for the stable dock gesture worklets. */
+  const reducedSV = useSharedValue(reduced);
   /** False until the first real placement, so focus never springs from 0. */
   const positioned = useRef(false);
+
+  useEffect(() => {
+    activeIndexSV.value = Math.max(0, activeIndex);
+    reducedSV.value = reduced;
+  }, [activeIndex, reduced, activeIndexSV, reducedSV]);
 
   useEffect(() => {
     if (activeIndex < 0) {
@@ -202,9 +212,6 @@ export function AppDock() {
     }
   }, [clipPalChatId, openingClipPal, router]);
 
-  // Hooks ran above; from here the dock can decide to draw nothing.
-  if (!active) return null;
-
   const activate = (index: number) => {
     const item = DOCK_ORDER[index];
     if (!item || item === active) return;
@@ -213,6 +220,129 @@ export function AppDock() {
     else if (item === "account") router.navigate("/(app)/accounts");
     else void openClipPal();
   };
+
+  // The dock gesture is built once and never replaced on render. Navigation
+  // goes through a ref and is deferred one turn with `afterGesture`, after the
+  // native pan/tap has finalized.
+  const activateRef = useRef(activate);
+  activateRef.current = activate;
+  const cancelActivate = useRef<(() => void) | null>(null);
+  const scheduleActivate = useCallback((index: number) => {
+    cancelActivate.current?.();
+    cancelActivate.current = afterGesture(() => {
+      cancelActivate.current = null;
+      activateRef.current(index);
+    });
+  }, []);
+
+  useEffect(
+    () => () => {
+      cancelActivate.current?.();
+      cancelActivate.current = null;
+    },
+    [],
+  );
+
+  /*
+   * The whole row is one hit area; Spotlight hit-tests the layout it shows at
+   * rest, so a tap or a drag along the dock lands on the tab under the finger.
+   * A 10 px sideways drag grabs the pill (and a vertical drag fails both so the
+   * list under the floating capsule still scrolls). While dragging, the pill
+   * hops to the tab under the finger with a selection tick per tab crossed; on
+   * release it snaps to that tab and navigates there. A tap is the same gesture
+   * without the drag. Race (not Exclusive): whichever settles first wins, so a
+   * tap never waits on the pan to fail (yotim's TabBar gesture).
+   */
+  const dockGesture = useMemo(() => {
+    const hitAt = (x: number) => {
+      "worklet";
+      const measured = pills.value;
+      if (measured.length === 0) return -1;
+      return spotHit(rowW.value, measured, activeIndexSV.value, x);
+    };
+    const begin = (x: number) => {
+      "worklet";
+      const under = hitAt(x);
+      if (under < 0) return;
+      hover.value = under;
+      pressedIndex.value = under;
+      focus.value = reducedSV.value
+        ? under
+        : withSpring(under, motion.spring.snap);
+      if (!reducedSV.value) pressAmount.value = withSpring(1, motion.spring.press);
+      runOnJS(tapLight)();
+    };
+    const release = (landing: number, page: boolean) => {
+      "worklet";
+      hover.value = -1;
+      pressedIndex.value = -1;
+      pressAmount.value = reducedSV.value
+        ? 0
+        : withSpring(0, motion.spring.press);
+      if (page && landing >= 0 && landing !== activeIndexSV.value) {
+        focus.value = reducedSV.value
+          ? landing
+          : withSpring(landing, motion.spring.snap);
+        runOnJS(scheduleActivate)(landing);
+      } else {
+        focus.value = reducedSV.value
+          ? activeIndexSV.value
+          : withSpring(activeIndexSV.value, motion.spring.snap);
+      }
+    };
+    const panGesture = Gesture.Pan()
+      .shouldCancelWhenOutside(false)
+      .activeOffsetX([-10, 10])
+      .failOffsetY([-10, 10])
+      .onBegin((event) => {
+        "worklet";
+        begin(event.x);
+      })
+      .onUpdate((event) => {
+        "worklet";
+        if (hover.value < 0) return;
+        const at = hitAt(event.x);
+        if (at < 0 || at === hover.value) return;
+        hover.value = at;
+        pressedIndex.value = at;
+        focus.value = reducedSV.value
+          ? at
+          : withSpring(at, motion.spring.snap);
+        runOnJS(selection)();
+      })
+      .onFinalize((_event, success) => {
+        "worklet";
+        const target = hover.value;
+        if (target < 0) return; // the tap already released it
+        // Dragged and let go: page there. A vertical scroll or system cancel is
+        // not a choice: the pill just springs back to the active tab.
+        if (success) release(target, true);
+        else release(activeIndexSV.value, false);
+      });
+    const tapGesture = Gesture.Tap()
+      .maxDistance(10)
+      .maxDuration(10_000)
+      .onEnd((event, success) => {
+        "worklet";
+        if (!success) return;
+        const hit = hitAt(event.x);
+        if (hit >= 0) release(hit, true);
+      });
+    return Gesture.Race(panGesture, tapGesture);
+  }, [
+    activeIndexSV,
+    focus,
+    hover,
+    pills,
+    pressAmount,
+    pressedIndex,
+    reducedSV,
+    rowW,
+    scheduleActivate,
+  ]);
+
+  // Hooks ran above; from here the dock can decide to draw nothing.
+  if (!active) return null;
 
   const label = (item: DockItemId) => {
     if (item === "messages") return t("nav.conversations");
@@ -223,76 +353,6 @@ export function AppDock() {
 
   const badgeFor = (item: DockItemId) =>
     item === "messages" ? unreadBadgeLabel(unread) : null;
-
-  // The whole row is one hit area; Spotlight hit-tests the layout it shows at
-  // rest, so a tap or a drag along the dock lands on the tab under the finger.
-  // A 10 px sideways drag grabs the pill (and a vertical drag fails both so the
-  // list under the floating capsule still scrolls). While dragging, the pill
-  // hops to the tab under the finger with a selection tick per tab crossed; on
-  // release it snaps to that tab and navigates there. A tap is the same gesture
-  // without the drag. Race (not Exclusive): whichever settles first wins, so a
-  // tap never waits on the pan to fail (yotim's TabBar gesture).
-  const hitAt = (x: number) => {
-    "worklet";
-    const measured = pills.value;
-    if (measured.length === 0) return -1;
-    return spotHit(rowW.value, measured, activeIndex, x);
-  };
-  const begin = (x: number) => {
-    "worklet";
-    const under = hitAt(x);
-    if (under < 0) return;
-    hover.value = under;
-    pressedIndex.value = under;
-    focus.value = reduced ? under : withSpring(under, motion.spring.snap);
-    if (!reduced) pressAmount.value = withSpring(1, motion.spring.press);
-    runOnJS(tapLight)();
-  };
-  const release = (landing: number, page: boolean) => {
-    "worklet";
-    hover.value = -1;
-    pressedIndex.value = -1;
-    pressAmount.value = reduced ? 0 : withSpring(0, motion.spring.press);
-    if (page && landing >= 0 && landing !== activeIndex) {
-      focus.value = reduced ? landing : withSpring(landing, motion.spring.snap);
-      runOnJS(activate)(landing);
-    } else {
-      focus.value = reduced ? activeIndex : withSpring(activeIndex, motion.spring.snap);
-    }
-  };
-  const panGesture = Gesture.Pan()
-    .shouldCancelWhenOutside(false)
-    .activeOffsetX([-10, 10])
-    .failOffsetY([-10, 10])
-    .onBegin((event) => {
-      begin(event.x);
-    })
-    .onUpdate((event) => {
-      if (hover.value < 0) return;
-      const at = hitAt(event.x);
-      if (at < 0 || at === hover.value) return;
-      hover.value = at;
-      pressedIndex.value = at;
-      focus.value = reduced ? at : withSpring(at, motion.spring.snap);
-      runOnJS(selection)();
-    })
-    .onFinalize((_event, success) => {
-      const target = hover.value;
-      if (target < 0) return; // the tap already released it
-      // Dragged and let go: page there. A vertical scroll or system cancel is
-      // not a choice: the pill just springs back to the active tab.
-      if (success) release(target, true);
-      else release(activeIndex, false);
-    });
-  const tapGesture = Gesture.Tap()
-    .maxDistance(10)
-    .maxDuration(10_000)
-    .onEnd((event, success) => {
-      if (!success) return;
-      const hit = hitAt(event.x);
-      if (hit >= 0) release(hit, true);
-    });
-  const dockGesture = Gesture.Race(panGesture, tapGesture);
 
   const glyphCap = spotGlyphCap(rowWidth, DOCK_ORDER.length);
 

@@ -29,7 +29,13 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { api } from "@/lib/api";
-import { allowsBackdropClose, closeAction, closeDecision, type ClosePhase } from "@/lib/close-guard";
+import {
+  afterGesture,
+  allowsBackdropClose,
+  closeAction,
+  closeDecision,
+  type ClosePhase,
+} from "@/lib/close-guard";
 import {
   downloadAuthenticatedFile,
   savePhotoFile,
@@ -141,6 +147,8 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
   const pendingClose = useRef(false);
   /** The most fingers the backdrop saw in this touch sequence. */
   const backdropPointers = useRef(0);
+  /** Pending next-turn unmount, cancelled if the viewer reopens. */
+  const cancelFinish = useRef<(() => void) | null>(null);
 
   /** Save/Share state. The photo is whole before either starts. */
   const [exporting, setExporting] = useState<{
@@ -195,6 +203,32 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
   }, [pointers, progress, zooming]);
 
   /**
+   * Unmount one turn after the close request/pinch end, never inside a native
+   * gesture callback stack. Re-checks the finger guard when the turn runs in
+   * case a pinch started in the meantime.
+   */
+  const scheduleFinishClose = useCallback(() => {
+    if (cancelFinish.current) return;
+    cancelFinish.current = afterGesture(() => {
+      cancelFinish.current = null;
+      if (phase.current !== "closing") return;
+      if (closeAction(pointers.value, phase.current) === "defer") {
+        pendingClose.current = true;
+        return;
+      }
+      finishClose();
+    });
+  }, [finishClose, pointers]);
+
+  useEffect(
+    () => () => {
+      cancelFinish.current?.();
+      cancelFinish.current = null;
+    },
+    [],
+  );
+
+  /**
    * The shrink reached its end. If fingers came down while it ran, the photo
    * is still a live gesture handler: keep it mounted and let `handlePinchEnd`
    * finish once the pinch is over instead of tearing it down mid-gesture.
@@ -205,8 +239,8 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
       pendingClose.current = true;
       return;
     }
-    if (action === "finish") finishClose();
-  }, [finishClose, pointers]);
+    if (action === "finish") scheduleFinishClose();
+  }, [pointers, scheduleFinishClose]);
 
   const close = useCallback(() => {
     if (phase.current === "idle") return;
@@ -228,7 +262,7 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
     if (progress.value <= 0) {
       // Still measuring (or already at rest): there is nothing to shrink.
       phase.current = "closing";
-      finishClose();
+      scheduleFinishClose();
       return;
     }
     phase.current = "closing";
@@ -239,7 +273,7 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
         if (finished) runOnJS(handleCloseEnd)();
       },
     );
-  }, [finishClose, handleCloseEnd, pointers, progress]);
+  }, [finishClose, handleCloseEnd, pointers, progress, scheduleFinishClose]);
 
   /** A queued close runs only once the pinch is over and the fingers settle. */
   const handlePinchEnd = useCallback(() => {
@@ -247,11 +281,11 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
     if (phase.current === "closing") {
       // The shrink already ended under the fingers: unmount now that the
       // pinch is over instead of leaving the viewer half-closed.
-      finishClose();
+      scheduleFinishClose();
       return;
     }
     close();
-  }, [close, finishClose]);
+  }, [close, scheduleFinishClose]);
 
   useEffect(() => {
     if (!notice) return;

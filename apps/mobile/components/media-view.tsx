@@ -27,7 +27,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { BetaMessage } from "@/lib/types";
 import { ephemeralLabel } from "@/lib/beta";
-import { closeAction, closeDecision } from "@/lib/close-guard";
+import { afterGesture, closeAction, closeDecision } from "@/lib/close-guard";
 import {
   downloadMedia,
   fetchMediaObjectUrl,
@@ -162,6 +162,8 @@ function MediaViewBody({
   const pendingClose = useRef(false);
   /** The fade ended mid-pinch, so the unmount waits for `onPinchEnd`. */
   const pendingUnmount = useRef(false);
+  /** Pending next-turn unmount, cancelled if the viewer reopens. */
+  const cancelUnmount = useRef<(() => void) | null>(null);
   const insets = useSafeAreaInsets();
 
   /*
@@ -232,6 +234,8 @@ function MediaViewBody({
   // not a cut.
   useEffect(() => {
     if (!fullOpen) return;
+    cancelUnmount.current?.();
+    cancelUnmount.current = null;
     pointers.value = 0;
     pendingClose.current = false;
     pendingUnmount.current = false;
@@ -249,6 +253,31 @@ function MediaViewBody({
   }, [fullOpen, pointers, reduced, viewer, viewerScale]);
 
   /**
+   * Unmount one turn after the fade/pinch ends, never inside the native gesture
+   * callback stack. Re-checks the finger guard when the turn runs in case a
+   * pinch started in the meantime.
+   */
+  const scheduleUnmount = useCallback(() => {
+    if (cancelUnmount.current) return;
+    cancelUnmount.current = afterGesture(() => {
+      cancelUnmount.current = null;
+      if (closeAction(pointers.value, "closing") === "defer") {
+        pendingUnmount.current = true;
+        return;
+      }
+      setViewerMounted(false);
+    });
+  }, [pointers]);
+
+  useEffect(
+    () => () => {
+      cancelUnmount.current?.();
+      cancelUnmount.current = null;
+    },
+    [],
+  );
+
+  /**
    * The fade reached its end. A pinch started while it ran means the detector
    * is still live, so keep the modal mounted and let `handlePinchEnd` unmount
    * it instead of tearing the gesture handler down mid-pinch.
@@ -259,15 +288,15 @@ function MediaViewBody({
       pendingUnmount.current = true;
       return;
     }
-    if (action === "finish") setViewerMounted(false);
-  }, [pointers]);
+    if (action === "finish") scheduleUnmount();
+  }, [pointers, scheduleUnmount]);
 
   useEffect(() => {
     if (fullOpen || !viewerMounted) return;
     if (reduced) {
       viewer.value = 0;
       viewerScale.value = 0.985;
-      setViewerMounted(false);
+      scheduleUnmount();
       return;
     }
     // The scale settles under the fade; the fade alone decides when the
@@ -283,7 +312,15 @@ function MediaViewBody({
         if (finished) runOnJS(handleFadeEnd)();
       },
     );
-  }, [fullOpen, handleFadeEnd, reduced, viewer, viewerScale, viewerMounted]);
+  }, [
+    fullOpen,
+    handleFadeEnd,
+    reduced,
+    scheduleUnmount,
+    viewer,
+    viewerScale,
+    viewerMounted,
+  ]);
 
   const viewerStyle = useAnimatedStyle(() => ({ opacity: viewer.value }));
   const viewerContentStyle = useAnimatedStyle(() => ({
@@ -309,11 +346,11 @@ function MediaViewBody({
   const handlePinchEnd = useCallback(() => {
     if (pendingUnmount.current) {
       pendingUnmount.current = false;
-      setViewerMounted(false);
+      scheduleUnmount();
       return;
     }
     if (pendingClose.current) closeViewer();
-  }, [closeViewer]);
+  }, [closeViewer, scheduleUnmount]);
 
   const alreadyViewed = Boolean(message.viewed_at);
   const revealed = message.deleted && Boolean(message.text || message.media);
