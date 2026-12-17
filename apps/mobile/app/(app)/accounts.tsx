@@ -123,8 +123,6 @@ export default function AccountsScreen() {
   const [loginAccount, setLoginAccount] = useState<BridgeAccount | null>(null);
   const [login, setLogin] = useState<AccountLoginFlow>(EMPTY_LOGIN_FLOW);
   const [loginCode, setLoginCode] = useState("");
-  /** A code found on the clipboard while the code field is empty. */
-  const [otpOffer, setOtpOffer] = useState<string | null>(null);
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   /** The captcha browser is open over the login step. */
@@ -192,7 +190,6 @@ export default function AccountsScreen() {
     setLoginAccount(null);
     setLogin(EMPTY_LOGIN_FLOW);
     setLoginCode("");
-    setOtpOffer(null);
     setLoginBusy(false);
     setLoginError(null);
     setCaptchaOpen(false);
@@ -589,6 +586,27 @@ export default function AccountsScreen() {
     await beginLogin(loginAccount);
   }
 
+  /**
+   * Read the clipboard only when the user taps "Paste code". A focus listener
+   * used to read it as soon as the code field was focused, which made Android
+   * show its "ppipac pasted from your clipboard" toast on every sign-in.
+   */
+  async function pasteLoginCode() {
+    if (loginBusy || loginCode.length > 0) return;
+    try {
+      const text = await Clipboard.getStringAsync();
+      const code = otpPasteOffer(text, loginCode);
+      if (!code) {
+        setLoginError("No sign-in code on the clipboard.");
+        return;
+      }
+      setLoginError(null);
+      setLoginCode(code);
+    } catch {
+      setLoginError("The clipboard could not be read.");
+    }
+  }
+
   async function verifyLogin() {
     if (!loginAccount || loginBusy) return;
     // One input serves both steps: the code pad and the 2FA password.
@@ -844,25 +862,6 @@ export default function AccountsScreen() {
 
           {panel.input ? (
             <View style={styles.loginForm}>
-              {otpOffer && loginCode.length === 0 && login.phase !== "password" ? (
-                <Reveal distance={4}>
-                  <PressableScale
-                    onPress={() => {
-                      setLoginCode(otpOffer);
-                      setOtpOffer(null);
-                    }}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Paste ${otpOffer}`}
-                    containerStyle={styles.otpChipWrap}
-                  >
-                    <View style={styles.otpChip}>
-                      <AppText variant="micro" color={colors.moss}>
-                        Paste {otpOffer}
-                      </AppText>
-                    </View>
-                  </PressableScale>
-                </Reveal>
-              ) : null}
               <Reveal distance={4}>
                 <Field
                   label={
@@ -872,19 +871,7 @@ export default function AccountsScreen() {
                   }
                   appearance="filled"
                   value={loginCode}
-                  onChangeText={(value) => {
-                    setLoginCode(value);
-                    // A typed code is never replaced by the chip.
-                    if (value.length > 0) setOtpOffer(null);
-                  }}
-                  onFocus={() => {
-                    if (login.phase === "password") return;
-                    // No permission is involved; Android 12+ shows its own
-                    // clipboard toast when the text is read.
-                    void Clipboard.getStringAsync()
-                      .then((text) => setOtpOffer(otpPasteOffer(text, loginCode)))
-                      .catch(() => setOtpOffer(null));
-                  }}
+                  onChangeText={(value) => setLoginCode(value)}
                   autoComplete={
                     login.phase === "password" ? "current-password" : "sms-otp"
                   }
@@ -900,6 +887,17 @@ export default function AccountsScreen() {
                   editable={!loginBusy}
                 />
               </Reveal>
+              {login.phase !== "password" ? (
+                <Reveal distance={4}>
+                  <TextButton
+                    onPress={() => void pasteLoginCode()}
+                    disabled={loginBusy || loginCode.length > 0}
+                    color={colors.moss}
+                  >
+                    Paste code from clipboard
+                  </TextButton>
+                </Reveal>
+              ) : null}
               <Reveal delay={fieldDelay(1)} distance={4}>
                 <Button
                   variant="signal"
@@ -1318,15 +1316,6 @@ const styles = StyleSheet.create({
   form: { gap: 16, paddingTop: 6 },
   fieldGroup: { gap: 12 },
   loginForm: { gap: 16 },
-  otpChipWrap: { alignSelf: "flex-start" },
-  otpChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.edge,
-    backgroundColor: colors.raised,
-  },
   footer: { paddingTop: 4 },
   addAppWrap: { width: "100%" },
   addApp: {
