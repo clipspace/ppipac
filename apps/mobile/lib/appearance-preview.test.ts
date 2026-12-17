@@ -209,9 +209,10 @@ describe("appearance preview tokens", () => {
     const dark = APPEARANCE_MODES.map((id) =>
       appearancePreviewTokens(id, "dark", paletteById("graphite")),
     );
-    // Four distinct walls, outgoing fills and bubble radii today.
+    // Five looks: YORD's wall is Instagram's black canvas, its fill is the
+    // fifth distinct outgoing colour; radii collapse to three steps.
     expect(new Set(dark.map((tokens) => tokens.wallColor)).size).toBe(4);
-    expect(new Set(dark.map((tokens) => tokens.outgoingColor)).size).toBe(4);
+    expect(new Set(dark.map((tokens) => tokens.outgoingColor)).size).toBe(5);
     expect(new Set(dark.map((tokens) => tokens.bubbleRadius)).size).toBeGreaterThanOrEqual(3);
     // Only ppipac draws a tail corner.
     expect(

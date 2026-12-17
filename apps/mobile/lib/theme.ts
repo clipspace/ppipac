@@ -31,8 +31,10 @@ import {
   senderNameColor as senderNameFor,
   type PaletteScheme,
 } from "./palettes";
+import { dockTokensFor } from "./dock-tokens";
 import { resolveScheme } from "./scheme";
 import { MODE_VARIANTS, variantFor, type Variant } from "./variant";
+import { fontsForMode, type AppFonts } from "./yord";
 
 const mode = appearanceById(readAppearanceMode());
 /**
@@ -142,8 +144,11 @@ export function senderNameInk(key: string): string {
     : bubbleTokens.senderNameColor;
 }
 
-/** Bricolage Grotesque for display, Instrument Sans for UI and reading. */
-export const fonts = {
+/**
+ * Bricolage Grotesque for display, Instrument Sans for UI and reading; the
+ * YORD look swaps in yotim's Jost body + Unbounded display.
+ */
+const PPIPAC_FONTS: AppFonts = {
   display: "BricolageGrotesque_600SemiBold",
   displayBold: "BricolageGrotesque_700Bold",
   displayRegular: "BricolageGrotesque_400Regular",
@@ -154,7 +159,12 @@ export const fonts = {
   reading: "InstrumentSans_400Regular",
   readingItalic: "InstrumentSans_400Regular_Italic",
   readingMedium: "InstrumentSans_500Medium",
-} as const;
+};
+
+export const fonts: AppFonts = fontsForMode(mode.id, PPIPAC_FONTS);
+
+/** Dock material for the active look and scheme (YORD: black shell, pink pill). */
+export const dockTokens = dockTokensFor(palette);
 
 export const type = {
   micro: 11,

@@ -149,6 +149,7 @@ export const VARIANT_DEFAULTS: Variant = {
 export const MODE_VARIANTS: Record<AppearanceMode, Partial<Variant>> = {
   ppipac: {},
   beeper: {},
+  yord: {},
   instagram: {
     "separator.style": "text",
     "row.height": 72,

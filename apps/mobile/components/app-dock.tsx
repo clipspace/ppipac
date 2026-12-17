@@ -37,7 +37,6 @@ import {
   spotIconAt,
   spotPillAt,
   unreadBadgeLabel,
-  withAlpha,
   type DockItemId,
 } from "@/lib/app-dock";
 import { openAssistantChat } from "@/lib/assistant";
@@ -45,8 +44,7 @@ import { selection, tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
 import { queryKeys, useCachedData } from "@/lib/query";
-import { mixColors } from "@/lib/scheme";
-import { chromeTokens, colors, fonts } from "@/lib/theme";
+import { chromeTokens, dockTokens, fonts } from "@/lib/theme";
 import type { BetaChat, ChatRow } from "@/lib/types";
 
 /** The capsule height: the 44 pt row plus the 6 pt padding above and below. */
@@ -65,21 +63,12 @@ const ICONS: Partial<Record<DockItemId, IconName>> = {
 };
 
 /**
- * The wall with one step of surface mixed in, at 94 %: a tint, not a shadow or
- * a blur. React Native accepts the #RRGGBBAA form, so the content behind still
- * whispers through.
- */
-const dockSurface = withAlpha(
-  mixColors(colors.wall, colors.surface, 0.35),
-  0.94,
-);
-
-/**
  * The expanded pill: YORD's 15 % accent tint (`accentTint15`), split into an
  * opaque fill plus a group alpha so the overlapping caps and middle never show
- * darker seams.
+ * darker seams. `dockTokens` carries the exact YORD shell material and keeps
+ * the previous flattened capsule for every other look.
  */
-const pillTint = splitAlpha(withAlpha(colors.accent, 0.15));
+const pillTint = splitAlpha(dockTokens.pill);
 
 /**
  * Persistent bottom destinations: Messages, clip pal, Settings, Account.
@@ -484,7 +473,7 @@ function SpotGlyph({
       <Icon
         name={icon}
         size={SPOT.icon}
-        color={active ? colors.accent : colors.muted}
+        color={active ? dockTokens.activeIcon : dockTokens.inactiveIcon}
       />
     );
   };
@@ -520,7 +509,7 @@ function SpotGlyph({
         <AppText
           variant="meta"
           numberOfLines={1}
-          color={colors.text}
+          color={dockTokens.activeLabel}
           style={styles.label}
         >
           {label}
@@ -593,10 +582,10 @@ const styles = StyleSheet.create({
     marginHorizontal: DOCK_CAPSULE.insetX,
   },
   capsule: {
-    backgroundColor: dockSurface,
+    backgroundColor: dockTokens.surface,
     borderRadius: CAPSULE_RADIUS,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.rule,
+    borderColor: dockTokens.border,
     overflow: "hidden",
     paddingTop: CAPSULE_PAD,
     paddingBottom: CAPSULE_PAD,

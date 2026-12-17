@@ -19,6 +19,10 @@ import {
   InstrumentSans_600SemiBold,
   InstrumentSans_700Bold,
 } from "@expo-google-fonts/instrument-sans";
+import { Jost_400Regular } from "@expo-google-fonts/jost/400Regular";
+import { Jost_500Medium } from "@expo-google-fonts/jost/500Medium";
+import { Jost_600SemiBold } from "@expo-google-fonts/jost/600SemiBold";
+import { Unbounded_700Bold } from "@expo-google-fonts/unbounded/700Bold";
 
 import { AuthProvider } from "@/lib/auth";
 import { I18nProvider } from "@/lib/i18n";
@@ -38,7 +42,7 @@ import { RealtimeProvider } from "@/lib/realtime";
 import { ShareIntentRoot } from "@/lib/share-intent-native";
 import { BOOT_DEADLINE_MS, resolveBoot } from "@/lib/startup";
 import { installCrashHandler } from "@/lib/crash-report";
-import { colors } from "@/lib/theme";
+import { colors, scheme } from "@/lib/theme";
 
 void SplashScreen.preventAutoHideAsync().catch(() => {});
 // Before React renders: an uncaught JS error is stored for Settings → This
@@ -64,6 +68,10 @@ export default function RootLayout() {
     InstrumentSans_500Medium,
     InstrumentSans_600SemiBold,
     InstrumentSans_700Bold,
+    Jost_400Regular,
+    Jost_500Medium,
+    Jost_600SemiBold,
+    Unbounded_700Bold,
   });
 
   useEffect(() => {
@@ -118,7 +126,7 @@ export default function RootLayout() {
                 <RealtimeProvider>
                   <DialogProvider>
                     <ShareIntentRoot>
-                      <StatusBar style="light" />
+                      <StatusBar style={scheme === "light" ? "dark" : "light"} />
                       <View
                         style={{ flex: 1, backgroundColor: colors.paper }}
                         onStartShouldSetResponderCapture={() => {
