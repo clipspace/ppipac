@@ -127,6 +127,15 @@ data class MessageRead(
     val readAt: String = "",
 )
 
+/**
+ * A reader delivered by the live receipt socket, tied to its message, the
+ * Kotlin half of `MessageReadNotice` in `apps/mobile/lib/types.ts`.
+ */
+data class MessageReadNotice(
+    val messageId: String,
+    val read: MessageRead,
+)
+
 data class Vault(
     val encrypted: Boolean,
     val kdfAlgo: String?,
@@ -201,22 +210,38 @@ internal fun JSONObject.toMessage(): Message = Message(
             sizeBytes = (raw.opt("media_unavailable_size") as? Number)?.toDouble(),
         )
     }?.takeIf { it.reason != null || it.sizeBytes != null },
-    reads = optJSONArray("reads")?.let { array ->
-        buildList {
-            for (index in 0 until array.length()) {
-                val row = array.optJSONObject(index) ?: continue
-                val remoteId = row.optStringOrNull("remote_id") ?: continue
-                add(
-                    MessageRead(
-                        remoteId = remoteId,
-                        name = row.optStringOrNull("name"),
-                        readAt = row.optStringOrNull("read_at") ?: "",
-                    ),
-                )
-            }
-        }
-    } ?: emptyList(),
+    reads = optJSONArray("reads")?.toMessageReads() ?: emptyList(),
 )
+
+/** One `MessageRead` row of a message's `reads`, null without a `remote_id`. */
+internal fun JSONObject.toMessageRead(): MessageRead? {
+    val remoteId = optStringOrNull("remote_id") ?: return null
+    return MessageRead(
+        remoteId = remoteId,
+        name = optStringOrNull("name"),
+        readAt = optStringOrNull("read_at") ?: "",
+    )
+}
+
+internal fun JSONArray.toMessageReads(): List<MessageRead> = buildList {
+    for (index in 0 until length()) {
+        add(optJSONObject(index)?.toMessageRead() ?: continue)
+    }
+}
+
+/**
+ * The `reads` of a live `receipt` frame: a [MessageRead] plus the id of the
+ * message it belongs to (`MessageReadNotice` in `lib/types.ts`). A row without
+ * either id is dropped rather than guessed at.
+ */
+internal fun JSONArray.toMessageReadNotices(): List<MessageReadNotice> = buildList {
+    for (index in 0 until length()) {
+        val row = optJSONObject(index) ?: continue
+        val messageId = row.optStringOrNull("message_id") ?: continue
+        val read = row.toMessageRead() ?: continue
+        add(MessageReadNotice(messageId, read))
+    }
+}
 
 internal fun JSONObject.toChat(): Chat = Chat(
     id = optString("id"),

@@ -62,7 +62,7 @@ class CacheFile(private val file: File) : CacheStore {
 
 object MessageCache {
 
-    const val VERSION = 5
+    const val VERSION = 6
     const val MAX_AGE_MS = 24L * 60 * 60 * 1000
 
     private const val HEADER = "ppipac-cache"
@@ -73,9 +73,12 @@ object MessageCache {
     /**
      * Eleven message fields, the attachment ref the bubble draws, the
      * missing-attachment reason/size pair (v4), and the poll JSON the card
-     * reads (v5).
+     * reads (v5). Reader triples follow these fixed fields (v6).
      */
     private const val MESSAGE_FIELDS = 26
+
+    /** The server caps a message at 100 readers, so the merged list does too. */
+    const val MAX_READERS = 100
 
     /** Load and hydrate the previous cache. A corrupt file is disposable. */
     fun load(store: CacheStore, now: Long): CachedWorkspace? {
@@ -145,6 +148,55 @@ object MessageCache {
             val promoted = applyReceipt(current, status)
             if (promoted == current) chat else chat.copy(lastStatus = promoted)
         }
+    }
+
+    /** `timeValue()` in `message-cache.ts`: epoch millis, 0 when unparseable. */
+    private fun timeValue(raw: String): Long = try {
+        java.time.OffsetDateTime.parse(raw).toInstant().toEpochMilli()
+    } catch (_: Exception) {
+        0L
+    }
+
+    /**
+     * Merge live reader notices into the message log, exactly
+     * `applyReceiptReaders()` in `apps/mobile/lib/message-cache.ts`.
+     *
+     * A group receipt arrives once per participant and a reconnect can replay
+     * one. Readers are keyed by `remote_id` per message: a replay with an older
+     * timestamp is ignored, a newer one replaces the row, and the list stays
+     * sorted oldest-first like the server's DTO. The merged list is capped at
+     * [MAX_READERS], as the server caps a message.
+     *
+     * Returns the same list when nothing changed, like RN's identity check.
+     */
+    fun applyReceiptReaders(
+        messages: List<Message>,
+        readers: List<MessageReadNotice>,
+    ): List<Message> {
+        if (readers.isEmpty()) return messages
+        var changed = false
+        val next = messages.map { message ->
+            val incoming = readers.filter { it.messageId == message.id }
+            if (incoming.isEmpty()) return@map message
+            var rows = message.reads
+            for (notice in incoming) {
+                val row = notice.read
+                val index = rows.indexOfFirst { it.remoteId == row.remoteId }
+                if (index < 0) {
+                    rows = rows + row
+                } else if (timeValue(row.readAt) > timeValue(rows[index].readAt)) {
+                    rows = rows.mapIndexed { i, existing -> if (i == index) row else existing }
+                }
+            }
+            val sorted = rows.sortedBy { timeValue(it.readAt) }.take(MAX_READERS)
+            if (sorted == message.reads) {
+                message
+            } else {
+                changed = true
+                message.copy(reads = sorted)
+            }
+        }
+        return if (changed) next else messages
     }
 
     /** `null` for a missing, too old, wrong-version or corrupt cache. */
@@ -221,6 +273,11 @@ object MessageCache {
                 appendField(message.mediaUnavailable?.reason.orEmpty())
                 appendField(message.mediaUnavailable?.sizeBytes?.toString().orEmpty())
                 appendField(message.poll?.let { pollToJson(it).toString() }.orEmpty())
+                message.reads.forEach { read ->
+                    appendField(read.remoteId)
+                    appendField(read.name.orEmpty())
+                    appendField(read.readAt)
+                }
                 append('\n')
             }
         }
@@ -253,7 +310,9 @@ object MessageCache {
     }
 
     private fun decodeMessage(fields: List<String>): Pair<String, Message>? {
-        if (fields.size != MESSAGE_FIELDS) return null
+        // The fixed fields, then one (remote_id, name, read_at) triple per
+        // reader of an outgoing group message.
+        if (fields.size < MESSAGE_FIELDS || (fields.size - MESSAGE_FIELDS) % 3 != 0) return null
         val chatId = unescape(fields[1])
         val id = unescape(fields[2])
         if (chatId.isEmpty() || id.isEmpty()) return null
@@ -300,6 +359,19 @@ object MessageCache {
                     org.json.JSONObject(raw).toPoll()
                 } catch (_: Exception) {
                     null
+                }
+            },
+            reads = buildList {
+                var field = MESSAGE_FIELDS
+                while (field + 2 < fields.size) {
+                    add(
+                        MessageRead(
+                            remoteId = unescape(fields[field]),
+                            name = unescape(fields[field + 1]).ifEmpty { null },
+                            readAt = unescape(fields[field + 2]),
+                        ),
+                    )
+                    field += 3
                 }
             },
         )

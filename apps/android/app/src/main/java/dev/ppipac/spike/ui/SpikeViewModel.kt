@@ -38,6 +38,7 @@ import dev.ppipac.spike.data.kindForMime
 import dev.ppipac.spike.data.mergePollUpdate
 import dev.ppipac.spike.data.messageBodies
 import dev.ppipac.spike.data.needsReveal
+import dev.ppipac.spike.data.toMessageReadNotices
 import dev.ppipac.spike.data.offlineCopy
 import dev.ppipac.spike.data.parseInstant
 import dev.ppipac.spike.data.rollbackPollVote
@@ -858,16 +859,20 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 val status = event.optString("status")
                 val ids = event.optJSONArray("message_ids") ?: return
                 val set = buildSet { for (i in 0 until ids.length()) add(ids.optString(i)) }
+                val withStatus = state.messages.map {
+                    if (it.chatId == chatId && it.id in set) {
+                        // A receipt is server truth: rank it like RN's
+                        // applyReceipt so a rejection is never lost.
+                        it.copy(status = MessageCache.applyReceipt(it.status, status))
+                    } else {
+                        it
+                    }
+                }
+                // A group receipt also names who read what (MessageReadNotice);
+                // merge those readers like applyReceiptReaders.
+                val reads = event.optJSONArray("reads")?.toMessageReadNotices() ?: emptyList()
                 state = state.copy(
-                    messages = state.messages.map {
-                        if (it.chatId == chatId && it.id in set) {
-                            // A receipt is server truth: rank it like RN's
-                            // applyReceipt so a rejection is never lost.
-                            it.copy(status = MessageCache.applyReceipt(it.status, status))
-                        } else {
-                            it
-                        }
-                    },
+                    messages = MessageCache.applyReceiptReaders(withStatus, reads),
                     // The inbox row draws its own tick, so patch the preview
                     // too (applyReceiptToChats) or it stays stale until a
                     // refetch.

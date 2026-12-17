@@ -8,11 +8,14 @@ import dev.ppipac.spike.data.MediaUnavailableMeta
 import dev.ppipac.spike.data.Message
 import dev.ppipac.spike.data.MediaRef
 import dev.ppipac.spike.data.MessageCache
+import dev.ppipac.spike.data.MessageRead
+import dev.ppipac.spike.data.MessageReadNotice
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -55,6 +58,7 @@ class MessageCacheTest {
         viewOnce: Boolean = false,
         viewedAt: String? = null,
         mediaUnavailable: MediaUnavailableMeta? = null,
+        reads: List<MessageRead> = emptyList(),
     ) = Message(
         id = id,
         chatId = chatId,
@@ -70,6 +74,7 @@ class MessageCacheTest {
         viewOnce = viewOnce,
         viewedAt = viewedAt,
         mediaUnavailable = mediaUnavailable,
+        reads = reads,
     )
 
     @Test
@@ -134,6 +139,71 @@ class MessageCacheTest {
             listOf(row, other),
             MessageCache.applyReceiptToChats(listOf(row, other), "chat-1", setOf("m-2"), "sent"),
         )
+    }
+
+    @Test
+    fun aReaderNoticeMergesOldestFirst() {
+        val merged = MessageCache.applyReceiptReaders(
+            listOf(message()),
+            listOf(
+                MessageReadNotice("m-1", MessageRead("b@s.whatsapp.net", "B", "2026-12-14T09:02:00Z")),
+                MessageReadNotice("m-1", MessageRead("a@s.whatsapp.net", "A", "2026-12-14T09:01:00Z")),
+            ),
+        ).single()
+        assertEquals(listOf("a@s.whatsapp.net", "b@s.whatsapp.net"), merged.reads.map { it.remoteId })
+    }
+
+    @Test
+    fun anOlderReaderReplayIsIgnoredAndANewerOneReplaces() {
+        val existing = message(reads = listOf(MessageRead("a@s.whatsapp.net", "Ada", "2026-12-14T09:05:00Z")))
+        val older = MessageCache.applyReceiptReaders(
+            listOf(existing),
+            listOf(MessageReadNotice("m-1", MessageRead("a@s.whatsapp.net", "Old", "2026-12-14T09:00:00Z"))),
+        )
+        assertEquals(existing, older.single())
+        val newer = MessageCache.applyReceiptReaders(
+            listOf(existing),
+            listOf(MessageReadNotice("m-1", MessageRead("a@s.whatsapp.net", "New", "2026-12-14T09:06:00Z"))),
+        )
+        assertEquals("New", newer.single().reads.single().name)
+    }
+
+    @Test
+    fun readerNoticesLeaveOtherMessagesAlone() {
+        val messages = listOf(message())
+        assertSame(messages, MessageCache.applyReceiptReaders(messages, emptyList()))
+        assertSame(
+            messages,
+            MessageCache.applyReceiptReaders(
+                messages,
+                listOf(MessageReadNotice("m-2", MessageRead("a@s.whatsapp.net", "Ada", "2026-12-14T09:05:00Z"))),
+            ),
+        )
+    }
+
+    @Test
+    fun readersAreCappedAtAHundred() {
+        val notices = (0 until 120).map {
+            MessageReadNotice("m-1", MessageRead("u$it@s.whatsapp.net", null, "2026-12-14T09:00:00Z"))
+        }
+        val merged = MessageCache.applyReceiptReaders(listOf(message()), notices).single()
+        assertEquals(MessageCache.MAX_READERS, merged.reads.size)
+        assertEquals("u0@s.whatsapp.net", merged.reads.first().remoteId)
+    }
+
+    @Test
+    fun readerRowsSurviveTheCache() {
+        val readers = listOf(
+            MessageRead("a@s.whatsapp.net", "Ada", "2026-12-14T09:05:00Z"),
+            MessageRead("b@lid", null, "2026-12-14T09:06:00Z"),
+        )
+        val cache = CachedWorkspace(
+            savedAt = now,
+            chats = listOf(chat()),
+            messages = mapOf("chat-1" to listOf(message(reads = readers))),
+        )
+        val decoded = MessageCache.decode(MessageCache.encode(cache), now)
+        assertEquals(readers, decoded!!.messages.getValue("chat-1").single().reads)
     }
 
     @Test
