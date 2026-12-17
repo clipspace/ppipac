@@ -12,6 +12,10 @@ import { AppText } from "@/components/ui/app-text";
 import { Button, TextButton } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { Sheet } from "@/components/ui/sheet";
+import {
+  DISCORD_QR_REFUSED_NOTE,
+  qrFailureCopy,
+} from "@/lib/accounts-copy";
 import { api, describeError } from "@/lib/api";
 import {
   applyQrResult,
@@ -39,11 +43,14 @@ export function AccountQrSheet({
   account,
   onConnected,
   onCancel,
+  onPassword,
 }: {
   /** The account created for this sign-in; null keeps the sheet closed. */
   account: BridgeAccount | null;
   onConnected: () => void;
   onCancel: () => void;
+  /** Switch away from the refused QR path to Discord's email + password flow. */
+  onPassword?: () => void;
 }) {
   const reduced = useReducedMotion();
   const { width } = useWindowDimensions();
@@ -64,7 +71,7 @@ export function AccountQrSheet({
       setFlow(startedQrFlow(answer));
     } catch (cause) {
       setFlow(null);
-      setError(describeError(cause));
+      setError(qrFailureCopy(describeError(cause)));
     } finally {
       setStarting(false);
     }
@@ -95,7 +102,7 @@ export function AccountQrSheet({
         // A failed poll is not a failed sign-in: keep the code on screen and
         // let the person ask for it again.
         if (!live) return;
-        setError(describeError(cause));
+        setError(qrFailureCopy(describeError(cause)));
       }
     };
     timer = setTimeout(() => void poll(), QR_POLL_MS);
@@ -137,6 +144,7 @@ export function AccountQrSheet({
     >
       <View style={styles.panel}>
         <AppText variant="section">Scan to sign in</AppText>
+        <Notice tone="warn">{DISCORD_QR_REFUSED_NOTE}</Notice>
         {scannable ? null : (
           <AppText variant="meta">Discord approves this sign-in from your phone.</AppText>
         )}
@@ -176,10 +184,18 @@ export function AccountQrSheet({
         {expired ? <Notice tone="warn">That code expired. Show a new one.</Notice> : null}
         {failed ? (
           <Notice tone="danger">
-            {flow?.detail ?? "Discord did not finish the sign-in."}
+            {qrFailureCopy(flow?.detail ?? "Discord did not finish the sign-in.")}
           </Notice>
         ) : null}
         {error ? <Notice tone="danger">{error}</Notice> : null}
+
+        {onPassword && (expired || failed || error) ? (
+          <Button variant="signal" onPress={onPassword}>
+            <AppText variant="button" color={colors.accentInk}>
+              Sign in with email and password
+            </AppText>
+          </Button>
+        ) : null}
 
         {expired || failed || error ? (
           <Button

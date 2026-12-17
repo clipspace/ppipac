@@ -26,6 +26,11 @@ import { Reveal } from "@/components/ui/reveal";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import {
+  accountDisplayError,
+  accountRowAction,
+  DISCORD_PASSWORD_SIGN_IN_HINT,
+} from "@/lib/accounts-copy";
+import {
   ADD_APPS_CLOSED,
   addAppsLauncher,
   addAppsPick,
@@ -131,6 +136,8 @@ export default function AccountsScreen() {
   const [qrAccount, setQrAccount] = useState<BridgeAccount | null>(null);
   /** Reconnecting an existing account: cancelling keeps it instead of deleting. */
   const [qrReconnect, setQrReconnect] = useState(false);
+  /** An existing row being signed in again; a password login replaces it after success. */
+  const [reloginAccount, setReloginAccount] = useState<BridgeAccount | null>(null);
   /** The full-screen window: closed → launcher → login/manage → back. */
   const [addApps, setAddApps] = useState<AddAppsState>(ADD_APPS_CLOSED);
   const [addAppsAnchor, setAddAppsAnchor] = useState<Rect | null>(null);
@@ -191,6 +198,7 @@ export default function AccountsScreen() {
     setCaptchaOpen(false);
     setInstagramOpen(false);
     setLoginPhone("");
+    setReloginAccount(null);
   }
 
   function clearForm() {
@@ -319,10 +327,12 @@ export default function AccountsScreen() {
     setFormBusy(true);
     setError(null);
     setNotice(null);
+    const replacing =
+      reloginAccount && reloginAccount.source === selected ? reloginAccount : null;
     try {
       const account = await api.createAccount({
         source: selected,
-        display_name: selectedInfo.label,
+        display_name: replacing?.display_name ?? selectedInfo.label,
         credentials: buildAccountCredentials(
           selectedInfo.credential_fields,
           credentials,
@@ -347,6 +357,7 @@ export default function AccountsScreen() {
         await beginLogin(account);
         return;
       }
+      retireReplacedAccount(replacing, account.id);
       clearForm();
       setNotice(`${account.display_name} added.`);
       setAddApps(ADD_APPS_CLOSED);
@@ -358,11 +369,35 @@ export default function AccountsScreen() {
     }
   }
 
+  /**
+   * A dead account that never connected (no remote id, e.g. an abandoned QR
+   * add) is removed once its replacement has signed in. Rows with a remote id
+   * may have chats, so they are kept until a server-side credential update can
+   * overwrite the same account instead.
+   */
+  function retireReplacedAccount(
+    replaced: BridgeAccount | null,
+    replacementId?: string,
+  ) {
+    if (
+      !replaced ||
+      replaced.id === replacementId ||
+      replaced.remote_account_id !== null
+    ) {
+      return;
+    }
+    removeAccountCache(replaced.id);
+    void api.deleteAccount(replaced.id).then(refetch).catch(refetch);
+  }
+
   function finishLogin() {
+    const finished = loginAccount;
+    const replaced = reloginAccount;
     setSelected(null);
     resetLogin();
     setNotice(t("connections.login.connected"));
     setAddApps(ADD_APPS_CLOSED);
+    retireReplacedAccount(replaced, finished?.id);
     refetch();
   }
 
@@ -373,6 +408,15 @@ export default function AccountsScreen() {
    */
   async function connectWithQr() {
     if (!selected || !selectedInfo || !supportsQrLogin(selected)) return;
+    // An existing Discord account keeps its id here: QR completion overwrites
+    // its stored token on the same account through the server login callback.
+    if (reloginAccount && reloginAccount.source === "discord") {
+      setError(null);
+      setNotice(null);
+      setQrReconnect(true);
+      setQrAccount(reloginAccount);
+      return;
+    }
     setFormBusy(true);
     setError(null);
     setNotice(null);
@@ -403,19 +447,49 @@ export default function AccountsScreen() {
     refetch();
   }
 
+  function openDiscordSignInAgain(account?: BridgeAccount) {
+    prepareSource("discord");
+    if (account) setReloginAccount(account);
+    setAddAppsAnchor(null);
+    setAddAppsDirect(true);
+    setAddApps({ phase: "login", source: "discord" });
+  }
+
   /**
    * Open Instagram's own page. Nothing is asked for first: the browser session
    * identifies the account, and the bridge resolves the username from it.
+   * From an account row it also opens the login step so the result is shown.
    */
-  function openInstagramLogin() {
+  function openInstagramLogin(account?: BridgeAccount) {
     if (!instagramBrowserAvailable) {
       setError(
         "This app build cannot open Instagram's sign-in yet. Update the app.",
       );
       return;
     }
+    if (account) {
+      prepareSource("instagram");
+      setReloginAccount(account);
+      setAddAppsAnchor(null);
+      setAddAppsDirect(true);
+      setAddApps({ phase: "login", source: "instagram" });
+    }
     setError(null);
     setInstagramOpen(true);
+  }
+
+  /** Leave the refused QR sheet and offer Discord's password path instead. */
+  function usePasswordInsteadOfQr() {
+    const pending = qrAccount;
+    const reconnecting = qrReconnect;
+    setQrAccount(null);
+    setQrReconnect(false);
+    if (pending && !reconnecting) {
+      removeAccountCache(pending.id);
+      void api.deleteAccount(pending.id).then(refetch).catch(refetch);
+    }
+    openDiscordSignInAgain(reconnecting && pending ? pending : undefined);
+    refetch();
   }
 
   /**
@@ -424,14 +498,21 @@ export default function AccountsScreen() {
    * this request; the bridge replaces them with a serialized session.
    */
   async function connectWithInstagramSession(session: InstagramWebSession) {
-    if (!selectedInfo) return;
+    const replacing =
+      reloginAccount && reloginAccount.source === "instagram"
+        ? reloginAccount
+        : null;
+    if (!selectedInfo && !replacing) return;
     setFormBusy(true);
     setError(null);
     setNotice(null);
     try {
       const account = await api.createAccount({
         source: "instagram",
-        display_name: selectedInfo.label,
+        display_name:
+          replacing?.display_name ??
+          selectedInfo?.label ??
+          sourceLabel("instagram"),
         credentials: instagramAccountCredentials(credentials.username, session),
       });
       upsertAccountCache(account);
@@ -575,13 +656,33 @@ export default function AccountsScreen() {
   /**
    * Reconnect. A Discord user account is not restarted: its stored blob is a
    * session token, and once Discord rejects it a start would replay the same
-   * dead token. The QR sign-in mints a fresh one for the same account. Every
+   * dead token. Rows that need a fresh sign-in use {@link signInAgain}; every
    * other source keeps the plain start, which is meaningful for a stored
    * session (WhatsApp) or a code login.
    */
   function reconnect(account: BridgeAccount) {
     if (reconnectNeedsLogin(account)) {
       // The QR sheet lives on the screen, so the window must close first.
+      setAddApps(ADD_APPS_CLOSED);
+      setQrReconnect(true);
+      setQrAccount(account);
+      return;
+    }
+    void act(account, "start");
+  }
+
+  /** The row action for an account whose stored credentials cannot connect. */
+  function signInAgain(account: BridgeAccount) {
+    if (account.source === "instagram") {
+      openInstagramLogin(account);
+      return;
+    }
+    if (account.source === "discord") {
+      setAddApps(ADD_APPS_CLOSED);
+      openDiscordSignInAgain(account);
+      return;
+    }
+    if (reconnectNeedsLogin(account)) {
       setAddApps(ADD_APPS_CLOSED);
       setQrReconnect(true);
       setQrAccount(account);
@@ -643,6 +744,8 @@ export default function AccountsScreen() {
   function renderAccount(account: BridgeAccount, index: number) {
     const working = busy?.startsWith(account.id) ?? false;
     const connected = account.status === "connected";
+    const errorCopy = accountDisplayError(account);
+    const action = accountRowAction(account);
     return (
       <Reveal
         key={account.id}
@@ -664,26 +767,34 @@ export default function AccountsScreen() {
             </AppText>
           </View>
         </View>
-        {account.last_error ? (
+        {errorCopy ? (
           <AppText variant="micro" color={colors.danger}>
-            {account.last_error}
+            {errorCopy}
           </AppText>
         ) : null}
         <View style={styles.actions}>
-          {connected ? (
+          {action.kind === "logout" ? (
             <TextButton
               onPress={() => void act(account, "logout")}
               disabled={working}
               color={colors.moss}
             >
-              Log out
+              {action.label}
+            </TextButton>
+          ) : action.kind === "sign_in_again" ? (
+            <TextButton
+              onPress={() => signInAgain(account)}
+              disabled={working}
+              color={colors.moss}
+            >
+              {action.label}
             </TextButton>
           ) : (
             <TextButton
               onPress={() => reconnect(account)}
-              disabled={working || account.status === "connecting"}
+              disabled={working || action.disabled}
             >
-              Reconnect
+              {action.label}
             </TextButton>
           )}
           <TextButton
@@ -861,6 +972,11 @@ export default function AccountsScreen() {
               </AppText>
             </Reveal>
           ) : null}
+          {selected === "discord" ? (
+            <Reveal delay={fieldDelay(0)} distance={4}>
+              <AppText variant="micro">{DISCORD_PASSWORD_SIGN_IN_HINT}</AppText>
+            </Reveal>
+          ) : null}
 
           {requiredFields.length > 0 ? (
             <View style={styles.fieldGroup}>
@@ -916,7 +1032,9 @@ export default function AccountsScreen() {
               disabled={formBusy}
               color={colors.moss}
             >
-              Connect with a QR code
+              {selected === "discord"
+                ? "Try QR sign-in instead (currently refused by Discord)"
+                : "Connect with a QR code"}
             </TextButton>
           ) : null}
           <TextButton
@@ -961,7 +1079,7 @@ export default function AccountsScreen() {
       selected === "instagram" && activeMode === "user" ? (
         <Button
           variant="signal"
-          onPress={openInstagramLogin}
+          onPress={() => openInstagramLogin()}
           loading={formBusy}
           disabled={!supported}
         >
@@ -977,7 +1095,9 @@ export default function AccountsScreen() {
           disabled={!supported}
         >
           <AppText variant="button" color={colors.accentInk}>
-            {t("connections.login.continue")}
+            {reloginAccount
+              ? "Sign in again"
+              : t("connections.login.continue")}
           </AppText>
         </Button>
       )
@@ -1112,6 +1232,7 @@ export default function AccountsScreen() {
         account={qrAccount}
         onConnected={finishQrLogin}
         onCancel={cancelQrLogin}
+        onPassword={usePasswordInsteadOfQr}
       />
 
       <CaptchaSheet
@@ -1122,7 +1243,13 @@ export default function AccountsScreen() {
 
       <InstagramLoginSheet
         visible={instagramOpen}
-        onCancel={() => setInstagramOpen(false)}
+        onCancel={() => {
+          setInstagramOpen(false);
+          if (reloginAccount && !loginAccount) {
+            clearForm();
+            setAddApps(ADD_APPS_CLOSED);
+          }
+        }}
         onDone={(session) => {
           setInstagramOpen(false);
           void connectWithInstagramSession(session);

@@ -934,7 +934,8 @@ describe("interactive login", () => {
 
   it("blames the source that failed, never another app", () => {
     expect(loginFailureNote("discord")).toMatch(/^Discord wants a captcha/);
-    expect(loginFailureNote("discord")).toContain("QR code");
+    expect(loginFailureNote("discord")).toMatch(/email and password/i);
+    expect(loginFailureNote("discord")).not.toContain("Use the QR code");
     expect(loginFailureNote("instagram")).toMatch(/^Instagram cannot be linked/);
     expect(loginFailureNote("telegram")).toBeNull();
   });

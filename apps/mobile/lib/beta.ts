@@ -627,7 +627,7 @@ export function loginFailureNote(source: Source): string | null {
     case "instagram":
       return "Instagram cannot be linked right now: its private API is gone.";
     case "discord":
-      return "Discord wants a captcha from this server. Use the QR code instead.";
+      return "Discord wants a captcha from this server. Sign in again with your email and password; QR sign-in is currently refused by Discord.";
     default:
       return null;
   }
