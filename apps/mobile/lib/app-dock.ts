@@ -129,6 +129,7 @@ export interface DockUnreadRow {
   chat: {
     unread_count?: number | null;
     archived?: boolean | null;
+    muted?: boolean | null;
     snoozed_until?: string | null;
   };
 }
@@ -154,6 +155,8 @@ export function dockUnreadCount(
   let total = 0;
   for (const row of rows ?? []) {
     if (row.chat.archived) continue;
+    // A muted chat must not reveal missed messages through the dock badge.
+    if (row.chat.muted) continue;
     if (isSnoozed(row.chat, nowMs)) continue;
     const count = row.chat.unread_count ?? 0;
     if (count > 0) total += count;

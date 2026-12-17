@@ -207,6 +207,19 @@ describe("dockUnreadCount", () => {
     ).toBe(5);
   });
 
+  it("skips muted chats even while they have unread messages", () => {
+    expect(
+      dockUnreadCount(
+        [
+          { chat: { unread_count: 3 } },
+          { chat: { unread_count: 4, muted: true } },
+          { chat: { unread_count: 2, muted: false } },
+        ],
+        { nowMs },
+      ),
+    ).toBe(5);
+  });
+
   it("skips a running snooze and counts the chat once it runs out", () => {
     const rows = [
       { chat: { unread_count: 4, snoozed_until: "2026-06-01T13:00:00.000Z" } },
