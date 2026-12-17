@@ -117,11 +117,13 @@ function fakeFetch(routes: FetchRoute[]): { fetchImpl: typeof fetch; calls: Fetc
     const route = routes.find((candidate) => url.includes(candidate.match));
     const reply = route?.replies?.shift() ?? route?.reply;
     const status = reply === undefined ? 404 : (reply.status ?? 200);
+    const json = reply?.json ?? null;
     return {
       ok: status >= 200 && status < 300,
       status,
       headers: new Headers(),
-      json: async () => reply?.json ?? null,
+      json: async () => json,
+      text: async () => (json === null ? "" : JSON.stringify(json)),
     } as unknown as Response;
   };
   return { fetchImpl: impl as typeof fetch, calls };
@@ -283,6 +285,63 @@ describe("DiscordPasswordLoginManager", () => {
     expect(replay.state).toBe("error");
   });
 
+  it("passes the mobile captcha token through login/verify to Discord", async () => {
+    const { fetchImpl, calls } = fakeFetch([
+      {
+        match: "/auth/login",
+        replies: [
+          {
+            status: 400,
+            json: {
+              captcha_key: ["captcha-required"],
+              captcha_service: "hcaptcha",
+              captcha_sitekey: "site-key",
+            },
+          },
+          { json: { token: "mobile-captcha-token" } },
+        ],
+      },
+    ]);
+    const manager = new DiscordPasswordLoginManager({ logger: silentLogger, fetchImpl });
+    const app = buildServer(testConfig(), { discordLogin: manager });
+    const credentials = {
+      mode: "user",
+      username: "someone@example.com",
+      password: "hunter2",
+    };
+    try {
+      const started = await app.inject({
+        method: "POST",
+        url: `/accounts/${ACCOUNT_ID}/login/start`,
+        headers: { "x-bridge-token": "test-bridge-token" },
+        payload: { source: "discord", credentials },
+      });
+      expect(started.statusCode).toBe(200);
+      expect(started.json()).toEqual({
+        state: "captcha_required",
+        detail: "Discord wants a captcha; solve it to finish signing in.",
+        captcha: { sitekey: "site-key", service: "hcaptcha" },
+      });
+
+      const verified = await app.inject({
+        method: "POST",
+        url: `/accounts/${ACCOUNT_ID}/login/verify`,
+        headers: { "x-bridge-token": "test-bridge-token" },
+        payload: { source: "discord", credentials, captcha: "solved-token" },
+      });
+      expect(verified.statusCode).toBe(200);
+      expect(verified.json()).toEqual({
+        state: "connected",
+        detail: "Signed in to Discord",
+        credentials: { mode: "user", user_token: "mobile-captcha-token" },
+      });
+      expect(calls).toHaveLength(2);
+      expect(calls[1]?.headers["x-captcha-key"]).toBe("solved-token");
+    } finally {
+      await app.close();
+    }
+  });
+
   it("drops a pending captcha on clear so a cancelled sign-in cannot be replayed", async () => {
     const { fetchImpl } = fakeFetch([
       {
@@ -371,6 +430,86 @@ describe("DiscordQrLoginManager", () => {
       op: "init",
       encoded_fingerprint: body["fingerprint"],
     });
+  });
+
+  it("explains the password fallback when Discord rejects remote auth", async () => {
+    const pair = sodium.crypto_box_keypair();
+    const keypair = { publicKey: pair.publicKey, privateKey: pair.privateKey };
+    const { fetchImpl } = fakeFetch([
+      {
+        match: "/users/@me/remote-auth",
+        reply: {
+          status: 401,
+          json: { message: "401: Unauthorized", code: 0 },
+        },
+      },
+    ]);
+    const warnings: Array<Record<string, unknown>> = [];
+    const logger: LoggerLike = {
+      ...silentLogger,
+      warn: (context) => {
+        warnings.push(context as Record<string, unknown>);
+      },
+    };
+    const manager = new DiscordQrLoginManager({
+      logger,
+      fetchImpl,
+      createKeypair: async () => keypair,
+    });
+
+    const started = await manager.start(ACCOUNT_ID);
+
+    expect(started).toEqual({
+      state: "error",
+      detail: "Discord refused QR sign-in — sign in with email and password instead",
+    });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.["status"]).toBe(401);
+    expect(String(warnings[0]?.["body"])).toContain("401: Unauthorized");
+
+    // The same explicit reason reaches the mobile client over HTTP.
+    const app = buildServer(testConfig(), { discordQr: manager });
+    try {
+      const response = await app.inject({
+        method: "POST",
+        url: `/accounts/${ACCOUNT_ID}/login/qr`,
+        headers: { "x-bridge-token": "test-bridge-token" },
+        payload: { source: "discord" },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({
+        state: "error",
+        detail: "Discord refused QR sign-in — sign in with email and password instead",
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("truncates a huge rejection body in the log", async () => {
+    const pair = sodium.crypto_box_keypair();
+    const keypair = { publicKey: pair.publicKey, privateKey: pair.privateKey };
+    const { fetchImpl } = fakeFetch([
+      {
+        match: "/users/@me/remote-auth",
+        reply: { status: 401, json: { message: "x".repeat(500) } },
+      },
+    ]);
+    const warnings: Array<Record<string, unknown>> = [];
+    const logger: LoggerLike = {
+      ...silentLogger,
+      warn: (context) => {
+        warnings.push(context as Record<string, unknown>);
+      },
+    };
+    const manager = new DiscordQrLoginManager({
+      logger,
+      fetchImpl,
+      createKeypair: async () => keypair,
+    });
+
+    await manager.start(ACCOUNT_ID);
+    expect(String(warnings[0]?.["body"]).length).toBeLessThanOrEqual(201);
   });
 
   it("turns the scanned ticket into credentials once the phone confirms", async () => {

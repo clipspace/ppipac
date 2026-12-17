@@ -11,6 +11,24 @@
 /** The page the sheet opens, and the URL the cookies are read for. */
 export const INSTAGRAM_WEB_ORIGIN = "https://www.instagram.com/";
 
+/** The login form itself; opening it directly skips the marketing landing page. */
+export const INSTAGRAM_LOGIN_URL = "https://www.instagram.com/accounts/login/";
+
+/**
+ * A realistic mobile Safari UA. Instagram chooses between the marketing page
+ * and the login form from the user agent and the URL; an empty WebView UA gets
+ * the landing page with an "Open Instagram" button.
+ */
+export const INSTAGRAM_MOBILE_USER_AGENT =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
+
+/** Message type the injected page probe sends through `ReactNativeWebView`. */
+export const INSTAGRAM_PAGE_PROBE_TYPE = "ppipac-instagram-page";
+
+/** What Jáchym is told while the cookies exist but the page is not signed in. */
+export const INSTAGRAM_FINISH_SIGN_IN_HINT =
+  "Finish signing in on Instagram's page.";
+
 /**
  * Hosts the Instagram browser may visit, subdomains included. The login and
  * challenge pages are on instagram.com, the page assets come from Instagram's
@@ -85,6 +103,162 @@ export function instagramOriginWhitelist(): string[] {
     `https://*.${host}`,
   ]);
   return ["about:blank", ...origins];
+}
+
+/** The path of an Instagram page URL, or null for any other host. */
+function instagramPath(rawUrl: string): string | null {
+  const url = rawUrl.trim();
+  const match = /^https:\/\/([^/?#:@]+)([^?#]*)/i.exec(url);
+  if (!match) return null;
+  const host = (match[1] ?? "").toLowerCase().replace(/\.$/, "");
+  if (host !== "instagram.com" && !host.endsWith(".instagram.com")) return null;
+  return match[2] || "/";
+}
+
+/** Whether the URL is the login form itself. */
+export function instagramIsLoginUrl(rawUrl: string): boolean {
+  const path = instagramPath(rawUrl);
+  return path !== null && /^\/accounts\/login(?:\/|$)/i.test(path);
+}
+
+/**
+ * Routes that mean the browser is still in an auth flow, not signed in:
+ * login, signup, password reset, challenge/checkpoint, 2FA. Cookies can exist
+ * here (stale cookies from an earlier visit, or a half-finished login), so the
+ * page alone must never enable the sheet's Done button.
+ */
+export function instagramAuthRoute(rawUrl: string): boolean {
+  const path = instagramPath(rawUrl);
+  if (path === null) return false;
+  return (
+    /^\/accounts\/login(?:\/|$)/i.test(path) ||
+    /^\/accounts\/(?:emailsignup|signup|password|forgot_password|two_factor|onetap|confirm_email|security)(?:\/|$)/i.test(
+      path,
+    ) ||
+    /^\/(?:challenge|two_factor|checkpoint|emailsignup)(?:\/|$)/i.test(path)
+  );
+}
+
+/**
+ * What the injected probe sees on the current Instagram page. Every flag is
+ * read from the DOM in one cheap query batch after load.
+ */
+export interface InstagramPageState {
+  url: string;
+  /** An anchor to `/accounts/login` exists. */
+  hasLoginLink?: boolean;
+  /** Its visible text, usually "Log in or sign up". */
+  loginLinkText?: string | null;
+  /** A username/password form is on the page. */
+  hasLoginForm?: boolean;
+  /** A logged-in navigation anchor (profile/inbox/explore) exists. */
+  hasProfileLink?: boolean;
+  /** Truncated visible text, used to recognise the landing page. */
+  pageText?: string | null;
+}
+
+/**
+ * Delivered as `injectJavaScript` after each load. It reports both the landing
+ * page's login link and the logged-in chrome so the same probe drives both the
+ * login click and the Done-button decision.
+ */
+export const INSTAGRAM_PAGE_PROBE_SCRIPT = `(function () {
+  try {
+    var loginLink = document.querySelector('a[href*="/accounts/login"]');
+    var loginForm = document.querySelector('input[name="username"], input[name="password"]');
+    var profileLink = document.querySelector(
+      'a[href*="/direct/inbox"], a[href="/explore/"], a[href*="/accounts/edit"]'
+    );
+    var body = document.body ? (document.body.innerText || document.body.textContent || "") : "";
+    window.ReactNativeWebView.postMessage(JSON.stringify({
+      type: "${INSTAGRAM_PAGE_PROBE_TYPE}",
+      url: location.href,
+      hasLoginLink: !!loginLink,
+      loginLinkText: loginLink ? (loginLink.textContent || "") : "",
+      hasLoginForm: !!loginForm,
+      hasProfileLink: !!profileLink,
+      pageText: body.slice(0, 4000)
+    }));
+  } catch (e) {}
+})();
+true;`;
+
+/**
+ * Clicks Instagram's own login link once. The window flag guards against a
+ * loop inside the page, and the sheet keeps its own guard across reloads.
+ */
+export const INSTAGRAM_LOGIN_CLICK_SCRIPT = `(function () {
+  try {
+    if (window.__ppipacInstagramLoginClicked) return;
+    var link = document.querySelector('a[href*="/accounts/login"]');
+    if (!link) return;
+    window.__ppipacInstagramLoginClicked = true;
+    link.click();
+  } catch (e) {}
+})();
+true;`;
+
+const LOGIN_LINK_LABEL = /log\s*in\s+or\s+sign\s+up/i;
+
+/**
+ * Whether the injected click should run: an Instagram page that is not the
+ * login form, with the landing page's "Log in or sign up" link, and only once
+ * per sheet opening.
+ */
+export function instagramLoginClickNeeded(
+  page: InstagramPageState,
+  alreadyTried: boolean,
+): boolean {
+  if (alreadyTried) return false;
+  if (instagramPath(page.url) === null) return false;
+  if (instagramIsLoginUrl(page.url)) return false;
+  if (!page.hasLoginLink) return false;
+  const text = `${page.loginLinkText ?? ""}\n${page.pageText ?? ""}`;
+  return LOGIN_LINK_LABEL.test(text);
+}
+
+/** Whether the cookie jar and the current page agree that the account is in. */
+export interface InstagramSignInReadiness {
+  /** `sessionid` + `ds_user_id` are in the jar. */
+  hasCookies: boolean;
+  /** Safe to enable Done: cookies exist and the page is a signed-in page. */
+  ready: boolean;
+  /** Cookies exist, but Instagram still shows a login/challenge page. */
+  needsPageSignIn: boolean;
+}
+
+/**
+ * Cookies alone are not enough: Instagram can leave stale `sessionid` +
+ * `ds_user_id` in the WebView jar, or set them before the login finishes. The
+ * page must also be past every auth route and either show logged-in chrome or
+ * have neither a login form nor a login link. The probe is one DOM pass after
+ * load, so it stays cheap.
+ */
+export function instagramSignInReady(
+  cookies: unknown,
+  page: InstagramPageState | null,
+): InstagramSignInReadiness {
+  const hasCookies = instagramLoginDetection(cookies).signedIn;
+  if (!hasCookies) {
+    return { hasCookies: false, ready: false, needsPageSignIn: false };
+  }
+  if (!page) {
+    return { hasCookies: true, ready: false, needsPageSignIn: true };
+  }
+  if (instagramPath(page.url) === null) {
+    return { hasCookies: true, ready: false, needsPageSignIn: false };
+  }
+  if (instagramAuthRoute(page.url)) {
+    return { hasCookies: true, ready: false, needsPageSignIn: true };
+  }
+  const pageSignedIn =
+    page.hasProfileLink === true ||
+    (page.hasLoginLink === false && page.hasLoginForm === false);
+  return {
+    hasCookies: true,
+    ready: pageSignedIn,
+    needsPageSignIn: !pageSignedIn,
+  };
 }
 
 /**

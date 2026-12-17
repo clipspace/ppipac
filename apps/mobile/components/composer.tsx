@@ -1,6 +1,5 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import {
-  AppState,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -46,12 +45,7 @@ import {
   insertMentionText,
   sendText,
 } from "@/lib/composer-draft";
-import {
-  clipboardOffer,
-  pasteClipboardPhoto,
-  probeClipboard,
-  type ClipboardOffer,
-} from "@/lib/clipboard-image";
+import { pasteClipboardPhoto } from "@/lib/clipboard-image";
 import { formatBytes, formatDuration, messageSnippet } from "@/lib/format";
 import { tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
@@ -261,10 +255,6 @@ export const Composer = memo(function Composer({
   const [recording, setRecording] = useState(false);
   const [mentions, setMentions] = useState<string[]>([]);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
-  /** What the clipboard currently offers; `none` hides the chip and disables the sheet row. */
-  const [pasteOffer, setPasteOffer] = useState<ClipboardOffer>("none");
-  /** The user closed the chip for this clipboard generation. */
-  const [pasteDismissed, setPasteDismissed] = useState(false);
   /** Local keys for staged uploads; the server id is not known until they land. */
   const uploadSeq = useRef(0);
 
@@ -359,102 +349,6 @@ export const Composer = memo(function Composer({
   const canPoll = canCreatePoll(capabilities) && !editing;
   /** WhatsApp leaves room for a caption beside ten photos; match that ceiling. */
   const photoRoom = Math.max(0, MAX_PHOTOS - staged.length);
-
-  /**
-   * Clipboard photo offer.
-   *
-   * Android's own paste gesture only works inside an `EditText` that advertises
-   * `image/*`; a React Native `TextInput` advertises text only, so the system
-   * draws its red "this app does not support pasting images here" toast before
-   * any JS sees the paste. That toast cannot be removed from JS. What JS can do
-   * is read the clipboard itself and offer the photo here, through the same
-   * upload path the gallery uses.
-   *
-   * Probes are cheap — `hasImageAsync()` is a MIME check on the clip
-   * description, no bytes are read — but they are not free, so they are
-   * debounced and only run while the composer can actually take a photo.
-   */
-  const probeAt = useRef(0);
-  const probeInFlight = useRef(false);
-
-  const probePaste = useCallback(
-    async (force = false) => {
-      if (editing || uploading || recording || photoRoom <= 0) {
-        setPasteOffer("none");
-        return;
-      }
-      if (probeInFlight.current) return;
-      const now = Date.now();
-      if (!force && now - probeAt.current < 1200) return;
-      probeAt.current = now;
-      probeInFlight.current = true;
-      try {
-        const probe = await probeClipboard();
-        setPasteOffer(
-          clipboardOffer(probe, {
-            room: photoRoom,
-            editing: Boolean(editing),
-            busy: uploading || recording,
-          }),
-        );
-      } finally {
-        probeInFlight.current = false;
-      }
-    },
-    [editing, uploading, recording, photoRoom],
-  );
-
-  /** The listeners subscribe once; the ref keeps them on the latest probe. */
-  const probeRef = useRef(probePaste);
-  useEffect(() => {
-    probeRef.current = probePaste;
-  }, [probePaste]);
-
-  useEffect(() => {
-    void probeRef.current(true);
-  }, []);
-
-  // Opening the paperclip menu is another moment the row has to be truthful:
-  // probe again so "Paste photo from clipboard" is enabled exactly when the
-  // clipboard can deliver one.
-  useEffect(() => {
-    if (!attachMenu) return;
-    void probeRef.current(true);
-  }, [attachMenu]);
-
-  // Returning to the app is when the clipboard may have changed under it.
-  useEffect(() => {
-    const subscription = AppState.addEventListener("change", (next) => {
-      if (next !== "active") return;
-      setPasteDismissed(false);
-      void probeRef.current(true);
-    });
-    return () => subscription.remove();
-  }, []);
-
-  // A copy made in another app re-arms the chip: the dismissal was about the
-  // old clipboard, not about pasting in general.
-  useEffect(() => {
-    let cancelled = false;
-    let subscription: { remove: () => void } | null = null;
-    void import("expo-clipboard")
-      .then((Clipboard) => {
-        if (cancelled) return;
-        try {
-          subscription = Clipboard.addClipboardListener(() => {
-            setPasteDismissed(false);
-            void probeRef.current(true);
-          });
-        } catch {
-          // Web has no clipboard listener; the offer simply stays as it is.
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-      subscription?.remove();
-    };
-  }, []);
 
   /*
    * A file shared into this chat uploads once, through the same loop the
@@ -731,11 +625,8 @@ export const Composer = memo(function Composer({
       const result = await pasteClipboardPhoto();
       if (result.kind === "refuse") {
         setError(result.message);
-        setPasteOffer("none");
         return;
       }
-      setPasteOffer("none");
-      setPasteDismissed(false);
       await uploadPhotos([result.asset]);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("composer.attachFailed"));
@@ -940,10 +831,6 @@ export const Composer = memo(function Composer({
     }
   }
 
-  /** The clipboard chip lives in the staged strip, as Android's own preview does. */
-  const showPasteChip =
-    pasteOffer === "paste" && !pasteDismissed && !editing && photoRoom > 0;
-
   return (
     <Animated.View style={[styles.root, rootStyle]}>
       {serverLocal ? (
@@ -1006,7 +893,7 @@ export const Composer = memo(function Composer({
         </View>
       ) : null}
 
-      {staged.length > 0 || showPasteChip ? (
+      {staged.length > 0 ? (
         <Animated.View
           layout={reduced ? undefined : LAYOUT_SETTLE}
           entering={reduced ? undefined : FADE_IN_FAST}
@@ -1018,39 +905,6 @@ export const Composer = memo(function Composer({
             contentContainerStyle={styles.stagedRow}
             style={styles.stagedScroll}
           >
-          {showPasteChip ? (
-            <View style={styles.pasteTile}>
-              <Pressable
-                onPress={() => {
-                  tapLight();
-                  void pasteFromClipboard();
-                }}
-                accessibilityRole="button"
-                accessibilityLabel="Paste photo from clipboard"
-                style={({ pressed }) => [
-                  styles.pasteTileBody,
-                  pressed ? { opacity: 0.7 } : null,
-                ]}
-              >
-                <Icon name="image" size={18} color={colors.text} />
-                <AppText variant="micro" color={colors.text}>
-                  Paste photo
-                </AppText>
-              </Pressable>
-              <Pressable
-                onPress={() => {
-                  tapLight();
-                  setPasteDismissed(true);
-                }}
-                accessibilityRole="button"
-                accessibilityLabel="Dismiss the clipboard photo"
-                hitSlop={12}
-                style={styles.pasteDismiss}
-              >
-                <Icon name="close" size={10} color={colors.muted} />
-              </Pressable>
-            </View>
-          ) : null}
           {staged.map((item, index) => {
             const visual = item.previewUri
               ? { uri: item.previewUri }
@@ -1216,10 +1070,10 @@ export const Composer = memo(function Composer({
                 onPress={() => void attach("voice")}
               />
             ) : null}
-            {canPhoto && pasteOffer === "paste" && photoRoom > 0 ? (
+            {canPhoto && photoRoom > 0 ? (
               <AttachTile
                 icon="copy"
-                label="Paste photo"
+                label="Paste photo from clipboard"
                 onPress={() => void pasteFromClipboard()}
               />
             ) : null}
@@ -1307,7 +1161,6 @@ export const Composer = memo(function Composer({
             style={styles.input}
             textAlignVertical="top"
             selectionColor={colors.accent}
-            onFocus={() => void probeRef.current(true)}
             editable={!uploading && !recording}
           />
           {canAttach ? (
@@ -1509,35 +1362,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.raised,
   },
   stagedThumb: { width: 60, height: 60 },
-  /** The clipboard offer, sized like a thumb so the strip keeps one line. */
-  pasteTile: {
-    height: 60,
-    flexDirection: "row",
-    alignItems: "center",
-    borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.ruleStrong,
-    backgroundColor: colors.raised,
-    paddingLeft: 12,
-    paddingRight: 14,
-  },
-  pasteTileBody: {
-    height: 60,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  pasteDismiss: {
-    position: "absolute",
-    top: -6,
-    right: -6,
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    backgroundColor: colors.scrim,
-    alignItems: "center",
-    justifyContent: "center",
-  },
   stagedImage: {
     width: 60,
     height: 60,

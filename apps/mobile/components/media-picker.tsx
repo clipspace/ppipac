@@ -1,7 +1,10 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  AppState,
+  Linking,
+  Platform,
   Pressable,
   StyleSheet,
   View,
@@ -9,11 +12,26 @@ import {
 } from "react-native";
 import { Image } from "expo-image";
 import { useQuery } from "@tanstack/react-query";
+import * as MediaLibrary from "expo-media-library/legacy";
 import type { MediaRef } from "@ppipac/contracts";
 
 import { api } from "@/lib/api";
-import { imageSource } from "@/lib/media";
+import { imageSource, uploadAsset } from "@/lib/media";
+import {
+  GALLERY_PAGE_SIZE,
+  galleryItemsToUploadAssets,
+  gallerySortBy,
+  resolveAccessState,
+  selectedItems,
+  selectionPosition,
+  toGalleryItems,
+  toggleSelection,
+  type AccessState,
+  type GalleryItem,
+  type GallerySelection,
+} from "@/lib/media-picker";
 import { colors, fonts, layout } from "@/lib/theme";
+import { GalleryVideoThumb } from "./gallery-video-thumb";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
 import { Icon } from "./ui/icons";
@@ -24,14 +42,34 @@ const MAX_TILES = 90;
 const GAP = 4;
 const COLUMNS = 3;
 
+type PickerSource = "phone" | "ppipac";
+
+/** Android returns `file://`; iOS returns `ph://`, which expo-image cannot read. */
+async function withPlayableUris(
+  assets: MediaLibrary.Asset[],
+): Promise<MediaLibrary.Asset[]> {
+  if (Platform.OS !== "ios") return assets;
+  return Promise.all(
+    assets.map(async (asset) => {
+      if (!asset.uri.startsWith("ph://")) return asset;
+      try {
+        const info = await MediaLibrary.getAssetInfoAsync(asset);
+        return info.localUri ? { ...asset, uri: info.localUri } : asset;
+      } catch {
+        return asset;
+      }
+    }),
+  );
+}
+
 /**
  * One place for every photo a message can carry.
  *
- * The two actions on top are the sources the phone offers — the camera and the
- * system gallery, which can hand back several photos at once. Under them sits
- * ppipac's own gallery, so a picture received in one chat can be forwarded
- * without saving it to the device first. Selection stays local until "Add",
- * which keeps a stray tap from sending anything on its own.
+ * The phone's own gallery opens first; the camera is one tap away and
+ * ppipac's gallery stays reachable as a second tab, so a picture received in
+ * one chat can be forwarded without saving it to the device first. Selection
+ * stays local until "Add", which keeps a stray tap from sending anything on
+ * its own.
  */
 export function MediaPicker({
   visible,
@@ -50,11 +88,22 @@ export function MediaPicker({
   onPhone: () => void;
 }) {
   const { width } = useWindowDimensions();
+  const [source, setSource] = useState<PickerSource>("phone");
   const [selected, setSelected] = useState<MediaRef[]>([]);
+  const [phoneSelection, setPhoneSelection] = useState<GallerySelection>([]);
+  const [phoneItems, setPhoneItems] = useState<GalleryItem[]>([]);
+  const [access, setAccess] = useState<AccessState | "checking">("checking");
+  const [phoneLoading, setPhoneLoading] = useState(false);
+  const [phoneError, setPhoneError] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  const fetchToken = useRef(0);
+
   const gallery = useQuery({
     queryKey: ["media-gallery"],
     queryFn: () => api.listGallery(MAX_TILES),
-    enabled: visible,
+    enabled: visible && source === "ppipac",
     staleTime: 15_000,
   });
   const media = gallery.data ?? [];
@@ -63,9 +112,99 @@ export function MediaPicker({
     Math.floor((width - layout.screenPadding * 2 - GAP * (COLUMNS - 1)) / COLUMNS),
   );
 
+  const readPermission = useCallback(async () => {
+    if (Platform.OS === "web") {
+      setAccess("unsupported");
+      return;
+    }
+    try {
+      const response = await MediaLibrary.getPermissionsAsync(false, [
+        "photo",
+        "video",
+      ]);
+      setAccess(
+        resolveAccessState({
+          platform: Platform.OS,
+          status: response.status,
+          canAskAgain: response.canAskAgain,
+        }),
+      );
+    } catch (cause) {
+      setAccess("blocked");
+      setPhoneError(
+        cause instanceof Error ? cause.message : "Photo access could not be checked.",
+      );
+    }
+  }, []);
+
   useEffect(() => {
-    if (!visible) setSelected([]);
-  }, [visible]);
+    if (!visible) return;
+    setSelected([]);
+    setPhoneSelection([]);
+    setPhoneItems([]);
+    setSource("phone");
+    setUploadError(null);
+    setPhoneError(null);
+    void readPermission();
+  }, [visible, readPermission]);
+
+  // The user may grant access in Settings and come back; re-read on focus.
+  useEffect(() => {
+    if (!visible || access === "granted" || source !== "phone") return;
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") void readPermission();
+    });
+    return () => subscription.remove();
+  }, [visible, access, source, readPermission]);
+
+  async function requestAccess() {
+    try {
+      const response = await MediaLibrary.requestPermissionsAsync(false, [
+        "photo",
+        "video",
+      ]);
+      setAccess(
+        resolveAccessState({
+          platform: Platform.OS,
+          status: response.status,
+          canAskAgain: response.canAskAgain,
+        }),
+      );
+    } catch (cause) {
+      setAccess("blocked");
+      setPhoneError(
+        cause instanceof Error ? cause.message : "Photo access could not be requested.",
+      );
+    }
+  }
+
+  useEffect(() => {
+    if (!visible || source !== "phone" || access !== "granted") return;
+    const token = ++fetchToken.current;
+    setPhoneLoading(true);
+    setPhoneError(null);
+    setPhoneItems([]);
+    setPhoneSelection([]);
+    void (async () => {
+      try {
+        const page = await MediaLibrary.getAssetsAsync({
+          first: GALLERY_PAGE_SIZE,
+          mediaType: ["photo", "video"],
+          sortBy: gallerySortBy(),
+        });
+        const assets = await withPlayableUris(page.assets);
+        if (token !== fetchToken.current) return;
+        setPhoneItems(toGalleryItems(assets));
+      } catch (cause) {
+        if (token !== fetchToken.current) return;
+        setPhoneError(
+          cause instanceof Error ? cause.message : "The gallery could not be read.",
+        );
+      } finally {
+        if (token === fetchToken.current) setPhoneLoading(false);
+      }
+    })();
+  }, [visible, source, access, reloadKey]);
 
   function toggle(item: MediaRef) {
     setSelected((current) => {
@@ -75,19 +214,60 @@ export function MediaPicker({
       if (current.length >= limit) return current;
       return [...current, item];
     });
+    setUploadError(null);
   }
 
-  function commit() {
-    if (selected.length === 0) return;
-    onAdd(selected);
-    setSelected([]);
-    onClose();
+  function togglePhone(item: GalleryItem) {
+    setPhoneSelection((current) => toggleSelection(current, item.id, limit));
+    setUploadError(null);
+  }
+
+  async function commit() {
+    if (source === "ppipac") {
+      if (selected.length === 0) return;
+      onAdd(selected);
+      setSelected([]);
+      onClose();
+      return;
+    }
+    if (uploading) return;
+    const chosen = selectedItems(phoneSelection, phoneItems);
+    if (chosen.length === 0) return;
+    setUploading(true);
+    setUploadError(null);
+    try {
+      const uploaded: MediaRef[] = [];
+      for (const asset of galleryItemsToUploadAssets(chosen)) {
+        uploaded.push(await uploadAsset(asset));
+      }
+      onAdd(uploaded);
+      setPhoneSelection([]);
+      onClose();
+    } catch (cause) {
+      setUploadError(
+        cause instanceof Error && cause.message
+          ? cause.message
+          : "The photos could not be uploaded.",
+      );
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  function retryPhone() {
+    setPhoneError(null);
+    if (access === "granted") setReloadKey((key) => key + 1);
+    else void readPermission();
   }
 
   const subtitle =
     limit <= 0
       ? "This message already has as many photos as it can carry."
       : `${limit} more ${limit === 1 ? "photo" : "photos"} can go with this message.`;
+  const selectedCount = source === "phone" ? phoneSelection.length : selected.length;
+  const listCount = source === "phone" ? phoneItems.length : media.length;
+  const awaitingAccess = source === "phone" && access === "checking";
+  const loadingPhone = source === "phone" && access === "granted" && phoneLoading;
 
   return (
     <Sheet visible={visible} onClose={onClose} maxHeightRatio={0.93}>
@@ -97,62 +277,69 @@ export function MediaPicker({
       </View>
 
       <View style={styles.sources}>
+        <View style={styles.segment}>
+          <Pressable
+            onPress={() => setSource("phone")}
+            accessibilityRole="button"
+            accessibilityState={{ selected: source === "phone" }}
+            style={[
+              styles.segmentItem,
+              source === "phone" ? styles.segmentActive : null,
+            ]}
+          >
+            <AppText
+              variant="micro"
+              color={source === "phone" ? colors.ink : colors.mutedStrong}
+              style={styles.segmentText}
+            >
+              Phone gallery
+            </AppText>
+          </Pressable>
+          <Pressable
+            onPress={() => setSource("ppipac")}
+            accessibilityRole="button"
+            accessibilityState={{ selected: source === "ppipac" }}
+            style={[
+              styles.segmentItem,
+              source === "ppipac" ? styles.segmentActive : null,
+            ]}
+          >
+            <AppText
+              variant="micro"
+              color={source === "ppipac" ? colors.ink : colors.mutedStrong}
+              style={styles.segmentText}
+            >
+              In ppipac
+            </AppText>
+          </Pressable>
+        </View>
         <Pressable
           onPress={onCamera}
           disabled={limit <= 0}
           accessibilityRole="button"
           accessibilityLabel="Take a photo with the camera"
           style={({ pressed }) => [
-            styles.source,
+            styles.camera,
             limit <= 0 ? styles.sourceDisabled : null,
             pressed ? { opacity: 0.7 } : null,
           ]}
         >
-          <View style={styles.sourceIcon}>
-            <Icon name="camera" size={19} color={colors.accent} />
-          </View>
-          <View style={styles.sourceBody}>
-            <AppText variant="body" style={styles.sourceTitle}>
-              Camera
-            </AppText>
-            <AppText variant="micro">Take a photo</AppText>
-          </View>
-        </Pressable>
-        <Pressable
-          onPress={onPhone}
-          disabled={limit <= 0}
-          accessibilityRole="button"
-          accessibilityLabel="Choose photos from this phone"
-          style={({ pressed }) => [
-            styles.source,
-            limit <= 0 ? styles.sourceDisabled : null,
-            pressed ? { opacity: 0.7 } : null,
-          ]}
-        >
-          <View style={styles.sourceIcon}>
-            <Icon name="image" size={19} color={colors.accent} />
-          </View>
-          <View style={styles.sourceBody}>
-            <AppText variant="body" style={styles.sourceTitle}>
-              Phone gallery
-            </AppText>
-            <AppText variant="micro">Pick several</AppText>
-          </View>
+          <Icon name="camera" size={19} color={colors.accent} />
         </Pressable>
       </View>
 
       <View style={styles.listHeading}>
         <AppText variant="micro" color={colors.mutedStrong}>
-          IN PPIPAC
+          {source === "phone" ? "ON THIS PHONE" : "IN PPIPAC"}
         </AppText>
-        {media.length > 0 ? (
+        {listCount > 0 ? (
           <AppText variant="micro">
-            {media.length} {media.length === 1 ? "photo" : "photos"}
+            {listCount} {listCount === 1 ? "photo" : "photos"}
           </AppText>
         ) : null}
       </View>
 
-      {gallery.isError ? (
+      {source === "ppipac" && gallery.isError ? (
         <Notice
           tone="danger"
           action={
@@ -167,13 +354,92 @@ export function MediaPicker({
         </Notice>
       ) : null}
 
-      {gallery.isLoading ? (
+      {(source === "ppipac" && gallery.isLoading) || awaitingAccess || loadingPhone ? (
         <View style={styles.center}>
           <ActivityIndicator color={colors.moss} />
         </View>
       ) : null}
 
-      {!gallery.isLoading && !gallery.isError && media.length === 0 ? (
+      {source === "phone" && phoneError ? (
+        <Notice
+          tone="danger"
+          action={
+            <TextButton onPress={retryPhone} color={colors.ink}>
+              Retry
+            </TextButton>
+          }
+        >
+          {phoneError}
+        </Notice>
+      ) : null}
+
+      {source === "phone" && access === "request" ? (
+        <View style={styles.center}>
+          <AppText variant="meta" style={styles.centerText}>
+            ppipac needs access to your photos to show them here. Nothing leaves
+            this phone until you pick it.
+          </AppText>
+          <Pressable
+            onPress={() => void requestAccess()}
+            accessibilityRole="button"
+            style={({ pressed }) => [
+              styles.allow,
+              pressed ? { opacity: 0.85 } : null,
+            ]}
+          >
+            <AppText variant="button" color={colors.accentInk}>
+              Allow access
+            </AppText>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {source === "phone" && access === "blocked" ? (
+        <View style={styles.center}>
+          <AppText variant="meta" style={styles.centerText}>
+            Photo access is off. ppipac can only read what the phone allows —
+            allow Photos for ppipac in the system settings, then come back.
+          </AppText>
+          <Pressable
+            onPress={() => void Linking.openSettings()}
+            accessibilityRole="button"
+            style={({ pressed }) => [
+              styles.allow,
+              pressed ? { opacity: 0.85 } : null,
+            ]}
+          >
+            <AppText variant="button" color={colors.accentInk}>
+              Open settings
+            </AppText>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {source === "phone" && access === "unsupported" ? (
+        <View style={styles.center}>
+          <AppText variant="meta" style={styles.centerText}>
+            The gallery needs a phone. On the web build the system file picker
+            is used instead.
+          </AppText>
+          <Pressable
+            onPress={onPhone}
+            accessibilityRole="button"
+            style={({ pressed }) => [
+              styles.allow,
+              pressed ? { opacity: 0.85 } : null,
+            ]}
+          >
+            <AppText variant="button" color={colors.accentInk}>
+              Choose from files
+            </AppText>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {source === "ppipac" &&
+      !gallery.isLoading &&
+      !gallery.isError &&
+      media.length === 0 ? (
         <View style={styles.center}>
           <AppText variant="meta" style={styles.centerText}>
             No photos here yet. Send or receive one and it will show up.
@@ -181,62 +447,135 @@ export function MediaPicker({
         </View>
       ) : null}
 
-      <View style={styles.grid}>
-        {media.map((item) => {
-          const order = selected.findIndex((entry) => entry.id === item.id);
-          const chosen = order >= 0;
-          return (
-            <Pressable
-              key={item.id}
-              accessibilityRole="button"
-              accessibilityState={{ selected: chosen }}
-              accessibilityLabel={`${chosen ? "Remove" : "Select"} ${item.file_name ?? "photo"}`}
-              onPress={() => toggle(item)}
-              style={({ pressed }) => [
-                styles.tile,
-                { width: tile, height: tile },
-                chosen ? styles.tileChosen : null,
-                pressed ? { opacity: 0.75 } : null,
-              ]}
-            >
-              <Image
-                source={imageSource(item.id, { thumbnail: true })}
-                style={StyleSheet.absoluteFill}
-                contentFit="cover"
-                transition={100}
-                accessibilityIgnoresInvertColors
-              />
-              {chosen ? (
-                <View style={styles.orderBadge}>
-                  <AppText variant="micro" color={colors.accentInk}>
-                    {order + 1}
-                  </AppText>
-                </View>
-              ) : (
-                <View style={styles.emptyBadge} />
-              )}
-            </Pressable>
-          );
-        })}
-      </View>
+      {source === "phone" &&
+      access === "granted" &&
+      !phoneLoading &&
+      !phoneError &&
+      phoneItems.length === 0 ? (
+        <View style={styles.center}>
+          <AppText variant="meta" style={styles.centerText}>
+            No photos on this phone yet.
+          </AppText>
+        </View>
+      ) : null}
 
-      {selected.length > 0 ? (
+      {source === "ppipac" ? (
+        <View style={styles.grid}>
+          {media.map((item) => {
+            const order = selected.findIndex((entry) => entry.id === item.id);
+            const chosen = order >= 0;
+            return (
+              <Pressable
+                key={item.id}
+                accessibilityRole="button"
+                accessibilityState={{ selected: chosen }}
+                accessibilityLabel={`${chosen ? "Remove" : "Select"} ${item.file_name ?? "photo"}`}
+                onPress={() => toggle(item)}
+                style={({ pressed }) => [
+                  styles.tile,
+                  { width: tile, height: tile },
+                  chosen ? styles.tileChosen : null,
+                  pressed ? { opacity: 0.75 } : null,
+                ]}
+              >
+                <Image
+                  source={imageSource(item.id, { thumbnail: true })}
+                  style={StyleSheet.absoluteFill}
+                  contentFit="cover"
+                  transition={100}
+                  accessibilityIgnoresInvertColors
+                />
+                {chosen ? (
+                  <View style={styles.orderBadge}>
+                    <AppText variant="micro" color={colors.accentInk}>
+                      {order + 1}
+                    </AppText>
+                  </View>
+                ) : (
+                  <View style={styles.emptyBadge} />
+                )}
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
+
+      {source === "phone" &&
+      access === "granted" &&
+      !phoneLoading &&
+      !phoneError ? (
+        <View style={styles.grid}>
+          {phoneItems.map((item) => {
+            const order = selectionPosition(phoneSelection, item.id);
+            const chosen = order > 0;
+            return (
+              <Pressable
+                key={item.id}
+                accessibilityRole="button"
+                accessibilityState={{ selected: chosen }}
+                accessibilityLabel={`${chosen ? "Deselect" : "Select"} ${
+                  item.kind === "video" ? "video" : "photo"
+                }${item.filename ? ` ${item.filename}` : ""}`}
+                onPress={() => togglePhone(item)}
+                style={({ pressed }) => [
+                  styles.tile,
+                  { width: tile, height: tile },
+                  chosen ? styles.tileChosen : null,
+                  pressed ? { opacity: 0.75 } : null,
+                ]}
+              >
+                {item.kind === "video" ? (
+                  <GalleryVideoThumb uri={item.uri} />
+                ) : (
+                  <Image
+                    source={{ uri: item.uri }}
+                    style={StyleSheet.absoluteFill}
+                    contentFit="cover"
+                    transition={80}
+                    cachePolicy="memory-disk"
+                    accessibilityIgnoresInvertColors
+                  />
+                )}
+                {chosen ? (
+                  <View style={styles.orderBadge}>
+                    <AppText variant="micro" color={colors.accentInk}>
+                      {order}
+                    </AppText>
+                  </View>
+                ) : (
+                  <View style={styles.emptyBadge} />
+                )}
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
+
+      {uploadError ? <Notice tone="danger">{uploadError}</Notice> : null}
+
+      {selectedCount > 0 ? (
         <View style={styles.footer}>
           <AppText variant="micro">
-            {selected.length} selected
+            {uploading ? "Uploading…" : `${selectedCount} selected`}
           </AppText>
           <Pressable
-            onPress={commit}
+            onPress={() => void commit()}
+            disabled={uploading}
             accessibilityRole="button"
-            accessibilityLabel={`Add ${selected.length} photos to the message`}
+            accessibilityLabel={`Add ${selectedCount} photos to the message`}
             style={({ pressed }) => [
               styles.add,
+              uploading ? styles.sourceDisabled : null,
               pressed ? { opacity: 0.85 } : null,
             ]}
           >
-            <AppText variant="button" color={colors.accentInk}>
-              Add {selected.length === 1 ? "photo" : `${selected.length} photos`}
-            </AppText>
+            {uploading ? (
+              <ActivityIndicator color={colors.accentInk} size="small" />
+            ) : (
+              <AppText variant="button" color={colors.accentInk}>
+                Add {selectedCount === 1 ? "photo" : `${selectedCount} photos`}
+              </AppText>
+            )}
           </Pressable>
         </View>
       ) : null}
@@ -248,39 +587,59 @@ const styles = StyleSheet.create({
   heading: { gap: 2, paddingTop: 2 },
   sources: {
     flexDirection: "row",
+    alignItems: "center",
     gap: 8,
   },
-  source: {
+  segment: {
     flex: 1,
     flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    minHeight: 62,
-    paddingHorizontal: 10,
+    padding: 3,
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.ruleStrong,
     backgroundColor: colors.raised,
   },
-  sourceDisabled: { opacity: 0.4 },
-  sourceIcon: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+  segmentItem: {
+    flex: 1,
+    minHeight: 36,
+    borderRadius: 11,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "rgba(255,255,255,0.06)",
+    paddingHorizontal: 6,
   },
-  sourceBody: { flex: 1, minWidth: 0, gap: 1 },
-  sourceTitle: { fontFamily: fonts.uiMedium },
+  segmentActive: {
+    backgroundColor: colors.accent,
+  },
+  segmentText: {
+    fontFamily: fonts.uiMedium,
+  },
+  camera: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.ruleStrong,
+    backgroundColor: colors.raised,
+  },
+  sourceDisabled: { opacity: 0.4 },
   listHeading: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     paddingTop: 4,
   },
-  center: { paddingVertical: 28, alignItems: "center" },
+  center: { paddingVertical: 28, alignItems: "center", gap: 12 },
   centerText: { textAlign: "center", maxWidth: 260 },
+  allow: {
+    minHeight: 40,
+    paddingHorizontal: 18,
+    borderRadius: 20,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.accent,
+  },
   grid: {
     flexDirection: "row",
     flexWrap: "wrap",

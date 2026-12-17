@@ -5,14 +5,13 @@
  * keyboard) only works for content types the focused `EditText` advertises. A
  * React Native `TextInput` advertises text only, so the system shows its red
  * "this app does not support pasting images here" toast and never hands the
- * bytes over. That toast is Android's, drawn before any JS runs — no JS can
- * dismiss it. What JS *can* do is read the clipboard itself and offer the photo
- * in the composer's own attachment strip.
+ * bytes over. The attach menu therefore offers an explicit "Paste photo from
+ * clipboard" action: it is the only thing that reads the clipboard, and only
+ * when the user taps it.
  *
- * `expo-clipboard` 58 does expose `hasImageAsync()` and `getImageAsync()` on
- * Android (the Kotlin module reads `ClipDescription.hasMimeType("image/*")` and
- * decodes the `content://` URI with `ImageDecoder`), so no new native module is
- * needed for the JS path.
+ * `expo-clipboard` 58 does expose `getImageAsync()` on Android (the Kotlin
+ * module decodes the `content://` URI with `ImageDecoder`), so no new native
+ * module is needed for the JS path.
  *
  * This module is deliberately split:
  *  - the top half is pure (payload in, decision out) and is what the tests pin;
@@ -124,10 +123,9 @@ function extensionFor(mimeType: string): string {
  * The URI hiding in clipboard text, or null.
  *
  * Android file managers put the copied file on the clipboard as `text/uri-list`
- * with no `image/*` MIME type at all, so `hasImageAsync()` is false and
- * `getImageAsync()` never sees it. Surfacing the URI (rather than reporting an
- * empty clipboard) is what lets the UI say "that is a file link" instead of
- * silently doing nothing.
+ * with no `image/*` MIME type at all, so `getImageAsync()` never sees it.
+ * Surfacing the URI (rather than reporting an empty clipboard) is what lets
+ * the UI say "that is a file link" instead of silently doing nothing.
  */
 export function clipboardUriFromText(text: string): string | null {
   const first = text.trim().split(/\s+/)[0] ?? "";
@@ -263,43 +261,9 @@ export function clipboardOffer(
 }
 
 /* ------------------------------------------------------------------------- *
- * Device half: two reads and one cache write. Loaded lazily, so the pure half
- * above can be imported by a test runner that has no React Native.
+ * Device half: one deliberate read and one cache write. Loaded lazily, so the
+ * pure half above can be imported by a test runner that has no React Native.
  * ------------------------------------------------------------------------- */
-
-/**
- * Whether the clipboard currently holds something worth offering.
- *
- * Reads no image bytes: `hasImageAsync()` is a MIME check on the clip
- * description. Text is read only when there is no image, to spot the Android
- * `content://` case. On web the read would prompt for clipboard permission on
- * every focus, so web stays silent — pasting a screenshot into the web build
- * is the browser's own Ctrl+V, not this path.
- */
-export async function probeClipboard(): Promise<ClipboardProbe> {
-  try {
-    const { Platform } = await import("react-native");
-    // Web would prompt for clipboard permission on every focus; pasting a
-    // screenshot into the web build is the browser's own Ctrl+V, not this path.
-    if (Platform.OS === "web") return { state: "none" };
-
-    const Clipboard = await import("expo-clipboard");
-    if (await Clipboard.hasImageAsync()) return { state: "image" };
-
-    // Reading clipboard *text* is only useful for Android's `content://` case.
-    // On iOS 16+ `getStringAsync()` raises the system "Allow paste?" banner, so
-    // it must never run just to discover that there is nothing there.
-    if (Platform.OS !== "android") return { state: "none" };
-
-    const uri = clipboardUriFromText(await Clipboard.getStringAsync());
-    return uri ? { state: "uri", uri } : { state: "none" };
-  } catch {
-    // No native module in this build, or the platform refused the read: no
-    // chip. The attach sheet row stays disabled, which is the same silence
-    // Android itself gives.
-    return { state: "none" };
-  }
-}
 
 /** Android throws `NoPermissionException` on a `SecurityException`; iOS nulls. */
 function isPermissionFailure(error: unknown): boolean {

@@ -4,6 +4,7 @@ import {
   formatClipDuration,
   galleryItemsToUploadAssets,
   galleryKindOf,
+  gallerySortBy,
   gridTileSize,
   indexToScrollOffset,
   mergeGalleryPage,
@@ -36,8 +37,16 @@ function asset(overrides: Partial<DeviceAsset> = {}): DeviceAsset {
   };
 }
 
-describe("formatClipDuration", () => {
-  it("reads like a player chip", () => {
+describe("gallerySortBy", () => {
+  it("passes one nested [key, ascending] pair, never a flat key + boolean", () => {
+    expect(gallerySortBy()).toEqual([["creationTime", false]]);
+    const [first] = gallerySortBy();
+    expect(typeof first).toBe("object");
+    expect(first).toEqual(["creationTime", false]);
+  });
+});
+
+describe("formatClipDuration", () => {  it("reads like a player chip", () => {
     expect(formatClipDuration(0)).toBe("0:00");
     expect(formatClipDuration(7.4)).toBe("0:07");
     expect(formatClipDuration(67)).toBe("1:07");

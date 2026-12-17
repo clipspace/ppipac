@@ -1047,10 +1047,13 @@ function describeStartFailure(error: unknown): string {
   return "Instagram could not be reached. The bridge will retry when you reconnect.";
 }
 
-/** True when the account can finish by entering a code the user already has. */
+/**
+ * True when the account can finish by entering a code the user already has.
+ * A missing or expired stored session cannot: only a fresh sign-in mints one,
+ * so it is an error instead of an endless `connecting` retry loop.
+ */
 function requiresInteractiveStep(error: unknown): boolean {
   return (
-    error instanceof InstagramSignInRequiredError ||
     error instanceof IgLoginTwoFactorRequiredError ||
     error instanceof IgCheckpointError
   );

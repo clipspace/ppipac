@@ -1,0 +1,127 @@
+import type { BridgeAccount } from "./types";
+
+/** What the account list says instead of the bridge's internal error text. */
+export const SIGN_IN_AGAIN_SENTENCE = "Sign in again to finish connecting.";
+
+/** Discord's remote-auth QR endpoint answers 401; password sign-in still works. */
+export const DISCORD_QR_REFUSED_NOTE =
+  "QR sign-in is currently refused by Discord. Sign in with your email and password instead.";
+
+/** The Discord form's primary path is email + password, with a captcha if asked. */
+export const DISCORD_PASSWORD_SIGN_IN_HINT =
+  "Sign in with your email and password; Discord may ask for a captcha. QR sign-in is currently refused by Discord.";
+
+/** The fallback line when the QR sheet cannot start or finish a handshake. */
+export const DISCORD_QR_FALLBACK_SENTENCE =
+  "Discord currently refuses QR sign-in. Sign in with your email and password instead.";
+
+function lastError(account: Pick<BridgeAccount, "last_error">): string {
+  return (account.last_error ?? "").trim();
+}
+
+/** The bridge's incomplete-credentials messages, e.g. Discord's `{mode:"user"}`. */
+export function isIncompleteCredentialsError(
+  message: string | null | undefined,
+): boolean {
+  const text = (message ?? "").trim();
+  if (!text) return false;
+  return /require(?:s)?\s+user_token|incomplete credentials|credentials require|missing credentials/i.test(
+    text,
+  );
+}
+
+/**
+ * Instagram's bridge tells the app a browser session is needed. Old accounts
+ * carry the raw `InstagramSignInRequiredError` text; keep matching both the
+ * class name and the sentences so stale rows still get the recovery action.
+ */
+export function isInstagramSignInRequiredError(
+  message: string | null | undefined,
+): boolean {
+  const text = (message ?? "").trim();
+  if (!text) return false;
+  return /InstagramSignInRequiredError|finish the instagram sign-in|saved instagram session expired|sign in again from the connection dialog|Instagram requires sign-in|login_required/i.test(
+    text,
+  );
+}
+
+/** True when the row must offer a fresh sign-in instead of a plain Reconnect. */
+export function accountNeedsSignInAgain(
+  account: Pick<BridgeAccount, "source" | "status" | "mode" | "last_error">,
+): boolean {
+  const error = lastError(account);
+  if (account.source === "instagram") {
+    return isInstagramSignInRequiredError(error);
+  }
+  if (account.source === "discord") {
+    return (
+      account.mode !== "bot" &&
+      (account.status === "error" || isIncompleteCredentialsError(error))
+    );
+  }
+  if (account.source === "slack") {
+    return isIncompleteCredentialsError(error);
+  }
+  return false;
+}
+
+/** User-facing error copy; never leaks `require user_token` or class names. */
+export function accountDisplayError(
+  account: Pick<BridgeAccount, "source" | "mode" | "last_error">,
+): string | null {
+  const raw = lastError(account);
+  if (!raw) return null;
+  if (account.source !== "discord" || account.mode !== "bot") {
+    if (isIncompleteCredentialsError(raw)) return SIGN_IN_AGAIN_SENTENCE;
+  }
+  if (
+    account.source === "instagram" &&
+    isInstagramSignInRequiredError(raw)
+  ) {
+    return SIGN_IN_AGAIN_SENTENCE;
+  }
+  return raw;
+}
+
+export type AccountRowActionKind = "logout" | "sign_in_again" | "reconnect";
+
+export interface AccountRowAction {
+  kind: AccountRowActionKind;
+  label: string;
+  disabled: boolean;
+}
+
+/**
+ * The one action on an account row. A sign-in-required error is actionable
+ * even while the bridge still says `connecting`; a healthy `connecting` row
+ * stays disabled just like before.
+ */
+export function accountRowAction(
+  account: Pick<BridgeAccount, "source" | "status" | "mode" | "last_error">,
+): AccountRowAction {
+  if (account.status === "connected") {
+    return { kind: "logout", label: "Log out", disabled: false };
+  }
+  if (accountNeedsSignInAgain(account)) {
+    return { kind: "sign_in_again", label: "Sign in again", disabled: false };
+  }
+  return {
+    kind: "reconnect",
+    label: "Reconnect",
+    disabled: account.status === "connecting",
+  };
+}
+
+/** An honest sentence for a failed QR start; unknown failures stay as sent. */
+export function qrFailureCopy(detail: string | null | undefined): string {
+  const raw = (detail ?? "").trim();
+  if (!raw) return DISCORD_QR_FALLBACK_SENTENCE;
+  if (
+    /refused|401|unauthori[sz]ed|remote[- ]?auth|user_token|qr sign-in request/i.test(
+      raw,
+    )
+  ) {
+    return DISCORD_QR_FALLBACK_SENTENCE;
+  }
+  return raw;
+}

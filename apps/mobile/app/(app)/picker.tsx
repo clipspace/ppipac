@@ -47,6 +47,7 @@ import { GalleryVideoThumb } from "@/components/gallery-video-thumb";
 import {
   GALLERY_PAGE_SIZE,
   galleryItemsToUploadAssets,
+  gallerySortBy,
   gridTileSize,
   indexToScrollOffset,
   mergeGalleryPage,
@@ -196,7 +197,7 @@ export default function DeviceGalleryScreen() {
     const page = await MediaLibrary.getAssetsAsync({
       first: GALLERY_PAGE_SIZE,
       mediaType: ["photo", "video"],
-      sortBy: [MediaLibrary.SortBy.creationTime, false],
+      sortBy: gallerySortBy(),
       ...(albumId ? { album: albumId } : {}),
       ...(after ? { after } : {}),
     });
@@ -282,7 +283,7 @@ export default function DeviceGalleryScreen() {
                   album: album.id,
                   first: 1,
                   mediaType: ["photo", "video"],
-                  sortBy: [MediaLibrary.SortBy.creationTime, false],
+                  sortBy: gallerySortBy(),
                 });
                 lastAssetAt = page.assets[0]?.creationTime;
               } catch {
@@ -603,7 +604,7 @@ export default function DeviceGalleryScreen() {
                 ? "On the web build the system file picker is used instead."
                 : access === "blocked"
                   ? "ppipac can only read what the phone allows. Allow Photos for ppipac in the system settings, then come back."
-                  : "ppipac reads only the photos you pick. It never uploads anything until you press send, and it never writes to the gallery."
+                  : "ppipac reads only the photos you pick. It never uploads anything until you press send."
             }
             action={
               access === "blocked" ? (

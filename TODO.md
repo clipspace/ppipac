@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-17
-Branch: `beta` (0.6.17: offline unlock, no repeated JS download, clean group notifications)
+Branch: `beta` (0.6.18: gallery picker and save, Instagram direct login, honest Discord/Instagram account errors)
 
 ## What ppipac is
 
@@ -52,6 +52,11 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
    view-once photo really arrives and a grey tick stops lying needs a real
    WhatsApp account. Opening the vault in airplane mode and skipping a repeated
    pending-bundle download are likewise device checks.
+9. **Direct Discord password re-login.** Re-logging in an existing dead Discord
+   account with a password without deleting it first is not wired through the
+   API.
+10. **Wi-Fi-only update downloads.** The setting/mode for only downloading
+   updates over Wi-Fi is still not implemented.
 
 ## Deployment notes
 
