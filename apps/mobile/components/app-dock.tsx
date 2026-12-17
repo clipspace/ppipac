@@ -1,43 +1,42 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
-import {
-  Pressable,
-  StyleSheet,
-  View,
-  type LayoutChangeEvent,
-} from "react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { StyleSheet, View, type LayoutChangeEvent } from "react-native";
 import { usePathname, useRouter } from "expo-router";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, {
   ZoomIn,
   ZoomOut,
+  runOnJS,
   useAnimatedStyle,
+  useDerivedValue,
   useReducedMotion,
   useSharedValue,
   withSpring,
   withTiming,
+  type SharedValue,
 } from "react-native-reanimated";
 
 import { AppText } from "@/components/ui/app-text";
 import { Icon, type IconName } from "@/components/ui/icons";
 import { ClipPalAvatar } from "./clip-pal-avatar";
 import {
+  CAPSULE_PAD,
+  CAPSULE_RADIUS,
   DOCK_CAPSULE,
+  SPOT,
   dockCapsuleBottomOffset,
-  dockIndicatorGeometry,
   dockItemForRoute,
   dockSegments,
   dockUnreadCount,
   findClipPalChatId,
   isClipPalChat,
+  splitAlpha,
+  spotGlyphCap,
+  spotHit,
+  spotIconAt,
+  spotPillAt,
   unreadBadgeLabel,
   withAlpha,
-  type DockCell,
   type DockItemId,
 } from "@/lib/app-dock";
 import { openAssistantChat } from "@/lib/assistant";
@@ -45,23 +44,17 @@ import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
 import { queryKeys, useCachedData } from "@/lib/query";
 import { mixColors } from "@/lib/scheme";
-import { chromeTokens, colors, fonts, radius } from "@/lib/theme";
+import { chromeTokens, colors, fonts } from "@/lib/theme";
 import type { BetaChat, ChatRow } from "@/lib/types";
 
-/** The row of items; the capsule floats above the safe-area gap. */
+/** The capsule height: the 44 pt row plus the 6 pt padding above and below. */
 export const APP_DOCK_HEIGHT = DOCK_CAPSULE.height;
 
-/** The shared pill behind the active item; it hugs the item's content. */
-const PILL_HEIGHT = 46;
-
-/** The icon's box, so the unread badge has one stable corner to sit on. */
-const ICON_SLOT = 22;
-
-/** The active icon grows by this much; the label never moves the layout. */
-const ACTIVE_ICON_SCALE = 0.08;
-
 /** How much the icon gives under a finger. */
-const PRESS_ICON_SCALE = 0.05;
+const PRESS_ICON_SCALE = 0.06;
+
+/** Base width of the pill's middle piece, scaled to the live width. */
+const PILL_MID = 100;
 
 const ORDER: readonly DockItemId[] = [
   "messages",
@@ -87,6 +80,13 @@ const dockSurface = withAlpha(
 );
 
 /**
+ * The expanded pill: YORD's 15 % accent tint (`accentTint15`), split into an
+ * opaque fill plus a group alpha so the overlapping caps and middle never show
+ * darker seams.
+ */
+const pillTint = splitAlpha(withAlpha(colors.accent, 0.15));
+
+/**
  * Persistent bottom destinations: Messages, clip pal, Settings, Account.
  *
  * It lives in the workspace layout, so it is one instance across the stack
@@ -95,9 +95,13 @@ const dockSurface = withAlpha(
  * modals and the other stack screens. The clip pal conversation is the one
  * chat where the dock stays, because it is itself a destination.
  *
- * One shared pill springs from the old item to the new one; the items only
- * scale their icon and fade their label. Every animation jumps to its end
- * state when the system asks for reduced motion.
+ * Spotlight dock: a floating capsule with icons only at rest. The focused
+ * tab's pill expands horizontally to show its label inline; the other tabs
+ * shrink into equal slots. Every position is derived from the focused index
+ * (a spring) by the pure `spot*` geometry; glyphs only move by transform and
+ * fade their layers, and pills are drawn as two round caps plus a scaled
+ * middle so the width change never lays out the tree. Every animation jumps
+ * to its end state when the system asks for reduced motion.
  */
 export function AppDock() {
   const router = useRouter();
@@ -106,10 +110,10 @@ export function AppDock() {
   const reduced = useReducedMotion();
   const { t } = useI18n();
   const [openingClipPal, setOpeningClipPal] = useState(false);
-  /** Measured flex cells, in dock order, keyed by destination. */
-  const [cells, setCells] = useState<Partial<Record<DockItemId, DockCell>>>({});
-  /** Measured content widths; the pill is as wide as the active one. */
-  const [pillWidths, setPillWidths] = useState<
+  /** Measured row width inside the capsule padding. */
+  const [rowWidth, setRowWidth] = useState(0);
+  /** Measured expanded glyph widths (icon + label + padding), per item. */
+  const [glyphWidths, setGlyphWidths] = useState<
     Partial<Record<DockItemId, number>>
   >({});
 
@@ -121,6 +125,7 @@ export function AppDock() {
     findClipPalChatId(rows) ??
     (openChat && isClipPalChat(openChat) ? openChat.id : null);
   const active = dockItemForRoute(segments, { clipPalChatId });
+  const activeIndex = active ? ORDER.indexOf(active) : -1;
   // The badge mirrors the visible inbox and hides on its own tab; a snooze
   // that runs out is picked up on the next render (a sync or a route change).
   const unread = dockUnreadCount(rows, {
@@ -128,54 +133,65 @@ export function AppDock() {
     activeItem: active,
   });
 
-  const indicatorX = useSharedValue(0);
-  const indicatorWidth = useSharedValue(0);
-  const indicatorOpacity = useSharedValue(0);
-  /** False until the first real measurement, so the pill never slides from 0. */
+  /** Fractional focused tab; springs between items, no per-frame layout. */
+  const focus = useSharedValue(Math.max(0, activeIndex));
+  /** Row width and each tab's measured expanded pill width. */
+  const rowW = useSharedValue(0);
+  const pills = useSharedValue<number[]>([]);
+  /** Finger state under a tap: which glyph and how far it is pressed. */
+  const pressedIndex = useSharedValue(-1);
+  const pressAmount = useSharedValue(0);
+  /** False until the first real placement, so focus never springs from 0. */
   const positioned = useRef(false);
 
-  const geometry = dockIndicatorGeometry(
-    ORDER.map((item) => cells[item]),
-    active ? ORDER.indexOf(active) : -1,
-    active ? (pillWidths[active] ?? 0) : 0,
-  );
-
-  useLayoutEffect(() => {
-    if (!geometry.visible) {
+  useEffect(() => {
+    if (activeIndex < 0) {
       // The dock is hidden: the next appearance starts from its real place.
       positioned.current = false;
-      indicatorOpacity.value = 0;
       return;
     }
     if (reduced || !positioned.current) {
-      indicatorX.value = geometry.x;
-      indicatorWidth.value = geometry.width;
-      indicatorOpacity.value = reduced
-        ? 1
-        : withTiming(1, {
-            duration: motion.duration.quick,
-            easing: motion.easing.out,
-          });
+      focus.value = activeIndex;
       positioned.current = true;
       return;
     }
-    indicatorX.value = withSpring(geometry.x, motion.spring.snap);
-    indicatorWidth.value = withSpring(geometry.width, motion.spring.snap);
-  }, [
-    geometry.visible,
-    geometry.x,
-    geometry.width,
-    reduced,
-    indicatorX,
-    indicatorWidth,
-    indicatorOpacity,
-  ]);
+    focus.value = withSpring(activeIndex, motion.spring.snap);
+  }, [activeIndex, reduced, focus]);
 
-  const indicatorStyle = useAnimatedStyle(() => ({
-    opacity: indicatorOpacity.value,
-    width: indicatorWidth.value,
-    transform: [{ translateX: indicatorX.value }],
-  }));
+  useEffect(() => {
+    const measured =
+      rowWidth > 0 &&
+      ORDER.every(
+        (item) =>
+          glyphWidths[item] !== undefined && (glyphWidths[item] ?? 0) > 0,
+      );
+    pills.value = measured
+      ? ORDER.map((item) => glyphWidths[item] as number)
+      : [];
+  }, [rowWidth, glyphWidths, pills]);
+
+  const onRowLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const { width } = event.nativeEvent.layout;
+      rowW.value = width;
+      setRowWidth((previous) =>
+        Math.abs(previous - width) < 0.5 ? previous : width,
+      );
+    },
+    [rowW],
+  );
+
+  const onGlyphLayout = useCallback(
+    (item: DockItemId, event: LayoutChangeEvent) => {
+      const { width } = event.nativeEvent.layout;
+      setGlyphWidths((previous) => {
+        const old = previous[item];
+        if (old !== undefined && Math.abs(old - width) < 0.5) return previous;
+        return { ...previous, [item]: width };
+      });
+    },
+    [],
+  );
 
   const openClipPal = useCallback(async () => {
     if (openingClipPal) return;
@@ -200,41 +216,12 @@ export function AppDock() {
     }
   }, [clipPalChatId, openingClipPal, router]);
 
-  const onCellLayout = useCallback(
-    (item: DockItemId, event: LayoutChangeEvent) => {
-      const { x, width } = event.nativeEvent.layout;
-      setCells((previous) => {
-        const old = previous[item];
-        if (
-          old &&
-          Math.abs(old.x - x) < 0.5 &&
-          Math.abs(old.width - width) < 0.5
-        ) {
-          return previous;
-        }
-        return { ...previous, [item]: { x, width } };
-      });
-    },
-    [],
-  );
-
-  const onInnerLayout = useCallback(
-    (item: DockItemId, event: LayoutChangeEvent) => {
-      const { width } = event.nativeEvent.layout;
-      setPillWidths((previous) => {
-        const old = previous[item];
-        if (old !== undefined && Math.abs(old - width) < 0.5) return previous;
-        return { ...previous, [item]: width };
-      });
-    },
-    [],
-  );
-
   // Hooks ran above; from here the dock can decide to draw nothing.
   if (!active) return null;
 
-  const press = (item: DockItemId) => {
-    if (item === active) return;
+  const activate = (index: number) => {
+    const item = ORDER[index];
+    if (!item || item === active) return;
     if (item === "messages") router.navigate("/(app)");
     else if (item === "settings") router.navigate("/(app)/settings");
     else if (item === "account") router.navigate("/(app)/accounts");
@@ -248,219 +235,391 @@ export function AppDock() {
     return t("settings.account");
   };
 
+  const badgeFor = (item: DockItemId) =>
+    item === "messages" ? unreadBadgeLabel(unread) : null;
+
+  // The whole row is one hit area; Spotlight hit-tests the layout it shows at
+  // rest, so a tap on the expanded pill or any shrunken slot lands on the tab
+  // under the finger. No pager here: a tap navigates directly.
+  const tapGesture = Gesture.Tap()
+    .maxDistance(10)
+    .maxDuration(10_000)
+    .onBegin((event) => {
+      const measured = pills.value;
+      if (measured.length === 0) return;
+      const hit = spotHit(rowW.value, measured, activeIndex, event.x);
+      pressedIndex.value = hit;
+      if (!reduced) pressAmount.value = withSpring(1, motion.spring.press);
+    })
+    .onEnd((event, success) => {
+      if (!success) return;
+      const measured = pills.value;
+      if (measured.length === 0) return;
+      const hit = spotHit(rowW.value, measured, activeIndex, event.x);
+      if (hit >= 0) runOnJS(activate)(hit);
+    })
+    .onFinalize(() => {
+      pressedIndex.value = -1;
+      pressAmount.value = reduced ? 0 : withSpring(0, motion.spring.press);
+    });
+
+  const glyphCap = spotGlyphCap(rowWidth, ORDER.length);
+
   return (
     <View
       pointerEvents="box-none"
       style={[
         styles.dock,
-        { paddingBottom: dockCapsuleBottomOffset(insets.bottom) },
+        { marginBottom: dockCapsuleBottomOffset(insets.bottom) },
       ]}
     >
       <View style={styles.capsule} accessibilityRole="tablist">
-        <View style={styles.row}>
-          {/* One pill for all four items, behind them, driven by its own value. */}
-          <Animated.View
-            pointerEvents="none"
-            style={[styles.indicator, indicatorStyle]}
-          />
-          {ORDER.map((item) => (
-            <DockItem
-              key={item}
-              item={item}
-              selected={item === active}
-              label={label(item)}
-              unread={item === "messages" ? unread : 0}
-              reduced={reduced}
-              onPress={() => press(item)}
-              onCellLayout={onCellLayout}
-              onInnerLayout={onInnerLayout}
-            />
-          ))}
-        </View>
+        <GestureDetector gesture={tapGesture}>
+          <View style={styles.canvas} onLayout={onRowLayout}>
+            {/* One shared pill, reflowing and resizing with the focused tab. */}
+            <SpotPill focus={focus} rowW={rowW} pills={pills} />
+            {/* Invisible equal slots carry the tab semantics for screen readers. */}
+            <View style={styles.slots}>
+              {ORDER.map((item, index) => {
+                const labelText = label(item);
+                const badge = badgeFor(item);
+                return (
+                  <SpotSlot
+                    key={item}
+                    label={labelText}
+                    badge={badge}
+                    focused={item === active}
+                    onActivate={() => activate(index)}
+                  />
+                );
+              })}
+            </View>
+            {/* What you see is drawn over the slots and moved by transform. */}
+            <View
+              pointerEvents="none"
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              style={StyleSheet.absoluteFill}
+            >
+              {ORDER.map((item, index) => (
+                <SpotGlyph
+                  key={item}
+                  item={item}
+                  index={index}
+                  label={label(item)}
+                  badge={badgeFor(item)}
+                  maxWidth={glyphCap}
+                  reduced={reduced}
+                  onWidth={onGlyphLayout}
+                  focus={focus}
+                  rowW={rowW}
+                  pills={pills}
+                  pressedIndex={pressedIndex}
+                  pressAmount={pressAmount}
+                />
+              ))}
+            </View>
+          </View>
+        </GestureDetector>
       </View>
     </View>
   );
 }
 
 /**
- * One destination. It owns its drivers: the icon scale (spring), the label
- * fade/rise (timing) and the press give (spring). The active pill is not here,
- * so switching items never repaints four backgrounds.
+ * One invisible equal slot: the screen reader's tab element. Touch is the
+ * row's tap gesture, which hit-tests the visible Spotlight layout.
  */
-function DockItem({
-  item,
-  selected,
+function SpotSlot({
   label,
-  unread,
+  badge,
+  focused,
+  onActivate,
+}: {
+  label: string;
+  badge: string | null;
+  focused: boolean;
+  onActivate: () => void;
+}) {
+  return (
+    <View
+      accessible
+      accessibilityRole="tab"
+      accessibilityLabel={badge ? `${label}, ${badge} unread` : label}
+      accessibilityState={{ selected: focused }}
+      accessibilityActions={[{ name: "activate" }]}
+      onAccessibilityAction={(event) => {
+        if (event.nativeEvent.actionName === "activate") onActivate();
+      }}
+      style={styles.spotSlot}
+    />
+  );
+}
+
+/**
+ * Spotlight: one tab's icon + inline label, laid out once at its expanded
+ * width (measured here, capped by `maxWidth`) and only moved by transform: its
+ * icon rides the reflowing row, the label fades in only near focus (gone by
+ * half-way, so two labels never overlap).
+ */
+function SpotGlyph({
+  item,
+  index,
+  label,
+  badge,
+  maxWidth,
   reduced,
-  onPress,
-  onCellLayout,
-  onInnerLayout,
+  onWidth,
+  focus,
+  rowW,
+  pills,
+  pressedIndex,
+  pressAmount,
 }: {
   item: DockItemId;
-  selected: boolean;
+  index: number;
   label: string;
-  /** Total unread messages; 0 hides the badge. Only Messages passes it. */
-  unread: number;
+  badge: string | null;
+  maxWidth: number | undefined;
   reduced: boolean;
-  onPress: () => void;
-  onCellLayout: (item: DockItemId, event: LayoutChangeEvent) => void;
-  onInnerLayout: (item: DockItemId, event: LayoutChangeEvent) => void;
+  onWidth: (item: DockItemId, event: LayoutChangeEvent) => void;
+  focus: SharedValue<number>;
+  rowW: SharedValue<number>;
+  pills: SharedValue<number[]>;
+  pressedIndex: SharedValue<number>;
+  pressAmount: SharedValue<number>;
 }) {
-  const iconProgress = useSharedValue(selected ? 1 : 0);
-  /** Hidden at rest; only the active item shows its label. */
-  const labelProgress = useSharedValue(selected ? 1 : 0);
-  const press = useSharedValue(0);
-
-  useEffect(() => {
-    if (reduced) {
-      iconProgress.value = selected ? 1 : 0;
-      labelProgress.value = selected ? 1 : 0;
-      return;
-    }
-    iconProgress.value = withSpring(selected ? 1 : 0, motion.spring.bouncy);
-    if (selected) {
-      // Snap to the start, then rise: the previous label fades out.
-      labelProgress.value = 0;
-      labelProgress.value = withTiming(1, {
-        duration: motion.duration.quick,
-        easing: motion.easing.out,
-      });
-    } else {
-      labelProgress.value = withTiming(0, {
-        duration: motion.duration.press,
-        easing: motion.easing.out,
-      });
-    }
-  }, [selected, reduced, iconProgress, labelProgress]);
-
-  const iconStyle = useAnimatedStyle(() => ({
+  // Distance (in tabs) from the focus: 0 = this tab is the expanded one.
+  const near = useDerivedValue(() => Math.abs(focus.value - index), [
+    focus,
+    index,
+  ]);
+  const place = useAnimatedStyle(() => {
+    const p = pills.value;
+    if (p.length === 0) return { opacity: 0 };
+    return {
+      opacity: 1,
+      transform: [
+        {
+          translateX:
+            spotIconAt(rowW.value, p, focus.value, index) -
+            (SPOT.pad + SPOT.icon / 2),
+        },
+      ],
+    };
+  });
+  const restLayer = useAnimatedStyle(() => ({
+    opacity: Math.min(1, near.value),
+  }));
+  const activeLayer = useAnimatedStyle(() => ({
+    opacity: Math.max(0, 1 - near.value),
+  }));
+  const labelLayer = useAnimatedStyle(() => ({
+    opacity: Math.max(0, 1 - 2 * near.value),
+  }));
+  const pressStyle = useAnimatedStyle(() => ({
     transform: [
       {
         scale:
-          (1 + ACTIVE_ICON_SCALE * iconProgress.value) *
-          (1 - PRESS_ICON_SCALE * press.value),
+          pressedIndex.value === index
+            ? 1 + PRESS_ICON_SCALE * pressAmount.value
+            : 1,
       },
     ],
   }));
 
-  const labelStyle = useAnimatedStyle(() => ({
-    opacity: labelProgress.value,
-    transform: [{ translateY: (1 - labelProgress.value) * 2 }],
-  }));
-
-  const ink = selected ? colors.accent : colors.muted;
   const icon = ICONS[item];
-  const badge = item === "messages" ? unreadBadgeLabel(unread) : null;
+  const renderIcon = (active: boolean) => {
+    if (item === "clipPal") {
+      return (
+        <View style={active ? null : styles.clipPalIdle}>
+          <ClipPalAvatar size={SPOT.icon} />
+        </View>
+      );
+    }
+    if (!icon) return null;
+    return (
+      <Icon
+        name={icon}
+        size={SPOT.icon}
+        color={active ? colors.accent : colors.muted}
+      />
+    );
+  };
 
   return (
-    <Pressable
-      accessibilityRole="tab"
-      accessibilityLabel={badge ? `${label}, ${badge} unread` : label}
-      accessibilityState={{ selected }}
-      onLayout={(event) => onCellLayout(item, event)}
-      onPress={onPress}
-      onPressIn={() => {
-        if (!reduced) press.value = withSpring(1, motion.spring.press);
-      }}
-      onPressOut={() => {
-        if (!reduced) press.value = withSpring(0, motion.spring.press);
-      }}
-      style={styles.item}
+    <Animated.View
+      pointerEvents="none"
+      onLayout={(event) => onWidth(item, event)}
+      style={[styles.spotGlyph, maxWidth !== undefined && { maxWidth }, place]}
     >
-      <View style={styles.itemInner} onLayout={(event) => onInnerLayout(item, event)}>
-        <View style={styles.iconSlot}>
-          <Animated.View style={iconStyle}>
-            {icon ? (
-              <Icon name={icon} size={20} color={ink} />
-            ) : (
-              <View style={selected ? null : styles.clipPalIconIdle}>
-                <ClipPalAvatar size={ICON_SLOT} />
-              </View>
-            )}
-          </Animated.View>
-          {badge ? (
-            <Animated.View
-              entering={
-                reduced ? undefined : ZoomIn.duration(motion.duration.quick)
-              }
-              exiting={
-                reduced ? undefined : ZoomOut.duration(motion.duration.press)
-              }
-              style={styles.badge}
-              accessibilityElementsHidden
-              importantForAccessibility="no"
-            >
-              <AppText style={styles.badgeText}>{badge}</AppText>
-            </Animated.View>
-          ) : null}
-        </View>
-        <Animated.View style={labelStyle}>
-          <AppText
-            variant="micro"
-            numberOfLines={1}
-            color={ink}
-            style={styles.label}
-          >
-            {label}
-          </AppText>
+      <Animated.View style={[styles.iconBox, pressStyle]}>
+        <Animated.View style={restLayer}>{renderIcon(false)}</Animated.View>
+        <Animated.View style={[StyleSheet.absoluteFill, activeLayer]}>
+          {renderIcon(true)}
         </Animated.View>
-      </View>
-    </Pressable>
+        {badge ? (
+          <Animated.View
+            entering={
+              reduced ? undefined : ZoomIn.duration(motion.duration.quick)
+            }
+            exiting={
+              reduced ? undefined : ZoomOut.duration(motion.duration.press)
+            }
+            style={styles.badge}
+            accessibilityElementsHidden
+            importantForAccessibility="no"
+          >
+            <AppText style={styles.badgeText}>{badge}</AppText>
+          </Animated.View>
+        ) : null}
+      </Animated.View>
+      <Animated.View style={[styles.spotLabel, labelLayer]}>
+        <AppText
+          variant="meta"
+          numberOfLines={1}
+          color={colors.text}
+          style={styles.label}
+        >
+          {label}
+        </AppText>
+      </Animated.View>
+    </Animated.View>
+  );
+}
+
+/**
+ * Spotlight: the expanded pill whose width changes per tab. A scaled rounded
+ * view would squash its corners, so it's two round caps + a scaled middle, all
+ * transform-only; they overlap, so they're drawn opaque and the group carries
+ * the token's alpha (offscreen-composited, no darker seams).
+ */
+function SpotPill({
+  focus,
+  rowW,
+  pills,
+}: {
+  focus: SharedValue<number>;
+  rowW: SharedValue<number>;
+  pills: SharedValue<number[]>;
+}) {
+  const H = SPOT.height;
+  const geo = useDerivedValue(() => {
+    const p = pills.value;
+    if (p.length === 0) return null;
+    return spotPillAt(rowW.value, p, focus.value);
+  });
+  const group = useAnimatedStyle(() => {
+    const g = geo.value;
+    return g ? { opacity: pillTint.alpha } : { opacity: 0 };
+  });
+  const leftCap = useAnimatedStyle(() => ({
+    transform: [{ translateX: geo.value?.left ?? 0 }],
+  }));
+  const rightCap = useAnimatedStyle(() => {
+    const g = geo.value;
+    return { transform: [{ translateX: g ? g.left + g.width - H : 0 }] };
+  });
+  const middle = useAnimatedStyle(() => {
+    const g = geo.value;
+    const m = g ? Math.max(g.width - H, 0.01) : 0.01;
+    return {
+      transform: [
+        { translateX: (g?.left ?? 0) + H / 2 + m / 2 - PILL_MID / 2 },
+        { scaleX: m / PILL_MID },
+      ],
+    };
+  });
+  const fill = { backgroundColor: pillTint.solid };
+  return (
+    <Animated.View
+      pointerEvents="none"
+      needsOffscreenAlphaCompositing
+      style={[styles.spotPill, group]}
+    >
+      <Animated.View style={[styles.spotCap, fill, leftCap]} />
+      <Animated.View style={[styles.spotMid, fill, middle]} />
+      <Animated.View style={[styles.spotCap, fill, rightCap]} />
+    </Animated.View>
   );
 }
 
 const styles = StyleSheet.create({
   dock: {
-    // The capsule floats on its own; the wrapper only insets it.
+    // The capsule floats on its own; the wrapper only margins it.
     backgroundColor: "transparent",
-    paddingHorizontal: DOCK_CAPSULE.insetX,
+    marginHorizontal: DOCK_CAPSULE.insetX,
   },
   capsule: {
     backgroundColor: dockSurface,
-    borderRadius: radius.pill,
+    borderRadius: CAPSULE_RADIUS,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.rule,
     overflow: "hidden",
+    paddingTop: CAPSULE_PAD,
+    paddingBottom: CAPSULE_PAD,
+    paddingHorizontal: CAPSULE_PAD,
   },
-  row: {
+  canvas: {
+    height: SPOT.height,
+  },
+  slots: {
     flexDirection: "row",
-    alignItems: "center",
-    height: APP_DOCK_HEIGHT,
+    gap: 2,
+    height: SPOT.height,
   },
-  indicator: {
+  spotSlot: {
+    flex: 1,
+    height: SPOT.height,
+  },
+  spotPill: {
     position: "absolute",
     left: 0,
-    top: (APP_DOCK_HEIGHT - PILL_HEIGHT) / 2,
-    height: PILL_HEIGHT,
-    borderRadius: radius.pill,
-    backgroundColor: colors.highlight,
+    right: 0,
+    top: 0,
+    height: SPOT.height,
   },
-  item: {
-    flex: 1,
-    height: APP_DOCK_HEIGHT,
+  spotCap: {
+    position: "absolute",
+    left: 0,
+    top: 0,
+    width: SPOT.height,
+    height: SPOT.height,
+    borderRadius: SPOT.height / 2,
+  },
+  spotMid: {
+    position: "absolute",
+    left: 0,
+    top: 0,
+    width: PILL_MID,
+    height: SPOT.height,
+  },
+  spotGlyph: {
+    position: "absolute",
+    left: 0,
+    top: 0,
+    height: SPOT.height,
+    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 4,
+    gap: SPOT.gap,
+    paddingHorizontal: SPOT.pad,
   },
-  itemInner: {
-    minWidth: 64,
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 3,
-    paddingHorizontal: 14,
-    paddingVertical: 4,
-    borderRadius: radius.pill,
+  spotLabel: {
+    flexShrink: 1,
   },
-  iconSlot: {
-    width: ICON_SLOT,
-    height: ICON_SLOT,
-    alignItems: "center",
-    justifyContent: "center",
+  iconBox: {
+    width: SPOT.icon,
+    height: SPOT.icon,
   },
-  // Inactive items use muted ink; the disc dims instead of tinting.
-  clipPalIconIdle: { opacity: 0.7 },
-  label: { fontSize: 10, lineHeight: 13 },
+  // Inactive clip pal is dimmed; the active layer shows the full disc.
+  clipPalIdle: { opacity: 0.7 },
+  label: {
+    fontFamily: fonts.uiSemibold,
+    fontSize: 13,
+    lineHeight: 20,
+    letterSpacing: 0,
+    textAlign: "center",
+  },
   badge: {
     position: "absolute",
     top: -5,
