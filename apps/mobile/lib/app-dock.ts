@@ -63,6 +63,34 @@ export interface DockCell {
   width: number;
 }
 
+/** The floating capsule the Spotlight-style dock draws its items inside. */
+export interface DockCapsuleGeometry {
+  /** Horizontal gap from each screen edge. */
+  insetX: number;
+  /** Gap between the capsule and the bottom safe-area edge. */
+  gapBottom: number;
+  /** Height of the capsule itself, excluding the safe-area gap. */
+  height: number;
+}
+
+export const DOCK_CAPSULE: DockCapsuleGeometry = {
+  insetX: 16,
+  gapBottom: 10,
+  height: 60,
+};
+
+/**
+ * Bottom space the dock layout reserves below its capsule: the device's
+ * safe-area inset plus the small floating gap. Never negative, so a broken
+ * inset cannot pull the capsule off-screen.
+ */
+export function dockCapsuleBottomOffset(
+  safeAreaBottom: number,
+  geometry: DockCapsuleGeometry = DOCK_CAPSULE,
+): number {
+  return Math.max(0, safeAreaBottom) + geometry.gapBottom;
+}
+
 /** Where the one shared active pill sits, and whether it can be drawn yet. */
 export interface DockIndicator {
   x: number;

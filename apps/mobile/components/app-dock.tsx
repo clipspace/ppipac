@@ -27,6 +27,8 @@ import { AppText } from "@/components/ui/app-text";
 import { Icon, type IconName } from "@/components/ui/icons";
 import { ClipPalAvatar } from "./clip-pal-avatar";
 import {
+  DOCK_CAPSULE,
+  dockCapsuleBottomOffset,
   dockIndicatorGeometry,
   dockItemForRoute,
   dockSegments,
@@ -46,8 +48,8 @@ import { mixColors } from "@/lib/scheme";
 import { chromeTokens, colors, fonts, radius } from "@/lib/theme";
 import type { BetaChat, ChatRow } from "@/lib/types";
 
-/** The row of items; the bottom safe-area inset is added on top of it. */
-export const APP_DOCK_HEIGHT = 60;
+/** The row of items; the capsule floats above the safe-area gap. */
+export const APP_DOCK_HEIGHT = DOCK_CAPSULE.height;
 
 /** The shared pill behind the active item; it hugs the item's content. */
 const PILL_HEIGHT = 46;
@@ -248,28 +250,33 @@ export function AppDock() {
 
   return (
     <View
-      style={[styles.dock, { paddingBottom: insets.bottom }]}
-      accessibilityRole="tablist"
+      pointerEvents="box-none"
+      style={[
+        styles.dock,
+        { paddingBottom: dockCapsuleBottomOffset(insets.bottom) },
+      ]}
     >
-      <View style={styles.row}>
-        {/* One pill for all four items, behind them, driven by its own value. */}
-        <Animated.View
-          pointerEvents="none"
-          style={[styles.indicator, indicatorStyle]}
-        />
-        {ORDER.map((item) => (
-          <DockItem
-            key={item}
-            item={item}
-            selected={item === active}
-            label={label(item)}
-            unread={item === "messages" ? unread : 0}
-            reduced={reduced}
-            onPress={() => press(item)}
-            onCellLayout={onCellLayout}
-            onInnerLayout={onInnerLayout}
+      <View style={styles.capsule} accessibilityRole="tablist">
+        <View style={styles.row}>
+          {/* One pill for all four items, behind them, driven by its own value. */}
+          <Animated.View
+            pointerEvents="none"
+            style={[styles.indicator, indicatorStyle]}
           />
-        ))}
+          {ORDER.map((item) => (
+            <DockItem
+              key={item}
+              item={item}
+              selected={item === active}
+              label={label(item)}
+              unread={item === "messages" ? unread : 0}
+              reduced={reduced}
+              onPress={() => press(item)}
+              onCellLayout={onCellLayout}
+              onInnerLayout={onInnerLayout}
+            />
+          ))}
+        </View>
       </View>
     </View>
   );
@@ -301,27 +308,30 @@ function DockItem({
   onInnerLayout: (item: DockItemId, event: LayoutChangeEvent) => void;
 }) {
   const iconProgress = useSharedValue(selected ? 1 : 0);
-  /** 1 at rest: only the label that becomes active replays the rise. */
-  const labelProgress = useSharedValue(1);
+  /** Hidden at rest; only the active item shows its label. */
+  const labelProgress = useSharedValue(selected ? 1 : 0);
   const press = useSharedValue(0);
 
   useEffect(() => {
     if (reduced) {
       iconProgress.value = selected ? 1 : 0;
-    } else {
-      iconProgress.value = withSpring(selected ? 1 : 0, motion.spring.bouncy);
-    }
-    if (!selected) return;
-    if (reduced) {
-      labelProgress.value = 1;
+      labelProgress.value = selected ? 1 : 0;
       return;
     }
-    // Snap to the start, then rise: the previous label just turns muted.
-    labelProgress.value = 0;
-    labelProgress.value = withTiming(1, {
-      duration: motion.duration.quick,
-      easing: motion.easing.out,
-    });
+    iconProgress.value = withSpring(selected ? 1 : 0, motion.spring.bouncy);
+    if (selected) {
+      // Snap to the start, then rise: the previous label fades out.
+      labelProgress.value = 0;
+      labelProgress.value = withTiming(1, {
+        duration: motion.duration.quick,
+        easing: motion.easing.out,
+      });
+    } else {
+      labelProgress.value = withTiming(0, {
+        duration: motion.duration.press,
+        easing: motion.easing.out,
+      });
+    }
   }, [selected, reduced, iconProgress, labelProgress]);
 
   const iconStyle = useAnimatedStyle(() => ({
@@ -402,10 +412,16 @@ function DockItem({
 
 const styles = StyleSheet.create({
   dock: {
+    // The capsule floats on its own; the wrapper only insets it.
+    backgroundColor: "transparent",
+    paddingHorizontal: DOCK_CAPSULE.insetX,
+  },
+  capsule: {
     backgroundColor: dockSurface,
-    // A hairline is the whole separation: the dock never floats.
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.rule,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.rule,
+    overflow: "hidden",
   },
   row: {
     flexDirection: "row",

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  DOCK_CAPSULE,
+  dockCapsuleBottomOffset,
   dockIndicatorGeometry,
   dockItemForRoute,
   dockSegments,
@@ -159,6 +161,20 @@ describe("dockIndicatorGeometry", () => {
     expect(dockIndicatorGeometry([{ x: 0, width: 0 }], 0, 70).visible).toBe(
       false,
     );
+  });
+});
+
+describe("dockCapsuleBottomOffset", () => {
+  it("places the capsule above the safe area with a small gap", () => {
+    expect(dockCapsuleBottomOffset(0)).toBe(DOCK_CAPSULE.gapBottom);
+    expect(dockCapsuleBottomOffset(34)).toBe(34 + DOCK_CAPSULE.gapBottom);
+  });
+
+  it("never goes negative and honours a custom geometry", () => {
+    expect(dockCapsuleBottomOffset(-10)).toBe(DOCK_CAPSULE.gapBottom);
+    expect(
+      dockCapsuleBottomOffset(20, { insetX: 12, gapBottom: 6, height: 56 }),
+    ).toBe(26);
   });
 });
 
