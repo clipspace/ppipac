@@ -1,12 +1,20 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  dockIndicatorGeometry,
+  DOCK_CAPSULE,
+  SPOT,
+  dockCapsuleBottomOffset,
   dockItemForRoute,
   dockSegments,
   dockUnreadCount,
   findClipPalChatId,
   isClipPalChat,
+  splitAlpha,
+  spotGlyphCap,
+  spotHit,
+  spotIconAt,
+  spotPillAt,
+  spotSlot,
   unreadBadgeLabel,
   withAlpha,
 } from "./app-dock";
@@ -116,49 +124,93 @@ describe("findClipPalChatId", () => {
   });
 });
 
-describe("dockIndicatorGeometry", () => {
-  const cells = [
-    { x: 0, width: 90 },
-    { x: 90, width: 90 },
-    { x: 180, width: 90 },
-    { x: 270, width: 90 },
-  ];
+describe("spot geometry", () => {
+  // Four tabs: An icon+label width each, in order.
+  const W = 354;
+  const pills = [66, 132, 72, 78];
 
-  it("centres the pill in the active cell", () => {
-    expect(dockIndicatorGeometry(cells, 1, 70)).toEqual({
-      x: 100,
-      width: 70,
-      visible: true,
-    });
+  it("splits the remaining row evenly among the collapsed slots", () => {
+    // (354 - 132) / 3 = 74
+    expect(spotSlot(W, pills, 1)).toBe(74);
+    expect(spotSlot(W, pills, 0)).toBe(96);
+    // A single tab owns the whole row; a pill wider than the row yields 0.
+    expect(spotSlot(W, [100], 0)).toBe(0);
+    expect(spotSlot(50, [100, 100], 0)).toBe(0);
   });
 
-  it("moves with the index and keeps the pill width", () => {
-    expect(dockIndicatorGeometry(cells, 3, 70)).toEqual({
-      x: 280,
-      width: 70,
-      visible: true,
-    });
+  it("places the expanded icon at the lead of its pill and others in equal slots", () => {
+    // Tab 1 expanded with pill 132; collapsed slots are 74 wide.
+    expect(spotIconAt(W, pills, 1, 0)).toBe(37);
+    expect(spotIconAt(W, pills, 1, 1)).toBe(74 + SPOT.pad + SPOT.icon / 2);
+    expect(spotIconAt(W, pills, 1, 2)).toBe(74 + 132 + 0.5 * 74);
+    expect(spotIconAt(W, pills, 1, 3)).toBe(74 + 132 + 1.5 * 74);
   });
 
-  it("clamps a pill wider than its cell", () => {
-    expect(dockIndicatorGeometry(cells, 0, 120)).toEqual({
-      x: 4,
-      width: 82,
-      visible: true,
-    });
+  it("blends icon positions between neighbouring settled layouts", () => {
+    // Tab 0 expanded: tab 2 is at 66 + 1.5 * 96 = 210.
+    expect(spotIconAt(W, pills, 0, 2)).toBe(210);
+    // Half-way to tab 1 expanded (tab 2 at 243): 210 + (243 - 210) / 2.
+    expect(spotIconAt(W, pills, 0.5, 2)).toBe(226.5);
   });
 
-  it("stays hidden until the cell and the pill are measured", () => {
-    expect(dockIndicatorGeometry([], 0, 70).visible).toBe(false);
-    expect(dockIndicatorGeometry([undefined, cells[1]], 0, 70).visible).toBe(
-      false,
-    );
-    expect(dockIndicatorGeometry(cells, 0, 0).visible).toBe(false);
-    expect(dockIndicatorGeometry(cells, -1, 70).visible).toBe(false);
-    expect(dockIndicatorGeometry(cells, 4, 70).visible).toBe(false);
-    expect(dockIndicatorGeometry([{ x: 0, width: 0 }], 0, 70).visible).toBe(
-      false,
-    );
+  it("moves and resizes the pill with the fractional focus", () => {
+    expect(spotPillAt(W, pills, 1)).toEqual({ left: 74, width: 132 });
+    expect(spotPillAt(W, pills, 0)).toEqual({ left: 0, width: 66 });
+    expect(spotPillAt(W, pills, 0.5)).toEqual({ left: 37, width: 99 });
+  });
+
+  it("hit-tests the whole expanded pill and the shrunken slots", () => {
+    // Tab 1 expanded: pill spans [74, 206]; slots are 74 wide.
+    expect(spotHit(W, pills, 1, 0)).toBe(0);
+    expect(spotHit(W, pills, 1, 100)).toBe(1);
+    expect(spotHit(W, pills, 1, 220)).toBe(2);
+    expect(spotHit(W, pills, 1, 300)).toBe(3);
+    expect(spotHit(W, pills, 1, W)).toBe(3);
+    // Tab 0 expanded: its pill is [0, 66], slots after it are 96 wide.
+    expect(spotHit(W, pills, 0, 50)).toBe(0);
+    expect(spotHit(W, pills, 0, 80)).toBe(1);
+    expect(spotHit(W, pills, 0, 150)).toBe(1);
+    expect(spotHit(W, pills, 0, 180)).toBe(2);
+    expect(spotHit(W, pills, 0, 300)).toBe(3);
+    expect(spotHit(W, [], 0, 10)).toBe(-1);
+  });
+
+  it("caps the expanded glyph so every other tab keeps a 44 pt slot", () => {
+    expect(spotGlyphCap(W, 4)).toBe(W - 3 * SPOT.minSlot);
+    expect(spotGlyphCap(150, 4)).toBe(SPOT.minSlot);
+    expect(spotGlyphCap(0, 4)).toBeUndefined();
+  });
+});
+
+describe("dockCapsuleBottomOffset", () => {
+  it("hugs the safe-area inset and keeps an 8 pt minimum gap", () => {
+    expect(dockCapsuleBottomOffset(0)).toBe(DOCK_CAPSULE.gapBottom);
+    expect(dockCapsuleBottomOffset(34)).toBe(34);
+    expect(DOCK_CAPSULE.height).toBe(SPOT.height + 12);
+  });
+
+  it("never goes negative and honours a custom geometry", () => {
+    expect(dockCapsuleBottomOffset(-10)).toBe(DOCK_CAPSULE.gapBottom);
+    expect(dockCapsuleBottomOffset(Number.NaN)).toBe(DOCK_CAPSULE.gapBottom);
+    expect(
+      dockCapsuleBottomOffset(4, { insetX: 12, gapBottom: 6, height: 56 }),
+    ).toBe(6);
+  });
+});
+
+describe("splitAlpha", () => {
+  it("splits an 8-digit hex into an opaque base and alpha", () => {
+    const split = splitAlpha("#D9A44126");
+    expect(split.solid).toBe("#D9A441");
+    expect(split.alpha).toBeCloseTo(0.15, 2);
+  });
+
+  it("splits rgba and leaves opaque tokens whole", () => {
+    expect(splitAlpha("rgba(10,20,30,0.4)")).toEqual({
+      solid: "rgb(10,20,30)",
+      alpha: 0.4,
+    });
+    expect(splitAlpha("#123456")).toEqual({ solid: "#123456", alpha: 1 });
   });
 });
 
@@ -185,6 +237,19 @@ describe("dockUnreadCount", () => {
           { chat: { unread_count: 3 } },
           { chat: { unread_count: 4, archived: true } },
           { chat: { unread_count: 2, archived: false } },
+        ],
+        { nowMs },
+      ),
+    ).toBe(5);
+  });
+
+  it("skips muted chats even while they have unread messages", () => {
+    expect(
+      dockUnreadCount(
+        [
+          { chat: { unread_count: 3 } },
+          { chat: { unread_count: 4, muted: true } },
+          { chat: { unread_count: 2, muted: false } },
         ],
         { nowMs },
       ),

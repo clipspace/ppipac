@@ -201,6 +201,7 @@ describe("the paused and offline copy", () => {
     const lines = (
       [
         "offline",
+        "wifi",
         "background",
         "stalled",
         "restart",

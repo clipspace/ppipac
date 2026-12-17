@@ -6,15 +6,21 @@ import * as Notifications from "expo-notifications";
 
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { normalizeChat } from "@/lib/beta";
 import { saveDraft } from "@/lib/local-prefs";
+import { upsertChatRow } from "@/lib/message-cache";
 import {
   NOTIFICATION_ACTIONS,
   planNotificationResponse,
   planReplySendOutcome,
   type NotificationStep,
 } from "@/lib/notification-actions";
+import { queryClient, queryKeys, useCachedData } from "@/lib/query";
+import type { ChatRow } from "@/lib/types";
 import {
   chatIdFromNotification,
+  dismissChatNotification,
+  dismissMutedChatNotifications,
   getActiveChatForNotifications,
   registerPushToken,
 } from "@/lib/push";
@@ -30,7 +36,14 @@ async function applyChatAction(chatId: string, action: string): Promise<void> {
     if (action === NOTIFICATION_ACTIONS.markRead) {
       await api.markRead(chatId);
     } else if (action === NOTIFICATION_ACTIONS.mute) {
-      await api.updateChat(chatId, { muted: true });
+      const updated = normalizeChat(await api.updateChat(chatId, { muted: true }));
+      if (updated) {
+        queryClient.setQueryData(queryKeys.chat(updated.id), updated);
+        queryClient.setQueryData<ChatRow[]>(queryKeys.chats, (current) =>
+          current ? upsertChatRow(current, updated) : current,
+        );
+      }
+      await dismissChatNotification(chatId);
       notice("Chat muted");
     }
   } catch {
@@ -55,6 +68,11 @@ export function PushBridge() {
   const handled = useRef<string | null>(null);
   /** Steps that need the vault, replayed by the unlock effect. */
   const queued = useRef<NotificationStep[]>([]);
+  const chats = useCachedData<ChatRow[]>(queryKeys.chats);
+  const mutedKey = (chats ?? [])
+    .filter((row) => row.chat.muted)
+    .map((row) => `${row.chat.id}\u0000${row.chat.title}`)
+    .join("\u0001");
 
   useEffect(() => {
     statusRef.current = status;
@@ -63,6 +81,14 @@ export function PushBridge() {
   useEffect(() => {
     if (status === "unlocked") void registerPushToken();
   }, [status]);
+
+  // A banner for a muted chat must not survive unlock or a sync: the server
+  // cannot read the mute flag while the vault is locked.
+  useEffect(() => {
+    if (status !== "unlocked" || mutedKey === "") return;
+    const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
+    void dismissMutedChatNotifications(rows.map((row) => row.chat));
+  }, [mutedKey, status]);
 
   useEffect(() => {
     const openChat = (chatId: string) => {

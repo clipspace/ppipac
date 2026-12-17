@@ -330,14 +330,15 @@ impl ChatDto {
         // a client can tell the two apart.
         let mut chat = chat;
         chat.muted = chat.is_muted();
-        // Preserve the pre-beta `local` label for chats created before the
-        // multi-bridge model (no remote id, no account).
+        // `local` is the wire label for server-local rooms. New local rows carry
+        // Source::Local; legacy rows stored as legacy WhatsApp with no account and
+        // no remote id still map to `local`.
         let source = if chat.account_id.is_none()
             && chat
                 .remote_id
                 .as_deref()
                 .is_none_or(|remote| remote.starts_with(crate::local::LOCAL_PREFIX))
-            && chat.source == Source::Whatsapp
+            && matches!(chat.source, Source::Local | Source::Whatsapp)
         {
             "local"
         } else {
@@ -502,7 +503,7 @@ pub(crate) async fn chat_capabilities(
             Some(_) => Capabilities::local_dm(),
             None => Capabilities::TEXT_ONLY,
         };
-        return Ok((chat.source, None, capabilities));
+        return Ok((Source::Local, None, capabilities));
     }
     if let Some(account_id) = chat.account_id {
         let account = state
@@ -741,11 +742,14 @@ impl BridgeGroup {
     }
 }
 
-const fn bridge_group_for_source(source: Source) -> BridgeGroup {
+const fn bridge_group_for_source(source: Source) -> Option<BridgeGroup> {
     match source {
-        Source::Whatsapp => BridgeGroup::Whatsapp,
-        Source::Telegram | Source::Discord | Source::Slack | Source::Matrix => BridgeGroup::Chat,
-        Source::Instagram | Source::Facebook => BridgeGroup::Meta,
+        Source::Whatsapp => Some(BridgeGroup::Whatsapp),
+        Source::Telegram | Source::Discord | Source::Slack | Source::Matrix => {
+            Some(BridgeGroup::Chat)
+        }
+        Source::Instagram | Source::Facebook => Some(BridgeGroup::Meta),
+        Source::Local => None,
     }
 }
 
@@ -763,6 +767,16 @@ fn bridge_group_for_token(state: &AppState, provided: &str) -> Option<BridgeGrou
 
 fn require_group(group: BridgeGroup, expected: BridgeGroup) -> Result<(), AppError> {
     if group == expected {
+        Ok(())
+    } else {
+        Err(AppError::forbidden(
+            "bridge token is not valid for this resource",
+        ))
+    }
+}
+
+fn require_source_group(group: BridgeGroup, expected: Option<BridgeGroup>) -> Result<(), AppError> {
+    if expected == Some(group) {
         Ok(())
     } else {
         Err(AppError::forbidden(
@@ -1013,7 +1027,7 @@ async fn agent_notify(
             raw_metadata: None,
             poll: None,
             thread_id: None,
-            source: Source::Whatsapp,
+            source: Source::Local,
             account_id: None,
         })
         .await?;
@@ -1274,23 +1288,38 @@ pub(crate) async fn notify_incoming(
     // Muted chats stay silent, and this happens before either transport is
     // touched so ntfy and FCM are suppressed together. `notifications.mode` is
     // a separate account-wide switch and is still honoured in `deliver_push`.
-    let mut chat: Option<Chat> = None;
-    match state.storage_for(user).await {
-        Ok(storage) => match storage.get_chat(chat_id).await {
-            Ok(Some(found)) if found.is_muted() => {
-                tracing::debug!(%chat_id, "muted chat: notification suppressed");
-                return;
-            }
-            Ok(Some(found)) => chat = Some(found),
-            Ok(None) => {}
-            Err(error) => {
-                tracing::debug!(code = error.code(), "could not read chat to check mute");
-            }
-        },
+    // Fail closed: if the mute state cannot be read (locked vault, storage
+    // error, missing chat), missing a notification is safer than leaking a
+    // muted chat's message.
+    let storage = match state.storage_for(user).await {
+        Ok(storage) => storage,
         Err(error) => {
-            tracing::debug!(code = error.code(), "could not open storage to check mute");
+            tracing::debug!(
+                code = error.code(),
+                "could not open storage to check mute; notification suppressed"
+            );
+            return;
         }
-    }
+    };
+    let chat: Option<Chat> = match storage.get_chat(chat_id).await {
+        Ok(Some(found)) if found.is_muted() => {
+            tracing::debug!(%chat_id, "muted chat: notification suppressed");
+            return;
+        }
+        Ok(Some(found)) => Some(found),
+        Ok(None) => {
+            tracing::debug!(%chat_id, "chat missing to check mute; notification suppressed");
+            return;
+        }
+        Err(error) => {
+            tracing::debug!(
+                code = error.code(),
+                %chat_id,
+                "could not read chat to check mute; notification suppressed"
+            );
+            return;
+        }
+    };
     let text = message.text.as_deref();
     let media = message.media.as_ref();
     let (title, body) = notification_text(chat_title, sender_name, text, media);
@@ -7243,7 +7272,7 @@ async fn bridge_events(
                 "event source does not match the account",
             ));
         }
-        if bridge_group_for_source(source) != group {
+        if bridge_group_for_source(source) != Some(group) {
             return Err(AppError::forbidden(
                 "bridge token is not valid for this account",
             ));
@@ -8561,7 +8590,7 @@ async fn internal_account_get_media(
         .find_bridge_account(account_id)
         .await?
         .ok_or_else(|| AppError::account_not_found("account not found"))?;
-    require_group(group, bridge_group_for_source(account.source))?;
+    require_source_group(group, bridge_group_for_source(account.source))?;
     let user = internal_user(&state, user_id).await?;
     let storage = state.storage_for(&user).await?;
     if !storage
@@ -8585,7 +8614,7 @@ async fn internal_account_upload_media(
         .find_bridge_account(account_id)
         .await?
         .ok_or_else(|| AppError::account_not_found("account not found"))?;
-    require_group(group, bridge_group_for_source(account.source))?;
+    require_source_group(group, bridge_group_for_source(account.source))?;
     let user = internal_user(&state, user_id).await?;
     let storage = state.storage_for(&user).await?;
     let mut parts = parse_upload(multipart).await?;
@@ -11969,6 +11998,89 @@ mod tests {
         assert!(body["chats"][0]["muted_until"].is_null());
     }
 
+    /// The mute gate fails closed: a locked vault cannot read the chat's mute
+    /// flag, and a missing notification is safer than leaking a muted message.
+    #[tokio::test]
+    async fn unreadable_mute_state_suppresses_push() {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ntfy_url = mock_ntfy(Arc::clone(&hits)).await;
+        let server = TestServer::with_config(|config| {
+            config.ntfy_url = Some(ntfy_url);
+            config.ntfy_topic = Some("ppipac-test".to_owned());
+        })
+        .await;
+        let (token, user, key) = register_encrypted(&server, "mute6").await;
+        let dek = crypto::b64_encode(key.as_bytes());
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/unlock",
+                &json!({"dek_b64": dek}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Quiet").await;
+        let message = seed_message(&storage, chat.id, "remote-mute6", "must not leak").await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/lock",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // The vault is locked, so the mute flag is unreadable.
+        notify_incoming(
+            &server.state,
+            &user,
+            chat.id,
+            &message,
+            "Quiet",
+            Some("Bob"),
+        )
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "an unreadable mute state must suppress the push"
+        );
+
+        // Control: after unlock the same chat is readable and unmuted, so it pushes.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/unlock",
+                &json!({"dek_b64": dek}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        notify_incoming(
+            &server.state,
+            &user,
+            chat.id,
+            &message,
+            "Quiet",
+            Some("Bob"),
+        )
+        .await;
+        for _ in 0..80 {
+            if hits.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            hits.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            "an unmuted chat with readable storage still pushes"
+        );
+    }
+
     fn agent_notify_request(body: &Value, token: Option<&str>) -> Request<Body> {
         let mut request = json_request(Method::POST, "/internal/agent/notify", body, None);
         if let Some(token) = token {
@@ -13112,6 +13224,7 @@ mod tests {
             .iter()
             .find(|entry| entry.chat.title == "ppipac lobby")
             .expect("bob lobby");
+        assert_eq!(lobby.chat.source, crate::models::Source::Local);
         let page = bob_storage
             .list_messages(lobby.chat.id, None, 10, false, None)
             .await
@@ -13121,6 +13234,7 @@ mod tests {
         assert_eq!(messages[0].text.as_deref(), Some("hello lobby"));
         assert_eq!(messages[0].direction, crate::models::Direction::Incoming);
         assert_eq!(messages[0].sender_id, _alice.id.to_string());
+        assert_eq!(messages[0].source, crate::models::Source::Local);
 
         // The sender must not get a second copy of their own message.
         let alice_storage = server
@@ -13133,6 +13247,7 @@ mod tests {
             .await
             .expect("alice messages");
         assert_eq!(page.messages.len(), 1);
+        assert_eq!(page.messages[0].source, crate::models::Source::Local);
     }
 
     #[tokio::test]

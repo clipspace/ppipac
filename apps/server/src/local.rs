@@ -210,7 +210,7 @@ pub async fn ensure_lobby(storage: &UserStorage) -> Result<Chat, AppError> {
             title: LOBBY_TITLE.to_owned(),
             kind: ChatKind::Group,
             avatar_url: None,
-            source: Source::Whatsapp,
+            source: Source::Local,
             account_id: None,
         })
         .await
@@ -269,7 +269,7 @@ pub async fn ensure_dm(
             title: title.to_owned(),
             kind: ChatKind::Direct,
             avatar_url: None,
-            source: Source::Whatsapp,
+            source: Source::Local,
             account_id: None,
         })
         .await
@@ -394,7 +394,7 @@ async fn deliver_to_storage(
             title: pending.chat_title.clone(),
             kind,
             avatar_url: None,
-            source: Source::Whatsapp,
+            source: Source::Local,
             account_id: None,
         })
         .await?;
@@ -417,7 +417,7 @@ async fn deliver_to_storage(
             raw_metadata: None,
             poll: None,
             thread_id: None,
-            source: Source::Whatsapp,
+            source: Source::Local,
             account_id: None,
         })
         .await?;

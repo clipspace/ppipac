@@ -8,6 +8,7 @@
  * so the task stops after verification; the installer still needs a person.
  */
 
+import { canDownloadOnCurrentNetwork, type UpdateNetwork } from "./update-network";
 import type { MobileUpdate } from "./update-manifest";
 
 /** Bytes already on disk for one release, as `partialDownload` reports them. */
@@ -19,6 +20,7 @@ export interface BackgroundPartial {
 export type BackgroundSkipReason =
   | "modules-missing"
   | "auto-update-off"
+  | "network"
   | "notifications-off"
   | "no-update"
   | "up-to-date"
@@ -38,6 +40,8 @@ export interface BackgroundPlanInput {
   currentCode: number;
   /** The "Automatic updates" preference. */
   autoUpdate: boolean;
+  /** Current connection; only Wi-Fi/ethernet may download automatically. */
+  network: UpdateNetwork;
   /** Whether expo-background-task and expo-task-manager are in this APK. */
   modulesAvailable: boolean;
   /** Whether the notification permission is granted. */
@@ -70,6 +74,9 @@ export function planBackgroundUpdate(
     return { kind: "skip", reason: "modules-missing" };
   }
   if (!input.autoUpdate) return { kind: "skip", reason: "auto-update-off" };
+  if (!canDownloadOnCurrentNetwork(input.network)) {
+    return { kind: "skip", reason: "network" };
+  }
   if (!input.notificationsPermitted) {
     return { kind: "skip", reason: "notifications-off" };
   }

@@ -33,8 +33,10 @@ import {
   GROUP_GUTTER,
   mediaBoxWidth,
   MESSAGE_ROW_INSET,
-  metaFitsOnLastLine,
   metaReserve,
+  nextTimeRowDecision,
+  timePlacementFor,
+  type BubbleTimePlacement,
   type CachedBubbleMeasure,
 } from "@/lib/bubble-meta";
 import { quoteHighlightTiming } from "@/lib/chat-scroll";
@@ -131,7 +133,7 @@ const FRESH_BUBBLE_ENTRANCE = FadeInUp.duration(motion.duration.base);
 const REACTION_POP = ZoomIn.duration(motion.duration.quick);
 
 /** Where the time/tick row sits relative to the text. */
-type TimePlacement = "stacked" | "row" | "float";
+type TimePlacement = BubbleTimePlacement;
 
 /** Last-line and meta geometry for one message; see `lib/bubble-meta.ts`. */
 interface BubbleMeasure {
@@ -141,6 +143,8 @@ interface BubbleMeasure {
   metaWidth: number;
   /** Latched: a bubble with a single text line widens for the time. */
   timeJoinsLine: boolean;
+  /** The meta reserve wrapped the line once; stay stacked at this width. */
+  timeRowWrapped: boolean;
 }
 
 /** Nothing measured yet: the safe stacked bubble. */
@@ -149,6 +153,7 @@ const EMPTY_MEASURE: Omit<BubbleMeasure, "messageId"> = {
   textBoxWidth: 0,
   metaWidth: 0,
   timeJoinsLine: false,
+  timeRowWrapped: false,
 };
 
 /**
@@ -358,6 +363,7 @@ export const MessageRow = memo(function MessageRow({
       textBoxWidth: measured.textBoxWidth,
       metaWidth: measured.metaWidth,
       timeJoinsLine: measured.timeJoinsLine,
+      timeRowWrapped: measured.timeRowWrapped,
     } satisfies CachedBubbleMeasure);
   }, [measured, message.id]);
 
@@ -377,21 +383,34 @@ export const MessageRow = memo(function MessageRow({
           base.lastLine.count === lines.length &&
           Math.abs(base.lastLine.width - last.width) < 0.5 &&
           Math.abs(base.lastLine.x - last.x) < 0.5;
-        // A one-line bubble has no slack to measure: it has to grow for the
-        // time, and that switch can re-wrap the line, so latch it and never
-        // flip back.
-        const timeJoinsLine = base.timeJoinsLine || lines.length === 1;
-        if (!recycled && sameLine && timeJoinsLine === base.timeJoinsLine) {
+        // Latch only when the measurement was taken with the meta reserve
+        // applied: a pre-reserve one-line measurement is just a trial. If the
+        // reserve wraps the line, reject the row and keep the text readable.
+        const decision = nextTimeRowDecision({
+          lineCount: lines.length,
+          previousJoinsLine: base.timeJoinsLine,
+          previouslyWrapped: base.timeRowWrapped,
+          metaWidth: base.metaWidth,
+        });
+        if (
+          !recycled &&
+          sameLine &&
+          decision.timeJoinsLine === base.timeJoinsLine &&
+          decision.timeRowWrapped === base.timeRowWrapped
+        ) {
           return previous;
         }
+        const rejected = decision.timeRowWrapped && !decision.timeJoinsLine;
         return {
           messageId: message.id,
-          lastLine: sameLine
-            ? base.lastLine
-            : { count: lines.length, width: last.width, x: last.x },
+          lastLine: rejected
+            ? null
+            : sameLine
+              ? base.lastLine
+              : { count: lines.length, width: last.width, x: last.x },
           textBoxWidth: base.textBoxWidth,
           metaWidth: base.metaWidth,
-          timeJoinsLine,
+          ...decision,
         };
       });
     },
@@ -596,22 +615,19 @@ export const MessageRow = memo(function MessageRow({
     !ephemeral &&
     supports(capabilities, "reactions");
 
-  const timePlacement: TimePlacement =
-    !variant["meta.inline"] || !timeInside || !timeCanHugText
-      ? "stacked"
-      : measure.timeJoinsLine
-        ? "row"
-        : measure.lastLine &&
-            measure.lastLine.count > 1 &&
-            metaFitsOnLastLine({
-              lastLineWidth: measure.lastLine.width,
-              containerWidth: measure.textBoxWidth,
-              metaWidth: measure.metaWidth,
-              gap: variant["meta.gutter"],
-              lastLineX: measure.lastLine.x,
-            })
-          ? "float"
-          : "stacked";
+  const timePlacement: TimePlacement = timePlacementFor({
+    metaInline: variant["meta.inline"],
+    timeInside,
+    timeCanHugText,
+    // A quote header changes the bubble width, so the reply's meta always
+    // stays on its own footer row under the text.
+    hasQuote: Boolean(message.reply_to),
+    timeJoinsLine: measure.timeJoinsLine,
+    lastLine: measure.lastLine,
+    textBoxWidth: measure.textBoxWidth,
+    metaWidth: measure.metaWidth,
+    gutter: variant["meta.gutter"],
+  });
 
   /** Body, link and timestamp ink for this side of the conversation. */
   const ink = bubbleTextInk(bubbleTokens, outgoing);

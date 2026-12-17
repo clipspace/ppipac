@@ -219,29 +219,51 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           const raw = (data as { message?: unknown } | null)?.message;
           const message = normalizeMessage(raw);
           if (!message?.id) return;
-          if (remember(`new:${message.id}`)) return;
+          const key = `new:${message.id}`;
+          if (seenRef.current.has(key)) return;
 
           const cache = readMessagePages(
             queryClient.getQueryData(queryKeys.messages(message.chat_id)),
           );
+          const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats);
           if (cache) {
+            if (remember(key)) return;
             queryClient.setQueryData(
               queryKeys.messages(message.chat_id),
               insertMessage(cache, message),
             );
           }
-          const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
-          queryClient.setQueryData(
-            queryKeys.chats,
-            applyMessageToChats(rows, message, activeChatRef.current),
-          );
 
-          const chat = rows.find((row) => row.chat.id === message.chat_id)?.chat;
+          if (rows) {
+            const nextRows = applyMessageToChats(
+              rows,
+              message,
+              activeChatRef.current,
+            );
+            if (nextRows !== rows) {
+              queryClient.setQueryData(queryKeys.chats, nextRows);
+            }
+          }
+          const chat = (rows ?? []).find(
+            (row) => row.chat.id === message.chat_id,
+          )?.chat;
+          if (!cache) {
+            // The event could not be applied to a loaded message log. Do not
+            // remember it, otherwise a replay would be dropped forever; pull
+            // the active page / delta so an open chat catches up.
+            if (rows) void runDelta();
+            void queryClient.invalidateQueries({
+              queryKey: queryKeys.messages(message.chat_id),
+              refetchType: "active",
+            });
+          }
+          // No foreground notice unless the chat is known to be unmuted: an
+          // unknown chat could be muted, and muted means no missed-message leak.
           if (
             message.direction === "incoming" &&
             message.chat_id !== activeChatRef.current &&
             AppState.currentState === "active" &&
-            !chat?.muted
+            Boolean(chat && !chat.muted)
           ) {
             setNotice({
               chatId: message.chat_id,
@@ -250,7 +272,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
               at: Date.now(),
             });
           }
-          scheduleQueryCacheSave();
+          if (cache || rows) scheduleQueryCacheSave();
           return;
         }
         case "message.updated": {
@@ -324,6 +346,11 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           );
           if (chat?.id) {
             updateChat(chat);
+            if (chat.muted) {
+              setNotice((current) =>
+                current?.chatId === chat.id ? null : current,
+              );
+            }
             scheduleQueryCacheSave();
           }
           return;

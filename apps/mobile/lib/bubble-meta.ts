@@ -74,6 +74,67 @@ export function metaFitsOnLastLine({
   return free >= metaWidth + gap;
 }
 
+/** Where the time/tick row sits relative to the text inside one bubble. */
+export type BubbleTimePlacement = "stacked" | "row" | "float";
+
+export interface TimePlacementFit {
+  /** The mode wants the timestamp inline when the geometry allows it. */
+  metaInline: boolean;
+  /** The bubble draws a timestamp at all. */
+  timeInside: boolean;
+  /** The text is the last thing in the bubble (no media, poll, retry...). */
+  timeCanHugText: boolean;
+  /** A quoted reply block sits above the text inside the same bubble. */
+  hasQuote: boolean;
+  /** Latched: a single-line bubble can widen and share its line with time. */
+  timeJoinsLine: boolean;
+  /** Measured last text line; null before/after a rejected measurement. */
+  lastLine: { count: number; width: number; x: number } | null;
+  textBoxWidth: number;
+  metaWidth: number;
+  gutter: number;
+}
+
+/**
+ * Pick where the time row sits for one bubble.
+ *
+ * A quoted reply always gets its own footer row: the quote header above the
+ * text makes the bubble at least as wide as the quote, so a reserve derived
+ * from the text line alone does not describe the space the timestamp actually
+ * occupies. Keeping the meta below the text guarantees the reply text keeps its
+ * full width and line height (diacritics included) and can never be overlapped
+ * by the timestamp, whether the reply is one short word or wraps over lines.
+ */
+export function timePlacementFor({
+  metaInline,
+  timeInside,
+  timeCanHugText,
+  hasQuote,
+  timeJoinsLine,
+  lastLine,
+  textBoxWidth,
+  metaWidth,
+  gutter,
+}: TimePlacementFit): BubbleTimePlacement {
+  if (!metaInline || !timeInside || !timeCanHugText) return "stacked";
+  if (hasQuote) return "stacked";
+  if (timeJoinsLine) return "row";
+  if (
+    lastLine &&
+    lastLine.count > 1 &&
+    metaFitsOnLastLine({
+      lastLineWidth: lastLine.width,
+      containerWidth: textBoxWidth,
+      metaWidth,
+      gap: gutter,
+      lastLineX: lastLine.x,
+    })
+  ) {
+    return "float";
+  }
+  return "stacked";
+}
+
 /* -------------------------------------------------------------------------- */
 /* Media box                                                                   */
 /* -------------------------------------------------------------------------- */
@@ -147,6 +208,63 @@ export interface CachedBubbleMeasure {
   metaWidth: number;
   /** Latched: a bubble with a single text line widens for the time. */
   timeJoinsLine: boolean;
+  /**
+   * The single line wrapped once the meta reserve was applied. Kept so the
+   * bubble stays stacked instead of flipping back to a one-line trial forever.
+   */
+  timeRowWrapped: boolean;
+}
+
+export interface TimeRowDecision {
+  timeJoinsLine: boolean;
+  timeRowWrapped: boolean;
+}
+
+/**
+ * Decide whether the time may share the text line from one layout pass.
+ *
+ * A one-line measurement taken *without* the reserve is only a trial: the next
+ * pass lays the text out with the reserve applied. It latches only when that
+ * second measurement is still one line. If the reserve wraps the text onto a
+ * second line, the row is rejected and the bubble stays stacked (with the full
+ * text and no right padding) at this width.
+ */
+export function nextTimeRowDecision({
+  lineCount,
+  previousJoinsLine,
+  previouslyWrapped,
+  metaWidth,
+}: {
+  lineCount: number;
+  previousJoinsLine: boolean;
+  previouslyWrapped: boolean;
+  metaWidth: number;
+}): TimeRowDecision {
+  if (!Number.isFinite(lineCount) || lineCount <= 0) {
+    return {
+      timeJoinsLine: previousJoinsLine,
+      timeRowWrapped: previouslyWrapped,
+    };
+  }
+  const reserveApplied = previousJoinsLine && metaWidth > 0;
+  if (lineCount > 1) {
+    if (reserveApplied) {
+      return { timeJoinsLine: false, timeRowWrapped: true };
+    }
+    return {
+      timeJoinsLine: previousJoinsLine,
+      timeRowWrapped: previouslyWrapped,
+    };
+  }
+  if (previouslyWrapped) {
+    return { timeJoinsLine: false, timeRowWrapped: true };
+  }
+  if (previousJoinsLine) {
+    // Keep waiting until the meta width is known and the reserve is applied.
+    return { timeJoinsLine: true, timeRowWrapped: previouslyWrapped };
+  }
+  // A one-line bubble tries the row once; the next pass has the reserve.
+  return { timeJoinsLine: true, timeRowWrapped: false };
 }
 
 export interface MeasureCache {

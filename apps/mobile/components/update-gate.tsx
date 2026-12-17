@@ -3,6 +3,7 @@ import { AppState } from "react-native";
 import * as Updates from "expo-updates";
 
 import { UpdateScreen } from "@/components/update-screen";
+import { useDialog } from "@/components/ui/dialog";
 import {
   checkForMobileUpdate,
   currentAppVersion,
@@ -24,6 +25,15 @@ import { isSnoozed, snoozeRecord } from "@/lib/update-snooze";
 import { downloadProgress, type DownloadProgress } from "@/lib/update-progress";
 import { ringState } from "@/lib/update-ring";
 import { pausedCopy, type PauseReason } from "@/lib/update-resume";
+import {
+  canDownloadOnCurrentNetwork,
+  updateNetworkPrompt,
+} from "@/lib/update-network";
+import {
+  getUpdateNetwork,
+  refreshUpdateNetwork,
+  subscribeUpdateNetwork,
+} from "@/lib/update-network-state";
 import { syncUpdateBackgroundTask } from "@/lib/update-task";
 
 /** `prompt` is the voluntary update waiting for Install or Later. */
@@ -69,6 +79,7 @@ const RESTARTED_NOTICE =
  * the web preview skip this entirely.
  */
 export function UpdateGate() {
+  const dialog = useDialog();
   const [update, setUpdate] = useState<MobileUpdate | null>(null);
   /**
    * The native state machine, the only honest source for "a bundle is on disk
@@ -136,76 +147,112 @@ export function UpdateGate() {
   }>({ phase: "prompt", update: null, reason: null });
 
   const start = useCallback(
-    (next: MobileUpdate, origin: "manual" | "auto" = "manual") => {
-      if (origin === "manual") autoResumedRef.current = false;
-      activeCodeRef.current = next.versionCode;
-      lastProgressRef.current = Date.now();
-      setUpdate(next);
-      setError(null);
-      setNotice(null);
-      setPauseReason(null);
-      setApkUri(null);
-      // A resume must not reset the ring: the offset arrives with the first
-      // progress event, and dropping to 0 % first made the ring collapse and
-      // re-inflate on every foreground or network recovery. Only a different
-      // build (whose bytes are not this build's) starts from zero.
-      if (progressCodeRef.current !== next.versionCode) {
-        progressCodeRef.current = next.versionCode;
-        setProgress(downloadProgress(0, 0));
-      }
-      setPhase("downloading");
-
-      const download = downloadAndInstall(
-        next,
-        ({ written, total }) => {
-          lastProgressRef.current = Date.now();
-          setProgress(downloadProgress(written, total));
-        },
-        {
-          onRestarted: () => {
-            if (mountedRef.current) setNotice(RESTARTED_NOTICE);
-          },
-        },
-      );
-      downloadRef.current = download;
-      void download.done
-        .then((outcome: UpdateOutcome) => {
-          if (downloadRef.current !== download) return;
-          downloadRef.current = null;
-          if (outcome.status === "paused") {
-            setProgress(downloadProgress(outcome.written, outcome.total));
-            setPauseReason(outcome.reason);
-            setPhase("paused");
+    (
+      next: MobileUpdate,
+      origin: "manual" | "auto" = "manual",
+      allowMetered = false,
+    ): Promise<void> => {
+      const run = async (allow: boolean): Promise<void> => {
+        if (!allow) {
+          const network = await refreshUpdateNetwork();
+          if (!canDownloadOnCurrentNetwork(network)) {
+            // Automatic checks stay quiet. A tap on Install/Resume intentionally
+            // asks once before using mobile data; offline simply stays paused.
+            if (origin === "manual" && network !== "offline") {
+              dialog.show({
+                title: "Updates download on Wi-Fi only",
+                message: updateNetworkPrompt(network),
+                actions: [
+                  { label: "Wait for Wi-Fi", cancel: true },
+                  {
+                    label: "Download now",
+                    onPress: () => {
+                      void run(true);
+                    },
+                  },
+                ],
+              });
+            }
             return;
           }
-          installedCodeRef.current = next.versionCode;
-          setApkUri(outcome.uri);
-          setProgress((current) =>
-            current.measurable
-              ? downloadProgress(current.total, current.total)
-              : current,
-          );
-          setPhase("done");
-        })
-        .catch((cause: unknown) => {
-          if (downloadRef.current !== download) return;
-          downloadRef.current = null;
-          setPhase("error");
-          setError(
-            cause instanceof Error ? cause.message : "The update could not be installed.",
-          );
-        });
+        }
+        if (origin === "manual") autoResumedRef.current = false;
+        activeCodeRef.current = next.versionCode;
+        lastProgressRef.current = Date.now();
+        setUpdate(next);
+        setError(null);
+        setNotice(null);
+        setPauseReason(null);
+        setApkUri(null);
+        // A resume must not reset the ring: the offset arrives with the first
+        // progress event, and dropping to 0 % first made the ring collapse and
+        // re-inflate on every foreground or network recovery. Only a different
+        // build (whose bytes are not this build's) starts from zero.
+        if (progressCodeRef.current !== next.versionCode) {
+          progressCodeRef.current = next.versionCode;
+          setProgress(downloadProgress(0, 0));
+        }
+        setPhase("downloading");
+
+        const download = downloadAndInstall(
+          next,
+          ({ written, total }) => {
+            lastProgressRef.current = Date.now();
+            setProgress(downloadProgress(written, total));
+          },
+          {
+            onRestarted: () => {
+              if (mountedRef.current) setNotice(RESTARTED_NOTICE);
+            },
+            allowMetered: allow,
+          },
+        );
+        downloadRef.current = download;
+        void download.done
+          .then((outcome: UpdateOutcome) => {
+            if (downloadRef.current !== download) return;
+            downloadRef.current = null;
+            if (outcome.status === "paused") {
+              setProgress(downloadProgress(outcome.written, outcome.total));
+              setPauseReason(outcome.reason);
+              setPhase("paused");
+              return;
+            }
+            installedCodeRef.current = next.versionCode;
+            setApkUri(outcome.uri);
+            setProgress((current) =>
+              current.measurable
+                ? downloadProgress(current.total, current.total)
+                : current,
+            );
+            setPhase("done");
+          })
+          .catch((cause: unknown) => {
+            if (downloadRef.current !== download) return;
+            downloadRef.current = null;
+            setPhase("error");
+            setError(
+              cause instanceof Error ? cause.message : "The update could not be installed.",
+            );
+          });
+      };
+      return run(allowMetered);
     },
-    [],
+    [dialog],
   );
 
   /** Resume a paused download automatically, once per pause. */
-  const tryAutoResume = useCallback(() => {
+  const tryAutoResume = useCallback(async () => {
     const current = stateRef.current;
     if (current.phase !== "paused" || !current.update) return;
     if (autoResumedRef.current) return;
     autoResumedRef.current = true;
-    start(current.update, "auto");
+    const network = await refreshUpdateNetwork();
+    if (!canDownloadOnCurrentNetwork(network)) {
+      autoResumedRef.current = false;
+      return;
+    }
+    await start(current.update, "auto");
   }, [start]);
 
   /** Hide a voluntary update for this session and for the snooze window. */
@@ -229,6 +276,10 @@ export function UpdateGate() {
 
   const check = useCallback(async () => {
     if (downloadRef.current) return;
+    // Automatic APK checks/downloads stay quiet on mobile data or an unknown
+    // connection; the Wi-Fi listener below calls `check` again on arrival.
+    const network = await refreshUpdateNetwork();
+    if (!canDownloadOnCurrentNetwork(network)) return;
     const server = getCachedServerUrl() ?? (await loadServerUrl());
     if (!server) return;
     try {
@@ -267,7 +318,7 @@ export function UpdateGate() {
         }
         return;
       }
-      start(next);
+      void start(next, "auto");
     } catch {
       // A server without an update feed is fine; stay quiet. A failed download
       // is surfaced by the sheet instead.
@@ -336,10 +387,10 @@ export function UpdateGate() {
 
   useEffect(() => {
     void check();
-    // Ask immediately as well: `expo-updates` checks on launch by itself
-    // (checkAutomatically: ON_LOAD), but a build whose embedded bundle has just
-    // been superseded may have downloaded before this screen mounted. Asking
-    // again is cheap and lets us offer the restart.
+    // The native launch check is WIFI_ONLY in app.json, but a build whose
+    // embedded bundle has just been superseded may have downloaded before this
+    // screen mounted. Asking again is cheap, Wi-Fi-gated and lets us offer the
+    // restart.
     void pullJsUpdate();
     const timer = setInterval(() => void pullJsUpdate(), JS_UPDATE_POLL_MS);
     const subscription = AppState.addEventListener("change", (state) => {
@@ -356,7 +407,7 @@ export function UpdateGate() {
       void pullJsUpdate();
       const current = stateRef.current;
       if (current.phase === "paused" && current.reason !== "manual") {
-        tryAutoResume();
+        void tryAutoResume();
       }
     });
     return () => {
@@ -371,9 +422,35 @@ export function UpdateGate() {
     return subscribeConnectivity(() => {
       if (getConnectivity().state !== "online") return;
       if (stateRef.current.reason !== "offline") return;
-      tryAutoResume();
+      void tryAutoResume();
     });
   }, [tryAutoResume]);
+
+  // expo-network gives the real connection type. Arriving on Wi-Fi re-checks
+  // both feeds and continues a download paused for Wi-Fi/offline; leaving Wi-Fi
+  // pauses an active APK download inside `downloadAndInstall`.
+  useEffect(() => {
+    let wasAllowed = canDownloadOnCurrentNetwork(getUpdateNetwork());
+    return subscribeUpdateNetwork((network) => {
+      const allowed = canDownloadOnCurrentNetwork(network);
+      if (!allowed) {
+        wasAllowed = false;
+        return;
+      }
+      if (wasAllowed) return;
+      wasAllowed = true;
+      const current = stateRef.current;
+      if (
+        current.phase === "paused" &&
+        (current.reason === "wifi" || current.reason === "offline")
+      ) {
+        autoResumedRef.current = false;
+        void tryAutoResume();
+      }
+      void check();
+      void pullJsUpdate();
+    });
+  }, [check, pullJsUpdate, tryAutoResume]);
 
   // A stalled TCP connection must not hang the sheet forever. Keep the bytes:
   // a stall is a pause, not a lost download.
@@ -467,11 +544,11 @@ export function UpdateGate() {
             : error;
   const primary =
     phase === "prompt"
-      ? { label: "Install update", onPress: () => start(update) }
+      ? { label: "Install update", onPress: () => void start(update) }
       : phase === "paused"
-        ? { label: "Resume", onPress: () => start(update) }
+        ? { label: "Resume", onPress: () => void start(update) }
         : phase === "error"
-          ? { label: "Try again", onPress: () => start(update) }
+          ? { label: "Try again", onPress: () => void start(update) }
           : phase === "done" && apkUri
             ? {
                 label: "Open installer again",

@@ -57,43 +57,168 @@ export function findClipPalChatId(
   return null;
 }
 
-/** One dock item's measured frame, in the dock row's coordinates. */
-export interface DockCell {
-  x: number;
-  width: number;
-}
-
-/** Where the one shared active pill sits, and whether it can be drawn yet. */
-export interface DockIndicator {
-  x: number;
-  width: number;
-  visible: boolean;
-}
-
-/** Keep the pill off the cell edges so two neighbours never touch. */
-const PILL_INSET = 4;
+/** Capsule corner radius (= the row's 44 pt pill radius plus the 6 pt inset). */
+export const CAPSULE_RADIUS = 28;
+/** Inset between the capsule rim and its 44 pt row; also its padding. */
+export const CAPSULE_PAD = 6;
 
 /**
- * Centre the shared active pill inside the active item's cell.
- *
- * `cells` is in dock order and may have holes before the first layout pass;
- * `pillWidth` is the measured width of the item's content (icon + label), so
- * the pill hugs the content instead of the whole flex cell. Returns
- * `visible: false` until both measurements exist, which is what keeps the pill
- * from flashing at x=0 on the first frame.
+ * Spotlight dock geometry, ported from yotim's `dockLayout`: an icons-only row
+ * in which the focused tab's pill grows to show its label inline.
+ * `height` is the touch target (ppipac's `layout.touch`, 44).
  */
-export function dockIndicatorGeometry(
-  cells: readonly (DockCell | undefined)[],
-  index: number,
-  pillWidth: number,
-): DockIndicator {
-  const hidden: DockIndicator = { x: 0, width: 0, visible: false };
-  if (index < 0 || index >= cells.length) return hidden;
-  const cell = cells[index];
-  if (!cell || cell.width <= 0 || pillWidth <= 0) return hidden;
-  const width = Math.min(pillWidth, cell.width - PILL_INSET * 2);
-  if (width <= 0) return hidden;
-  return { x: cell.x + (cell.width - width) / 2, width, visible: true };
+export const SPOT = {
+  height: 44,
+  pad: 14,
+  icon: 22,
+  gap: 6,
+  minSlot: 44,
+} as const;
+
+/** The floating capsule the Spotlight-style dock draws its items inside. */
+export interface DockCapsuleGeometry {
+  /** Horizontal gap from each screen edge. */
+  insetX: number;
+  /** Minimum gap between the capsule and the bottom edge. */
+  gapBottom: number;
+  /** Height of the capsule itself, including its 6 pt padding. */
+  height: number;
+}
+
+export const DOCK_CAPSULE: DockCapsuleGeometry = {
+  insetX: 12,
+  gapBottom: 8,
+  height: SPOT.height + CAPSULE_PAD * 2,
+};
+
+/**
+ * Bottom space the dock layout reserves below its capsule. Like yotim's
+ * floating dock this is `max(safe-area inset, 8)`: the capsule hugs the home
+ * indicator on devices with one, and keeps an 8 pt gap when there is none.
+ */
+export function dockCapsuleBottomOffset(
+  safeAreaBottom: number,
+  geometry: DockCapsuleGeometry = DOCK_CAPSULE,
+): number {
+  return Math.max(
+    Math.max(0, Number.isFinite(safeAreaBottom) ? safeAreaBottom : 0),
+    geometry.gapBottom,
+  );
+}
+
+/** Width of each collapsed slot while tab `k` is expanded to `pills[k]`. */
+export function spotSlot(
+  rowW: number,
+  pills: readonly number[],
+  k: number,
+): number {
+  "worklet";
+  const n = pills.length;
+  return n > 1 ? Math.max(0, (rowW - (pills[k] ?? 0)) / (n - 1)) : 0;
+}
+
+/** Centre x of tab `j`'s icon while tab `k` is expanded (its icon leads its pill). */
+function spotIconIn(
+  rowW: number,
+  pills: readonly number[],
+  k: number,
+  j: number,
+): number {
+  "worklet";
+  const s = spotSlot(rowW, pills, k);
+  if (j < k) return (j + 0.5) * s;
+  if (j === k) return k * s + SPOT.pad + SPOT.icon / 2;
+  return k * s + (pills[k] ?? 0) + (j - k - 0.5) * s;
+}
+
+/** Neighbouring settled layouts around the fractional focus `f`. */
+function around(n: number, f: number) {
+  "worklet";
+  const i = Math.min(Math.max(Math.floor(f), 0), n - 1);
+  const j = Math.min(i + 1, n - 1);
+  return { i, j, t: Math.min(Math.max(f - i, 0), 1) };
+}
+
+/** Tab `j`'s icon centre at the fractional focus `f` (between two settled layouts). */
+export function spotIconAt(
+  rowW: number,
+  pills: readonly number[],
+  f: number,
+  j: number,
+): number {
+  "worklet";
+  const { i, j: next, t } = around(pills.length, f);
+  const a = spotIconIn(rowW, pills, i, j);
+  return a + (spotIconIn(rowW, pills, next, j) - a) * t;
+}
+
+/** The expanded pill's left edge and width at the fractional focus `f`. */
+export function spotPillAt(
+  rowW: number,
+  pills: readonly number[],
+  f: number,
+): { left: number; width: number } {
+  "worklet";
+  const { i, j, t } = around(pills.length, f);
+  const leftI = i * spotSlot(rowW, pills, i);
+  const leftJ = j * spotSlot(rowW, pills, j);
+  return {
+    left: leftI + (leftJ - leftI) * t,
+    width:
+      (pills[i] ?? 0) + ((pills[j] ?? 0) - (pills[i] ?? 0)) * t,
+  };
+}
+
+/** The tab under `x` while tab `k` is expanded (its whole pill is its hit area). */
+export function spotHit(
+  rowW: number,
+  pills: readonly number[],
+  k: number,
+  x: number,
+): number {
+  "worklet";
+  const n = pills.length;
+  if (n === 0) return -1;
+  const s = spotSlot(rowW, pills, k);
+  const left = k * s;
+  const right = left + (pills[k] ?? 0);
+  if (x >= left && x <= right) return k;
+  if (s <= 0) return k;
+  const at =
+    x < left ? Math.floor(x / s) : k + 1 + Math.floor((x - right) / s);
+  return Math.min(Math.max(at, 0), n - 1);
+}
+
+/**
+ * Cap for an expanded glyph so the other tabs keep at least `minSlot` (44 pt)
+ * each; undefined until the row has been measured.
+ */
+export function spotGlyphCap(rowW: number, count: number): number | undefined {
+  if (rowW <= 0 || count <= 0) return undefined;
+  return Math.max(SPOT.minSlot, rowW - (count - 1) * SPOT.minSlot);
+}
+
+/**
+ * A colour as an opaque base + alpha (`rgba(…)`, `#rrggbbaa` or opaque). Pieces
+ * that overlap (the Spotlight pill's caps and middle) are drawn opaque and
+ * faded as one group, so a translucent token keeps its exact look without
+ * darker seams.
+ */
+export function splitAlpha(color: string): { solid: string; alpha: number } {
+  const rgba = /^rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)$/.exec(color);
+  if (rgba) {
+    return {
+      solid: `rgb(${rgba[1]},${rgba[2]},${rgba[3]})`,
+      alpha: Number(rgba[4]),
+    };
+  }
+  if (/^#[0-9a-f]{8}$/i.test(color)) {
+    return {
+      solid: color.slice(0, 7),
+      alpha: parseInt(color.slice(7), 16) / 255,
+    };
+  }
+  return { solid: color, alpha: 1 };
 }
 
 /** A conversation row, as far as the dock's unread badge is concerned. */
@@ -101,6 +226,7 @@ export interface DockUnreadRow {
   chat: {
     unread_count?: number | null;
     archived?: boolean | null;
+    muted?: boolean | null;
     snoozed_until?: string | null;
   };
 }
@@ -114,9 +240,9 @@ export interface DockUnreadOptions {
 }
 
 /**
- * Total unread messages the inbox would show: archived and snoozed chats are
- * skipped, and the active destination reports 0 because it is already on
- * screen. A missing cache is 0, not a crash.
+ * Total unread messages the inbox would show: archived, muted and snoozed
+ * chats are skipped, and the active destination reports 0 because it is
+ * already on screen. A missing cache is 0, not a crash.
  */
 export function dockUnreadCount(
   rows: readonly DockUnreadRow[] | undefined,
@@ -126,6 +252,8 @@ export function dockUnreadCount(
   let total = 0;
   for (const row of rows ?? []) {
     if (row.chat.archived) continue;
+    // A muted chat must not reveal missed messages through the dock badge.
+    if (row.chat.muted) continue;
     if (isSnoozed(row.chat, nowMs)) continue;
     const count = row.chat.unread_count ?? 0;
     if (count > 0) total += count;

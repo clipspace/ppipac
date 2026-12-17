@@ -84,6 +84,10 @@ wire_enum!(Source {
     Matrix => "matrix",
     Instagram => "instagram",
     Facebook => "facebook",
+    // Server-local rooms and their copies. Never advertised as a bridge
+    // source in `Source::ALL`, but stored on local chats/messages so their
+    // provenance matches the `local` wire label.
+    Local => "local",
 });
 
 impl Default for Source {
@@ -677,6 +681,8 @@ impl Capabilities {
 }
 
 impl Source {
+    /// Bridge sources advertised by `/sources`. `Local` is intentionally not
+    /// in this list: it has no bridge account, credentials or connection.
     pub const ALL: [Self; 7] = [
         Self::Whatsapp,
         Self::Telegram,
@@ -697,6 +703,7 @@ impl Source {
             Self::Matrix => "Matrix",
             Self::Instagram => "Instagram",
             Self::Facebook => "Facebook Messenger",
+            Self::Local => "ppipac",
         }
     }
 
@@ -710,6 +717,7 @@ impl Source {
             Self::Matrix => "https://ppipac.dev/docs/bridges#matrix",
             Self::Instagram => "https://ppipac.dev/docs/bridges#instagram",
             Self::Facebook => "https://ppipac.dev/docs/bridges#facebook",
+            Self::Local => "",
         }
     }
 
@@ -758,6 +766,9 @@ impl Source {
                 stickers: false,
                 ..Capabilities::FULL
             },
+            // Local rooms have their own matrix resolved per chat kind in the
+            // API; the static fallback is the text-only lobby shape.
+            Self::Local => Capabilities::TEXT_ONLY,
         }
     }
 
@@ -784,6 +795,7 @@ impl Source {
             Self::Matrix => &MATRIX_CREDENTIALS,
             Self::Instagram => &INSTAGRAM_CREDENTIALS,
             Self::Facebook => &FACEBOOK_CREDENTIALS,
+            Self::Local => &[],
         }
     }
 
@@ -1287,6 +1299,12 @@ mod tests {
         for source in Source::ALL {
             assert_eq!(Source::parse(source.as_str()), Some(source));
         }
+        assert_eq!(Source::Local.as_str(), "local");
+        assert_eq!(Source::parse("local"), Some(Source::Local));
+        assert_eq!(Source::Local.label(), "ppipac");
+        assert!(Source::Local.credential_fields().is_empty());
+        assert!(Source::Local.capabilities().text);
+        assert!(!Source::Local.capabilities().media);
         for status in [
             AccountStatus::Disconnected,
             AccountStatus::Connecting,

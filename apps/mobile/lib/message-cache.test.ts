@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  applyMessageToChats,
   applyReceipt,
   applyReceiptReaders,
   applyReceiptToChats,
@@ -104,6 +105,54 @@ describe("isHeadStale", () => {
     expect(
       isHeadStale(pages(null), row(message("m1", "2026-12-11T18:33:00.000Z"))),
     ).toBe(true);
+  });
+});
+
+describe("applyMessageToChats", () => {
+  function chatRow(overrides: Partial<BetaChat> = {}): ChatRow {
+    return {
+      chat: {
+        id: "c1",
+        title: "Chat",
+        kind: "direct",
+        source: "whatsapp",
+        last_message_at: "2026-12-14T08:00:00.000Z",
+        last_message_preview: "old preview",
+        unread_count: 0,
+        muted: false,
+        archived: false,
+        pinned: false,
+        snoozed_until: null,
+        ...overrides,
+      } as BetaChat,
+      last_message: null,
+    };
+  }
+
+  it("does not bump unread or replace preview for a muted chat", () => {
+    const rows = [chatRow({ muted: true, unread_count: 3 })];
+    const incoming = message("m-new", "2026-12-14T09:00:00.000Z");
+    const next = applyMessageToChats(rows, incoming, null);
+    expect(next[0]!.chat.unread_count).toBe(3);
+    expect(next[0]!.chat.last_message_preview).toBe("old preview");
+    expect(next[0]!.last_message).toBeNull();
+  });
+
+  it("still bumps unread and preview for an unmuted chat", () => {
+    const rows = [chatRow()];
+    const incoming = message("m-new", "2026-12-14T09:00:00.000Z");
+    const next = applyMessageToChats(rows, incoming, null);
+    expect(next[0]!.chat.unread_count).toBe(1);
+    expect(next[0]!.chat.last_message_preview).toBe("m-new");
+    expect(next[0]!.last_message?.id).toBe("m-new");
+  });
+
+  it("does not bump unread again when the same event is replayed", () => {
+    const incoming = message("m-new", "2026-12-14T09:00:00.000Z");
+    const once = applyMessageToChats([chatRow()], incoming, null);
+    const twice = applyMessageToChats(once, incoming, null);
+    expect(twice[0]!.chat.unread_count).toBe(1);
+    expect(twice[0]!.last_message?.id).toBe("m-new");
   });
 });
 

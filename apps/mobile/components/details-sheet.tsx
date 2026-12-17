@@ -5,7 +5,7 @@ import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import type { ChatParticipant, Contact } from "@ppipac/contracts";
 
-import type { BetaChat } from "@/lib/types";
+import type { BetaChat, ChatRow } from "@/lib/types";
 import {
   accountForChat,
   accountStatusLabel,
@@ -14,6 +14,7 @@ import {
   groupMemberActions,
   groupSelfIds,
   isGroupAdminRole,
+  normalizeChat,
   sourceLabel,
   type ChatGroupState,
   type GroupMemberAction,
@@ -30,7 +31,9 @@ import {
 } from "@/lib/appearance-extras";
 import { pickImages } from "@/lib/media";
 import { api, describeError } from "@/lib/api";
+import { upsertChatRow } from "@/lib/message-cache";
 import { offlineCopy } from "@/lib/offline";
+import { dismissChatNotification } from "@/lib/push";
 import { useOffline } from "@/lib/use-offline";
 import { colors, fonts, radius } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
@@ -305,9 +308,22 @@ export function DetailsSheet({
       return;
     }
     setActionError(null);
-    void api.updateChat(chat.id, { muted: !chat.muted }).catch(() => {
-      // The sheet stays usable offline; the next sync corrects the flag.
-    });
+    const nextMuted = !chat.muted;
+    void api
+      .updateChat(chat.id, { muted: nextMuted })
+      .then((raw) => {
+        const updated = normalizeChat(raw);
+        if (updated) {
+          queryClient.setQueryData(queryKeys.chat(updated.id), updated);
+          queryClient.setQueryData<ChatRow[]>(queryKeys.chats, (current) =>
+            current ? upsertChatRow(current, updated) : current,
+          );
+        }
+        if (nextMuted) void dismissChatNotification(chat.id);
+      })
+      .catch(() => {
+        // The sheet stays usable offline; the next sync corrects the flag.
+      });
   }
 
   /** Run one admin call, refresh the sheet's members and report failures. */

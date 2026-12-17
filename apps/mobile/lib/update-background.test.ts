@@ -24,6 +24,7 @@ function input(
     update: UPDATE,
     currentCode: 37,
     autoUpdate: true,
+    network: "wifi",
     modulesAvailable: true,
     notificationsPermitted: true,
     partial: null,
@@ -108,6 +109,18 @@ describe("the background plan", () => {
     expect(
       planBackgroundUpdate(input({ notificationsPermitted: false })),
     ).toEqual({ kind: "skip", reason: "notifications-off" });
+  });
+
+  it("skips the whole run on mobile data and unknown connections", () => {
+    for (const network of ["cellular", "unknown", "offline", "vpn"] as const) {
+      expect(planBackgroundUpdate(input({ network }))).toEqual({
+        kind: "skip",
+        reason: "network",
+      });
+    }
+    expect(planBackgroundUpdate(input({ network: "ethernet" })).kind).toBe(
+      "download",
+    );
   });
 
   it("skips when the feed has nothing", () => {

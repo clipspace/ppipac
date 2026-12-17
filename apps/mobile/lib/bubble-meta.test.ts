@@ -9,6 +9,8 @@ import {
   META_GUTTER,
   metaFitsOnLastLine,
   metaReserve,
+  nextTimeRowDecision,
+  timePlacementFor,
   type CachedBubbleMeasure,
 } from "./bubble-meta";
 
@@ -193,6 +195,7 @@ describe("measure cache", () => {
     textBoxWidth: 180,
     metaWidth,
     timeJoinsLine: false,
+    timeRowWrapped: false,
   });
 
   it("returns what was stored for a message", () => {
@@ -229,5 +232,142 @@ describe("meta reserve", () => {
     expect(metaReserve({ timeJoinsLine: false, metaWidth: 44 }, 11)).toBe(0);
     expect(metaReserve({ timeJoinsLine: true, metaWidth: 0 }, 11)).toBe(0);
     expect(metaReserve({ timeJoinsLine: true, metaWidth: 44 }, 11)).toBe(55);
+  });
+});
+
+describe("time row latch", () => {
+  it("tries the row on a one-line layout, then latches only under reserve", () => {
+    const trial = nextTimeRowDecision({
+      lineCount: 1,
+      previousJoinsLine: false,
+      previouslyWrapped: false,
+      metaWidth: 44,
+    });
+    expect(trial).toEqual({ timeJoinsLine: true, timeRowWrapped: false });
+
+    const latched = nextTimeRowDecision({
+      lineCount: 1,
+      previousJoinsLine: trial.timeJoinsLine,
+      previouslyWrapped: trial.timeRowWrapped,
+      metaWidth: 44,
+    });
+    expect(latched).toEqual({ timeJoinsLine: true, timeRowWrapped: false });
+  });
+
+  it("waits for the meta width before latching", () => {
+    expect(
+      nextTimeRowDecision({
+        lineCount: 1,
+        previousJoinsLine: true,
+        previouslyWrapped: false,
+        metaWidth: 0,
+      }),
+    ).toEqual({ timeJoinsLine: true, timeRowWrapped: false });
+  });
+
+  it("rejects the row when the reserve wraps the line, and never retries", () => {
+    const wrapped = nextTimeRowDecision({
+      lineCount: 2,
+      previousJoinsLine: true,
+      previouslyWrapped: false,
+      metaWidth: 44,
+    });
+    expect(wrapped).toEqual({ timeJoinsLine: false, timeRowWrapped: true });
+
+    // Without the reserve the text is one line again; the rejection keeps it
+    // stacked instead of oscillating back to a reserved two-line layout.
+    expect(
+      nextTimeRowDecision({
+        lineCount: 1,
+        previousJoinsLine: wrapped.timeJoinsLine,
+        previouslyWrapped: wrapped.timeRowWrapped,
+        metaWidth: 44,
+      }),
+    ).toEqual({ timeJoinsLine: false, timeRowWrapped: true });
+  });
+
+  it("stays stacked for a message that is wrapped from the start", () => {
+    expect(
+      nextTimeRowDecision({
+        lineCount: 3,
+        previousJoinsLine: false,
+        previouslyWrapped: false,
+        metaWidth: 44,
+      }),
+    ).toEqual({ timeJoinsLine: false, timeRowWrapped: false });
+  });
+
+  it("waits for the reserve when inline meta caused a transient wrap", () => {
+    expect(
+      nextTimeRowDecision({
+        lineCount: 2,
+        previousJoinsLine: true,
+        previouslyWrapped: false,
+        metaWidth: 0,
+      }),
+    ).toEqual({ timeJoinsLine: true, timeRowWrapped: false });
+  });
+});
+
+describe("time placement", () => {
+  const fit = {
+    metaInline: true,
+    timeInside: true,
+    timeCanHugText: true,
+    hasQuote: false,
+    timeJoinsLine: false,
+    lastLine: { count: 1, width: 60, x: 0 },
+    textBoxWidth: 240,
+    metaWidth: 44,
+    gutter: META_GAP,
+  };
+
+  it("puts a quoted reply's time on its own footer row, never on the text line", () => {
+    // Short reply text ("Jasně") with a quote above it: still stacked.
+    expect(timePlacementFor({ ...fit, hasQuote: true })).toBe("stacked");
+    // Even a latched single-line latch cannot pull a quote's meta inline.
+    expect(
+      timePlacementFor({ ...fit, hasQuote: true, timeJoinsLine: true }),
+    ).toBe("stacked");
+    // A long reply that wraps gets a footer as well, never a floating meta.
+    expect(
+      timePlacementFor({
+        ...fit,
+        hasQuote: true,
+        lastLine: { count: 2, width: 60, x: 0 },
+      }),
+    ).toBe("stacked");
+  });
+
+  it("keeps media, voice notes and polls stacked even with a quote", () => {
+    expect(timePlacementFor({ ...fit, timeCanHugText: false })).toBe("stacked");
+    expect(
+      timePlacementFor({ ...fit, hasQuote: true, timeCanHugText: false }),
+    ).toBe("stacked");
+  });
+
+  it("still shares a single non-quote line with the time", () => {
+    expect(timePlacementFor({ ...fit, timeJoinsLine: true })).toBe("row");
+  });
+
+  it("floats the time only in the empty corner of a wrapped last line", () => {
+    expect(
+      timePlacementFor({ ...fit, lastLine: { count: 2, width: 60, x: 0 } }),
+    ).toBe("float");
+    expect(
+      timePlacementFor({ ...fit, lastLine: { count: 2, width: 200, x: 0 } }),
+    ).toBe("stacked");
+    expect(
+      timePlacementFor({ ...fit, lastLine: { count: 2, width: 60, x: 20 } }),
+    ).toBe("stacked");
+  });
+
+  it("answers stacked when the mode or bubble does not allow inline meta", () => {
+    expect(timePlacementFor({ ...fit, metaInline: false, timeJoinsLine: true })).toBe(
+      "stacked",
+    );
+    expect(timePlacementFor({ ...fit, timeInside: false, timeJoinsLine: true })).toBe(
+      "stacked",
+    );
   });
 });
