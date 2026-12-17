@@ -715,7 +715,7 @@ describe("InstagramUserSession", () => {
     await session.stop();
   });
 
-  it("stays connecting when there is no saved session yet", async () => {
+  it("reports an error when there is no saved session yet", async () => {
     events = [];
     const client = new FakeInstagram();
     const session = new InstagramUserSession(
@@ -723,22 +723,47 @@ describe("InstagramUserSession", () => {
       () => client.asClient(),
     );
     await session.start();
-    // `connecting` is what makes the client open the sign-in dialog.
-    expect(session.status().state).toBe("connecting");
+    // A missing session cannot finish interactively; staying `connecting`
+    // would block Reconnect and retry the same failure forever.
+    expect(session.status().state).toBe("error");
     expect(session.status().last_error).toMatch(/sign in/i);
     // The bridge never performs a silent password login on start.
     expect(client.account.login).not.toHaveBeenCalled();
     await session.stop();
   });
 
-  it("stays connecting when the saved session expired", async () => {
+  it("reports an error when the saved session expired", async () => {
     events = [];
     const client = new FakeInstagram();
     client.state.deserialize.mockRejectedValueOnce(new Error("expired"));
     const session = new InstagramUserSession(context({}), () => client.asClient());
     await session.start();
-    expect(session.status().state).toBe("connecting");
+    expect(session.status().state).toBe("error");
     expect(session.status().last_error).toMatch(/expired/i);
+    await session.stop();
+  });
+
+  it("stays connecting when a live session needs a checkpoint code", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.account.currentUser
+      .mockImplementationOnce(async () => ({
+        pk: 42,
+        username: "me",
+        full_name: "Me",
+      }))
+      .mockRejectedValueOnce(
+        new IgCheckpointError(
+          fakeResponse({
+            message: "challenge_required",
+            challenge: { url: "https://i.instagram.com/challenge/" },
+          }),
+        ),
+      );
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    expect(session.status().state).toBe("connecting");
+    expect(session.status().last_error).toMatch(/security check/i);
     await session.stop();
   });
 

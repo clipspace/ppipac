@@ -104,19 +104,36 @@ export class DiscordQrLoginManager {
       return { state: "error", detail: "Discord did not answer the QR sign-in request" };
     }
 
-    let payload: unknown = null;
+    let raw = "";
     try {
-      payload = await response.json();
+      raw = await response.text();
     } catch {
-      payload = null;
+      raw = "";
+    }
+    let payload: unknown = null;
+    if (raw !== "") {
+      try {
+        payload = JSON.parse(raw);
+      } catch {
+        payload = null;
+      }
     }
     const ticket = response.ok ? str(payload, "ticket") : null;
     if (ticket === null || ticket === "") {
       this.logger.warn(
-        { accountId, source: "discord", status: response.status },
+        {
+          accountId,
+          source: "discord",
+          status: response.status,
+          body: truncateBody(raw),
+        },
         "discord qr sign-in request rejected",
       );
-      return { state: "error", detail: "Discord refused the QR sign-in request" };
+      return {
+        state: "error",
+        detail:
+          "Discord refused QR sign-in — sign in with email and password instead",
+      };
     }
 
     const apiExpiry = num(payload, "expires_in");
@@ -348,6 +365,16 @@ export class DiscordQrLoginManager {
       return null;
     }
   }
+}
+
+const BODY_SNIPPET_LIMIT = 200;
+
+/** Short, single-line response body for diagnostics; never logged verbatim. */
+function truncateBody(raw: string): string {
+  const collapsed = raw.replace(/\s+/g, " ").trim();
+  return collapsed.length > BODY_SNIPPET_LIMIT
+    ? `${collapsed.slice(0, BODY_SNIPPET_LIMIT)}…`
+    : collapsed;
 }
 
 /**
