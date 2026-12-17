@@ -20,6 +20,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { manifestId as contentManifestId } from "./ota-manifest.mjs";
+
 const root = path.resolve(import.meta.dirname, "..");
 const app = JSON.parse(fs.readFileSync(path.join(root, "app.json"), "utf8")).expo;
 const platform = process.env.OTA_PLATFORM ?? "android";
@@ -102,6 +104,14 @@ if (!exported || typeof exported.bundle !== "string") {
   process.exit(1);
 }
 
+const manifestPath = path.join(outDir, "manifest.json");
+let previousManifest = null;
+try {
+  previousManifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+} catch {
+  // First publish, or the old manifest is unreadable: start fresh.
+}
+
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });
 
@@ -114,9 +124,19 @@ const localFiles = [
   ),
 ];
 
+const id = contentManifestId({ launchAsset, assets });
+// Keep the publish time fixed while the content is byte-identical so the
+// manifest stays the same release; a real change starts a new one.
+const createdAt =
+  previousManifest &&
+  previousManifest.id === id &&
+  typeof previousManifest.createdAt === "string"
+    ? previousManifest.createdAt
+    : new Date().toISOString();
+
 const manifest = {
-  id: crypto.randomUUID(),
-  createdAt: new Date().toISOString(),
+  id,
+  createdAt,
   runtimeVersion: runtime,
   launchAsset,
   assets,
@@ -132,7 +152,6 @@ const manifest = {
   },
 };
 
-const manifestPath = path.join(outDir, "manifest.json");
 fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 
 const bundleSize = fs.statSync(localFiles[0]).size;
