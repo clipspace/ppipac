@@ -6,6 +6,19 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.20: Beeper-style notifications, server unread/source/contact-name payload, APK 49 (2026-12-17)
+
+Mobile **1246 across 93 files**, server **319 passed + 1 ignored**, chat bridge **116 across 10**, Meta bridge **74 across 8** on `beta`; web, desktop and the WhatsApp bridge were not re-run because no code there changed. `runtimeVersion` stays `0.6.0`; `versionCode` is `49` because the native notification service and its drawable changed.
+
+- **Notifications match Beeper's card.** Each conversation shows its conversation avatar (with a source badge) and an unread count pill, a group lists sender faces with contact names from the address book, and the button row ends with an Open icon action (`plugins/android/MessageNotificationService.kt`, `plugins/with-message-notifications.js`, drawable `ic_notification_open.xml`, `lib/push.ts`).
+- **The push payload carries what the card needs.** The FCM data now includes `source`, `unread` (omitted when zero or while locked) and `notification_sender_name` preferring the saved contact name over the message push name (`apps/server/src/api/mod.rs`, `apps/server/src/push.rs`, `apps/server/src/storage/mod.rs`). The server must be rebuilt/restarted for these fields to arrive.
+- **Logo animation gallery.** The static gallery of animated SVG logo variants is served under `/brand/logo/animate/` (`apps/web/public/brand/logo/animate/`). Web public only.
+
+Honest limits:
+
+- **The notification card needs a phone.** The avatar/badge, count pill, sender faces, contact names and Open action are unit-tested and build-verified only; real FCM delivery and the collapsed/expanded layouts need one pass on a device.
+- **Restarting the server locks the vault.** The new server build is live only after the deploy restart, and the vault must be unlocked again from the phone.
+
 ### 0.6.19: Wi-Fi-only updates, Spotlight dock, muted chats leak nothing, fullscreen Instagram login, chat render fixes (2026-12-17)
 
 Mobile **1196 across 90 files**, server **317 passed + 1 ignored**, chat bridge **116 across 10**, Meta bridge **74 across 8** on `beta`; the WhatsApp bridge was not re-run because no file there changed. `runtimeVersion` stays `0.6.0`; `versionCode` is `48` because `expo-network` is a new native module and the notification service changed.
