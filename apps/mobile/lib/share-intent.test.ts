@@ -6,6 +6,8 @@ import {
   initialUploadQueue,
   peekSharedAssets,
   shareIntentEnabled,
+  shareIntentFromPayloads,
+  shareIntentHasContent,
   sharedAssetsFromFiles,
   stagedGlyph,
   stashSharedAssets,
@@ -69,6 +71,104 @@ describe("sharedAssetsFromFiles", () => {
     expect(assets).toHaveLength(1);
     expect(assets[0]?.size).toBeUndefined();
     expect(sharedAssetsFromFiles(null)).toEqual([]);
+  });
+});
+
+describe("shareIntentFromPayloads", () => {
+  it("turns one gallery image into a media intent with a named file", () => {
+    const intent = shareIntentFromPayloads([
+      {
+        value: "content://media/external/images/media/1001",
+        shareType: "image",
+        mimeType: "image/jpeg",
+      },
+    ]);
+    expect(intent.type).toBe("media");
+    expect(intent.files).toEqual([
+      {
+        path: "content://media/external/images/media/1001",
+        mimeType: "image/jpeg",
+        fileName: "shared-1.jpg",
+        size: null,
+        width: null,
+        height: null,
+        duration: null,
+      },
+    ]);
+    expect(shareIntentHasContent(intent)).toBe(true);
+  });
+
+  it("keeps every file from a multi-image share in order", () => {
+    const intent = shareIntentFromPayloads([
+      {
+        value: "content://media/external/images/media/1",
+        shareType: "image",
+        mimeType: "image/png",
+      },
+      {
+        value: "content://media/external/images/media/2",
+        shareType: "image",
+        mimeType: "image/png",
+      },
+    ]);
+    expect(intent.type).toBe("media");
+    expect(intent.files?.map((file) => file.path)).toEqual([
+      "content://media/external/images/media/1",
+      "content://media/external/images/media/2",
+    ]);
+    expect(intent.files?.map((file) => file.fileName)).toEqual([
+      "shared-1.png",
+      "shared-2.png",
+    ]);
+  });
+
+  it("handles non-image files and uses a filename carried by the URI", () => {
+    const intent = shareIntentFromPayloads([
+      {
+        value: "content://com.android.providers.downloads.documents/document/report.pdf",
+        shareType: "file",
+        mimeType: "application/pdf",
+      },
+      {
+        value: "content://downloads/my_downloads/notes%20final.txt",
+        shareType: "file",
+        mimeType: "text/plain",
+      },
+    ]);
+    expect(intent.type).toBe("file");
+    expect(intent.files?.map((file) => file.fileName)).toEqual([
+      "report.pdf",
+      "notes final.txt",
+    ]);
+    expect(intent.files?.map((file) => file.mimeType)).toEqual([
+      "application/pdf",
+      "text/plain",
+    ]);
+  });
+
+  it("keeps shared text without inventing files", () => {
+    const intent = shareIntentFromPayloads([
+      { value: "hello there", shareType: "text", mimeType: "text/plain" },
+    ]);
+    expect(intent).toEqual({
+      files: null,
+      text: "hello there",
+      webUrl: null,
+      type: "text",
+    });
+    expect(shareIntentHasContent(intent)).toBe(true);
+  });
+
+  it("reports nothing for an empty or uri-less payload list", () => {
+    const empty = shareIntentFromPayloads([]);
+    expect(shareIntentHasContent(empty)).toBe(false);
+    expect(empty.files).toBeNull();
+    expect(shareIntentHasContent(shareIntentFromPayloads(null))).toBe(false);
+    expect(
+      shareIntentFromPayloads([
+        { value: "", shareType: "image", mimeType: "image/png" },
+      ]).files,
+    ).toBeNull();
   });
 });
 
