@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StyleSheet, View, type LayoutChangeEvent } from "react-native";
 import { usePathname, useRouter } from "expo-router";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
@@ -23,6 +23,7 @@ import {
   CAPSULE_PAD,
   CAPSULE_RADIUS,
   DOCK_CAPSULE,
+  DOCK_ORDER,
   SPOT,
   dockCapsuleBottomOffset,
   dockItemForRoute,
@@ -40,6 +41,7 @@ import {
   type DockItemId,
 } from "@/lib/app-dock";
 import { openAssistantChat } from "@/lib/assistant";
+import { selection, tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
 import { queryKeys, useCachedData } from "@/lib/query";
@@ -55,13 +57,6 @@ const PRESS_ICON_SCALE = 0.06;
 
 /** Base width of the pill's middle piece, scaled to the live width. */
 const PILL_MID = 100;
-
-const ORDER: readonly DockItemId[] = [
-  "messages",
-  "clipPal",
-  "settings",
-  "account",
-];
 
 const ICONS: Partial<Record<DockItemId, IconName>> = {
   messages: "chat",
@@ -125,7 +120,7 @@ export function AppDock() {
     findClipPalChatId(rows) ??
     (openChat && isClipPalChat(openChat) ? openChat.id : null);
   const active = dockItemForRoute(segments, { clipPalChatId });
-  const activeIndex = active ? ORDER.indexOf(active) : -1;
+  const activeIndex = active ? DOCK_ORDER.indexOf(active) : -1;
   // The badge mirrors the visible inbox and hides on its own tab; a snooze
   // that runs out is picked up on the next render (a sync or a route change).
   const unread = dockUnreadCount(rows, {
@@ -138,9 +133,11 @@ export function AppDock() {
   /** Row width and each tab's measured expanded pill width. */
   const rowW = useSharedValue(0);
   const pills = useSharedValue<number[]>([]);
-  /** Finger state under a tap: which glyph and how far it is pressed. */
+  /** Finger state under a touch: which glyph and how far it is pressed. */
   const pressedIndex = useSharedValue(-1);
   const pressAmount = useSharedValue(0);
+  /** Tab currently under a dragging finger (-1: none); the pill hops there. */
+  const hover = useSharedValue(-1);
   /** False until the first real placement, so focus never springs from 0. */
   const positioned = useRef(false);
 
@@ -161,12 +158,12 @@ export function AppDock() {
   useEffect(() => {
     const measured =
       rowWidth > 0 &&
-      ORDER.every(
+      DOCK_ORDER.every(
         (item) =>
           glyphWidths[item] !== undefined && (glyphWidths[item] ?? 0) > 0,
       );
     pills.value = measured
-      ? ORDER.map((item) => glyphWidths[item] as number)
+      ? DOCK_ORDER.map((item) => glyphWidths[item] as number)
       : [];
   }, [rowWidth, glyphWidths, pills]);
 
@@ -220,7 +217,7 @@ export function AppDock() {
   if (!active) return null;
 
   const activate = (index: number) => {
-    const item = ORDER[index];
+    const item = DOCK_ORDER[index];
     if (!item || item === active) return;
     if (item === "messages") router.navigate("/(app)");
     else if (item === "settings") router.navigate("/(app)/settings");
@@ -239,31 +236,76 @@ export function AppDock() {
     item === "messages" ? unreadBadgeLabel(unread) : null;
 
   // The whole row is one hit area; Spotlight hit-tests the layout it shows at
-  // rest, so a tap on the expanded pill or any shrunken slot lands on the tab
-  // under the finger. No pager here: a tap navigates directly.
+  // rest, so a tap or a drag along the dock lands on the tab under the finger.
+  // A 10 px sideways drag grabs the pill (and a vertical drag fails both so the
+  // list under the floating capsule still scrolls). While dragging, the pill
+  // hops to the tab under the finger with a selection tick per tab crossed; on
+  // release it snaps to that tab and navigates there. A tap is the same gesture
+  // without the drag. Race (not Exclusive): whichever settles first wins, so a
+  // tap never waits on the pan to fail (yotim's TabBar gesture).
+  const hitAt = (x: number) => {
+    "worklet";
+    const measured = pills.value;
+    if (measured.length === 0) return -1;
+    return spotHit(rowW.value, measured, activeIndex, x);
+  };
+  const begin = (x: number) => {
+    "worklet";
+    const under = hitAt(x);
+    if (under < 0) return;
+    hover.value = under;
+    pressedIndex.value = under;
+    focus.value = reduced ? under : withSpring(under, motion.spring.snap);
+    if (!reduced) pressAmount.value = withSpring(1, motion.spring.press);
+    runOnJS(tapLight)();
+  };
+  const release = (landing: number, page: boolean) => {
+    "worklet";
+    hover.value = -1;
+    pressedIndex.value = -1;
+    pressAmount.value = reduced ? 0 : withSpring(0, motion.spring.press);
+    if (page && landing >= 0 && landing !== activeIndex) {
+      focus.value = reduced ? landing : withSpring(landing, motion.spring.snap);
+      runOnJS(activate)(landing);
+    } else {
+      focus.value = reduced ? activeIndex : withSpring(activeIndex, motion.spring.snap);
+    }
+  };
+  const panGesture = Gesture.Pan()
+    .shouldCancelWhenOutside(false)
+    .activeOffsetX([-10, 10])
+    .failOffsetY([-10, 10])
+    .onBegin((event) => {
+      begin(event.x);
+    })
+    .onUpdate((event) => {
+      if (hover.value < 0) return;
+      const at = hitAt(event.x);
+      if (at < 0 || at === hover.value) return;
+      hover.value = at;
+      pressedIndex.value = at;
+      focus.value = reduced ? at : withSpring(at, motion.spring.snap);
+      runOnJS(selection)();
+    })
+    .onFinalize((_event, success) => {
+      const target = hover.value;
+      if (target < 0) return; // the tap already released it
+      // Dragged and let go: page there. A vertical scroll or system cancel is
+      // not a choice: the pill just springs back to the active tab.
+      if (success) release(target, true);
+      else release(activeIndex, false);
+    });
   const tapGesture = Gesture.Tap()
     .maxDistance(10)
     .maxDuration(10_000)
-    .onBegin((event) => {
-      const measured = pills.value;
-      if (measured.length === 0) return;
-      const hit = spotHit(rowW.value, measured, activeIndex, event.x);
-      pressedIndex.value = hit;
-      if (!reduced) pressAmount.value = withSpring(1, motion.spring.press);
-    })
     .onEnd((event, success) => {
       if (!success) return;
-      const measured = pills.value;
-      if (measured.length === 0) return;
-      const hit = spotHit(rowW.value, measured, activeIndex, event.x);
-      if (hit >= 0) runOnJS(activate)(hit);
-    })
-    .onFinalize(() => {
-      pressedIndex.value = -1;
-      pressAmount.value = reduced ? 0 : withSpring(0, motion.spring.press);
+      const hit = hitAt(event.x);
+      if (hit >= 0) release(hit, true);
     });
+  const dockGesture = Gesture.Race(panGesture, tapGesture);
 
-  const glyphCap = spotGlyphCap(rowWidth, ORDER.length);
+  const glyphCap = spotGlyphCap(rowWidth, DOCK_ORDER.length);
 
   return (
     <View
@@ -274,13 +316,13 @@ export function AppDock() {
       ]}
     >
       <View style={styles.capsule} accessibilityRole="tablist">
-        <GestureDetector gesture={tapGesture}>
+        <GestureDetector gesture={dockGesture}>
           <View style={styles.canvas} onLayout={onRowLayout}>
             {/* One shared pill, reflowing and resizing with the focused tab. */}
             <SpotPill focus={focus} rowW={rowW} pills={pills} />
             {/* Invisible equal slots carry the tab semantics for screen readers. */}
             <View style={styles.slots}>
-              {ORDER.map((item, index) => {
+              {DOCK_ORDER.map((item, index) => {
                 const labelText = label(item);
                 const badge = badgeFor(item);
                 return (
@@ -301,7 +343,7 @@ export function AppDock() {
               importantForAccessibility="no-hide-descendants"
               style={StyleSheet.absoluteFill}
             >
-              {ORDER.map((item, index) => (
+              {DOCK_ORDER.map((item, index) => (
                 <SpotGlyph
                   key={item}
                   item={item}

@@ -11,6 +11,14 @@ import { isSnoozed } from "./scheduling";
 /** The four destinations, in the order the dock draws them. */
 export type DockItemId = "messages" | "clipPal" | "settings" | "account";
 
+/** The destinations in draw (and swipe) order: tap, dock drag and content swipe walk this. */
+export const DOCK_ORDER: readonly DockItemId[] = [
+  "messages",
+  "clipPal",
+  "settings",
+  "account",
+];
+
 /** What a route needs to know besides its own segments. */
 export interface DockRouteInfo {
   /** The clip pal conversation id, when the app has resolved it. */

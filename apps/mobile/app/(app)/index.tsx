@@ -24,6 +24,7 @@ import { DirectSheet } from "@/components/direct-sheet";
 import { FabMenu } from "@/components/fab-menu";
 import { OfflineBanner } from "@/components/offline-banner";
 import { ScheduleSheet } from "@/components/schedule-sheet";
+import { TabSwipe } from "@/components/tab-swipe";
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
 import { useDialog } from "@/components/ui/dialog";
@@ -810,6 +811,7 @@ export default function ChatListScreen() {
   ];
 
   return (
+    <TabSwipe current="messages">
     <Screen edges={["top"]} style={styles.inbox}>
       {header}
       {markAllStatus ? (
@@ -1076,6 +1078,7 @@ export default function ChatListScreen() {
         />
       )}
     </Screen>
+    </TabSwipe>
   );
 }
 

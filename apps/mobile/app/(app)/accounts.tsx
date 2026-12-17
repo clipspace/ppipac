@@ -15,6 +15,7 @@ import {
   InstagramLoginSheet,
   instagramBrowserAvailable,
 } from "@/components/instagram-login-sheet";
+import { TabSwipe } from "@/components/tab-swipe";
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
 import { useDialog } from "@/components/ui/dialog";
@@ -1102,6 +1103,7 @@ export default function AccountsScreen() {
     ) : null;
 
   return (
+    <TabSwipe current="account">
     <Screen edges={["top"]}>
       <View style={styles.header}>
         <IconButton
@@ -1254,6 +1256,7 @@ export default function AccountsScreen() {
         }}
       />
     </Screen>
+    </TabSwipe>
   );
 }
 
