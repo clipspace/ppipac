@@ -13,6 +13,7 @@ const AUTH_BASE = "https://discord.com/api/v9/auth";
 const DISCORD_USER_AGENT =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 const CAPTCHA_DETAIL = "Discord wants a captcha; solve it to finish signing in.";
+const CAPTCHA_REJECTED_DETAIL = "Discord rejected that captcha; try again";
 const TWO_FACTOR_DETAIL = "Discord wants your 6-digit 2FA code.";
 
 /**
@@ -37,7 +38,12 @@ export interface DiscordPasswordLoginOptions {
 type AuthOutcome =
   | { kind: "token"; token: string }
   | { kind: "mfa"; ticket: string }
-  | { kind: "captcha"; challenge: LoginCaptchaChallenge }
+  | {
+      kind: "captcha";
+      challenge: LoginCaptchaChallenge;
+      /** Discord's `captcha_key` errors, for logs and rejection wording. */
+      errors: string[];
+    }
   | { kind: "rejected" }
   | { kind: "unreachable" };
 
@@ -204,13 +210,27 @@ export class DiscordPasswordLoginManager {
       case "mfa":
         this.pending.set(accountId, { kind: "mfa", ticket: outcome.ticket });
         return { state: "code_sent", detail: TWO_FACTOR_DETAIL };
-      case "captcha":
-        this.pending.set(accountId, { kind: "captcha", challenge: outcome.challenge });
+      case "captcha": {
+        // Discord wants another captcha after the solved one; the fresh
+        // challenge must replace the old rqdata/rqtoken for the next retry.
+        const nextChallenge =
+          outcome.challenge.sitekey !== "" ? outcome.challenge : challenge;
+        this.pending.set(accountId, { kind: "captcha", challenge: nextChallenge });
+        this.logger.warn(
+          {
+            accountId,
+            source: "discord",
+            state: "captcha_rejected",
+            captchaErrors: outcome.errors,
+          },
+          "discord rejected the solved captcha",
+        );
         return {
           state: "captcha_required",
-          detail: CAPTCHA_DETAIL,
-          captcha: outcome.challenge,
+          detail: CAPTCHA_REJECTED_DETAIL,
+          captcha: nextChallenge,
         };
+      }
       case "unreachable":
         return loginErrorResult("Discord did not answer the sign-in request");
       case "rejected":
@@ -218,7 +238,7 @@ export class DiscordPasswordLoginManager {
         // be retried without starting over.
         return {
           state: "captcha_required",
-          detail: "Discord rejected that captcha; try again",
+          detail: CAPTCHA_REJECTED_DETAIL,
           captcha: challenge,
         };
     }
@@ -276,10 +296,25 @@ export class DiscordPasswordLoginManager {
       payload = null;
     }
     const record = asRecord(payload);
+    const challenge = record === null ? null : captchaChallenge(record);
+    const errors = record === null ? [] : captchaErrors(record);
+    if (!response.ok) {
+      // Log only Discord's error codes: captcha_rqdata/rqtoken and the
+      // solution stay out of the logs.
+      const message = str(record, "message");
+      this.logger.warn(
+        {
+          path,
+          status: response.status,
+          ...(errors.length > 0 ? { captchaErrors: errors } : {}),
+          ...(message !== null ? { discordMessage: message.slice(0, 200) } : {}),
+        },
+        "discord auth request refused",
+      );
+    }
 
     // Discord answers with `captcha_key` and no token when it wants a captcha.
-    const challenge = record === null ? null : captchaChallenge(record);
-    if (challenge !== null) return { kind: "captcha", challenge };
+    if (challenge !== null) return { kind: "captcha", challenge, errors };
 
     const token = str(record, "token")?.trim() ?? "";
     if (response.ok && token !== "") return { kind: "token", token };
@@ -310,6 +345,15 @@ function captchaChallenge(record: Record<string, unknown>): LoginCaptchaChalleng
   const rqtoken = str(record, "captcha_rqtoken");
   if (rqtoken !== null && rqtoken !== "") challenge.rqtoken = rqtoken;
   return challenge;
+}
+
+function captchaErrors(record: Record<string, unknown>): string[] {
+  const key = record["captcha_key"];
+  const values = Array.isArray(key) ? key : [key];
+  return values
+    .filter((value): value is string => typeof value === "string")
+    .map((value) => value.slice(0, 120))
+    .slice(0, 10);
 }
 
 /** Headers Discord reads on the retry; the body form is deprecated. */

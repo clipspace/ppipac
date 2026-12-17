@@ -285,6 +285,89 @@ describe("DiscordPasswordLoginManager", () => {
     expect(replay.state).toBe("error");
   });
 
+  it("explains a rejected captcha and retries with Discord's fresh challenge", async () => {
+    const { fetchImpl, calls } = fakeFetch([
+      {
+        match: "/auth/login",
+        replies: [
+          {
+            status: 400,
+            json: {
+              captcha_key: ["captcha-required"],
+              captcha_service: "hcaptcha",
+              captcha_sitekey: "site-key-1",
+              captcha_session_id: "session-1",
+              captcha_rqdata: "rq-data-1",
+              captcha_rqtoken: "rq-token-1",
+            },
+          },
+          {
+            status: 400,
+            json: {
+              captcha_key: ["invalid-input-response"],
+              captcha_service: "hcaptcha",
+              captcha_sitekey: "site-key-2",
+              captcha_session_id: "session-2",
+              captcha_rqdata: "rq-data-2",
+              captcha_rqtoken: "rq-token-2",
+            },
+          },
+          { json: { token: "accepted-token" } },
+        ],
+      },
+    ]);
+    const warnings: Array<{ fields: Record<string, unknown>; message: string | undefined }> = [];
+    const logger: LoggerLike = {
+      ...silentLogger,
+      warn: (fields, message) => warnings.push({ fields, message }),
+    };
+    const manager = new DiscordPasswordLoginManager({ logger, fetchImpl });
+    const credentials = {
+      mode: "user",
+      username: "someone@example.com",
+      password: "hunter2",
+    };
+
+    const started = await manager.start(ACCOUNT_ID, credentials);
+    expect(started.state).toBe("captcha_required");
+
+    const rejected = await manager.verify(ACCOUNT_ID, credentials, {
+      captcha: "bad-token",
+    });
+    expect(rejected.state).toBe("captcha_required");
+    expect(rejected.detail).toBe("Discord rejected that captcha; try again");
+    expect(rejected.captcha).toEqual({
+      sitekey: "site-key-2",
+      service: "hcaptcha",
+      session_id: "session-2",
+      rqdata: "rq-data-2",
+      rqtoken: "rq-token-2",
+    });
+
+    // The rejection reason is diagnosed without logging tokens or rq data.
+    const rejectedLog = warnings.find(
+      (entry) => entry.fields.state === "captcha_rejected",
+    );
+    expect(rejectedLog?.fields.captchaErrors).toEqual(["invalid-input-response"]);
+    const logged = JSON.stringify(warnings);
+    expect(logged).not.toContain("bad-token");
+    expect(logged).not.toContain("rq-data");
+    expect(logged).not.toContain("rq-token");
+
+    const accepted = await manager.verify(ACCOUNT_ID, credentials, {
+      captcha: "good-token",
+    });
+    expect(accepted.state).toBe("connected");
+    expect(accepted.credentials).toEqual({
+      mode: "user",
+      user_token: "accepted-token",
+    });
+    expect(calls).toHaveLength(3);
+    expect(calls[2]?.headers["x-captcha-key"]).toBe("good-token");
+    expect(calls[2]?.headers["x-captcha-session-id"]).toBe("session-2");
+    expect(calls[2]?.headers["x-captcha-rqtoken"]).toBe("rq-token-2");
+  });
+
   it("passes the mobile captcha token through login/verify to Discord", async () => {
     const { fetchImpl, calls } = fakeFetch([
       {
@@ -367,6 +450,7 @@ describe("DiscordPasswordLoginManager", () => {
       captcha: "solved-token",
     });
     expect(afterCancel.state).toBe("error");
+    expect(afterCancel.detail).toMatch(/no Discord login is in progress/i);
   });
 });
 

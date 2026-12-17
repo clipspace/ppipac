@@ -10063,6 +10063,17 @@ mod tests {
                     .push(body.clone());
                 let discord = body.get("source").and_then(Value::as_str) == Some("discord");
                 if discord {
+                    if body.get("captcha").and_then(Value::as_str) == Some("rejected-captcha") {
+                        return Json(json!({
+                            "state": "captcha_required",
+                            "detail": "Discord rejected that captcha; try again",
+                            "captcha": {
+                                "sitekey": "site-key-2",
+                                "service": "hcaptcha",
+                                "rqdata": "rq-data-2",
+                            },
+                        }));
+                    }
                     if body.get("captcha").and_then(Value::as_str) == Some("solved-captcha") {
                         return Json(json!({
                             "state": "connected",
@@ -14553,6 +14564,33 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{account}");
         assert_eq!(account["status"], "connecting", "{account}");
 
+        // A rejected captcha stays answerable and keeps its specific reason,
+        // with Discord's fresh challenge, instead of becoming a terminal error.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/verify"),
+                &json!({"captcha": "rejected-captcha"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "captcha_required", "{body}");
+        assert_eq!(
+            body["detail"],
+            "Discord rejected that captcha; try again",
+            "{body}"
+        );
+        assert_eq!(body["captcha"]["sitekey"], "site-key-2", "{body}");
+        let (status, account) = server
+            .json(get_request(
+                &format!("/api/v1/accounts/{account_id}"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{account}");
+        assert_eq!(account["status"], "connecting", "{account}");
+
         let (status, body) = server
             .json(json_request(
                 Method::POST,
@@ -14572,8 +14610,9 @@ mod tests {
         assert_eq!(stored["user_token"], "discord-captcha-token");
 
         let captured = captured.lock().expect("capture");
-        assert_eq!(captured.verify.len(), 1);
-        assert_eq!(captured.verify[0]["captcha"], "solved-captcha");
+        assert_eq!(captured.verify.len(), 2);
+        assert_eq!(captured.verify[0]["captcha"], "rejected-captcha");
+        assert_eq!(captured.verify[1]["captcha"], "solved-captcha");
     }
 
     #[tokio::test]

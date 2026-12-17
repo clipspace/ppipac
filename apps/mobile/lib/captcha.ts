@@ -92,6 +92,76 @@ export function validCaptchaToken(raw: unknown): string | null {
   return token;
 }
 
+/** Shown when Discord asks for a fresh captcha after refusing the last one. */
+export const CAPTCHA_REJECTED_MESSAGE = "Discord rejected that captcha; try again";
+/** The bridge's first challenge sentence; not an error by itself. */
+export const CAPTCHA_CHALLENGE_MESSAGE =
+  "Discord wants a captcha; solve it to finish signing in.";
+/** Shown inside the captcha sheet if hCaptcha posted nothing usable. */
+export const CAPTCHA_INVALID_MESSAGE =
+  "The captcha did not return a usable answer. Try again.";
+
+export type CaptchaSubmitPhase =
+  | "start"
+  | "code"
+  | "password"
+  | "captcha"
+  | "connected"
+  | "error";
+
+export interface CaptchaSubmitFeedback {
+  /** Red notice for the login panel, or null when the step moved on. */
+  error: string | null;
+  /** The pending challenge is gone; offer a fresh login/start. */
+  restart: boolean;
+  /** A code step was rejected and the input should be cleared. */
+  clearCode: boolean;
+}
+
+/** True when the bridge no longer holds the Discord challenge for this login. */
+export function captchaPendingGone(detail: string | null | undefined): boolean {
+  return /no discord login is in progress/i.test(detail ?? "");
+}
+
+/**
+ * What the panel should say after the captcha token was posted. A
+ * `captcha_required` answer to a solved token is a rejection even if an older
+ * bridge repeats the first challenge sentence, so the person always gets
+ * feedback and can tap "Solve captcha" again.
+ */
+export function captchaSubmitFeedback(
+  result: { state: string; detail?: string | null },
+  nextPhase: CaptchaSubmitPhase,
+  fallback: { failed: string; codeInvalid: string },
+): CaptchaSubmitFeedback {
+  const detail = result.detail?.trim() || null;
+  if (nextPhase === "connected") {
+    return { error: null, restart: false, clearCode: false };
+  }
+  if (result.state === "code_invalid") {
+    return {
+      error: detail ?? fallback.codeInvalid,
+      restart: false,
+      clearCode: true,
+    };
+  }
+  if (nextPhase === "error") {
+    return {
+      error: detail ?? fallback.failed,
+      restart: captchaPendingGone(detail),
+      clearCode: false,
+    };
+  }
+  if (result.state === "captcha_required" || nextPhase === "captcha") {
+    const message =
+      detail && detail !== CAPTCHA_CHALLENGE_MESSAGE
+        ? detail
+        : CAPTCHA_REJECTED_MESSAGE;
+    return { error: message, restart: false, clearCode: false };
+  }
+  return { error: null, restart: false, clearCode: false };
+}
+
 /** Read one `postMessage` payload from the captcha page. */
 export function parseCaptchaMessage(raw: unknown): CaptchaMessage | null {
   if (typeof raw !== "string") return null;
@@ -103,8 +173,11 @@ export function parseCaptchaMessage(raw: unknown): CaptchaMessage | null {
   }
   if (!parsed || typeof parsed !== "object") return null;
   const record = parsed as Record<string, unknown>;
-  const token = validCaptchaToken(record.token);
-  if (token) return { kind: "token", token };
+  if ("token" in record) {
+    const token = validCaptchaToken(record.token);
+    if (token) return { kind: "token", token };
+    return { kind: "error", message: CAPTCHA_INVALID_MESSAGE };
+  }
   const message = stringOrNull(record.error);
   if (message) return { kind: "error", message: message.slice(0, 300) };
   return null;
@@ -148,7 +221,7 @@ export function captchaHtml(challenge: AccountLoginCaptcha): string {
   #captcha { max-width: 100%; }
   #status { margin-top: 16px; font-size: 13px; color: #8a1c1c; text-align: center; }
 </style>
-<script src="https://js.hcaptcha.com/1/api.js?render=explicit&onload=hcaptchaReady" async defer></script>
+<script src="https://js.hcaptcha.com/1/api.js?render=explicit&onload=hcaptchaReady&recaptchacompat=off&host=discord.com" async defer></script>
 </head>
 <body>
 <p>Verify you are human to continue signing in.</p>
@@ -170,9 +243,8 @@ export function captchaHtml(challenge: AccountLoginCaptcha): string {
   }
   window.hcaptchaReady = function () {
     try {
-      window.hcaptcha.render("captcha", {
+      var widgetId = window.hcaptcha.render("captcha", {
         sitekey: sitekey,
-        rqdata: rqdata || undefined,
         theme: "light",
         callback: function (token) {
           if (sent) return;
@@ -182,10 +254,19 @@ export function captchaHtml(challenge: AccountLoginCaptcha): string {
         "expired-callback": function () {
           fail("The captcha expired. Close this and try again.");
         },
-        "error-callback": function () {
-          fail("hCaptcha could not load. Check the connection and try again.");
+        "error-callback": function (code) {
+          fail(
+            "hCaptcha could not load" +
+              (code ? " (" + code + ")" : "") +
+              ". Check the connection and try again.",
+          );
         }
       });
+      // Discord's hCaptcha sitekey is Enterprise: rqdata has to be set on the
+      // rendered widget, and host=discord.com tells hCaptcha the same.
+      if (rqdata) {
+        window.hcaptcha.setData(widgetId, { rqdata: rqdata });
+      }
     } catch (error) {
       fail(String((error && error.message) || error));
     }
