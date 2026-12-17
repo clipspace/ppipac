@@ -14,11 +14,18 @@ import {
 } from "react-native";
 import type { Cookies } from "@react-native-cookies/cookies";
 import { requireOptionalNativeModule } from "expo";
-import { SafeAreaView } from "react-native-safe-area-context";
+import Animated, {
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { WebViewMessageEvent, WebViewProps } from "react-native-webview";
 
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
 import {
   INSTAGRAM_FINISH_SIGN_IN_HINT,
@@ -32,6 +39,7 @@ import {
   instagramHostAllowed,
   instagramLoginClickNeeded,
   instagramLoginDetection,
+  instagramLoginPhase,
   instagramOriginWhitelist,
   instagramSignInReady,
   readInstagramSession,
@@ -40,7 +48,8 @@ import {
   type InstagramSignInReadiness,
   type InstagramWebSession,
 } from "@/lib/instagram-session";
-import { colors } from "@/lib/theme";
+import { motion } from "@/lib/motion";
+import { colors, radius } from "@/lib/theme";
 
 type WebViewHandle = {
   injectJavaScript: (script: string) => void;
@@ -168,15 +177,25 @@ export function InstagramLoginSheet({
   const pageRef = useRef<InstagramPageState | null>(null);
   const lastCookiesRef = useRef<unknown | null>(null);
   const loginClickTried = useRef(false);
+  const reducedMotion = useReducedMotion();
+  const insets = useSafeAreaInsets();
+  const compact = useSharedValue(0);
+  const phase = instagramLoginPhase(detection, readiness);
 
   // Each opening starts clean; each closing drops the cookies the browser set.
   // The session handed to `onDone` lives only in memory and in one request.
   useEffect(() => {
-    if (!visible) return;
+    if (!visible) {
+      setDetection(NO_DETECTION);
+      setReadiness(NO_READINESS);
+      compact.value = 0;
+      return;
+    }
     setError(null);
     setLoading(true);
     setDetection(NO_DETECTION);
     setReadiness(NO_READINESS);
+    compact.value = 0;
     currentUrl.current = INSTAGRAM_LOGIN_URL;
     pageRef.current = null;
     lastCookiesRef.current = null;
@@ -188,7 +207,30 @@ export function InstagramLoginSheet({
       }
       clearBrowserData();
     };
-  }, [visible]);
+  }, [compact, visible]);
+
+  // Fullscreen while signing in; once cookies and page agree, shrink to the
+  // compact confirmation panel. Reduced motion jumps straight to the state.
+  useEffect(() => {
+    const target = phase === "signedIn" ? 1 : 0;
+    if (reducedMotion) {
+      compact.value = target;
+    } else {
+      compact.value = withTiming(target, {
+        duration: motion.duration.base,
+        easing: motion.easing.out,
+      });
+    }
+  }, [compact, phase, reducedMotion]);
+
+  const fullscreenStyle = useAnimatedStyle(() => ({
+    opacity: 1 - compact.value,
+  }));
+
+  const confirmationStyle = useAnimatedStyle(() => ({
+    opacity: compact.value,
+    transform: [{ translateY: (1 - compact.value) * 140 }],
+  }));
 
   function applyAuthState(cookies: unknown, page: InstagramPageState | null) {
     setDetection(instagramLoginDetection(cookies));
@@ -324,111 +366,152 @@ export function InstagramLoginSheet({
       presentationStyle="fullScreen"
       onRequestClose={cancel}
     >
-      <SafeAreaView edges={["top", "bottom"]} style={styles.safe}>
-        <View style={styles.header}>
-          <AppText variant="section">Sign in to Instagram</AppText>
-          <IconButton icon="close" label="Close" onPress={cancel} />
-        </View>
-        <AppText variant="micro" style={styles.hint}>
-          Instagram's own page opens here. If it shows a captcha or a security
-          check, solve it in the page. ppipac never sees your password.
-        </AppText>
-        {error ? <Notice tone="danger">{error}</Notice> : null}
-        {!Browser ? (
-          <Notice tone="warn">
-            This app build cannot open Instagram's sign-in yet. Update the app.
-          </Notice>
-        ) : (
-          <View style={styles.webWrap}>
-            <Browser
-              ref={webRef}
-              style={styles.web}
-              source={{ uri: INSTAGRAM_LOGIN_URL }}
-              userAgent={INSTAGRAM_MOBILE_USER_AGENT}
-              originWhitelist={ORIGIN_WHITELIST}
-              onShouldStartLoadWithRequest={(request) =>
-                instagramHostAllowed(request.url)
-              }
-              onLoadStart={() => {
-                setLoading(true);
-                // A new document invalidates the previous page probe; wait
-                // for the new probe before trusting cookies again.
-                pageRef.current = null;
-                lastCookiesRef.current = null;
-                setDetection(NO_DETECTION);
-                setReadiness(NO_READINESS);
-              }}
-              onLoadEnd={(event) => {
-                setLoading(false);
-                currentUrl.current = event.nativeEvent.url || currentUrl.current;
-                scheduleSessionCheck();
-                webRef.current?.injectJavaScript(INSTAGRAM_PAGE_PROBE_SCRIPT);
-              }}
-              onNavigationStateChange={(state) => {
-                currentUrl.current = state.url;
-                scheduleSessionCheck();
-              }}
-              onMessage={handleMessage}
-              onError={() => {
-                setLoading(false);
-                setError(
-                  "The Instagram page could not load. Check the connection and try again.",
-                );
-              }}
-              onHttpError={() => {
-                setLoading(false);
-              }}
-              javaScriptEnabled
-              domStorageEnabled
-              // No cookies are shared with the captcha browser or any other
-              // WebView; the sign-in gets its own sandbox.
-              sharedCookiesEnabled={false}
-              setSupportMultipleWindows={false}
-              javaScriptCanOpenWindowsAutomatically={false}
-              allowFileAccess={false}
-              mixedContentMode="never"
-            />
-            {loading ? (
-              <View style={styles.spinner} pointerEvents="none">
-                <ActivityIndicator color={colors.moss} />
-              </View>
-            ) : null}
-          </View>
-        )}
-        {/*
-          The "Something went wrong" dialog after a failed passkey is
-          Instagram's own page content, not a native alert of ours. Nothing
-          here tries to dismiss it from JS: the page owns that flow, and
-          injecting a handler would fight the site.
-        */}
-        <AppText variant="micro" style={styles.hint}>
-          If Instagram offers a passkey and it fails, tap OK and choose 'Use
-          password' instead.
-        </AppText>
-        {readiness.needsPageSignIn ? (
-          <Notice tone="warn">{INSTAGRAM_FINISH_SIGN_IN_HINT}</Notice>
-        ) : null}
-        {detection.signedIn && readiness.ready ? (
-          <Notice tone="signal">
-            {detection.username
-              ? `Signed in as @${detection.username}. Tap Done to finish.`
-              : "Signed in on Instagram. Tap Done to finish."}
-          </Notice>
-        ) : null}
-        <Button
-          variant="signal"
-          onPress={() => void finish()}
-          loading={reading}
-          disabled={!Browser || !readiness.ready}
+      <View style={styles.safe}>
+        <Animated.View
+          style={[
+            styles.fullscreen,
+            { paddingTop: insets.top, paddingBottom: insets.bottom },
+            fullscreenStyle,
+          ]}
+          pointerEvents={phase === "signedIn" ? "none" : "auto"}
+          accessibilityElementsHidden={phase === "signedIn"}
+          importantForAccessibility={
+            phase === "signedIn" ? "no-hide-descendants" : "auto"
+          }
         >
-          <AppText variant="button" color={colors.accentInk}>
-            Done - I'm signed in
-          </AppText>
-        </Button>
-        <TextButton onPress={cancel} color={colors.moss}>
-          Cancel
-        </TextButton>
-      </SafeAreaView>
+          <View style={styles.header}>
+            <AppText variant="section">Sign in to Instagram</AppText>
+            <IconButton icon="close" label="Close" onPress={cancel} />
+          </View>
+          <View style={styles.notes}>
+            <AppText variant="micro" style={styles.hint}>
+              Instagram's own page opens here. If it shows a captcha or a
+              security check, solve it in the page. ppipac never sees your
+              password.
+            </AppText>
+            {/*
+              The "Something went wrong" dialog after a failed passkey is
+              Instagram's own page content, not a native alert of ours. Nothing
+              here tries to dismiss it from JS: the page owns that flow, and
+              injecting a handler would fight the site.
+            */}
+            <AppText variant="micro" style={styles.hint}>
+              If Instagram offers a passkey and it fails, tap OK and choose 'Use
+              password' instead.
+            </AppText>
+            {readiness.needsPageSignIn ? (
+              <Notice tone="warn">{INSTAGRAM_FINISH_SIGN_IN_HINT}</Notice>
+            ) : null}
+            {error ? <Notice tone="danger">{error}</Notice> : null}
+          </View>
+          {!Browser ? (
+            <View style={styles.noBrowser}>
+              <Notice tone="warn">
+                This app build cannot open Instagram's sign-in yet. Update the
+                app.
+              </Notice>
+            </View>
+          ) : (
+            <View style={styles.webWrap}>
+              <Browser
+                ref={webRef}
+                style={styles.web}
+                source={{ uri: INSTAGRAM_LOGIN_URL }}
+                userAgent={INSTAGRAM_MOBILE_USER_AGENT}
+                originWhitelist={ORIGIN_WHITELIST}
+                onShouldStartLoadWithRequest={(request) =>
+                  instagramHostAllowed(request.url)
+                }
+                onLoadStart={() => {
+                  setLoading(true);
+                  // A new document invalidates the previous page probe; wait
+                  // for the new probe before trusting cookies again.
+                  pageRef.current = null;
+                  lastCookiesRef.current = null;
+                  setDetection(NO_DETECTION);
+                  setReadiness(NO_READINESS);
+                }}
+                onLoadEnd={(event) => {
+                  setLoading(false);
+                  currentUrl.current = event.nativeEvent.url || currentUrl.current;
+                  scheduleSessionCheck();
+                  webRef.current?.injectJavaScript(INSTAGRAM_PAGE_PROBE_SCRIPT);
+                }}
+                onNavigationStateChange={(state) => {
+                  currentUrl.current = state.url;
+                  scheduleSessionCheck();
+                }}
+                onMessage={handleMessage}
+                onError={() => {
+                  setLoading(false);
+                  setError(
+                    "The Instagram page could not load. Check the connection and try again.",
+                  );
+                }}
+                onHttpError={() => {
+                  setLoading(false);
+                }}
+                javaScriptEnabled
+                domStorageEnabled
+                // No cookies are shared with the captcha browser or any other
+                // WebView; the sign-in gets its own sandbox.
+                sharedCookiesEnabled={false}
+                setSupportMultipleWindows={false}
+                javaScriptCanOpenWindowsAutomatically={false}
+                allowFileAccess={false}
+                mixedContentMode="never"
+              />
+              {loading ? (
+                <View style={styles.spinner} pointerEvents="none">
+                  <ActivityIndicator color={colors.moss} />
+                </View>
+              ) : null}
+            </View>
+          )}
+        </Animated.View>
+
+        <Animated.View
+          style={[styles.confirmRoot, confirmationStyle]}
+          pointerEvents={phase === "signedIn" ? "auto" : "none"}
+          accessibilityElementsHidden={phase !== "signedIn"}
+          importantForAccessibility={
+            phase !== "signedIn" ? "no-hide-descendants" : "auto"
+          }
+        >
+          <View
+            style={[
+              styles.confirmCard,
+              { paddingBottom: Math.max(insets.bottom, 20) },
+            ]}
+          >
+            <View style={styles.confirmBadge}>
+              <Icon name="check" size={22} color={colors.accentInk} />
+            </View>
+            <View style={styles.confirmCopy}>
+              <AppText variant="title">Signed in on Instagram</AppText>
+              <AppText variant="meta" color={colors.moss}>
+                {detection.username
+                  ? `@${detection.username}`
+                  : "Tap Done to finish connecting this account."}
+              </AppText>
+            </View>
+            {error ? <Notice tone="danger">{error}</Notice> : null}
+            <Button
+              variant="signal"
+              onPress={() => void finish()}
+              loading={reading}
+              disabled={!Browser || !readiness.ready}
+            >
+              <AppText variant="button" color={colors.accentInk}>
+                Done
+              </AppText>
+            </Button>
+            <TextButton onPress={cancel} color={colors.moss}>
+              Cancel
+            </TextButton>
+          </View>
+        </Animated.View>
+      </View>
     </Modal>
   );
 }
@@ -437,22 +520,34 @@ const styles = StyleSheet.create({
   safe: {
     flex: 1,
     backgroundColor: colors.paper,
-    paddingHorizontal: 20,
-    gap: 12,
+  },
+  fullscreen: {
+    flex: 1,
+    backgroundColor: colors.paper,
   },
   header: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 8,
+    paddingHorizontal: 20,
+    paddingTop: 8,
+    paddingBottom: 4,
   },
-  hint: { marginBottom: 4 },
+  notes: {
+    paddingHorizontal: 20,
+    gap: 8,
+    marginBottom: 8,
+  },
+  hint: { marginBottom: 0 },
+  noBrowser: {
+    paddingHorizontal: 20,
+    paddingTop: 8,
+  },
   webWrap: {
     flex: 1,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderTopWidth: StyleSheet.hairlineWidth,
     borderColor: colors.edge,
-    borderRadius: 12,
-    overflow: "hidden",
     backgroundColor: colors.paper,
   },
   web: { flex: 1, backgroundColor: colors.paper },
@@ -465,4 +560,36 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  confirmRoot: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    justifyContent: "flex-end",
+  },
+  confirmCard: {
+    backgroundColor: colors.paperRaised,
+    borderTopLeftRadius: radius.sheet,
+    borderTopRightRadius: radius.sheet,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.edge,
+    paddingHorizontal: 20,
+    paddingTop: 22,
+    gap: 14,
+    shadowColor: colors.ink,
+    shadowOpacity: 0.16,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: -6 },
+    elevation: 12,
+  },
+  confirmBadge: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.signal,
+  },
+  confirmCopy: { gap: 4 },
 });

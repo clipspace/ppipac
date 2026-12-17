@@ -15,6 +15,7 @@ import {
   instagramLoginClickNeeded,
   instagramLoginDetection,
   instagramLoginMessage,
+  instagramLoginPhase,
   instagramOriginWhitelist,
   instagramSessionAvailable,
   instagramSessionError,
@@ -477,5 +478,31 @@ describe("Instagram sign-in readiness", () => {
 
   it("keeps the hint copy for an unfinished sign-in", () => {
     expect(INSTAGRAM_FINISH_SIGN_IN_HINT).toBe("Finish signing in on Instagram's page.");
+  });
+});
+
+describe("Instagram login presentation phase", () => {
+  const signedIn = { signedIn: true, userId: "42", username: null };
+  const signedOut = { signedIn: false, userId: null, username: null };
+  const ready = { hasCookies: true, ready: true, needsPageSignIn: false };
+  const waiting = { hasCookies: true, ready: false, needsPageSignIn: true };
+  const noCookies = { hasCookies: false, ready: false, needsPageSignIn: false };
+
+  it("shrinks to the done panel only when cookies and page agree", () => {
+    expect(instagramLoginPhase(signedIn, ready)).toBe("signedIn");
+  });
+
+  it("stays fullscreen while signing in or if the page goes back", () => {
+    expect(instagramLoginPhase(signedOut, noCookies)).toBe("signingIn");
+    expect(instagramLoginPhase(signedOut, ready)).toBe("signingIn");
+    // Cookies exist but the page is still login/challenge/2FA or unprobed.
+    expect(instagramLoginPhase(signedIn, waiting)).toBe("signingIn");
+    // The state transition back from signed in to signing in returns to the
+    // fullscreen WebView.
+    const phases = [
+      instagramLoginPhase(signedIn, ready),
+      instagramLoginPhase(signedIn, waiting),
+    ];
+    expect(phases).toEqual(["signedIn", "signingIn"]);
   });
 });

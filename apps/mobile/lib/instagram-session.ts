@@ -380,6 +380,20 @@ export function instagramLoginDetection(
 }
 
 /**
+ * Which presentation the Instagram sign-in sheet shows: the fullscreen
+ * browser while the person signs in, or the compact confirmation panel with
+ * Done once the cookies and the loaded page both prove the account is in.
+ */
+export type InstagramLoginPhase = "signingIn" | "signedIn";
+
+export function instagramLoginPhase(
+  detection: InstagramLoginDetection,
+  readiness: InstagramSignInReadiness,
+): InstagramLoginPhase {
+  return detection.signedIn && readiness.ready ? "signedIn" : "signingIn";
+}
+
+/**
  * The `credentials` object `POST /accounts` expects for a browser sign-in.
  * The cookie object is nested exactly as the bridge reads it, and lives only
  * in this request body. The username is optional: the bridge resolves it from
