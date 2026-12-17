@@ -37,6 +37,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -59,12 +60,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -81,6 +84,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -99,11 +105,14 @@ import dev.ppipac.spike.data.Realtime
 import dev.ppipac.spike.data.ballotToSend
 import dev.ppipac.spike.data.canClosePoll
 import dev.ppipac.spike.data.canVoteInPoll
+import dev.ppipac.spike.data.colorForKey
 import dev.ppipac.spike.data.dayKey
 import dev.ppipac.spike.data.dayLabel
 import dev.ppipac.spike.data.emojiOnlyBackground
 import dev.ppipac.spike.data.formatBytes
 import dev.ppipac.spike.data.formatDuration
+import dev.ppipac.spike.data.formatFullTimestamp
+import dev.ppipac.spike.data.initials
 import dev.ppipac.spike.data.isOfflineNotice
 import dev.ppipac.spike.data.isWhatsAppPlaceholder
 import dev.ppipac.spike.data.mediaKindLabel
@@ -120,7 +129,9 @@ import dev.ppipac.spike.data.pollPrompt
 import dev.ppipac.spike.data.pollTally
 import dev.ppipac.spike.data.pollVoteAffordance
 import dev.ppipac.spike.data.pollVoteFailure
+import dev.ppipac.spike.data.readerLabel
 import dev.ppipac.spike.data.sameBallot
+import dev.ppipac.spike.data.seenBySummary
 import dev.ppipac.spike.data.selectedPollOptions
 import dev.ppipac.spike.data.senderKey
 import dev.ppipac.spike.data.senderLabel
@@ -177,6 +188,8 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val followTailSlack = with(LocalDensity.current) { FOLLOW_TAIL_SLACK_DP.dp.roundToPx() }
     val scope = rememberCoroutineScope()
+    /** The message whose reader list is open, or null when the sheet is closed. */
+    var seenByMessage by remember { mutableStateOf<Message?>(null) }
 
     /**
      * Deadline (epoch ms) of the tail pin, 0 when idle, as `nextTailPin()` in
@@ -327,6 +340,7 @@ fun ChatScreen(
                             onOpenMedia = onOpenMedia,
                             onVotePoll = onVotePoll,
                             onClosePoll = onClosePoll,
+                            onOpenSeenBy = { seenByMessage = it },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -383,6 +397,11 @@ fun ChatScreen(
                 )
             }
         }
+    }
+
+    val openSeenBy = seenByMessage
+    if (openSeenBy != null) {
+        SeenBySheet(message = openSeenBy, onClose = { seenByMessage = null })
     }
 }
 
@@ -482,6 +501,7 @@ private fun MessageList(
     onOpenMedia: (Message) -> Unit,
     onVotePoll: suspend (Message, List<String>) -> Unit,
     onClosePoll: suspend (Message) -> Unit,
+    onOpenSeenBy: (Message) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val rows = remember(messages, hasOlder, chatTitle, direct) {
@@ -516,10 +536,12 @@ private fun MessageList(
                         pollBusyId = pollBusyId,
                         downloadingMedia = downloadingMedia,
                         downloadProgress = downloadProgress,
+                        direct = direct,
                         onRetry = { onRetry(row.message.id) },
                         onOpenMedia = onOpenMedia,
                         onVotePoll = onVotePoll,
                         onClosePoll = onClosePoll,
+                        onOpenSeenBy = onOpenSeenBy,
                     )
                 }
                 is Row.Missing -> MissingRow(row.message)
@@ -622,12 +644,24 @@ private fun Bubble(
     pollBusyId: String?,
     downloadingMedia: String?,
     downloadProgress: Float,
+    direct: Boolean,
     onRetry: () -> Unit,
     onOpenMedia: (Message) -> Unit,
     onVotePoll: suspend (Message, List<String>) -> Unit,
     onClosePoll: suspend (Message) -> Unit,
+    onOpenSeenBy: (Message) -> Unit,
 ) {
     val outgoing = message.direction == "outgoing"
+    // `seenBy` in message-row.tsx: only our own group bubbles get a reader
+    // line. A 1:1 keeps the plain ticks, and an incoming bubble has nobody we
+    // could list; with no readers the line disappears rather than claiming
+    // "Seen by 0".
+    val seenBy = if (outgoing && !direct) seenBySummary(message.reads) else null
+    val openSeenBy: (() -> Unit)? = if (seenBy != null) {
+        ({ onOpenSeenBy(message) })
+    } else {
+        null
+    }
     // `showPoll` in message-row.tsx: a poll is a card, not a line of text.
     val showPoll = message.poll != null && !message.deleted
     val shape = if (!lastOfGroup) bubbleCorner else if (outgoing) {
@@ -807,6 +841,8 @@ private fun Bubble(
                             DeliveryMeta(
                                 message = message,
                                 onRetry = onRetry,
+                                seenBy = seenBy,
+                                onOpenSeenBy = openSeenBy,
                                 modifier = Modifier
                                     .align(Alignment.End)
                                     .onSizeChanged { metaWidth = it.width.toFloat() },
@@ -826,6 +862,8 @@ private fun Bubble(
                             DeliveryMeta(
                                 message = message,
                                 onRetry = onRetry,
+                                seenBy = seenBy,
+                                onOpenSeenBy = openSeenBy,
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
                                     .onSizeChanged { metaWidth = it.width.toFloat() },
@@ -847,11 +885,27 @@ private fun Bubble(
                         DeliveryMeta(
                             message = message,
                             onRetry = onRetry,
+                            seenBy = seenBy,
+                            onOpenSeenBy = openSeenBy,
                             modifier = Modifier
                                 .align(Alignment.End)
                                 .onSizeChanged { metaWidth = it.width.toFloat() },
                         )
                     }
+                }
+                if (seenBy != null) {
+                    Text(
+                        text = seenBy,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Ppipac.mutedStrong,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .clickable(enabled = openSeenBy != null) { openSeenBy?.invoke() }
+                            .padding(horizontal = 4.dp)
+                            .padding(top = 2.dp),
+                    )
                 }
             }
         }
@@ -1318,7 +1372,13 @@ private fun PollOptionRow(
 private const val POLL_BAR_MS = 220
 
 @Composable
-private fun DeliveryMeta(message: Message, onRetry: () -> Unit, modifier: Modifier = Modifier) {
+private fun DeliveryMeta(
+    message: Message,
+    onRetry: () -> Unit,
+    seenBy: String? = null,
+    onOpenSeenBy: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1347,7 +1407,7 @@ private fun DeliveryMeta(message: Message, onRetry: () -> Unit, modifier: Modifi
                 style = MaterialTheme.typography.labelSmall,
                 color = Ppipac.mutedStrong,
             )
-            RowTokens(message)
+            RowTokens(message, seenBy = seenBy, onOpen = onOpenSeenBy)
         }
     }
 }
@@ -1357,35 +1417,142 @@ private fun DeliveryMeta(message: Message, onRetry: () -> Unit, modifier: Modifi
  * ticks when read, two muted when delivered, one muted when sent. Anything
  * else (pending, unknown) gets RN's clock, which material-icons-core does not
  * have, so the dot stands in. A failed row is [DeliveryMeta]'s failure row.
+ *
+ * When [onOpen] is set (an outgoing group message with readers), the whole
+ * tick node becomes the compact entry to the reader list, labelled with
+ * [seenBy]; without readers it stays a plain status glyph.
  */
 @Composable
-private fun RowTokens(message: Message) {
+private fun RowTokens(message: Message, seenBy: String? = null, onOpen: (() -> Unit)? = null) {
     if (message.direction != "outgoing") return
     val icon = when (message.status) {
         "read", "delivered" -> Tick.Double
         "sent" -> Tick.Single
         else -> null
     }
-    if (icon == null) {
-        Box(Modifier.size(8.dp).background(Ppipac.mutedStrong.copy(alpha = 0.6f), RoundedCornerShape(50)))
-        return
-    }
     val tint = if (message.status == "read") Ppipac.accent else Ppipac.muted
-    if (icon == Tick.Double) {
-        // material-icons-core has no DoneAll; two ticks read the same.
-        Row {
-            Icon(Icons.Filled.Done, contentDescription = message.status, tint = tint, modifier = Modifier.size(11.dp))
-            Icon(
-                Icons.Filled.Done,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier
-                    .size(11.dp)
-                    .offset(x = (-2).dp),
-            )
+    val ticks: @Composable () -> Unit = {
+        if (icon == null) {
+            Box(Modifier.size(8.dp).background(Ppipac.mutedStrong.copy(alpha = 0.6f), RoundedCornerShape(50)))
+        } else if (icon == Tick.Double) {
+            // material-icons-core has no DoneAll; two ticks read the same.
+            Row {
+                Icon(Icons.Filled.Done, contentDescription = null, tint = tint, modifier = Modifier.size(11.dp))
+                Icon(
+                    Icons.Filled.Done,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier
+                        .size(11.dp)
+                        .offset(x = (-2).dp),
+                )
+            }
+        } else {
+            Icon(Icons.Filled.Done, contentDescription = null, tint = tint, modifier = Modifier.size(12.dp))
+        }
+    }
+    if (onOpen != null) {
+        Box(
+            modifier = Modifier
+                .clickable(role = Role.Button, onClick = onOpen)
+                .semantics { contentDescription = seenBy ?: "Delivery status" },
+        ) {
+            ticks()
         }
     } else {
-        Icon(Icons.Filled.Done, contentDescription = message.status, tint = tint, modifier = Modifier.size(12.dp))
+        Box(Modifier.semantics { contentDescription = message.status }) {
+            ticks()
+        }
+    }
+}
+
+/**
+ * Who read one outgoing group message, from `components/seen-by-sheet.tsx`:
+ * the title and reader count, then a row per reader (initials avatar, resolved
+ * name, the time they read it) and the empty copy when WhatsApp sent none.
+ * Opened from the bubble's reader line or its ticks.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SeenBySheet(message: Message, onClose: () -> Unit) {
+    val readers = message.reads
+    val sheetState = rememberModalBottomSheetState()
+    ModalBottomSheet(
+        onDismissRequest = onClose,
+        sheetState = sheetState,
+        containerColor = Ppipac.surface,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 4.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "Seen by",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontSize = 20.sp),
+                        color = Ppipac.text,
+                    )
+                    Text(
+                        text = if (readers.size == 1) "1 person" else "${readers.size} people",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Ppipac.mutedStrong,
+                    )
+                }
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Filled.Close, contentDescription = "Close readers", tint = Ppipac.mutedStrong)
+                }
+            }
+            if (readers.isEmpty()) {
+                Text(
+                    text = "WhatsApp has not sent any reader details for this message.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = Ppipac.mutedStrong,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                )
+            }
+            readers.forEach { reader ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .background(
+                                Color(android.graphics.Color.parseColor(colorForKey(reader.remoteId))),
+                                CircleShape,
+                            ),
+                    ) {
+                        Text(
+                            text = initials(readerLabel(reader)),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Ppipac.ground,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = readerLabel(reader),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = Ppipac.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = formatFullTimestamp(reader.readAt),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Ppipac.mutedStrong,
+                        )
+                    }
+                }
+                HorizontalDivider(color = Ppipac.rule)
+            }
+        }
     }
 }
 

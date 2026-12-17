@@ -102,12 +102,29 @@ data class Message(
     /** Set locally for the optimistic bubble until the server answers. */
     val pending: Boolean = false,
     val failed: Boolean = false,
+    /**
+     * Readers of an outgoing group message, oldest first. Empty when the server
+     * sent none (1:1 chats, hidden receipts, older servers).
+     */
+    val reads: List<MessageRead> = emptyList(),
 )
 
 data class MessagePage(
     val messages: List<Message>,
     val hasMore: Boolean,
     val nextCursor: String?,
+)
+
+/**
+ * One person who read an outgoing group message, the Kotlin half of
+ * `MessageRead` in `apps/mobile/lib/types.ts`. [remoteId] is a network id
+ * (`…@s.whatsapp.net` or `…@lid`), never printed as-is; [name] is a resolved
+ * display name and may be absent. Readers arrive oldest first.
+ */
+data class MessageRead(
+    val remoteId: String,
+    val name: String? = null,
+    val readAt: String = "",
 )
 
 data class Vault(
@@ -184,6 +201,21 @@ internal fun JSONObject.toMessage(): Message = Message(
             sizeBytes = (raw.opt("media_unavailable_size") as? Number)?.toDouble(),
         )
     }?.takeIf { it.reason != null || it.sizeBytes != null },
+    reads = optJSONArray("reads")?.let { array ->
+        buildList {
+            for (index in 0 until array.length()) {
+                val row = array.optJSONObject(index) ?: continue
+                val remoteId = row.optStringOrNull("remote_id") ?: continue
+                add(
+                    MessageRead(
+                        remoteId = remoteId,
+                        name = row.optStringOrNull("name"),
+                        readAt = row.optStringOrNull("read_at") ?: "",
+                    ),
+                )
+            }
+        }
+    } ?: emptyList(),
 )
 
 internal fun JSONObject.toChat(): Chat = Chat(
