@@ -1,15 +1,24 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  INSTAGRAM_FINISH_SIGN_IN_HINT,
+  INSTAGRAM_LOGIN_CLICK_SCRIPT,
+  INSTAGRAM_LOGIN_URL,
+  INSTAGRAM_MOBILE_USER_AGENT,
   INSTAGRAM_NOT_SIGNED_IN,
+  INSTAGRAM_PAGE_PROBE_SCRIPT,
   INSTAGRAM_SESSION_REJECTED,
   instagramAccountCredentials,
+  instagramAuthRoute,
   instagramHostAllowed,
+  instagramIsLoginUrl,
+  instagramLoginClickNeeded,
   instagramLoginDetection,
   instagramLoginMessage,
   instagramOriginWhitelist,
   instagramSessionAvailable,
   instagramSessionError,
+  instagramSignInReady,
   readInstagramSession,
 } from "./instagram-session";
 
@@ -278,5 +287,195 @@ describe("Instagram credentials and errors", () => {
     );
     expect(instagramLoginMessage({ state: "connected", detail: "Signed in as @me." })).toBeNull();
     expect(instagramLoginMessage({ state: "password_required" })).toBeNull();
+  });
+});
+
+describe("Instagram login page direct entry", () => {
+  it("opens the login form with a realistic mobile user agent", () => {
+    expect(INSTAGRAM_LOGIN_URL).toBe("https://www.instagram.com/accounts/login/");
+    expect(INSTAGRAM_MOBILE_USER_AGENT).toContain("Mobile");
+    expect(INSTAGRAM_MOBILE_USER_AGENT).toMatch(/iPhone|Android/);
+  });
+
+  it("recognises the login URL separately from auth routes", () => {
+    expect(instagramIsLoginUrl("https://www.instagram.com/accounts/login/")).toBe(true);
+    expect(instagramIsLoginUrl("https://www.instagram.com/accounts/login/?next=%2F")).toBe(true);
+    expect(instagramIsLoginUrl("https://www.instagram.com/")).toBe(false);
+    expect(instagramIsLoginUrl("https://www.instagram.com/challenge/")).toBe(false);
+
+    expect(instagramAuthRoute("https://www.instagram.com/accounts/login/")).toBe(true);
+    expect(instagramAuthRoute("https://www.instagram.com/accounts/login")).toBe(true);
+    expect(instagramAuthRoute("https://www.instagram.com/challenge/")).toBe(true);
+    expect(instagramAuthRoute("https://www.instagram.com/two_factor/")).toBe(true);
+    expect(instagramAuthRoute("https://www.instagram.com/accounts/emailsignup/")).toBe(true);
+    expect(instagramAuthRoute("https://www.instagram.com/emailsignup/")).toBe(true);
+    expect(instagramAuthRoute("https://www.instagram.com/accounts/password/reset/")).toBe(true);
+    expect(instagramAuthRoute("https://www.instagram.com/")).toBe(false);
+    expect(instagramAuthRoute("https://www.instagram.com/someone/p/")).toBe(false);
+  });
+
+  it("clicks the landing page login link once, never on the login form", () => {
+    const landing = {
+      url: "https://www.instagram.com/",
+      hasLoginLink: true,
+      loginLinkText: "Log in or sign up",
+      pageText:
+        "Share everyday moments with your close friends. Open Instagram. Log in or sign up",
+      hasLoginForm: false,
+      hasProfileLink: false,
+    };
+    expect(instagramLoginClickNeeded(landing, false)).toBe(true);
+    // A second navigation must not click again; the sheet's guard stops loops.
+    expect(instagramLoginClickNeeded(landing, true)).toBe(false);
+    // Already on the login form.
+    expect(
+      instagramLoginClickNeeded(
+        { ...landing, url: "https://www.instagram.com/accounts/login/" },
+        false,
+      ),
+    ).toBe(false);
+    // No login link or wrong page.
+    expect(instagramLoginClickNeeded({ ...landing, hasLoginLink: false }, false)).toBe(false);
+    expect(
+      instagramLoginClickNeeded(
+        { ...landing, loginLinkText: "Sign up", pageText: "Share everyday moments." },
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      instagramLoginClickNeeded({ ...landing, url: "https://evil.example/" }, false),
+    ).toBe(false);
+  });
+
+  it("recognises the landing page text in the page body too", () => {
+    expect(
+      instagramLoginClickNeeded(
+        {
+          url: "https://www.instagram.com/",
+          hasLoginLink: true,
+          loginLinkText: "",
+          pageText: "Share everyday moments with your close friends. Log in or\nsign up",
+        },
+        false,
+      ),
+    ).toBe(true);
+  });
+
+  it("ships guarded probe and click scripts", () => {
+    expect(INSTAGRAM_PAGE_PROBE_SCRIPT).toContain('a[href*="/accounts/login"]');
+    expect(INSTAGRAM_PAGE_PROBE_SCRIPT).toContain("ReactNativeWebView.postMessage");
+    expect(INSTAGRAM_PAGE_PROBE_SCRIPT).toContain("hasProfileLink");
+    expect(INSTAGRAM_PAGE_PROBE_SCRIPT.trimEnd().endsWith("true;")).toBe(true);
+    expect(INSTAGRAM_LOGIN_CLICK_SCRIPT).toContain(
+      'document.querySelector(\'a[href*="/accounts/login"]\')',
+    );
+    expect(INSTAGRAM_LOGIN_CLICK_SCRIPT).toContain("__ppipacInstagramLoginClicked");
+    expect(INSTAGRAM_LOGIN_CLICK_SCRIPT).toContain(".click()");
+    expect(INSTAGRAM_LOGIN_CLICK_SCRIPT.trimEnd().endsWith("true;")).toBe(true);
+  });
+});
+
+describe("Instagram sign-in readiness", () => {
+  const signedCookies = { sessionid: "sid", ds_user_id: "42", csrftoken: "csrf" };
+  const loggedInPage = {
+    url: "https://www.instagram.com/",
+    hasLoginLink: false,
+    hasLoginForm: false,
+    hasProfileLink: true,
+    pageText: "",
+  };
+
+  it("is ready only with cookies on a logged-in page", () => {
+    expect(instagramSignInReady(signedCookies, loggedInPage)).toEqual({
+      hasCookies: true,
+      ready: true,
+      needsPageSignIn: false,
+    });
+    // Absence of the login form/link is enough on a non-auth URL.
+    expect(
+      instagramSignInReady(signedCookies, {
+        url: "https://www.instagram.com/",
+        hasLoginLink: false,
+        hasLoginForm: false,
+      }).ready,
+    ).toBe(true);
+  });
+
+  it("stays unready with no cookies even on a logged-in page", () => {
+    expect(instagramSignInReady({}, loggedInPage)).toEqual({
+      hasCookies: false,
+      ready: false,
+      needsPageSignIn: false,
+    });
+  });
+
+  it("is not ready when cookies exist but the URL is login, challenge or 2FA", () => {
+    for (const url of [
+      "https://www.instagram.com/accounts/login/",
+      "https://www.instagram.com/challenge/",
+      "https://www.instagram.com/two_factor/",
+      "https://www.instagram.com/accounts/emailsignup/",
+    ]) {
+      const state = instagramSignInReady(signedCookies, {
+        ...loggedInPage,
+        url,
+        hasProfileLink: false,
+      });
+      expect(state).toEqual({
+        hasCookies: true,
+        ready: false,
+        needsPageSignIn: true,
+      });
+    }
+    // Even if the probe's DOM heuristics would say signed in, an auth URL wins.
+    expect(
+      instagramSignInReady(signedCookies, {
+        ...loggedInPage,
+        url: "https://www.instagram.com/accounts/login/",
+      }).ready,
+    ).toBe(false);
+  });
+
+  it("is not ready while the page still shows the login form or link", () => {
+    expect(
+      instagramSignInReady(signedCookies, {
+        ...loggedInPage,
+        hasProfileLink: false,
+        hasLoginForm: true,
+        hasLoginLink: false,
+      }),
+    ).toEqual({ hasCookies: true, ready: false, needsPageSignIn: true });
+    expect(
+      instagramSignInReady(signedCookies, {
+        ...loggedInPage,
+        hasProfileLink: false,
+        hasLoginForm: false,
+        hasLoginLink: true,
+      }),
+    ).toEqual({ hasCookies: true, ready: false, needsPageSignIn: true });
+  });
+
+  it("waits for the page probe, and does not trust other hosts or blank pages", () => {
+    expect(instagramSignInReady(signedCookies, null)).toEqual({
+      hasCookies: true,
+      ready: false,
+      needsPageSignIn: true,
+    });
+    expect(
+      instagramSignInReady(signedCookies, {
+        ...loggedInPage,
+        url: "about:blank",
+      }).ready,
+    ).toBe(false);
+    expect(
+      instagramSignInReady(signedCookies, {
+        ...loggedInPage,
+        url: "https://evil.example/",
+      }).ready,
+    ).toBe(false);
+  });
+
+  it("keeps the hint copy for an unfinished sign-in", () => {
+    expect(INSTAGRAM_FINISH_SIGN_IN_HINT).toBe("Finish signing in on Instagram's page.");
   });
 });

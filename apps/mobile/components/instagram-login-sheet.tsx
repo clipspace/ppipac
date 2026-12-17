@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type ComponentType } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ComponentType,
+  type Ref,
+} from "react";
 import {
   ActivityIndicator,
   Modal,
@@ -9,24 +15,40 @@ import {
 import type { Cookies } from "@react-native-cookies/cookies";
 import { requireOptionalNativeModule } from "expo";
 import { SafeAreaView } from "react-native-safe-area-context";
-import type { WebViewProps } from "react-native-webview";
+import type { WebViewMessageEvent, WebViewProps } from "react-native-webview";
 
 import { AppText } from "@/components/ui/app-text";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import {
+  INSTAGRAM_FINISH_SIGN_IN_HINT,
+  INSTAGRAM_LOGIN_CLICK_SCRIPT,
+  INSTAGRAM_LOGIN_URL,
+  INSTAGRAM_MOBILE_USER_AGENT,
   INSTAGRAM_NOT_SIGNED_IN,
+  INSTAGRAM_PAGE_PROBE_SCRIPT,
+  INSTAGRAM_PAGE_PROBE_TYPE,
   INSTAGRAM_WEB_ORIGIN,
   instagramHostAllowed,
+  instagramLoginClickNeeded,
   instagramLoginDetection,
   instagramOriginWhitelist,
+  instagramSignInReady,
   readInstagramSession,
   type InstagramLoginDetection,
+  type InstagramPageState,
+  type InstagramSignInReadiness,
   type InstagramWebSession,
 } from "@/lib/instagram-session";
 import { colors } from "@/lib/theme";
 
-type WebViewComponent = ComponentType<WebViewProps>;
+type WebViewHandle = {
+  injectJavaScript: (script: string) => void;
+};
+
+type WebViewComponent = ComponentType<
+  WebViewProps & { ref?: Ref<WebViewHandle> }
+>;
 
 type CookieManagerModule = {
   get: (url: string, useWebKit?: boolean) => Promise<Cookies>;
@@ -89,6 +111,12 @@ const NO_DETECTION: InstagramLoginDetection = {
   username: null,
 };
 
+const NO_READINESS: InstagramSignInReadiness = {
+  hasCookies: false,
+  ready: false,
+  needsPageSignIn: false,
+};
+
 /** False on the web and on every APK that predates the browser or its cookies. */
 export const instagramBrowserAvailable =
   WebView !== null && CookieManager !== null;
@@ -131,8 +159,15 @@ export function InstagramLoginSheet({
   // the person is not sent into an error.
   const [detection, setDetection] =
     useState<InstagramLoginDetection>(NO_DETECTION);
+  const [readiness, setReadiness] =
+    useState<InstagramSignInReadiness>(NO_READINESS);
   const checking = useRef(false);
   const checkTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const webRef = useRef<WebViewHandle | null>(null);
+  const currentUrl = useRef(INSTAGRAM_LOGIN_URL);
+  const pageRef = useRef<InstagramPageState | null>(null);
+  const lastCookiesRef = useRef<unknown | null>(null);
+  const loginClickTried = useRef(false);
 
   // Each opening starts clean; each closing drops the cookies the browser set.
   // The session handed to `onDone` lives only in memory and in one request.
@@ -141,6 +176,11 @@ export function InstagramLoginSheet({
     setError(null);
     setLoading(true);
     setDetection(NO_DETECTION);
+    setReadiness(NO_READINESS);
+    currentUrl.current = INSTAGRAM_LOGIN_URL;
+    pageRef.current = null;
+    lastCookiesRef.current = null;
+    loginClickTried.current = false;
     return () => {
       if (checkTimer.current !== null) {
         clearTimeout(checkTimer.current);
@@ -149,6 +189,11 @@ export function InstagramLoginSheet({
       clearBrowserData();
     };
   }, [visible]);
+
+  function applyAuthState(cookies: unknown, page: InstagramPageState | null) {
+    setDetection(instagramLoginDetection(cookies));
+    setReadiness(instagramSignInReady(cookies, page));
+  }
 
   /**
    * Read the jar after a navigation and remember whether it holds a session.
@@ -160,7 +205,8 @@ export function InstagramLoginSheet({
     checking.current = true;
     try {
       const cookies = await CookieManager.get(INSTAGRAM_WEB_ORIGIN, true);
-      setDetection(instagramLoginDetection(cookies));
+      lastCookiesRef.current = cookies;
+      applyAuthState(cookies, pageRef.current);
     } catch {
       // A read can fail mid-navigation. The next navigation retries; the
       // button simply stays off until one succeeds.
@@ -178,6 +224,49 @@ export function InstagramLoginSheet({
     }, SESSION_CHECK_DEBOUNCE_MS);
   }
 
+  /**
+   * The injected probe reports what the loaded page actually shows. It drives
+   * both the one-time login click on the landing page and the Done-button
+   * readiness, so stale cookies alone never enable finish.
+   */
+  function handlePageProbe(raw: string) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== "object") return;
+    const record = parsed as Record<string, unknown>;
+    if (record.type !== INSTAGRAM_PAGE_PROBE_TYPE) return;
+
+    const page: InstagramPageState = {
+      url:
+        typeof record.url === "string" && record.url
+          ? record.url
+          : currentUrl.current,
+      hasLoginLink: record.hasLoginLink === true,
+      loginLinkText:
+        typeof record.loginLinkText === "string" ? record.loginLinkText : null,
+      hasLoginForm: record.hasLoginForm === true,
+      hasProfileLink: record.hasProfileLink === true,
+      pageText: typeof record.pageText === "string" ? record.pageText : null,
+    };
+    pageRef.current = page;
+
+    if (lastCookiesRef.current !== null) {
+      applyAuthState(lastCookiesRef.current, page);
+    }
+    if (instagramLoginClickNeeded(page, loginClickTried.current)) {
+      loginClickTried.current = true;
+      webRef.current?.injectJavaScript(INSTAGRAM_LOGIN_CLICK_SCRIPT);
+    }
+  }
+
+  function handleMessage(event: WebViewMessageEvent) {
+    handlePageProbe(event.nativeEvent.data);
+  }
+
   function cancel() {
     clearBrowserData();
     onCancel();
@@ -191,6 +280,17 @@ export function InstagramLoginSheet({
       // `useWebKit` reads the WebView's own store on iOS (HttpOnly included);
       // Android always reads the WebView cookie manager.
       const cookies = await CookieManager.get(INSTAGRAM_WEB_ORIGIN, true);
+      lastCookiesRef.current = cookies;
+      const ready = instagramSignInReady(cookies, pageRef.current);
+      applyAuthState(cookies, pageRef.current);
+      if (!ready.ready) {
+        setError(
+          ready.needsPageSignIn
+            ? INSTAGRAM_FINISH_SIGN_IN_HINT
+            : INSTAGRAM_NOT_SIGNED_IN,
+        );
+        return;
+      }
       const result = readInstagramSession(cookies);
       if (!result.ok) {
         // `sessionid` + `ds_user_id` can land before `csrftoken`; the person is
@@ -241,18 +341,34 @@ export function InstagramLoginSheet({
         ) : (
           <View style={styles.webWrap}>
             <Browser
+              ref={webRef}
               style={styles.web}
-              source={{ uri: INSTAGRAM_WEB_ORIGIN }}
+              source={{ uri: INSTAGRAM_LOGIN_URL }}
+              userAgent={INSTAGRAM_MOBILE_USER_AGENT}
               originWhitelist={ORIGIN_WHITELIST}
               onShouldStartLoadWithRequest={(request) =>
                 instagramHostAllowed(request.url)
               }
-              onLoadStart={() => setLoading(true)}
-              onLoadEnd={() => {
+              onLoadStart={() => {
+                setLoading(true);
+                // A new document invalidates the previous page probe; wait
+                // for the new probe before trusting cookies again.
+                pageRef.current = null;
+                lastCookiesRef.current = null;
+                setDetection(NO_DETECTION);
+                setReadiness(NO_READINESS);
+              }}
+              onLoadEnd={(event) => {
                 setLoading(false);
+                currentUrl.current = event.nativeEvent.url || currentUrl.current;
+                scheduleSessionCheck();
+                webRef.current?.injectJavaScript(INSTAGRAM_PAGE_PROBE_SCRIPT);
+              }}
+              onNavigationStateChange={(state) => {
+                currentUrl.current = state.url;
                 scheduleSessionCheck();
               }}
-              onNavigationStateChange={() => scheduleSessionCheck()}
+              onMessage={handleMessage}
               onError={() => {
                 setLoading(false);
                 setError(
@@ -289,7 +405,10 @@ export function InstagramLoginSheet({
           If Instagram offers a passkey and it fails, tap OK and choose 'Use
           password' instead.
         </AppText>
-        {detection.signedIn ? (
+        {readiness.needsPageSignIn ? (
+          <Notice tone="warn">{INSTAGRAM_FINISH_SIGN_IN_HINT}</Notice>
+        ) : null}
+        {detection.signedIn && readiness.ready ? (
           <Notice tone="signal">
             {detection.username
               ? `Signed in as @${detection.username}. Tap Done to finish.`
@@ -300,7 +419,7 @@ export function InstagramLoginSheet({
           variant="signal"
           onPress={() => void finish()}
           loading={reading}
-          disabled={!Browser || !detection.signedIn}
+          disabled={!Browser || !readiness.ready}
         >
           <AppText variant="button" color={colors.accentInk}>
             Done - I'm signed in
