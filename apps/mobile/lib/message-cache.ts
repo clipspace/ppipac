@@ -121,10 +121,13 @@ export function applyMessageToChats(
   const current = rows[index]!;
   const currentStamp = current.last_message?.timestamp ?? current.chat.last_message_at ?? "";
   const isNewest = timeValue(message.timestamp) >= timeValue(currentStamp);
+  // A replay of the same event must not count the unread twice.
+  const alreadyCounted = current.last_message?.id === message.id;
   // A muted chat must not reveal that something arrived: no unread bump and
   // no new snippet cached for the inbox row.
   const muted = current.chat.muted === true;
   const incremented =
+    !alreadyCounted &&
     !muted &&
     message.direction === "incoming" &&
     message.chat_id !== activeChatId &&

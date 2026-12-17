@@ -147,6 +147,63 @@ export interface CachedBubbleMeasure {
   metaWidth: number;
   /** Latched: a bubble with a single text line widens for the time. */
   timeJoinsLine: boolean;
+  /**
+   * The single line wrapped once the meta reserve was applied. Kept so the
+   * bubble stays stacked instead of flipping back to a one-line trial forever.
+   */
+  timeRowWrapped: boolean;
+}
+
+export interface TimeRowDecision {
+  timeJoinsLine: boolean;
+  timeRowWrapped: boolean;
+}
+
+/**
+ * Decide whether the time may share the text line from one layout pass.
+ *
+ * A one-line measurement taken *without* the reserve is only a trial: the next
+ * pass lays the text out with the reserve applied. It latches only when that
+ * second measurement is still one line. If the reserve wraps the text onto a
+ * second line, the row is rejected and the bubble stays stacked (with the full
+ * text and no right padding) at this width.
+ */
+export function nextTimeRowDecision({
+  lineCount,
+  previousJoinsLine,
+  previouslyWrapped,
+  metaWidth,
+}: {
+  lineCount: number;
+  previousJoinsLine: boolean;
+  previouslyWrapped: boolean;
+  metaWidth: number;
+}): TimeRowDecision {
+  if (!Number.isFinite(lineCount) || lineCount <= 0) {
+    return {
+      timeJoinsLine: previousJoinsLine,
+      timeRowWrapped: previouslyWrapped,
+    };
+  }
+  const reserveApplied = previousJoinsLine && metaWidth > 0;
+  if (lineCount > 1) {
+    if (reserveApplied) {
+      return { timeJoinsLine: false, timeRowWrapped: true };
+    }
+    return {
+      timeJoinsLine: previousJoinsLine,
+      timeRowWrapped: previouslyWrapped,
+    };
+  }
+  if (previouslyWrapped) {
+    return { timeJoinsLine: false, timeRowWrapped: true };
+  }
+  if (previousJoinsLine) {
+    // Keep waiting until the meta width is known and the reserve is applied.
+    return { timeJoinsLine: true, timeRowWrapped: previouslyWrapped };
+  }
+  // A one-line bubble tries the row once; the next pass has the reserve.
+  return { timeJoinsLine: true, timeRowWrapped: false };
 }
 
 export interface MeasureCache {

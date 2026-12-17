@@ -227,6 +227,13 @@ function MessageSkeleton() {
 const PIN_SLACK = 48;
 
 /**
+ * Distance up the history where the "Latest" pill appears. Much closer than a
+ * phone screen: a reply below the fold must announce itself even when the
+ * reader only nudged a couple of bubbles up.
+ */
+const LATEST_PILL_THRESHOLD = 96;
+
+/**
  * `inverted` puts the newest message at offset 0, so FlashList's default anchor
  * — "keep the previously visible row where it was" — is wrong for the one case
  * that matters: a reader sitting at the newest message. Sending then anchors the
@@ -277,6 +284,8 @@ export default function ConversationScreen() {
   // the reader is up the history and the "back to the newest" pill is useful.
   const [showJump, setShowJump] = useState(false);
   const jumpShown = useRef(false);
+  /** Newest incoming message we have reacted to, so older pages/edits don't trigger. */
+  const lastIncomingRef = useRef<{ id: string; timestamp: string } | null>(null);
   /**
    * Whether the reader sits within `PIN_SLACK` of the newest message. Drives
    * `maintainVisibleContentPosition.disabled`: at the tail the anchor must be
@@ -600,6 +609,29 @@ export default function ConversationScreen() {
     () => messagesQuery.data?.pages.flatMap((page) => page.messages) ?? [],
     [messagesQuery.data],
   );
+
+  /**
+   * Fetch just the newest page and merge it into the cached log. The paged
+   * query itself stays `staleTime: Infinity` so scrolling back is cheap, but
+   * opening/focusing a chat always catches up on anything a missed WebSocket
+   * event or an old persisted cache left behind.
+   */
+  const refreshNewestPage = useCallback(() => {
+    if (!chatId || auth.status !== "unlocked") return;
+    void api
+      .messages(chatId, { limit: 50 })
+      .then((page) => {
+        queryClient.setQueryData<MessagePages>(
+          queryKeys.messages(chatId),
+          (current) =>
+            current ? mergeMessages(current, page.messages) : current,
+        );
+      })
+      .catch(() => {
+        // A catch-up read is best-effort; the socket and delta sync remain
+        // the live path and the next focus retries.
+      });
+  }, [auth.status, chatId]);
   // A search jump can land outside the newest page. Merge the context window
   // without disturbing the paging cache so older pages still load normally.
   const mergedMessages = useMemo(() => {
@@ -656,6 +688,52 @@ export default function ConversationScreen() {
     () => buildConversationItems(visibleMessages, authorKey),
     [authorKey, visibleMessages],
   );
+
+  /**
+   * A new incoming message: follow the tail when the reader is sitting at the
+   * bottom, otherwise announce it with the "Latest" pill right away (the old
+   * 480 px scroll threshold left a reply silently off-screen).
+   */
+  const newestIncoming = useMemo(
+    () => mergedMessages.find((message) => message.direction === "incoming") ?? null,
+    [mergedMessages],
+  );
+  useEffect(() => {
+    if (!newestIncoming) return;
+    const previous = lastIncomingRef.current;
+    const stamp = new Date(newestIncoming.timestamp).getTime();
+    const previousStamp = previous ? new Date(previous.timestamp).getTime() : -1;
+    if (previous?.id === newestIncoming.id) return;
+    lastIncomingRef.current = {
+      id: newestIncoming.id,
+      timestamp: newestIncoming.timestamp,
+    };
+    // First load and older-page merges are not arrivals.
+    if (!previous || stamp < previousStamp) return;
+    if (!focusedRef.current) return;
+    if (quoteJumping.current) {
+      if (!jumpShown.current) {
+        jumpShown.current = true;
+        setShowJump(true);
+      }
+      return;
+    }
+    if (atTailRef.current) {
+      holdTailPin({
+        type: "content",
+        now: Date.now(),
+        offsetFromBottom: listMetrics.current.offset,
+        threshold: PIN_SLACK,
+      });
+      void listRef.current?.scrollToOffset({
+        offset: 0,
+        animated: !reducedMotion,
+      });
+    } else if (!jumpShown.current) {
+      jumpShown.current = true;
+      setShowJump(true);
+    }
+  }, [holdTailPin, newestIncoming, reducedMotion]);
   /** One entry per list row with every message id it draws, albums included. */
   const quoteRows = useMemo(
     () =>
@@ -877,6 +955,7 @@ export default function ConversationScreen() {
       focusedRef.current = true;
       realtime.setActiveChat(chatId);
       setActiveChatForNotifications(chatId);
+      refreshNewestPage();
       if (!readSent.current) {
         readSent.current = true;
         sendRead();
@@ -886,7 +965,7 @@ export default function ConversationScreen() {
         realtime.setActiveChat(null);
         setActiveChatForNotifications(null);
       };
-    }, [chatId, realtime, sendRead]),
+    }, [chatId, realtime, refreshNewestPage, sendRead]),
   );
 
   useEffect(() => {
@@ -898,11 +977,14 @@ export default function ConversationScreen() {
       }
       if (next === "active" && backgrounded) {
         backgrounded = false;
-        if (focusedRef.current) sendRead();
+        if (focusedRef.current) {
+          sendRead();
+          refreshNewestPage();
+        }
       }
     });
     return () => subscription.remove();
-  }, [sendRead]);
+  }, [refreshNewestPage, sendRead]);
 
   useEffect(() => {
     return () => {
@@ -1634,7 +1716,7 @@ export default function ConversationScreen() {
         atTailRef.current = nextAtTail;
         setAtTail(nextAtTail);
       }
-      const next = contentOffset.y > 480;
+      const next = contentOffset.y > LATEST_PILL_THRESHOLD;
       // Only touch React state when the pill actually has to appear or go; a
       // setState per scroll frame is what makes a reversal stutter.
       if (next !== jumpShown.current) {
@@ -2212,6 +2294,7 @@ const styles = StyleSheet.create({
   dayLabel: {
     textAlign: "center",
     fontFamily: fonts.uiSemibold,
+    color: colors.muted,
   },
   // WhatsApp: one centred pill, the same surface as its reaction chip.
   dayChipWrap: { alignItems: "center", paddingVertical: 10 },

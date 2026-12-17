@@ -146,6 +146,14 @@ describe("applyMessageToChats", () => {
     expect(next[0]!.chat.last_message_preview).toBe("m-new");
     expect(next[0]!.last_message?.id).toBe("m-new");
   });
+
+  it("does not bump unread again when the same event is replayed", () => {
+    const incoming = message("m-new", "2026-12-14T09:00:00.000Z");
+    const once = applyMessageToChats([chatRow()], incoming, null);
+    const twice = applyMessageToChats(once, incoming, null);
+    expect(twice[0]!.chat.unread_count).toBe(1);
+    expect(twice[0]!.last_message?.id).toBe("m-new");
+  });
 });
 
 describe("applyReceipt", () => {

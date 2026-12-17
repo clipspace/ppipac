@@ -35,6 +35,7 @@ import {
   MESSAGE_ROW_INSET,
   metaFitsOnLastLine,
   metaReserve,
+  nextTimeRowDecision,
   type CachedBubbleMeasure,
 } from "@/lib/bubble-meta";
 import { quoteHighlightTiming } from "@/lib/chat-scroll";
@@ -141,6 +142,8 @@ interface BubbleMeasure {
   metaWidth: number;
   /** Latched: a bubble with a single text line widens for the time. */
   timeJoinsLine: boolean;
+  /** The meta reserve wrapped the line once; stay stacked at this width. */
+  timeRowWrapped: boolean;
 }
 
 /** Nothing measured yet: the safe stacked bubble. */
@@ -149,6 +152,7 @@ const EMPTY_MEASURE: Omit<BubbleMeasure, "messageId"> = {
   textBoxWidth: 0,
   metaWidth: 0,
   timeJoinsLine: false,
+  timeRowWrapped: false,
 };
 
 /**
@@ -358,6 +362,7 @@ export const MessageRow = memo(function MessageRow({
       textBoxWidth: measured.textBoxWidth,
       metaWidth: measured.metaWidth,
       timeJoinsLine: measured.timeJoinsLine,
+      timeRowWrapped: measured.timeRowWrapped,
     } satisfies CachedBubbleMeasure);
   }, [measured, message.id]);
 
@@ -377,21 +382,34 @@ export const MessageRow = memo(function MessageRow({
           base.lastLine.count === lines.length &&
           Math.abs(base.lastLine.width - last.width) < 0.5 &&
           Math.abs(base.lastLine.x - last.x) < 0.5;
-        // A one-line bubble has no slack to measure: it has to grow for the
-        // time, and that switch can re-wrap the line, so latch it and never
-        // flip back.
-        const timeJoinsLine = base.timeJoinsLine || lines.length === 1;
-        if (!recycled && sameLine && timeJoinsLine === base.timeJoinsLine) {
+        // Latch only when the measurement was taken with the meta reserve
+        // applied: a pre-reserve one-line measurement is just a trial. If the
+        // reserve wraps the line, reject the row and keep the text readable.
+        const decision = nextTimeRowDecision({
+          lineCount: lines.length,
+          previousJoinsLine: base.timeJoinsLine,
+          previouslyWrapped: base.timeRowWrapped,
+          metaWidth: base.metaWidth,
+        });
+        if (
+          !recycled &&
+          sameLine &&
+          decision.timeJoinsLine === base.timeJoinsLine &&
+          decision.timeRowWrapped === base.timeRowWrapped
+        ) {
           return previous;
         }
+        const rejected = decision.timeRowWrapped && !decision.timeJoinsLine;
         return {
           messageId: message.id,
-          lastLine: sameLine
-            ? base.lastLine
-            : { count: lines.length, width: last.width, x: last.x },
+          lastLine: rejected
+            ? null
+            : sameLine
+              ? base.lastLine
+              : { count: lines.length, width: last.width, x: last.x },
           textBoxWidth: base.textBoxWidth,
           metaWidth: base.metaWidth,
-          timeJoinsLine,
+          ...decision,
         };
       });
     },

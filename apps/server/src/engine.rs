@@ -78,6 +78,8 @@ impl<'a> ActionServices<'a> {
             Source::Whatsapp => self.bridge,
             Source::Telegram | Source::Discord | Source::Slack | Source::Matrix => self.bridge_chat,
             Source::Instagram | Source::Facebook => self.bridge_meta,
+            // Local rooms never route through a bridge.
+            Source::Local => self.bridge_chat,
         }
     }
 }
