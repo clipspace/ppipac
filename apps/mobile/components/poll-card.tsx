@@ -31,6 +31,8 @@ import { colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
 import { Icon } from "./ui/icons";
+import { Sheet } from "./ui/sheet";
+import { SenderAvatar } from "./chat-avatar";
 
 interface PollCardProps {
   poll: Poll;
@@ -38,6 +40,8 @@ interface PollCardProps {
   capabilities: Capabilities;
   source: ChatSource;
   isMine: boolean;
+  /** The chat the poll lives in, used for voter avatars in the votes sheet. */
+  chatId?: string;
   busy?: boolean;
   /** Awaited so the card can show progress and roll back a failed tap. */
   onVote: (optionIds: string[]) => void | Promise<void>;
@@ -50,6 +54,7 @@ export function PollCard({
   capabilities,
   source,
   isMine,
+  chatId,
   busy = false,
   onVote,
   onClose,
@@ -58,6 +63,7 @@ export function PollCard({
   const [selected, setSelected] = useState<string[]>(mine);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [votesOpen, setVotesOpen] = useState(false);
 
   useEffect(() => {
     setSelected(mine);
@@ -65,6 +71,15 @@ export function PollCard({
 
   const tally = pollTally(poll);
   const totalVotes = tally.total;
+  const votersByOption = new Map(
+    poll.options.map((option) => [option.id, votersForOption(poll, option.id)]),
+  );
+  const namedVoters = [...votersByOption.values()].reduce(
+    (sum, list) => sum + list.length,
+    0,
+  );
+  // Nothing to open when the poll hides voters or the bridge never saw a name.
+  const canViewVotes = !poll.anonymous && namedVoters > 0;
   // One of three looks: an offer to vote, a settled ballot that can still be
   // changed or taken back, or results only.
   const affordance = pollVoteAffordance(poll, capabilities, userId, source);
@@ -128,7 +143,7 @@ export function PollCard({
           const count = tally.counts.find((total) => total.option_id === option.id)?.count ?? 0;
           const percent = tally.known ? pollPercent(count, totalVotes) : 0;
           const checked = selected.includes(option.id);
-          const voters = votersForOption(poll, option.id);
+          const voters = votersByOption.get(option.id) ?? [];
           return (
             <Pressable
               key={option.id}
@@ -199,7 +214,7 @@ export function PollCard({
               {voters.length > 0 ? (
                 <AppText variant="micro" numberOfLines={1} style={styles.voters}>
                   {voters
-                    .map((vote) => vote.voter_name)
+                    .map((voter) => voter.name)
                     .filter(Boolean)
                     .slice(0, 4)
                     .join(", ")}
@@ -211,9 +226,21 @@ export function PollCard({
         })}
       </View>
 
+      {canViewVotes ? (
+        <TextButton
+          color={colors.moss}
+          style={styles.action}
+          onPress={() => setVotesOpen(true)}
+          accessibilityLabel="View votes"
+        >
+          View votes
+        </TextButton>
+      ) : null}
+
       <View style={styles.footer}>
         <AppText variant="micro" color={colors.muted}>
           {pollFooter(poll, tally)}
+          {poll.anonymous && tally.known ? " · Votes are hidden" : ""}
         </AppText>
         {submitting ? (
           <AppText variant="micro" color={colors.muted}>
@@ -258,6 +285,62 @@ export function PollCard({
           {busy ? "Closing…" : "Close poll"}
         </TextButton>
       ) : null}
+
+      <Sheet
+        visible={votesOpen}
+        onClose={() => setVotesOpen(false)}
+        maxHeightRatio={0.72}
+        header={
+          <View style={styles.votesHeader}>
+            <AppText variant="title">Votes</AppText>
+            <AppText variant="micro" color={colors.muted} numberOfLines={2}>
+              {poll.question}
+            </AppText>
+          </View>
+        }
+      >
+        {poll.options.map((option) => {
+          const voters = votersByOption.get(option.id) ?? [];
+          if (voters.length === 0) return null;
+          const count =
+            tally.counts.find((total) => total.option_id === option.id)?.count ?? 0;
+          return (
+            <View key={option.id} style={styles.votesGroup}>
+              <View style={styles.votesGroupTop}>
+                <AppText
+                  variant="body"
+                  style={styles.votesOption}
+                  numberOfLines={2}
+                >
+                  {option.text}
+                </AppText>
+                <AppText variant="micro" color={colors.muted}>
+                  {pollCountLabel(count, tally)}
+                </AppText>
+              </View>
+              {voters.map((voter) => (
+                <View key={voter.id} style={styles.voterRow}>
+                  <SenderAvatar
+                    chatId={chatId ?? ""}
+                    senderId={voter.id}
+                    title={voter.name ?? "Unknown voter"}
+                    size={26}
+                    enabled={chatId !== undefined}
+                    enlarge={false}
+                  />
+                  <AppText
+                    variant="meta"
+                    style={styles.voterName}
+                    numberOfLines={1}
+                  >
+                    {voter.name ?? "Unknown voter"}
+                  </AppText>
+                </View>
+              ))}
+            </View>
+          );
+        })}
+      </Sheet>
     </View>
   );
 }
@@ -348,6 +431,17 @@ const styles = StyleSheet.create({
   checkReadOnly: { borderColor: colors.ruleStrong },
   yourVote: { paddingLeft: 23 },
   voters: { paddingLeft: 23 },
+  votesHeader: { gap: 3, paddingTop: 2 },
+  votesGroup: { gap: 7 },
+  votesGroupTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  votesOption: { flex: 1, minWidth: 0 },
+  voterRow: { flexDirection: "row", alignItems: "center", gap: 10 },
+  voterName: { flex: 1, minWidth: 0 },
   footer: {
     flexDirection: "row",
     alignItems: "center",

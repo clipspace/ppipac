@@ -6,6 +6,30 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.15: videos in the bubble, named poll voters, seen-by, group admin controls (2026-12-16)
+
+Mobile **1119 across 84 files**, server **315 passed + 1 ignored**, WhatsApp bridge **177 across 19**, chat bridge **113 across 10**, Meta bridge **69 across 8**, web **214 across 20** and desktop **162** on `beta`. `runtimeVersion` stays `0.6.0`; `versionCode` is `44` because `expo-video` is new native code.
+
+- **Videos play in the app.** A video attachment opens an inline player with controls, a scrubber and a loading state instead of leaving the app (`components/video-player.tsx`, `components/media-view.tsx`, `lib/video-playback.ts`, `expo-video`).
+- **Polls show who voted.** The poll card lists named voters per option and a View votes action, backed by the bridge's voter data and the server's poll routes (`components/poll-card.tsx`, `lib/beta.ts`, `apps/server/src/api/mod.rs`, `services/whatsapp-bridge/src/polls.ts`).
+- **Seen by.** Your own messages open a sheet listing who read them, fed by read receipts the bridge reports and the server stores (`components/seen-by-sheet.tsx`, `lib/seen-by.ts`, `lib/message-cache.ts`, `apps/server/src/storage/mod.rs`).
+- **Group admin controls.** The chat info sheet promotes and removes members, toggles announce/locked/approval settings, edits the subject and leaves the group, over new bridge and server routes (`components/details-sheet.tsx`, `lib/group-admin.test.ts`, `apps/server/src/api/mod.rs`, `services/whatsapp-bridge/src/whatsapp/baileys.ts`).
+- **A tidied chat info sheet and the keyboard gap.** The details sheet is reorganised, and the chat screen has one inset owner so the composer sits on the keyboard instead of leaving a gap (`components/details-sheet.tsx`, `lib/keyboard-inset.ts`, `lib/use-keyboard.ts`, `lib/keyboard-padding.test.ts`).
+- **Clip pal talks to the providers directly.** The agent calls the model providers itself instead of going through an opencode session, with its own tested routing (`scripts/lib/clip-pal-model.mjs`, `scripts/clip-pal-agent.mjs`, `scripts/clip-pal-model.test.mjs`).
+- **A paperclip for clip pal, a neutral splash.** Clip pal's avatar is a paperclip everywhere it appears, and the splash no longer fights the palette (`components/clip-pal-avatar.tsx`, `assets/splash-icon.png`, `assets/splash-icon-dark.png`).
+- **Instagram passkey guidance.** The login sheet explains how to get past Instagram's passkey step in the in-app browser (`components/instagram-login-sheet.tsx`, `lib/instagram-session.ts`).
+- **The deploy health check verifies the agent.** `deploy/run.sh` no longer passes on an empty pid: the check reads the pid and the process it names, so a dead `clip-pal-agent` is reported (`deploy/run.sh`).
+- **Gradle 9 can build the cookies module.** jcenter is dropped from the patched `react-native-cookies` build so the APK build does not stop on a dead repository (`patches/@react-native-cookies+cookies+6.2.1.patch`).
+
+Honest limits:
+
+- **Video playback needs a device.** The player, the playback helpers and the loading state are unit-tested and type-checked, but no phone or emulator has played a real video here.
+- **Named voters depend on the network.** The bridge passes on whatever voter list WhatsApp provides; a poll whose voters it does not send shows the tally without names.
+- **Seen by is only as good as the receipts.** A network that does not send read receipts, or a chat where receipts are off, will show nothing.
+- **Group admin actions are unit-tested, not run.** Promoting or removing a member, the toggles and leaving a group compile and the server authorisation is tested, but nobody has done them on a real group.
+- **The keyboard gap fix needs a real IME.** It is covered by unit tests only; the actual composer-to-keyboard spacing on a phone is unverified.
+- **Clip pal's new provider path is tested, not used from a phone.** The routing is unit-tested; whether a fresh message from a phone gets answered is a device check.
+
 ### 0.6.14: Instagram and Discord signed in from inside the app, a dock that springs, smaller updates (2026-12-16)
 
 Mobile **1079 across 80 files**, server **309 passed + 1 ignored**, WhatsApp bridge **168 across 18**, chat bridge **113 across 10**, Meta bridge **69 across 8**, web **214 across 20** and desktop **162** on `beta`. `runtimeVersion` stays `0.6.0`; `versionCode` is `43` because the WebView and cookie modules are new native code.

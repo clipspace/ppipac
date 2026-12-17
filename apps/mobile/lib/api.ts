@@ -68,6 +68,9 @@ import {
   normalizePoll,
   normalizeSources,
   pollFromResponse,
+  type ChatGroupSettingsPatch,
+  type ChatGroupState,
+  type GroupParticipantAction,
 } from "./beta";
 import { normalizeCaptchaChallenge } from "./captcha";
 import { mergePreferences } from "./preferences";
@@ -415,9 +418,44 @@ export function describeError(error: unknown): string {
   return "The request failed.";
 }
 
+/** What every group route answers: the metadata the bridge just reported. */
+interface ChatGroupStateResponse {
+  remote_id?: unknown;
+  subject?: unknown;
+  description?: unknown;
+  announce?: unknown;
+  locked?: unknown;
+  approval_required?: unknown;
+  participants?: unknown;
+  viewer_admin?: unknown;
+  /** Mutations answer `{ chat, group }`; the read route answers flat. */
+  group?: ChatGroupStateResponse;
+}
+
+function groupAdminValue(value: unknown): ChatParticipant["admin"] {
+  return value === "admin" || value === "superadmin" ? value : null;
+}
+
+function groupStateFromResponse(body: ChatGroupStateResponse): ChatGroupState {
+  const source = body.group ?? body;
+  const participants = Array.isArray(source.participants)
+    ? (source.participants as ChatParticipant[])
+    : [];
+  return {
+    remote_id: typeof source.remote_id === "string" ? source.remote_id : "",
+    subject: typeof source.subject === "string" ? source.subject : null,
+    description:
+      typeof source.description === "string" ? source.description : null,
+    announce: source.announce === true,
+    locked: source.locked === true,
+    approval_required: source.approval_required === true,
+    participants,
+    viewer_admin: groupAdminValue(source.viewer_admin),
+  };
+}
+
 export const api = {
   /* ---------------------------------------------------------------- system */
-
   health: (
     url: string,
     options: { timeoutMs?: number; retries?: number } = {},
@@ -884,6 +922,79 @@ export const api = {
     );
     return response.participants;
   },
+
+  /* ------------------------------------------------------ group administration */
+
+  /**
+   * Group settings and members for an admin of the group. The server refuses
+   * this for a normal member, so the sheet only calls it after it has matched
+   * the signed-in account to an admin row.
+   */
+  chatGroup: (chatId: string): Promise<ChatGroupState> =>
+    guarded(() =>
+      requireClient()
+        .get<ChatGroupStateResponse>(`${API}/chats/${encodeURIComponent(chatId)}/group`)
+        .then(groupStateFromResponse),
+    ),
+
+  updateGroupSubject: (chatId: string, subject: string): Promise<ChatGroupState> =>
+    guarded(() =>
+      requireClient()
+        .post<ChatGroupStateResponse>(
+          `${API}/chats/${encodeURIComponent(chatId)}/group/subject`,
+          { subject },
+        )
+        .then(groupStateFromResponse),
+    ),
+
+  updateGroupDescription: (
+    chatId: string,
+    description: string,
+  ): Promise<ChatGroupState> =>
+    guarded(() =>
+      requireClient()
+        .post<ChatGroupStateResponse>(
+          `${API}/chats/${encodeURIComponent(chatId)}/group/description`,
+          { description },
+        )
+        .then(groupStateFromResponse),
+    ),
+
+  updateGroupParticipants: (
+    chatId: string,
+    action: GroupParticipantAction,
+    participants: string[],
+  ): Promise<ChatGroupState> =>
+    guarded(() =>
+      requireClient()
+        .post<ChatGroupStateResponse>(
+          `${API}/chats/${encodeURIComponent(chatId)}/group/participants`,
+          { action, participants },
+        )
+        .then(groupStateFromResponse),
+    ),
+
+  updateGroupSettings: (
+    chatId: string,
+    settings: ChatGroupSettingsPatch,
+  ): Promise<ChatGroupState> =>
+    guarded(() =>
+      requireClient()
+        .post<ChatGroupStateResponse>(
+          `${API}/chats/${encodeURIComponent(chatId)}/group/settings`,
+          settings,
+        )
+        .then(groupStateFromResponse),
+    ),
+
+  leaveGroup: (chatId: string): Promise<void> =>
+    guarded(() =>
+      requireClient()
+        .post<{ ok: boolean }>(
+          `${API}/chats/${encodeURIComponent(chatId)}/group/leave`,
+        )
+        .then(() => undefined),
+    ),
 
   uploadMedia(
     asset: UploadAsset,

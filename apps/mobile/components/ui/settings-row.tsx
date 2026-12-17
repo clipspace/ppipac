@@ -1,5 +1,5 @@
 import { Children, Fragment, type ReactNode } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, Switch, View } from "react-native";
 
 import { colors, rules } from "@/lib/theme";
 import { tapLight } from "@/lib/haptics";
@@ -70,6 +70,54 @@ export function SettingsRow({
   );
 }
 
+/**
+ * A row whose right-hand control is an on/off switch. Same height, spacing and
+ * hairline as {@link SettingsRow}, so a settings cluster can mix destinations
+ * and toggles without two different rhythms.
+ */
+export function SettingsSwitchRow({
+  label,
+  hint,
+  value,
+  onValueChange,
+  disabled = false,
+  icon,
+}: {
+  label: string;
+  hint?: string;
+  value: boolean;
+  onValueChange: (next: boolean) => void;
+  disabled?: boolean;
+  icon?: IconName;
+}) {
+  return (
+    <View style={styles.row}>
+      <View style={styles.rowMain}>
+        {icon ? (
+          <Icon name={icon} size={24} color={colors.moss} />
+        ) : null}
+        <View style={styles.rowCopy}>
+          <AppText variant="body">{label}</AppText>
+          {hint ? (
+            <AppText variant="meta" color={colors.moss}>
+              {hint}
+            </AppText>
+          ) : null}
+        </View>
+      </View>
+      <Switch
+        accessibilityLabel={hint ? `${label}. ${hint}` : label}
+        value={value}
+        onValueChange={onValueChange}
+        disabled={disabled}
+        trackColor={{ false: colors.wash, true: colors.signal }}
+        thumbColor={colors.ink}
+        ios_backgroundColor={colors.wash}
+      />
+    </View>
+  );
+}
+
 /** Rows with a hairline between them and none after the last one. */
 export function RowList({ children }: { children: ReactNode }) {
   const rows = Children.toArray(children);
@@ -95,6 +143,7 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   rowMain: { flexDirection: "row", alignItems: "center", gap: 12, flexShrink: 1 },
+  rowCopy: { flexShrink: 1, gap: 2 },
   rowAside: {
     flexDirection: "row",
     alignItems: "center",

@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-16
-Branch: `beta` (0.6.14: Instagram and Discord sign-in in the app, springy dock, gzipped OTA)
+Branch: `beta` (0.6.15: inline video, named poll voters, seen-by, group admin controls)
 
 ## What ppipac is
 
@@ -36,9 +36,15 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
 5. **Review the "fix soon" items** in `docs/REVIEW-3-VERDICT.md` (#2, #4 and
    the rest of the list).
 6. **Device-check the native flows.** The 0.6.13 notification service (inline
-   reply, stacking, group icon) and the 0.6.14 Instagram WebView login and
-   Discord hCaptcha sheet are reviewed and unit-tested only; nobody has run
-   them on a phone yet.
+   reply, stacking, group icon), the 0.6.14 Instagram WebView login and
+   Discord hCaptcha sheet, and the 0.6.15 inline video player are reviewed and
+   unit-tested only; nobody has run them on a phone yet.
+7. **Device-check group administration and the chat keyboard gap.** The bridge
+   routes, the server authorisation and the sheet helpers are unit-tested, but
+   promoting/removing a member, the announce/locked/approval toggles and
+   leaving a group still need one pass on a real group. The composer-to-keyboard
+   gap fix (`chatKeyboardPadding`, one inset owner in the chat screen) is
+   likewise only verified by unit tests — it needs an actual IME.
 
 ## Deployment notes
 

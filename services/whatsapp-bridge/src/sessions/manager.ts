@@ -11,6 +11,12 @@ import type {
   ConnectionEventData,
   DeleteRequest,
   EditRequest,
+  GroupDescriptionRequest,
+  GroupEventData,
+  GroupLeaveRequest,
+  GroupParticipantsRequest,
+  GroupSettingsRequest,
+  GroupSubjectRequest,
   MuteRequest,
   PollCloseRequest,
   PairingCodeEventData,
@@ -254,6 +260,48 @@ export class SessionManager {
 
   async mute(userId: string, request: MuteRequest): Promise<void> {
     await this.requireActive(userId).session.mute(request);
+  }
+
+  async groupMetadata(
+    userId: string,
+    groupId: string,
+  ): Promise<GroupEventData> {
+    return this.requireActive(userId).session.groupMetadata(groupId);
+  }
+
+  async updateGroupSubject(
+    userId: string,
+    request: GroupSubjectRequest,
+  ): Promise<GroupEventData> {
+    return this.requireActive(userId).session.updateGroupSubject(request);
+  }
+
+  async updateGroupDescription(
+    userId: string,
+    request: GroupDescriptionRequest,
+  ): Promise<GroupEventData> {
+    return this.requireActive(userId).session.updateGroupDescription(request);
+  }
+
+  async updateGroupParticipants(
+    userId: string,
+    request: GroupParticipantsRequest,
+  ): Promise<GroupEventData> {
+    return this.requireActive(userId).session.updateGroupParticipants(request);
+  }
+
+  async updateGroupSettings(
+    userId: string,
+    request: GroupSettingsRequest,
+  ): Promise<GroupEventData> {
+    return this.requireActive(userId).session.updateGroupSettings(request);
+  }
+
+  async leaveGroup(
+    userId: string,
+    request: GroupLeaveRequest,
+  ): Promise<void> {
+    await this.requireActive(userId).session.leaveGroup(request);
   }
 
   async react(userId: string, request: ReactRequest): Promise<void> {

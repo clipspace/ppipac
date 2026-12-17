@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   applyReceipt,
+  applyReceiptReaders,
   applyReceiptToChats,
   isHeadStale,
   sortChats,
@@ -230,5 +231,68 @@ describe("sortChats", () => {
       "Stale row",
       "Row only",
     ]);
+  });
+});
+
+describe("applyReceiptReaders", () => {
+  it("merges live readers idempotently and keeps them oldest-first", () => {
+    const data = pages(message("m1", "2026-12-11T16:35:00.000Z"));
+    const once = applyReceiptReaders(data, [
+      {
+        message_id: "m1",
+        remote_id: "222@lid",
+        name: "Adam",
+        read_at: "2026-12-11T16:36:00.000Z",
+      },
+      {
+        message_id: "m1",
+        remote_id: "111@s.whatsapp.net",
+        name: "Ina",
+        read_at: "2026-12-11T16:35:30.000Z",
+      },
+    ]);
+    const reads = once.pages[0]!.messages[0]!.reads!;
+    expect(reads.map((read) => read.remote_id)).toEqual([
+      "111@s.whatsapp.net",
+      "222@lid",
+    ]);
+
+    // A replay with an older stamp changes nothing; a newer one wins.
+    const replay = applyReceiptReaders(once, [
+      {
+        message_id: "m1",
+        remote_id: "222@lid",
+        name: "Adam",
+        read_at: "2026-12-11T16:35:45.000Z",
+      },
+    ]);
+    expect(replay.pages[0]!.messages[0]!.reads).toBe(reads);
+
+    const newer = applyReceiptReaders(once, [
+      {
+        message_id: "m1",
+        remote_id: "222@lid",
+        name: "Adam",
+        read_at: "2026-12-11T16:40:00.000Z",
+      },
+    ]);
+    expect(
+      newer.pages[0]!.messages[0]!.reads?.find(
+        (read) => read.remote_id === "222@lid",
+      )?.read_at,
+    ).toBe("2026-12-11T16:40:00.000Z");
+  });
+
+  it("leaves messages without a matching reader untouched", () => {
+    const data = pages(message("m1", "2026-12-11T16:35:00.000Z"));
+    const next = applyReceiptReaders(data, [
+      {
+        message_id: "other",
+        remote_id: "222@lid",
+        name: "Adam",
+        read_at: "2026-12-11T16:36:00.000Z",
+      },
+    ]);
+    expect(next).toBe(data);
   });
 });

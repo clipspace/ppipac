@@ -16,6 +16,12 @@ import {
   SERVICE_VERSION,
   type DeleteRequest,
   type EditRequest,
+  type GroupDescriptionRequest,
+  type GroupLeaveRequest,
+  type GroupParticipantAction,
+  type GroupParticipantsRequest,
+  type GroupSettingsRequest,
+  type GroupSubjectRequest,
   type MediaKind,
   type MuteRequest,
   type PollCloseRequest,
@@ -239,6 +245,62 @@ export function buildServer(
         { userId, muted: body.muted, seconds: body.seconds ?? null },
         "chat mute",
       );
+      await reply.send({ status: "ok" });
+    },
+  );
+
+  app.get<{ Params: SessionParams }>(
+    "/sessions/:userId/groups/metadata",
+    async (request) => {
+      const userId = requireUuid(request.params.userId, "userId");
+      const query = request.query as Record<string, unknown>;
+      const groupId = requireString(query, "group_id", 256);
+      return manager.groupMetadata(userId, groupId);
+    },
+  );
+
+  app.post<{ Params: SessionParams }>(
+    "/sessions/:userId/groups/subject",
+    async (request) => {
+      const userId = requireUuid(request.params.userId, "userId");
+      const body = parseGroupSubjectRequest(request.body);
+      return manager.updateGroupSubject(userId, body);
+    },
+  );
+
+  app.post<{ Params: SessionParams }>(
+    "/sessions/:userId/groups/description",
+    async (request) => {
+      const userId = requireUuid(request.params.userId, "userId");
+      const body = parseGroupDescriptionRequest(request.body);
+      return manager.updateGroupDescription(userId, body);
+    },
+  );
+
+  app.post<{ Params: SessionParams }>(
+    "/sessions/:userId/groups/participants",
+    async (request) => {
+      const userId = requireUuid(request.params.userId, "userId");
+      const body = parseGroupParticipantsRequest(request.body);
+      return manager.updateGroupParticipants(userId, body);
+    },
+  );
+
+  app.post<{ Params: SessionParams }>(
+    "/sessions/:userId/groups/settings",
+    async (request) => {
+      const userId = requireUuid(request.params.userId, "userId");
+      const body = parseGroupSettingsRequest(request.body);
+      return manager.updateGroupSettings(userId, body);
+    },
+  );
+
+  app.post<{ Params: SessionParams }>(
+    "/sessions/:userId/groups/leave",
+    async (request, reply) => {
+      const userId = requireUuid(request.params.userId, "userId");
+      const body = parseGroupLeaveRequest(request.body);
+      await manager.leaveGroup(userId, body);
       await reply.send({ status: "ok" });
     },
   );
@@ -583,6 +645,99 @@ function parseMuteRequest(body: unknown): MuteRequest {
     muted,
     ...(seconds === undefined ? {} : { seconds }),
   };
+}
+
+/* ------------------------------------------------------------------------- */
+/* Group administration                                                      */
+/* ------------------------------------------------------------------------- */
+
+const GROUP_ACTIONS: readonly GroupParticipantAction[] = [
+  "add",
+  "remove",
+  "promote",
+  "demote",
+];
+
+function parseGroupSubjectRequest(body: unknown): GroupSubjectRequest {
+  const record = requireRecord(body);
+  return {
+    group_id: requireString(record, "group_id", 256),
+    subject: requireString(record, "subject", 512).trim(),
+  };
+}
+
+function parseGroupDescriptionRequest(body: unknown): GroupDescriptionRequest {
+  const record = requireRecord(body);
+  const description = record["description"];
+  // Empty is a real value here: it clears the description.
+  if (typeof description !== "string" || description.length > 2_048) {
+    throw new BadRequestError("description must be a string of at most 2048 characters");
+  }
+  return {
+    group_id: requireString(record, "group_id", 256),
+    description,
+  };
+}
+
+function parseGroupParticipantsRequest(body: unknown): GroupParticipantsRequest {
+  const record = requireRecord(body);
+  const rawAction = requireString(record, "action", 32);
+  if (!GROUP_ACTIONS.includes(rawAction as GroupParticipantAction)) {
+    throw new BadRequestError(
+      `action must be one of: ${GROUP_ACTIONS.join(", ")}`,
+    );
+  }
+  const participants = optionalStringArray(record, "participants", 100, 256);
+  if (participants.length === 0) {
+    throw new BadRequestError("participants must not be empty");
+  }
+  return {
+    group_id: requireString(record, "group_id", 256),
+    participants,
+    action: rawAction as GroupParticipantAction,
+  };
+}
+
+function parseGroupSettingsRequest(body: unknown): GroupSettingsRequest {
+  const record = requireRecord(body);
+  const request: GroupSettingsRequest = {
+    group_id: requireString(record, "group_id", 256),
+  };
+  const announcement = groupSetting(record, "announcement");
+  const locked = groupSetting(record, "locked");
+  const approvalRequired = groupSetting(record, "approval_required");
+  if (
+    announcement === undefined &&
+    locked === undefined &&
+    approvalRequired === undefined
+  ) {
+    throw new BadRequestError(
+      "at least one of announcement, locked or approval_required is required",
+    );
+  }
+  if (announcement !== undefined) request.announcement = announcement;
+  if (locked !== undefined) request.locked = locked;
+  if (approvalRequired !== undefined) {
+    request.approval_required = approvalRequired;
+  }
+  return request;
+}
+
+function groupSetting(
+  record: Record<string, unknown>,
+  field: string,
+): boolean | undefined {
+  const value = record[field];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "boolean") {
+    throw new BadRequestError(`${field} must be a boolean`);
+  }
+  return value;
+}
+
+function parseGroupLeaveRequest(body: unknown): GroupLeaveRequest {
+  const record = requireRecord(body);
+  return { group_id: requireString(record, "group_id", 256) };
 }
 
 /* ------------------------------------------------------------------------- */

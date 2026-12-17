@@ -126,6 +126,17 @@ export interface PollTotal {
   count: number;
 }
 
+/**
+ * One person's visible ballot on a native poll. Only non-anonymous polls carry
+ * these; `name` is resolved by the server and may be missing for a voter the
+ * chat knows nothing about.
+ */
+export interface PollVoter {
+  id: string;
+  name?: string | null;
+  options: string[];
+}
+
 export interface Poll {
   id: string;
   question: string;
@@ -145,6 +156,11 @@ export interface Poll {
    */
   counts_partial?: boolean;
   votes: PollVote[];
+  /**
+   * Who voted for what on a native, non-anonymous poll, as far as the bridge
+   * could see. Empty on anonymous polls: WhatsApp never sends those names.
+   */
+  voters?: PollVoter[];
   totals: PollTotal[];
 }
 
@@ -168,6 +184,21 @@ export type BetaChat = Omit<Chat, "source"> & {
   native_polls?: boolean;
 };
 
+/** One person who read an outgoing group message. */
+export interface MessageRead {
+  /** Network id of the reader (`...@s.whatsapp.net` or `...@lid`). */
+  remote_id: string;
+  /** A resolved display name; the client never shows the raw id.
+   *  Absent when neither a name nor a phone fallback was known. */
+  name?: string | null;
+  read_at: string;
+}
+
+/** A reader delivered by the live receipt socket, tied to its message. */
+export interface MessageReadNotice extends MessageRead {
+  message_id: string;
+}
+
 /**
  * A message plus polls/threads/source context. All additions are optional.
  * `source` is overridden because the server may label legacy chats `local`.
@@ -182,6 +213,9 @@ export type BetaMessage = Omit<Message, "source"> & {
   /** Disappearing-message / ephemeral metadata, when the source exposes it. */
   ephemeral?: boolean;
   expires_at?: string | null;
+  /** Readers of an outgoing group message, newest last. Empty/absent
+   *  when WhatsApp sends no identities (1:1 chats, hidden receipts). */
+  reads?: MessageRead[];
 };
 
 export type BetaMessageCreate = MessageCreate & {

@@ -43,6 +43,12 @@ const fullIcon = path.join(assets, "icon.png");
 const foreground = path.join(assets, "android-icon-foreground.png");
 const monochrome = path.join(assets, "android-icon-monochrome.png");
 const splashMark = path.join(assets, "splash-icon.png");
+const splashMarkDark = path.join(assets, "splash-icon-dark.png");
+
+/** The app's neutral ground: never the brand field, so the splash cannot
+ * fight a palette chosen in Settings. */
+const NEUTRAL_DARK = "#141312";
+const NEUTRAL_LIGHT = "#F1F1F1";
 
 const webp = { lossless: true };
 
@@ -150,8 +156,8 @@ async function roundIcon(size) {
 }
 
 /** Transparent splash canvas with the mark centred, like Expo's own output. */
-async function splash(size) {
-  const mark = await sharp(splashMark)
+async function splash(size, source = splashMark) {
+  const mark = await sharp(source)
     .resize(Math.round(size * 0.6), Math.round(size * 0.6), { fit: "inside" })
     .png()
     .toBuffer();
@@ -200,8 +206,10 @@ for (const [density, factor, adaptiveSize] of DENSITIES) {
   const legacy = Math.round(48 * factor);
   const mipmap = path.join(res, `mipmap-${density}`);
   const drawable = path.join(res, `drawable-${density}`);
+  const nightDrawable = path.join(res, `drawable-night-${density}`);
   fs.mkdirSync(mipmap, { recursive: true });
   fs.mkdirSync(drawable, { recursive: true });
+  fs.mkdirSync(nightDrawable, { recursive: true });
 
   await sharp(fullIcon).resize(legacy, legacy).webp(webp).toFile(path.join(mipmap, "ic_launcher.webp"));
   fs.writeFileSync(path.join(mipmap, "ic_launcher_round.webp"), await roundIcon(legacy));
@@ -216,6 +224,12 @@ for (const [density, factor, adaptiveSize] of DENSITIES) {
   fs.writeFileSync(
     path.join(drawable, "splashscreen_logo.png"),
     await splash(Math.round(288 * factor)),
+  );
+  // Same mark, opposite ink: the light splash is dark glasses on paper and
+  // the dark one is cream glasses on the neutral ground.
+  fs.writeFileSync(
+    path.join(nightDrawable, "splashscreen_logo.png"),
+    await splash(Math.round(288 * factor), splashMarkDark),
   );
 
   for (const [name, source] of Object.entries(variantSources)) {
@@ -240,14 +254,15 @@ for (const [density, factor, adaptiveSize] of DENSITIES) {
   console.log(`${density}: launcher ${legacy}px, adaptive ${adaptiveSize}px, splash ${Math.round(288 * factor)}px`);
 }
 
-// The dark brand field replaces the old light template colours, and each
-// alternate icon gets its own field colour for the adaptive XML above.
+// The neutral ground replaces the brand field, and each alternate icon gets
+// its own field colour for the adaptive XML above. The splash keeps a paper
+// value for the light theme and the neutral ground for the dark one.
 const colorsPath = path.join(res, "values/colors.xml");
 let colors = fs.readFileSync(colorsPath, "utf8");
 colors = colors
-  .replace(/(<color name="iconBackground">)[^<]*(<\/color>)/, "$1#131F1A$2")
-  .replace(/(<color name="splashscreen_background">)[^<]*(<\/color>)/, "$1#131F1A$2")
-  .replace(/(<color name="activityBackground">)[^<]*(<\/color>)/, "$1#131F1A$2");
+  .replace(/(<color name="iconBackground">)[^<]*(<\/color>)/, `$1${NEUTRAL_DARK}$2`)
+  .replace(/(<color name="splashscreen_background">)[^<]*(<\/color>)/, `$1${NEUTRAL_LIGHT}$2`)
+  .replace(/(<color name="activityBackground">)[^<]*(<\/color>)/, `$1${NEUTRAL_DARK}$2`);
 for (const variant of Object.values(VARIANTS)) {
   if (colors.includes(`name="${variant.colorName}"`)) {
     colors = colors.replace(
@@ -262,4 +277,24 @@ for (const variant of Object.values(VARIANTS)) {
   }
 }
 fs.writeFileSync(colorsPath, colors);
-console.log("colors.xml: dark icon and splash backgrounds, alternate icon fields");
+
+// expo-splash-screen writes the night colour during prebuild; keep it in step
+// when the script is re-run over an existing android/ tree.
+const nightColorsPath = path.join(res, "values-night/colors.xml");
+if (fs.existsSync(nightColorsPath)) {
+  let night = fs.readFileSync(nightColorsPath, "utf8");
+  if (night.includes('name="splashscreen_background"')) {
+    night = night.replace(
+      /(<color name="splashscreen_background">)[^<]*(<\/color>)/,
+      `$1${NEUTRAL_DARK}$2`,
+    );
+  } else if (night.includes("</resources>")) {
+    night = night.replace(
+      "</resources>",
+      `  <color name="splashscreen_background">${NEUTRAL_DARK}</color>\n</resources>`,
+    );
+  }
+  fs.writeFileSync(nightColorsPath, night);
+}
+
+console.log("colors.xml: neutral icon and splash backgrounds, alternate icon fields");

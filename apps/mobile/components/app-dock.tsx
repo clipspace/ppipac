@@ -11,7 +11,6 @@ import {
   View,
   type LayoutChangeEvent,
 } from "react-native";
-import { Image } from "expo-image";
 import { usePathname, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, {
@@ -26,6 +25,7 @@ import Animated, {
 
 import { AppText } from "@/components/ui/app-text";
 import { Icon, type IconName } from "@/components/ui/icons";
+import { ClipPalAvatar } from "./clip-pal-avatar";
 import {
   dockIndicatorGeometry,
   dockItemForRoute,
@@ -60,9 +60,6 @@ const ACTIVE_ICON_SCALE = 0.08;
 
 /** How much the icon gives under a finger. */
 const PRESS_ICON_SCALE = 0.05;
-
-// Bundled at build time, so the dock icon needs no network or auth.
-const CLIP_PAL_AVATAR = require("../assets/clip-pal.png");
 
 const ORDER: readonly DockItemId[] = [
   "messages",
@@ -367,15 +364,9 @@ function DockItem({
             {icon ? (
               <Icon name={icon} size={20} color={ink} />
             ) : (
-              <Image
-                source={CLIP_PAL_AVATAR}
-                style={[
-                  styles.clipPalIcon,
-                  selected ? null : styles.clipPalIconIdle,
-                ]}
-                contentFit="cover"
-                accessibilityIgnoresInvertColors
-              />
+              <View style={selected ? null : styles.clipPalIconIdle}>
+                <ClipPalAvatar size={ICON_SLOT} />
+              </View>
             )}
           </Animated.View>
           {badge ? (
@@ -451,9 +442,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  // A circle, sitting in the same slot as the 20 dp icons.
-  clipPalIcon: { width: 22, height: 22, borderRadius: 11 },
-  // Inactive items use muted ink; the picture dims instead of tinting.
+  // Inactive items use muted ink; the disc dims instead of tinting.
   clipPalIconIdle: { opacity: 0.7 },
   label: { fontSize: 10, lineHeight: 13 },
   badge: {

@@ -7,7 +7,7 @@
  * cannot accidentally offer an action a source does not advertise.
  */
 
-import type { Chat, Message, Reaction } from "@ppipac/contracts";
+import type { Chat, ChatParticipant, Message, Reaction } from "@ppipac/contracts";
 
 import { normalizeCaptchaChallenge } from "./captcha";
 import type {
@@ -27,6 +27,7 @@ import type {
   PollOption,
   PollTotal,
   PollVote,
+  PollVoter,
   Source,
   SourceInfo,
   SourceMeta,
@@ -1006,6 +1007,37 @@ function normalizeVotes(input: unknown): PollVote[] {
   });
 }
 
+function normalizeVoters(input: unknown, options: PollOption[]): PollVoter[] {
+  if (!Array.isArray(input)) return [];
+  const valid = new Set(options.map((option) => option.id));
+  return input.flatMap((voter) => {
+    if (!voter || typeof voter !== "object") return [];
+    const record = voter as Record<string, unknown>;
+    const id =
+      stringOrNull(record.id) ??
+      stringOrNull(record.voter_id) ??
+      stringOrNull(record.voterId);
+    if (!id) return [];
+    const selected = Array.isArray(record.options)
+      ? record.options.filter(
+          (option): option is string =>
+            typeof option === "string" && valid.has(option),
+        )
+      : [];
+    return [
+      {
+        id,
+        name:
+          stringOrNull(record.name) ??
+          stringOrNull(record.voter_name) ??
+          stringOrNull(record.voterName) ??
+          undefined,
+        options: selected,
+      },
+    ];
+  });
+}
+
 function normalizeTotals(input: unknown, options: PollOption[]): PollTotal[] {
   if (Array.isArray(input)) {
     const totals = input.flatMap((entry) => {
@@ -1044,6 +1076,7 @@ export function normalizePoll(input: unknown): Poll | null {
     native: Boolean(record.native),
     counts_partial: record.counts_partial === true,
     votes,
+    voters: normalizeVoters(record.voters, options),
     totals: normalizeTotals(record.totals, options),
   };
 }
@@ -1304,14 +1337,27 @@ export function pollVoteCount(poll: Poll): number {
 /**
  * Fold a `poll_update` into the poll on screen.
  *
- * The network's update is anonymous: it reports every option's total but never
- * this instance's own ballot. Replacing the poll outright would erase "your
- * vote"; recomputing the tally from the ballot would erase everyone else's. So
- * the incoming body wins and the local ballot is kept.
+ * The network's update reports every option's total and, on a poll that shows
+ * voters, who selected what. It never carries this instance's own ballot:
+ * replacing the poll outright would erase "your vote"; recomputing the tally
+ * from the ballot would erase everyone else's. So the incoming body wins and
+ * the local ballot is kept.
  */
 export function mergePollUpdate(current: Poll, incoming: Poll): Poll {
   if (!current.native || !incoming.native) return incoming;
-  return { ...incoming, votes: current.votes };
+  // An update from a bridge that does not report identities must not wipe the
+  // voters already on screen; a poll that hides them always keeps none.
+  const incomingVoters = incoming.voters ?? [];
+  const keepVoters =
+    !incoming.anonymous &&
+    incomingVoters.length === 0 &&
+    (current.voters?.length ?? 0) > 0 &&
+    incoming.totals.some((total) => total.count > 0);
+  return {
+    ...incoming,
+    votes: current.votes,
+    voters: keepVoters ? (current.voters ?? []) : incomingVoters,
+  };
 }
 
 export function pollPercent(count: number, total: number): number {
@@ -1432,9 +1478,32 @@ export function applyPollVote(
   return { ...poll, votes, totals: pollTotals({ ...poll, votes }) };
 }
 
-export function votersForOption(poll: Poll, optionId: string): PollVote[] {
+/**
+ * The people a poll shows as having picked one option.
+ *
+ * A native poll now carries `voters` (only when WhatsApp does not hide them);
+ * a local poll, or a server that predates the field, keeps identities on
+ * `votes` instead. An anonymous poll always answers with nobody: the counts
+ * stay, the names do not.
+ */
+export function votersForOption(poll: Poll, optionId: string): PollVoter[] {
   if (poll.anonymous) return [];
-  return poll.votes.filter((vote) => vote.option_id === optionId && vote.voter_name);
+  const voters = poll.voters ?? [];
+  if (voters.length > 0) {
+    return voters.filter((voter) => voter.options.includes(optionId));
+  }
+  const fromVotes = new Map<string, PollVoter>();
+  for (const vote of poll.votes) {
+    if (vote.option_id !== optionId || !vote.voter_name) continue;
+    const entry = fromVotes.get(vote.voter_id) ?? {
+      id: vote.voter_id,
+      name: vote.voter_name,
+      options: [],
+    };
+    entry.options.push(optionId);
+    fromVotes.set(vote.voter_id, entry);
+  }
+  return [...fromVotes.values()];
 }
 
 export function pollExpiryLabel(poll: Poll, now = Date.now()): string {
@@ -1611,6 +1680,119 @@ export function messageSource(
   const value = (message as BetaMessage | null | undefined)?.source;
   if (value) return normalizeSource(value);
   return chat?.source ?? "local";
+}
+
+/* -------------------------------------------------------------------------- */
+/* Group administration                                                       */
+/* -------------------------------------------------------------------------- */
+
+/** What a group admin may do to one member from the member list. */
+export type GroupMemberAction = "promote" | "demote" | "remove";
+
+/** The membership change sent to the server. `add` joins someone new. */
+export type GroupParticipantAction = "add" | GroupMemberAction;
+
+/** The group state the server returns for an admin of the group. */
+export interface ChatGroupState {
+  remote_id: string;
+  subject: string | null;
+  description: string | null;
+  announce: boolean;
+  locked: boolean;
+  approval_required: boolean;
+  participants: ChatParticipant[];
+  /**
+   * The server's own verdict on the caller's role. The sheet trusts the stored
+   * participant row first; this covers a row that predates the admin column.
+   */
+  viewer_admin?: ChatParticipant["admin"];
+}
+
+/** Only these booleans are ever sent; absent keys are left as they are. */
+export interface ChatGroupSettingsPatch {
+  announcement?: boolean;
+  locked?: boolean;
+  approval_required?: boolean;
+}
+
+function digitsOnly(raw: string): string {
+  return raw.replace(/\D/g, "");
+}
+
+/**
+ * Network ids the signed-in account can appear as inside a group.
+ *
+ * The bridge stores members by JID; the account is known by its phone number,
+ * so both spellings are candidates. An empty list means "cannot tell", and the
+ * caller must not offer admin actions on a guess.
+ */
+export function groupSelfIds(
+  phoneNumber: string | null | undefined,
+): string[] {
+  const digits = digitsOnly(phoneNumber ?? "");
+  if (digits.length === 0) return [];
+  return [`${digits}@s.whatsapp.net`, digits];
+}
+
+function participantMatchesSelf(
+  participant: ChatParticipant,
+  selfIds: string[],
+): boolean {
+  const idDigits = digitsOnly(participant.id.split("@")[0] ?? "");
+  const phoneDigits = participant.phone_number
+    ? digitsOnly(participant.phone_number)
+    : null;
+  return selfIds.some((candidate) => {
+    if (candidate === participant.id) return true;
+    if (candidate === idDigits) return true;
+    return phoneDigits !== null && candidate === phoneDigits;
+  });
+}
+
+/** The stored role of the signed-in account, or null for an ordinary member. */
+export function groupAdminRole(
+  participants: ChatParticipant[],
+  selfIds: string[],
+): ChatParticipant["admin"] {
+  if (selfIds.length === 0) return null;
+  const self = participants.find((participant) =>
+    participantMatchesSelf(participant, selfIds),
+  );
+  return self?.admin ?? null;
+}
+
+export function isGroupAdminRole(role: ChatParticipant["admin"]): boolean {
+  return role === "admin" || role === "superadmin";
+}
+
+/**
+ * The menu offered on one member row. The owner (superadmin) is never acted on
+ * from here: only the owner can demote themselves, and the app cannot prove
+ * that the viewer is the owner. Acting on yourself is refused too.
+ */
+export function groupMemberActions(input: {
+  participant: ChatParticipant;
+  selfIds: string[];
+  selfRole: ChatParticipant["admin"];
+}): GroupMemberAction[] {
+  const { participant, selfIds, selfRole } = input;
+  if (!isGroupAdminRole(selfRole)) return [];
+  if (participantMatchesSelf(participant, selfIds)) return [];
+  if (participant.admin === "superadmin") return [];
+  return participant.admin === "admin"
+    ? ["demote", "remove"]
+    : ["promote", "remove"];
+}
+
+export function groupMemberActionLabel(action: GroupMemberAction): string {
+  switch (action) {
+    case "promote":
+      return "Make admin";
+    case "demote":
+      return "Remove admin";
+    case "remove":
+      return "Remove from group";
+  }
 }
 
 /* -------------------------------------------------------------------------- */

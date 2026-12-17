@@ -14,6 +14,7 @@ import type {
   GroupParticipantData,
   ReactionEventData,
   ReceiptEventData,
+  ReceiptReaderData,
   ReceiptStatus,
 } from "../types.js";
 import {
@@ -138,13 +139,89 @@ export function receiptEvent(
   messageIds: readonly string[],
   status: ReceiptStatus,
   timestamp: string,
+  readers: readonly ReceiptReaderData[] = [],
 ): ReceiptEventData {
   return {
     chat_remote_id: chatId,
     message_remote_ids: [...messageIds],
     status,
     timestamp,
+    readers: [...readers],
   };
+}
+
+/** One receipt Baileys reported, already resolved to the canonical ids. */
+export interface ReceiptEntry {
+  chatId: string;
+  messageId: string;
+  status: ReceiptStatus;
+  timestampMs: number;
+  /** Participant who read it; absent when the ack carries no reader. */
+  readerId?: string;
+}
+
+/**
+ * Fold Baileys receipts into wire events.
+ *
+ * Aggregate behaviour is unchanged: ids with the same chat and status share
+ * one event and the newest timestamp wins. On top of that each reader is kept
+ * per message, deduped by `(message, reader)` and forward-only on time, so a
+ * replayed receipt cannot move a read earlier. A reader is attached to the
+ * message it actually read, not to every id in the aggregate event.
+ */
+export function receiptEvents(
+  entries: readonly ReceiptEntry[],
+): ReceiptEventData[] {
+  const groups = new Map<
+    string,
+    {
+      chatId: string;
+      status: ReceiptStatus;
+      ids: Set<string>;
+      timestampMs: number;
+      readers: Map<string, ReceiptReaderData & { timestampMs: number }>;
+    }
+  >();
+
+  for (const entry of entries) {
+    if (entry.chatId === "" || entry.messageId === "") continue;
+    const key = `${entry.chatId}|${entry.status}`;
+    let group = groups.get(key);
+    if (group === undefined) {
+      group = {
+        chatId: entry.chatId,
+        status: entry.status,
+        ids: new Set(),
+        timestampMs: entry.timestampMs,
+        readers: new Map(),
+      };
+      groups.set(key, group);
+    }
+    group.ids.add(entry.messageId);
+    group.timestampMs = Math.max(group.timestampMs, entry.timestampMs);
+
+    if (entry.readerId === undefined || entry.readerId === "") continue;
+    const readerKey = `${entry.messageId}|${entry.readerId}`;
+    const existing = group.readers.get(readerKey);
+    if (existing === undefined || existing.timestampMs < entry.timestampMs) {
+      group.readers.set(readerKey, {
+        message_remote_id: entry.messageId,
+        user_remote_id: entry.readerId,
+        timestamp: new Date(entry.timestampMs).toISOString(),
+        timestampMs: entry.timestampMs,
+      });
+    }
+  }
+
+  return [...groups.values()].map((group) =>
+    receiptEvent(
+      group.chatId,
+      [...group.ids],
+      group.status,
+      new Date(group.timestampMs).toISOString(),
+      [...group.readers.values()].map(({ timestampMs: _timestampMs, ...reader }) => reader),
+    ),
+  );
 }
 
 export function groupParticipant(
@@ -186,6 +263,9 @@ export function groupEvent(
     ...(group.owner !== undefined ? { owner_remote_id: group.owner } : {}),
     ...(group.announce !== undefined ? { announce: group.announce } : {}),
     ...(group.restrict !== undefined ? { restrict: group.restrict } : {}),
+    ...(group.joinApprovalMode !== undefined
+      ? { approval_required: group.joinApprovalMode }
+      : {}),
     ...(group.isCommunity !== undefined
       ? { is_community: group.isCommunity }
       : {}),

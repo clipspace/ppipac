@@ -3,12 +3,12 @@ import { describe, expect, it } from "vitest";
 import { chatAvatarKind } from "./clip-pal-avatar";
 
 describe("chatAvatarKind", () => {
-  it("uses clip pal's picture for the local direct room", () => {
+  it("uses the paperclip for the local direct room", () => {
     expect(
       chatAvatarKind({ title: "clip pal", source: "local", kind: "direct" }),
-    ).toBe("clipPal");
+    ).toBe("paperclip");
     expect(chatAvatarKind({ title: " CLIP PAL ", source: "local" })).toBe(
-      "clipPal",
+      "paperclip",
     );
   });
 

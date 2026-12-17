@@ -404,6 +404,18 @@ pub struct Reaction {
     pub timestamp: String,
 }
 
+/// One person who read an outgoing message, with the name the chat knows for
+/// them. `name` is `None` when even the phone fallback failed; clients show a
+/// neutral label rather than the raw network id (which may be a LID).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageRead {
+    /// Network id of the reader (`...@s.whatsapp.net` or `...@lid`).
+    pub remote_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub read_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub id: Uuid,
@@ -439,6 +451,10 @@ pub struct Message {
     pub reply_to: Option<Uuid>,
     pub reactions: Vec<Reaction>,
     pub status: DeliveryStatus,
+    /// Readers of an outgoing group message. Empty for incoming messages,
+    /// 1:1 chats and servers that never saw reader identities.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<MessageRead>,
     pub raw_metadata: Option<Value>,
     /// Poll state when `kind == poll`; `None` for every other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1049,6 +1065,21 @@ pub struct PollTotal {
     pub count: u32,
 }
 
+/// One person's visible ballot on a native poll.
+///
+/// Only non-anonymous polls carry these. `id` is the network id (a WhatsApp
+/// JID); `name` is resolved from participants, contacts or earlier messages
+/// when the update is merged, and `options` are the stable option ids they
+/// selected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollVoter {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub options: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Poll {
     pub id: Uuid,
@@ -1068,6 +1099,11 @@ pub struct Poll {
     #[serde(default, skip_serializing_if = "is_false")]
     pub counts_partial: bool,
     pub votes: Vec<PollVote>,
+    /// Native, non-anonymous polls only: who voted for what, as far as this
+    /// instance could see. Anonymous polls never carry identities, so this
+    /// stays empty and `totals` is the only tally.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub voters: Vec<PollVoter>,
     pub totals: Vec<PollTotal>,
 }
 
@@ -1388,6 +1424,7 @@ mod tests {
             reply_to: None,
             reactions: Vec::new(),
             status: DeliveryStatus::Delivered,
+            reads: Vec::new(),
             raw_metadata: None,
             poll: None,
             thread_id: None,
@@ -1473,6 +1510,7 @@ mod tests {
                     at: now(),
                 },
             ],
+            voters: Vec::new(),
             totals: Vec::new(),
         };
         poll.recompute_totals();
@@ -1510,6 +1548,7 @@ mod tests {
                 voter_name: None,
                 at: now(),
             }],
+            voters: Vec::new(),
             totals: vec![
                 PollTotal {
                     option_id: "a".to_owned(),

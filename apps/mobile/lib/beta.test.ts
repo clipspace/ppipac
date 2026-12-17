@@ -255,6 +255,47 @@ describe("normalisation", () => {
     ]);
   });
 
+  it("parses who voted for what and hides it on an anonymous poll", () => {
+    const parsed = normalizePoll({
+      id: "p1",
+      question: "Pick",
+      options: [{ id: "a", text: "One" }, { id: "b", text: "Two" }],
+      native: true,
+      anonymous: false,
+      voters: [
+        { id: "u1@s.whatsapp.net", name: "Ada", options: ["a", "gone"] },
+        { id: "u2@s.whatsapp.net", options: ["b"] },
+      ],
+      totals: [{ option_id: "a", count: 1 }, { option_id: "b", count: 1 }],
+    });
+    expect(parsed?.voters).toEqual([
+      { id: "u1@s.whatsapp.net", name: "Ada", options: ["a"] },
+      { id: "u2@s.whatsapp.net", name: undefined, options: ["b"] },
+    ]);
+    expect(votersForOption(parsed!, "a").map((voter) => voter.name)).toEqual(["Ada"]);
+    // The same payload with hidden voters yields counts but no names.
+    const anonymous = { ...parsed!, anonymous: true };
+    expect(votersForOption(anonymous, "a")).toEqual([]);
+  });
+
+  it("keeps voters on screen when an update reports none", () => {
+    const current = poll({
+      native: true,
+      voters: [{ id: "u1", name: "Ada", options: ["a"] }],
+      totals: [{ option_id: "a", count: 1 }],
+    });
+    const incoming = poll({
+      native: true,
+      voters: [],
+      totals: [{ option_id: "a", count: 1 }],
+    });
+    expect(mergePollUpdate(current, incoming).voters).toEqual(current.voters);
+    // A poll that hides voters never keeps names.
+    expect(
+      mergePollUpdate(current, { ...incoming, anonymous: true }).voters,
+    ).toEqual([]);
+  });
+
   it("falls back to the source when a chat has no source", () => {
     expect(normalizeChat({ id: "c1", title: "Old" })?.source).toBe("local");
   });

@@ -3,7 +3,6 @@ import {
   AccessibilityInfo,
   ActivityIndicator,
   AppState,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   Share,
@@ -42,6 +41,7 @@ import { MessageActionsSheet } from "@/components/message-actions-sheet";
 import { AlbumRow, MessageRow } from "@/components/message-row";
 import { PollComposer } from "@/components/poll-composer";
 import { ScheduleSheet } from "@/components/schedule-sheet";
+import { SeenBySheet } from "@/components/seen-by-sheet";
 import { ThreadSheet } from "@/components/thread-sheet";
 import { OfflineBanner } from "@/components/offline-banner";
 import { TypingDots } from "@/components/typing-indicator";
@@ -108,6 +108,7 @@ import { offlineCopy, isOfflineNotice } from "@/lib/offline";
 import { rollbackPollVote } from "@/lib/poll-error";
 import { useRealtime, useTyping, removeCachedMessage } from "@/lib/realtime";
 import { updateChat } from "@/lib/sync";
+import { chatKeyboardPadding } from "@/lib/keyboard-inset";
 import { useKeyboardCoveredInset } from "@/lib/use-keyboard";
 import { bubbleTokens, appearanceMode, colors, fonts, scheme, variant } from "@/lib/theme";
 import { modeChromeOverrides } from "@/lib/variant-style";
@@ -255,14 +256,6 @@ const itemType = (item: ConversationItem) => item.kind;
 /** Shared empty member list: `?? []` would hand the composer a new array each render. */
 const NO_PARTICIPANTS: ChatParticipant[] = [];
 
-/**
- * `KeyboardAvoidingView` with an animated padding: the IME inset arrives as a
- * plain number from a listener, and the chat column should ease into it
- * instead of snapping when the keyboard appears.
- */
-const AnimatedKeyboardAvoidingView =
-  Animated.createAnimatedComponent(KeyboardAvoidingView);
-
 export default function ConversationScreen() {
   const { id, message: jumpId } = useLocalSearchParams<{
     id: string;
@@ -308,20 +301,25 @@ export default function ConversationScreen() {
   const insets = useSafeAreaInsets();
   const keyboardInset = useKeyboardCoveredInset(insets.bottom);
   /**
-   * The IME inset is a plain number from a listener, so the chat column's
-   * padding is animated here instead of snapping on `keyboardDidShow`. Android
-   * edge-to-edge no longer resizes the window, so this screen is the single
-   * owner of the inset; iOS stays at 0 because `KeyboardAvoidingView` owns the
-   * keyboard there.
+   * The chat column owns the keyboard offset exactly once: an animated bottom
+   * padding, computed by `chatKeyboardPadding`. There is deliberately no
+   * `KeyboardAvoidingView` around the stage — pairing the two applied the IME
+   * height twice and left a hole between the composer and the keys.
    */
-  const androidKeyboardInset = Platform.OS === "android" ? keyboardInset : 0;
+  const keyboardPadding = chatKeyboardPadding({
+    coveredHeight: keyboardInset,
+    bottomInset: insets.bottom,
+    // `Screen edges={["top"]}`: the column reaches the bottom of the screen, so
+    // the covered height already includes the system bar band.
+    containerExcludesBottomInset: false,
+  });
   const keyboardPad = useAnimatedStyle(
     () => ({
       paddingBottom: reducedMotion
-        ? androidKeyboardInset
-        : withTiming(androidKeyboardInset, { duration: motion.duration.base }),
+        ? keyboardPadding
+        : withTiming(keyboardPadding, { duration: motion.duration.base }),
     }),
-    [androidKeyboardInset, reducedMotion],
+    [keyboardPadding, reducedMotion],
   );
   /**
    * Height of the composer dock (`onLayout`), the single owner of the gap
@@ -379,6 +377,7 @@ export default function ConversationScreen() {
   const [actionMessage, setActionMessage] = useState<BetaMessage | null>(null);
   /** The group sender whose profile sheet is open, if any. */
   const [profileSender, setProfileSender] = useState<BetaMessage | null>(null);
+  const [seenByMessage, setSeenByMessage] = useState<BetaMessage | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [pollOpen, setPollOpen] = useState(false);
   const [pollBusyId, setPollBusyId] = useState<string | null>(null);
@@ -1579,6 +1578,7 @@ export default function ConversationScreen() {
           pollBusy={pollBusyId === item.message.id}
           onReply={setReplyTo}
           onActions={setActionMessage}
+          onOpenSeenBy={setSeenByMessage}
           onSenderPress={setProfileSender}
           onRetry={retry}
           onViewed={markViewed}
@@ -1932,11 +1932,7 @@ export default function ConversationScreen() {
         </View>
       ) : null}
 
-      <AnimatedKeyboardAvoidingView
-        style={[styles.flex, keyboardPad]}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-        keyboardVerticalOffset={0}
-      >
+      <Animated.View style={[styles.flex, keyboardPad]}>
         {/*
          * One stage for the list and the dock. The stage is what the keyboard
          * inset shrinks; the dock is placed in the stage's own box rather than
@@ -2041,7 +2037,7 @@ export default function ConversationScreen() {
             />
           </View>
         </View>
-      </AnimatedKeyboardAvoidingView>
+      </Animated.View>
 
       <DetailsSheet
         open={detailsOpen}
@@ -2054,6 +2050,10 @@ export default function ConversationScreen() {
         }}
         onMarkRead={sendRead}
         onExport={() => void exportConversation()}
+      />
+      <SeenBySheet
+        message={seenByMessage}
+        onClose={() => setSeenByMessage(null)}
       />
       <ContactProfileSheet
         chatId={chatId}

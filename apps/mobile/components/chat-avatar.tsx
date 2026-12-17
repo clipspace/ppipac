@@ -13,12 +13,10 @@ import { colors, fonts } from "@/lib/theme";
 import type { BetaChat, ChatRow } from "@/lib/types";
 import { AppText } from "./ui/app-text";
 import { useAvatarViewer, type AvatarRect, type ViewHandle } from "./avatar-viewer";
+import { ClipPalAvatar } from "./clip-pal-avatar";
 
 // A source without profile-photo support would otherwise retry on every mount.
 const knownMissing = new Set<string>();
-
-// Bundled at build time, so clip pal's picture needs no network or auth.
-const CLIP_PAL_AVATAR = require("../assets/clip-pal.png");
 
 /**
  * A photo with coloured initials as the fallback. The server fetches the
@@ -32,7 +30,6 @@ function Avatar({
   title,
   size,
   enabled,
-  localImage,
   enlarge = false,
 }: {
   cacheKey: string;
@@ -41,8 +38,6 @@ function Avatar({
   title: string;
   size: number;
   enabled: boolean;
-  /** A bundled picture (clip pal) that overrides the remote photo. */
-  localImage?: number;
   enlarge?: boolean;
 }) {
   const viewer = useAvatarViewer();
@@ -59,11 +54,8 @@ function Avatar({
     setFailed(!enabled || knownMissing.has(cacheKey));
   }, [cacheKey, enabled]);
 
-  const hasLocalImage = localImage !== undefined;
-  const backgroundColor =
-    failed && !hasLocalImage ? colorForKey(colorKey) : colors.raised;
-  // A bundled asset has no full-screen uri to zoom into.
-  const canEnlarge = enlarge && !failed && !hasLocalImage && viewer !== null;
+  const backgroundColor = failed ? colorForKey(colorKey) : colors.raised;
+  const canEnlarge = enlarge && !failed && viewer !== null;
 
   /**
    * The circle measures itself here, where its geometry actually lives, so the
@@ -107,14 +99,7 @@ function Avatar({
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
     >
-      {hasLocalImage ? (
-        <Image
-          source={localImage}
-          style={{ width: size, height: size }}
-          contentFit="cover"
-          accessibilityIgnoresInvertColors
-        />
-      ) : failed ? (
+      {failed ? (
         <AppText
           style={[
             styles.initials,
@@ -177,8 +162,9 @@ export const ChatAvatar = memo(function ChatAvatar({
   const cachedChat = useCachedData<BetaChat>(queryKeys.chat(chatId));
   const rows = useCachedData<ChatRow[]>(queryKeys.chats);
   const chat = cachedChat ?? rows?.find((row) => row.chat.id === chatId)?.chat;
-  const localImage =
-    chatAvatarKind(chat) === "clipPal" ? CLIP_PAL_AVATAR : undefined;
+  if (chatAvatarKind(chat) === "paperclip") {
+    return <ClipPalAvatar size={size} />;
+  }
 
   return (
     <Avatar
@@ -188,7 +174,6 @@ export const ChatAvatar = memo(function ChatAvatar({
       title={title}
       size={size}
       enabled={enabled}
-      localImage={localImage}
       enlarge={enlarge}
     />
   );

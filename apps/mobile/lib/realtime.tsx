@@ -36,6 +36,7 @@ import {
   applyDeleted,
   applyMessageToChats,
   applyReceipt,
+  applyReceiptReaders,
   applyReceiptToChats,
   insertMessage,
   patchMessage,
@@ -50,6 +51,7 @@ import type {
   BetaMessage,
   BridgeAccount,
   ChatRow,
+  MessageReadNotice,
   PairingCode,
   PairingQr,
   Poll,
@@ -347,15 +349,23 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
             chat_id: string;
             message_ids: string[];
             status: "sent" | "delivered" | "read" | "failed";
+            reads?: MessageReadNotice[];
           } | null;
           if (!event?.chat_id || !Array.isArray(event.message_ids)) return;
           const cache = readMessagePages(
             queryClient.getQueryData(queryKeys.messages(event.chat_id)),
           );
           if (cache) {
+            const withStatus = applyReceipt(
+              cache,
+              event.message_ids,
+              event.status,
+            );
             queryClient.setQueryData(
               queryKeys.messages(event.chat_id),
-              applyReceipt(cache, event.message_ids, event.status),
+              Array.isArray(event.reads)
+                ? applyReceiptReaders(withStatus, event.reads)
+                : withStatus,
             );
           }
           // The inbox tick comes from the row, so patch its preview with the

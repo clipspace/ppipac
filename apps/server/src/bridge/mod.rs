@@ -268,6 +268,73 @@ struct MuteRequest<'a> {
     seconds: Option<u64>,
 }
 
+/// One member as the bridge reports it. Mirrors the `group` event payload, so
+/// the server stores route answers through the same code path as events.
+#[derive(Debug, Clone, Deserialize)]
+pub struct BridgeGroupParticipant {
+    pub remote_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub phone_number: Option<String>,
+    #[serde(default)]
+    pub admin: Option<String>,
+}
+
+/// Group metadata returned by every group admin route. Only the fields the
+/// bridge actually knows are present.
+#[derive(Debug, Clone, Deserialize)]
+pub struct BridgeGroupMetadata {
+    pub remote_id: String,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub announce: Option<bool>,
+    #[serde(default)]
+    pub restrict: Option<bool>,
+    #[serde(default)]
+    pub approval_required: Option<bool>,
+    #[serde(default)]
+    pub participants: Vec<BridgeGroupParticipant>,
+}
+
+#[derive(Debug, Serialize)]
+struct GroupSubjectRequest<'a> {
+    group_id: &'a str,
+    subject: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+struct GroupDescriptionRequest<'a> {
+    group_id: &'a str,
+    description: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+struct GroupParticipantsRequest<'a> {
+    group_id: &'a str,
+    participants: &'a [String],
+    action: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+struct GroupSettingsRequest<'a> {
+    group_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    announcement: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    locked: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approval_required: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+struct GroupLeaveRequest<'a> {
+    group_id: &'a str,
+}
+
 /// Shared-secret HTTP client. The bridge binds loopback only and expects
 /// `x-bridge-token` on every request.
 #[derive(Clone)]
@@ -474,6 +541,107 @@ impl BridgeClient {
                 muted,
                 seconds,
             },
+        )
+        .await
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Group administration (legacy WhatsApp session)                        */
+    /* --------------------------------------------------------------------- */
+
+    /// Current group metadata, used to show the settings and the member roles.
+    pub async fn group_metadata(
+        &self,
+        user_id: Uuid,
+        group_id: &str,
+    ) -> Result<BridgeGroupMetadata, BridgeError> {
+        let response = self
+            .http
+            .get(self.session_path(user_id, "groups/metadata"))
+            .query(&[("group_id", group_id)])
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(response_error(response).await);
+        }
+        response
+            .json::<BridgeGroupMetadata>()
+            .await
+            .map_err(BridgeError::Transport)
+    }
+
+    pub async fn update_group_subject(
+        &self,
+        user_id: Uuid,
+        group_id: &str,
+        subject: &str,
+    ) -> Result<BridgeGroupMetadata, BridgeError> {
+        self.post(
+            &self.session_path(user_id, "groups/subject"),
+            &GroupSubjectRequest { group_id, subject },
+        )
+        .await
+    }
+
+    pub async fn update_group_description(
+        &self,
+        user_id: Uuid,
+        group_id: &str,
+        description: &str,
+    ) -> Result<BridgeGroupMetadata, BridgeError> {
+        self.post(
+            &self.session_path(user_id, "groups/description"),
+            &GroupDescriptionRequest {
+                group_id,
+                description,
+            },
+        )
+        .await
+    }
+
+    /// `action` is one of `add`, `remove`, `promote`, `demote`.
+    pub async fn update_group_participants(
+        &self,
+        user_id: Uuid,
+        group_id: &str,
+        participants: &[String],
+        action: &str,
+    ) -> Result<BridgeGroupMetadata, BridgeError> {
+        self.post(
+            &self.session_path(user_id, "groups/participants"),
+            &GroupParticipantsRequest {
+                group_id,
+                participants,
+                action,
+            },
+        )
+        .await
+    }
+
+    pub async fn update_group_settings(
+        &self,
+        user_id: Uuid,
+        group_id: &str,
+        announcement: Option<bool>,
+        locked: Option<bool>,
+        approval_required: Option<bool>,
+    ) -> Result<BridgeGroupMetadata, BridgeError> {
+        self.post(
+            &self.session_path(user_id, "groups/settings"),
+            &GroupSettingsRequest {
+                group_id,
+                announcement,
+                locked,
+                approval_required,
+            },
+        )
+        .await
+    }
+
+    pub async fn leave_group(&self, user_id: Uuid, group_id: &str) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.session_path(user_id, "groups/leave"),
+            &GroupLeaveRequest { group_id },
         )
         .await
     }

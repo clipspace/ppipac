@@ -163,6 +163,49 @@ export interface MuteRequest {
   seconds?: number;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Group administration                                                      */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * What to do with the named participants. `add`/`remove` change membership;
+ * `promote`/`demote` change the admin role.
+ */
+export type GroupParticipantAction = "add" | "remove" | "promote" | "demote";
+
+/** Every group request names the group by its remote JID (`…@g.us`). */
+export interface GroupSubjectRequest {
+  group_id: string;
+  subject: string;
+}
+
+export interface GroupDescriptionRequest {
+  group_id: string;
+  description: string;
+}
+
+export interface GroupParticipantsRequest {
+  group_id: string;
+  participants: string[];
+  action: GroupParticipantAction;
+}
+
+/**
+ * Group settings an admin can flip. Only the fields present are touched, so a
+ * single toggle never resets the others. `approval_required` asks WhatsApp to
+ * approve new members before they join.
+ */
+export interface GroupSettingsRequest {
+  group_id: string;
+  announcement?: boolean;
+  locked?: boolean;
+  approval_required?: boolean;
+}
+
+export interface GroupLeaveRequest {
+  group_id: string;
+}
+
 export interface SendResult {
   remote_message_id: string;
   timestamp: string;
@@ -222,10 +265,26 @@ export interface PollTotal {
 }
 
 /**
+ * One person's ballot on a native poll, as far as this bridge could see it.
+ *
+ * Only non-anonymous polls carry these: when WhatsApp hides the voters
+ * (`hideParticipantName`) the bridge keeps aggregate totals and never
+ * attributes a ballot. `id` is the voter JID; the bridge knows network ids,
+ * not address-book names, so `name` is resolved by the server.
+ */
+export interface PollVoter {
+  id: string;
+  name?: string | null;
+  /** Stable option ids this voter selected. */
+  options: string[];
+}
+
+/**
  * Native WhatsApp poll state in the generic contract shape.
  *
- * WhatsApp polls are anonymous: the bridge only exposes aggregate `totals`
- * and keeps `votes` empty so anonymous ballots are not leaked.
+ * `totals` is always the aggregate tally. `voters` is filled only for polls
+ * WhatsApp does not hide voters on; anonymous polls keep it empty so a sealed
+ * ballot is never attributed to a person.
  */
 export interface BridgePoll {
   id: string;
@@ -249,6 +308,7 @@ export interface BridgePoll {
    */
   counts_partial?: boolean;
   votes: PollVote[];
+  voters: PollVoter[];
   totals: PollTotal[];
 }
 
@@ -441,6 +501,8 @@ export interface GroupEventData {
   owner_remote_id?: string;
   announce?: boolean;
   restrict?: boolean;
+  /** New members need admin approval (`joinApprovalMode`). */
+  approval_required?: boolean;
   is_community?: boolean;
   size?: number;
   ephemeral_seconds?: number | null;
@@ -464,11 +526,24 @@ export interface NewsletterEventData {
 
 export type ReceiptStatus = "sent" | "delivered" | "read" | "failed";
 
+/** One participant who read (or played) a message, as WhatsApp named them. */
+export interface ReceiptReaderData {
+  message_remote_id: string;
+  user_remote_id: string;
+  timestamp: string;
+}
+
 export interface ReceiptEventData {
   chat_remote_id: string;
   message_remote_ids: string[];
   status: ReceiptStatus;
   timestamp: string;
+  /**
+   * Per-reader identity for group read receipts. Empty when WhatsApp sends
+   * only an aggregate ack (1:1, or a device that hides read receipts), so the
+   * server never has to invent names.
+   */
+  readers: ReceiptReaderData[];
 }
 
 export interface PresenceEventData {

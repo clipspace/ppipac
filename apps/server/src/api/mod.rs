@@ -36,8 +36,8 @@ use uuid::Uuid;
 use crate::auth::{self, ValidSession};
 use crate::bridge::{
     AccountLoginCaptcha, AccountLoginQrStartRequest, AccountLoginStartRequest,
-    AccountLoginVerifyRequest, AccountSendRequest, AccountStartRequest, BridgeMedia, BridgeStatus,
-    SendMessageRequest,
+    AccountLoginVerifyRequest, AccountSendRequest, AccountStartRequest, BridgeGroupMetadata,
+    BridgeMedia, BridgeStatus, SendMessageRequest,
 };
 use crate::crypto;
 use crate::db::{BridgeAccountUpdate, NewReminder, NewScheduled};
@@ -47,9 +47,9 @@ use crate::mentions::{mention_token, replace_at_token, MentionRef};
 use crate::models::{
     now, AccountStatus, BridgeAccount, Capabilities, Chat, ChatKind, ChatParticipant,
     ChatWithLastMessage, Contact, DeliveryStatus, Direction, InstanceSettings, Media, MediaKind,
-    MediaRef, Message, MessageKind, NewChat, NewContact, NewMedia, NewMessage, NewPoll, Poll,
-    PollOption, Reminder, ScheduledMessage, ScheduledStatus, Source, StorageMode, User, UserRole,
-    Vault, WhatsAppConnectionState, WhatsAppStatus,
+    MediaRef, Message, MessageKind, MessageRead, NewChat, NewContact, NewMedia, NewMessage,
+    NewPoll, Poll, PollOption, PollVoter, Reminder, ScheduledMessage, ScheduledStatus, Source,
+    StorageMode, User, UserRole, Vault, WhatsAppConnectionState, WhatsAppStatus,
 };
 use crate::rules::{self, ActionSet, ConditionSet, Rule, RuleDraft, RulePatch, RuleRun};
 use crate::search::{SearchDocument, SearchFilters};
@@ -148,6 +148,21 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/chats/{id}/typing", post(chat_typing))
         .route("/chats/{id}/polls", post(create_chat_poll))
         .route("/chats/{id}/participants", get(list_chat_participants))
+        .route("/chats/{id}/group", get(get_chat_group))
+        .route("/chats/{id}/group/subject", post(update_chat_group_subject))
+        .route(
+            "/chats/{id}/group/description",
+            post(update_chat_group_description),
+        )
+        .route(
+            "/chats/{id}/group/participants",
+            post(update_chat_group_participants),
+        )
+        .route(
+            "/chats/{id}/group/settings",
+            post(update_chat_group_settings),
+        )
+        .route("/chats/{id}/group/leave", post(leave_chat_group))
         .route("/chats/{id}/export", get(export_chat))
         .route("/export", get(export_account))
         .route(
@@ -581,6 +596,7 @@ fn build_poll(draft: NewPoll, native: bool) -> Poll {
         // WhatsApp emits every later ballot to this connected device.
         counts_partial: false,
         votes: Vec::new(),
+        voters: Vec::new(),
         totals: Vec::new(),
     };
     poll.recompute_totals();
@@ -4049,6 +4065,337 @@ async fn list_chat_participants(
     Ok(Json(json!({ "participants": participants })))
 }
 
+/* ------------------------------------------------------------------------- */
+/* Group administration                                                      */
+/* ------------------------------------------------------------------------- */
+
+/// Digits of a network id, so a JID and a phone number compare equal.
+fn network_digits(raw: &str) -> String {
+    raw.chars().filter(char::is_ascii_digit).collect()
+}
+
+/// Every spelling of the signed-in account in a group: the personal JID and
+/// the bare number. LIDs cannot be resolved here, so they stay unmatched.
+fn group_self_ids(phone_number: Option<&str>) -> Vec<String> {
+    let digits = phone_number.map(network_digits).unwrap_or_default();
+    if digits.is_empty() {
+        return Vec::new();
+    }
+    vec![format!("{digits}@s.whatsapp.net"), digits]
+}
+
+fn participant_is_self(participant: &ChatParticipant, self_ids: &[String]) -> bool {
+    let id_digits = network_digits(
+        participant
+            .id
+            .split('@')
+            .next()
+            .unwrap_or(participant.id.as_str()),
+    );
+    let phone_digits = participant.phone_number.as_deref().map(network_digits);
+    self_ids.iter().any(|candidate| {
+        candidate == &participant.id
+            || candidate == &id_digits
+            || phone_digits.as_deref() == Some(candidate.as_str())
+    })
+}
+
+/// The caller's role in the group, exactly as stored from bridge metadata.
+fn group_viewer_role(participants: &[ChatParticipant], self_ids: &[String]) -> Option<String> {
+    participants
+        .iter()
+        .find(|participant| participant_is_self(participant, self_ids))
+        .and_then(|participant| participant.admin.clone())
+}
+
+fn is_group_admin(role: Option<&str>) -> bool {
+    matches!(role, Some("admin" | "superadmin"))
+}
+
+/// Load a group chat and prove the caller is an admin of it.
+///
+/// The server never trusts a client flag: the role comes from the participant
+/// row the bridge stored. A member whose own network id cannot be matched (a
+/// LID-only group, no connected session) fails closed instead of guessing.
+async fn require_group_admin(
+    state: &AppState,
+    user_id: Uuid,
+    storage: &UserStorage,
+    id: Uuid,
+) -> Result<(Chat, String, String), AppError> {
+    let chat = load_chat(storage, id).await?;
+    if chat.kind != ChatKind::Group {
+        return Err(AppError::bad_request("this chat is not a group"));
+    }
+    // Only the legacy WhatsApp session exposes group admin calls; account
+    // bridges (Telegram, Discord) have no group model yet.
+    if chat.source != Source::Whatsapp || chat.account_id.is_some() {
+        return Err(AppError::unsupported_capability(
+            "group administration is not available for this chat",
+        ));
+    }
+    let Some(remote_id) = chat.remote_id.clone() else {
+        return Err(AppError::unsupported_capability(
+            "this group has no network id",
+        ));
+    };
+    let phone_number = current_whatsapp_status(state, user_id).await?.phone_number;
+    let self_ids = group_self_ids(phone_number.as_deref());
+    let participants = storage.list_chat_participants(chat.id).await?;
+    let role = group_viewer_role(&participants, &self_ids);
+    if !is_group_admin(role.as_deref()) {
+        return Err(AppError::forbidden(
+            "only a group admin can change this group",
+        ));
+    }
+    Ok((chat, remote_id, role.unwrap_or_default()))
+}
+
+/// Store what the bridge answered and tell every client about it.
+async fn finish_group_action(
+    state: &AppState,
+    storage: &UserStorage,
+    user_id: Uuid,
+    chat: Chat,
+    metadata: BridgeGroupMetadata,
+) -> Result<Json<Value>, AppError> {
+    let mut chat = chat;
+    if let Some(subject) = metadata
+        .subject
+        .as_deref()
+        .map(str::trim)
+        .filter(|subject| !subject.is_empty())
+    {
+        if chat.title != subject {
+            chat = storage
+                .update_chat_meta(chat.id, Some(subject), None, None, None, None, None, None)
+                .await?;
+        }
+    }
+    // A metadata answer always carries the full member list; a settings answer
+    // that omitted it must not wipe the stored rows.
+    let stored_participants = if metadata.participants.is_empty() {
+        storage.list_chat_participants(chat.id).await?
+    } else {
+        let participants: Vec<ChatParticipant> = metadata
+            .participants
+            .iter()
+            .filter(|participant| !participant.remote_id.is_empty())
+            .map(|participant| ChatParticipant {
+                id: participant.remote_id.clone(),
+                name: participant
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned),
+                phone_number: participant.phone_number.clone(),
+                admin: participant
+                    .admin
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|admin| !admin.is_empty())
+                    .map(str::to_owned),
+            })
+            .collect();
+        storage
+            .replace_chat_participants(chat.id, &participants)
+            .await?;
+        storage.list_chat_participants(chat.id).await?
+    };
+    state.ws.broadcast(
+        user_id,
+        json!({
+            "type": "chat.participants",
+            "data": { "chat_id": chat.id, "participants": stored_participants },
+        }),
+    );
+    let dto = broadcast_chat(state, storage, user_id, chat).await?;
+    Ok(Json(json!({
+        "chat": dto,
+        "group": {
+            "remote_id": metadata.remote_id,
+            "subject": metadata.subject,
+            "description": metadata.description,
+            "announce": metadata.announce,
+            "locked": metadata.restrict,
+            "approval_required": metadata.approval_required,
+            "participants": stored_participants,
+        }
+    })))
+}
+
+async fn get_chat_group(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let (chat, remote_id, role) =
+        require_group_admin(&state, session.user.id, &storage, id).await?;
+    let metadata = state
+        .bridge
+        .group_metadata(session.user.id, &remote_id)
+        .await?;
+    let participants = storage.list_chat_participants(chat.id).await?;
+    Ok(Json(json!({
+        "chat_id": chat.id,
+        "remote_id": metadata.remote_id,
+        "subject": metadata.subject,
+        "description": metadata.description,
+        "announce": metadata.announce,
+        "locked": metadata.restrict,
+        "approval_required": metadata.approval_required,
+        "viewer_admin": role,
+        "participants": participants,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct GroupSubjectInput {
+    subject: String,
+}
+
+async fn update_chat_group_subject(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<GroupSubjectInput>,
+) -> Result<Json<Value>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let (chat, remote_id, _) = require_group_admin(&state, session.user.id, &storage, id).await?;
+    let subject = input.subject.trim();
+    if subject.is_empty() || subject.chars().count() > 100 {
+        return Err(AppError::bad_request("group name must be 1-100 characters"));
+    }
+    let metadata = state
+        .bridge
+        .update_group_subject(session.user.id, &remote_id, subject)
+        .await?;
+    finish_group_action(&state, &storage, session.user.id, chat, metadata).await
+}
+
+#[derive(Debug, Deserialize)]
+struct GroupDescriptionInput {
+    description: String,
+}
+
+async fn update_chat_group_description(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<GroupDescriptionInput>,
+) -> Result<Json<Value>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let (chat, remote_id, _) = require_group_admin(&state, session.user.id, &storage, id).await?;
+    if input.description.chars().count() > 2_048 {
+        return Err(AppError::bad_request(
+            "group description must be at most 2048 characters",
+        ));
+    }
+    let metadata = state
+        .bridge
+        .update_group_description(session.user.id, &remote_id, input.description.trim())
+        .await?;
+    finish_group_action(&state, &storage, session.user.id, chat, metadata).await
+}
+
+#[derive(Debug, Deserialize)]
+struct GroupParticipantsInput {
+    action: String,
+    participants: Vec<String>,
+}
+
+async fn update_chat_group_participants(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<GroupParticipantsInput>,
+) -> Result<Json<Value>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let (chat, remote_id, _) = require_group_admin(&state, session.user.id, &storage, id).await?;
+    if !matches!(
+        input.action.as_str(),
+        "add" | "remove" | "promote" | "demote"
+    ) {
+        return Err(AppError::bad_request(
+            "action must be add, remove, promote or demote",
+        ));
+    }
+    if input.participants.is_empty() || input.participants.len() > 100 {
+        return Err(AppError::bad_request(
+            "participants must name 1-100 members",
+        ));
+    }
+    if input
+        .participants
+        .iter()
+        .any(|participant| participant.trim().is_empty() || participant.chars().count() > 256)
+    {
+        return Err(AppError::bad_request("invalid participant id"));
+    }
+    let metadata = state
+        .bridge
+        .update_group_participants(
+            session.user.id,
+            &remote_id,
+            &input.participants,
+            &input.action,
+        )
+        .await?;
+    finish_group_action(&state, &storage, session.user.id, chat, metadata).await
+}
+
+#[derive(Debug, Deserialize)]
+struct GroupSettingsInput {
+    #[serde(default)]
+    announcement: Option<bool>,
+    #[serde(default)]
+    locked: Option<bool>,
+    #[serde(default)]
+    approval_required: Option<bool>,
+}
+
+async fn update_chat_group_settings(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<GroupSettingsInput>,
+) -> Result<Json<Value>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let (chat, remote_id, _) = require_group_admin(&state, session.user.id, &storage, id).await?;
+    if input.announcement.is_none() && input.locked.is_none() && input.approval_required.is_none() {
+        return Err(AppError::bad_request(
+            "at least one group setting is required",
+        ));
+    }
+    let metadata = state
+        .bridge
+        .update_group_settings(
+            session.user.id,
+            &remote_id,
+            input.announcement,
+            input.locked,
+            input.approval_required,
+        )
+        .await?;
+    finish_group_action(&state, &storage, session.user.id, chat, metadata).await
+}
+
+async fn leave_chat_group(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let (chat, remote_id, _) = require_group_admin(&state, session.user.id, &storage, id).await?;
+    state
+        .bridge
+        .leave_group(session.user.id, &remote_id)
+        .await?;
+    Ok(Json(json!({ "ok": true, "chat_id": chat.id })))
+}
+
 async fn create_chat_poll(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
@@ -6645,6 +6992,17 @@ struct ReceiptEvent {
     message_remote_ids: Vec<String>,
     status: String,
     timestamp: String,
+    /// Per-reader identity for group read receipts. Older bridges omit it.
+    #[serde(default)]
+    readers: Vec<ReceiptReader>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReceiptReader {
+    message_remote_id: String,
+    user_remote_id: String,
+    #[serde(default)]
+    timestamp: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -7322,9 +7680,11 @@ async fn handle_bridge_message(
                 && incoming.native
                 && stored.id == incoming.id
                 && (stored.totals != incoming.totals
+                    || stored.voters != incoming.voters
                     || stored.counts_partial != incoming.counts_partial)
             {
-                let merged = merge_native_poll(Some(stored), incoming.clone());
+                let mut merged = merge_native_poll(Some(stored), incoming.clone());
+                resolve_poll_voter_names(storage, chat.id, &mut merged).await?;
                 let updated = storage.set_poll(existing.id, &merged).await?;
                 if let Some(poll) = updated.poll.clone() {
                     broadcast_message(state, user_id, "message.updated", &updated);
@@ -7694,6 +8054,7 @@ async fn handle_receipt(
     // back to the message id itself. An id we have never seen is a no-op: the
     // bridge has no retry for it and 404 would make it drop the whole batch.
     let chat = find_chat_scoped(storage, &event.chat_remote_id, context).await?;
+    let mut matched: Vec<(String, Uuid, Uuid)> = Vec::new();
     let mut applied: Vec<(Uuid, Uuid)> = Vec::new();
     let mut unknown = 0usize;
     for remote_id in &event.message_remote_ids {
@@ -7712,6 +8073,7 @@ async fn handle_receipt(
             unknown += 1;
             continue;
         };
+        matched.push((remote_id.clone(), message.chat_id, message.id));
         // Forward only, with `failed` as the documented exception: a late
         // `delivered` must not clear a `read`, but a rejection must override
         // the optimistic tick, and a later ack may recover it. See
@@ -7721,7 +8083,59 @@ async fn handle_receipt(
         }
     }
 
-    if applied.is_empty() {
+    // Reader identities: WhatsApp sends one receipt per participant for group
+    // messages. Names come from the same sources a mention or poll voter uses
+    // (members, contacts, people who wrote here), with the phone number as the
+    // last resort and never the raw LID.
+    let mut readers_by_chat: HashMap<Uuid, Vec<(Uuid, MessageRead)>> = HashMap::new();
+    for reader in &event.readers {
+        let Some((_, chat_id, message_id)) = matched
+            .iter()
+            .find(|(remote_id, _, _)| remote_id == &reader.message_remote_id)
+        else {
+            continue;
+        };
+        let Some(read_at) = reader
+            .timestamp
+            .as_deref()
+            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+            .map(|value| value.with_timezone(&Utc))
+        else {
+            continue;
+        };
+        readers_by_chat.entry(*chat_id).or_default().push((
+            *message_id,
+            MessageRead {
+                remote_id: reader.user_remote_id.clone(),
+                name: None,
+                read_at,
+            },
+        ));
+    }
+    let mut stored_reads: Vec<(Uuid, MessageRead)> = Vec::new();
+    for (chat_id, readers) in readers_by_chat {
+        let sources = storage.mention_name_sources(chat_id).await?;
+        let names = crate::mentions::name_index(&sources);
+        let mut by_message: HashMap<Uuid, Vec<MessageRead>> = HashMap::new();
+        for (message_id, mut reader) in readers {
+            reader.name = voter_display_name(&reader.remote_id, &names, &sources);
+            let rows = by_message.entry(message_id).or_default();
+            match rows
+                .iter_mut()
+                .find(|existing| existing.remote_id == reader.remote_id)
+            {
+                Some(existing) if existing.read_at < reader.read_at => *existing = reader,
+                Some(_) => {}
+                None => rows.push(reader),
+            }
+        }
+        for (message_id, reads) in by_message {
+            storage.record_message_reads(message_id, &reads).await?;
+            stored_reads.extend(reads.into_iter().map(|read| (message_id, read)));
+        }
+    }
+
+    if applied.is_empty() && stored_reads.is_empty() {
         // `unknown` counts ids with no stored message. When it is smaller than
         // the event, the rest were found but their status was already further
         // along, which is not the same as "nothing matched".
@@ -7741,15 +8155,41 @@ async fn handle_receipt(
         return Ok(());
     }
 
-    // Broadcast per chat so clients receive the shape they already expect.
-    let mut grouped: Vec<(Uuid, Vec<Uuid>)> = Vec::new();
+    // Broadcast per chat so clients receive the shape they already expect,
+    // plus the readers so the bubble can show "Seen by" without a refetch.
+    let mut grouped: Vec<(Uuid, Vec<Uuid>, Vec<Value>)> = Vec::new();
     for (chat_id, message_id) in applied {
-        match grouped.iter_mut().find(|(id, _)| *id == chat_id) {
-            Some((_, ids)) => ids.push(message_id),
-            None => grouped.push((chat_id, vec![message_id])),
+        match grouped.iter_mut().find(|(id, _, _)| *id == chat_id) {
+            Some((_, ids, _)) => ids.push(message_id),
+            None => grouped.push((chat_id, vec![message_id], Vec::new())),
         }
     }
-    for (chat_id, message_ids) in grouped {
+    for (message_id, read) in stored_reads {
+        let Some(chat_id) = matched
+            .iter()
+            .find(|(_, _, id)| *id == message_id)
+            .map(|(_, chat_id, _)| *chat_id)
+        else {
+            continue;
+        };
+        let entry = match grouped.iter_mut().find(|(id, _, _)| *id == chat_id) {
+            Some(entry) => entry,
+            None => {
+                grouped.push((chat_id, Vec::new(), Vec::new()));
+                grouped.last_mut().expect("just pushed")
+            }
+        };
+        if !entry.1.contains(&message_id) {
+            entry.1.push(message_id);
+        }
+        entry.2.push(json!({
+            "message_id": message_id,
+            "remote_id": read.remote_id,
+            "name": read.name,
+            "read_at": read.read_at,
+        }));
+    }
+    for (chat_id, message_ids, reads) in grouped {
         state.ws.broadcast(
             user_id,
             json!({
@@ -7759,6 +8199,7 @@ async fn handle_receipt(
                     "message_ids": message_ids,
                     "status": status,
                     "timestamp": event.timestamp,
+                    "reads": reads,
                 }
             }),
         );
@@ -7786,7 +8227,8 @@ async fn handle_poll_event(
             event.message_remote_id
         ))
     })?;
-    let poll = merge_native_poll(message.poll.as_ref(), event.poll);
+    let mut poll = merge_native_poll(message.poll.as_ref(), event.poll);
+    resolve_poll_voter_names(storage, message.chat_id, &mut poll).await?;
     let message = storage.set_poll(message.id, &poll).await?;
     let poll = message
         .poll
@@ -7803,15 +8245,110 @@ async fn handle_poll_event(
 /// ballots and reports totals only, so the incoming payload never carries this
 /// instance's own vote. Keep the locally recorded ballot (the UI shows the
 /// choice, and a re-vote replaces it) while taking whatever the network knows
-/// about the counts and the poll body.
+/// about the counts, the voters and the poll body.
 fn merge_native_poll(existing: Option<&Poll>, incoming: Poll) -> Poll {
-    match existing {
-        Some(existing) if existing.native && incoming.native => Poll {
-            votes: existing.votes.clone(),
-            ..incoming
-        },
-        _ => incoming,
+    let Some(existing) = existing.filter(|existing| existing.native && incoming.native) else {
+        return incoming;
+    };
+    let voters = merge_poll_voters(&existing.voters, incoming.voters.clone(), &incoming);
+    Poll {
+        votes: existing.votes.clone(),
+        voters,
+        ..incoming
     }
+}
+
+/// Merge voter lists by identity: an incoming entry replaces the same person's
+/// previous ballot (a changed vote), a person missing from the update is gone
+/// (a retracted vote), and a newly seen person is appended.
+///
+/// The bridge sends its whole ballot map on every update, so absence is a
+/// removal. One exception: an update that reports counts but carries no
+/// identities at all (an older bridge, or a message replay from history) must
+/// not erase names already resolved here.
+fn merge_poll_voters(
+    existing: &[PollVoter],
+    incoming: Vec<PollVoter>,
+    poll: &Poll,
+) -> Vec<PollVoter> {
+    if poll.anonymous {
+        return Vec::new();
+    }
+    if incoming.is_empty() && poll.totals.iter().any(|total| total.count > 0) {
+        return existing.to_vec();
+    }
+    let mut merged = incoming;
+    for voter in &mut merged {
+        if voter.name.is_none() {
+            voter.name = existing
+                .iter()
+                .find(|old| old.id == voter.id)
+                .and_then(|old| old.name.clone());
+        }
+    }
+    merged
+}
+
+/// Resolve display names for the voters an update carries.
+///
+/// The same sources mentions use: the chat's member list, contacts and people
+/// who already wrote here. A voter with no known name falls back to the phone
+/// number when one is known, never to a raw LID.
+async fn resolve_poll_voter_names(
+    storage: &UserStorage,
+    chat_id: Uuid,
+    poll: &mut Poll,
+) -> Result<(), AppError> {
+    if poll.anonymous {
+        poll.voters.clear();
+        return Ok(());
+    }
+    if poll.voters.is_empty() {
+        return Ok(());
+    }
+    let sources = storage.mention_name_sources(chat_id).await?;
+    let names = crate::mentions::name_index(&sources);
+    for voter in &mut poll.voters {
+        if voter
+            .name
+            .as_deref()
+            .is_some_and(|name| !name.trim().is_empty())
+        {
+            continue;
+        }
+        voter.name = voter_display_name(&voter.id, &names, &sources);
+    }
+    Ok(())
+}
+
+/// A name for one voter id: the mention index first, then the phone number the
+/// chat knows for it. Returns `None` rather than showing a LID as a person.
+fn voter_display_name(
+    id: &str,
+    names: &HashMap<String, String>,
+    sources: &[crate::mentions::NameSource],
+) -> Option<String> {
+    let token = mention_token(id);
+    if let Some(name) = names.get(token) {
+        return Some(name.clone());
+    }
+    // A phone JID's user part is the number itself.
+    if id.ends_with("@s.whatsapp.net") && token.chars().all(|c| c.is_ascii_digit()) {
+        return Some(format!("+{token}"));
+    }
+    // A LID is not a name; use its known phone twin when there is one.
+    let phone = sources
+        .iter()
+        .find(|source| source.id == id)
+        .and_then(|source| source.phone.as_deref())
+        .map(|phone| {
+            phone
+                .chars()
+                .filter(char::is_ascii_digit)
+                .collect::<String>()
+        })
+        .filter(|digits| digits.len() >= 7)?;
+    Some(format!("+{phone}"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -8082,7 +8619,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::crypto::{self, UserKey};
-    use crate::models::{PollVote, User, UserRole, Vault, VaultKdf};
+    use crate::models::{PollTotal, PollVote, User, UserRole, Vault, VaultKdf};
     use axum::http::header::{ACCEPT_ENCODING, CONTENT_ENCODING};
     use axum::http::HeaderMap;
     use tower::ServiceExt;
@@ -8150,6 +8687,117 @@ mod tests {
             "mode": "user", "session": "{\"cookies\":\"...\"}"
         });
         assert!(validate_credentials(Source::Instagram, &personal).is_err());
+    }
+
+    fn visible_native_poll(voters: Vec<PollVoter>) -> Poll {
+        Poll {
+            id: Uuid::new_v4(),
+            question: "Lunch?".to_owned(),
+            options: vec![
+                PollOption {
+                    id: "opt-a".to_owned(),
+                    text: "Pizza".to_owned(),
+                },
+                PollOption {
+                    id: "opt-b".to_owned(),
+                    text: "Sushi".to_owned(),
+                },
+            ],
+            multiple: false,
+            anonymous: false,
+            expires_at: None,
+            closed: false,
+            native: true,
+            counts_partial: false,
+            votes: Vec::new(),
+            voters,
+            totals: vec![
+                PollTotal {
+                    option_id: "opt-a".to_owned(),
+                    count: 1,
+                },
+                PollTotal {
+                    option_id: "opt-b".to_owned(),
+                    count: 1,
+                },
+            ],
+        }
+    }
+
+    fn voter(id: &str, options: &[&str]) -> PollVoter {
+        PollVoter {
+            id: id.to_owned(),
+            name: None,
+            options: options.iter().map(|option| (*option).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn native_poll_merge_adds_moves_and_removes_voters() {
+        let anna = "111@s.whatsapp.net";
+        let bob = "222@s.whatsapp.net";
+
+        // Add: a first bridge update introduces both voters.
+        let added = merge_native_poll(
+            None,
+            visible_native_poll(vec![voter(anna, &["opt-a"]), voter(bob, &["opt-b"])]),
+        );
+        assert_eq!(added.voters.len(), 2);
+
+        // Change: bob moves to the other option; anna keeps her resolved name
+        // even though the bridge only knows JIDs.
+        let mut stored = added.clone();
+        stored.voters[0].name = Some("Anna".to_owned());
+        let changed = merge_native_poll(
+            Some(&stored),
+            visible_native_poll(vec![voter(anna, &["opt-a"]), voter(bob, &["opt-a"])]),
+        );
+        assert_eq!(changed.voters[0].name.as_deref(), Some("Anna"));
+        assert_eq!(
+            changed
+                .voters
+                .iter()
+                .find(|entry| entry.id == bob)
+                .expect("bob")
+                .options,
+            vec!["opt-a".to_owned()]
+        );
+
+        // Remove: bob takes his vote back, so the next full update omits him.
+        let removed = merge_native_poll(
+            Some(&changed),
+            visible_native_poll(vec![voter(anna, &["opt-a"])]),
+        );
+        assert_eq!(removed.voters.len(), 1);
+        assert_eq!(removed.voters[0].id, anna);
+
+        // An anonymous poll never attributes a ballot, whatever the bridge
+        // sends.
+        let mut anonymous = visible_native_poll(vec![voter(anna, &["opt-a"])]);
+        anonymous.anonymous = true;
+        let hidden = merge_native_poll(Some(&removed), anonymous);
+        assert!(hidden.voters.is_empty());
+    }
+
+    #[test]
+    fn poll_voter_names_prefer_a_name_then_a_number_never_a_lid() {
+        let names = HashMap::from([("111".to_owned(), "Anna".to_owned())]);
+        let sources = vec![crate::mentions::NameSource {
+            id: "222@lid".to_owned(),
+            name: None,
+            phone: Some("+420 777 123 456".to_owned()),
+        }];
+        assert_eq!(
+            voter_display_name("111@s.whatsapp.net", &names, &sources),
+            Some("Anna".to_owned())
+        );
+        assert_eq!(
+            voter_display_name("222@lid", &names, &sources),
+            Some("+420777123456".to_owned())
+        );
+        // A LID with no name and no phone stays unnamed instead of showing the
+        // network id as if it were a person.
+        assert_eq!(voter_display_name("333@lid", &names, &sources), None);
     }
 
     struct TestServer {
@@ -9062,6 +9710,72 @@ mod tests {
                 }
             }),
         );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), captured)
+    }
+
+    /// Fake WhatsApp bridge for group admin calls. It answers every group route
+    /// with metadata that includes the member the caller acts on, and records
+    /// the bodies so the test can assert on the exact request.
+    async fn mock_bridge_capturing_groups() -> (String, Arc<std::sync::Mutex<Vec<(String, Value)>>>)
+    {
+        let captured: Arc<std::sync::Mutex<Vec<(String, Value)>>> = Arc::new(Default::default());
+        let mut app = Router::new();
+        for path in [
+            "/sessions/{user}/groups/subject",
+            "/sessions/{user}/groups/description",
+            "/sessions/{user}/groups/participants",
+            "/sessions/{user}/groups/settings",
+            "/sessions/{user}/groups/leave",
+        ] {
+            let sink = Arc::clone(&captured);
+            let route = path.to_owned();
+            app = app.route(
+                path,
+                post(move |Json(body): Json<Value>| {
+                    let sink = Arc::clone(&sink);
+                    let route = route.clone();
+                    async move {
+                        sink.lock()
+                            .expect("capture lock")
+                            .push((route.clone(), body.clone()));
+                        if route.ends_with("/leave") {
+                            return Json(json!({"status": "ok"}));
+                        }
+                        let subject = body["subject"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| "Team".to_owned());
+                        Json(json!({
+                            "remote_id": body["group_id"],
+                            "subject": subject,
+                            "description": body["description"].as_str().unwrap_or(""),
+                            "announce": false,
+                            "restrict": false,
+                            "approval_required": false,
+                            "participants": [
+                                {
+                                    "remote_id": "1555000421@s.whatsapp.net",
+                                    "name": "Nora",
+                                    "admin": "admin"
+                                },
+                                {
+                                    "remote_id": "1555000422@s.whatsapp.net",
+                                    "name": "Ben",
+                                    "admin": null
+                                }
+                            ]
+                        }))
+                    }
+                }),
+            );
+        }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -10466,6 +11180,198 @@ mod tests {
 
         // Neither call sent a read receipt to the bridge.
         assert!(captured.lock().expect("capture").is_empty());
+    }
+
+    /// Group admin calls are authorised from the stored participant row: the
+    /// client cannot claim a role, and a demoted admin is refused at once.
+    #[tokio::test]
+    async fn group_admin_routes_authorise_from_the_stored_participant_row() {
+        let (bridge_url, captured) = mock_bridge_capturing_groups().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "groupadmin").await;
+        server
+            .state
+            .db
+            .upsert_whatsapp_status(
+                user.id,
+                WhatsAppConnectionState::Connected,
+                Some("+1555000421"),
+                None,
+                0,
+            )
+            .await
+            .expect("whatsapp status");
+
+        let chat_remote = "120363-groupadmin@g.us";
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-groupadmin-chat",
+                json!({"remote_id": chat_remote, "title": "Team", "kind": "group"}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "group",
+                user.id,
+                "evt-groupadmin-members",
+                json!({
+                    "remote_id": chat_remote,
+                    "subject": "Team",
+                    "participants": [
+                        {"remote_id": "1555000421@s.whatsapp.net", "name": "Nora",
+                         "admin": "admin"},
+                        {"remote_id": "1555000422@s.whatsapp.net", "name": "Ben",
+                         "admin": null}
+                    ]
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .get_chat_by_remote_id_scoped(chat_remote, None)
+            .await
+            .expect("chat lookup")
+            .expect("chat");
+
+        // An admin may rename the group and the answer is stored locally.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/group/subject", chat.id),
+                &json!({"subject": "Renamed"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["chat"]["title"], "Renamed");
+        assert_eq!(
+            storage
+                .get_chat(chat.id)
+                .await
+                .expect("chat")
+                .expect("some")
+                .title,
+            "Renamed"
+        );
+        let sent = captured.lock().expect("capture lock").clone();
+        assert_eq!(sent.len(), 1, "one bridge call expected: {sent:?}");
+        assert_eq!(sent[0].0, "/sessions/{user}/groups/subject");
+        assert_eq!(sent[0].1["group_id"], chat_remote);
+        assert_eq!(sent[0].1["subject"], "Renamed");
+
+        // Promote/demote and settings pass the operation through.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/group/participants", chat.id),
+                &json!({
+                    "action": "promote",
+                    "participants": ["1555000422@s.whatsapp.net"]
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/group/settings", chat.id),
+                &json!({"announcement": true, "locked": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let sent = captured.lock().expect("capture lock").clone();
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert_eq!(sent[1].1["action"], "promote");
+        assert_eq!(sent[1].1["participants"][0], "1555000422@s.whatsapp.net");
+        assert_eq!(sent[2].1["announcement"], true);
+        assert_eq!(sent[2].1["locked"], true);
+
+        // A malformed body never reaches the bridge.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/group/settings", chat.id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(captured.lock().expect("capture lock").len(), 3);
+
+        // Demote the caller on the network side; the next call is a 403.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "group",
+                user.id,
+                "evt-groupadmin-demoted",
+                json!({
+                    "remote_id": chat_remote,
+                    "subject": "Renamed",
+                    "participants": [
+                        {"remote_id": "1555000421@s.whatsapp.net", "name": "Nora",
+                         "admin": null},
+                        {"remote_id": "1555000422@s.whatsapp.net", "name": "Ben",
+                         "admin": "admin"}
+                    ]
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/group/leave", chat.id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"]["code"], "forbidden");
+        assert_eq!(
+            captured.lock().expect("capture lock").len(),
+            3,
+            "a refused call must not reach the bridge"
+        );
+
+        // A superadmin keeps the right even when the row spells it that way.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "group",
+                user.id,
+                "evt-groupadmin-super",
+                json!({
+                    "remote_id": chat_remote,
+                    "subject": "Renamed",
+                    "participants": [
+                        {"remote_id": "1555000421@s.whatsapp.net", "name": "Nora",
+                         "admin": "superadmin"}
+                    ]
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/group/leave", chat.id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
     }
 
     /// Reading in ppipac only acknowledges `WhatsApp` when the user opted in;
@@ -16085,6 +16991,7 @@ mod tests {
             native: true,
             counts_partial: false,
             votes: Vec::new(),
+            voters: Vec::new(),
             totals: Vec::new(),
         };
         let message = storage
@@ -16194,6 +17101,7 @@ mod tests {
             native: true,
             counts_partial: false,
             votes: Vec::new(),
+            voters: Vec::new(),
             totals: Vec::new(),
         };
         let message = storage
@@ -16280,6 +17188,7 @@ mod tests {
             native: true,
             counts_partial: false,
             votes: Vec::new(),
+            voters: Vec::new(),
             totals: Vec::new(),
         };
         let message = storage
@@ -16408,6 +17317,7 @@ mod tests {
             native: true,
             counts_partial: false,
             votes: Vec::new(),
+            voters: Vec::new(),
             totals: Vec::new(),
         };
         let message = storage
@@ -16527,6 +17437,7 @@ mod tests {
                 voter_name: Some(user.username.clone()),
                 at: now(),
             }],
+            voters: Vec::new(),
             totals: Vec::new(),
         };
         let message = storage
@@ -20188,6 +21099,7 @@ mod tests {
             native: true,
             counts_partial: true,
             votes: Vec::new(),
+            voters: Vec::new(),
             totals: Vec::new(),
         };
         let poll_message = storage
@@ -20471,6 +21383,205 @@ mod tests {
             ))
             .await;
         assert_eq!(body["messages"][0]["status"], "read", "{body}");
+    }
+
+    /// Group read receipts name each participant. The server stores them per
+    /// message, resolves names from the same sources as mentions (never a raw
+    /// LID), and a replay updates instead of duplicating.
+    #[tokio::test]
+    async fn bridge_group_receipt_stores_named_readers_idempotently() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "group-readers").await;
+        let chat_remote = "120363042000000001@g.us";
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "contacts",
+                user.id,
+                "evt-readers-contacts",
+                json!({
+                    "contacts": [
+                        {"remote_id": "111@s.whatsapp.net", "name": "Ina"},
+                        {"remote_id": "222@lid", "name": "Adam"},
+                    ]
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-readers-message",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Readers", "kind": "group"},
+                    "message": {
+                        "remote_id": "wa-seen-1",
+                        "sender_remote_id": "15550002222@s.whatsapp.net",
+                        "sender_name": "Me",
+                        "timestamp": "2026-12-14T09:34:34Z",
+                        "direction": "outgoing",
+                        "kind": "text",
+                        "text": "who read this?",
+                        "view_once": false,
+                        "status": "sent",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let receipt = |event: &str, readers: Value| {
+            bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                event,
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_ids": ["wa-seen-1"],
+                    "status": "read",
+                    "timestamp": "2026-12-14T09:34:36Z",
+                    "readers": readers,
+                }),
+            )
+        };
+        let (status, body) = server
+            .json(receipt(
+                "evt-readers-receipt",
+                json!([
+                    {
+                        "message_remote_id": "wa-seen-1",
+                        "user_remote_id": "111@s.whatsapp.net",
+                        "timestamp": "2026-12-14T09:34:35Z",
+                    },
+                    {
+                        "message_remote_id": "wa-seen-1",
+                        "user_remote_id": "222@lid",
+                        "timestamp": "2026-12-14T09:34:36Z",
+                    },
+                ]),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+        let messages_url = format!("/api/v1/chats/{chat_id}/messages");
+        let (_, body) = server.json(get_request(&messages_url, &token)).await;
+        let reads = body["messages"][0]["reads"]
+            .as_array()
+            .expect("reads")
+            .clone();
+        assert_eq!(reads.len(), 2, "{body}");
+        assert_eq!(reads[0]["remote_id"], "111@s.whatsapp.net");
+        assert_eq!(reads[0]["name"], "Ina");
+        assert_eq!(reads[1]["remote_id"], "222@lid");
+        assert_eq!(reads[1]["name"], "Adam");
+        assert!(
+            reads.iter().all(|read| read["name"] != "222@lid"),
+            "a LID is never a display name: {body}"
+        );
+
+        // Replay: the first reader is older (time and name stay), the second is
+        // newer (time moves) but nameless (name stays).
+        let (status, body) = server
+            .json(receipt(
+                "evt-readers-replay",
+                json!([
+                    {
+                        "message_remote_id": "wa-seen-1",
+                        "user_remote_id": "111@s.whatsapp.net",
+                        "timestamp": "2026-12-14T09:34:30Z",
+                    },
+                    {
+                        "message_remote_id": "wa-seen-1",
+                        "user_remote_id": "222@lid",
+                        "timestamp": "2026-12-14T09:35:00Z",
+                    },
+                ]),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (_, body) = server.json(get_request(&messages_url, &token)).await;
+        let reads = body["messages"][0]["reads"].as_array().expect("reads");
+        assert_eq!(reads.len(), 2, "replays must not duplicate readers: {body}");
+        assert_eq!(reads[0]["name"], "Ina");
+        assert_eq!(reads[0]["read_at"], "2026-12-14T09:34:35Z");
+        assert_eq!(reads[1]["name"], "Adam");
+        assert_eq!(reads[1]["read_at"], "2026-12-14T09:35:00Z");
+    }
+
+    /// The reader list is a group affordance. A 1:1 message keeps the ticks and
+    /// never carries readers, even if the bridge names the recipient.
+    #[tokio::test]
+    async fn direct_receipt_readers_are_not_exposed() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "direct-readers").await;
+        let chat_remote = "15550002222@s.whatsapp.net";
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-direct-reader-message",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Direct", "kind": "direct"},
+                    "message": {
+                        "remote_id": "wa-direct-1",
+                        "sender_remote_id": "15550002222@s.whatsapp.net",
+                        "sender_name": "Me",
+                        "timestamp": "2026-12-14T09:34:34Z",
+                        "direction": "outgoing",
+                        "kind": "text",
+                        "text": "1:1",
+                        "view_once": false,
+                        "status": "sent",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                "evt-direct-reader-receipt",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_ids": ["wa-direct-1"],
+                    "status": "read",
+                    "timestamp": "2026-12-14T09:34:36Z",
+                    "readers": [{
+                        "message_remote_id": "wa-direct-1",
+                        "user_remote_id": "15550002222@s.whatsapp.net",
+                        "timestamp": "2026-12-14T09:34:36Z",
+                    }],
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+        let (_, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(body["messages"][0]["status"], "read", "{body}");
+        assert!(
+            body["messages"][0].get("reads").is_none(),
+            "a 1:1 message must not carry readers: {body}"
+        );
     }
 
     /// The bridge reports a rejected send as `failed`. The receipt must be
