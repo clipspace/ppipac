@@ -24,6 +24,20 @@ export function hasWebSession(record: Record<string, unknown>): boolean {
 }
 
 /**
+ * The IGT:2 bearer header the private API accepts for a browser session.
+ * Without it Instagram answers as a logged-out client with its HTML page.
+ */
+export function webSessionAuthorization(
+  cookies: Pick<WebSessionCookies, "ds_user_id" | "sessionid">,
+): string {
+  const payload = JSON.stringify({
+    ds_user_id: cookies.ds_user_id,
+    sessionid: cookies.sessionid,
+  });
+  return `Bearer IGT:2:${Buffer.from(payload, "utf8").toString("base64")}`;
+}
+
+/**
  * Validate and normalise `web_session`. Unknown cookies are ignored: a real
  * browser session carries many more, and only these matter to the private API.
  */

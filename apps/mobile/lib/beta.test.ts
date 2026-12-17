@@ -956,7 +956,9 @@ describe("interactive login", () => {
     expect(loginFailureNote("discord")).toMatch(/^Discord wants a captcha/);
     expect(loginFailureNote("discord")).toMatch(/email and password/i);
     expect(loginFailureNote("discord")).not.toContain("Use the QR code");
-    expect(loginFailureNote("instagram")).toMatch(/^Instagram cannot be linked/);
+    expect(loginFailureNote("instagram")).toMatch(/^Instagram needs a fresh sign-in/);
+    expect(loginFailureNote("instagram")).toMatch(/in-app browser/i);
+    expect(loginFailureNote("instagram")).toMatch(/password/i);
     expect(loginFailureNote("telegram")).toBeNull();
   });
 
