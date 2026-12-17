@@ -70,10 +70,26 @@ describe("device preferences", () => {
     await setDevicePref("haptics", "strong");
     await setDevicePref("appIcon", "brass");
 
-    expect(getDevicePrefs()).toEqual({ haptics: "strong", appIcon: "brass" });
+    expect(getDevicePrefs()).toEqual({
+      haptics: "strong",
+      appIcon: "brass",
+      pinchZoom: true,
+    });
     expect(JSON.parse(store.data.get(DEVICE_KEY) ?? "{}")).toEqual({
       haptics: "strong",
       appIcon: "brass",
+      pinchZoom: true,
+    });
+  });
+
+  it("persists the pinch switch", async () => {
+    const { setDevicePref, getDevicePrefs } = await import("./local-prefs");
+
+    await setDevicePref("pinchZoom", false);
+
+    expect(getDevicePrefs().pinchZoom).toBe(false);
+    expect(JSON.parse(store.data.get(DEVICE_KEY) ?? "{}")).toMatchObject({
+      pinchZoom: false,
     });
   });
 
@@ -86,7 +102,11 @@ describe("device preferences", () => {
 
     await ensureDevicePrefs();
 
-    expect(getDevicePrefs()).toEqual({ haptics: "medium", appIcon: "mono" });
+    expect(getDevicePrefs()).toEqual({
+      haptics: "medium",
+      appIcon: "mono",
+      pinchZoom: true,
+    });
   });
 
   it("falls back to defaults when storage is corrupt", async () => {
@@ -95,6 +115,10 @@ describe("device preferences", () => {
 
     await ensureDevicePrefs();
 
-    expect(getDevicePrefs()).toEqual({ haptics: "medium", appIcon: "default" });
+    expect(getDevicePrefs()).toEqual({
+      haptics: "medium",
+      appIcon: "default",
+      pinchZoom: true,
+    });
   });
 });

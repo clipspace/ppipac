@@ -37,9 +37,13 @@ import {
 import { RealtimeProvider } from "@/lib/realtime";
 import { ShareIntentRoot } from "@/lib/share-intent-native";
 import { BOOT_DEADLINE_MS, resolveBoot } from "@/lib/startup";
+import { installCrashHandler } from "@/lib/crash-report";
 import { colors } from "@/lib/theme";
 
 void SplashScreen.preventAutoHideAsync().catch(() => {});
+// Before React renders: an uncaught JS error is stored for Settings → This
+// device instead of vanishing with the red screen.
+installCrashHandler();
 try {
   // A native notification handler is a convenience; a failure there must not
   // take the whole window down before React ever renders.

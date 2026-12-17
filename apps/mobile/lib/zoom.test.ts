@@ -7,6 +7,7 @@ import {
   doubleTapTarget,
   isZoomed,
   panTarget,
+  pinchHasTwoPointers,
   pinchTarget,
   ZOOM_DOUBLE_TAP,
   ZOOM_MAX,
@@ -58,6 +59,15 @@ describe("isZoomed", () => {
     expect(isZoomed(1.004)).toBe(false);
     expect(isZoomed(1.02)).toBe(true);
     expect(isZoomed(Number.NaN)).toBe(false);
+  });
+});
+
+describe("pinchHasTwoPointers", () => {
+  it("only lets a real two-finger pinch move the photo", () => {
+    expect(pinchHasTwoPointers(2)).toBe(true);
+    expect(pinchHasTwoPointers(3)).toBe(true);
+    expect(pinchHasTwoPointers(1)).toBe(false);
+    expect(pinchHasTwoPointers(0)).toBe(false);
   });
 });
 
