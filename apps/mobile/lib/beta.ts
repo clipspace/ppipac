@@ -222,11 +222,6 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
         when: "user",
         help: "Used once to sign in; the session is kept encrypted instead.",
       }),
-      field("user_token", "Account token", "password", {
-        when: "user",
-        required: false,
-        help: "Paste a token instead if you already have one.",
-      }),
     ],
     docs_url: null,
     limit:
@@ -440,9 +435,18 @@ export function credentialFields(
 /**
  * Fields the main credential form renders. A `session` field is never shown:
  * the app does not offer importing one, even when the server still accepts it.
+ * Discord's `user_token` is hidden too: existing accounts keep their stored
+ * session, but new sign-ins only ask for username/email and password (or QR).
  */
-export function loginFormFields(fields: CredentialField[]): CredentialField[] {
-  return fields.filter((field) => field.name !== "session");
+export function loginFormFields(
+  fields: CredentialField[],
+  source?: Source,
+): CredentialField[] {
+  return fields.filter((field) => {
+    if (field.name === "session") return false;
+    if (source === "discord" && field.name === "user_token") return false;
+    return true;
+  });
 }
 
 /** Trimmed, non-empty credential values plus the sign-in mode tag. */
@@ -462,9 +466,9 @@ export function buildAccountCredentials(
 
 /**
  * The first required field still empty, or null when the form can be sent.
- * Discord also accepts a pasted `user_token` in place of the username and
- * password pair, so a filled token satisfies those two instead of forcing the
- * person to type both.
+ * The server still accepts a stored/pasted Discord `user_token` in place of
+ * the username and password pair; keep that fallback even though the mobile
+ * form no longer offers the field.
  */
 export function firstMissingCredential(
   fields: CredentialField[],

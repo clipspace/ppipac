@@ -166,10 +166,14 @@ export default function AccountsScreen() {
   const activeMode = selected ? signInModeFor(selected) : "user";
 
   const fields = selectedInfo
-    ? credentialFields(selectedInfo.credential_fields, activeMode)
+    ? loginFormFields(
+        credentialFields(selectedInfo.credential_fields, activeMode),
+        selected ?? undefined,
+      )
     : [];
-  // The session field has its own import step; the password form never shows
-  // it, so it cannot read as an optional extra next to the password.
+  // The session field has its own import step and Discord's legacy token is
+  // no longer offered, so neither reads as an optional extra next to the
+  // password.
   //
   // Instagram's password path only answers 404 now, so the browser is the
   // only personal sign-in: the password field would be a dead end. The
@@ -177,7 +181,7 @@ export default function AccountsScreen() {
   // the account, and the bridge resolves the handle from the cookies.
   const browserOnly =
     selected === "instagram" && activeMode === "user";
-  const formFields = loginFormFields(fields).filter(
+  const formFields = fields.filter(
     (field) =>
       !(
         browserOnly &&
