@@ -15,6 +15,7 @@ import { renderToString } from "react-dom/server";
 const state = vi.hoisted(() => ({
   events: [] as string[],
   unlockFails: false,
+  unlockNetworkFails: false,
   vaultOpenFails: false,
   kekSource: "password" as "password" | "pin" | null,
   loginVault: { version: 1, mode: "encrypted" } as {
@@ -39,6 +40,12 @@ vi.mock("./api", () => ({
     }),
     unlock: vi.fn(async () => {
       state.events.push("unlock");
+      if (state.unlockNetworkFails) {
+        throw Object.assign(new Error("no route"), {
+          status: 0,
+          code: "network_error",
+        });
+      }
       if (state.unlockFails) {
         throw Object.assign(new Error("the server said no"), {
           status: 401,
@@ -60,13 +67,28 @@ vi.mock("./api", () => ({
   }),
   setApiBaseUrl: vi.fn(),
   setApiStatusHandlers: vi.fn(),
+  getConnectivity: vi.fn(() => ({ state: "online", lastContactAt: null })),
+  subscribeConnectivity: vi.fn(() => () => undefined),
 }));
 
 vi.mock("./haptics", () => ({ success: vi.fn(), warn: vi.fn() }));
 
 vi.mock("./offline", () => ({
-  isNetworkFailure: () => false,
+  isNetworkFailure: (error: unknown) =>
+    Boolean(
+      error &&
+        typeof error === "object" &&
+        (error as { code?: string }).code === "network_error",
+    ),
   offlineCopy: () => "You're offline.",
+  decideUnlockKey: (error?: unknown) =>
+    error == null
+      ? "unlock"
+      : error &&
+          typeof error === "object" &&
+          (error as { code?: string }).code === "network_error"
+        ? "keep"
+        : "zeroize",
 }));
 
 vi.mock("./push", () => ({ unregisterPushToken: vi.fn() }));
@@ -166,6 +188,7 @@ function captureAuth(): ReturnType<typeof useAuth> {
 beforeEach(() => {
   state.events.length = 0;
   state.unlockFails = false;
+  state.unlockNetworkFails = false;
   state.vaultOpenFails = false;
   state.kekSource = "password";
   state.loginVault = { version: 1, mode: "encrypted" };
@@ -252,6 +275,21 @@ describe("signIn on a fresh device", () => {
     expect(state.events).not.toContain("token:null");
     expect(state.written).toHaveLength(1);
     expect(state.written[0]).toMatchObject({ token: "tok-fresh" });
+  });
+});
+
+describe("offline unlock", () => {
+  it("keeps the locally opened vault when the server cannot be reached", async () => {
+    const auth = captureAuth();
+    await auth.signIn("alice", "correct horse");
+    state.events.length = 0;
+    state.unlockNetworkFails = true;
+
+    await expect(auth.unlock("correct horse")).resolves.toBeUndefined();
+
+    expect(state.events).toContain("open_vault");
+    expect(state.events).toContain("unlock");
+    expect(state.events).not.toContain("token:null");
   });
 });
 

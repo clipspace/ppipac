@@ -33,10 +33,17 @@ import type {
   Vault,
 } from "@ppipac/contracts";
 
-import { api, setApiBaseUrl, setApiStatusHandlers, setApiToken } from "./api";
+import {
+  api,
+  getConnectivity,
+  setApiBaseUrl,
+  setApiStatusHandlers,
+  setApiToken,
+  subscribeConnectivity,
+} from "./api";
 import type { AuthStatus } from "./auth-route";
 import { success, warn } from "./haptics";
-import { isNetworkFailure, offlineCopy } from "./offline";
+import { decideUnlockKey } from "./offline";
 import { unregisterPushToken } from "./push";
 import {
   MAX_PIN_ATTEMPTS,
@@ -89,6 +96,11 @@ interface AuthContextValue {
   hasStoredSession: boolean;
   /** Base64 DEK for the current session. Kept in a ref-like closure. */
   sessionToken: string | null;
+  /**
+   * The vault was opened locally while the server was unreachable, so the
+   * per-session server unlock has not been confirmed yet. Cleared on reconnect.
+   */
+  serverCheckPending: boolean;
   signIn: (
     username: string,
     password: string,
@@ -139,11 +151,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [hasStoredSession, setHasStoredSession] = useState(false);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [quickUnlock, setQuickUnlock] = useState<QuickUnlockState | null>(null);
+  const [serverCheckPending, setServerCheckPending] = useState(false);
 
   const sessionRef = useRef<StoredSession | null>(null);
   const dekRef = useRef<Uint8Array | null>(null);
   const statusRef = useRef<AuthStatus>("booting");
   const mountedRef = useRef(true);
+  const serverCheckPendingRef = useRef(false);
+  const serverCheckInFlightRef = useRef(false);
+  /** Suppresses the global 401 sign-out while `/auth/unlock` itself answers. */
+  const unlockCallInFlightRef = useRef(0);
   /**
    * Bumped whenever an unlock starts. A lock in flight captures the value it
    * began in and may only apply its later effects while it is still current.
@@ -155,6 +172,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const setAuthStatus = useCallback((next: AuthStatus) => {
     statusRef.current = next;
     if (mountedRef.current) setStatus(next);
+  }, []);
+
+  const markServerCheckPending = useCallback((next: boolean) => {
+    serverCheckPendingRef.current = next;
+    if (mountedRef.current) setServerCheckPending(next);
+  }, []);
+
+  /**
+   * Send a DEK to `/auth/unlock` without letting its 401 (a wrong key) trip
+   * the global session-expiry handler, which would sign the user out instead
+   * of letting the unlock surface handle the rejection.
+   */
+  const unlockOnServer = useCallback(async (dek: Uint8Array) => {
+    unlockCallInFlightRef.current += 1;
+    try {
+      await api.unlock(bytesToBase64(dek));
+    } finally {
+      unlockCallInFlightRef.current = Math.max(
+        0,
+        unlockCallInFlightRef.current - 1,
+      );
+    }
   }, []);
 
   const refreshQuickUnlock = useCallback(async () => {
@@ -232,6 +271,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     sessionRef.current = null;
     zeroize(dekRef.current);
     dekRef.current = null;
+    serverCheckPendingRef.current = false;
+    if (mountedRef.current) setServerCheckPending(false);
     setApiToken(null);
     setSessionToken(null);
     setUser(null);
@@ -256,6 +297,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const lockLocally = useCallback(() => {
     zeroize(dekRef.current);
     dekRef.current = null;
+    serverCheckPendingRef.current = false;
+    if (mountedRef.current) setServerCheckPending(false);
     purgeMessageCache();
     setAuthStatus("locked");
   }, [setAuthStatus]);
@@ -337,15 +380,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             try {
               // This is an unlock too: a lock in flight must not apply after it.
               lifecycleEpoch.current = advanceEpoch(lifecycleEpoch.current);
-              await api.unlock(bytesToBase64(auto));
+              await unlockOnServer(auto);
               if (!current()) {
                 zeroize(auto);
                 return;
               }
+              markServerCheckPending(false);
               dekRef.current = auto;
               apply("unlocked");
               return;
-            } catch {
+            } catch (error) {
+              if (decideUnlockKey(error) === "keep") {
+                // Offline: the key matches this vault locally, so open now and
+                // confirm with the server once a request gets through again.
+                if (!current()) {
+                  zeroize(auto);
+                  return;
+                }
+                markServerCheckPending(true);
+                dekRef.current = auto;
+                apply("unlocked");
+                return;
+              }
               zeroize(auto);
             }
           }
@@ -381,7 +437,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       );
       setAuthStatus("restore_failed");
     }
-  }, [dropSession, refreshQuickUnlock, setAuthStatus]);
+  }, [
+    dropSession,
+    markServerCheckPending,
+    refreshQuickUnlock,
+    setAuthStatus,
+    unlockOnServer,
+  ]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -398,6 +460,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     setApiStatusHandlers({
       onUnauthorized: () => {
+        if (unlockCallInFlightRef.current > 0) return;
         if (statusRef.current === "booting" || statusRef.current === "signed_out") {
           return;
         }
@@ -478,9 +541,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             throw signInError(cause, "vault");
           }
           onStep?.("unlocking_server");
+          let unlockError: unknown = null;
           try {
-            await api.unlock(bytesToBase64(dek));
+            await unlockOnServer(dek);
           } catch (cause) {
+            unlockError = cause;
+          }
+          const decision = decideUnlockKey(unlockError);
+          if (decision === "zeroize") {
             zeroize(dek);
             // The login was valid and its token already authorized this
             // request, so keep the session in the locked state: the user
@@ -488,12 +556,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             // there, exactly like a stored-but-locked session after
             // restore(). The error is still reported to the login screen.
             adoptSession(session, "locked");
-            throw signInError(cause, "server");
+            throw signInError(unlockError, "server");
           }
+          zeroize(dekRef.current);
           dekRef.current = dek;
+          markServerCheckPending(decision === "keep");
           adoptSession(session, "unlocked");
           await rememberDevice(dek);
-          void refreshVaultCost(session, password, dek);
+          if (decision === "unlock") {
+            void refreshVaultCost(session, password, dek);
+          }
         } else {
           // A vault wrapped with a separate PIN needs that PIN, which the
           // account password cannot supply.
@@ -504,7 +576,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       success();
     },
-    [adoptSession, refreshVaultCost, rememberDevice, serverUrl, setAuthStatus],
+    [
+      adoptSession,
+      markServerCheckPending,
+      refreshVaultCost,
+      rememberDevice,
+      serverUrl,
+      setAuthStatus,
+      unlockOnServer,
+    ],
   );
 
   const registerAccount = useCallback(
@@ -564,7 +644,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         adoptSession(session, input.mode === "encrypted" ? "locked" : "unlocked");
 
         if (input.mode === "encrypted" && dek) {
-          await api.unlock(bytesToBase64(dek));
+          await unlockOnServer(dek);
+          markServerCheckPending(false);
           dekRef.current = dek;
           void rememberDevice(dek);
           dek = null;
@@ -579,7 +660,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         throw error;
       }
     },
-    [adoptSession, serverUrl, setAuthStatus],
+    [adoptSession, markServerCheckPending, serverUrl, setAuthStatus, unlockOnServer],
   );
 
   /** Send a DEK the keystore just released; the server verifies it. */
@@ -592,26 +673,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // An unlock is starting: a lock that is still awaiting the keystore or
       // the server must not apply its results after this point.
       lifecycleEpoch.current = advanceEpoch(lifecycleEpoch.current);
+      let unlockError: unknown = null;
       try {
-        await api.unlock(bytesToBase64(dek));
+        await unlockOnServer(dek);
       } catch (error) {
+        unlockError = error;
+      }
+      const decision = decideUnlockKey(unlockError);
+      if (decision === "zeroize") {
         zeroize(dek);
-        if (isNetworkFailure(error)) {
-          // A transport failure is not a rejected key: say what it is.
-          throw new Error(offlineCopy("unlock"));
-        }
         throw new VaultUnlockError(
           "wrong_pin",
           "The server did not accept the saved key. Unlock with your password.",
         );
       }
+      markServerCheckPending(decision === "keep");
       zeroize(dekRef.current);
       dekRef.current = dek;
       setAuthStatus("unlocked");
       void rememberDevice(dek);
       success();
     },
-    [rememberDevice, setAuthStatus],
+    [markServerCheckPending, rememberDevice, setAuthStatus, unlockOnServer],
   );
 
   const unlockWithQuickPin = useCallback(
@@ -699,14 +782,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // An unlock is starting: a lock in flight may no longer apply.
       lifecycleEpoch.current = advanceEpoch(lifecycleEpoch.current);
       const dek = await unlockVault(vault, pin, session.user.username);
+      let unlockError: unknown = null;
       try {
-        await api.unlock(bytesToBase64(dek));
+        await unlockOnServer(dek);
       } catch (error) {
+        unlockError = error;
+      }
+      const decision = decideUnlockKey(unlockError);
+      if (decision === "zeroize") {
         zeroize(dek);
-        if (isNetworkFailure(error)) throw new Error(offlineCopy("unlock"));
         throw new VaultUnlockError(
           "wrong_pin",
-          error instanceof Error
+          unlockError instanceof Error
             ? "The server did not accept that key. Check the PIN and try again."
             : "The server did not accept that key.",
         );
@@ -714,13 +801,68 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       zeroize(dekRef.current);
       dekRef.current = dek;
+      markServerCheckPending(decision === "keep");
       setAuthStatus("unlocked");
       void rememberDevice(dek);
-      void refreshVaultCost(session, pin, dek);
+      if (decision === "unlock") {
+        void refreshVaultCost(session, pin, dek);
+      }
       success();
     },
-    [refreshVaultCost, rememberDevice, setAuthStatus],
+    [
+      markServerCheckPending,
+      refreshVaultCost,
+      rememberDevice,
+      setAuthStatus,
+      unlockOnServer,
+    ],
   );
+
+  /**
+   * Confirm a locally-opened vault with the server once connectivity returns.
+   * A transport failure leaves the key and pending flag in place; any server
+   * rejection (wrong key) locks and drops the key material.
+   */
+  const confirmPendingServerUnlock = useCallback(async () => {
+    if (
+      !serverCheckPendingRef.current ||
+      serverCheckInFlightRef.current ||
+      !sessionRef.current ||
+      !dekRef.current
+    ) {
+      return;
+    }
+    const dek = dekRef.current;
+    const epoch = lifecycleEpoch.current;
+    serverCheckInFlightRef.current = true;
+    try {
+      await unlockOnServer(dek);
+      if (!epochIsCurrent(epoch, lifecycleEpoch.current)) return;
+      markServerCheckPending(false);
+    } catch (error) {
+      if (!epochIsCurrent(epoch, lifecycleEpoch.current)) return;
+      if (decideUnlockKey(error) === "keep") return;
+      markServerCheckPending(false);
+      lifecycleEpoch.current = advanceEpoch(lifecycleEpoch.current);
+      zeroize(dek);
+      if (dekRef.current === dek) dekRef.current = null;
+      void forgetQuickDevice().catch(() => undefined);
+      lockLocally();
+    } finally {
+      serverCheckInFlightRef.current = false;
+    }
+  }, [lockLocally, markServerCheckPending, unlockOnServer]);
+
+  useEffect(() => {
+    if (!serverCheckPending) return;
+    if (getConnectivity().state === "online") {
+      void confirmPendingServerUnlock();
+    }
+    return subscribeConnectivity(() => {
+      if (getConnectivity().state !== "online") return;
+      void confirmPendingServerUnlock();
+    });
+  }, [confirmPendingServerUnlock, serverCheckPending]);
 
   const lock = useCallback(async () => {
     const epoch = lifecycleEpoch.current;
@@ -775,13 +917,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   /**
    * Enter the app on the stored session when the server is unreachable.
    *
-   * The vault rules do not move: a plain account opens its inbox, an encrypted
-   * one still lands on the unlock screen. Unlocking stays a server conversation
-   * on purpose — the server is what rejects a key that went stale (signed out
-   * elsewhere, vault re-wrapped), and offline the app cannot ask. Cached chats
-   * in the inbox are all a locked account is allowed to see anyway.
+   * A plain account opens its inbox. An encrypted one opens locally when the
+   * device key can verify the vault; the server check stays pending until a
+   * request gets through again. Only when nothing local can open it does it
+   * fall back to the locked unlock screen (where the offline line explains why
+   * the button is disabled).
    */
-  const continueOffline = useCallback(() => {
+  const continueOffline = useCallback(async () => {
     const session = sessionRef.current;
     if (!session) {
       setAuthStatus("signed_out");
@@ -795,11 +937,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
       setKekSource(vaultKekSource(session.vault));
-      setAuthStatus("locked");
+      const auto = await openQuickDevice(
+        session.user.username,
+        session.vault,
+      ).catch(() => null);
+      if (sessionRef.current !== session) {
+        if (auto) zeroize(auto);
+        return;
+      }
+      if (!auto) {
+        setAuthStatus("locked");
+        return;
+      }
+      lifecycleEpoch.current = advanceEpoch(lifecycleEpoch.current);
+      zeroize(dekRef.current);
+      dekRef.current = auto;
+      markServerCheckPending(true);
+      setAuthStatus("unlocked");
       return;
     }
     setAuthStatus("unlocked");
-  }, [dropSession, setAuthStatus]);
+  }, [dropSession, markServerCheckPending, setAuthStatus]);
 
   const changeServer = useCallback(
     async (rawUrl: string) => {
@@ -828,6 +986,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       restoreError,
       hasStoredSession,
       sessionToken,
+      serverCheckPending,
       signIn,
       registerAccount,
       unlock,
@@ -862,6 +1021,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       kekSource,
       restoreError,
       retryRestore,
+      serverCheckPending,
       serverUrl,
       sessionToken,
       signIn,
