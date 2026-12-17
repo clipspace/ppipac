@@ -84,8 +84,15 @@ private const val CHILD_ID = 0
 
 private const val PREFS = "ppipac.notifications"
 private const val THREAD_PREFIX = "thread."
+/** Old builds used `line.<chat_id>`; clean those up too so they cannot leak. */
+private const val LEGACY_LINE_PREFIX = "line."
 private const val SUMMARY_EXPO_KEY = "summary.expo"
+/** Which chat the remembered summary notification payload belongs to. */
+private const val SUMMARY_CHAT_KEY = "summary.chat"
 private const val LINE_TTL_MS = 2 * 60 * 60 * 1000L
+
+/** Serialises thread/pref edits between the service and the receivers. */
+private val STORE_LOCK = Any()
 
 /** How many messages one conversation keeps in its expanded notification. */
 private const val MAX_HISTORY = 5
@@ -128,6 +135,19 @@ private data class Thread(
 class MessageNotificationService : FirebaseMessagingService() {
   override fun onMessageReceived(message: RemoteMessage) {
     val data = message.data
+    val chatId = data["chat_id"]
+    if (data["muted"] == "true") {
+      // A muted chat must leave neither a banner nor stored history behind.
+      // The server normally suppresses these before FCM; this guards a race
+      // or a payload that already carries the flag.
+      if (chatId != null) {
+        NotificationManagerCompat.from(this).cancel(chatId, CHILD_ID)
+        removeThread(this, chatId)
+        updateSummary(this)
+      }
+      Log.d(TAG, "dropping a banner for a muted chat")
+      return
+    }
     val title = data["title"]?.trim().orEmpty()
     val body = data["body"]?.trim().orEmpty()
     if (title.isEmpty() && body.isEmpty()) {
@@ -139,7 +159,6 @@ class MessageNotificationService : FirebaseMessagingService() {
     // message; a second banner over the conversation would just be noise.
     if (isAppForeground(this)) return
 
-    val chatId = data["chat_id"]
     val senderName = data["sender_name"]?.trim().orEmpty()
     val senderId = data["sender_id"]?.trim().orEmpty()
     val text = data["text"]?.trim().orEmpty().ifEmpty { body }
@@ -251,7 +270,7 @@ class MessageNotificationService : FirebaseMessagingService() {
       Log.w(TAG, "could not post the banner", error)
       return
     }
-    updateSummary(this, expo)
+    updateSummary(this, expo, chatId)
   }
 
   /**
@@ -407,9 +426,15 @@ class NotificationActionReceiver : BroadcastReceiver() {
       // A button left in the shade by an older APK: still dismiss the banner
       // so the inline reply spinner cannot hang on a stale action.
       if (tag != null) manager.cancel(tag, id)
-      if (chatId != null) manager.cancel(chatId, CHILD_ID)
+      if (chatId != null) {
+        manager.cancel(chatId, CHILD_ID)
+        removeThread(context, chatId)
+        updateSummary(context)
+      }
       return
     }
+
+    val muted = actionId == ACTION_MUTE
 
     if (intent.getBooleanExtra(EXTRA_CANCEL_GROUP, false)) {
       // "Mark all as read" is about the whole stack, not just the summary.
@@ -424,7 +449,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
     // The user dealt with this banner; give the reply back to the app.
     val notification = unmarshalNotification(intent.getByteArrayExtra(EXTRA_NOTIFICATION_BYTES))
-    updateSummary(context, notification)
+    // Muting drops the conversation's history; never re-remember that muted
+    // chat's notification payload as the summary's action target.
+    updateSummary(context, if (muted) null else notification, chatId)
 
     // A PendingIntent cached by an older APK can carry a stale tag/id; cancel
     // the conversation's own slot again before forwarding so the reply
@@ -438,6 +465,14 @@ class NotificationActionReceiver : BroadcastReceiver() {
       forward(context, notification, actionId, text)
     } else {
       openApp(context)
+    }
+
+    // Mute must leave nothing of that chat in the shade or in shared prefs,
+    // even if a race or an older APK re-posted its banner while forwarding.
+    if (muted && chatId != null) {
+      manager.cancel(chatId, CHILD_ID)
+      removeThread(context, chatId)
+      updateSummary(context)
     }
   }
 }
@@ -496,37 +531,57 @@ private fun appendThreadLine(
   at: Long,
   isGroup: Boolean,
 ): Thread {
-  val existing = readThreads(context)[chatId]
-  // A group never shows a member's face on a message line: a line cached by
-  // an older build that carries one is dropped as soon as the group posts.
-  val previous = (existing?.lines ?: emptyList())
-    .filter { !isGroup || it.avatar.isEmpty() }
-  val storedAvatar = if (isGroup) "" else avatar
-  val lines = (previous + ThreadLine(at, sender, senderId, storedAvatar, text))
-    .takeLast(MAX_HISTORY)
-  val thread = Thread(title, lines, isGroup)
-  val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-  val editor = prefs.edit()
-  editor.putString(THREAD_PREFIX + chatId, encodeThread(thread))
-  pruneThreads(prefs, editor, THREAD_PREFIX + chatId)
-  editor.apply()
-  return thread
+  synchronized(STORE_LOCK) {
+    val existing = readThreads(context)[chatId]
+    // A group never shows a member's face on a message line: a line cached by
+    // an older build that carries one is dropped as soon as the group posts.
+    val previous = (existing?.lines ?: emptyList())
+      .filter { !isGroup || it.avatar.isEmpty() }
+    val storedAvatar = if (isGroup) "" else avatar
+    val lines = (previous + ThreadLine(at, sender, senderId, storedAvatar, text))
+      .takeLast(MAX_HISTORY)
+    val thread = Thread(title, lines, isGroup)
+    val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    val editor = prefs.edit()
+    editor.putString(THREAD_PREFIX + chatId, encodeThread(thread))
+    editor.remove(LEGACY_LINE_PREFIX + chatId)
+    pruneThreads(prefs, editor, THREAD_PREFIX + chatId)
+    editor.apply()
+    return thread
+  }
 }
 
+/**
+ * Drop everything stored for one conversation: its thread history, any
+ * legacy line entry, and the summary payload if it was remembered for this
+ * chat. Called for every banner action, swipe-away, and mute.
+ */
 private fun removeThread(context: Context, chatId: String) {
-  context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    .edit()
-    .remove(THREAD_PREFIX + chatId)
-    .apply()
+  synchronized(STORE_LOCK) {
+    val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    val editor = prefs.edit()
+      .remove(THREAD_PREFIX + chatId)
+      .remove(LEGACY_LINE_PREFIX + chatId)
+    val summaryChat = prefs.getString(SUMMARY_CHAT_KEY, null)
+    if (summaryChat == null || summaryChat == chatId) {
+      editor.remove(SUMMARY_EXPO_KEY).remove(SUMMARY_CHAT_KEY)
+    }
+    editor.apply()
+  }
 }
 
 private fun clearThreads(context: Context) {
-  val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-  val editor = prefs.edit()
-  for (key in prefs.all.keys) {
-    if (key.startsWith(THREAD_PREFIX)) editor.remove(key)
+  synchronized(STORE_LOCK) {
+    val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    val editor = prefs.edit()
+    for (key in prefs.all.keys) {
+      if (key.startsWith(THREAD_PREFIX) || key.startsWith(LEGACY_LINE_PREFIX)) {
+        editor.remove(key)
+      }
+    }
+    editor.remove(SUMMARY_EXPO_KEY).remove(SUMMARY_CHAT_KEY)
+    editor.apply()
   }
-  editor.apply()
 }
 
 /** Every live conversation, oldest first. Expired lines are skipped. */
@@ -615,7 +670,11 @@ private fun pruneThreads(
 }
 
 /** The summary row of the group: one line per conversation, newest first. */
-private fun updateSummary(context: Context, expo: ExpoNotification? = null) {
+private fun updateSummary(
+  context: Context,
+  expo: ExpoNotification? = null,
+  chatId: String? = null,
+) {
   val threads = readThreads(context)
     .values
     .filter { it.lines.isNotEmpty() }
@@ -624,12 +683,19 @@ private fun updateSummary(context: Context, expo: ExpoNotification? = null) {
   val manager = NotificationManagerCompat.from(context)
   if (threads.isEmpty()) {
     manager.cancel(SUMMARY_TAG, SUMMARY_ID)
+    synchronized(STORE_LOCK) {
+      context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .edit()
+        .remove(SUMMARY_EXPO_KEY)
+        .remove(SUMMARY_CHAT_KEY)
+        .apply()
+    }
     return
   }
   // A re-post (after a button or a swipe) keeps the action using the same
   // expo notification the summary was last built with.
   val summaryExpo = expo ?: readSummaryNotification(context)
-  if (expo != null) rememberSummaryNotification(context, expo)
+  if (expo != null) rememberSummaryNotification(context, expo, chatId)
 
   val inbox = NotificationCompat.InboxStyle().setBigContentTitle("ppipac")
   threads.take(MAX_SUMMARY_LINES).forEach { thread ->
@@ -668,13 +734,24 @@ private fun updateSummary(context: Context, expo: ExpoNotification? = null) {
 }
 
 /** Remember the notification behind the summary so a re-post can offer its action. */
-private fun rememberSummaryNotification(context: Context, notification: ExpoNotification) {
+private fun rememberSummaryNotification(
+  context: Context,
+  notification: ExpoNotification,
+  chatId: String?,
+) {
   val bytes = marshalNotification(notification) ?: return
   val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
-  context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    .edit()
-    .putString(SUMMARY_EXPO_KEY, encoded)
-    .apply()
+  synchronized(STORE_LOCK) {
+    val editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      .edit()
+      .putString(SUMMARY_EXPO_KEY, encoded)
+    if (chatId != null) {
+      editor.putString(SUMMARY_CHAT_KEY, chatId)
+    } else {
+      editor.remove(SUMMARY_CHAT_KEY)
+    }
+    editor.apply()
+  }
 }
 
 private fun readSummaryNotification(context: Context): ExpoNotification? {
