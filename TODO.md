@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-17
-Branch: `beta` (0.6.19+OTA: swipe navigation on content and dock, yotim Spotlight dock, quote meta on its own row)
+Branch: `beta` (0.6.19+OTA: YORD look, unlock/gesture/share fixes, swipe navigation on content and dock, yotim Spotlight dock, quote meta on its own row)
 
 ## What ppipac is
 
