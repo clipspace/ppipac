@@ -4,6 +4,8 @@ import { Platform } from "react-native";
 import { kv } from "./kv";
 import { decideJsUpdate } from "./ota-decision";
 import type { OtaFacts } from "./ota-state";
+import { canDownloadOnCurrentNetwork } from "./update-network";
+import { refreshUpdateNetwork } from "./update-network-state";
 import {
   EMPTY_OTA_HISTORY,
   parseOtaHistory,
@@ -27,16 +29,20 @@ import {
  *
  * `fallbackToCacheTimeout` stays `0` on purpose. Raising it would block every
  * cold start for up to N seconds waiting for a ~7 MB download that a mobile
- * connection usually does not finish in that window anyway. The download
- * already runs in the background at launch (`checkAutomatically: ON_LOAD`);
- * what was missing was a way to *see* it and *apply* it without waiting for
- * Android to kill a warm process. `manualOtaCheck` plus `applyJsUpdate` (and
- * the "Restart now" sheet `UpdateGate` shows when a bundle is pending) are the
- * supported path. Changing this value only changes cold-start latency, not
+ * connection usually does not finish in that window anyway. The native launch
+ * check is `WIFI_ONLY` in app.json, and the JS callers gate every check and
+ * download through `lib/update-network.ts` as well (mobile data waits, a manual
+ * Settings check asks first). `manualOtaCheck` plus `applyJsUpdate` (and the
+ * "Restart now" sheet `UpdateGate` shows when a bundle is pending) are the
+ * supported path. Changing the timeout only changes cold-start latency, not
  * whether a downloaded bundle is picked up: expo-updates always launches the
  * newest downloaded bundle.
  */
-export type JsUpdateResult = "downloaded" | "none" | "unavailable";
+export type JsUpdateResult =
+  | "downloaded"
+  | "none"
+  | "unavailable"
+  | "wifi-only";
 
 /** Persisted so the next screenshot can say when the last check ran. */
 const HISTORY_KEY = "ppipac.ota.history";
@@ -132,6 +138,11 @@ export async function downloadJsUpdate(
      * manifest with the *running* bundle; return it without fetching again.
      */
     isUpdatePending?: boolean;
+    /**
+     * The person confirmed a manual check on mobile data. Automatic checks
+     * leave this false and stay quiet on a non-Wi-Fi connection.
+     */
+    allowMetered?: boolean;
   } = {},
 ): Promise<JsUpdateResult> {
   if (!hasJsUpdates()) return "unavailable";
@@ -140,6 +151,10 @@ export async function downloadJsUpdate(
     "already-pending"
   ) {
     return "downloaded";
+  }
+  if (!options.allowMetered) {
+    const network = await refreshUpdateNetwork();
+    if (!canDownloadOnCurrentNetwork(network)) return "wifi-only";
   }
   try {
     const check = await Updates.checkForUpdateAsync();
@@ -174,6 +189,8 @@ export type OtaCheckOutcome =
   /** The server offered nothing for this runtime; `reason` says why. */
   | { status: "none"; reason: string | null }
   | { status: "unavailable" }
+  /** Not on Wi-Fi and no manual override; nothing was fetched or downloaded. */
+  | { status: "wifi-only" }
   | { status: "error"; message: string };
 
 /**
@@ -181,8 +198,14 @@ export type OtaCheckOutcome =
  * waits for the bundle, so the screen can offer a restart, and it reports the
  * failure instead of leaving a stale bundle looking current.
  */
-export async function manualOtaCheck(): Promise<OtaCheckOutcome> {
+export async function manualOtaCheck(
+  options: { allowMetered?: boolean } = {},
+): Promise<OtaCheckOutcome> {
   if (!hasJsUpdates()) return { status: "unavailable" };
+  if (!options.allowMetered) {
+    const network = await refreshUpdateNetwork();
+    if (!canDownloadOnCurrentNetwork(network)) return { status: "wifi-only" };
+  }
   try {
     const check = await Updates.checkForUpdateAsync();
     if (!check.isAvailable) {

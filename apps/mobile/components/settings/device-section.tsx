@@ -39,6 +39,16 @@ import {
 } from "@/lib/ota";
 import { otaStateLine } from "@/lib/ota-state";
 import {
+  canDownloadOnCurrentNetwork,
+  decideUpdateDownload,
+  isUpdateWiFiNotice,
+  UPDATE_MOBILE_DATA_PROMPT,
+  UPDATE_UNKNOWN_NETWORK_PROMPT,
+  UPDATE_WIFI_DECLINED_COPY,
+  UPDATE_WIFI_ONLY_COPY,
+} from "@/lib/update-network";
+import { refreshUpdateNetwork } from "@/lib/update-network-state";
+import {
   diagnosticsLine,
   diagnosticRows,
   EMPTY_OTA_HISTORY,
@@ -170,6 +180,10 @@ export function DeviceSection() {
     void (async () => {
       const saved = await readOtaHistory();
       if (alive) setHistory(saved);
+      // The ambient APK feed read is an automatic check: keep it off mobile
+      // data and an unknown connection too.
+      const network = await refreshUpdateNetwork();
+      if (!canDownloadOnCurrentNetwork(network)) return;
       const release = await readApkRelease(auth.serverUrl ?? undefined);
       if (alive && release) setApk(release);
     })();
@@ -193,21 +207,48 @@ export function DeviceSection() {
   }
 
   async function checkUpdates() {
-    setCheckingUpdate(true);
     setUpdateError(null);
     if (offline) {
       // Inline under the row, not an Alert: the check never started, and this
       // is a statement about the connection rather than a failure.
       setUpdateError(offlineCopy("update-check"));
-      setCheckingUpdate(false);
       return;
     }
+    const network = await refreshUpdateNetwork();
+    const decision = decideUpdateDownload(network, { manual: true });
+    if (decision === "block") {
+      setUpdateError(offlineCopy("update-check"));
+      return;
+    }
+    if (decision === "confirm") {
+      // Explain before the dialog too, so dismissing it with Back leaves the
+      // honest reason on screen instead of a blank success.
+      setUpdateError(UPDATE_WIFI_DECLINED_COPY);
+      dialog.show({
+        title: "Download on mobile data?",
+        message:
+          network === "cellular"
+            ? UPDATE_MOBILE_DATA_PROMPT
+            : UPDATE_UNKNOWN_NETWORK_PROMPT,
+        actions: [
+          { label: "Wait for Wi-Fi", cancel: true },
+          { label: "Download now", onPress: () => void runUpdateCheck(true) },
+        ],
+      });
+      return;
+    }
+    await runUpdateCheck(false);
+  }
+
+  async function runUpdateCheck(allowMetered: boolean) {
+    setCheckingUpdate(true);
+    setUpdateError(null);
     try {
       // Both feeds in one tap. The JavaScript check answers "is a bundle
       // waiting?", the APK feed answers "is this build even allowed to take
       // it?" — the question a silent "up to date" used to hide.
       const [result, release] = await Promise.all([
-        manualOtaCheck(),
+        manualOtaCheck({ allowMetered }),
         readApkRelease(auth.serverUrl ?? undefined),
       ]);
       if (release) setApk(release);
@@ -224,7 +265,9 @@ export function DeviceSection() {
         now: Date.now(),
       });
 
-      if (result.status === "downloaded") {
+      if (result.status === "wifi-only") {
+        setUpdateError(UPDATE_WIFI_DECLINED_COPY);
+      } else if (result.status === "downloaded") {
         dialog.show({
           title: "Update downloaded",
           message:
@@ -436,6 +479,7 @@ export function DeviceSection() {
 
       <View style={styles.preferenceGroup}>
         <AppText variant="label">Updates</AppText>
+        <AppText variant="meta">{UPDATE_WIFI_ONLY_COPY}</AppText>
         <RowList>
           <SettingsRow
             label="Check for updates"
@@ -486,7 +530,11 @@ export function DeviceSection() {
         {updateError ? (
           <AppText
             variant="micro"
-            color={isOfflineNotice(updateError) ? colors.moss : colors.danger}
+            color={
+              isOfflineNotice(updateError) || isUpdateWiFiNotice(updateError)
+                ? colors.moss
+                : colors.danger
+            }
           >
             {updateError}
           </AppText>

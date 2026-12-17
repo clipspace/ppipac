@@ -197,6 +197,7 @@ export function pausedLine(progress: DownloadProgress): string {
 /** Why a download stopped without being finished or failing. */
 export type PauseReason =
   | "offline"
+  | "wifi"
   | "background"
   | "stalled"
   | "restart"
@@ -205,6 +206,7 @@ export type PauseReason =
 
 const PAUSE_COPY: Record<PauseReason, string> = {
   offline: "You're offline. Resume when you're back.",
+  wifi: "Paused. Updates download on Wi-Fi only. Resume on Wi-Fi.",
   background: "Paused while ppipac was in the background. Resume when you're ready.",
   stalled: "The download stopped responding. Resume when the connection is back.",
   restart: "The download is still on this device. Resume where it stopped.",

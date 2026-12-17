@@ -12,7 +12,7 @@
     "updates": {
       "url": "https://ppipac.solta.tech/api/v1/updates/manifest",
       "enabled": true,
-      "checkAutomatically": "ON_LOAD",
+      "checkAutomatically": "WIFI_ONLY",
       "fallbackToCacheTimeout": 0
     },
     "ios": {

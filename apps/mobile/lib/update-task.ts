@@ -40,6 +40,8 @@ import {
   hasDownloadBudget,
   planBackgroundUpdate,
 } from "./update-background";
+import { canDownloadOnCurrentNetwork } from "./update-network";
+import { refreshUpdateNetwork } from "./update-network-state";
 import { updateNoticeId } from "./update-notice";
 
 /** One task name, shared by the definition, registration and Settings. */
@@ -129,6 +131,12 @@ async function runUpdateTask(): Promise<number> {
 export async function runBackgroundUpdate(now: number = Date.now()): Promise<void> {
   if (!updateBackgroundAvailable) return;
 
+  // The 15-minute periodic run is automatic: mobile data and an unknown
+  // connection are skipped before any server request, and the next wakeup on
+  // Wi-Fi continues from the partial already on disk.
+  const network = await refreshUpdateNetwork();
+  if (!canDownloadOnCurrentNetwork(network)) return;
+
   const server = await loadServerUrl();
   if (!server) return;
   const session = await readSession();
@@ -156,6 +164,7 @@ export async function runBackgroundUpdate(now: number = Date.now()): Promise<voi
     update,
     currentCode: currentBuildNumber(),
     autoUpdate,
+    network,
     modulesAvailable: true,
     notificationsPermitted,
     partial,
@@ -169,6 +178,7 @@ export async function runBackgroundUpdate(now: number = Date.now()): Promise<voi
   const download = downloadAndInstall(update, () => {}, {
     install: false,
     deadline,
+    allowMetered: false,
   });
   const outcome = await download.done;
   if (outcome.status !== "ready") return;

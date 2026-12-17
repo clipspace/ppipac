@@ -26,6 +26,11 @@ import {
   type RangeSupport,
 } from "./update-resume";
 import { shouldSelfUpdate } from "./update-target";
+import { canDownloadOnCurrentNetwork } from "./update-network";
+import {
+  refreshUpdateNetwork,
+  subscribeUpdateNetwork,
+} from "./update-network-state";
 
 /**
  * Self-update for the Android APK.
@@ -293,6 +298,11 @@ export interface DownloadOptions {
    * background task to stay inside WorkManager's time budget.
    */
   deadline?: number;
+  /**
+   * The person confirmed a manual check on mobile data. Automatic downloads
+   * leave this false: they wait for Wi-Fi and pause if it goes away.
+   */
+  allowMetered?: boolean;
 }
 
 /** A running download that the UI can pause without losing the bytes. */
@@ -385,6 +395,8 @@ export function downloadAndInstall(
   };
 
   const done = (async (): Promise<UpdateOutcome> => {
+    let stopNetworkWatch: (() => void) | null = null;
+    try {
     if (!isStandaloneAndroid()) {
       throw new Error("Self-update is available in the Android app only.");
     }
@@ -392,6 +404,21 @@ export function downloadAndInstall(
     const record = await readPartial();
     const sameTarget = record?.fileUri === target;
     const fileSize = sameTarget ? await sizeOf(target) : null;
+
+    if (!options.allowMetered) {
+      const network = await refreshUpdateNetwork();
+      if (!canDownloadOnCurrentNetwork(network)) {
+        written = fileSize ?? record?.written ?? 0;
+        total = record?.total ?? 0;
+        return paused("wifi");
+      }
+      stopNetworkWatch = subscribeUpdateNetwork((next) => {
+        if (!canDownloadOnCurrentNetwork(next)) {
+          void pause("wifi");
+        }
+      });
+    }
+
     const canResume =
       record !== null && samePartialKey(record.key, key) && fileSize !== null;
     const ranges: RangeSupport = canResume
@@ -524,6 +551,9 @@ export function downloadAndInstall(
     }
 
     return finish(result.uri);
+    } finally {
+      stopNetworkWatch?.();
+    }
   })();
 
   return {
