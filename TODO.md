@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-18
-Branch: `beta` (0.6.23: clipboard paste module, 1:1 group notifications, Instagram xma/reactions/backfill, video player, leave group, APK 52)
+Branch: `beta` (0.6.24: shared text into chats, honest poll copy, Instagram reaction wire format, APK 53)
 
 ## What ppipac is
 
@@ -37,7 +37,7 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
 6. **Device-check the native flows.** The notification service (inline
    reply, stacking, 1:1 group layout, Instagram icon, history cleared on mute,
    the MIUI contextual Open action), the clipboard-paste module, device-contact
-   mentions, the fullscreen
+   mentions, the native share-intent text flow, the fullscreen
    Instagram WebView/password login, gallery pick/save, Wi-Fi-only update
    downloads, the inline expo-video player, pinch-zoom/swipe-down closing,
    upload progress ring, leave group, group admin sheet, the chat keyboard gap

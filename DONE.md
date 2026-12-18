@@ -6,6 +6,21 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.24: shared text into a chat, honest poll tally copy, live-verified Instagram reactions, APK 53 (2026-12-18)
+
+Mobile **1308 across 96 files**, `tsc --noEmit` clean, server **329 passed + 1 ignored**, chat bridge **118 across 10**, Meta bridge **89 across 8**, WhatsApp bridge **182 across 19** on `beta` at the release commit. `runtimeVersion` stays `0.6.0`; `versionCode` is `53` because the Kotlin `share-intent` module is new (native). The runtime 0.6.0 OTA manifest is `4b4f511f-8841-5e4d-aed9-b997a7c63b36` (49 files, `expoClient.version` 0.6.24; all 49 verified locally and over HTTPS). APK 53: 42,448,287 bytes, sha256 `1faf3fdab6d6738a940e755f16fbc840c84f95d6c8499cba44cd234e53b6f3b5`, signer SHA-256 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`.
+
+- **Share text straight into a chat.** New native `modules/share-intent` (`ShareIntentModule.kt`, `ShareIntentPackage.kt`) captures the original `ACTION_SEND` / `ACTION_SEND_MULTIPLE` intent (text along with files, before `expo-sharing` rewrites it) and the share screen picks a conversation and sends it (`60620d3`). Native module change → install APK 53.
+- **Honest poll tally copy.** An unknown tally now says "No votes seen on this device" instead of "Votes hidden"; only an anonymous poll with a known tally says "voter names hidden" (`3a07557`).
+- **Instagram reactions use the live-verified wire format.** The Meta bridge sends `reaction_type: like` with `reaction_status: created/deleted`, `item_type: reaction`, `node_type: item` and the standard send fields, and emits deltas when reactions change on an already-seen item; add, read-back and remove were live-verified in the self thread (`b3d461d`, already deployed to the Meta bridge before this release).
+- **0.7.0 collision cleaned up.** The concurrent `mobile-v0.7.0-beta` release (universal APK 52, runtime 0.7.0) and its tag were verified to contain only work already in `beta` (`c73c878` is an ancestor; `cef5f2c` only reverted its app.json version bump) and deleted; `mobile-v0.6.23-beta` stays. The orphan `ota/0.7.0` directory remains on the host for any device that installed that APK. Added `scripts/preflight-release.mjs` and the AGENTS.md release rule so a version or versionCode collision fails before publishing.
+- **Deploy.** No TS/Rust changed since the last deploy (only app.json/package versions and docs), so nothing was rebuilt or restarted; health 200 local + public, bridges 18091/18101/18102, web 18092 and the logo animation 200, journal clean. Public release files: APK 53, `.sha256`, `latest.json` (0.6.24 / versionCode 53 / required false) and OTA manifest `4b4f511f` 49 files.
+
+Honest limits:
+
+- **The shared-text flow is device-tested only at unit level.** `ShareIntentModule` compiles into the dex and the share screen's parsing/sending is unit-tested; nobody has shared real text from another app into APK 53 on a phone yet.
+- **`ota/0.7.0` is dead but left in place.** No new APK points at runtime 0.7.0; a device still on it will be offered APK 53 through `latest.json`.
+
 ### 0.6.23: clipboard image paste module, 1:1 group-layout notifications, Instagram xma/reactions/backfill, video player, leave group, APK 52 (2026-12-18)
 
 Mobile **1302 across 96 files**, `tsc --noEmit` clean, server **329 passed + 1 ignored**, chat bridge **118 across 10**, Meta bridge **87 across 8**, WhatsApp bridge **182 across 19** on `beta` at the release commit. `runtimeVersion` stays `0.6.0`; `versionCode` is `52` because the Kotlin clipboard-paste module, notification service and Instagram notification drawable changed (native). The runtime 0.6.0 OTA manifest is `333acfb0-666a-5844-a5fe-8da7d6fd0de3` (49 files, `expoClient.version` 0.6.23; all 49 verified locally and over HTTPS). APK 52: 42,422,362 bytes, sha256 `e6f41683a129edc2bc93abe2922f6081a2fda9708a776416f93e6147272fbf1c`, signer SHA-256 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`.
