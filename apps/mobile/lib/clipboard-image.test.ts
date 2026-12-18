@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   MAX_CLIPBOARD_IMAGE_BYTES,
   base64Bytes,
+  clipboardExtensionForMime,
+  clipboardNativeResult,
   clipboardOffer,
   clipboardPaste,
   clipboardUriFromText,
@@ -122,7 +124,16 @@ describe("clipboardPaste", () => {
     expect(paste.kind).toBe("refuse");
     if (paste.kind !== "refuse") return;
     expect(paste.reason).toBe("empty");
-    expect(paste.message).toContain("no image");
+    expect(paste.message).toBe("The clipboard has no image — only text.");
+  });
+
+  it("does not call an empty clipboard 'only text'", () => {
+    const paste = payload({ state: "text", text: "   " });
+
+    expect(paste.kind).toBe("refuse");
+    if (paste.kind !== "refuse") return;
+    expect(paste.reason).toBe("empty");
+    expect(paste.message).toBe("The clipboard has no image.");
   });
 
   it("turns an Android content:// clipboard into a line, not a dead button", () => {
@@ -178,6 +189,100 @@ describe("clipboardPaste", () => {
     expect(paste.kind).toBe("refuse");
     if (paste.kind !== "refuse") return;
     expect(paste.reason).toBe("empty");
+  });
+});
+
+describe("clipboardExtensionForMime", () => {
+  it("maps image MIME types to their file extensions", () => {
+    expect(clipboardExtensionForMime("image/png")).toBe("png");
+    expect(clipboardExtensionForMime("image/jpeg")).toBe("jpeg");
+    expect(clipboardExtensionForMime("image/webp")).toBe("webp");
+    expect(clipboardExtensionForMime("image/heic")).toBe("heic");
+    expect(clipboardExtensionForMime("IMAGE/PNG")).toBe("png");
+  });
+
+  it("falls back to jpeg when the provider gives no useful type", () => {
+    expect(clipboardExtensionForMime(null)).toBe("jpeg");
+    expect(clipboardExtensionForMime("application/octet-stream")).toBe("jpeg");
+  });
+});
+
+describe("clipboardNativeResult", () => {
+  it("accepts a content:// image URI copied straight off the clipboard", () => {
+    const result = clipboardNativeResult({
+      state: "image",
+      uri: "content://media/external/images/media/42",
+      mimeType: "image/png",
+      size: 2048,
+      name: "clipboard.png",
+    });
+
+    expect(result.kind).toBe("asset");
+    if (result.kind !== "asset") return;
+    expect(result.asset).toEqual({
+      uri: "content://media/external/images/media/42",
+      name: "clipboard.png",
+      type: "image/png",
+      size: 2048,
+    });
+  });
+
+  it("accepts the cache file URI the native reader copies to", () => {
+    const result = clipboardNativeResult({
+      state: "image",
+      uri: "file:///data/user/0/dev.ppipac.mobile/cache/clipboard-paste/clipboard-1.webp",
+      mimeType: "image/webp",
+      size: 4096,
+    });
+
+    expect(result.kind).toBe("asset");
+    if (result.kind !== "asset") return;
+    expect(result.asset.name).toBe("clipboard.webp");
+    expect(result.asset.type).toBe("image/webp");
+  });
+
+  it("rejects a text-only clipboard with the honest message", () => {
+    const result = clipboardNativeResult({ state: "text", text: "just some words" });
+
+    expect(result.kind).toBe("refuse");
+    if (result.kind !== "refuse") return;
+    expect(result.reason).toBe("empty");
+    expect(result.message).toBe("The clipboard has no image — only text.");
+  });
+
+  it("calls a blank clipboard empty rather than 'only text'", () => {
+    const result = clipboardNativeResult({ state: "text", text: "" });
+
+    expect(result.kind).toBe("refuse");
+    if (result.kind !== "refuse") return;
+    expect(result.message).toBe("The clipboard has no image.");
+  });
+
+  it("rejects a copyless image result with no URI", () => {
+    const result = clipboardNativeResult({ state: "image", uri: "", mimeType: "image/jpeg" });
+
+    expect(result.kind).toBe("refuse");
+    if (result.kind !== "refuse") return;
+    expect(result.reason).toBe("unreadable");
+  });
+
+  it("refuses an oversized native copy", () => {
+    const result = clipboardNativeResult({ state: "too-large", size: 20 * 1024 * 1024 });
+
+    expect(result.kind).toBe("refuse");
+    if (result.kind !== "refuse") return;
+    expect(result.reason).toBe("too-large");
+    expect(result.message).toContain("20 MB");
+    expect(result.message).toContain("16 MB");
+  });
+
+  it("reports denied and non-image URI results with their own lines", () => {
+    const denied = clipboardNativeResult({ state: "denied" });
+    const uri = clipboardNativeResult({ state: "uri", uri: "content://docs/1" });
+
+    expect(denied.kind === "refuse" && denied.reason).toBe("denied");
+    expect(uri.kind === "refuse" && uri.reason).toBe("uri");
+    expect(uri.kind === "refuse" && uri.message).toContain("file link");
   });
 });
 
