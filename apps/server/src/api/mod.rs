@@ -5581,21 +5581,8 @@ async fn react_message(
         .is_some_and(|reaction| reaction.emoji == emoji);
     let remove = input.remove.unwrap_or(already_reacted);
 
-    let mut reactions = message.reactions;
-    reactions.retain(|reaction| reaction.sender_id != user_id);
-    if !remove {
-        reactions.push(crate::models::Reaction {
-            emoji: emoji.to_owned(),
-            sender_id: user_id,
-            timestamp: now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        });
-    }
-    let value = serde_json::to_value(&reactions)
-        .map_err(|error| AppError::internal(format_args!("invalid reactions: {error}")))?;
-    storage.set_reactions(message.id, &value).await?;
-
-    // The local state is authoritative for this client; a bridge failure is
-    // logged rather than turning a successful local reaction into an error.
+    // The network has to accept the reaction before the local row changes: a
+    // failed bridge send must roll the UI back, not masquerade as success.
     let local = crate::local::is_local_chat(&chat);
     if !local {
         if let Some(remote_id) = chat.remote_id.as_deref() {
@@ -5632,10 +5619,7 @@ async fn react_message(
                                 )
                                 .await
                         };
-                        if let Err(error) = result {
-                            let error: AppError = error.into();
-                            tracing::debug!(code = error.code(), "bridge reaction removal failed");
-                        }
+                        result.map_err(AppError::from)?;
                     }
                 }
                 let result = if let Some(account) = account.as_ref() {
@@ -5655,13 +5639,23 @@ async fn react_message(
                         )
                         .await
                 };
-                if let Err(error) = result {
-                    let error: AppError = error.into();
-                    tracing::debug!(code = error.code(), "bridge reaction failed");
-                }
+                result.map_err(AppError::from)?;
             }
         }
     }
+
+    let mut reactions = message.reactions;
+    reactions.retain(|reaction| reaction.sender_id != user_id);
+    if !remove {
+        reactions.push(crate::models::Reaction {
+            emoji: emoji.to_owned(),
+            sender_id: user_id,
+            timestamp: now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        });
+    }
+    let value = serde_json::to_value(&reactions)
+        .map_err(|error| AppError::internal(format_args!("invalid reactions: {error}")))?;
+    storage.set_reactions(message.id, &value).await?;
 
     let message = load_message(&storage, message.id).await?;
     broadcast_message(&state, session.user.id, "message.updated", &message);
@@ -9790,6 +9784,11 @@ mod tests {
                 post(|| async { StatusCode::OK }),
             )
             .route("/sessions/{user}/typing", post(|| async { StatusCode::OK }))
+            .route(
+                "/sessions/{user}/messages/react",
+                post(|| async { StatusCode::OK }),
+            )
+            .route("/accounts/{account}/react", post(|| async { StatusCode::OK }))
             .route("/sessions/{user}/logout", post(|| async { StatusCode::OK }));
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -18370,6 +18369,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn react_bridge_failure_is_surfaced_and_local_state_unchanged() {
+        let server = TestServer::with_config(|config| {
+            config.bridge_chat_url = "http://127.0.0.1:1".to_owned();
+        })
+        .await;
+        let (token, user) = register_plain(&server, "frank").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("remote-chat".to_owned()),
+                title: "Reactions".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Discord,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let message = seed_message(&storage, chat.id, "remote-1", "hi").await;
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/react", message.id),
+                &json!({"emoji": "👍"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            body["messages"][0]["reactions"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "a failed bridge reaction must not be stored locally: {body}"
+        );
+    }
+
+    #[tokio::test]
     async fn reacting_to_deleted_message_is_400() {
         let server = TestServer::new().await;
         let (token, user) = register_plain(&server, "dan").await;
@@ -18736,7 +18783,11 @@ mod tests {
 
     #[tokio::test]
     async fn reaction_event_from_me_dedupes_with_local_reaction() {
-        let server = TestServer::new().await;
+        let bridge_url = mock_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
         let (token, user) = register_plain(&server, "kay").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
@@ -18811,7 +18862,11 @@ mod tests {
 
     #[tokio::test]
     async fn reaction_event_from_own_account_dedupes_without_from_me_flag() {
-        let server = TestServer::new().await;
+        let bridge_url = mock_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_chat_url = bridge_url;
+        })
+        .await;
         let (token, user) = register_plain(&server, "liam").await;
 
         // Account-based bridge (Discord) with a known remote account id.

@@ -1,5 +1,8 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
+import { randomUUID } from "node:crypto";
+
 import {
+  IgActionSpamError,
   IgCheckpointError,
   IgLoginRequiredError,
   IgLoginTwoFactorRequiredError,
@@ -55,6 +58,34 @@ import {
 import { webSessionAuthorization } from "./web-session.js";
 
 type Json = Record<string, unknown>;
+
+interface InstagramReactionFields {
+  reaction_type: "like" | "emoji" | "unlike";
+  emoji: string;
+}
+
+/**
+ * Instagram encodes the heart quick-reaction as `like` and everything else
+ * as an `emoji` reaction. Stripping the variation selector matters: the app
+ * expects `❤` (U+2764) rather than the keyboard's `❤️` (U+2764 U+FE0F).
+ */
+export function instagramReactionFields(
+  emoji: string,
+  remove: boolean,
+): InstagramReactionFields | null {
+  const normalized = emoji.trim().replace(/\uFE0F/gu, "");
+  if (remove) {
+    return {
+      reaction_type: "unlike",
+      emoji: normalized === "" ? "❤" : normalized,
+    };
+  }
+  if (normalized === "") return null;
+  if (normalized === "❤" || normalized === "♥") {
+    return { reaction_type: "like", emoji: "❤" };
+  }
+  return { reaction_type: "emoji", emoji: normalized };
+}
 
 /** Delay so the send response stores the remote id before its ack arrives. */
 const SENT_RECEIPT_DELAY_MS = 1_500;
@@ -221,6 +252,8 @@ export class InstagramUserSession implements MetaSession {
   private readonly threads = new Map<string, ThreadInfo>();
   private readonly leftThreads = new Set<string>();
   private readonly seen = new Set<string>();
+  /** Item types for the private API reaction target hint. */
+  private readonly itemTypes = new Map<string, string>();
   private readonly outgoingItems = new Map<string, SeenItem>();
   private readonly lastSeenByUser = new Map<string, string>();
   private failures = 0;
@@ -360,6 +393,10 @@ export class InstagramUserSession implements MetaSession {
     const timestamp = nowIso();
     if (itemId !== null) {
       this.seen.add(itemId);
+      this.itemTypes.set(
+        itemId,
+        media !== null && media !== undefined ? "media" : "text",
+      );
       this.outgoingItems.set(itemId, {
         threadId: request.remote_id,
         timestamp: Date.parse(timestamp),
@@ -471,10 +508,56 @@ export class InstagramUserSession implements MetaSession {
     );
   }
 
-  async react(_request: ReactRequest): Promise<void> {
-    throw new UnsupportedCapabilityError(
-      "Instagram DM reactions are not available through the private API",
-    );
+  async react(request: ReactRequest): Promise<void> {
+    const ig = this.requireReady();
+    const fields = instagramReactionFields(request.emoji, request.remove);
+    if (fields === null) {
+      throw new BadRequestError("reaction emoji is empty");
+    }
+    // The same broadcast endpoint and session headers as text/media sends:
+    // POST /api/v1/direct_v2/threads/broadcast/reaction/ with the fields the
+    // real app sends (mautrix mauigpapi mqtt conn.py: reaction_type,
+    // target_item_type, emoji, item_id). The repository's broadcast helper is
+    // not used because it is private on the entity, so carry the standard send
+    // form fields here.
+    const mutationToken = randomUUID();
+    try {
+      await ig.request.send({
+        url: "/api/v1/direct_v2/threads/broadcast/reaction/",
+        method: "POST",
+        form: {
+          action: "send_item",
+          thread_ids: JSON.stringify([request.remote_id]),
+          client_context: mutationToken,
+          _csrftoken: ig.state.cookieCsrfToken,
+          device_id: ig.state.deviceId,
+          mutation_token: mutationToken,
+          _uuid: ig.state.uuid,
+          item_id: request.message_remote_id,
+          target_item_type:
+            this.itemTypes.get(request.message_remote_id) ?? "text",
+          ...fields,
+        },
+      });
+    } catch (error) {
+      this.logger.warn(
+        { accountId: this.accountId, error: safeErrorMessage(error) },
+        "Instagram reaction failed",
+      );
+      if (error instanceof IgActionSpamError) {
+        throw new BridgeUnavailableError(
+          "Instagram rate-limited the reaction; try again later.",
+        );
+      }
+      if (error instanceof IgLoginRequiredError) {
+        throw new BridgeUnavailableError(
+          "Instagram session expired; sign in again.",
+        );
+      }
+      throw new BridgeUnavailableError(
+        "Instagram did not accept the reaction.",
+      );
+    }
   }
 
   async vote(_request: VoteRequest): Promise<PollActionResult> {
@@ -701,6 +784,12 @@ export class InstagramUserSession implements MetaSession {
         this.emitReaction(thread.id, target, emoji, senderId, timestamp, fromMe);
       }
       return;
+    }
+    this.itemTypes.set(itemId, type);
+    if (this.itemTypes.size > 5_000) {
+      for (const id of [...this.itemTypes.keys()].slice(0, 1_000)) {
+        this.itemTypes.delete(id);
+      }
     }
 
     const base = {

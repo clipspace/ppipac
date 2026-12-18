@@ -1558,7 +1558,7 @@ export default function ConversationScreen() {
         );
       }
     },
-    [auth.user, offline, patchInCache],
+    [auth.user, capabilities, offline, patchInCache],
   );
 
   const starMessageFor = useCallback(

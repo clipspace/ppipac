@@ -26,6 +26,7 @@ import { PressableScale } from "@/components/ui/pressable-scale";
 import { Reveal } from "@/components/ui/reveal";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
+import { SourceGlyph } from "@/components/ui/source-glyph";
 import {
   accountDisplayError,
   accountRowAction,
@@ -783,6 +784,7 @@ export default function AccountsScreen() {
         style={styles.account}
       >
         <View style={styles.accountTop}>
+          <SourceGlyph source={account.source} size={28} />
           <View
             style={[styles.dot, { backgroundColor: statusTone(account.status) }]}
           />

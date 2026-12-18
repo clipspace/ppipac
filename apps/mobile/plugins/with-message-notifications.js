@@ -60,6 +60,34 @@ const OPEN_ICON_XML = `<?xml version="1.0" encoding="utf-8"?>
 </vector>
 `;
 
+// The Instagram corner badge for chat avatars and shortcuts: the camera mark
+// is white on the Instagram gradient circle, like the real app icon.
+const INSTAGRAM_ICON_XML = `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M7,3h10a4,4 0 0 1 4,4v10a4,4 0 0 1 -4,4H7a4,4 0 0 1 -4,-4V7a4,4 0 0 1 4,-4z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M16,12a4,4 0 1 1 -8,0a4,4 0 1 1 8,0z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M18.2,6.8a1.1,1.1 0 1 1 -2.2,0a1.1,1.1 0 1 1 2.2,0z" />
+</vector>
+`;
+
 function writeFile(target, contents) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const current = fs.existsSync(target) ? fs.readFileSync(target, "utf8") : null;
@@ -115,6 +143,19 @@ function withMessageNotifications(config) {
           "ic_notification_open.xml",
         ),
         OPEN_ICON_XML,
+      );
+      writeFile(
+        path.join(
+          root,
+          "android",
+          "app",
+          "src",
+          "main",
+          "res",
+          "drawable",
+          "ic_notification_instagram.xml",
+        ),
+        INSTAGRAM_ICON_XML,
       );
 
       return mod;

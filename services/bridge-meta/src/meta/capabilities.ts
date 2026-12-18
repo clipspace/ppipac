@@ -28,8 +28,8 @@ export const FACEBOOK_CAPABILITIES: Capabilities = {
 /**
  * Instagram DMs through the private mobile API (a user session, like Beeper).
  *
- * The private API exposes text, media, voice notes, deletes and read state,
- * but not message edits, reactions, native polls or a typing indicator. Local
+ * The private API exposes text, media, voice notes, reactions, deletes and
+ * read state, but not message edits, native polls or a typing indicator. Local
  * ppipac polls are not sent either: a DM poll cannot be voted on through the
  * private API, so the UI should not offer one.
  */
@@ -37,7 +37,7 @@ export const INSTAGRAM_USER_CAPABILITIES: Capabilities = {
   text: true,
   media: true,
   attachments: true,
-  reactions: false,
+  reactions: true,
   replies: false,
   threads: false,
   edits: false,

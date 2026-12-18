@@ -1,7 +1,8 @@
 import { StyleSheet, View } from "react-native";
 
-import { BrandMark, type BrandName } from "@/components/brand-icons";
+import { BrandMark } from "@/components/brand-icons";
 import { AppText } from "@/components/ui/app-text";
+import { sourceBrandName, sourceMonogram } from "@/lib/source-brand";
 import { colors, fonts, radius } from "@/lib/theme";
 import type { Source } from "@/lib/types";
 
@@ -9,26 +10,6 @@ import type { Source } from "@/lib/types";
  * A source's real brand mark in a neutral well. The monogram stays as the
  * fallback for a source without a mark, so a new source still renders.
  */
-const SOURCE_BRANDS: Partial<Record<Source, BrandName>> = {
-  whatsapp: "whatsapp",
-  telegram: "telegram",
-  discord: "discord",
-  slack: "slack",
-  matrix: "matrix",
-  instagram: "instagram",
-  facebook: "facebook",
-};
-
-const MONOGRAMS: Record<Source, string> = {
-  whatsapp: "W",
-  telegram: "T",
-  discord: "D",
-  slack: "S",
-  matrix: "M",
-  instagram: "I",
-  facebook: "F",
-};
-
 export function SourceGlyph({
   source,
   size = 56,
@@ -46,7 +27,7 @@ export function SourceGlyph({
   /** The 8 dp status dot; omitted on the header glyph. */
   statusColor?: string;
 }) {
-  const brand = SOURCE_BRANDS[source];
+  const brand = sourceBrandName(source);
   const glyph = Math.round(size * 0.39);
   const mark = Math.round(size * 0.57);
   const dot = Math.max(6, Math.round(size * 0.143));
@@ -74,7 +55,7 @@ export function SourceGlyph({
             color: colors.moss,
           }}
         >
-          {MONOGRAMS[source]}
+          {sourceMonogram(source)}
         </AppText>
       )}
       {connected && statusColor ? (

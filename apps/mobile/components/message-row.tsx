@@ -623,8 +623,7 @@ export const MessageRow = memo(function MessageRow({
     !message.deleted &&
     message.status !== "failed" &&
     !threadLink &&
-    !ephemeral &&
-    supports(capabilities, "reactions");
+    !ephemeral;
 
   const timePlacement: TimePlacement = timePlacementFor({
     metaInline: variant["meta.inline"],
@@ -1026,12 +1025,6 @@ export const MessageRow = memo(function MessageRow({
               onVote={(optionIds) => onVotePoll?.(message, optionIds)}
               onClose={() => onClosePoll?.(message)}
             />
-          ) : null}
-
-          {!supports(capabilities, "reactions") ? (
-            <AppText variant="micro" color={colors.muted}>
-              Reactions are not available on this server.
-            </AppText>
           ) : null}
 
           {threadLink ? (

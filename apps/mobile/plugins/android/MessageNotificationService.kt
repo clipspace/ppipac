@@ -13,11 +13,13 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
@@ -68,8 +70,9 @@ private const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
 private const val ACTION_REPLY = "ppipac-reply"
 private const val ACTION_MARK_READ = "ppipac-mark-read"
 private const val ACTION_MUTE = "ppipac-mute"
-/** Vector drawable bundled by `plugins/with-message-notifications.js`. */
+/** Vector drawables bundled by `plugins/with-message-notifications.js`. */
 private const val OPEN_ICON = "ic_notification_open"
+private const val INSTAGRAM_ICON = "ic_notification_instagram"
 
 private const val ACTION_MARK_ALL_READ = "ppipac-mark-all-read"
 
@@ -198,7 +201,7 @@ class MessageNotificationService : FirebaseMessagingService() {
     val conversationUrl = if (isGroup) chatAvatar else senderAvatar ?: chatAvatar
     val photo = face(conversationUrl)
       ?: if (isGroup) groupGlyph() else null
-    val conversationIcon = photo?.let { conversationAvatar(it, source) }
+    val conversationIcon = photo?.let { conversationAvatar(this, it, source) }
     val picture = data["picture"]?.let(::fetchBitmap)
 
     val expo = expoNotification(message, chatId)
@@ -239,7 +242,7 @@ class MessageNotificationService : FirebaseMessagingService() {
       // the dynamic shortcut with the same id; without it Samsung shows the
       // app icon next to "ppipac" instead of the group/chat photo.
       if (photo != null) {
-        val shortcutIcon = IconCompat.createWithAdaptiveBitmap(shortcutBitmap(photo, source))
+        val shortcutIcon = IconCompat.createWithAdaptiveBitmap(shortcutBitmap(this, photo, source))
         publishConversationShortcut(this, chatId, conversationTitle, shortcutIcon)
       }
       builder.setShortcutId(chatId)
@@ -501,7 +504,7 @@ private fun circleBitmap(src: Bitmap, size: Int = 160): Bitmap {
 }
 
 /** The conversation's large icon: rectangular crop masked into a circle. */
-private fun conversationAvatar(src: Bitmap, source: String): Bitmap {
+private fun conversationAvatar(context: Context, src: Bitmap, source: String): Bitmap {
   val size = 256
   val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
   val canvas = Canvas(out)
@@ -510,7 +513,7 @@ private fun conversationAvatar(src: Bitmap, source: String): Bitmap {
   canvas.save()
   canvas.clipPath(clip)
   drawCenterCrop(canvas, src, 0f, 0f, size.toFloat())
-  drawSourceBadge(canvas, radius + radius * 0.472f, radius + radius * 0.472f, radius * 0.306f, source)
+  drawSourceBadge(context, canvas, radius + radius * 0.472f, radius + radius * 0.472f, radius * 0.306f, source)
   canvas.restore()
   return out
 }
@@ -520,7 +523,7 @@ private fun conversationAvatar(src: Bitmap, source: String): Bitmap {
  * masked viewport is the middle 72 of the 108dp canvas, so the source badge
  * sits in the bottom-right of that circle.
  */
-private fun shortcutBitmap(src: Bitmap, source: String): Bitmap {
+private fun shortcutBitmap(context: Context, src: Bitmap, source: String): Bitmap {
   val size = 432
   val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
   val canvas = Canvas(out)
@@ -528,6 +531,7 @@ private fun shortcutBitmap(src: Bitmap, source: String): Bitmap {
   val visibleRadius = size / 3f
   val center = size / 2f
   drawSourceBadge(
+    context,
     canvas,
     center + visibleRadius * 0.472f,
     center + visibleRadius * 0.472f,
@@ -538,24 +542,84 @@ private fun shortcutBitmap(src: Bitmap, source: String): Bitmap {
 }
 
 /** Small source badge (WhatsApp green glyph, ...) on the avatar's corner. */
-private fun drawSourceBadge(canvas: Canvas, cx: Float, cy: Float, radius: Float, source: String) {
+private fun drawSourceBadge(
+  context: Context,
+  canvas: Canvas,
+  cx: Float,
+  cy: Float,
+  radius: Float,
+  source: String,
+) {
   val color = sourceBadgeColor(source) ?: return
   val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
   paint.color = Color.WHITE
   canvas.drawCircle(cx, cy, radius, paint)
   val inner = radius * 0.86f
-  paint.color = color
-  canvas.drawCircle(cx, cy, inner, paint)
-  if (source == "whatsapp") {
-    drawPhoneGlyph(canvas, cx, cy, inner)
+  if (source == "instagram") {
+    paint.shader = LinearGradient(
+      cx - inner,
+      cy + inner,
+      cx + inner,
+      cy - inner,
+      intArrayOf(
+        0xFFFEDA75.toInt(),
+        0xFFFA7E1E.toInt(),
+        0xFFD62976.toInt(),
+        0xFF962FBF.toInt(),
+        0xFF4F5BD5.toInt(),
+      ),
+      null,
+      Shader.TileMode.CLAMP,
+    )
   } else {
-    val label = source.take(1).uppercase()
-    paint.color = Color.WHITE
-    paint.textSize = inner * 1.12f
-    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    paint.textAlign = Paint.Align.CENTER
-    val baseline = cy - (paint.descent() + paint.ascent()) / 2f
-    canvas.drawText(label, cx, baseline, paint)
+    paint.color = color
+  }
+  canvas.drawCircle(cx, cy, inner, paint)
+  paint.shader = null
+  when {
+    source == "whatsapp" -> drawPhoneGlyph(canvas, cx, cy, inner)
+    source == "instagram" && drawInstagramGlyph(context, canvas, cx, cy, inner) -> Unit
+    else -> {
+      val label = source.take(1).uppercase()
+      paint.color = Color.WHITE
+      paint.textSize = inner * 1.12f
+      paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+      paint.textAlign = Paint.Align.CENTER
+      val baseline = cy - (paint.descent() + paint.ascent()) / 2f
+      canvas.drawText(label, cx, baseline, paint)
+    }
+  }
+}
+
+/** The Instagram camera mark as a white vector drawable on the gradient dot. */
+private fun drawInstagramGlyph(
+  context: Context,
+  canvas: Canvas,
+  cx: Float,
+  cy: Float,
+  radius: Float,
+): Boolean {
+  val resource = context.resources.getIdentifier(
+    INSTAGRAM_ICON,
+    "drawable",
+    context.packageName,
+  )
+  if (resource == 0) return false
+  return try {
+    val drawable = context.getDrawable(resource)?.mutate() ?: return false
+    val half = radius * 0.67f
+    drawable.setBounds(
+      (cx - half).toInt(),
+      (cy - half).toInt(),
+      (cx + half).toInt(),
+      (cy + half).toInt(),
+    )
+    drawable.setTint(Color.WHITE)
+    drawable.draw(canvas)
+    true
+  } catch (error: Throwable) {
+    Log.w(TAG, "could not draw the Instagram badge", error)
+    false
   }
 }
 

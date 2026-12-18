@@ -6,7 +6,8 @@ import Animated, {
 } from "react-native-reanimated";
 import Svg, { Path } from "react-native-svg";
 
-import type { ChatRow, ChatSource } from "@/lib/types";
+import type { ChatRow } from "@/lib/types";
+import { sourceBrandName, sourceMonogram } from "@/lib/source-brand";
 import { previewSemantics } from "@/lib/chat-preview";
 import { chatPreview, formatRelativeTime, truncate } from "@/lib/format";
 import { senderLabel, UNKNOWN_MEMBER } from "@/lib/sender-label";
@@ -14,6 +15,7 @@ import { formatDueTime, isSnoozed } from "@/lib/scheduling";
 import { appearanceMode, chromeTokens, colors, fonts, radius, scheme, variant } from "@/lib/theme";
 import { modeChromeOverrides, rowFrame, showsSourceBadge, tickInk, WHATSAPP_GREEN } from "@/lib/variant-style";
 import { AppText } from "./ui/app-text";
+import { BrandMark } from "./brand-icons";
 import { ChatAvatar } from "./chat-avatar";
 import { Icon } from "./ui/icons";
 import { PressableScale } from "./ui/pressable-scale";
@@ -37,21 +39,6 @@ interface ChatRowItemProps {
   entrance?: SharedValue<number>;
   entranceIndex?: number;
 }
-
-/**
- * Two letters stand in for a network logo where no brand mark ships. WhatsApp
- * is the one source with a real mark in the app; the rest stay monograms.
- */
-const SOURCE_TAG: Record<ChatSource, string> = {
-  whatsapp: "WA",
-  telegram: "TG",
-  discord: "DC",
-  slack: "SL",
-  matrix: "MX",
-  instagram: "IG",
-  facebook: "FB",
-  local: "PP",
-};
 
 /** The WhatsApp mark reads better than a "WA" monogram at badge size. */
 const WHATSAPP_GLYPH =
@@ -186,9 +173,11 @@ export const ChatRowItem = memo(function ChatRowItem({
                 <Svg width={12} height={12} viewBox="0 0 24 24">
                   <Path d={WHATSAPP_GLYPH} fill="#FFFFFF" />
                 </Svg>
+              ) : sourceBrandName(chat.source) ? (
+                <BrandMark name={sourceBrandName(chat.source)!} size={12} />
               ) : (
                 <AppText style={styles.sourceTagText}>
-                  {SOURCE_TAG[chat.source]}
+                  {sourceMonogram(chat.source)}
                 </AppText>
               )}
             </View>

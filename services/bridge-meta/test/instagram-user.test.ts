@@ -91,13 +91,36 @@ class FakeInstagram {
   readonly leaves: string[] = [];
   readonly uploads: Array<{ kind: string; bytes: number }> = [];
   readonly cookies: string[] = [];
+  readonly reactionRequests: Array<{
+    url?: string;
+    method?: string;
+    form?: Record<string, unknown>;
+  }> = [];
   cookieValues: Record<string, string> = { ds_user_id: "42", sessionid: "sid" };
   pages: Json[][] = [];
   failInbox: Error | null = null;
   leaveError: Error | null = null;
+  failReaction: Error | null = null;
+
+  readonly request = {
+    send: vi.fn(
+      async (options: {
+        url?: string;
+        method?: string;
+        form?: Record<string, unknown>;
+      }) => {
+        this.reactionRequests.push(options);
+        if (this.failReaction !== null) throw this.failReaction;
+        return { statusCode: 200, body: { status: "ok" } };
+      },
+    ),
+  };
 
   readonly state = {
     authorization: undefined as string | undefined,
+    cookieCsrfToken: "csrf-token",
+    deviceId: "android-test",
+    uuid: "uuid-test",
     generateDevice: vi.fn(),
     deserialize: vi.fn(async () => undefined),
     serialize: vi.fn(async () => ({ cookies: ["sessionid=abc"] })),
@@ -914,15 +937,92 @@ describe("InstagramUserSession", () => {
     const session = new InstagramUserSession(context({}), () => client.asClient());
     await session.start();
     await expect(
+      session.typing({ remote_id: "t1", is_typing: true }),
+    ).rejects.toThrow(/typing/i);
+    await session.stop();
+  });
+
+  it("sends and removes Instagram reactions through the private broadcast endpoint", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([item("m1", "hello")])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    expect(session.status().capabilities?.reactions).toBe(true);
+
+    await session.react({
+      remote_id: "t1",
+      message_remote_id: "m1",
+      emoji: "❤️",
+      remove: false,
+    });
+    expect(client.reactionRequests[0]).toMatchObject({
+      url: "/api/v1/direct_v2/threads/broadcast/reaction/",
+      method: "POST",
+      form: expect.objectContaining({
+        action: "send_item",
+        thread_ids: JSON.stringify(["t1"]),
+        item_id: "m1",
+        target_item_type: "text",
+        reaction_type: "like",
+        emoji: "❤",
+        _csrftoken: "csrf-token",
+        device_id: "android-test",
+        _uuid: "uuid-test",
+      }),
+    });
+    const first = client.reactionRequests[0]?.form;
+    expect(first?.["mutation_token"]).toBe(first?.["client_context"]);
+
+    await session.react({
+      remote_id: "t1",
+      message_remote_id: "m1",
+      emoji: "😂",
+      remove: false,
+    });
+    expect(client.reactionRequests[1]?.form).toMatchObject({
+      reaction_type: "emoji",
+      emoji: "😂",
+    });
+
+    await session.react({
+      remote_id: "t1",
+      message_remote_id: "m1",
+      emoji: "❤️",
+      remove: true,
+    });
+    expect(client.reactionRequests[2]?.form).toMatchObject({
+      reaction_type: "unlike",
+      emoji: "❤",
+    });
+    await session.stop();
+  });
+
+  it("returns an honest error when Instagram rejects a reaction", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([item("m1", "hello")])]];
+    client.failReaction = new IgResponseError(
+      fakeResponse({ message: "Something broke" }, { statusCode: 500 }),
+    );
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    await expect(
       session.react({
         remote_id: "t1",
         message_remote_id: "m1",
-        emoji: "❤",
+        emoji: "❤️",
+        remove: false,
       }),
-    ).rejects.toThrow(/reaction/i);
+    ).rejects.toThrow(/did not accept the reaction/i);
     await expect(
-      session.typing({ remote_id: "t1", is_typing: true }),
-    ).rejects.toThrow(/typing/i);
+      session.react({
+        remote_id: "t1",
+        message_remote_id: "m1",
+        emoji: "  ",
+        remove: false,
+      }),
+    ).rejects.toThrow(/empty/i);
     await session.stop();
   });
 });
