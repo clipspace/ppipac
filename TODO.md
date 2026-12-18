@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-18
-Branch: `beta` (0.6.24: shared text into chats, honest poll copy, Instagram reaction wire format, APK 53)
+Branch: `beta` (0.6.24 + unshipped batch: settings search, clip pal coder, Gen Z mode/voice, reaction gallery, send animation, Instagram avatars)
 
 ## What ppipac is
 
@@ -51,6 +51,12 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
 8. **Direct Discord password re-login.** Re-logging in an existing dead Discord
    account with a password without deleting it first is not wired through the
    API.
+9. **Device-check the 0.6.24+ beta batch.** Instagram avatars after the server
+   rebuild/restart and vault unlock (chat list, header, sender rows, signed
+   notification avatar), reaction gallery, Gen Z mode prompt/toggle/palette/
+   clip pal voice, smooth send animation, settings search, and the first real
+   clip pal coder job from a phone DM; these are unit-tested only and the
+   batch has not been published as OTA/APK yet.
 
 ## Deployment notes
 
@@ -71,6 +77,8 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
   GitHub when its binary lives in a writable directory. The desktop app is not
   in the `/downloads` self-update flow. The workflow refuses to publish when
   `apps/desktop/Cargo.toml` does not match the pushed tag.
+- `deploy/run.sh` builds and starts the release server binary
+  (`target/release/ppipac-server`), matching `deploy/systemd/ppipac-stack.sh`.
 - `deploy/.env` is mode `0600`; never commit it.
 - Clip pal coder mode (`scripts/clip-pal-agent.mjs` + `scripts/clip-pal-coder.mjs`):
   a DM to clip pal that is not a greeting/question runs one non-interactive
