@@ -1,7 +1,7 @@
 # ppipac project status
 
-Last updated: 2026-12-17
-Branch: `beta` (0.6.21: Instagram browser-session IGT:2 import, passkey removal, Discord captcha fix, APK 50)
+Last updated: 2026-12-18
+Branch: `beta` (0.6.22: MIUI contextual notification Open action, worklet/gesture fixes, public poll default, APK 51)
 
 ## What ppipac is
 
@@ -35,7 +35,8 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
 5. **Review the "fix soon" items** in `docs/REVIEW-3-VERDICT.md` (#2, #4 and
    the rest of the list).
 6. **Device-check the native flows.** The notification service (inline
-   reply, stacking, group icon, history cleared on mute), the fullscreen
+   reply, stacking, group icon, history cleared on mute, the MIUI contextual
+   Open action), the fullscreen
    Instagram WebView/password login, gallery pick/save, Wi-Fi-only update
    downloads, the inline video player, pinch-zoom toggle, upload progress
    ring, group admin sheet, the chat keyboard gap and the Discord captcha flow
