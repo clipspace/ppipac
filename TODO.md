@@ -72,6 +72,12 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
   in the `/downloads` self-update flow. The workflow refuses to publish when
   `apps/desktop/Cargo.toml` does not match the pushed tag.
 - `deploy/.env` is mode `0600`; never commit it.
+- Clip pal coder mode (`scripts/clip-pal-agent.mjs` + `scripts/clip-pal-coder.mjs`):
+  a DM to clip pal that is not a greeting/question runs one non-interactive
+  `opencode run --standalone --agent general --auto --archived` job in this
+  repo on `beta`, commits/pushes, and replies with the summary and commit hash.
+  `CLIP_PAL_CODER=0` disables it; `CLIP_PAL_CODER_TIMEOUT_MS` defaults to
+  20 min. One job at a time; releases/APK/OTA are never shipped by it.
 
 ## Useful docs
 

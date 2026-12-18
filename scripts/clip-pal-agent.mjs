@@ -23,6 +23,14 @@
 //
 // --dry-run queries the database and prints what it would answer, but starts
 // no model call, posts nothing and never advances the cursor.
+//
+// Coder mode: a DM that is not a greeting/question (see
+// scripts/lib/clip-pal-coder.mjs#classifyMessage) is a change request and runs
+// scripts/clip-pal-coder.mjs: posts "On it: …", runs one non-interactive
+// opencode session in this repo (agent general, --auto, timeout), then replies
+// with summary + exact commit hash. CLIP_PAL_CODER=0 disables it (everything
+// stays on the chat model); CLIP_PAL_CODER_TIMEOUT_MS and CLIP_PAL_CODER_MODEL
+// tune the job. One job at a time, sequential inside this loop.
 
 import { spawnSync } from "node:child_process";
 import {
@@ -36,6 +44,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { loadModels, runChain, sqliteQuery } from "./lib/clip-pal-model.mjs";
+import { classifyMessage, buildCoderPrompt } from "./lib/clip-pal-coder.mjs";
+import { runCoderJob } from "./clip-pal-coder.mjs";
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -54,12 +64,17 @@ function parseArgs(argv) {
     context: 20,
     max: 3,
     timeoutMs: 180_000,
+    coderTimeoutMs:
+      Number(process.env.CLIP_PAL_CODER_TIMEOUT_MS) > 0
+        ? Number(process.env.CLIP_PAL_CODER_TIMEOUT_MS)
+        : 20 * 60 * 1000,
   };
   const numeric = {
     "--interval": (value) => (options.intervalMs = value),
     "--context": (value) => (options.context = value),
     "--max": (value) => (options.max = value),
     "--timeout": (value) => (options.timeoutMs = value),
+    "--coder-timeout": (value) => (options.coderTimeoutMs = value),
   };
   const paths = {
     "--db": "db",
@@ -88,6 +103,9 @@ function parseArgs(argv) {
   }
   if (!Number.isInteger(options.max) || options.max < 1) {
     throw new Error("--max must be at least 1");
+  }
+  if (!Number.isFinite(options.coderTimeoutMs) || options.coderTimeoutMs < 5000) {
+    throw new Error("--coder-timeout must be at least 5000 ms");
   }
   return options;
 }
@@ -210,7 +228,52 @@ function cleanReply(text) {
 /* One incoming message                                                      */
 /* ------------------------------------------------------------------------- */
 
+/** Post one message into the DM as clip pal via agent-notify. */
+function postReply(options, target, key, reply) {
+  const args = [join(repoRoot, "scripts/agent-notify.mjs"), "--key", key];
+  if (target) args.push("--user", target);
+  args.push(reply);
+  const posted = spawnSync(process.execPath, args, {
+    cwd: repoRoot,
+    encoding: "utf8",
+    timeout: 30_000,
+    env: {
+      ...process.env,
+      PPIPAC_PORT: process.env.PPIPAC_PORT || process.env.PORT || "",
+    },
+  });
+  if (posted.status !== 0) {
+    log(
+      `notify failed for ${key}: ` +
+        `${(posted.stderr || posted.stdout || "").trim() || `exit ${posted.status}`}`,
+    );
+    return false;
+  }
+  log(`${key} posted as ${target || "default"} in ${posted.stdout.trim()}`);
+  return true;
+}
+
 async function handleMessage(options, message, target) {
+  if (options.coderEnabled && classifyMessage(message.text) === "coder") {
+    if (options.dryRun) {
+      const coderPrompt = buildCoderPrompt(message.text, {
+        sender: message.sender_name || "user",
+      });
+      log(
+        `dry-run: would code rowid ${message.rowid} (${message.id}) ` +
+          `for ${target || "unknown target"} in ${message.room}`,
+      );
+      log(`dry-run coder prompt:\n${coderPrompt}`);
+      return true;
+    }
+    return runCoderJob({
+      message,
+      options,
+      log,
+      post: (text, key) => postReply(options, target, key, text),
+    });
+  }
+
   const context = sqliteQuery(options.db, CONTEXT_SQL, [
     message.chat_id,
     options.context,
@@ -241,33 +304,9 @@ async function handleMessage(options, message, target) {
     return false;
   }
 
-  const args = [
-    join(repoRoot, "scripts/agent-notify.mjs"),
-    "--key",
-    `ppipac:reply:${message.id}`,
-  ];
-  if (target) args.push("--user", target);
-  args.push(reply);
-  const posted = spawnSync(process.execPath, args, {
-    cwd: repoRoot,
-    encoding: "utf8",
-    timeout: 30_000,
-    env: {
-      ...process.env,
-      PPIPAC_PORT: process.env.PPIPAC_PORT || process.env.PORT || "",
-    },
-  });
-  if (posted.status !== 0) {
-    log(
-      `notify failed for ${message.id}: ` +
-        `${(posted.stderr || posted.stdout || "").trim() || `exit ${posted.status}`}`,
-    );
-    return false;
-  }
-  log(
-    `replied rowid ${message.rowid} (${message.id}) as ${target || "default"} ` +
-      `in ${posted.stdout.trim()}`,
-  );
+  const posted = postReply(options, target, `ppipac:reply:${message.id}`, reply);
+  if (!posted) return false;
+  log(`replied rowid ${message.rowid} (${message.id}) in chat`);
   return true;
 }
 
@@ -356,7 +395,8 @@ async function main() {
     process.stdout.write(
       "usage: node scripts/clip-pal-agent.mjs [--once] [--dry-run]\n" +
         "       [--interval MS] [--db PATH] [--server-db PATH] [--cursor PATH]\n" +
-        "       [--context N] [--max N] [--timeout MS]\n",
+        "       [--context N] [--max N] [--timeout MS] [--coder-timeout MS]\n" +
+        "  CLIP_PAL_CODER=0 disables coder mode (all messages go to the chat model).\n",
     );
     return;
   }
@@ -364,11 +404,12 @@ async function main() {
     throw new Error(`messages database not found: ${options.db}`);
   }
   const cursor = readCursor(options.cursor);
+  options.coderEnabled = process.env.CLIP_PAL_CODER !== "0";
   // --dry-run never calls a model, so it never touches the provider config.
   options.models = options.dryRun ? [] : loadModels();
   log(
     `clip pal agent starting (${options.dryRun ? "dry-run" : "live"}, ` +
-      `cursor rowid ${cursor.rowid})`,
+      `cursor rowid ${cursor.rowid}, coder ${options.coderEnabled ? "on" : "off"})`,
   );
   if (!options.dryRun) {
     log(

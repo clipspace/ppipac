@@ -1,0 +1,196 @@
+// Tests for scripts/lib/clip-pal-coder.mjs and the coder-mode guardrails.
+// No model, no opencode, no network, no git mutations: pure helpers only.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  ackText,
+  buildCoderPrompt,
+  classifyMessage,
+  cleanCoderOutput,
+  formatCoderReply,
+  opencodeArgs,
+} from "./lib/clip-pal-coder.mjs";
+
+test("classifyMessage: greetings and questions stay chat", () => {
+  for (const text of [
+    "",
+    "   ",
+    "Ahoj",
+    "ahoj!",
+    "čau",
+    "Díky",
+    "ok",
+    "Jak to funguje?",
+    "Co to je",
+    "Kde je ta funkce",
+    "Můžeš mi to vysvětlit",
+    "Proč to nefunguje?",
+    "What is the status",
+    "How does this work?",
+    "Can you explain",
+  ]) {
+    assert.equal(classifyMessage(text), "chat", JSON.stringify(text));
+  }
+});
+
+test("classifyMessage: requests become coder jobs", () => {
+  for (const text of [
+    "Přidej tmavý režim",
+    "Oprav tohle: tlačítko nejde zmáčknout",
+    "Změň barvu pozadí na černou",
+    "fix the typo in README",
+    "add a test for the parser",
+    "smaž starý skript",
+    "Přejmenuj to na něco lepšího",
+  ]) {
+    assert.equal(classifyMessage(text), "coder", JSON.stringify(text));
+  }
+});
+
+test("buildCoderPrompt: carries the request and repo ground rules", () => {
+  const prompt = buildCoderPrompt("Přidej tmavý režim", { sender: "Jachym" });
+  assert.match(prompt, /Přidej tmavý režim/);
+  assert.match(prompt, /branch beta/);
+  assert.match(prompt, /\.opencode\/skills\/\*\*/);
+  assert.match(prompt, /deploy\/\.env/);
+  assert.match(prompt, /agent-notify\.mjs/);
+  assert.match(prompt, /git pull --rebase/);
+  assert.match(prompt, /Do not release/);
+  assert.match(prompt, /commit hash/);
+  assert.match(prompt, /APK\/OTA/);
+});
+
+test("cleanCoderOutput: strips markdown/ANSI and bounds length", () => {
+  const raw = "\u001b[32m## Hotovo\u001b[0m\n**Přidán** režim `dark`.\n- testy ok\n";
+  const clean = cleanCoderOutput(raw);
+  assert.equal(clean, "Hotovo\nPřidán režim dark.\ntesty ok");
+  const long = cleanCoderOutput("x".repeat(200), 50);
+  assert.equal(long.length, 50);
+  assert.ok(long.endsWith("…"));
+});
+
+test("ackText: short plain restatement", () => {
+  assert.equal(ackText("  Přidej   tmavý režim  "), "On it: Přidej tmavý režim");
+  assert.ok(ackText("a".repeat(500)).length <= "On it: ".length + 181);
+});
+
+test("opencodeArgs: v2.6.3 flags, general agent, stdin-free invocation shape", () => {
+  const args = opencodeArgs("PROMPT", { title: "clip pal: abc" });
+  assert.deepEqual(args, [
+    "run",
+    "--standalone",
+    "--agent",
+    "general",
+    "--auto",
+    "--archived",
+    "--title",
+    "clip pal: abc",
+    "PROMPT",
+  ]);
+  assert.ok(!args.includes("--dangerously-skip-permissions"));
+  const withModel = opencodeArgs("PROMPT", { title: "t", model: "tokenrouter/x/y" });
+  assert.ok(withModel.includes("--model"));
+  assert.equal(withModel[withModel.indexOf("--model") + 1], "tokenrouter/x/y");
+});
+
+test("formatCoderReply: success includes summary and exact commit", () => {
+  const hash = "0123456789abcdef0123456789abcdef01234567";
+  const reply = formatCoderReply({
+    ok: true,
+    summary: "Přidán tmavý režim.\nTesty: node --test prošly.",
+    commit: hash,
+    head: hash,
+    leftover: [],
+  });
+  assert.match(reply, /^Hotovo: /);
+  assert.ok(reply.includes(`Commit: ${hash}`));
+  assert.ok(!reply.includes("Pozor"));
+});
+
+test("formatCoderReply: timeout and failure are explicit, leftover reported", () => {
+  const timedOut = formatCoderReply({
+    timedOut: true,
+    timeoutMs: 20 * 60_000,
+    commit: null,
+    leftover: ["scripts/x.mjs"],
+  });
+  assert.match(timedOut, /Zastavil jsem to/);
+  assert.match(timedOut, /timeout/);
+  assert.match(timedOut, /scripts\/x\.mjs/);
+
+  const failed = formatCoderReply({
+    ok: false,
+    error: "opencode selhal: boom",
+    commit: null,
+    leftover: [],
+  });
+  assert.match(failed, /Nepovedlo se: opencode selhal: boom/);
+});
+
+test("runCoderJob: mock runner posts ack then final reply, no real opencode", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { mkdtempSync, rmSync, writeFileSync, existsSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { runCoderJob } = await import("./clip-pal-coder.mjs");
+
+  const dir = mkdtempSync(join(tmpdir(), "clip-pal-coder-"));
+  const git = (args) =>
+    spawnSync("git", args, { cwd: dir, encoding: "utf8" }).status;
+  try {
+    assert.equal(git(["init", "-b", "beta"]), 0);
+    assert.equal(git(["config", "user.email", "test@example.test"]), 0);
+    assert.equal(git(["config", "user.name", "Test"]), 0);
+    writeFileSync(join(dir, "README.md"), "test\n");
+    assert.equal(git(["add", "README.md"]), 0);
+    assert.equal(git(["commit", "-m", "init"]), 0);
+
+    const calls = [];
+    const post = async (text, key) => {
+      calls.push({ text, key });
+      return true;
+    };
+    const lockPath = join(dir, ".coder.lock");
+    const logs = [];
+    const ok = await runCoderJob({
+      message: { rowid: 7, id: "m1", text: "Přidej tmavý režim", sender_name: "Jachym" },
+      repoRoot: dir,
+      options: { coderTimeoutMs: 5000, coderLockPath: lockPath },
+      log: (line) => logs.push(line),
+      post,
+      runner: async ({ args, env }) => {
+        assert.ok(args.includes("--auto"));
+        assert.ok(args.includes("--agent"));
+        assert.equal(args[args.indexOf("--agent") + 1], "general");
+        assert.equal(args[args.length - 1].includes("Přidej tmavý režim"), true);
+        assert.equal(env.AGENT_TOKEN, undefined);
+        return { timedOut: false, code: 0, signal: null, stdout: "Změněno X.\nTesty ok.", stderr: "", error: null };
+      },
+    });
+    assert.equal(ok, true);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].text, "On it: Přidej tmavý režim");
+    assert.equal(calls[0].key, "ppipac:coder-ack:m1");
+    assert.match(calls[1].text, /^Hotovo: Změněno X\./);
+    assert.equal(calls[1].key, "ppipac:reply:m1");
+    assert.ok(!existsSync(lockPath));
+    assert.ok(!logs.join("\n").includes("Přidej tmavý režim"));
+
+    // Failure path: opencode exit 1 becomes a plain failure reply.
+    calls.length = 0;
+    const failed = await runCoderJob({
+      message: { rowid: 8, id: "m2", text: "Oprav to", sender_name: "Jachym" },
+      repoRoot: dir,
+      options: { coderTimeoutMs: 5000, coderLockPath: lockPath },
+      log: () => {},
+      post,
+      runner: async () => ({ timedOut: false, code: 1, signal: null, stdout: "", stderr: "boom\n", error: null }),
+    });
+    assert.equal(failed, true);
+    assert.match(calls[1].text, /^Nepovedlo se: opencode selhal: boom/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
