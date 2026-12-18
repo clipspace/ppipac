@@ -836,6 +836,11 @@ impl UserStorage {
             media_dir: paths.media_dir(),
             paths,
         };
+        // Rewrite legacy Instagram `[type message]` placeholders before the
+        // account is handed out. The helper decrypts and re-encrypts rows with
+        // this user's key, so it runs here rather than in the keyless schema
+        // migration.
+        storage.migrate_legacy_placeholders().await?;
         // Phase-0 LID merge for the pairs proven in docs/LID-MERGE-PLAN.md.
         // It takes a consistent backup first, is idempotent, and a failed pair
         // rolls back alone instead of blocking the account from opening.
@@ -3578,6 +3583,82 @@ impl UserStorage {
         Ok(())
     }
 
+    /// One-time rewrite of raw placeholder texts left by older Instagram bridge
+    /// builds (`[xma_clip message]`, `[generic_xma message]`, …). The row keeps
+    /// its id, so encrypted users are decrypted and re-encrypted with the same
+    /// AAD before writing the readable label back. The setting marker records
+    /// the batch; a crash before it is written simply retries the remaining
+    /// rows on the next open, because only matching placeholders are touched.
+    pub async fn migrate_legacy_placeholders(&self) -> Result<usize, AppError> {
+        if self
+            .get_setting(LEGACY_PLACEHOLDER_MIGRATION_KEY)
+            .await?
+            .is_some()
+        {
+            return Ok(0);
+        }
+        let rows =
+            sqlx::query("SELECT id, text, text_enc, kind FROM messages WHERE text IS NOT NULL")
+                .fetch_all(&self.pool)
+                .await?;
+        let at = now_ms();
+        let mut rewritten = 0_usize;
+        let mut counts: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        let mut labels: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        for row in rows {
+            let id_raw: String = row.try_get("id")?;
+            let id = Uuid::parse_str(&id_raw)
+                .map_err(|error| AppError::internal(format_args!("invalid message id: {error}")))?;
+            let text: Option<String> = row.try_get("text")?;
+            let text_enc: i64 = row.try_get("text_enc")?;
+            let kind: String = row.try_get("kind")?;
+            let Some(text) = self.decrypt_text("message.text", id, text, text_enc)? else {
+                continue;
+            };
+            let Some(label) = legacy_placeholder_label(&text) else {
+                continue;
+            };
+            let (stored, stored_enc) = self.encrypt_text("message.text", id, Some(label))?;
+            let new_kind = if kind == "system" {
+                "text"
+            } else {
+                kind.as_str()
+            };
+            sqlx::query(
+                "UPDATE messages SET text = ?, text_enc = ?, kind = ?, updated_at = ? \
+                 WHERE id = ?",
+            )
+            .bind(stored.as_deref())
+            .bind(stored_enc)
+            .bind(new_kind)
+            .bind(at)
+            .bind(&id_raw)
+            .execute(&self.pool)
+            .await?;
+            *counts.entry(text.clone()).or_default() += 1;
+            labels.insert(text, label.to_owned());
+            rewritten += 1;
+        }
+        let summary = serde_json::json!({
+            "at": at,
+            "rewritten": rewritten,
+            "counts": counts,
+            "labels": labels,
+        });
+        self.set_setting(LEGACY_PLACEHOLDER_MIGRATION_KEY, &summary.to_string())
+            .await?;
+        if rewritten > 0 {
+            tracing::info!(
+                rewritten,
+                counts = ?counts,
+                "backfilled legacy placeholder messages"
+            );
+        }
+        Ok(rewritten)
+    }
+
     /* --------------------------------------------------------------------- */
     /* Rules                                                                 */
     /* --------------------------------------------------------------------- */
@@ -4941,6 +5022,33 @@ fn is_unique_violation(error: &sqlx::Error) -> bool {
     matches!(error, sqlx::Error::Database(database) if database.is_unique_violation())
 }
 
+/// Settings key recording the one-time legacy placeholder backfill.
+pub const LEGACY_PLACEHOLDER_MIGRATION_KEY: &str = "migration_legacy_placeholders_v1";
+
+/// Map an old bridge placeholder (`[xma_clip message]`, …) to the readable
+/// label the current Instagram bridge emits. Anything that is not a lowercase
+/// `[<type> message]` placeholder stays untouched and returns `None`.
+fn legacy_placeholder_label(text: &str) -> Option<&'static str> {
+    let inner = text.strip_prefix('[')?.strip_suffix(" message]")?;
+    if inner.is_empty()
+        || !inner
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+    {
+        return None;
+    }
+    Some(match inner {
+        "xma_clip" => "Shared a reel",
+        "xma_media_share" => "Shared a post",
+        "xma_reel_share" | "xma_story_share" => "Shared a story",
+        "xma_reel_mention" => "Mentioned in a story",
+        "xma_profile" => "Shared a profile",
+        "xma_link" => "Shared a link",
+        "generic_xma" => "Shared an attachment",
+        _ => "Sent an attachment",
+    })
+}
+
 async fn open_messages_pool(path: &Path) -> Result<SqlitePool, AppError> {
     #[cfg(test)]
     test_hooks::note_open(path);
@@ -5322,6 +5430,52 @@ mod tests {
         assert_eq!(&poster[..2], &[0xff, 0xd8], "jpeg magic");
         // A corrupt file is not fatal: videos simply fall back to a file card.
         assert!(generate_video_poster(b"not a video").is_none());
+    }
+
+    #[test]
+    fn legacy_placeholder_labels_match_bridge_xma_types() {
+        assert_eq!(
+            legacy_placeholder_label("[xma_clip message]"),
+            Some("Shared a reel")
+        );
+        assert_eq!(
+            legacy_placeholder_label("[xma_media_share message]"),
+            Some("Shared a post")
+        );
+        assert_eq!(
+            legacy_placeholder_label("[xma_reel_share message]"),
+            Some("Shared a story")
+        );
+        assert_eq!(
+            legacy_placeholder_label("[xma_story_share message]"),
+            Some("Shared a story")
+        );
+        assert_eq!(
+            legacy_placeholder_label("[xma_reel_mention message]"),
+            Some("Mentioned in a story")
+        );
+        assert_eq!(
+            legacy_placeholder_label("[xma_profile message]"),
+            Some("Shared a profile")
+        );
+        assert_eq!(
+            legacy_placeholder_label("[xma_link message]"),
+            Some("Shared a link")
+        );
+        assert_eq!(
+            legacy_placeholder_label("[generic_xma message]"),
+            Some("Shared an attachment")
+        );
+        assert_eq!(
+            legacy_placeholder_label("[raven_media message]"),
+            Some("Sent an attachment")
+        );
+        // Ordinary system notices and malformed brackets are not placeholders.
+        assert_eq!(legacy_placeholder_label("Chat updated."), None);
+        assert_eq!(legacy_placeholder_label("[xma_clip message] extra"), None);
+        assert_eq!(legacy_placeholder_label("[XMA_CLIP message]"), None);
+        assert_eq!(legacy_placeholder_label("[xma-clip message]"), None);
+        assert_eq!(legacy_placeholder_label("[ message]"), None);
     }
 
     use crate::crypto;
@@ -5874,6 +6028,110 @@ mod tests {
             .expect("read")
             .expect("stored");
         assert_eq!(again.reads, stored.reads);
+    }
+
+    #[tokio::test]
+    async fn migrates_legacy_instagram_placeholders_once_with_encrypted_storage() {
+        let (_dir, _manager, _user, _key, storage) = encrypted_storage().await;
+        let chat = make_chat(&storage, "ig-chat", "Instagram").await;
+        let insert = |text: &'static str, kind, timestamp| {
+            let storage = Arc::clone(&storage);
+            let chat_id = chat.id;
+            async move {
+                storage
+                    .insert_message(NewMessage {
+                        kind,
+                        source: Source::Instagram,
+                        ..new_message(chat_id, text, timestamp)
+                    })
+                    .await
+                    .expect("message")
+            }
+        };
+        let clip = insert("[xma_clip message]", MessageKind::System, 1_000).await;
+        let story = insert("[xma_story_share message]", MessageKind::System, 2_000).await;
+        let generic = insert("[generic_xma message]", MessageKind::System, 3_000).await;
+        let other = insert("[raven_media message]", MessageKind::System, 4_000).await;
+        let notice = insert("Chat updated.", MessageKind::System, 5_000).await;
+        let plain = insert("[not a placeholder]", MessageKind::Text, 6_000).await;
+
+        // Opening the fresh database already recorded an empty migration pass;
+        // clear the marker so the backfill sees the legacy rows below.
+        sqlx::query("DELETE FROM settings WHERE key = ?")
+            .bind(LEGACY_PLACEHOLDER_MIGRATION_KEY)
+            .execute(storage.pool())
+            .await
+            .expect("clear marker");
+
+        let rewritten = storage
+            .migrate_legacy_placeholders()
+            .await
+            .expect("migrate");
+        assert_eq!(rewritten, 4);
+
+        for (id, expected) in [
+            (clip.id, "Shared a reel"),
+            (story.id, "Shared a story"),
+            (generic.id, "Shared an attachment"),
+            (other.id, "Sent an attachment"),
+        ] {
+            let message = storage
+                .get_message(id)
+                .await
+                .expect("read")
+                .expect("stored");
+            assert_eq!(message.text.as_deref(), Some(expected));
+            assert_eq!(message.kind, MessageKind::Text);
+        }
+        // The recipient's text stayed encrypted at rest with a fresh ciphertext.
+        let (stored_text, stored_enc): (String, i64) =
+            sqlx::query_as("SELECT text, text_enc FROM messages WHERE id = ?")
+                .bind(clip.id.to_string())
+                .fetch_one(storage.pool())
+                .await
+                .expect("raw row");
+        assert_eq!(stored_enc, 1);
+        assert_ne!(stored_text, "Shared a reel");
+
+        // Genuine system notices and ordinary text are untouched.
+        let notice = storage
+            .get_message(notice.id)
+            .await
+            .expect("read")
+            .expect("stored");
+        assert_eq!(notice.kind, MessageKind::System);
+        assert_eq!(notice.text.as_deref(), Some("Chat updated."));
+        let plain = storage
+            .get_message(plain.id)
+            .await
+            .expect("read")
+            .expect("stored");
+        assert_eq!(plain.text.as_deref(), Some("[not a placeholder]"));
+
+        let summary = storage
+            .get_setting(LEGACY_PLACEHOLDER_MIGRATION_KEY)
+            .await
+            .expect("summary")
+            .expect("marker");
+        let summary: serde_json::Value = serde_json::from_str(&summary).expect("json");
+        assert_eq!(summary["rewritten"], 4);
+        assert_eq!(summary["counts"]["[xma_clip message]"], 1);
+        assert_eq!(summary["labels"]["[xma_clip message]"], "Shared a reel");
+
+        // A second pass is a no-op.
+        assert_eq!(
+            storage
+                .migrate_legacy_placeholders()
+                .await
+                .expect("second pass"),
+            0
+        );
+        let clip_again = storage
+            .get_message(clip.id)
+            .await
+            .expect("read")
+            .expect("stored");
+        assert_eq!(clip_again.text.as_deref(), Some("Shared a reel"));
     }
 
     #[tokio::test]
