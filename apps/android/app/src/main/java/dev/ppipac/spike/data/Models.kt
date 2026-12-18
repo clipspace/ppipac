@@ -35,6 +35,8 @@ data class Chat(
     val lastMediaKind: String? = null,
     val lastHasPoll: Boolean = false,
     val lastStatus: String? = null,
+    /** Where the chat originated (`Chat.source` in the contract). */
+    val source: String = "whatsapp",
 )
 
 /**
@@ -265,6 +267,7 @@ internal fun JSONObject.toChat(): Chat = Chat(
     preview = optStringOrNull("last_message_preview"),
     lastMessageId = null,
     lastDirection = null,
+    source = optString("source", "whatsapp"),
 )
 
 /** One member row; an entry without an id is dropped rather than guessed at. */

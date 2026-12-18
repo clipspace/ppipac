@@ -138,15 +138,30 @@ fun downloadFileName(media: MediaRef): String {
 }
 
 /** One `POST /chats/:id/messages` body, mirroring `BetaMessageCreate`. */
-data class MessageBody(val text: String?, val media: MediaRef?)
+data class MessageBody(
+    val text: String?,
+    val media: MediaRef?,
+    val viewOnce: Boolean = false,
+)
 
 /**
  * `buildBodies()` from `components/composer.tsx`: the server takes one media id
  * per message, so a batch of photos becomes a short run of messages, the caption
- * and reply belonging to the first. No body when there is nothing to send.
+ * and reply belonging to the first. The view-once checkbox applies only to the
+ * first staged item, and only to kinds WhatsApp can send as view-once (photo,
+ * video or audio). No body when there is nothing to send.
  */
-fun messageBodies(text: String, staged: List<MediaRef>): List<MessageBody> {
+fun messageBodies(
+    text: String,
+    staged: List<MediaRef>,
+    viewOnce: Boolean = false,
+    viewOnceAllowed: Boolean = false,
+): List<MessageBody> {
     val trimmed = text.trim()
+    val firstKind = staged.firstOrNull()?.kind
+    val markViewOnce = viewOnce &&
+        viewOnceAllowed &&
+        (firstKind == "image" || firstKind == "video" || firstKind == "audio")
     if (staged.isEmpty()) {
         return if (trimmed.isEmpty()) emptyList() else listOf(MessageBody(trimmed, null))
     }
@@ -154,6 +169,12 @@ fun messageBodies(text: String, staged: List<MediaRef>): List<MessageBody> {
         MessageBody(
             text = if (index == 0) trimmed.ifEmpty { null } else null,
             media = media,
+            viewOnce = index == 0 && markViewOnce,
         )
     }
 }
+
+/** `media-view.tsx`: a 410/already-viewed answer flips the bubble and says so. */
+fun isAlreadyViewedError(message: String?): Boolean =
+    message != null &&
+        Regex("already been opened|already viewed", RegexOption.IGNORE_CASE).containsMatchIn(message)

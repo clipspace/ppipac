@@ -52,6 +52,8 @@ import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
@@ -164,6 +166,7 @@ fun ChatScreen(
     state: UiState,
     onBack: () -> Unit,
     onDraft: (String) -> Unit,
+    onViewOnce: (Boolean) -> Unit,
     onSend: () -> Unit,
     onAttachPhotos: (List<Uri>) -> Unit,
     onAttachFiles: (List<Uri>) -> Unit,
@@ -376,6 +379,8 @@ fun ChatScreen(
                 Composer(
                     state = state,
                     onDraft = onDraft,
+                    onViewOnce = onViewOnce,
+                    viewOnceAllowed = route.source == "whatsapp",
                     onSend = {
                         // The pin belongs to the sender: from the tail the newest
                         // bubble is already in place and the deadline holds it
@@ -987,9 +992,9 @@ private fun MediaCard(
     )
     if (preview == MediaPreview.Consumed) {
         Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-            Text("Opened", style = MaterialTheme.typography.bodyLarge, color = Ppipac.muted)
+            Text("Already viewed", style = MaterialTheme.typography.bodyLarge, color = Ppipac.muted)
             Text(
-                "Archived on your server",
+                "Not kept on this server",
                 style = MaterialTheme.typography.labelSmall,
                 color = Ppipac.mutedStrong,
             )
@@ -998,6 +1003,11 @@ private fun MediaCard(
     }
     val label = mediaKindLabel(media.kind)
     val unopened = message.viewOnce && message.viewedAt == null
+    val cardDescription = if (unopened) {
+        "View-once ${label.lowercase()}. Tap to view once."
+    } else {
+        null
+    }
     val meta = buildString {
         append(label)
         append(" · ").append(formatBytes(media.sizeBytes))
@@ -1010,15 +1020,17 @@ private fun MediaCard(
             .clip(RoundedCornerShape(12.dp))
             .background(Ppipac.raised)
             .clickable(enabled = !downloading, onClick = onOpen)
+            .then(
+                if (cardDescription != null) {
+                    Modifier.semantics { contentDescription = cardDescription }
+                } else {
+                    Modifier
+                },
+            )
             .padding(8.dp),
     ) {
         if (unopened) {
-            Text("View once", style = MaterialTheme.typography.bodyLarge, color = Ppipac.text)
-            Text(
-                "Tap to open",
-                style = MaterialTheme.typography.labelSmall,
-                color = Ppipac.mutedStrong,
-            )
+            Text("Tap to view once", style = MaterialTheme.typography.bodyLarge, color = Ppipac.text)
         } else {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1626,6 +1638,8 @@ private fun SeenBySheet(message: Message, onClose: () -> Unit) {
 private fun Composer(
     state: UiState,
     onDraft: (String) -> Unit,
+    onViewOnce: (Boolean) -> Unit,
+    viewOnceAllowed: Boolean,
     onSend: () -> Unit,
     onAttachPhotos: (List<Uri>) -> Unit,
     onAttachFiles: (List<Uri>) -> Unit,
@@ -1751,6 +1765,40 @@ private fun Composer(
                 modifier = Modifier.size(44.dp),
             ) {
                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message", modifier = Modifier.size(19.dp))
+            }
+        }
+        val firstKind = state.staged.firstOrNull()?.media?.kind
+        if (state.staged.isNotEmpty() &&
+            viewOnceAllowed &&
+            (firstKind == "image" || firstKind == "video" || firstKind == "audio")
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 6.dp),
+            ) {
+                Checkbox(
+                    checked = state.viewOnce,
+                    onCheckedChange = onViewOnce,
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = Ppipac.accent,
+                        uncheckedColor = Ppipac.mutedStrong,
+                        checkmarkColor = Ppipac.accentInk,
+                    ),
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "Send as view once",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Ppipac.text,
+                    )
+                    // `preferences["archive.keep_view_once"] !== false`: the
+                    // preference is row 34/8 and defaults to kept.
+                    Text(
+                        text = "View once · the server keeps an archived copy",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Ppipac.mutedStrong,
+                    )
+                }
             }
         }
     }

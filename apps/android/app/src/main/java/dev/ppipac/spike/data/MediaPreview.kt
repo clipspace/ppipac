@@ -3,10 +3,13 @@ package dev.ppipac.spike.data
 /**
  * What the media bubble may draw, translated from `lib/media-preview.ts`.
  *
- * View-once media is the awkward case: nothing readable before the deliberate
- * tap, then either the archived copy (when the account keeps opened view-once
- * media) or a consumed placeholder. The policy is pure so the renderer cannot
- * invent a state that should stay shut.
+ * View-once media is strictly closed before the tap: no bytes and no thumbnail
+ * are fetched or drawn until the user commits. That sends the full file
+ * through the one `open=1` request, which records the view on the server. After
+ * that the bubble turns into the consumed placeholder, unless the account keeps
+ * opened view-once media, in which case it stays viewable as the archived copy.
+ * The policy is pure so the renderer cannot invent a state that should stay
+ * shut.
  */
 enum class MediaPreview { Blurred, Normal, Consumed, Placeholder }
 
@@ -33,8 +36,8 @@ fun mediaPreview(input: MediaPreviewInput): MediaPreview {
         return if (input.thumbnailAvailable) MediaPreview.Normal else MediaPreview.Placeholder
     }
     if (!input.viewed && !input.opened) {
-        // Not a single pixel before the tap.
-        return if (input.thumbnailAvailable) MediaPreview.Blurred else MediaPreview.Placeholder
+        // Not a single pixel before the tap: no thumbnail, no placeholder image.
+        return MediaPreview.Placeholder
     }
     if (input.keepViewOnce) {
         return if (input.thumbnailAvailable) MediaPreview.Normal else MediaPreview.Placeholder
@@ -43,8 +46,19 @@ fun mediaPreview(input: MediaPreviewInput): MediaPreview {
 }
 
 /**
+ * `shouldBlurPreview()`: true while the bubble may show a blurred preview.
+ * Never true: view-once media stays as a text placeholder until the tap spends
+ * the view.
+ */
+fun shouldBlurPreview(input: MediaPreviewInput): Boolean =
+    mediaPreview(input) == MediaPreview.Blurred
+
+/**
  * `needsReveal()`: true when a request for the bytes has to carry `reveal=1`
- * because the archived copy is the only copy left.
+ * because the archived copy is the only copy left. Only after the server has
+ * recorded the view: `opened` is the local "fetch succeeded" state, so it must
+ * not turn the very first request into a reveal that would bypass the consume
+ * gate.
  */
 fun needsReveal(
     viewOnce: Boolean,
@@ -54,7 +68,7 @@ fun needsReveal(
     keepViewOnce: Boolean,
 ): Boolean {
     if (revealed) return true
-    return viewOnce && keepViewOnce && (viewed || opened)
+    return viewOnce && keepViewOnce && viewed
 }
 
 /**

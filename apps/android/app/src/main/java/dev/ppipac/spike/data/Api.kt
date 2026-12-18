@@ -146,10 +146,16 @@ class Api {
         )
     }
 
-    suspend fun send(chatId: String, text: String?, mediaId: String? = null): Message {
+    suspend fun send(
+        chatId: String,
+        text: String?,
+        mediaId: String? = null,
+        viewOnce: Boolean = false,
+    ): Message {
         val body = JSONObject()
         if (!text.isNullOrBlank()) body.put("text", text)
         if (mediaId != null) body.put("media_ids", JSONArray().put(mediaId))
+        if (viewOnce) body.put("view_once", true)
         val json = JSONObject(request("POST", "/chats/${enc(chatId)}/messages", body = body))
         // Some beta endpoints wrap the message in `{ "message": { … } }`.
         return (json.optJSONObject("message") ?: json).toMessage()
@@ -300,6 +306,11 @@ class Api {
     suspend fun participants(chatId: String): List<ChatParticipant> {
         val json = JSONObject(request("GET", "/chats/${enc(chatId)}/participants"))
         return json.optJSONArray("participants")?.toChatParticipants() ?: emptyList()
+    }
+
+    /** `api.markViewed()`: record the one view of a view-once message. */
+    suspend fun markViewed(messageId: String) {
+        request("POST", "/messages/${enc(messageId)}/viewed")
     }
 
     /** Best-effort: a server without the endpoint (404/405) is not an error here. */

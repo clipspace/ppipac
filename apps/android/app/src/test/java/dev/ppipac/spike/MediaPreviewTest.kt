@@ -4,6 +4,7 @@ import dev.ppipac.spike.data.MediaPreview
 import dev.ppipac.spike.data.MediaPreviewInput
 import dev.ppipac.spike.data.mediaPreview
 import dev.ppipac.spike.data.needsReveal
+import dev.ppipac.spike.data.shouldBlurPreview
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -35,9 +36,12 @@ class MediaPreviewTest {
     }
 
     @Test
-    fun anUnopenedViewOnceMessageIsNeverNormal() {
-        assertEquals(MediaPreview.Blurred, mediaPreview(input(viewOnce = true)))
+    fun anUnopenedViewOnceMessageStaysAPlainPlaceholder() {
+        // No bytes and no thumbnail are drawn before the tap, even when the
+        // server has a thumbnail available.
+        assertEquals(MediaPreview.Placeholder, mediaPreview(input(viewOnce = true)))
         assertEquals(MediaPreview.Placeholder, mediaPreview(input(viewOnce = true, thumbnailAvailable = false)))
+        assertFalse(shouldBlurPreview(input(viewOnce = true)))
         // `opened` is the session's own tap: the archived copy is readable at
         // once when the account keeps it, exactly like a spent view.
         assertEquals(MediaPreview.Normal, mediaPreview(input(viewOnce = true, opened = true)))
@@ -78,7 +82,8 @@ class MediaPreviewTest {
         assertFalse(needsReveal(viewOnce = false, viewed = false, opened = false, revealed = false, keepViewOnce = true))
         assertFalse(needsReveal(viewOnce = true, viewed = false, opened = false, revealed = false, keepViewOnce = true))
         assertTrue(needsReveal(viewOnce = true, viewed = true, opened = false, revealed = false, keepViewOnce = true))
-        assertTrue(needsReveal(viewOnce = true, viewed = false, opened = true, revealed = false, keepViewOnce = true))
+        // Local `opened` alone must never turn the first open into a reveal.
+        assertFalse(needsReveal(viewOnce = true, viewed = false, opened = true, revealed = false, keepViewOnce = true))
         // An account that does not keep the copy has nothing to reveal.
         assertFalse(needsReveal(viewOnce = true, viewed = true, opened = false, revealed = false, keepViewOnce = false))
         assertTrue(needsReveal(viewOnce = false, viewed = true, opened = false, revealed = true, keepViewOnce = false))

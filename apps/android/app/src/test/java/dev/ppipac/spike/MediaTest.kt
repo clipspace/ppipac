@@ -4,11 +4,13 @@ import dev.ppipac.spike.data.MediaRef
 import dev.ppipac.spike.data.downloadFileName
 import dev.ppipac.spike.data.formatBytes
 import dev.ppipac.spike.data.formatDuration
+import dev.ppipac.spike.data.isAlreadyViewedError
 import dev.ppipac.spike.data.kindForMime
 import dev.ppipac.spike.data.mediaKindLabel
 import dev.ppipac.spike.data.messageBodies
 import dev.ppipac.spike.data.videoLoadingLabel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -114,5 +116,34 @@ class MediaTest {
         val bodies = messageBodies("", listOf(media()))
         assertEquals(1, bodies.size)
         assertNull(bodies.single().text)
+    }
+
+    @Test
+    fun viewOnceAppliesOnlyToTheFirstPhotoVideoOrAudio() {
+        val first = media(id = "a", kind = "image")
+        val second = media(id = "b", kind = "image")
+        val marked = messageBodies("caption", listOf(first, second), viewOnce = true, viewOnceAllowed = true)
+        assertTrue(marked[0].viewOnce)
+        assertFalse(marked[1].viewOnce)
+
+        // A document cannot be view-once, and a source without the capability
+        // never marks anything.
+        val document = media(id = "d", kind = "document")
+        assertFalse(messageBodies("", listOf(document), viewOnce = true, viewOnceAllowed = true).single().viewOnce)
+        assertFalse(messageBodies("", listOf(first), viewOnce = true, viewOnceAllowed = false).single().viewOnce)
+        assertFalse(messageBodies("hi", emptyList(), viewOnce = true, viewOnceAllowed = true).single().viewOnce)
+        // Audio is allowed like a photo or a video.
+        assertTrue(
+            messageBodies("", listOf(media(kind = "audio")), viewOnce = true, viewOnceAllowed = true)
+                .single().viewOnce,
+        )
+    }
+
+    @Test
+    fun anAlreadyViewedAnswerIsRecognized() {
+        assertTrue(isAlreadyViewedError("This view-once media has already been opened."))
+        assertTrue(isAlreadyViewedError("view-once media was already viewed"))
+        assertFalse(isAlreadyViewedError("The server cannot be reached."))
+        assertFalse(isAlreadyViewedError(null))
     }
 }

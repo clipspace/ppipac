@@ -52,6 +52,7 @@ fun SpikeApp(viewModel: SpikeViewModel, modifier: Modifier = Modifier) {
                 state = state,
                 onBack = viewModel::back,
                 onDraft = viewModel::updateDraft,
+                onViewOnce = viewModel::updateViewOnce,
                 onSend = viewModel::send,
                 onAttachPhotos = viewModel::attachPhotos,
                 onAttachFiles = viewModel::attachFiles,

@@ -40,6 +40,7 @@ import dev.ppipac.spike.data.applyReadChats
 import dev.ppipac.spike.data.applyPollVote
 import dev.ppipac.spike.data.markAllReadText
 import dev.ppipac.spike.data.decideUnlockKey
+import dev.ppipac.spike.data.isAlreadyViewedError
 import dev.ppipac.spike.data.isNetworkFailure
 import dev.ppipac.spike.data.kindForMime
 import dev.ppipac.spike.data.mergePollUpdate
@@ -66,7 +67,13 @@ import org.json.JSONObject
 sealed interface Route {
     data object Connect : Route
     data object Inbox : Route
-    data class Chat(val id: String, val title: String, val muted: Boolean, val kind: String) : Route
+    data class Chat(
+        val id: String,
+        val title: String,
+        val muted: Boolean,
+        val kind: String,
+        val source: String = "whatsapp",
+    ) : Route
 }
 
 data class StagedMedia(val media: MediaRef, val name: String)
@@ -103,6 +110,8 @@ data class UiState(
     val uploading: Boolean = false,
     val uploadProgress: Int = 0,
     val attachError: String? = null,
+    /** The composer's "Send as view once" checkbox. */
+    val viewOnce: Boolean = false,
     /** The media id being fetched, and 0..1 of its bytes. */
     val downloadingMedia: String? = null,
     val downloadProgress: Float = 0f,
@@ -463,11 +472,13 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         if (state.demo) {
             val messages = DemoData.messages(chat.id)
             state = state.copy(
-                route = Route.Chat(chat.id, chat.title, chat.muted, chat.kind),
+                route = Route.Chat(chat.id, chat.title, chat.muted, chat.kind, chat.source),
                 messages = messages,
                 loadingMessages = false,
                 chats = state.chats.map { if (it.id == chat.id) it.copy(unreadCount = 0) else it },
                 draft = "",
+                staged = emptyList(),
+                viewOnce = false,
                 participants = emptyList(),
             )
             return
@@ -475,13 +486,14 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         // What this device already saw, painted before the request answers.
         val stored = cache?.messages?.get(chat.id).orEmpty()
         state = state.copy(
-            route = Route.Chat(chat.id, chat.title, chat.muted, chat.kind),
+            route = Route.Chat(chat.id, chat.title, chat.muted, chat.kind, chat.source),
             messages = stored,
             loadingMessages = stored.isEmpty(),
             cursor = null,
             hasOlder = false,
             draft = "",
             staged = emptyList(),
+            viewOnce = false,
             attachError = null,
             mediaNotice = null,
             failure = null,
@@ -544,6 +556,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             messages = emptyList(),
             failure = null,
             staged = emptyList(),
+            viewOnce = false,
             attachError = null,
             mediaNotice = null,
         )
@@ -581,6 +594,10 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         state = state.copy(draft = text)
     }
 
+    fun updateViewOnce(value: Boolean) {
+        state = state.copy(viewOnce = value)
+    }
+
     /* ------------------------------------------------------------ attachments */
 
     /**
@@ -595,7 +612,11 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     fun attachFiles(uris: List<Uri>) = attach(uris, null)
 
     fun removeStaged(mediaId: String) {
-        state = state.copy(staged = state.staged.filterNot { it.media.id == mediaId })
+        val next = state.staged.filterNot { it.media.id == mediaId }
+        state = state.copy(
+            staged = next,
+            viewOnce = if (next.isEmpty()) false else state.viewOnce,
+        )
     }
 
     private fun attach(uris: List<Uri>, fallbackMime: String?) {
@@ -678,6 +699,8 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         val media = message.media ?: return
         if (state.downloadingMedia != null || state.demo) return
         val viewed = message.viewedAt != null
+        // Frozen at tap time, as `viewerRequest` in media-view.tsx: the one
+        // deliberate tap is a single `open=1` commit, never a reveal.
         val reveal = needsReveal(
             viewOnce = message.viewOnce,
             viewed = viewed,
@@ -702,7 +725,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
-                if (open) markViewed(message.id)
+                if (open) recordView(message)
                 if (media.kind == "video") {
                     // `playMediaFile()`: a clip goes to something that actually
                     // plays it, and a sheet fallback is reported, never passed
@@ -716,18 +739,44 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                     openDownloaded(file, media.mimeType)
                 }
             } catch (error: Exception) {
-                state = state.copy(mediaNotice = error.message ?: "The media could not be opened.")
+                val reason = error.message ?: "The media could not be opened."
+                if (message.viewOnce && isAlreadyViewedError(reason)) {
+                    markViewedLocally(message.id)
+                    state = state.copy(mediaNotice = "Already viewed.")
+                } else {
+                    state = state.copy(mediaNotice = reason)
+                }
             } finally {
                 state = state.copy(downloadingMedia = null, downloadProgress = 0f)
             }
         }
     }
 
-    /** `recordView()`: patch the bubble before the broadcast lands. */
-    private fun markViewed(messageId: String) {
+    /**
+     * `recordView()`: the bytes were served, so the one view is spent. Patch
+     * the local bubble first (even offline the bubble turns into Already
+     * viewed), then send the receipt unless the request was offline.
+     */
+    private fun recordView(message: Message) {
+        if (!message.viewOnce || message.viewedAt != null) return
+        markViewedLocally(message.id)
+        if (state.offline) return
+        viewModelScope.launch {
+            try {
+                api.markViewed(message.id)
+            } catch (error: Exception) {
+                state = state.copy(mediaNotice = describe(error))
+            }
+        }
+    }
+
+    /** Patch one message's `viewed_at` in the loaded thread and the cache. */
+    private fun markViewedLocally(messageId: String) {
         val at = java.time.Instant.now().toString()
         state = state.copy(
-            messages = state.messages.map { if (it.id == messageId) it.copy(viewedAt = at) else it },
+            messages = state.messages.map {
+                if (it.id == messageId && it.viewedAt == null) it.copy(viewedAt = at) else it
+            },
         )
         rememberWorkspace()
     }
@@ -789,7 +838,12 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun send() {
         val route = state.route as? Route.Chat ?: return
-        val bodies = messageBodies(state.draft, state.staged.map { it.media })
+        val bodies = messageBodies(
+            text = state.draft,
+            staged = state.staged.map { it.media },
+            viewOnce = state.viewOnce,
+            viewOnceAllowed = route.source == "whatsapp",
+        )
         if (bodies.isEmpty()) return
         if (state.demo) {
             val message = Message(
@@ -804,7 +858,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 status = "sent",
                 deleted = false,
             )
-            state = state.copy(draft = "", messages = state.messages + message)
+            state = state.copy(draft = "", viewOnce = false, messages = state.messages + message)
             patchChatPreview(message)
             return
         }
@@ -831,13 +885,14 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 status = "pending",
                 deleted = false,
                 media = body.media,
-                viewOnce = body.media?.viewOnce ?: false,
+                viewOnce = body.viewOnce,
                 pending = true,
             )
         }
         state = state.copy(
             draft = "",
             staged = emptyList(),
+            viewOnce = false,
             attachError = null,
             messages = state.messages + optimistic,
         )
@@ -846,7 +901,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             for ((index, body) in bodies.withIndex()) {
                 val localId = localIds[index]
                 try {
-                    val stored = api.send(route.id, body.text, body.media?.id)
+                    val stored = api.send(route.id, body.text, body.media?.id, viewOnce = body.viewOnce)
                     state = state.copy(
                         messages = state.messages.map { if (it.id == localId) stored else it },
                         failure = null,
@@ -898,7 +953,12 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         )
         viewModelScope.launch {
             try {
-                val stored = api.send(route.id, message.text, message.media?.id)
+                val stored = api.send(
+                    route.id,
+                    message.text,
+                    message.media?.id,
+                    viewOnce = message.viewOnce,
+                )
                 state = state.copy(
                     messages = state.messages.map { if (it.id == message.id) stored else it },
                     failure = null,
