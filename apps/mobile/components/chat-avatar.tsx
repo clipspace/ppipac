@@ -6,6 +6,7 @@ import { Image } from "expo-image";
 import { api } from "@/lib/api";
 import { avatarRadius } from "@/lib/appearance-choices";
 import { useAvatarShape } from "@/lib/appearance-extras";
+import { canFetchSenderAvatar } from "@/lib/avatars";
 import { chatAvatarKind } from "@/lib/clip-pal-avatar";
 import { colorForKey, initials } from "@/lib/format";
 import { queryKeys, useCachedData } from "@/lib/query";
@@ -212,7 +213,7 @@ export const SenderAvatar = memo(function SenderAvatar({
       uri={api.senderAvatarUri(chatId, senderId)}
       title={title}
       size={size}
-      enabled={enabled && senderId.includes("@")}
+      enabled={canFetchSenderAvatar(senderId, enabled)}
       enlarge={onPress ? false : enlarge}
     />
   );

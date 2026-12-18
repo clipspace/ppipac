@@ -1101,6 +1101,7 @@ async fn agent_notify(
             remote_id,
             sender_id: Some(assistant.id.to_string()),
             sender_name: Some(crate::assistant::TITLE.to_owned()),
+            sender_avatar: None,
             direction: Direction::Outgoing,
             kind: MessageKind::Text,
             text: Some(text.to_owned()),
@@ -1360,6 +1361,12 @@ fn is_group_kind(kind: ChatKind) -> bool {
     matches!(kind, ChatKind::Group | ChatKind::Channel)
 }
 
+/// Sources whose bridge can serve a participant photo through the signed
+/// notification sender route.
+fn supports_sender_avatar_notifications(chat: &Chat) -> bool {
+    matches!(chat.source, Source::Whatsapp | Source::Instagram)
+}
+
 /// Decide whether this account wants a push for an inbound message, then hand
 /// it to the relay without blocking message ingestion.
 pub(crate) async fn notify_incoming(
@@ -1427,8 +1434,11 @@ pub(crate) async fn notify_incoming(
     let picture = media.and_then(|media| notification_picture_url(state, user, media));
     // Only a WhatsApp chat has a bridge that can answer for a participant's
     // photo; a ppipac-to-ppipac sender id is a local UUID with no image route.
+    // Instagram user sessions report per-sender photos too.
     let sender_avatar = match (&chat, message.sender_id.as_str()) {
-        (Some(chat), sender) if chat.source == Source::Whatsapp && !sender.is_empty() => {
+        (Some(chat), sender)
+            if supports_sender_avatar_notifications(chat) && !sender.is_empty() =>
+        {
             notification_sender_avatar_url(state, user, chat_id, sender)
         }
         _ => None,
@@ -2529,6 +2539,7 @@ async fn send_message(
             remote_id: None,
             sender_id: Some(session.user.id.to_string()),
             sender_name: Some(session.user.username.clone()),
+            sender_avatar: None,
             direction: Direction::Outgoing,
             kind,
             text: message_text.clone(),
@@ -4626,6 +4637,7 @@ async fn create_chat_poll(
             remote_id: None,
             sender_id: Some(session.user.id.to_string()),
             sender_name: Some(session.user.username.clone()),
+            sender_avatar: None,
             direction: Direction::Outgoing,
             kind: MessageKind::Poll,
             text: Some(poll.question.clone()),
@@ -5795,6 +5807,7 @@ async fn forward_message(
             remote_id: None,
             sender_id: Some(session.user.id.to_string()),
             sender_name: Some(session.user.username.clone()),
+            sender_avatar: None,
             direction: Direction::Outgoing,
             kind,
             text: source_message.text.clone(),
@@ -6027,16 +6040,12 @@ async fn resolve_chat_avatar(
         candidates.push(url);
     }
     let mut bridge_answered = false;
-    match state
-        .bridge_for(chat.source)
-        .profile_picture(user.id, &remote_id)
-        .await
-    {
+    match bridge_profile_picture(state, user.id, chat, &remote_id).await {
         Ok(url) => {
             bridge_answered = true;
             if let Some(url) = url {
                 if !candidates.contains(&url) {
-                    candidates.push(url);
+                    candidates.insert(0, url);
                 }
             }
         }
@@ -6338,7 +6347,7 @@ async fn resolve_sender_avatar(
     chat: &Chat,
     sender: &str,
 ) -> Result<Vec<u8>, AppError> {
-    if chat.source != Source::Whatsapp {
+    if !matches!(chat.source, Source::Whatsapp | Source::Instagram) {
         return Err(AppError::not_found("avatar not available"));
     }
     if let Some(bytes) = storage.cached_sender_avatar(sender) {
@@ -6347,30 +6356,64 @@ async fn resolve_sender_avatar(
     if storage.sender_avatar_known_missing(sender) {
         return Err(AppError::not_found("avatar not available"));
     }
-    let url = match state
-        .bridge_for(chat.source)
-        .profile_picture(user.id, sender)
-        .await
-    {
-        Ok(Some(url)) => url,
-        Ok(None) => {
+    let mut candidates: Vec<String> = Vec::new();
+    // A message stored the sender's CDN URL. It may be stale, but it is a
+    // useful fallback when the bridge session is reconnecting.
+    if let Ok(Some(url)) = storage.latest_sender_avatar(chat.id, sender).await {
+        candidates.push(url);
+    }
+    let mut bridge_answered = false;
+    match bridge_profile_picture(state, user.id, chat, sender).await {
+        Ok(url) => {
+            bridge_answered = true;
+            if let Some(url) = url {
+                if !candidates.contains(&url) {
+                    candidates.insert(0, url);
+                }
+            }
+        }
+        Err(error) => tracing::debug!(%error, "could not ask the bridge for a sender avatar"),
+    }
+    if candidates.is_empty() {
+        if bridge_answered {
             storage.mark_sender_avatar_missing(sender);
-            return Err(AppError::not_found("avatar not available"));
         }
-        Err(error) => {
-            tracing::debug!(%error, "could not ask the bridge for a sender avatar");
-            return Err(AppError::not_found("avatar not available"));
-        }
-    };
+        return Err(AppError::not_found("avatar not available"));
+    }
     let client = avatar_client()?;
-    let Some(bytes) = download_avatar(&client, vec![url]).await else {
-        storage.mark_sender_avatar_missing(sender);
+    let Some(bytes) = download_avatar(&client, candidates).await else {
+        if bridge_answered {
+            storage.mark_sender_avatar_missing(sender);
+        }
         return Err(AppError::not_found("avatar not available"));
     };
     if let Err(error) = storage.store_sender_avatar(sender, &bytes) {
         tracing::debug!(%error, "could not cache the sender avatar");
     }
     Ok(bytes.to_vec())
+}
+
+/// Ask the chat's bridge for a current profile-photo URL.
+///
+/// WhatsApp exposes the legacy `/sessions/:userId/...` route; Meta account
+/// bridges mount `/accounts/:accountId/...`, including Instagram's private-API
+/// sessions whose in-memory thread users carry fresh, unexpired CDN URLs.
+async fn bridge_profile_picture(
+    state: &Arc<AppState>,
+    user_id: Uuid,
+    chat: &Chat,
+    remote_id: &str,
+) -> Result<Option<String>, crate::bridge::BridgeError> {
+    match (chat.source, chat.account_id) {
+        (Source::Whatsapp, _) => state.bridge.profile_picture(user_id, remote_id).await,
+        (Source::Instagram, Some(account_id)) => {
+            state
+                .bridge_for(chat.source)
+                .profile_picture_account(account_id, remote_id)
+                .await
+        }
+        _ => Ok(None),
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -7111,6 +7154,8 @@ struct BridgeMessage {
     sender_remote_id: Option<String>,
     #[serde(default)]
     sender_name: Option<String>,
+    #[serde(default)]
+    sender_avatar: Option<String>,
     timestamp: String,
     direction: Direction,
     kind: MessageKind,
@@ -7952,6 +7997,7 @@ async fn handle_bridge_message(
             remote_id: Some(event.message.remote_id.clone()),
             sender_id: event.message.sender_remote_id.clone(),
             sender_name: event.message.sender_name.clone(),
+            sender_avatar: event.message.sender_avatar.clone(),
             direction: event.message.direction,
             kind: event.message.kind,
             text: localized_text,
@@ -9497,6 +9543,158 @@ mod tests {
         assert!(other_url.contains(&hex_encode(other)), "{other_url}");
     }
 
+    #[tokio::test]
+    async fn instagram_message_avatars_are_stored_and_proxied_with_refresh() {
+        let png = tiny_png();
+        let cdn = Router::new().route(
+            "/avatar.jpg",
+            get(move || {
+                let png = png.clone();
+                async move {
+                    (
+                        [(CONTENT_TYPE, "image/png")],
+                        png,
+                    )
+                }
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let avatar_url = format!("http://{cdn_addr}/avatar.jpg");
+
+        let requested = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let requests = Arc::clone(&requested);
+        let bridge_url = avatar_url.clone();
+        let bridge = Router::new().route(
+            "/accounts/{account}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let bridge_url = bridge_url.clone();
+                let requests = Arc::clone(&requests);
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    requests.lock().expect("lock").push(remote_id.clone());
+                    Json(json!({"remote_id": remote_id, "url": bridge_url}))
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "igavatar").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let meta_token = server.state.config.bridge_token_meta.clone();
+
+        // The stored chat link is expired; the bridge lookup returns a fresh one.
+        let (status, body) = server
+            .json(account_event_request(
+                "message",
+                user.id,
+                account.id,
+                Source::Instagram,
+                "evt-ig-avatar-1",
+                json!({
+                    "chat": {
+                        "remote_id": "ig-thread-1",
+                        "title": "Friend",
+                        "kind": "direct",
+                        "avatar_url": format!("http://{cdn_addr}/expired.jpg"),
+                    },
+                    "message": {
+                        "remote_id": "ig-msg-1",
+                        "sender_remote_id": "7",
+                        "sender_name": "Friend",
+                        "sender_avatar": avatar_url,
+                        "timestamp": "2026-12-18T09:00:00Z",
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "hello",
+                        "view_once": false,
+                    }
+                }),
+                &meta_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, chats) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{chats}");
+        let chat = &chats["chats"][0];
+        assert_eq!(chat["source"], "instagram");
+        assert_eq!(
+            chat["avatar_url"],
+            format!("http://{cdn_addr}/expired.jpg")
+        );
+        let chat_id = chat["id"].as_str().expect("chat id").to_owned();
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["messages"][0]["sender_avatar"], avatar_url);
+
+        // Chat avatar: the expired stored URL fails, so the server asks the
+        // account-scoped bridge route and downloads the fresh URL.
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{chat_id}/avatar"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, tiny_png());
+
+        // Sender avatar uses the same bridge lookup, and the notification URL
+        // is minted for Instagram as it is for WhatsApp.
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{chat_id}/senders/7/avatar"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, tiny_png());
+        let sig = notification_sender_token(
+            &server.state.config.bridge_token,
+            user.id,
+            Uuid::parse_str(&chat_id).expect("uuid"),
+            "7",
+        );
+        let uri = format!(
+            "/api/v1/notify/sender/{}/{chat_id}/{}/{sig}",
+            user.id,
+            hex_encode("7")
+        );
+        let (status, _, bytes) = server
+            .raw(Request::builder().uri(&uri).body(Body::empty()).expect("request"))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, tiny_png());
+        let seen = requested.lock().expect("lock");
+        assert!(seen.iter().any(|remote| remote == "ig-thread-1"));
+        assert!(seen.iter().any(|remote| remote == "7"));
+    }
+
     fn plain_image() -> MediaRef {
         MediaRef {
             id: Uuid::nil(),
@@ -9700,6 +9898,7 @@ mod tests {
                 remote_id: Some(remote_id.to_owned()),
                 sender_id: Some("bob".to_owned()),
                 sender_name: Some("Bob".to_owned()),
+                sender_avatar: None,
                 direction: Direction::Incoming,
                 kind: MessageKind::Text,
                 text: Some(text.to_owned()),
@@ -11276,6 +11475,7 @@ mod tests {
             remote_id: Some(remote_id.to_owned()),
             sender_id: Some(user.id.to_string()),
             sender_name: Some(user.username.clone()),
+            sender_avatar: None,
             direction: Direction::Outgoing,
             kind: MessageKind::Text,
             text: Some("waiting".to_owned()),
@@ -12774,6 +12974,7 @@ mod tests {
                 remote_id: Some("incoming-view-once".to_owned()),
                 sender_id: Some("bob".to_owned()),
                 sender_name: Some("Bob".to_owned()),
+                sender_avatar: None,
                 direction: Direction::Incoming,
                 kind: MessageKind::Image,
                 text: None,
@@ -12848,6 +13049,7 @@ mod tests {
                 remote_id: Some("incoming-view-once-preview".to_owned()),
                 sender_id: Some("bob".to_owned()),
                 sender_name: Some("Bob".to_owned()),
+                sender_avatar: None,
                 direction: Direction::Incoming,
                 kind: MessageKind::Image,
                 text: None,
@@ -16063,6 +16265,7 @@ mod tests {
                     remote_id: Some(format!("deep-{index}")),
                     sender_id: Some("bob".to_owned()),
                     sender_name: Some("Bob".to_owned()),
+                    sender_avatar: None,
                     direction: Direction::Incoming,
                     kind: MessageKind::Text,
                     text: Some(if index == 0 {
@@ -16513,6 +16716,7 @@ mod tests {
                 remote_id: Some("media-message".to_owned()),
                 sender_id: Some("remote-sender".to_owned()),
                 sender_name: None,
+                sender_avatar: None,
                 direction: Direction::Incoming,
                 kind: MessageKind::Image,
                 text: None,
@@ -16705,6 +16909,7 @@ mod tests {
                 remote_id: Some("media-message".to_owned()),
                 sender_id: Some("remote".to_owned()),
                 sender_name: None,
+                sender_avatar: None,
                 direction: Direction::Incoming,
                 kind: MessageKind::Image,
                 text: None,
@@ -17735,6 +17940,7 @@ mod tests {
                 remote_id: Some("wa-poll-1".to_owned()),
                 sender_id: Some("15550001111@s.whatsapp.net".to_owned()),
                 sender_name: Some("Anna".to_owned()),
+                sender_avatar: None,
                 direction: Direction::Incoming,
                 kind: MessageKind::Poll,
                 text: Some("Lunch?".to_owned()),
@@ -17846,6 +18052,7 @@ mod tests {
                 remote_id: None,
                 sender_id: Some(user.id.to_string()),
                 sender_name: Some(user.username.clone()),
+                sender_avatar: None,
                 direction: Direction::Outgoing,
                 kind: MessageKind::Poll,
                 text: Some("Lunch?".to_owned()),
@@ -17932,6 +18139,7 @@ mod tests {
                 remote_id: Some("wa-poll-1".to_owned()),
                 sender_id: Some("15550001111@s.whatsapp.net".to_owned()),
                 sender_name: Some("Anna".to_owned()),
+                sender_avatar: None,
                 direction: Direction::Incoming,
                 kind: MessageKind::Poll,
                 text: Some("Lunch?".to_owned()),
@@ -18061,6 +18269,7 @@ mod tests {
                 remote_id: Some("wa-poll-unknown".to_owned()),
                 sender_id: Some("15550001111@s.whatsapp.net".to_owned()),
                 sender_name: Some("Anna".to_owned()),
+                sender_avatar: None,
                 direction: Direction::Incoming,
                 kind: MessageKind::Poll,
                 text: Some("Lunch?".to_owned()),
@@ -18181,6 +18390,7 @@ mod tests {
                 remote_id: Some("wa-poll-replay".to_owned()),
                 sender_id: Some("me".to_owned()),
                 sender_name: Some(user.username.clone()),
+                sender_avatar: None,
                 direction: Direction::Outgoing,
                 kind: MessageKind::Poll,
                 text: Some("Lunch?".to_owned()),
@@ -18331,6 +18541,7 @@ mod tests {
                 remote_id: Some("m-media".to_owned()),
                 sender_id: Some("bob".to_owned()),
                 sender_name: None,
+                sender_avatar: None,
                 direction: Direction::Incoming,
                 kind: MessageKind::Image,
                 text: None,
@@ -18497,6 +18708,7 @@ mod tests {
                 remote_id: Some(remote_id.to_owned()),
                 sender_id: Some("bob".to_owned()),
                 sender_name: Some("Bob".to_owned()),
+                sender_avatar: None,
                 direction: Direction::Incoming,
                 kind: MessageKind::Text,
                 text: Some(text.to_owned()),
@@ -22145,6 +22357,7 @@ mod tests {
                 remote_id: Some("wa-poll-1".to_owned()),
                 sender_id: Some("15550003333@s.whatsapp.net".to_owned()),
                 sender_name: Some("Bob".to_owned()),
+                sender_avatar: None,
                 direction: Direction::Incoming,
                 kind: MessageKind::Poll,
                 text: Some("Lunch?".to_owned()),
@@ -22814,6 +23027,7 @@ mod tests {
             remote_id: Some(remote_id.to_owned()),
             sender_id: Some("420123@s.whatsapp.net".to_owned()),
             sender_name: None,
+            sender_avatar: None,
             direction: Direction::Incoming,
             kind: MessageKind::Text,
             text: Some("hello".to_owned()),

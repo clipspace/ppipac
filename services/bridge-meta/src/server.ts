@@ -331,6 +331,25 @@ export function buildServer(
     },
   );
 
+  app.get<{
+    Params: AccountParams;
+    Querystring: Record<string, string | string[] | undefined>;
+  }>("/accounts/:accountId/profile-picture", async (request) => {
+    const accountId = requireUuid(request.params.accountId, "accountId");
+    const remoteId = firstString(request.query["remote_id"]);
+    if (
+      remoteId === undefined ||
+      remoteId.length === 0 ||
+      remoteId.length > 256
+    ) {
+      throw new BadRequestError(
+        "remote_id must be a non-empty string up to 256 characters",
+      );
+    }
+    const url = await manager.profilePicture(accountId, remoteId);
+    return { remote_id: remoteId, url };
+  });
+
   app.post<{ Params: AccountParams }>(
     "/accounts/:accountId/send",
     async (request) => {

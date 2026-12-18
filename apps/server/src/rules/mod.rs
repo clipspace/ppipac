@@ -868,6 +868,7 @@ mod tests {
             chat_id: Uuid::nil(),
             sender_id: "12345".to_owned(),
             sender_name: Some("Alice".to_owned()),
+            sender_avatar: None,
             direction: Direction::Incoming,
             kind: MessageKind::Text,
             text: Some(text.to_owned()),

@@ -406,6 +406,7 @@ async fn deliver_to_storage(
             remote_id: Some(format!("ppipac:msg:{}", pending.source_message_id)),
             sender_id: Some(pending.sender_id.to_string()),
             sender_name: Some(pending.sender_name.clone()),
+            sender_avatar: None,
             direction: Direction::Incoming,
             kind: pending.kind,
             text: pending.text.clone(),

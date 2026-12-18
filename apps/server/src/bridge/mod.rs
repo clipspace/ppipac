@@ -447,6 +447,34 @@ impl BridgeClient {
         Ok(avatar.url)
     }
 
+    /// Ask the bridge for an account-scoped contact or group's current avatar URL.
+    /// Multi-account bridges (Meta, Telegram, ...) mount routes under
+    /// `/accounts/:accountId/...` instead of the legacy `/sessions/:userId/...`.
+    pub async fn profile_picture_account(
+        &self,
+        account_id: Uuid,
+        remote_id: &str,
+    ) -> Result<Option<String>, BridgeError> {
+        #[derive(serde::Deserialize)]
+        struct Avatar {
+            url: Option<String>,
+        }
+        let response = self
+            .http
+            .get(self.account_path(account_id, "profile-picture"))
+            .query(&[("remote_id", remote_id)])
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(response_error(response).await);
+        }
+        let avatar = response
+            .json::<Avatar>()
+            .await
+            .map_err(BridgeError::Transport)?;
+        Ok(avatar.url)
+    }
+
     pub async fn send_message(
         &self,
         user_id: Uuid,

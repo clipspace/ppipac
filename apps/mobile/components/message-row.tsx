@@ -28,6 +28,7 @@ import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
 import { emojiOnlyBackground } from "@/lib/appearance-choices";
 import { useChatWallpaper, useEmojiOnlyBackground } from "@/lib/appearance-extras";
 import { ephemeralLabel, groupReactions, mediaUnavailableText, supports } from "@/lib/beta";
+import { sourceHasProfilePhotos } from "@/lib/avatars";
 import {
   createMeasureCache,
   GROUP_GUTTER,
@@ -890,7 +891,7 @@ export const MessageRow = memo(function MessageRow({
                 senderId={message.sender_id}
                 title={senderName}
                 size={28}
-                enabled={source === "whatsapp"}
+                enabled={sourceHasProfilePhotos(source)}
                 onPress={onSenderPress ? () => onSenderPress(message) : undefined}
               />
             ) : null}
@@ -1383,7 +1384,7 @@ export function AlbumRow({
                 senderId={oldest.sender_id}
                 title={senderName}
                 size={28}
-                enabled={source === "whatsapp"}
+                enabled={sourceHasProfilePhotos(source)}
                 onPress={
                   onSenderPress ? () => onSenderPress(oldest) : undefined
                 }

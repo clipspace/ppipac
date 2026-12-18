@@ -82,6 +82,41 @@ describe("bridge-meta HTTP surface", () => {
     });
   });
 
+  it("serves account profile pictures with remote_id validation", async () => {
+    const active = await app.inject({
+      method: "POST",
+      url: `/accounts/${FACEBOOK_ACCOUNT_ID}/start`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: {
+        source: "facebook",
+        user_id: USER_ID,
+        event_url: "http://127.0.0.1:9/events",
+        internal_base_url: "http://127.0.0.1:9",
+        credentials: facebookCredentials(),
+      },
+    });
+    expect(active.statusCode).toBe(200);
+    const ok = await app.inject({
+      method: "GET",
+      url: `/accounts/${FACEBOOK_ACCOUNT_ID}/profile-picture?remote_id=psid-1`,
+      headers: { "x-bridge-token": TOKEN },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toEqual({ remote_id: "psid-1", url: null });
+    const missing = await app.inject({
+      method: "GET",
+      url: `/accounts/${FACEBOOK_ACCOUNT_ID}/profile-picture`,
+      headers: { "x-bridge-token": TOKEN },
+    });
+    expect(missing.statusCode).toBe(400);
+    const unknown = await app.inject({
+      method: "GET",
+      url: "/accounts/2f1c0000-0000-4000-8000-000000000099/profile-picture?remote_id=psid-1",
+      headers: { "x-bridge-token": TOKEN },
+    });
+    expect(unknown.statusCode).toBe(404);
+  });
+
   it("rejects a malformed start body", async () => {
     const response = await app.inject({
       method: "POST",

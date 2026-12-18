@@ -217,6 +217,8 @@ export interface BridgeMessage {
   remote_id: string;
   sender_remote_id: string;
   sender_name: string;
+  /** The sender's current profile photo URL when the source provides one. */
+  sender_avatar?: string;
   timestamp: string;
   direction: "incoming" | "outgoing";
   kind: MediaKind | "text" | "system";

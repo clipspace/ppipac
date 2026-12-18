@@ -3655,6 +3655,17 @@ components:
         sender_id:
           type: string
           format: uuid
+        sender_name:
+          type: [string, "null"]
+          description: Display name the bridge reported for this sender.
+        sender_avatar:
+          type: [string, "null"]
+          format: uri
+          description: |
+            Sender profile photo URL reported by the bridge (Instagram user
+            sessions and Messenger Graph profiles). The server still proxies
+            avatars through `/chats/{id}/senders/{sender}/avatar`; this field
+            is the refresh fallback for an expiring CDN link.
         direction:
           $ref: "#/components/schemas/Direction"
         kind:

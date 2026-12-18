@@ -61,6 +61,7 @@ import { Notice } from "@/components/ui/notice";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError, isUnsupported } from "@/lib/api";
+import { sourceHasProfilePhotos } from "@/lib/avatars";
 import { isClipPalChat } from "@/lib/app-dock";
 import { useAuth } from "@/lib/auth";
 import {
@@ -2041,7 +2042,7 @@ export default function ConversationScreen() {
             chatId={chatId}
             title={chatTitle}
             size={appearanceMode.id === "whatsapp" ? 40 : 32}
-            enabled={chat?.source === "whatsapp"}
+            enabled={sourceHasProfilePhotos(chat?.source)}
             enlarge
           />
           <View style={styles.headerText}>

@@ -7,6 +7,7 @@ import Animated, {
 import Svg, { Path } from "react-native-svg";
 
 import type { ChatRow } from "@/lib/types";
+import { sourceHasProfilePhotos } from "@/lib/avatars";
 import { sourceBrandName, sourceMonogram } from "@/lib/source-brand";
 import { previewSemantics } from "@/lib/chat-preview";
 import { chatPreview, formatRelativeTime, truncate } from "@/lib/format";
@@ -153,7 +154,7 @@ export const ChatRowItem = memo(function ChatRowItem({
             chatId={chat.id}
             title={chat.title}
             size={frame.avatar}
-            enabled={chat.source === "whatsapp"}
+            enabled={sourceHasProfilePhotos(chat.source)}
             enlarge
           />
           {showsSourceBadge(appearanceMode.id, chat.source, showSource) ? (
