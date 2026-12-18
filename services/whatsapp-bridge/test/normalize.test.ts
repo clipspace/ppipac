@@ -85,6 +85,15 @@ describe("content normalization", () => {
     expect(messageKindFromContent(content)).toBe("image");
   });
 
+  it("detects an inner viewOnce flag without a wrapper", () => {
+    const content = {
+      videoMessage: { mimetype: "video/mp4", viewOnce: true },
+    };
+    expect(detectViewOnce(content)).toBe(true);
+    expect(extractMediaInfo(content)).toMatchObject({ kind: "video" });
+    expect(detectViewOnce({ videoMessage: { mimetype: "video/mp4" } })).toBe(false);
+  });
+
   it("does not flag ordinary media as view-once", () => {
     const content = {
       documentMessage: {

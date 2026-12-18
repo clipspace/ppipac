@@ -308,7 +308,7 @@ const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.sender_id, m.sender_name
     md.ephemeral AS media_ephemeral, md.waveform AS media_waveform, \
     md.transcription AS media_transcription, \
     md.transcription_status AS media_transcription_status, \
-    CASE WHEN m.direction = 'outgoing' AND \
+    CASE WHEN m.direction = 'outgoing' AND m.status = 'read' AND \
         (SELECT c.kind FROM chats c WHERE c.id = m.chat_id) IN ('group', 'channel') \
       THEN (SELECT json_group_array(json_object( \
              'remote_id', r.reader_remote_id, 'name', r.reader_name, \
@@ -2139,6 +2139,17 @@ impl UserStorage {
     /// reader twice with different timestamps. The primary key is
     /// `(message, reader)`, `read_at` only moves forward and a nameless replay
     /// never clears a name resolved earlier.
+    /// Drop every reader row for one message. Used when a message moves from
+    /// delivered to read so reader rows stored by an older bridge from a
+    /// delivery ack cannot survive beside the real readers.
+    pub async fn clear_message_reads(&self, message_id: Uuid) -> Result<(), AppError> {
+        sqlx::query("DELETE FROM message_reads WHERE message_id = ?")
+            .bind(message_id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn record_message_reads(
         &self,
         message_id: Uuid,
@@ -3076,15 +3087,43 @@ impl UserStorage {
         Ok(())
     }
 
-    /// Remove the encrypted media file. The metadata row is retained so a
-    /// later purge/audit feature can see that it existed.
+    /// True while the encrypted media file is present on disk.
+    #[must_use]
+    pub fn media_file_exists(&self, id: Uuid) -> bool {
+        self.paths
+            .media_file(&id.to_string())
+            .is_some_and(|path| path.exists())
+    }
+
+    /// Remove the encrypted media file and its generated thumbnail. The
+    /// metadata row is retained so a later purge/audit feature can see that
+    /// it existed.
     pub fn delete_media_file(&self, id: Uuid) -> Result<(), AppError> {
         let path = self.media_path(id)?;
-        match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.into()),
+        let mut targets = vec![path];
+        if let Some(thumbnail) = self.paths.media_thumbnail_file(&id.to_string()) {
+            targets.push(thumbnail);
         }
+        for target in targets {
+            match std::fs::remove_file(&target) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+
+    /// Delete the bytes of a spent view-once item that the account does not
+    /// keep, and clear the thumbnail flag so the media ref stops advertising
+    /// a preview that no longer exists.
+    pub async fn delete_media_content(&self, id: Uuid) -> Result<(), AppError> {
+        self.delete_media_file(id)?;
+        sqlx::query("UPDATE media SET thumbnail_available = 0 WHERE id = ?")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     fn media_path(&self, id: Uuid) -> Result<PathBuf, AppError> {

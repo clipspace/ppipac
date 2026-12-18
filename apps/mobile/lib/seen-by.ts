@@ -1,3 +1,5 @@
+import type { DeliveryStatus } from "@ppipac/contracts";
+
 import { formatPhone } from "./format";
 import type { MessageRead } from "./types";
 
@@ -54,14 +56,17 @@ export function seenBySummary(
 interface ReceiptMessage {
   id: string;
   direction: "incoming" | "outgoing";
+  status: DeliveryStatus;
   reads?: readonly ReaderLike[] | null;
 }
 
 /**
- * The id of the newest outgoing message that carries a reader list. The
- * thread is newest-first, so the first match wins. Beeper semantics: the
- * `Seen by` line belongs to the latest own message with receipts, not to
- * every bubble above it. Direct chats never show the line.
+ * The id of the newest outgoing message that carries a reader list from a real
+ * read. The thread is newest-first, so the first match wins. Beeper semantics:
+ * the `Seen by` line belongs to the latest own message with receipts, not to
+ * every bubble above it. A message that is only delivered (or whose stale
+ * readers came from a delivery ack) never qualifies. Direct chats never show
+ * the line.
  */
 export function latestSeenByMessageId(
   messages: readonly ReceiptMessage[],
@@ -70,6 +75,7 @@ export function latestSeenByMessageId(
   if (direct) return null;
   for (const message of messages) {
     if (message.direction !== "outgoing") continue;
+    if (message.status !== "read") continue;
     if (!message.reads || message.reads.length === 0) continue;
     return message.id;
   }

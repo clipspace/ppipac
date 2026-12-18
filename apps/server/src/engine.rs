@@ -547,6 +547,7 @@ impl RuleEngine {
                         text: message.text.clone(),
                         media: media_payload,
                         poll: None,
+                        view_once: message.view_once,
                         reply_to: None,
                         thread_id: None,
                         mentions: Vec::new(),

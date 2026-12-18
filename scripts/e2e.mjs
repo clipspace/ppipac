@@ -202,7 +202,19 @@ async function main() {
   assert(Boolean(onceMessage), "view-once message is stored with media");
   assert(onceMessage.viewed_at === null, "view-once is unopened");
 
-  const first = await jsonFetch(`${API}/media/${media.id}`, { token, raw: true });
+  // Before the tap neither the thumbnail nor the full file may be fetched.
+  const hiddenThumb = await jsonFetch(`${API}/media/${media.id}/thumbnail`, { token, raw: true });
+  assert(
+    hiddenThumb.status === 403,
+    `unopened view-once thumbnail is forbidden (${hiddenThumb.status})`,
+  );
+  const hiddenFull = await jsonFetch(`${API}/media/${media.id}`, { token, raw: true });
+  assert(
+    hiddenFull.status === 403,
+    `unopened view-once full download is forbidden (${hiddenFull.status})`,
+  );
+
+  const first = await jsonFetch(`${API}/media/${media.id}?open=1`, { token, raw: true });
   assert(first.status === 200, `first view-once download succeeds (${first.status})`);
   const firstBytes = Buffer.from(await first.arrayBuffer());
   assert(firstBytes.equals(PNG), "view-once bytes round-trip");

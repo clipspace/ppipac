@@ -141,6 +141,14 @@ function MediaViewBody({
   const dialog = useDialog();
   const [opened, setOpened] = useState(false);
   const [fullOpen, setFullOpen] = useState(false);
+  // The request options for the currently opened viewer, frozen at tap time:
+  // the first view-once open is a single `open=1` commit and must not change
+  // into a reveal (or drop `open=1` and refetch with 410) when `viewed_at`
+  // patches mid-view.
+  const [viewerRequest, setViewerRequest] = useState<{
+    reveal: boolean;
+    open: boolean;
+  }>({ reveal: false, open: false });
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
@@ -402,7 +410,6 @@ function MediaViewBody({
     // `previewThumbnailAvailable`.
     thumbnailAvailable: media !== null && previewThumbnailAvailable(media, viewOnce),
   });
-  const blurred = previewState === "blurred";
   const consumed = previewState === "consumed";
   /** The archived copy is reachable: an explicit reveal, or the keep pref. */
   const revealArchived = needsReveal({
@@ -413,11 +420,9 @@ function MediaViewBody({
     keepViewOnce,
   });
   /**
-   * This request is the deliberate tap that spends the one view. It stays a
-   * commit after the local `viewed_at` patch, because the bytes are fetched
-   * once and the server records the view from that same request.
+   * This request is the deliberate tap that spends the one view. It is only
+   * ever true for the unopened message, before the server recorded the view.
    */
-  const commitsView = viewOnce && (opened || !alreadyViewed);
   const waitingToOpen = viewOnce && !alreadyViewed && !opened;
 
   // Every open starts with the chrome on and the photo whole; the zoom itself
@@ -441,8 +446,7 @@ function MediaViewBody({
       media.kind === "video");
   const isSticker = media?.kind === "sticker";
   const useThumb =
-    Boolean(media?.thumbnail_available) &&
-    (previewState === "blurred" || previewState === "normal");
+    Boolean(media?.thumbnail_available) && previewState === "normal";
   /** A broken thumbnail falls back to the full file before giving up — but a
    * view-once preview never escalates: only the thumbnail may be requested
    * before the view is spent. */
@@ -457,13 +461,12 @@ function MediaViewBody({
 
   useEffect(() => {
     if (Platform.OS !== "web" || !media || !thumbSource) return;
-    if (previewState !== "blurred" && previewState !== "normal") return;
+    if (previewState !== "normal") return;
     let active = true;
     let objectUrl: string | null = null;
     void fetchMediaObjectUrl(media.id, {
       thumbnail: thumbMode,
-      ...(thumbMode && revealArchived ? { reveal: true } : {}),
-      ...(!thumbMode ? { reveal: revealArchived, open: commitsView } : {}),
+      reveal: revealArchived,
     })
       .then((uri) => {
         objectUrl = uri;
@@ -487,7 +490,6 @@ function MediaViewBody({
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [
-    commitsView,
     imageRetry,
     media,
     message.deleted,
@@ -503,10 +505,7 @@ function MediaViewBody({
     if (posterIsVideo) return;
     let active = true;
     let objectUrl: string | null = null;
-    void fetchMediaObjectUrl(media.id, {
-      reveal: revealArchived,
-      open: commitsView,
-    })
+    void fetchMediaObjectUrl(media.id, viewerRequest)
       .then((uri) => {
         objectUrl = uri;
         if (active) {
@@ -524,7 +523,7 @@ function MediaViewBody({
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [commitsView, fullOpen, media, posterIsVideo, revealArchived, thumbSource]);
+  }, [fullOpen, media, posterIsVideo, thumbSource, viewerRequest]);
 
   if (!media) return null;
   const label = mediaKindLabel(media.kind);
@@ -585,24 +584,22 @@ function MediaViewBody({
       ? bubbleTokens.outgoingColor
       : bubbleTokens.incomingColor;
 
-  function markOpened() {
-    // Local only. The viewed receipt is sent once the media request has
-    // actually been served: reporting it first would make the server answer
-    // 410 to the very fetch that spends the view.
-    if (message.view_once && !alreadyViewed && !opened) {
-      setOpened(true);
-    }
+  function requestForOpen(): { reveal: boolean; open: boolean } {
+    if (waitingToOpen) return { reveal: false, open: true };
+    return { reveal: revealArchived, open: false };
   }
 
   /** The bytes were served, so the one view is spent. */
   function recordView() {
     if (!viewOnce || alreadyViewed || recordedView.current) return;
     recordedView.current = true;
+    setOpened(true);
     void onViewed(message);
   }
 
   function openImage() {
-    markOpened();
+    setError(null);
+    setViewerRequest(requestForOpen());
     setFullOpen(true);
   }
 
@@ -614,10 +611,9 @@ function MediaViewBody({
       setVideoHint(null);
       setDownloadProgress(0);
       try {
-        markOpened();
+        const request = requestForOpen();
         const uri = await downloadMedia(media!, {
-          reveal: revealArchived,
-          open: commitsView,
+          ...request,
           onProgress: setDownloadProgress,
         });
         recordView();
@@ -648,9 +644,14 @@ function MediaViewBody({
           await Linking.openURL(uri);
         }
       } catch (cause) {
-        setError(
-          cause instanceof Error ? cause.message : "The media could not be opened.",
-        );
+        const reason =
+          cause instanceof Error ? cause.message : "The media could not be opened.";
+        if (viewOnce && /already been opened|already viewed/i.test(reason)) {
+          setOpened(true);
+          setError("Already viewed.");
+        } else {
+          setError(reason);
+        }
       } finally {
         setDownloading(false);
         setDownloadProgress(null);
@@ -794,66 +795,10 @@ function MediaViewBody({
         <View style={styles.once}>
           <Icon name="eye" size={18} color={colors.muted} />
           <AppText variant="body" color={colors.muted} style={styles.onceTitle}>
-            Opened
+            Already viewed
           </AppText>
-          <AppText variant="micro">Archived on your server</AppText>
+          <AppText variant="micro">Not kept on this server</AppText>
         </View>
-      ) : blurred && canPreview && imageState !== "error" ? (
-        <Pressable
-          onPress={openPoster}
-          accessibilityRole="button"
-          accessibilityLabel={`View-once ${label.toLowerCase()} from ${senderLabel}, ${formatBytes(media.size_bytes)}. Tap to open it once.`}
-          accessibilityHint={
-            posterIsVideo ? "Plays the video once" : "Opens the photo once"
-          }
-          style={({ pressed }) => [pressed ? { opacity: 0.9 } : null]}
-        >
-          <Image
-            key={`${media.id}:blur:${imageRetry}`}
-            source={
-              Platform.OS === "web"
-                ? thumbUri
-                  ? { uri: thumbUri }
-                  : undefined
-                : imageSource(media.id, { thumbnail: true })
-            }
-            style={[
-              styles.image,
-              { width: boxWidth, height: boxHeight, backgroundColor: bubbleFill },
-            ]}
-            contentFit="cover"
-            // The preview is the bounded thumbnail, blurred past legibility:
-            // the photo only becomes readable once the view is spent.
-            blurRadius={22}
-            transition={120}
-            // Do not persist an unopened view-once preview to disk.
-            cachePolicy={imageRetry > 0 ? "none" : "memory"}
-            onLoadStart={() => setImageState("loading")}
-            onLoad={() => setImageState("loaded")}
-            onError={() => setImageState("error")}
-            accessibilityIgnoresInvertColors
-          />
-          {imageState !== "loaded" ? <MediaLoading kind={media.kind} /> : null}
-          <View style={styles.blurOverlay} pointerEvents="none">
-            <View style={styles.blurBadge}>
-              <Icon
-                name={posterIsVideo ? "play" : "eye"}
-                size={22}
-                color={colors.ground}
-              />
-            </View>
-            <AppText variant="micro" color={colors.text}>
-              Tap to view once
-            </AppText>
-          </View>
-          <View style={styles.durationPill}>
-            <AppText variant="micro" color={colors.text}>
-              {posterIsVideo && media.duration_ms
-                ? `${formatDuration(media.duration_ms)} · ${formatBytes(media.size_bytes)}`
-                : formatBytes(media.size_bytes)}
-            </AppText>
-          </View>
-        </Pressable>
       ) : waitingToOpen ? (
         <Pressable
           onPress={() => {
@@ -861,7 +806,7 @@ function MediaViewBody({
             else void openFile();
           }}
           accessibilityRole="button"
-          accessibilityLabel={`View-once ${label.toLowerCase()}`}
+          accessibilityLabel={`View-once ${label.toLowerCase()}. Tap to view once.`}
           style={({ pressed }) => [
             styles.once,
             pressed ? { opacity: 0.8 } : null,
@@ -869,9 +814,8 @@ function MediaViewBody({
         >
           <Icon name="eye" size={18} color={colors.text} />
           <AppText variant="body" color={colors.text} style={styles.onceTitle}>
-            View once
+            Tap to view once
           </AppText>
-          <AppText variant="micro">Tap to open</AppText>
         </Pressable>
       ) : thumbSource && canPreview ? (
         imageState === "error" ? (
@@ -953,7 +897,7 @@ function MediaViewBody({
               ]}
               contentFit={isSticker ? "contain" : "cover"}
               transition={120}
-              cachePolicy={imageRetry > 0 ? "none" : "memory-disk"}
+              cachePolicy={viewOnce || imageRetry > 0 ? "memory" : "memory-disk"}
               onLoadStart={() =>
                 setImageState(thumbMode ? "loading" : "loading-full")
               }
@@ -1143,10 +1087,7 @@ function MediaViewBody({
                           ? fullUri
                             ? { uri: fullUri }
                             : undefined
-                          : imageSource(media.id, {
-                              reveal: revealArchived,
-                              open: commitsView,
-                            })
+                          : imageSource(media.id, viewerRequest)
                       }
                       imageSize={
                         media.width && media.height
@@ -1173,7 +1114,13 @@ function MediaViewBody({
                       pointers={pointers}
                       onPinchEnd={handlePinchEnd}
                       onLoad={() => recordView()}
-                      onError={() => setError("The media could not be loaded.")}
+                      onError={() =>
+                        setError(
+                          viewOnce
+                            ? "This view-once media could not be opened. It may have already been viewed."
+                            : "The media could not be loaded.",
+                        )
+                      }
                       onTap={toggleChrome}
                       onZoomedTap={toggleChrome}
                       onZoomChange={(next) => setChrome(!next)}

@@ -1,12 +1,12 @@
 /**
  * What the media bubble should draw.
  *
- * View-once media is the awkward case: WhatsApp and Beeper show a blurred
- * preview before the one view is spent, so you can tell whether it is worth
- * opening. That preview is only ever the server's bounded thumbnail; the full
- * file is fetched the moment the user commits, and after that the bubble turns
- * into the consumed placeholder — unless the user asked the server to keep
- * opened view-once media, in which case it stays viewable as the archived copy.
+ * View-once media is strictly closed before the tap: no bytes and no
+ * thumbnail are fetched or drawn until the user commits. That sends the
+ * full file through the one `open=1` request, which records the view on the
+ * server. After that the bubble turns into the consumed placeholder — unless
+ * the user asked the server to keep opened view-once media, in which case it
+ * stays viewable as the archived copy (fetched with `reveal=1`).
  *
  * Pure on purpose: the decision is testable without a renderer, and the
  * component never gets to invent its own branch for a state that should stay
@@ -65,8 +65,8 @@ export function mediaPreview(input: MediaPreviewInput): MediaPreview {
     return input.thumbnailAvailable ? "normal" : "placeholder";
   }
   if (!input.viewed && !input.opened) {
-    // Not a single pixel before the tap, unless it is a thumbnail we blur.
-    return input.thumbnailAvailable ? "blurred" : "placeholder";
+    // Not a single pixel before the tap: no thumbnail, no placeholder image.
+    return "placeholder";
   }
   if (input.keepViewOnce) {
     return input.thumbnailAvailable ? "normal" : "placeholder";
@@ -74,7 +74,10 @@ export function mediaPreview(input: MediaPreviewInput): MediaPreview {
   return "consumed";
 }
 
-/** True while the bubble may show the blurred preview. */
+/**
+ * True while the bubble may show a blurred preview. Never true: view-once
+ * media stays as a text placeholder until the tap spends the view.
+ */
 export function shouldBlurPreview(input: MediaPreviewInput): boolean {
   return mediaPreview(input) === "blurred";
 }
@@ -92,5 +95,8 @@ export function needsReveal(input: {
   keepViewOnce: boolean;
 }): boolean {
   if (input.revealed) return true;
-  return input.viewOnce && input.keepViewOnce && (input.viewed || input.opened);
+  // Only after the server has recorded the view: `opened` is the local
+  // "fetch succeeded" state, so it must not turn the very first request into
+  // a reveal that would bypass the consume gate.
+  return input.viewOnce && input.keepViewOnce && input.viewed;
 }

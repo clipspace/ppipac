@@ -670,10 +670,14 @@ export const MessageRow = memo(function MessageRow({
     bubbleTokens.senderNameColor,
   );
 
-  // Only our own group bubbles get a reader line: a 1:1 keeps the ticks, and
-  // an incoming bubble has nobody we could list. With no readers the whole
-  // line disappears rather than claiming "Seen by 0".
-  const seenBy = outgoing && !direct ? seenBySummary(message.reads) : null;
+  // Only our own group bubbles that were actually read get a reader line: a
+  // 1:1 keeps the ticks, an incoming bubble has nobody we could list, and a
+  // delivered-only bubble must never turn a delivery ack into "Seen by". With
+  // no readers the whole line disappears rather than claiming "Seen by 0".
+  const seenBy =
+    outgoing && !direct && message.status === "read"
+      ? seenBySummary(message.reads)
+      : null;
   // The line itself belongs only to the latest own message with receipts;
   // every bubble keeps its ticks, and the ticks still open the reader list.
   const seenByLine = showSeenBy ? seenBy : null;

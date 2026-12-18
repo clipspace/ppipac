@@ -299,6 +299,7 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
                     text: text.clone(),
                     media: media_payload,
                     poll: None,
+                    view_once: message.view_once,
                     reply_to: reply_to_remote_id,
                     thread_id: claim.thread_id.clone(),
                     mentions: Vec::new(),

@@ -569,7 +569,6 @@ export const Composer = memo(function Composer({
         setProgress(0);
         try {
           const media = await uploadAsset(asset, {
-            viewOnce,
             onProgress: (percent) => {
               setProgress(percent);
               applyUpload(key, { type: "progress", percent });
@@ -618,7 +617,6 @@ export const Composer = memo(function Composer({
       key = uploadKey;
       const media = await uploadAsset(asset, {
         ...(source === "voice" ? { kind: "audio" as const } : {}),
-        viewOnce,
         onProgress: (percent) => {
           setProgress(percent);
           applyUpload(uploadKey, { type: "progress", percent });
@@ -732,7 +730,9 @@ export const Composer = memo(function Composer({
   }
 
   function removeStaged(index: number) {
-    setStaged((current) => current.filter((_, at) => at !== index));
+    const next = staged.filter((_, at) => at !== index);
+    setStaged(next);
+    if (next.length === 0) setViewOnce(false);
   }
 
   async function startRecording() {
@@ -779,7 +779,6 @@ export const Composer = memo(function Composer({
       try {
         const media = await uploadAsset(asset, {
           kind: "audio",
-          viewOnce,
           onProgress: (percent) => {
             setProgress(percent);
             applyUpload(uploadKey, { type: "progress", percent });
@@ -816,9 +815,16 @@ export const Composer = memo(function Composer({
   function buildBodies(): BetaMessageCreate[] {
     const trimmed = sendText(text);
     const mentioned = activeMentions(text);
+    // The checkbox applies only to the first staged item, and only to kinds
+    // WhatsApp can actually send as view-once (photo, video or audio).
+    const firstKind = stagedReady[0]?.kind;
+    const markViewOnce =
+      viewOnce &&
+      viewOnceAllowed &&
+      (firstKind === "image" || firstKind === "video" || firstKind === "audio");
     const base = {
       ...(replyTo ? { reply_to: replyTo.id } : {}),
-      ...(viewOnce && viewOnceAllowed ? { view_once: true } : {}),
+      ...(markViewOnce ? { view_once: true } : {}),
       ...(mentioned.length > 0 ? { mentions: mentioned } : {}),
     };
     if (stagedReady.length === 0) {
@@ -832,7 +838,7 @@ export const Composer = memo(function Composer({
     return stagedReady.map((item, index) => ({
       ...(index === 0 && trimmed ? { text: trimmed } : {}),
       media_ids: [item.media.id],
-      ...(index === 0 ? base : viewOnce && viewOnceAllowed ? { view_once: true } : {}),
+      ...(index === 0 ? base : {}),
     } as BetaMessageCreate));
   }
 
@@ -1390,7 +1396,12 @@ export const Composer = memo(function Composer({
         </View>
       </View>
 
-      {staged.length > 0 && !editing && viewOnceAllowed ? (
+      {staged.length > 0 &&
+      !editing &&
+      viewOnceAllowed &&
+      (staged[0]?.kind === "image" ||
+        staged[0]?.kind === "video" ||
+        staged[0]?.kind === "audio") ? (
         <Checkbox
           checked={viewOnce}
           onChange={setViewOnce}
@@ -1398,7 +1409,9 @@ export const Composer = memo(function Composer({
           style={styles.onceRow}
         >
           <AppText variant="micro">
-            View once · the server keeps an archived copy
+            {preferences["archive.keep_view_once"] !== false
+              ? "View once · the server keeps an archived copy"
+              : "View once · the server deletes it after it is opened"}
           </AppText>
         </Checkbox>
       ) : null}

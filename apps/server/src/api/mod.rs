@@ -358,6 +358,16 @@ fn message_preview(message: &Message) -> Option<String> {
     if message.deleted {
         return Some("Message deleted".to_owned());
     }
+    // A view-once preview must never expose its caption or read like an
+    // ordinary photo; the inbox entry is only a type label.
+    if message.view_once {
+        return Some(match message.kind {
+            MessageKind::Image => "View-once photo".to_owned(),
+            MessageKind::Video => "View-once video".to_owned(),
+            MessageKind::Audio | MessageKind::Voice => "View-once audio".to_owned(),
+            _ => "View-once media".to_owned(),
+        });
+    }
     if let Some(text) = &message.text {
         return Some(text.clone());
     }
@@ -1317,6 +1327,11 @@ fn media_body(kind: MediaKind) -> &'static str {
 /// The message line on its own, without the `Sender: ` prefix: what a
 /// `MessagingStyle` bubble shows under the sender's name.
 fn notification_content(text: Option<&str>, media: Option<&MediaRef>) -> String {
+    // A view-once photo must not put its caption or "Photo" into the shade;
+    // the banner only says that there is something to open.
+    if media.is_some_and(|media| media.view_once) {
+        return "Tap to view once".to_owned();
+    }
     if let Some(value) = text.filter(|value| !value.trim().is_empty()) {
         // A mention whose name was not known at ingest must never reach the
         // shade as a fifteen-digit wall.
@@ -1431,7 +1446,11 @@ pub(crate) async fn notify_incoming(
     let (title, body) = notification_text(chat_title, sender_name, text, media);
     let content = notification_content(text, media);
     let avatar = notification_avatar_url(state, user, chat_id);
-    let picture = media.and_then(|media| notification_picture_url(state, user, media));
+    let picture = if message.view_once {
+        None
+    } else {
+        media.and_then(|media| notification_picture_url(state, user, media))
+    };
     // Only a WhatsApp chat has a bridge that can answer for a participant's
     // photo; a ppipac-to-ppipac sender id is a local UUID with no image route.
     // Instagram user sessions report per-sender photos too.
@@ -2432,7 +2451,7 @@ async fn send_message(
             "this source does not support replies",
         ));
     }
-    if input.view_once && !capabilities.media {
+    if input.view_once && (source != Source::Whatsapp || !capabilities.media) {
         return Err(AppError::unsupported_capability(
             "this source does not support view-once media",
         ));
@@ -2570,7 +2589,10 @@ async fn send_message(
         kind: media.kind.as_str().to_owned(),
         mime_type: media.mime_type.clone(),
         file_name: media.file_name.clone(),
-        view_once: media.view_once,
+        // The message flag is authoritative: a gallery photo can be sent as
+        // view-once without ever being uploaded with `view_once`, and a
+        // checkbox turned off must not keep it view-once on the wire.
+        view_once: input.view_once,
     });
 
     let poll_payload = poll.as_ref().filter(|poll| poll.native).cloned();
@@ -2586,6 +2608,7 @@ async fn send_message(
             text: bridge_text,
             media: media_payload,
             poll: poll_payload,
+            view_once: message.view_once,
             reply_to: reply_to_remote_id,
             thread_id: thread_id.clone(),
             mentions: mention_jids.clone(),
@@ -4687,6 +4710,7 @@ async fn create_chat_poll(
             text: Some(summary),
             media: None,
             poll: if poll.native { Some(poll) } else { None },
+            view_once: false,
             reply_to: None,
             thread_id: None,
             mentions: Vec::new(),
@@ -5855,6 +5879,7 @@ async fn forward_message(
                 text: message.text.clone(),
                 media: media_payload,
                 poll: None,
+                view_once: message.view_once,
                 reply_to: None,
                 thread_id: None,
                 mentions: Vec::new(),
@@ -6312,7 +6337,11 @@ async fn notify_message_picture(
         .await?
         .ok_or_else(|| AppError::not_found("image not available"))?;
     // Defence in depth: even a leaked token must not reveal an ephemeral photo.
-    if media.view_once || media.ephemeral || media.expires_at.is_some() {
+    let referenced_view_once = storage
+        .find_message_by_media_id(media_id)
+        .await?
+        .is_some_and(|message| message.view_once);
+    if media.view_once || referenced_view_once || media.ephemeral || media.expires_at.is_some() {
         return Err(AppError::not_found("image not available"));
     }
     let Some((mime_type, bytes)) = storage.read_media_thumbnail(media_id).await? else {
@@ -6814,20 +6843,36 @@ async fn download_media(
     let message = storage.find_message_by_media_id(id).await?;
     let reveal = parse_optional_flag(query.reveal.as_deref());
     let open = parse_optional_flag(query.open.as_deref());
+    let keep_view_once = preference_flag(&state, session.user.id, "archive.keep_view_once", true).await;
 
+    let view_once = media.view_once || message.as_ref().is_some_and(|message| message.view_once);
     let mut consume_view_once = false;
-    if media.view_once && !reveal {
-        if let Some(message) = &message {
-            if message.direction == Direction::Incoming {
-                if message.viewed_at.is_some() || media.viewed_at.is_some() {
+    if let (true, Some(message)) = (view_once, message.as_ref()) {
+        if message.direction == Direction::Incoming {
+            let spent = message.viewed_at.is_some() || media.viewed_at.is_some();
+            if spent {
+                // A second unqualified open is always gone, even when the
+                // archived copy is kept; the archive is only reachable through
+                // an explicit `reveal=1`.
+                if !reveal {
                     return Err(AppError::gone("view-once media was already viewed"));
                 }
-                // A thumbnail preview must never escalate into the full file:
-                // the chat bubble blurs the thumbnail until the user commits,
-                // and that commit is this flag. Without it the bytes are not
-                // served at all, so an accidental full-size fetch in a preview
-                // path cannot spend the view or leak the image.
-                if !open {
+                if !storage.media_file_exists(id) {
+                    return Err(AppError::gone("view-once media was already viewed"));
+                }
+                // The archived copy exists only while `archive.keep_view_once`
+                // is on (or the owner explicitly revealed deleted content).
+                if message.revealed_at.is_none() && !keep_view_once {
+                    return Err(AppError::gone("view-once media was already viewed"));
+                }
+            } else if reveal && message.revealed_at.is_some() {
+                // Explicit owner reveal of deleted view-once content.
+            } else {
+                // `reveal=1` must never bypass the one deliberate tap on an
+                // unopened view-once message: that would both leak the image
+                // and skip recording the view. Without `open=1` the full file
+                // stays behind the commit.
+                if reveal || !open {
                     return Err(AppError::forbidden(
                         "view-once media requires an explicit open",
                     ));
@@ -6846,6 +6891,11 @@ async fn download_media(
             let message = storage.mark_viewed(message.id, at).await?;
             broadcast_message(&state, session.user.id, "message.updated", &message);
         }
+        if !keep_view_once {
+            // Bytes are served from the response buffer; nothing remains on
+            // disk once the one view is spent.
+            storage.delete_media_content(id).await?;
+        }
     }
 
     Ok(bytes_response(&media, bytes))
@@ -6857,11 +6907,31 @@ async fn media_thumbnail(
     Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let storage = state.storage_for(&session.user).await?;
-    // A view-once photo may still be previewed: the app blurs this thumbnail
-    // until the user commits to spending the view, and this route never returns
-    // the full file. Push banners keep refusing view-once
-    // (`notify_message_picture`), because they render on a lock screen with no
-    // session behind them.
+    let media = storage
+        .get_media(id)
+        .await?
+        .ok_or_else(|| AppError::not_found("media not found"))?;
+    let message = storage.find_message_by_media_id(id).await?;
+    let view_once = media.view_once || message.as_ref().is_some_and(|message| message.view_once);
+    if let (true, Some(message)) = (
+        view_once,
+        message.as_ref().filter(|message| message.direction == Direction::Incoming),
+    ) {
+        let spent = message.viewed_at.is_some() || media.viewed_at.is_some();
+        if !spent && message.revealed_at.is_none() {
+            // Nothing of an unopened view-once message may be fetched ahead of
+            // the tap, not even the bounded thumbnail.
+            return Err(AppError::forbidden(
+                "view-once media requires an explicit open",
+            ));
+        }
+        if spent && message.revealed_at.is_none() {
+            let keep = preference_flag(&state, session.user.id, "archive.keep_view_once", true).await;
+            if !keep || !storage.media_file_exists(id) {
+                return Err(AppError::gone("view-once media was already viewed"));
+            }
+        }
+    }
     let Some((mime_type, bytes)) = storage.read_media_thumbnail(id).await? else {
         return Err(AppError::not_found("thumbnail not available"));
     };
@@ -8341,6 +8411,12 @@ async fn handle_receipt(
             continue;
         };
         matched.push((remote_id.clone(), message.chat_id, message.id));
+        // A message that was not read before cannot have real reader rows;
+        // any it carries came from an older bridge storing a delivery ack.
+        // Clear them when a real read arrives so stale names never reappear.
+        if status == DeliveryStatus::Read && message.status != DeliveryStatus::Read {
+            storage.clear_message_reads(message.id).await?;
+        }
         // Forward only, with `failed` as the documented exception: a late
         // `delivered` must not clear a `read`, but a rejection must override
         // the optimistic tick, and a later ack may recover it. See
@@ -8350,34 +8426,38 @@ async fn handle_receipt(
         }
     }
 
-    // Reader identities: WhatsApp sends one receipt per participant for group
-    // messages. Names come from the same sources a mention or poll voter uses
-    // (members, contacts, people who wrote here), with the phone number as the
-    // last resort and never the raw LID.
+    // Reader identities belong to a real read receipt only. WhatsApp sends
+    // per-participant entries on group receipts, including delivery acks on
+    // some clients; delivered/played/sent must never become "Seen by". Names
+    // come from the same sources a mention or poll voter uses (members,
+    // contacts, people who wrote here), with the phone number as the last
+    // resort and never the raw LID.
     let mut readers_by_chat: HashMap<Uuid, Vec<(Uuid, MessageRead)>> = HashMap::new();
-    for reader in &event.readers {
-        let Some((_, chat_id, message_id)) = matched
-            .iter()
-            .find(|(remote_id, _, _)| remote_id == &reader.message_remote_id)
-        else {
-            continue;
-        };
-        let Some(read_at) = reader
-            .timestamp
-            .as_deref()
-            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-            .map(|value| value.with_timezone(&Utc))
-        else {
-            continue;
-        };
-        readers_by_chat.entry(*chat_id).or_default().push((
-            *message_id,
-            MessageRead {
-                remote_id: reader.user_remote_id.clone(),
-                name: None,
-                read_at,
-            },
-        ));
+    if status == DeliveryStatus::Read {
+        for reader in &event.readers {
+            let Some((_, chat_id, message_id)) = matched
+                .iter()
+                .find(|(remote_id, _, _)| remote_id == &reader.message_remote_id)
+            else {
+                continue;
+            };
+            let Some(read_at) = reader
+                .timestamp
+                .as_deref()
+                .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+                .map(|value| value.with_timezone(&Utc))
+            else {
+                continue;
+            };
+            readers_by_chat.entry(*chat_id).or_default().push((
+                *message_id,
+                MessageRead {
+                    remote_id: reader.user_remote_id.clone(),
+                    name: None,
+                    read_at,
+                },
+            ));
+        }
     }
     let mut stored_reads: Vec<(Uuid, MessageRead)> = Vec::new();
     for (chat_id, readers) in readers_by_chat {
@@ -12898,6 +12978,75 @@ mod tests {
         );
     }
 
+    #[test]
+    fn view_once_notifications_and_previews_never_leak_content() {
+        let media = MediaRef {
+            id: Uuid::nil(),
+            kind: MediaKind::Image,
+            mime_type: "image/jpeg".to_owned(),
+            file_name: Some("secret.jpg".to_owned()),
+            size_bytes: 10,
+            width: None,
+            height: None,
+            duration_ms: None,
+            thumbnail_available: true,
+            expires_at: None,
+            view_once: true,
+            viewed_at: None,
+            revealed_at: None,
+            ephemeral: false,
+            waveform: None,
+            transcription: None,
+            transcription_status: None,
+        };
+        assert_eq!(
+            notification_content(Some("look at this secret"), Some(&media)),
+            "Tap to view once"
+        );
+        assert_eq!(notification_content(None, Some(&media)), "Tap to view once");
+        let (title, body) = notification_text(
+            "Bob",
+            None,
+            Some("look at this secret"),
+            Some(&media),
+        );
+        assert_eq!(title, "Bob");
+        assert_eq!(body, "Tap to view once");
+
+        let message = Message {
+            id: Uuid::nil(),
+            chat_id: Uuid::nil(),
+            sender_id: "bob".to_owned(),
+            sender_name: Some("Bob".to_owned()),
+            sender_avatar: None,
+            direction: Direction::Incoming,
+            kind: MessageKind::Image,
+            text: Some("look at this secret".to_owned()),
+            mentions: Vec::new(),
+            media: Some(media),
+            timestamp: now(),
+            updated_at: now(),
+            edited_at: None,
+            deleted: false,
+            deleted_at: None,
+            deleted_reason: None,
+            revealed_at: None,
+            starred: false,
+            view_once: true,
+            viewed_at: None,
+            reply_to: None,
+            reactions: Vec::new(),
+            status: DeliveryStatus::Delivered,
+            reads: Vec::new(),
+            raw_metadata: None,
+            poll: None,
+            thread_id: None,
+            source: Source::Whatsapp,
+            account_id: None,
+        };
+        assert_eq!(message_preview(&message).as_deref(), Some("View-once photo"));
+    }
+
     #[tokio::test]
     async fn media_upload_and_download_in_plain_and_encrypted_modes() {
         let bytes = tiny_png();
@@ -13015,9 +13164,14 @@ mod tests {
 
         let uri = format!("/api/v1/media/{media_id}");
 
-        // Before the tap commits, the full file is not served at all: the chat
-        // bubble only has the thumbnail, and the preview must not spend the view.
+        // Before the tap commits, neither the full file nor the archive reveal
+        // is served: the chat bubble only has a placeholder, and there is no
+        // archived copy to reveal yet.
         let (status, body) = server.json(get_request(&uri, &token)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        let (status, body) = server
+            .json(get_request(&format!("{uri}?reveal=1"), &token))
+            .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 
         // `open=1` is the single deliberate view.
@@ -13026,6 +13180,20 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(downloaded, content);
+
+        // The open recorded the view on both the message and its media row.
+        let stored = storage
+            .get_media(Uuid::parse_str(&media_id).expect("media uuid"))
+            .await
+            .expect("media")
+            .expect("row");
+        assert!(stored.viewed_at.is_some());
+        let stored_message = storage
+            .get_message(message.id)
+            .await
+            .expect("message query")
+            .expect("message");
+        assert!(stored_message.viewed_at.is_some());
 
         let (status, body) = server.json(get_request(&uri, &token)).await;
         assert_eq!(status, StatusCode::GONE, "{body}");
@@ -13049,7 +13217,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unopened_view_once_message_previews_the_thumbnail_only() {
+    async fn an_unopened_view_once_message_has_no_preview_until_the_tap() {
         let server = TestServer::new().await;
         let (token, user) = register_plain(&server, "gina").await;
         let content = tiny_png();
@@ -13091,19 +13259,14 @@ mod tests {
         let thumbnail_uri = format!("/api/v1/media/{media_id}/thumbnail");
         let full_uri = format!("/api/v1/media/{media_id}");
 
-        // Unopened: the bubble needs something to blur, so the thumbnail is
-        // served — a bounded JPEG, never the uploaded file.
-        let (status, headers, thumbnail) = server.raw(get_request(&thumbnail_uri, &token)).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(headers[CONTENT_TYPE], "image/jpeg");
-        assert!(thumbnail.starts_with(&[0xff, 0xd8, 0xff]));
-        assert_ne!(thumbnail, content);
+        // Unopened: not even the bounded thumbnail is served ahead of the tap.
+        let (status, body) = server.json(get_request(&thumbnail_uri, &token)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 
         // Unopened: the full file stays behind the commit.
         let (status, body) = server.json(get_request(&full_uri, &token)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 
-        // The preview deliberately did not spend the view.
         let storage = server.state.storage_for(&user).await.expect("storage");
         assert!(storage
             .get_media(Uuid::parse_str(&media_id).expect("uuid"))
@@ -13113,16 +13276,20 @@ mod tests {
             .viewed_at
             .is_none());
 
-        // After the tap the full file is the archived copy: the thumbnail is
-        // still readable and the bytes need the explicit reveal.
+        // After the tap the full file is the archived copy (the default
+        // keep_view_once preference is on): the thumbnail is readable again
+        // and the bytes need the explicit reveal.
         let (status, _headers, downloaded) = server
             .raw(get_request(&format!("{full_uri}?open=1"), &token))
             .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(downloaded, content);
 
-        let (status, _headers, _thumbnail) = server.raw(get_request(&thumbnail_uri, &token)).await;
+        let (status, headers, thumbnail) = server.raw(get_request(&thumbnail_uri, &token)).await;
         assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[CONTENT_TYPE], "image/jpeg");
+        assert!(thumbnail.starts_with(&[0xff, 0xd8, 0xff]));
+        assert_ne!(thumbnail, content);
         let (status, body) = server.json(get_request(&full_uri, &token)).await;
         assert_eq!(status, StatusCode::GONE, "{body}");
         let (status, _headers, revealed) = server
@@ -13130,6 +13297,86 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(revealed, content);
+    }
+
+    #[tokio::test]
+    async fn view_once_bytes_are_deleted_after_the_view_when_keep_is_off() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "henry").await;
+        let content = tiny_png();
+
+        let (status, body) = server
+            .json(upload_request("/api/v1/media", &token, &content, true))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let media_id = Uuid::parse_str(body["media"]["id"].as_str().expect("media id")).expect("uuid");
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "No archive").await;
+        storage
+            .insert_message(NewMessage {
+                id: None,
+                chat_id: chat.id,
+                remote_id: Some("incoming-view-once-delete".to_owned()),
+                sender_id: Some("bob".to_owned()),
+                sender_name: Some("Bob".to_owned()),
+                sender_avatar: None,
+                direction: Direction::Incoming,
+                kind: MessageKind::Image,
+                text: None,
+                media_id: Some(media_id),
+                timestamp: now(),
+                view_once: true,
+                reply_to: None,
+                status: DeliveryStatus::Delivered,
+                raw_metadata: None,
+                poll: None,
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("message");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/preferences",
+                &json!({"archive.keep_view_once": false}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["archive.keep_view_once"], false);
+
+        let uri = format!("/api/v1/media/{media_id}");
+        let (status, _headers, downloaded) = server
+            .raw(get_request(&format!("{uri}?open=1"), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(downloaded, content);
+
+        // The bytes and thumbnail are gone from disk, and the archive reveal
+        // is refused because the account asked not to keep them.
+        assert!(!storage.media_file_exists(media_id));
+        let (status, body) = server.json(get_request(&uri, &token)).await;
+        assert_eq!(status, StatusCode::GONE, "{body}");
+        let (status, body) = server
+            .json(get_request(&format!("{uri}?reveal=1"), &token))
+            .await;
+        assert_eq!(status, StatusCode::GONE, "{body}");
+        let (status, _headers, _body) = server
+            .raw(get_request(&format!("{uri}/thumbnail"), &token))
+            .await;
+        assert_eq!(status, StatusCode::GONE);
+
+        let stored = storage
+            .get_media(media_id)
+            .await
+            .expect("media query")
+            .expect("row");
+        assert!(stored.viewed_at.is_some());
+        assert!(!stored.thumbnail_available);
     }
 
     #[tokio::test]
@@ -22895,6 +23142,143 @@ mod tests {
             body["messages"][0].get("reads").is_none(),
             "a 1:1 message must not carry readers: {body}"
         );
+    }
+
+    /// A delivered group ack may name every recipient, but it is not a read:
+    /// those names must never be stored as readers or shown as "Seen by". Only
+    /// a later `read` receipt adds the person who actually opened the message.
+    #[tokio::test]
+    async fn bridge_delivered_receipt_does_not_store_readers() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "delivery-readers").await;
+        let chat_remote = "120363042000000002@g.us";
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "contacts",
+                user.id,
+                "evt-delivered-contacts",
+                json!({
+                    "contacts": [
+                        {"remote_id": "111@s.whatsapp.net", "name": "Ina"},
+                        {"remote_id": "222@lid", "name": "Adam"},
+                    ]
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-delivered-message",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Delivered", "kind": "group"},
+                    "message": {
+                        "remote_id": "wa-delivered-1",
+                        "sender_remote_id": "15550002222@s.whatsapp.net",
+                        "sender_name": "Me",
+                        "timestamp": "2026-12-14T09:34:34Z",
+                        "direction": "outgoing",
+                        "kind": "text",
+                        "text": "delivered but unread",
+                        "view_once": false,
+                        "status": "sent",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                "evt-delivered-receipt",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_ids": ["wa-delivered-1"],
+                    "status": "delivered",
+                    "timestamp": "2026-12-14T09:34:35Z",
+                    "readers": [
+                        {
+                            "message_remote_id": "wa-delivered-1",
+                            "user_remote_id": "111@s.whatsapp.net",
+                            "timestamp": "2026-12-14T09:34:35Z",
+                        },
+                        {
+                            "message_remote_id": "wa-delivered-1",
+                            "user_remote_id": "222@lid",
+                            "timestamp": "2026-12-14T09:34:35Z",
+                        },
+                    ],
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+        let messages_url = format!("/api/v1/chats/{chat_id}/messages");
+        let (_, body) = server.json(get_request(&messages_url, &token)).await;
+        assert_eq!(body["messages"][0]["status"], "delivered", "{body}");
+        assert!(
+            body["messages"][0].get("reads").is_none(),
+            "delivery must not carry readers: {body}"
+        );
+
+        // Simulate a row an older bridge stored from a delivery ack: the
+        // first real read must clear it rather than inherit it.
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat_uuid = Uuid::parse_str(&chat_id).expect("chat uuid");
+        let stored = storage
+            .find_message_by_remote_id(chat_uuid, "wa-delivered-1")
+            .await
+            .expect("find message")
+            .expect("stored message");
+        storage
+            .record_message_reads(
+                stored.id,
+                &[MessageRead {
+                    remote_id: "111@s.whatsapp.net".to_owned(),
+                    name: Some("Ina".to_owned()),
+                    read_at: now(),
+                }],
+            )
+            .await
+            .expect("legacy delivery reader");
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                "evt-delivered-then-read",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_ids": ["wa-delivered-1"],
+                    "status": "read",
+                    "timestamp": "2026-12-14T09:35:00Z",
+                    "readers": [{
+                        "message_remote_id": "wa-delivered-1",
+                        "user_remote_id": "222@lid",
+                        "timestamp": "2026-12-14T09:35:00Z",
+                    }],
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (_, body) = server.json(get_request(&messages_url, &token)).await;
+        assert_eq!(body["messages"][0]["status"], "read", "{body}");
+        let reads = body["messages"][0]["reads"].as_array().expect("reads");
+        assert_eq!(reads.len(), 1, "only the real reader is stored: {body}");
+        assert_eq!(reads[0]["name"], "Adam");
+        assert_eq!(reads[0]["remote_id"], "222@lid");
     }
 
     /// The bridge reports a rejected send as `failed`. The receipt must be

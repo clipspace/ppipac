@@ -22,6 +22,7 @@ import {
   isLidJid,
   normalizeUserJid,
   pnJidFromPhone,
+  timestampToMs,
   timestampToRfc3339,
   toE164,
 } from "./normalize.js";
@@ -160,14 +161,72 @@ export interface ReceiptEntry {
   readerId?: string;
 }
 
+/** The Baileys receipt timestamp/user fields this mapper consumes. */
+export interface BaileysReceiptFields {
+  readTimestamp?: unknown;
+  receiptTimestamp?: unknown;
+  playedTimestamp?: unknown;
+  userJid?: unknown;
+}
+
+/**
+ * Map one Baileys receipt to a wire entry.
+ *
+ * Delivery `receiptTimestamp` is a delivered ack and played `playedTimestamp`
+ * is a playback ack, not a read: neither may name a reader, or "Seen by" would
+ * show as soon as the message lands. Only `readTimestamp` carries `userJid`.
+ */
+export function receiptEntryFromBaileys(
+  chatId: string,
+  messageId: string,
+  receipt: BaileysReceiptFields,
+): ReceiptEntry | null {
+  if (chatId === "" || messageId === "") return null;
+  let status: ReceiptStatus;
+  let timestampValue: unknown;
+  let isRead = false;
+  if (receipt.readTimestamp !== undefined && receipt.readTimestamp !== null) {
+    status = "read";
+    isRead = true;
+    timestampValue = receipt.readTimestamp;
+  } else if (
+    receipt.receiptTimestamp !== undefined &&
+    receipt.receiptTimestamp !== null
+  ) {
+    status = "delivered";
+    timestampValue = receipt.receiptTimestamp;
+  } else if (
+    receipt.playedTimestamp !== undefined &&
+    receipt.playedTimestamp !== null
+  ) {
+    // Played keeps the old read-tick promotion, but it is not a read event.
+    status = "read";
+    timestampValue = receipt.playedTimestamp;
+  } else {
+    return null;
+  }
+  const readerId =
+    isRead && typeof receipt.userJid === "string" && receipt.userJid.trim() !== ""
+      ? canonicalUserId(receipt.userJid)
+      : undefined;
+  return {
+    chatId,
+    messageId,
+    status,
+    timestampMs: timestampToMs(timestampValue),
+    ...(readerId === undefined ? {} : { readerId }),
+  };
+}
+
 /**
  * Fold Baileys receipts into wire events.
  *
  * Aggregate behaviour is unchanged: ids with the same chat and status share
  * one event and the newest timestamp wins. On top of that each reader is kept
  * per message, deduped by `(message, reader)` and forward-only on time, so a
- * replayed receipt cannot move a read earlier. A reader is attached to the
- * message it actually read, not to every id in the aggregate event.
+ * replayed receipt cannot move a read earlier. A reader is attached only to a
+ * real `read` receipt for the message it actually read; delivered, sent and
+ * failed events are always readerless.
  */
 export function receiptEvents(
   entries: readonly ReceiptEntry[],
@@ -200,6 +259,7 @@ export function receiptEvents(
     group.ids.add(entry.messageId);
     group.timestampMs = Math.max(group.timestampMs, entry.timestampMs);
 
+    if (entry.status !== "read") continue;
     if (entry.readerId === undefined || entry.readerId === "") continue;
     const readerKey = `${entry.messageId}|${entry.readerId}`;
     const existing = group.readers.get(readerKey);

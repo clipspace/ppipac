@@ -1388,10 +1388,9 @@ export default function ConversationScreen() {
     (message: BetaMessage) => {
       /*
        * A view-once receipt is a background nicety like mark-read: offline it
-       * is simply not sent. The local `viewed_at` still hides the bubble, and
-       * the banner explains the missing receipt instead of a danger notice.
+       * is simply not sent. The local `viewed_at` patch still happens so the
+       * bubble turns into Already viewed and stays that way after a remount.
        */
-      if (offline) return;
       const stamp = new Date().toISOString();
       const data = readMessagePages(queryClient.getQueryData(queryKeys.messages(chatId)));
       if (data) {
@@ -1400,6 +1399,7 @@ export default function ConversationScreen() {
           patchMessage(data, message.id, { viewed_at: stamp }),
         );
       }
+      if (offline) return;
       void api.markViewed(message.id).catch((cause: unknown) => {
         setError(describeError(cause));
       });

@@ -283,7 +283,9 @@ export function messageSnippet(message: BetaMessage | null | undefined): string 
   }
   if (message.poll) return `Poll: ${message.poll.question}`;
   const media = message.media ? mediaKindLabel(message.media.kind) : null;
-  if (message.view_once && media) return `View-once ${media.toLowerCase()}`;
+  if (message.view_once) {
+    return media ? `View-once ${media.toLowerCase()}` : "View-once media";
+  }
   // Persisted mention names resolve the quote/preview even when the member
   // list is not loaded; an unknown token degrades to a short honest form.
   const mentions = message.mentions ?? [];
