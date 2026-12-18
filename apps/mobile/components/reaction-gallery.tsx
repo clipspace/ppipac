@@ -24,17 +24,20 @@ export function ReactionGallery({
   reactions,
   userId,
   source,
+  genZ,
   busy,
   onPick,
 }: {
   reactions: readonly Reaction[];
   userId?: string | null;
   source?: ChatSource | null;
+  /** Switches the gallery to the Gen Z palette live. */
+  genZ?: boolean;
   busy?: boolean;
   onPick: (emoji: string) => void;
 }) {
   const reduced = useReducedMotion();
-  const groups = reactionEmojiGroups(source);
+  const groups = reactionEmojiGroups(source, genZ);
   const own = ownReactionEmoji(reactions, userId);
 
   return (

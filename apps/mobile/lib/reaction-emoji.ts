@@ -2,13 +2,14 @@
  * Reaction picker data and helpers.
  *
  * The "+" beside the quick reactions opens a gallery of standard emoji rather
- * than a free-text field, so the emoji list lives here as plain data. Keeping
- * the selection and capability rules here too means the sheet only renders
- * what a source can actually send.
+ * than a free-text field, so the emoji list lives in `emoji-palette.ts` (the
+ * default set or the Gen Z set) and this module applies the source rules and
+ * selection state.
  */
 
 import type { Reaction } from "@ppipac/contracts";
 
+import { emojiPalette } from "./emoji-palette";
 import type { Capabilities, ChatSource } from "./types";
 
 export interface ReactionEmojiGroup {
@@ -17,20 +18,11 @@ export interface ReactionEmojiGroup {
   emoji: readonly string[];
 }
 
-/** The six reactions offered right under the message preview. */
-export const QUICK_REACTIONS: readonly string[] = [
-  "👍",
-  "❤️",
-  "😂",
-  "🎉",
-  "👀",
-  "🙏",
-];
-
 /**
  * Messenger only accepts its seven mapped reactions. Instagram accepts any
  * emoji (its bridge turns the heart into `like` and the rest into
- * `emoji_picker`), so only Facebook gets a restricted set here.
+ * `emoji_picker`), so only Facebook gets a restricted set here — and it stays
+ * on that set in Gen Z mode too, since the Gen Z palette is not mapped.
  */
 const FACEBOOK_REACTIONS: readonly string[] = [
   "👍",
@@ -42,107 +34,41 @@ const FACEBOOK_REACTIONS: readonly string[] = [
   "👎",
 ];
 
-/** Standard emoji, grouped like the system keyboard's categories. */
-export const REACTION_EMOJI_GROUPS: readonly ReactionEmojiGroup[] = [
-  {
-    id: "smileys",
-    label: "Smileys & people",
-    emoji: [
-      "😀", "😃", "😄", "😁", "😆", "😅", "🤣", "😂",
-      "🙂", "🙃", "😉", "😊", "😇", "🥰", "😍", "🤩",
-      "😘", "😋", "😛", "😜", "🤪", "🤨", "🧐", "🤓",
-      "😎", "🤗", "🤭", "🤔", "😐", "😑", "😶", "😏",
-      "😒", "🙄", "😬", "😌", "😔", "😪", "🤤", "😴",
-      "😷", "🤒", "🤕", "🤢", "🥵", "🥶", "😳", "🥺",
-      "😢", "😭", "😤", "😡", "😠", "🤬", "😱", "😨",
-      "😰", "😥", "😓", "🤯", "🥳", "🫠", "😈", "👻",
-      "💀", "🤖", "🎃",
-    ],
-  },
-  {
-    id: "gestures",
-    label: "Gestures & hearts",
-    emoji: [
-      "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍",
-      "🤎", "💔", "❤️‍🔥", "💕", "💞", "💓", "💗", "💖",
-      "💘", "💝", "👍", "👎", "👌", "👏", "🙌", "🤝",
-      "🙏", "💪", "👀", "👋", "🤚", "✋", "✌️", "🤞",
-      "🤟", "🤘", "👈", "👉", "👆", "👇", "☝️", "🫶",
-    ],
-  },
-  {
-    id: "nature",
-    label: "Animals & nature",
-    emoji: [
-      "🐶", "🐱", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼",
-      "🐨", "🐯", "🦁", "🐮", "🐷", "🐸", "🐵", "🙈",
-      "🙉", "🙊", "🐔", "🐧", "🐦", "🦄", "🐝", "🦋",
-      "🐢", "🐬", "🐳", "🐙", "🌸", "🌹", "🌻", "🌞",
-      "🌈", "🌙", "⭐", "✨", "🔥", "💧", "❄️",
-    ],
-  },
-  {
-    id: "food",
-    label: "Food & drink",
-    emoji: [
-      "🍎", "🍊", "🍋", "🍌", "🍉", "🍇", "🍓", "🍒",
-      "🍑", "🍍", "🥑", "🍅", "🥕", "🌽", "🍞", "🧀",
-      "🍕", "🍔", "🍟", "🍿", "🍩", "🍪", "🎂", "🍰",
-      "🍫", "🍬", "☕", "🍵", "🍺", "🍻", "🥂", "🍷",
-    ],
-  },
-  {
-    id: "activities",
-    label: "Activities",
-    emoji: [
-      "⚽", "🏀", "🏈", "⚾", "🎾", "🏐", "🏓", "🏸",
-      "🥊", "🎯", "🎮", "🕹️", "🎲", "🎸", "🎵", "🎶",
-      "🎤", "🎧", "🎬", "🎨", "📸", "🏆", "🥇", "🎉",
-      "🎊", "🎁", "🎈", "🎄",
-    ],
-  },
-  {
-    id: "travel",
-    label: "Travel & places",
-    emoji: [
-      "🚗", "🚕", "🚙", "🚌", "🚑", "🚒", "🚓", "🏎️",
-      "🚲", "✈️", "🚀", "🚁", "⛵", "🏖️", "🏔️", "🌋",
-      "🏠", "🏢", "🏥", "🏫", "🗼", "🗽", "🌍", "🌎",
-      "🌏", "🌅", "🌄", "🌇", "🌃", "🌆",
-    ],
-  },
-  {
-    id: "objects",
-    label: "Objects & symbols",
-    emoji: [
-      "⌚", "📱", "💻", "🖥️", "⌨️", "📷", "🎥", "📺",
-      "📻", "🔋", "💡", "🔦", "📚", "📖", "✏️", "📝",
-      "📌", "📎", "🔒", "🔑", "🔨", "🛠️", "⚙️", "🔗",
-      "📦", "✉️", "💬", "✅", "❌", "❗", "❓", "⚠️",
-      "♻️", "🆗", "🔔", "💯",
-    ],
-  },
-];
+const FACEBOOK_QUICK: readonly string[] = FACEBOOK_REACTIONS.slice(0, 6);
 
-/** Quick reactions available for a source. */
-export function quickReactionsFor(source?: ChatSource | null): readonly string[] {
-  if (source === "facebook") return FACEBOOK_REACTIONS.slice(0, 6);
-  return QUICK_REACTIONS;
+/** Quick reactions available for a source and palette. */
+export function quickReactionsFor(
+  source?: ChatSource | null,
+  genZ = false,
+): readonly string[] {
+  if (source === "facebook") return FACEBOOK_QUICK;
+  return emojiPalette(genZ).quick;
 }
 
-/** Gallery sections for a source; Messenger offers only its supported set. */
+/** Gallery sections for a source and palette; Messenger offers its mapped set. */
 export function reactionEmojiGroups(
   source?: ChatSource | null,
+  genZ = false,
 ): readonly ReactionEmojiGroup[] {
   if (source === "facebook") {
     return [{ id: "facebook", label: "Messenger reactions", emoji: FACEBOOK_REACTIONS }];
   }
-  return REACTION_EMOJI_GROUPS;
+  const palette = emojiPalette(genZ);
+  return [
+    {
+      id: genZ ? "gen-z" : "default",
+      label: genZ ? "Gen Z reactions" : "Reactions",
+      emoji: palette.grid,
+    },
+  ];
 }
 
-/** Flat emoji list for a source, in gallery order. */
-export function reactionEmojisFor(source?: ChatSource | null): readonly string[] {
-  return reactionEmojiGroups(source).flatMap((group) => group.emoji);
+/** Flat emoji list for a source and palette, in gallery order. */
+export function reactionEmojisFor(
+  source?: ChatSource | null,
+  genZ = false,
+): readonly string[] {
+  return reactionEmojiGroups(source, genZ).flatMap((group) => group.emoji);
 }
 
 /** The reaction the current user has on a message, if any. */

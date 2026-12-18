@@ -12,6 +12,7 @@ import Animated, {
 } from "react-native-reanimated";
 import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
 import { supports } from "@/lib/beta";
+import { useGenZMode } from "@/lib/gen-z";
 import {
   canReactToMessage,
   quickReactionsFor,
@@ -131,6 +132,7 @@ export function MessageActionsSheet({
   const [error, setError] = useState<string | null>(null);
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const genZ = useGenZMode();
 
   // A different message should not inherit the previous sheet state.
   useEffect(() => {
@@ -156,7 +158,7 @@ export function MessageActionsSheet({
     deleted: active.deleted,
     hasHandler: Boolean(onReact),
   });
-  const quickReactions = quickReactionsFor(source);
+  const quickReactions = quickReactionsFor(source, genZ);
   const canThread = supports(capabilities, "threads") && Boolean(onThread) && Boolean(active.thread_id);
   const canMore =
     canThread || canEdit || canReveal || (Boolean(onRemind) && !active.deleted);
@@ -318,6 +320,7 @@ export function MessageActionsSheet({
                 reactions={active.reactions}
                 userId={userId}
                 source={source}
+                genZ={genZ}
                 busy={busy}
                 onPick={(emoji) => void react(emoji)}
               />

@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import { SOURCE_META } from "./beta";
 import {
+  DEFAULT_EMOJI_PALETTE,
+  GEN_Z_EMOJI_PALETTE,
+} from "./emoji-palette";
+import {
   canReactToMessage,
   ownReactionEmoji,
-  QUICK_REACTIONS,
   quickReactionsFor,
-  REACTION_EMOJI_GROUPS,
   reactionChoice,
   reactionEmojiGroups,
   reactionEmojisFor,
@@ -17,52 +19,54 @@ function reaction(emoji: string, sender_id: string, timestamp: string) {
 }
 
 describe("reaction emoji gallery data", () => {
-  it("offers common reactions first and a wide grouped gallery", () => {
-    expect(QUICK_REACTIONS).toEqual(["👍", "❤️", "😂", "🎉", "👀", "🙏"]);
-    expect(REACTION_EMOJI_GROUPS.length).toBeGreaterThanOrEqual(6);
-    const all = reactionEmojisFor("whatsapp");
-    expect(all.length).toBeGreaterThanOrEqual(100);
-    for (const emoji of QUICK_REACTIONS) {
-      expect(all, emoji).toContain(emoji);
-    }
+  it("uses the default palette when Gen Z mode is off", () => {
+    expect(quickReactionsFor("whatsapp")).toBe(DEFAULT_EMOJI_PALETTE.quick);
+    expect(quickReactionsFor("instagram", false)).toBe(DEFAULT_EMOJI_PALETTE.quick);
+    expect(reactionEmojisFor("whatsapp")).toEqual(DEFAULT_EMOJI_PALETTE.grid);
+    expect(reactionEmojiGroups("whatsapp", false)[0]?.label).toBe("Reactions");
   });
 
-  it("has no duplicate or blank emoji across groups", () => {
-    const seen = new Set<string>();
-    for (const group of REACTION_EMOJI_GROUPS) {
-      expect(group.id).not.toBe("");
-      expect(group.label).not.toBe("");
-      expect(group.emoji.length).toBeGreaterThan(0);
-      for (const emoji of group.emoji) {
-        expect(emoji.trim(), `${group.id}:${emoji}`).toBe(emoji);
-        expect(emoji, `${group.emoji.join(" ")}`).not.toBe("");
+  it("uses the Gen Z palette when Gen Z mode is on", () => {
+    expect(quickReactionsFor("whatsapp", true)).toBe(GEN_Z_EMOJI_PALETTE.quick);
+    expect(quickReactionsFor("instagram", true)).toBe(GEN_Z_EMOJI_PALETTE.quick);
+    expect(reactionEmojisFor("instagram", true)).toEqual(GEN_Z_EMOJI_PALETTE.grid);
+    expect(reactionEmojiGroups("whatsapp", true)[0]?.label).toBe(
+      "Gen Z reactions",
+    );
+    expect(reactionEmojisFor("whatsapp", true)).toHaveLength(36);
+  });
+
+  it("keeps every palette emoji unique, trimmed and starting with quick", () => {
+    for (const genZ of [false, true]) {
+      const palette = genZ ? GEN_Z_EMOJI_PALETTE : DEFAULT_EMOJI_PALETTE;
+      expect(palette.grid.length).toBeGreaterThanOrEqual(30);
+      expect(palette.grid.slice(0, palette.quick.length)).toEqual(
+        palette.quick,
+      );
+      const seen = new Set<string>();
+      for (const emoji of palette.grid) {
+        expect(emoji.trim(), emoji).toBe(emoji);
+        expect(emoji).not.toBe("");
         expect(seen.has(emoji), `duplicate ${emoji}`).toBe(false);
         seen.add(emoji);
       }
     }
   });
 
-  it("keeps Instagram and WhatsApp on the full list", () => {
-    expect(reactionEmojiGroups("instagram")).toBe(REACTION_EMOJI_GROUPS);
-    expect(reactionEmojiGroups("whatsapp")).toBe(REACTION_EMOJI_GROUPS);
-    expect(quickReactionsFor("instagram")).toBe(QUICK_REACTIONS);
-    expect(quickReactionsFor("whatsapp")).toBe(QUICK_REACTIONS);
-  });
-
-  it("restricts Messenger to its mapped reactions", () => {
-    const groups = reactionEmojiGroups("facebook");
-    expect(groups).toHaveLength(1);
-    expect(groups[0]?.emoji).toEqual([
-      "👍",
-      "❤️",
-      "😂",
-      "😮",
-      "😢",
-      "😡",
-      "👎",
-    ]);
-    expect(quickReactionsFor("facebook")).toHaveLength(6);
-    expect(quickReactionsFor("facebook")).not.toContain("🎉");
+  it("restricts Messenger to its mapped reactions in both palettes", () => {
+    const supported = ["👍", "❤️", "😂", "😮", "😢", "😡", "👎"];
+    for (const genZ of [false, true]) {
+      const groups = reactionEmojiGroups("facebook", genZ);
+      expect(groups).toHaveLength(1);
+      expect(groups[0]?.emoji).toEqual(supported);
+      const quick = quickReactionsFor("facebook", genZ);
+      expect(quick).toHaveLength(6);
+      for (const emoji of quick) expect(supported).toContain(emoji);
+      for (const emoji of reactionEmojisFor("facebook", genZ)) {
+        expect(supported).toContain(emoji);
+      }
+    }
+    expect(quickReactionsFor("facebook", true)).not.toContain("💀");
   });
 });
 
