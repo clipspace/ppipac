@@ -131,6 +131,7 @@ import dev.ppipac.spike.data.pollVoteAffordance
 import dev.ppipac.spike.data.pollVoteFailure
 import dev.ppipac.spike.data.readerLabel
 import dev.ppipac.spike.data.sameBallot
+import dev.ppipac.spike.data.latestSeenByMessageId
 import dev.ppipac.spike.data.seenBySummary
 import dev.ppipac.spike.data.selectedPollOptions
 import dev.ppipac.spike.data.SenderScheme
@@ -519,6 +520,11 @@ private fun MessageList(
     val rows = remember(messages, hasOlder, chatTitle, direct) {
         buildRows(messages, hasOlder, chatTitle, direct)
     }
+    // Beeper semantics: computed once per thread from the full loaded log, not
+    // from the rendered window, so the line never jumps while scrolling.
+    val latestSeenBy = remember(messages, direct) {
+        latestSeenByMessageId(messages, direct = direct)
+    }
 
     LazyColumn(
         state = listState,
@@ -549,6 +555,7 @@ private fun MessageList(
                         downloadingMedia = downloadingMedia,
                         downloadProgress = downloadProgress,
                         direct = direct,
+                        showSeenBy = row.message.id == latestSeenBy,
                         onRetry = { onRetry(row.message.id) },
                         onOpenMedia = onOpenMedia,
                         onVotePoll = onVotePoll,
@@ -657,6 +664,7 @@ private fun Bubble(
     downloadingMedia: String?,
     downloadProgress: Float,
     direct: Boolean,
+    showSeenBy: Boolean,
     onRetry: () -> Unit,
     onOpenMedia: (Message) -> Unit,
     onVotePoll: suspend (Message, List<String>) -> Unit,
@@ -664,11 +672,14 @@ private fun Bubble(
     onOpenSeenBy: (Message) -> Unit,
 ) {
     val outgoing = message.direction == "outgoing"
-    // `seenBy` in message-row.tsx: only our own group bubbles get a reader
-    // line. A 1:1 keeps the plain ticks, and an incoming bubble has nobody we
-    // could list; with no readers the line disappears rather than claiming
-    // "Seen by 0".
+    // `seenBy` in message-row.tsx: only our own group bubbles can have readers.
+    // A 1:1 keeps the plain ticks, and an incoming bubble has nobody we could
+    // list; with no readers the line disappears rather than claiming
+    // "Seen by 0". The line itself belongs only to the latest own message with
+    // receipts; every bubble keeps its ticks, and the ticks still open the
+    // reader list.
     val seenBy = if (outgoing && !direct) seenBySummary(message.reads) else null
+    val seenByLine = if (showSeenBy) seenBy else null
     val openSeenBy: (() -> Unit)? = if (seenBy != null) {
         ({ onOpenSeenBy(message) })
     } else {
@@ -909,9 +920,9 @@ private fun Bubble(
                         )
                     }
                 }
-                if (seenBy != null) {
+                if (seenByLine != null) {
                     Text(
-                        text = seenBy,
+                        text = seenByLine,
                         style = MaterialTheme.typography.labelSmall,
                         color = Ppipac.mutedStrong,
                         maxLines = 1,

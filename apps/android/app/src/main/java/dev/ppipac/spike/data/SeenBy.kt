@@ -61,6 +61,28 @@ fun seenBySummary(readers: List<MessageRead>, maxNames: Int = SEEN_BY_NAMES): St
 }
 
 /**
+ * The id of the newest outgoing message that carries a reader list, as
+ * `latestSeenByMessageId()` in `lib/seen-by.ts`. Beeper semantics: the
+ * `Seen by` line belongs only to the latest own message with receipts, never
+ * to every bubble above it. Direct chats never show the line.
+ *
+ * RN walks its newest-first thread and stops at the first match; the Kotlin
+ * log is chronological (oldest first), so the walk starts at the tail.
+ */
+fun latestSeenByMessageId(
+    messages: List<Message>,
+    direct: Boolean = false,
+): String? {
+    if (direct) return null
+    for (message in messages.asReversed()) {
+        if (message.direction != "outgoing") continue
+        if (message.reads.isEmpty()) continue
+        return message.id
+    }
+    return null
+}
+
+/**
  * `formatPhone()` in `lib/format.ts`: a plausible international number gets
  * grouped digits (US, UK and DE have their own shapes), anything else is
  * returned unchanged.

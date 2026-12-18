@@ -1,8 +1,10 @@
 package dev.ppipac.spike
 
+import dev.ppipac.spike.data.Message
 import dev.ppipac.spike.data.MessageRead
 import dev.ppipac.spike.data.formatFullTimestamp
 import dev.ppipac.spike.data.formatPhone
+import dev.ppipac.spike.data.latestSeenByMessageId
 import dev.ppipac.spike.data.readerLabel
 import dev.ppipac.spike.data.seenBySummary
 import org.junit.Assert.assertEquals
@@ -90,5 +92,50 @@ class SeenByTest {
     @Test
     fun `formatFullTimestamp renders a parseable stamp`() {
         assertEquals(true, formatFullTimestamp("2026-12-17T00:11:51Z").isNotEmpty())
+    }
+
+    private fun message(
+        id: String,
+        direction: String = "outgoing",
+        reads: List<MessageRead> = emptyList(),
+    ) = Message(
+        id = id,
+        chatId = "chat-1",
+        senderId = "me",
+        senderName = null,
+        direction = direction,
+        kind = "text",
+        text = id,
+        timestamp = "2026-12-17T00:00:00Z",
+        status = "read",
+        deleted = false,
+        reads = reads,
+    )
+
+    @Test
+    fun `the seen-by line belongs to the newest outgoing message with readers`() {
+        val older = message("m1", reads = listOf(read("a@lid", "Ina")))
+        val newest = message("m2", reads = listOf(read("b@lid", "Adam")))
+        // Chronological input (oldest first), as the Kotlin log is stored.
+        assertEquals("m2", latestSeenByMessageId(listOf(older, newest)))
+    }
+
+    @Test
+    fun `messages without readers and incoming messages are skipped`() {
+        val withReaders = message("m1", reads = listOf(read("a@lid", "Ina")))
+        val noReaders = message("m2")
+        val incoming = message(
+            "m3",
+            direction = "incoming",
+            reads = listOf(read("b@lid", "Adam")),
+        )
+        assertEquals("m1", latestSeenByMessageId(listOf(withReaders, noReaders, incoming)))
+        assertNull(latestSeenByMessageId(listOf(noReaders, incoming)))
+    }
+
+    @Test
+    fun `direct chats never show the seen-by line`() {
+        val read = message("m1", reads = listOf(read("a@lid", "Ina")))
+        assertNull(latestSeenByMessageId(listOf(read), direct = true))
     }
 }
