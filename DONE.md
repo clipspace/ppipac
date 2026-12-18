@@ -6,6 +6,22 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.22: MIUI contextual notification Open action, worklet pinch/swipe crash fix, smooth tab swipe, public poll default, gallery share race fix, APK 51 (2026-12-18)
+
+Mobile **1257 across 93 files**, server **320 passed + 1 ignored**, chat bridge **117 across 10**, Meta bridge **77 across 8**, WhatsApp bridge **181 across 19** on `beta`; web and desktop were not re-run because no code there changed. `runtimeVersion` stays `0.6.0`; `versionCode` is `51` because the notification service and its drawable changed (native). The runtime 0.6.0 OTA manifest is `df2543e2-2c01-5dcb-a657-ff670c3368fb` (49 files, `expoClient.version` 0.6.22).
+
+- **The notification Open action is a contextual icon action.** MIUI filters titleless actions out of the regular button row, so `MessageNotificationService.kt` builds the icon-only action with `IconCompat` and `.setContextual(true)` and the plugin ships the new `ic_notification_open` vector; MIUI now renders it in the system smart-action row like Beeper. The summary unread count now counts conversations with unread messages instead of summing their counts (`plugins/android/MessageNotificationService.kt`, `plugins/with-message-notifications.js`). Native change → install APK 51.
+- **Pinch and swipe no longer kill the process.** Worklet defaults in `lib/zoom.ts`, `lib/swipe.ts` and `lib/tab-swipe.ts` use literals instead of module-scope constants (`ZOOM_MIN`/`ZOOM_MAX`, `SWIPE_COMMIT_DISTANCE`, `REPLY_SWIPE_THRESHOLD`), so the UI runtime no longer throws an unbound `ReferenceError` across JNI (`13cfb5a`).
+- **Tab swipe follows the finger and settles before navigating.** The page tracks the drag and waits 250 ms after release before changing destination (`components/tab-swipe.tsx`, `app/(app)/_layout.tsx`, `603edcb`).
+- **WhatsApp polls default to public votes.** The composer and WhatsApp bridge default new polls to public votes and show the audience toggle everywhere; the server poll handling is updated (`dd5d4ae`). The server binary was rebuilt and the stack restarted; the WhatsApp and Meta dist trees already matched the release build.
+- **Instagram session and gallery share fixes.** The Meta bridge uses a modern Instagram client profile, fetches the account's self info and sent receipts, and the native share path waits for the route gate before navigating (`603857c`).
+- **Public release files.** The APK, its `.sha256`, `latest.json` (0.6.22 / versionCode 51 / required false) and the OTA manifest are live; all 49 OTA files were verified both on disk and over HTTPS.
+
+Honest limits:
+
+- **The MIUI smart-action Open button needs a phone.** The APK is build- and signature-verified and the drawable is packaged, but how the contextual action renders in a real MIUI/HyperOS notification shade still needs a device pass.
+- **Restarting the server locks the vault.** The new server binary is live only after the deploy restart, and the vault must be unlocked again from the phone.
+
 ### 0.6.21: Instagram browser-session import with IGT:2, passkey path removed, Discord captcha fix and token field removed, APK 50 (2026-12-17)
 
 Mobile **1253 across 93 files**, server **319 passed + 1 ignored**, chat bridge **117 across 10**, Meta bridge **77 across 8** on `beta`; web, desktop and the WhatsApp bridge were not re-run because no code there changed. `runtimeVersion` stays `0.6.0`; `versionCode` is `50` because the WebView passkey patch was removed (native change).

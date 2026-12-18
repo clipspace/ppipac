@@ -360,7 +360,15 @@ class MessageNotificationService : FirebaseMessagingService() {
     return NotificationCompat.Action.Builder(context.applicationInfo.icon, label, pending).build()
   }
 
-  /** The icon-only "open" action at the end of the row; opens the chat. */
+  /**
+   * The icon-only "open" action at the end of the row; opens the chat.
+   *
+   * It has to be a *contextual* action with an icon, not a plain action with
+   * a null title: MIUI/HyperOS filters titleless actions out of the regular
+   * button row, while contextual actions are rendered in the system's
+   * smart-action row (the same row where Beeper's icon-only fourth button
+   * appears) from `Action.getIcon()`.
+   */
   private fun openAction(
     context: Context,
     notification: ExpoNotification,
@@ -370,8 +378,13 @@ class MessageNotificationService : FirebaseMessagingService() {
       NotificationAction(NotificationResponse.DEFAULT_ACTION_IDENTIFIER, null, true),
     ) ?: return null
     val resource = context.resources.getIdentifier(OPEN_ICON, "drawable", context.packageName)
-    val icon = if (resource != 0) resource else context.applicationInfo.icon
-    return NotificationCompat.Action.Builder(icon, null, pending).build()
+    val icon = IconCompat.createWithResource(
+      context,
+      if (resource != 0) resource else context.applicationInfo.icon,
+    )
+    return NotificationCompat.Action.Builder(icon, null, pending)
+      .setContextual(true)
+      .build()
   }
 
   private fun deleteIntent(chatId: String): PendingIntent = PendingIntent.getBroadcast(
@@ -945,7 +958,7 @@ private fun updateSummary(
     .setGroupSummary(true)
     .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
     .setAutoCancel(true)
-  val totalUnread = threads.sumOf { it.unread.coerceAtLeast(1) }
+  val totalUnread = threads.count { it.unread > 0 }
   if (totalUnread > 0) builder.setNumber(totalUnread)
   summaryIntent(context)?.let(builder::setContentIntent)
   // Reply and Mute need one conversation; the summary can still clear them all.

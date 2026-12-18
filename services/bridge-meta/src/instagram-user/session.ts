@@ -45,10 +45,36 @@ import type {
   VoteRequest,
 } from "../types.js";
 import type { InstagramClient, InstagramClientFactory } from "./client.js";
-import { defaultInstagramClientFactory } from "./client.js";
+import {
+  applyInstagramAndroidProfile,
+  defaultInstagramClientFactory,
+  instagramSelfUser,
+} from "./client.js";
 import { webSessionAuthorization } from "./web-session.js";
 
 type Json = Record<string, unknown>;
+
+/** Delay so the send response stores the remote id before its ack arrives. */
+const SENT_RECEIPT_DELAY_MS = 1_500;
+
+/**
+ * True when the stored Authorization header is missing or predates the
+ * `should_use_header_over_cookies` flag Instagram expects from browser sessions.
+ */
+function authorizationNeedsRebuild(authorization: string | undefined): boolean {
+  if (authorization === undefined || authorization === "") return true;
+  if (!authorization.startsWith("Bearer IGT:2:")) return false;
+  try {
+    const payload = JSON.parse(
+      Buffer.from(authorization.slice("Bearer IGT:2:".length), "base64").toString(
+        "utf8",
+      ),
+    ) as { should_use_header_over_cookies?: unknown };
+    return payload.should_use_header_over_cookies !== true;
+  } catch {
+    return true;
+  }
+}
 
 interface ThreadUser {
   id: string;
@@ -233,7 +259,7 @@ export class InstagramUserSession implements MetaSession {
     this.setStatus("connecting", null, this.credentialsValue.display_name, null);
     try {
       this.ig = await this.connect();
-      const me = await this.ig.account.currentUser();
+      const me = await instagramSelfUser(this.ig);
       this.selfId = String(me.pk);
       this.displayName =
         me.full_name.trim() === "" ? me.username : me.full_name.trim();
@@ -335,6 +361,30 @@ export class InstagramUserSession implements MetaSession {
         threadId: request.remote_id,
         timestamp: Date.parse(timestamp),
       });
+      // The private API response is the acceptance ack. Without this receipt
+      // the server keeps the row pending and the 60 s unacked timer turns a
+      // sent Instagram message into "failed". Deliver it after the send HTTP
+      // response has been stored: a receipt that arrives first names a remote
+      // id the server does not know yet and is dropped.
+      const receipt = {
+        chat_remote_id: request.remote_id,
+        message_remote_ids: [itemId],
+        status: "sent" as const,
+        timestamp,
+      };
+      const timer = setTimeout(() => {
+        this.emit(
+          "receipt",
+          receipt,
+          makeEventId(
+            this.accountId,
+            "receipt",
+            `${request.remote_id}:${itemId}:sent`,
+          ),
+          timestamp,
+        );
+      }, SENT_RECEIPT_DELAY_MS);
+      timer.unref?.();
     }
     return { remote_message_id: itemId ?? timestamp, timestamp };
   }
@@ -423,10 +473,10 @@ export class InstagramUserSession implements MetaSession {
     }
     try {
       await ig.state.deserialize(session);
-      if (
-        ig.state.authorization === undefined ||
-        ig.state.authorization === ""
-      ) {
+      // Sessions serialized by an older build carry the old library app
+      // version and device sample; Instagram rejects those as unsupported.
+      applyInstagramAndroidProfile(ig);
+      if (authorizationNeedsRebuild(ig.state.authorization)) {
         // Sessions saved before the browser sign-in set the IGT:2 header still
         // carry the cookies; rebuild the header instead of forcing a re-login.
         try {
@@ -435,10 +485,10 @@ export class InstagramUserSession implements MetaSession {
             sessionid: ig.state.extractCookieValue("sessionid"),
           });
         } catch {
-          // Missing cookies: let currentUser report the expired session below.
+          // Missing cookies: let the profile lookup report the expired session.
         }
       }
-      await ig.account.currentUser();
+      await instagramSelfUser(ig);
       return ig;
     } catch (error) {
       this.logger.info(

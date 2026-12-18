@@ -212,29 +212,21 @@ function ShareIntentGate() {
   const { hasShareIntent, shareIntent } = useShareIntentValue();
   const router = useRouter();
   const pathname = usePathname();
-  const routed = useRef<string | null>(null);
   const shareKey = JSON.stringify({
     text: shareIntent.text,
     files: shareIntent.files?.map((file) => file.path ?? file.fileName) ?? null,
   });
 
   useEffect(() => {
-    if (!hasShareIntent) {
-      routed.current = null;
-      return;
-    }
-    // While locked, forget what was routed: unlocking must open the share
-    // screen again instead of dropping the files on the inbox.
-    if (status !== "unlocked") {
-      routed.current = null;
-      return;
-    }
-    if (pathname === "/share") {
-      routed.current = shareKey;
-      return;
-    }
-    if (routed.current === shareKey) return;
-    routed.current = shareKey;
+    if (!hasShareIntent) return;
+    // While locked, wait: unlocking must open the share screen instead of
+    // dropping the files on the inbox.
+    if (status !== "unlocked") return;
+    if (pathname === "/share") return;
+    // expo-sharing rewrites the share intent to the synthetic
+    // `ppipac://expo-sharing` deep link so the app opens its default route.
+    // That initial-link navigation can land after this effect's push and
+    // replace the share screen; re-push while the payload is still pending.
     router.push("/share");
   }, [hasShareIntent, pathname, router, shareKey, status]);
 
