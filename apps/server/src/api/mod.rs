@@ -8341,6 +8341,12 @@ async fn handle_receipt(
             continue;
         };
         matched.push((remote_id.clone(), message.chat_id, message.id));
+        // A message that was not read before cannot have real reader rows;
+        // any it carries came from an older bridge storing a delivery ack.
+        // Clear them when a real read arrives so stale names never reappear.
+        if status == DeliveryStatus::Read && message.status != DeliveryStatus::Read {
+            storage.clear_message_reads(message.id).await?;
+        }
         // Forward only, with `failed` as the documented exception: a late
         // `delivered` must not clear a `read`, but a rejection must override
         // the optimistic tick, and a later ack may recover it. See
@@ -8350,34 +8356,38 @@ async fn handle_receipt(
         }
     }
 
-    // Reader identities: WhatsApp sends one receipt per participant for group
-    // messages. Names come from the same sources a mention or poll voter uses
-    // (members, contacts, people who wrote here), with the phone number as the
-    // last resort and never the raw LID.
+    // Reader identities belong to a real read receipt only. WhatsApp sends
+    // per-participant entries on group receipts, including delivery acks on
+    // some clients; delivered/played/sent must never become "Seen by". Names
+    // come from the same sources a mention or poll voter uses (members,
+    // contacts, people who wrote here), with the phone number as the last
+    // resort and never the raw LID.
     let mut readers_by_chat: HashMap<Uuid, Vec<(Uuid, MessageRead)>> = HashMap::new();
-    for reader in &event.readers {
-        let Some((_, chat_id, message_id)) = matched
-            .iter()
-            .find(|(remote_id, _, _)| remote_id == &reader.message_remote_id)
-        else {
-            continue;
-        };
-        let Some(read_at) = reader
-            .timestamp
-            .as_deref()
-            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-            .map(|value| value.with_timezone(&Utc))
-        else {
-            continue;
-        };
-        readers_by_chat.entry(*chat_id).or_default().push((
-            *message_id,
-            MessageRead {
-                remote_id: reader.user_remote_id.clone(),
-                name: None,
-                read_at,
-            },
-        ));
+    if status == DeliveryStatus::Read {
+        for reader in &event.readers {
+            let Some((_, chat_id, message_id)) = matched
+                .iter()
+                .find(|(remote_id, _, _)| remote_id == &reader.message_remote_id)
+            else {
+                continue;
+            };
+            let Some(read_at) = reader
+                .timestamp
+                .as_deref()
+                .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+                .map(|value| value.with_timezone(&Utc))
+            else {
+                continue;
+            };
+            readers_by_chat.entry(*chat_id).or_default().push((
+                *message_id,
+                MessageRead {
+                    remote_id: reader.user_remote_id.clone(),
+                    name: None,
+                    read_at,
+                },
+            ));
+        }
     }
     let mut stored_reads: Vec<(Uuid, MessageRead)> = Vec::new();
     for (chat_id, readers) in readers_by_chat {
@@ -22895,6 +22905,143 @@ mod tests {
             body["messages"][0].get("reads").is_none(),
             "a 1:1 message must not carry readers: {body}"
         );
+    }
+
+    /// A delivered group ack may name every recipient, but it is not a read:
+    /// those names must never be stored as readers or shown as "Seen by". Only
+    /// a later `read` receipt adds the person who actually opened the message.
+    #[tokio::test]
+    async fn bridge_delivered_receipt_does_not_store_readers() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "delivery-readers").await;
+        let chat_remote = "120363042000000002@g.us";
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "contacts",
+                user.id,
+                "evt-delivered-contacts",
+                json!({
+                    "contacts": [
+                        {"remote_id": "111@s.whatsapp.net", "name": "Ina"},
+                        {"remote_id": "222@lid", "name": "Adam"},
+                    ]
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-delivered-message",
+                json!({
+                    "chat": {"remote_id": chat_remote, "title": "Delivered", "kind": "group"},
+                    "message": {
+                        "remote_id": "wa-delivered-1",
+                        "sender_remote_id": "15550002222@s.whatsapp.net",
+                        "sender_name": "Me",
+                        "timestamp": "2026-12-14T09:34:34Z",
+                        "direction": "outgoing",
+                        "kind": "text",
+                        "text": "delivered but unread",
+                        "view_once": false,
+                        "status": "sent",
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                "evt-delivered-receipt",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_ids": ["wa-delivered-1"],
+                    "status": "delivered",
+                    "timestamp": "2026-12-14T09:34:35Z",
+                    "readers": [
+                        {
+                            "message_remote_id": "wa-delivered-1",
+                            "user_remote_id": "111@s.whatsapp.net",
+                            "timestamp": "2026-12-14T09:34:35Z",
+                        },
+                        {
+                            "message_remote_id": "wa-delivered-1",
+                            "user_remote_id": "222@lid",
+                            "timestamp": "2026-12-14T09:34:35Z",
+                        },
+                    ],
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (_, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+        let messages_url = format!("/api/v1/chats/{chat_id}/messages");
+        let (_, body) = server.json(get_request(&messages_url, &token)).await;
+        assert_eq!(body["messages"][0]["status"], "delivered", "{body}");
+        assert!(
+            body["messages"][0].get("reads").is_none(),
+            "delivery must not carry readers: {body}"
+        );
+
+        // Simulate a row an older bridge stored from a delivery ack: the
+        // first real read must clear it rather than inherit it.
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat_uuid = Uuid::parse_str(&chat_id).expect("chat uuid");
+        let stored = storage
+            .find_message_by_remote_id(chat_uuid, "wa-delivered-1")
+            .await
+            .expect("find message")
+            .expect("stored message");
+        storage
+            .record_message_reads(
+                stored.id,
+                &[MessageRead {
+                    remote_id: "111@s.whatsapp.net".to_owned(),
+                    name: Some("Ina".to_owned()),
+                    read_at: now(),
+                }],
+            )
+            .await
+            .expect("legacy delivery reader");
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                "evt-delivered-then-read",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_ids": ["wa-delivered-1"],
+                    "status": "read",
+                    "timestamp": "2026-12-14T09:35:00Z",
+                    "readers": [{
+                        "message_remote_id": "wa-delivered-1",
+                        "user_remote_id": "222@lid",
+                        "timestamp": "2026-12-14T09:35:00Z",
+                    }],
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (_, body) = server.json(get_request(&messages_url, &token)).await;
+        assert_eq!(body["messages"][0]["status"], "read", "{body}");
+        let reads = body["messages"][0]["reads"].as_array().expect("reads");
+        assert_eq!(reads.len(), 1, "only the real reader is stored: {body}");
+        assert_eq!(reads[0]["name"], "Adam");
+        assert_eq!(reads[0]["remote_id"], "222@lid");
     }
 
     /// The bridge reports a rejected send as `failed`. The receipt must be

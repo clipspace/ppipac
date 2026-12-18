@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { contactEvent, receiptEvents } from "../src/whatsapp/extras.js";
+import {
+  contactEvent,
+  receiptEntryFromBaileys,
+  receiptEvents,
+} from "../src/whatsapp/extras.js";
 
 describe("contact events", () => {
   it("maps a LID contact through the phone number WhatsApp supplied", () => {
@@ -123,5 +127,56 @@ describe("receipt events", () => {
     ]);
     expect(event?.readers).toEqual([]);
     expect(event?.message_remote_ids).toEqual(["m1"]);
+  });
+
+  it("drops readers from a delivered group receipt even when Baileys names them", () => {
+    const [event] = receiptEvents([
+      {
+        chatId: "120363@g.us",
+        messageId: "m1",
+        status: "delivered",
+        timestampMs: 1_000,
+        readerId: "111@s.whatsapp.net",
+      },
+    ]);
+    expect(event?.status).toBe("delivered");
+    expect(event?.readers).toEqual([]);
+  });
+
+  it("only maps readTimestamp to a reader; delivery and played carry none", () => {
+    expect(
+      receiptEntryFromBaileys("120363@g.us", "m1", {
+        receiptTimestamp: 1_700_000_001_000,
+        userJid: "111@s.whatsapp.net",
+      }),
+    ).toEqual({
+      chatId: "120363@g.us",
+      messageId: "m1",
+      status: "delivered",
+      timestampMs: 1_700_000_001_000,
+    });
+    expect(
+      receiptEntryFromBaileys("120363@g.us", "m1", {
+        playedTimestamp: 1_700_000_002_000,
+        userJid: "111@s.whatsapp.net",
+      }),
+    ).toEqual({
+      chatId: "120363@g.us",
+      messageId: "m1",
+      status: "read",
+      timestampMs: 1_700_000_002_000,
+    });
+    expect(
+      receiptEntryFromBaileys("120363@g.us", "m1", {
+        readTimestamp: 1_700_000_003_000,
+        userJid: "111@s.whatsapp.net",
+      }),
+    ).toEqual({
+      chatId: "120363@g.us",
+      messageId: "m1",
+      status: "read",
+      timestampMs: 1_700_000_003_000,
+      readerId: "111@s.whatsapp.net",
+    });
   });
 });

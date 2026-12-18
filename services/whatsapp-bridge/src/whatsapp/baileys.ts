@@ -126,6 +126,7 @@ import {
   groupEvent,
   groupParticipant,
   reactionEvent,
+  receiptEntryFromBaileys,
   receiptEvent,
   receiptEvents,
   type ReceiptEntry,
@@ -1992,42 +1993,17 @@ class BaileysSession implements WhatsAppSession {
       if (chatId === "" || messageId === undefined || messageId === null) {
         continue;
       }
-      const receipt = entry.receipt;
-      let status: "sent" | "delivered" | "read" | null = null;
-      let timestampValue: unknown = Date.now();
-      if (receipt.readTimestamp !== undefined && receipt.readTimestamp !== null) {
-        status = "read";
-        timestampValue = receipt.readTimestamp;
-      } else if (
-        receipt.receiptTimestamp !== undefined &&
-        receipt.receiptTimestamp !== null
-      ) {
-        status = "delivered";
-        timestampValue = receipt.receiptTimestamp;
-      } else if (
-        receipt.playedTimestamp !== undefined &&
-        receipt.playedTimestamp !== null
-      ) {
-        status = "read";
-        timestampValue = receipt.playedTimestamp;
-      }
-      if (status === null) continue;
-
-      // Group receipts carry the participant who read the message. It is the
-      // same LID/PN identity the server resolves for senders; a 1:1 ack names
-      // the recipient, which the server ignores because reads are only shown
-      // on group messages.
-      const readerId =
-        typeof receipt.userJid === "string" && receipt.userJid.trim() !== ""
-          ? canonicalUserId(receipt.userJid)
-          : undefined;
-      entries.push({
+      // Group read receipts carry the participant who read the message. It is
+      // the same LID/PN identity the server resolves for senders; a 1:1 ack
+      // names the recipient, which the server ignores because reads are only
+      // shown on group messages. Delivery/played receipts never name a reader.
+      const mapped = receiptEntryFromBaileys(
         chatId,
         messageId,
-        status,
-        timestampMs: timestampToMs(timestampValue),
-        ...(readerId === undefined ? {} : { readerId }),
-      });
+        entry.receipt,
+      );
+      if (mapped === null) continue;
+      entries.push(mapped);
     }
 
     for (const data of receiptEvents(entries)) {

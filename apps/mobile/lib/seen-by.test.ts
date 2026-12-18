@@ -1,3 +1,4 @@
+import type { DeliveryStatus } from "@ppipac/contracts";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -73,7 +74,8 @@ describe("latestSeenByMessageId", () => {
     id: string,
     direction: "incoming" | "outgoing",
     readers?: ReturnType<typeof reader>[],
-  ) => ({ id, direction, reads: readers });
+    status: DeliveryStatus = "read",
+  ) => ({ id, direction, status, reads: readers });
 
   it("returns null for an empty thread", () => {
     expect(latestSeenByMessageId([])).toBeNull();
@@ -124,5 +126,23 @@ describe("latestSeenByMessageId", () => {
         direct: true,
       }),
     ).toBeNull();
+  });
+
+  it("never treats a delivered message's readers as seen-by", () => {
+    expect(
+      latestSeenByMessageId([
+        message("out-1", "outgoing", [reader("Ina")], "delivered"),
+      ]),
+    ).toBeNull();
+  });
+
+  it("skips a delivered bubble with stale readers and picks the last read one", () => {
+    expect(
+      latestSeenByMessageId([
+        message("out-3", "outgoing", [reader("Adam")], "delivered"),
+        message("out-2", "outgoing", [reader("Ina")], "read"),
+        message("out-1", "outgoing", [reader("Ina")], "read"),
+      ]),
+    ).toBe("out-2");
   });
 });
