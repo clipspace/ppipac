@@ -506,6 +506,11 @@ export const MessageRow = memo(function MessageRow({
   const unavailableMedia = missingMedia
     ? mediaUnavailableText(message.kind, message.raw_metadata)
     : null;
+  // Must run unconditionally: a system/placeholder row below returns early, and
+  // FlashList recycles the same MessageRow instance into a normal bubble.
+  const rowStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: replyOffset.value }],
+  }));
 
   if (message.kind === "system") {
     // Old bridge builds stored encrypted add-ons as empty system rows, and
@@ -1181,10 +1186,6 @@ export const MessageRow = memo(function MessageRow({
       // Clear the arm latch so the next gesture can buzz again.
       armedBuzzed.value = false;
     });
-
-  const rowStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: replyOffset.value }],
-  }));
 
   return (
     <Animated.View
