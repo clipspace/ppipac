@@ -977,10 +977,21 @@ describe("InstagramUserSession", () => {
       method: "POST",
       form: expect.objectContaining({
         action: "send_item",
+        is_x_transport_forward: "false",
+        send_silently: "false",
+        is_shh_mode: "0",
+        send_attribution: "message_reaction",
+        btt_dual_send: "false",
+        is_ae_dual_send: "false",
+        nav_chain: expect.stringContaining("5rG:direct_thread:7"),
         thread_ids: JSON.stringify(["t1"]),
         item_id: "m1",
+        item_type: "reaction",
+        node_type: "item",
         target_item_type: "text",
         reaction_type: "like",
+        reaction_status: "created",
+        reaction_action_source: "double_tap",
         emoji: "❤",
         _csrftoken: "csrf-token",
         device_id: "android-test",
@@ -989,6 +1000,7 @@ describe("InstagramUserSession", () => {
     });
     const first = client.reactionRequests[0]?.form;
     expect(first?.["mutation_token"]).toBe(first?.["client_context"]);
+    expect(first?.["mutation_token"]).toBe(first?.["offline_threading_id"]);
 
     await session.react({
       remote_id: "t1",
@@ -997,7 +1009,9 @@ describe("InstagramUserSession", () => {
       remove: false,
     });
     expect(client.reactionRequests[1]?.form).toMatchObject({
-      reaction_type: "emoji",
+      reaction_type: "like",
+      reaction_status: "created",
+      reaction_action_source: "emoji_picker",
       emoji: "😂",
     });
 
@@ -1008,9 +1022,130 @@ describe("InstagramUserSession", () => {
       remove: true,
     });
     expect(client.reactionRequests[2]?.form).toMatchObject({
-      reaction_type: "unlike",
+      reaction_type: "like",
+      reaction_status: "deleted",
+      reaction_action_source: "double_tap",
       emoji: "❤",
     });
+    await session.stop();
+  });
+
+  it("emits live reaction changes on an already-seen item and removes them again", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    const message = item("m1", "hello");
+    client.pages = [[thread([message])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    expect(events.filter((event) => event.type === "reaction")).toEqual([]);
+
+    // Someone reacts to the existing message: the next poll sees it in place.
+    message["reactions"] = {
+      likes: [],
+      likes_count: 0,
+      emojis: [
+        {
+          timestamp: "1700000000002000",
+          client_context: "1",
+          sender_id: 7,
+          emoji: "😂",
+          super_react_type: "none",
+        },
+      ],
+    };
+    client.pages = [[thread([message])]];
+    const sync = () => (session as unknown as { syncInbox(): Promise<void> }).syncInbox();
+    await sync();
+    const afterAdd = events.filter((event) => event.type === "reaction").map((e) => e.data);
+    expect(afterAdd).toEqual([
+      expect.objectContaining({
+        chat_remote_id: "t1",
+        message_remote_id: "m1",
+        sender_remote_id: "7",
+        emoji: "😂",
+      }),
+    ]);
+
+    // An unchanged poll does not re-send the same reaction.
+    client.pages = [[thread([message])]];
+    await sync();
+    expect(events.filter((event) => event.type === "reaction")).toHaveLength(1);
+
+    // Switching emoji removes the old chip and adds the new one.
+    message["reactions"] = {
+      likes: [],
+      likes_count: 0,
+      emojis: [
+        {
+          timestamp: "1700000000003000",
+          client_context: "2",
+          sender_id: 7,
+          emoji: "❤",
+          super_react_type: "none",
+        },
+      ],
+    };
+    client.pages = [[thread([message])]];
+    await sync();
+    const afterSwitch = events
+      .filter((event) => event.type === "reaction")
+      .slice(1)
+      .map((e) => e.data);
+    expect(afterSwitch).toEqual([
+      expect.objectContaining({ emoji: "😂", remove: true }),
+      expect.objectContaining({ emoji: "❤" }),
+    ]);
+
+    // Removing the reaction emits a remove event.
+    message["reactions"] = { likes: [], likes_count: 0, emojis: [] };
+    client.pages = [[thread([message])]];
+    await sync();
+    const afterRemove = events
+      .filter((event) => event.type === "reaction")
+      .slice(3)
+      .map((event) => event.data);
+    expect(afterRemove).toEqual([
+      expect.objectContaining({
+        message_remote_id: "m1",
+        sender_remote_id: "7",
+        emoji: "❤",
+        remove: true,
+      }),
+    ]);
+    await session.stop();
+  });
+
+  it("parses standalone reaction items into reaction events", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [
+      [
+        thread([
+          item("m1", "hello"),
+          {
+            item_id: "r1",
+            user_id: 7,
+            timestamp: "1700000000005000",
+            item_type: "reaction",
+            reaction: { item_id: "m1", emoji: "👍" },
+          },
+        ]),
+      ],
+    ];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    expect(
+      events
+        .filter((event) => event.type === "reaction")
+        .map((event) => event.data),
+    ).toEqual([
+      expect.objectContaining({
+        chat_remote_id: "t1",
+        message_remote_id: "m1",
+        sender_remote_id: "7",
+        emoji: "👍",
+      }),
+    ]);
     await session.stop();
   });
 

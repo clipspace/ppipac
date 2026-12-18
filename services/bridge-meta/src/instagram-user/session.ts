@@ -60,32 +60,46 @@ import { webSessionAuthorization } from "./web-session.js";
 type Json = Record<string, unknown>;
 
 interface InstagramReactionFields {
-  reaction_type: "like" | "emoji" | "unlike";
+  /**
+   * Instagram's private endpoint always uses `like` as the reaction type; the
+   * emoji itself arrives in `emoji`. Live-verified on 2026-12-18: sending
+   * `reaction_type: "emoji"`/`"unlike"` is rejected with HTTP 400.
+   */
+  reaction_type: "like";
+  reaction_status: "created" | "deleted";
   emoji: string;
+  reaction_action_source: "double_tap" | "emoji_picker";
 }
 
 /**
  * Instagram encodes the heart quick-reaction as `like` and everything else
  * as an `emoji` reaction. Stripping the variation selector matters: the app
  * expects `❤` (U+2764) rather than the keyboard's `❤️` (U+2764 U+FE0F).
+ *
+ * Live add/remove is controlled by `reaction_status` (`created`/`deleted`),
+ * not by a different `reaction_type`; see instagrapi's
+ * `_direct_message_reaction`.
  */
 export function instagramReactionFields(
   emoji: string,
   remove: boolean,
 ): InstagramReactionFields | null {
   const normalized = emoji.trim().replace(/\uFE0F/gu, "");
-  if (remove) {
-    return {
-      reaction_type: "unlike",
-      emoji: normalized === "" ? "❤" : normalized,
-    };
-  }
-  if (normalized === "") return null;
-  if (normalized === "❤" || normalized === "♥") {
-    return { reaction_type: "like", emoji: "❤" };
-  }
-  return { reaction_type: "emoji", emoji: normalized };
+  const resolved = normalized === "" && remove ? "❤" : normalized;
+  if (resolved === "") return null;
+  const heart = resolved === "❤" || resolved === "♥";
+  return {
+    reaction_type: "like",
+    reaction_status: remove ? "deleted" : "created",
+    emoji: heart ? "❤" : resolved,
+    reaction_action_source: heart ? "double_tap" : "emoji_picker",
+  };
 }
+
+/** Navigation chain the real Android app sends on reaction broadcasts. */
+const REACTION_NAV_CHAIN =
+  "1qT:feed_timeline:1,1qT:feed_timeline:2,1qT:feed_timeline:3," +
+  "7Az:direct_inbox:4,7Az:direct_inbox:5,5rG:direct_thread:7";
 
 /** Delay so the send response stores the remote id before its ack arrives. */
 const SENT_RECEIPT_DELAY_MS = 1_500;
@@ -388,6 +402,11 @@ export class InstagramUserSession implements MetaSession {
   private readonly seen = new Set<string>();
   /** Item types for the private API reaction target hint. */
   private readonly itemTypes = new Map<string, string>();
+  /** Reaction keys already emitted per item, so poll updates emit only deltas. */
+  private readonly emittedReactions = new Map<
+    string,
+    Map<string, { emoji: string; senderId: string; timestamp: string }>
+  >();
   private readonly outgoingItems = new Map<string, SeenItem>();
   private readonly lastSeenByUser = new Map<string, string>();
   private failures = 0;
@@ -648,12 +667,10 @@ export class InstagramUserSession implements MetaSession {
     if (fields === null) {
       throw new BadRequestError("reaction emoji is empty");
     }
-    // The same broadcast endpoint and session headers as text/media sends:
-    // POST /api/v1/direct_v2/threads/broadcast/reaction/ with the fields the
-    // real app sends (mautrix mauigpapi mqtt conn.py: reaction_type,
-    // target_item_type, emoji, item_id). The repository's broadcast helper is
-    // not used because it is private on the entity, so carry the standard send
-    // form fields here.
+    // Live-verified against Instagram's private API (the same form instagrapi
+    // broadcasts): the endpoint requires reaction_status created/deleted,
+    // item_type/node_type and the standard send fields alongside item_id,
+    // thread_ids and emoji. The response is `{status:"ok", action:"item_ack"}`.
     const mutationToken = randomUUID();
     try {
       await ig.request.send({
@@ -661,12 +678,22 @@ export class InstagramUserSession implements MetaSession {
         method: "POST",
         form: {
           action: "send_item",
-          thread_ids: JSON.stringify([request.remote_id]),
+          is_x_transport_forward: "false",
+          send_silently: "false",
+          is_shh_mode: "0",
+          send_attribution: "message_reaction",
           client_context: mutationToken,
-          _csrftoken: ig.state.cookieCsrfToken,
           device_id: ig.state.deviceId,
           mutation_token: mutationToken,
           _uuid: ig.state.uuid,
+          _csrftoken: ig.state.cookieCsrfToken,
+          btt_dual_send: "false",
+          nav_chain: REACTION_NAV_CHAIN,
+          is_ae_dual_send: "false",
+          offline_threading_id: mutationToken,
+          thread_ids: JSON.stringify([request.remote_id]),
+          item_type: "reaction",
+          node_type: "item",
           item_id: request.message_remote_id,
           target_item_type:
             this.itemTypes.get(request.message_remote_id) ?? "text",
@@ -675,7 +702,12 @@ export class InstagramUserSession implements MetaSession {
       });
     } catch (error) {
       this.logger.warn(
-        { accountId: this.accountId, error: safeErrorMessage(error) },
+        {
+          accountId: this.accountId,
+          error: safeErrorMessage(error),
+          statusCode:
+            asRecord(asRecord(error)?.["response"])?.["statusCode"] ?? null,
+        },
         "Instagram reaction failed",
       );
       if (error instanceof IgActionSpamError) {
@@ -893,7 +925,23 @@ export class InstagramUserSession implements MetaSession {
   private async ingestItem(thread: ThreadInfo, item: Json): Promise<void> {
     const itemId = asId(item["item_id"]);
     if (itemId === null) return;
-    if (this.seen.has(itemId)) return;
+    if (this.seen.has(itemId)) {
+      // Instagram attaches reactions to the target item and updates it in
+      // place, so an already-ingested message can still gain or lose chips.
+      if (
+        asRecord(item["reactions"]) !== null ||
+        this.emittedReactions.has(itemId)
+      ) {
+        this.emitItemReactions(
+          thread,
+          item,
+          itemId,
+          isoFromIgTimestamp(item["timestamp"]),
+          true,
+        );
+      }
+      return;
+    }
     this.seen.add(itemId);
     if (this.seen.size > 5_000) {
       const drop = [...this.seen].slice(0, 1_000);
@@ -1297,57 +1345,107 @@ export class InstagramUserSession implements MetaSession {
   }
 
   /**
-   * Seed reactions already attached to an item (likes and emoji reactions in
-   * `item.reactions`) as reaction events for the stored message.
+   * Emit reactions attached to an item (`item.reactions`). On first ingest
+   * every reaction is emitted (seeding history); on later polls only added
+   * and removed chips are emitted, so a live reaction on an old message lands
+   * without re-sending unchanged ones.
    */
   private emitItemReactions(
     thread: ThreadInfo,
     item: Json,
     itemId: string,
     fallbackTimestamp: string,
+    incremental = false,
   ): void {
     const reactions = asRecord(item["reactions"]);
-    if (reactions === null) return;
-    for (const raw of asArray(reactions["emojis"])) {
-      const entry = asRecord(raw);
-      if (entry === null) continue;
-      const senderId = asId(entry["sender_id"]) ?? asId(entry["user_id"]);
-      const emoji = asString(entry["emoji"]);
-      if (senderId === null || emoji === null) continue;
-      const timestamp =
-        entry["timestamp"] === undefined || entry["timestamp"] === null
-          ? fallbackTimestamp
-          : isoFromIgTimestamp(entry["timestamp"]);
-      this.emitReaction(
-        thread.id,
-        itemId,
-        emoji,
-        senderId,
-        timestamp,
-        senderId === this.selfId,
-      );
+    const current = new Map<
+      string,
+      { emoji: string; senderId: string; timestamp: string }
+    >();
+    const add = (senderId: string | null, emoji: string | null, timestamp: string) => {
+      if (senderId === null || emoji === null) return;
+      current.set(`${senderId}:${emoji}`, { emoji, senderId, timestamp });
+    };
+    if (reactions !== null) {
+      for (const raw of asArray(reactions["emojis"])) {
+        const entry = asRecord(raw);
+        if (entry === null) continue;
+        const timestamp =
+          entry["timestamp"] === undefined || entry["timestamp"] === null
+            ? fallbackTimestamp
+            : isoFromIgTimestamp(entry["timestamp"]);
+        add(
+          asId(entry["sender_id"]) ?? asId(entry["user_id"]),
+          asString(entry["emoji"]),
+          timestamp,
+        );
+      }
+      for (const raw of asArray(reactions["likes"])) {
+        const entry = asRecord(raw);
+        const senderId =
+          (entry === null
+            ? null
+            : (asId(entry["sender_id"]) ?? asId(entry["user_id"]) ?? asId(entry["pk"]))) ??
+          asId(raw);
+        const rawTimestamp = entry?.["timestamp"];
+        const timestamp =
+          rawTimestamp === undefined || rawTimestamp === null
+            ? fallbackTimestamp
+            : isoFromIgTimestamp(rawTimestamp);
+        add(senderId, "❤", timestamp);
+      }
     }
-    for (const raw of asArray(reactions["likes"])) {
-      const entry = asRecord(raw);
-      const senderId =
-        (entry === null
-          ? null
-          : (asId(entry["sender_id"]) ?? asId(entry["user_id"]) ?? asId(entry["pk"]))) ??
-        asId(raw);
-      if (senderId === null) continue;
-      const rawTimestamp = entry?.["timestamp"];
-      const timestamp =
-        rawTimestamp === undefined || rawTimestamp === null
-          ? fallbackTimestamp
-          : isoFromIgTimestamp(rawTimestamp);
-      this.emitReaction(
-        thread.id,
-        itemId,
-        "❤",
-        senderId,
-        timestamp,
-        senderId === this.selfId,
-      );
+
+    const previous = this.emittedReactions.get(itemId);
+    if (incremental && previous !== undefined) {
+      // Removals first so a switched emoji replaces cleanly on the server.
+      for (const [key, old] of previous) {
+        if (current.has(key)) continue;
+        this.emitReaction(
+          thread.id,
+          itemId,
+          old.emoji,
+          old.senderId,
+          old.timestamp,
+          old.senderId === this.selfId,
+          true,
+        );
+      }
+      for (const [key, next] of current) {
+        if (previous.has(key)) continue;
+        this.emitReaction(
+          thread.id,
+          itemId,
+          next.emoji,
+          next.senderId,
+          next.timestamp,
+          next.senderId === this.selfId,
+          false,
+        );
+      }
+    } else {
+      for (const entry of current.values()) {
+        this.emitReaction(
+          thread.id,
+          itemId,
+          entry.emoji,
+          entry.senderId,
+          entry.timestamp,
+          entry.senderId === this.selfId,
+          false,
+        );
+      }
+    }
+
+    if (current.size === 0) {
+      this.emittedReactions.delete(itemId);
+    } else {
+      this.emittedReactions.set(itemId, current);
+      if (this.emittedReactions.size > 5_000) {
+        for (const id of [...this.emittedReactions.keys()].slice(0, 1_000)) {
+          this.emittedReactions.delete(id);
+        }
+      }
     }
   }
 
@@ -1358,6 +1456,7 @@ export class InstagramUserSession implements MetaSession {
     senderId: string,
     timestamp: string,
     fromMe: boolean,
+    remove = false,
   ): void {
     this.emit(
       "reaction",
@@ -1367,12 +1466,13 @@ export class InstagramUserSession implements MetaSession {
         emoji,
         sender_remote_id: senderId,
         timestamp,
+        ...(remove ? { remove: true } : {}),
         ...(fromMe ? { from_me: true } : {}),
       },
       makeEventId(
         this.accountId,
         "reaction",
-        `${threadId}:${messageId}:${senderId}:${emoji}`,
+        `${threadId}:${messageId}:${senderId}:${emoji}:${remove ? "remove" : "add"}:${timestamp}`,
       ),
       timestamp,
     );
