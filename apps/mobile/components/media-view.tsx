@@ -158,6 +158,9 @@ function MediaViewBody({
   const recordedView = useRef(false);
   /** Fingers on the photo, written from the pinch worklets. */
   const pointers = useSharedValue(0);
+  /** Swipe-down-to-dismiss: the photo area's offset and backdrop fade (0..1). */
+  const dismissY = useSharedValue(0);
+  const dismissProgress = useSharedValue(0);
   /** A close asked for mid-pinch, to run once the pinch finalizes. */
   const pendingClose = useRef(false);
   /** The fade ended mid-pinch, so the unmount waits for `onPinchEnd`. */
@@ -223,10 +226,6 @@ function MediaViewBody({
         });
   }, [chromeOpacity, chromeVisible, reduced]);
 
-  const chromeStyle = useAnimatedStyle(() => ({
-    opacity: chromeOpacity.value,
-  }));
-
   const toggleChrome = () => setChrome((visible) => !visible);
 
   // Open in place: the backdrop fades while the photo springs to size.
@@ -237,6 +236,8 @@ function MediaViewBody({
     cancelUnmount.current?.();
     cancelUnmount.current = null;
     pointers.value = 0;
+    dismissY.value = 0;
+    dismissProgress.value = 0;
     pendingClose.current = false;
     pendingUnmount.current = false;
     setViewerMounted(true);
@@ -250,7 +251,7 @@ function MediaViewBody({
       easing: motion.easing.out,
     });
     viewerScale.value = withSpring(1, motion.spring.snap);
-  }, [fullOpen, pointers, reduced, viewer, viewerScale]);
+  }, [dismissProgress, dismissY, fullOpen, pointers, reduced, viewer, viewerScale]);
 
   /**
    * Unmount one turn after the fade/pinch ends, never inside the native gesture
@@ -326,6 +327,18 @@ function MediaViewBody({
   const viewerContentStyle = useAnimatedStyle(() => ({
     opacity: viewer.value,
     transform: [{ scale: viewerScale.value }],
+  }));
+  const viewerBackdropStyle = useAnimatedStyle(() => ({
+    opacity: 1 - dismissProgress.value,
+  }));
+  const dismissPhotoStyle = useAnimatedStyle(() => ({
+    transform: [
+      { translateY: dismissY.value },
+      { scale: 1 - 0.06 * dismissProgress.value },
+    ],
+  }));
+  const chromeFadeStyle = useAnimatedStyle(() => ({
+    opacity: chromeOpacity.value * (1 - dismissProgress.value),
   }));
 
   /**
@@ -1086,9 +1099,14 @@ function MediaViewBody({
             handler does not reach inside it, so the pinch would never fire.
           */}
           <GestureHandlerRootView style={styles.modalRoot}>
-            <Animated.View style={[styles.modal, viewerStyle]}>
-              <Animated.View style={[styles.viewerContent, viewerContentStyle]}>
-                <View style={styles.modalImageWrap}>
+            <Animated.View style={[styles.modalRoot, viewerStyle]}>
+              <Animated.View
+                style={[styles.modalBackdrop, viewerBackdropStyle]}
+                pointerEvents="none"
+              />
+              <View style={styles.modal}>
+                <Animated.View style={[styles.viewerContent, viewerContentStyle]}>
+                  <Animated.View style={[styles.modalImageWrap, dismissPhotoStyle]}>
                   <ZoomableImage
                     source={
                       Platform.OS === "web"
@@ -1126,11 +1144,14 @@ function MediaViewBody({
                     onTap={toggleChrome}
                     onZoomedTap={toggleChrome}
                     onZoomChange={(next) => setChrome(!next)}
+                    onDismiss={closeViewer}
+                    dismissOffset={dismissY}
+                    dismissProgress={dismissProgress}
                   />
-                </View>
+                </Animated.View>
 
                 <Animated.View
-                  style={[styles.modalBar, chromeStyle]}
+                  style={[styles.modalBar, chromeFadeStyle]}
                   pointerEvents={chromeVisible ? "auto" : "none"}
                   accessibilityElementsHidden={!chromeVisible}
                   importantForAccessibility={
@@ -1157,7 +1178,7 @@ function MediaViewBody({
                   style={[
                     styles.actionBar,
                     { paddingBottom: 12 + insets.bottom },
-                    chromeStyle,
+                    chromeFadeStyle,
                   ]}
                   pointerEvents={chromeVisible ? "auto" : "none"}
                   accessibilityElementsHidden={!chromeVisible}
@@ -1231,6 +1252,7 @@ function MediaViewBody({
                   </View>
                 </Animated.View>
               </Animated.View>
+              </View>
             </Animated.View>
           </GestureHandlerRootView>
         </Modal>
@@ -1382,7 +1404,15 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
   },
-  modal: { flex: 1, backgroundColor: colors.sunk, paddingTop: 44 },
+  modal: { flex: 1, paddingTop: 44 },
+  modalBackdrop: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    top: 0,
+    bottom: 0,
+    backgroundColor: colors.sunk,
+  },
   modalRoot: { flex: 1 },
   viewerContent: { flex: 1 },
   // The bars float over the photo so hiding the chrome really does leave the

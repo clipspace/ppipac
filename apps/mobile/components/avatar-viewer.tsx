@@ -165,6 +165,9 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
   const fromY = useSharedValue(0);
   const fromScale = useSharedValue(1);
   const fromRadius = useSharedValue(RADIUS);
+  /** Swipe-down-to-dismiss: the photo frame's offset and backdrop fade (0..1). */
+  const dismissY = useSharedValue(0);
+  const dismissProgress = useSharedValue(0);
 
   const api_ = useMemo<AvatarViewerApi>(
     () => ({
@@ -176,6 +179,8 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
         zooming.value = 0;
         progress.value = 0;
         pointers.value = 0;
+        dismissY.value = 0;
+        dismissProgress.value = 0;
         pendingClose.current = false;
         backdropPointers.current = 0;
         setExporting(null);
@@ -184,7 +189,7 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
         setRequest(next);
       },
     }),
-    [pointers, progress, zooming],
+    [dismissProgress, dismissY, pointers, progress, zooming],
   );
 
   const finishClose = useCallback(() => {
@@ -451,13 +456,16 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
 
   const zoomStyle = useAnimatedStyle(() => {
     const p = progress.value;
+    const d = dismissProgress.value;
+    const dy = dismissY.value;
+    const shrink = 1 - 0.08 * d;
     const zoomingNow = zooming.value === 1;
     if (!zoomingNow) {
       // A plain fade: identity transform, so a previous zoom cannot leave a
       // scale or a translate behind on this view.
       return {
         opacity: p,
-        transform: [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }],
+        transform: [{ translateX: 0 }, { translateY: dy }, { scale: shrink }],
         borderRadius: RADIUS,
       };
     }
@@ -468,16 +476,18 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
         // Translate-then-scale order matters: the translation is applied after
         // the scale, so the centre lands exactly on the avatar at p = 0.
         { translateX: (1 - p) * fromX.value },
-        { translateY: (1 - p) * fromY.value },
-        { scale },
+        { translateY: (1 - p) * fromY.value + dy },
+        { scale: scale * shrink },
       ],
       borderRadius: fromRadius.value + (RADIUS - fromRadius.value) * p,
     };
   });
   const backdropStyle = useAnimatedStyle(() => ({
-    opacity: 0.92 * progress.value,
+    opacity: 0.92 * progress.value * (1 - dismissProgress.value),
   }));
-  const titleStyle = useAnimatedStyle(() => ({ opacity: progress.value }));
+  const titleStyle = useAnimatedStyle(() => ({
+    opacity: progress.value * (1 - dismissProgress.value),
+  }));
 
   const side = Math.min(width, height) - 24;
 
@@ -562,6 +572,9 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
                     onPinchEnd={handlePinchEnd}
                     onTap={close}
                     onZoomedTap={() => zoomRef.current?.reset()}
+                    onDismiss={close}
+                    dismissOffset={dismissY}
+                    dismissProgress={dismissProgress}
                   />
                 </Animated.View>
               ) : null}

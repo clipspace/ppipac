@@ -24,12 +24,18 @@ import Animated, {
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
+  withSpring,
   withTiming,
   type SharedValue,
 } from "react-native-reanimated";
 
 import { afterGesture } from "@/lib/close-guard";
 import { motion } from "@/lib/motion";
+import {
+  dismissProgressFor,
+  panOrDismiss,
+  shouldDismissPhoto,
+} from "@/lib/swipe-dismiss";
 import {
   clampScale,
   clampTranslation,
@@ -72,6 +78,15 @@ export interface ZoomableImageProps {
   pointers?: SharedValue<number>;
   /** Fires on the JS thread after a pinch finishes, once its fingers settle. */
   onPinchEnd?: () => void;
+  /** Fires on the JS thread after a downward swipe passes the dismiss threshold. */
+  onDismiss?: () => void;
+  /**
+   * The viewer frame's downward offset in px while a swipe-down dismiss runs,
+   * written on the UI thread (0 at rest).
+   */
+  dismissOffset?: SharedValue<number>;
+  /** 0..1 progress for the backdrop fade during a swipe-down dismiss. */
+  dismissProgress?: SharedValue<number>;
   /** Changing this returns the photo to 1× — pass the media id. */
   resetKey?: string | number;
   /**
@@ -120,6 +135,9 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
       onZoomChange,
       pointers,
       onPinchEnd,
+      onDismiss,
+      dismissOffset,
+      dismissProgress,
       resetKey,
       pinchEnabled = true,
       allowDownscaling = true,
@@ -149,6 +167,16 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
     const containerSV = useSharedValue<Size>({ width: 0, height: 0 });
     const contentSV = useSharedValue<Size>({ width: 0, height: 0 });
     const reducedSV = useSharedValue(reduced);
+    // Swipe-down-to-dismiss state. The offset/progress shared values are owned
+    // by the viewer so its frame and backdrop follow the image on the UI
+    // thread; the fallbacks keep the component self-contained when omitted.
+    const fallbackOffset = useSharedValue(0);
+    const fallbackProgress = useSharedValue(0);
+    const offsetSV = dismissOffset ?? fallbackOffset;
+    const progressSV = dismissProgress ?? fallbackProgress;
+    const lastDismiss = useSharedValue(0);
+    const dismissing = useSharedValue(false);
+    const dismissEnabledSV = useSharedValue(Boolean(onDismiss));
 
     const imageWidth = imageSize?.width ?? 0;
     const imageHeight = imageSize?.height ?? 0;
@@ -162,10 +190,12 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
     const onZoomedTapRef = useRef(onZoomedTap);
     const onZoomChangeRef = useRef(onZoomChange);
     const onPinchEndRef = useRef(onPinchEnd);
+    const onDismissRef = useRef(onDismiss);
     onTapRef.current = onTap;
     onZoomedTapRef.current = onZoomedTap;
     onZoomChangeRef.current = onZoomChange;
     onPinchEndRef.current = onPinchEnd;
+    onDismissRef.current = onDismiss;
 
     const aliveRef = useRef(true);
     useEffect(() => {
@@ -179,15 +209,18 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
       containerSV.value = { width: container.width, height: container.height };
       contentSV.value = { width: content.width, height: content.height };
       reducedSV.value = reduced;
+      dismissEnabledSV.value = Boolean(onDismiss);
     }, [
       container.width,
       container.height,
       content.width,
       content.height,
       reduced,
+      onDismiss,
       containerSV,
       contentSV,
       reducedSV,
+      dismissEnabledSV,
     ]);
 
     const handleLayout = useCallback((event: LayoutChangeEvent) => {
@@ -218,6 +251,12 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
     const notifyPinchEnd = useCallback(() => {
       afterGesture(() => {
         if (aliveRef.current) onPinchEndRef.current?.();
+      });
+    }, []);
+
+    const notifyDismiss = useCallback(() => {
+      afterGesture(() => {
+        if (aliveRef.current) onDismissRef.current?.();
       });
     }, []);
 
@@ -269,13 +308,23 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
 
     useImperativeHandle(ref, () => ({ reset: () => reset(false) }), [reset]);
 
-    // A new photo (or the same one reopened) starts whole. The ref keeps the
-    // effect from re-running every time a callback identity changes.
+    // A new photo (or the same one reopened) starts whole and at rest. The ref
+    // keeps the effect from re-running every time a callback identity changes.
     const resetRef = useRef(reset);
     resetRef.current = reset;
     useEffect(() => {
       resetRef.current(false);
-    }, [resetKey]);
+      lastDismiss.value = 0;
+      dismissing.value = false;
+      offsetSV.value = 0;
+      progressSV.value = 0;
+    }, [
+      dismissing,
+      lastDismiss,
+      offsetSV,
+      progressSV,
+      resetKey,
+    ]);
 
     // A rotation or a split-screen resize changes the frame: keep whatever is
     // on screen inside it rather than leaving a gap at one edge. Primitive
@@ -373,19 +422,50 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
           runOnJS(handleTap)(isZoomed(scale.value));
         });
 
-      // At 1× a drag is ignored in the worklets, so the photo lets the viewer
-      // and the tap gesture keep their touches while the handler stays mounted.
+      // At 1× a vertical downward drag dismisses the viewer; while zoomed the
+      // same drag pans the photo, and only the travel past the top edge starts
+      // dismissing. Both live on one Pan so the hand-off is continuous.
       const drag = Gesture.Pan()
         .maxPointers(1)
         .onStart(() => {
           "worklet";
-          if (!isZoomed(scale.value)) return;
+          if (dismissing.value) return;
           startX.value = translateX.value;
           startY.value = translateY.value;
+          lastDismiss.value = 0;
         })
         .onUpdate((event) => {
           "worklet";
-          if (!isZoomed(scale.value)) return;
+          if (dismissing.value) return;
+          if (!isZoomed(scale.value)) {
+            if (!dismissEnabledSV.value) return;
+            const dx = event.translationX;
+            const dy = event.translationY;
+            let offset = dy > 0 ? dy : 0;
+            // A mostly horizontal drag is not a dismiss.
+            if (Math.abs(dx) > Math.abs(dy)) offset = 0;
+            lastDismiss.value = offset;
+            if (reducedSV.value) return;
+            offsetSV.value = offset;
+            progressSV.value = dismissProgressFor(offset);
+            return;
+          }
+          if (dismissEnabledSV.value) {
+            const next = panOrDismiss(
+              { x: startX.value, y: startY.value },
+              { x: event.translationX, y: event.translationY },
+              scale.value,
+              containerSV.value,
+              contentSV.value,
+            );
+            translateX.value = next.pan.x;
+            translateY.value = next.pan.y;
+            lastDismiss.value = next.dismiss;
+            if (reducedSV.value) return;
+            offsetSV.value = next.dismiss;
+            progressSV.value = dismissProgressFor(next.dismiss);
+            return;
+          }
           const next = panTarget(
             { x: startX.value, y: startY.value },
             { x: event.translationX, y: event.translationY },
@@ -395,6 +475,52 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
           );
           translateX.value = next.x;
           translateY.value = next.y;
+        })
+        .onEnd((event) => {
+          "worklet";
+          if (dismissing.value || !dismissEnabledSV.value) return;
+          const offset = lastDismiss.value;
+          const dismiss = shouldDismissPhoto(offset, event.velocityY);
+          lastDismiss.value = 0;
+          if (reducedSV.value) {
+            // Reduced motion: no follow, no fly-out; dismiss in place.
+            if (dismiss) runOnJS(notifyDismiss)();
+            return;
+          }
+          if (dismiss) {
+            dismissing.value = true;
+            const height = containerSV.value.height;
+            // Far enough that even the smaller avatar frame is fully off screen.
+            const exit = height > 0 ? height * 2.5 : 900;
+            offsetSV.value = withTiming(exit, { duration: 200 }, (finished) => {
+              "worklet";
+              if (finished) runOnJS(notifyDismiss)();
+            });
+            progressSV.value = withTiming(1, { duration: 200 });
+            return;
+          }
+          if (offset > 0) {
+            offsetSV.value = withSpring(0, {
+              damping: 22,
+              stiffness: 300,
+              mass: 0.8,
+            });
+            progressSV.value = withTiming(0, { duration: 160 });
+          }
+        })
+        .onFinalize((_event, success) => {
+          "worklet";
+          // A cancelled pan never reached onEnd: put the viewer back at rest.
+          lastDismiss.value = 0;
+          if (success || dismissing.value || reducedSV.value) return;
+          if (offsetSV.value !== 0) {
+            offsetSV.value = withSpring(0, {
+              damping: 22,
+              stiffness: 300,
+              mass: 0.8,
+            });
+            progressSV.value = withTiming(0, { duration: 160 });
+          }
         });
 
       const pinch = Gesture.Pinch()
@@ -460,11 +586,17 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
       startY,
       containerSV,
       contentSV,
+      offsetSV,
+      progressSV,
+      lastDismiss,
+      dismissing,
+      dismissEnabledSV,
       pointers,
       settle,
       reportZoom,
       handleTap,
       notifyPinchEnd,
+      notifyDismiss,
     ]);
 
     return (
