@@ -371,7 +371,7 @@ export function DeviceSection() {
       </View>
 
       <View style={styles.preferenceGroup}>
-        <AppText variant="label">Feedback</AppText>
+        <AppText variant="label">Haptics</AppText>
         <Segmented
           label="Haptic feedback"
           variant="pill"

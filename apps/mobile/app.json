@@ -3,7 +3,7 @@
     "name": "ppipac",
     "slug": "ppipac",
     "scheme": "ppipac",
-    "version": "0.6.25",
+    "version": "0.6.26",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -32,7 +32,7 @@
         "foregroundImage": "./assets/android-icon-foreground.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "versionCode": 54,
+      "versionCode": 55,
       "permissions": [
         "REQUEST_INSTALL_PACKAGES",
         "READ_MEDIA_IMAGES",

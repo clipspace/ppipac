@@ -40,6 +40,7 @@ describe("settings search", () => {
     expect(ids("APPEARANCE")).toEqual(["appearance"]);
     expect(ids("appearance")).toEqual(["appearance"]);
     expect(ids("  chats  ")).toEqual(["chats"]);
+    expect(ids("FEEDBACK")).toEqual(["feedback"]);
   });
 
   it("matches current values so a visible word finds its row", () => {
@@ -60,6 +61,19 @@ describe("settings search", () => {
     expect(ids("export")).toEqual(["backup"]);
   });
 
+  it("finds feedback by its email, bug, idea and contact words", () => {
+    for (const query of ["feedback", "email", "bug", "idea", "contact"]) {
+      expect(ids(query)).toEqual(["feedback"]);
+    }
+    expect(ids("email author")).toEqual(["feedback"]);
+  });
+
+  it("finds the haptics section under device by haptics and vibration", () => {
+    for (const query of ["haptics", "vibration"]) {
+      expect(ids(query)).toEqual(["device"]);
+    }
+  });
+
   it("matches the section/group name", () => {
     expect(ids("advanced")).toEqual(["device", "danger"]);
     expect(ids("personal")).toEqual(["account", "chats"]);
@@ -76,6 +90,7 @@ describe("settings search", () => {
       "preferences",
       "automation",
       "backup",
+      "feedback",
     ]);
   });
 
