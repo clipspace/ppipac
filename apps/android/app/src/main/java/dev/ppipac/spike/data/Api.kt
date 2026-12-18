@@ -311,6 +311,22 @@ class Api {
         }
     }
 
+    /**
+     * `POST /chats/read` with `{}` (every chat; no source filter): the server
+     * clears ppipac's unread counters, never sends a read receipt to a network,
+     * and answers with the chats it cleared. Mirrors `api.markAllRead()`.
+     */
+    suspend fun markAllRead(): List<Chat> {
+        val json = JSONObject(request("POST", "/chats/read", body = JSONObject()))
+        val array = json.optJSONArray("chats") ?: return emptyList()
+        return buildList {
+            for (index in 0 until array.length()) {
+                val chat = array.optJSONObject(index)?.toChat() ?: continue
+                if (chat.id.isNotEmpty()) add(chat)
+            }
+        }
+    }
+
     /* ---------------------------------------------------------------- polls */
 
     /** `POST /messages/:id/vote`; a ballot replaces this account's previous one. */

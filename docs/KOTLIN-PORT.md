@@ -18,7 +18,7 @@ it, one slice at a time.
 
 ```yaml
 last_synced_beta: 603edcbfe514b9d20e6c223d197ea8f7fe7b01ce
-synced_at: 2026-12-18T01:10:05+01:00
+synced_at: 2026-12-18T04:21:20+01:00
 branch_synced: origin/beta
 ```
 
@@ -89,7 +89,7 @@ marking, unread badges), the realtime socket, and vault unlock.
 | 23 | Replies / threads | `not started` | `components/thread-sheet.tsx`; reply context and thread counts absent. Beta e4e0651/9fe2edc: a quoted reply always stacks its timestamp on its own footer row (`timePlacementFor` with `hasQuote`), and the newest incoming message announces itself with the Latest pill. |
 | 24 | Message edit / delete | `not started` | Composer edit mode and deleted-message rendering; spike only renders `deleted` text if the server says so. Beta 4d0da30: a tombstone hidden for me (`deleted_reason == hidden_locally`) is removed from the cache instead of re-tombstoned (`lib/realtime.tsx`, `chat/[id].tsx`), and a tombstone offers Delete for me only. |
 | 25 | Forward | `not started` | Forward action in message actions. |
-| 26 | Mark read | `stale` · 873294a, this commit | `POST /chats/:id/read` on chat open; clears local unread count. Beta 5f11826 adds mark-all-read from the inbox compose menu (`lib/mark-all-read.ts`: a confirm dialog, then `POST /chats/read` with no source, folding the returned chats into the inbox rows), on top of the single-chat call. The port has neither the compose menu nor the action yet, so this row stays stale. |
+| 26 | Mark read | `ported` · 873294a, this commit | `POST /chats/:id/read` on chat open; clears local unread count. Re-synced to beta 5f11826 in this commit: `MarkAllRead.kt` carries `lib/mark-all-read.ts` (`planMarkAllRead` with its confirm dialog copy and cancel/confirm actions, `markAllReadText` for the receipt line, `applyReadChats` folding the returned chats into the inbox rows while keeping each row's last-message facts and preview), `Api.markAllRead()` posts `POST /chats/read` with `{}` and no source, `SpikeViewModel.markAllRead()` updates the rows and cache and shows the four-second receipt notice (danger tone on failure), and `InboxScreen` draws the inbox speed-dial FAB with the "Mark all as read" pill, the confirmation dialog and the dismissible notice under the header. Only the mark-all-read entry of the RN FAB menu is drawn; clip pal, new direct and add apps belong to unported rows. Unit-tested in `MarkAllReadTest`. |
 | 27 | Mute | `not started` | There is no mute/unmute action. The inbox no longer draws a mute mark: beta e0cc470 removed the chat-row bell, so a muted chat is only labelled "Muted" for accessibility. Beta 3c378f8: a muted chat reveals nothing you missed (row 4), muting dismisses that chat's notifications through `dismissChatNotification`, and the server fails closed when it cannot read the mute flag (`notify_incoming`). |
 | 28 | Pin / archive / star | `not started` | Chat prefs and filter actions (`lib/local-prefs.ts`, `lib/quick-pin.ts`). Beta cc1442f adds a per-chat `wallpaper` override to the same prefs map (`setChatWallpaper`, `clearAllChatWallpapers`); the wallpaper UI is row 34. |
 | 29 | Read receipts / ticks | `ported` · 873294a, f055df6, this commit | `ChatScreen.kt` draws pending/sent/delivered/read ticks; read tint uses accent; the time comes before the icon, as `message-row.tsx`. Rechecked against beta 5186234: `message-row.tsx` moved the tick ink behind `tickInk(variant, …)`, which is the accent for ppipac dark — no change. Beta 4ad0b26 changes only the server and bridge: delivery is promoted forward (`pending` never overwrites `read`), an unknown receipt is a 200 no-op, and the port already patches only ids it knows. Re-synced to the `failed` receipt from beta ab1dc9d: a failed row (server status through `applyReceipt`, or the local send flag) draws the 6 dp danger dot and "Not sent" instead of time+ticks, and a local row offers RN's per-row "Try again"; a server `failed` row has no retry, exactly RN's `local:` check. Pending/unknown states draw a dot because material-icons-core has no clock. Beta 44f99eb reworks `message-row.tsx` (album meta ticks, measure cache, link ink) but the normal row's tick semantics are unchanged in ppipac dark (`meta.everyBubble` false, `meta.tickColor` accent), so it stays `ported`. Beta a582f1c makes the ticks a reader entry: an outgoing group bubble gets a `Seen by …` line (`lib/seen-by.ts`: `readerLabel` resolves a name, a phone JID through `formatPhone`, else `Someone`; `seenBySummary` shows up to 3 names then `and N others`), the tick node and that line both open `components/seen-by-sheet.tsx` (avatar, name, full timestamp per reader, `N people`, and an empty copy), the realtime receipt may carry `reads`, and `Message.reads: MessageRead[]` (`{remote_id, name?, read_at}`) is the additive client shape. This row was flipped `stale` by it and re-synced in this commit: `MessageRead` is parsed onto `Message.reads`, `SeenBy.kt` carries `readerLabel`/`seenBySummary`/`formatPhone`/`formatFullTimestamp`, the bubble draws the line for an outgoing non-direct message and opens `SeenBySheet` from the line or the ticks, and `SeenByTest` covers the label and summary rules. The live `reads` merge into the cache is row 17 (done there). Beta 76e0308 changes only the server: a bridge id no longer promotes an outgoing message to `sent` (it stays `pending` until WhatsApp's receipt), and the scheduler fails unacked outgoing rows after 60 s and broadcasts `message.updated`; the client shapes and statuses the port speaks are unchanged. |
@@ -240,6 +240,7 @@ got (or `—`). Build result is `unit+apk green` / `failed: <task>`.
 
 | Date | Beta sha | Slice | Commit | Build | Blocker |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-18 | 603edcb | intake: no client changes (origin/beta unchanged); mark read: mark-all-read action, fold response into inbox rows (row 26) | this commit | unit+apk green | — |
 | 2026-12-18 | 603edcb | intake: 603edcb mapped (6 client commits; notes on Instagram IGT:2 import, Discord captcha, poll audience toggle, worklet constants, tab swipe; no new stale flip); login: redirectAlreadyAt + boot fallback surface (row 1) | this commit | unit+apk green | — |
 | 2026-12-17 | a2eff48 | intake: a2eff48 mapped (10 client commits; new row 58 tab swipe; notes on YORD, unlock/biometric, notifications, share, Instagram/Discord; no new stale flip); unread badges: muted rows hide badge/marks and read quiet Muted (row 31) | this commit | unit+apk green | — |
 | 2026-12-17 | aa5383f | intake: aa5383f mapped (10 client commits; rows 16/17/31 flip stale; notes on dock, muted, OTA, Wi-Fi updates, Instagram login); cache: muted chats reveal nothing + replay guard (row 17) | this commit | unit+apk green | — |
@@ -271,6 +272,38 @@ got (or `—`). Build result is `unit+apk green` / `failed: <task>`.
 | 2026-12-14 | 5186234 | chat: follow rules re-synced (row 5) | 62eada8 | unit+apk green | — |
 | 2026-12-14 | 5186234 | intake only: 651bc87, 5186234 mapped | — | — | — |
 | — | — | — | — | — | — |
+
+### 2026-12-18 (sixteenth run) — intake, then row 26
+
+`origin/beta` is still `603edcbfe514b9d20e6c223d197ea8f7fe7b01ce`, the same as
+`last_synced_beta`: no client changes, nothing to map and nothing to move.
+`last_synced_beta` stays where it is (the sync timestamp is refreshed in this
+doc and `port-status.json`).
+
+Slice: row 26, mark read, re-synced to beta 5f11826's mark-all-read action:
+
+- `MarkAllRead.kt` carries `lib/mark-all-read.ts`: `planMarkAllRead()` returns
+  the confirm dialog ("Mark all as read?" / "This clears the unread count on
+  every chat in ppipac. Nothing is marked read on the other side." / Cancel and
+  Mark all read, only the confirm action runs the request), `markAllReadText()`
+  is the receipt line ("Nothing was unread." / "1 chat marked read." /
+  "N chats marked read."), and `applyReadChats()` folds the response chats into
+  the inbox rows: a returned chat replaces its row's chat fields but keeps the
+  row's last-message facts and preview, a new chat is added with no last
+  message, an empty response is a no-op, and rows stay newest-activity first
+  then alphabetical.
+- `Api.markAllRead()` posts `POST /api/v1/chats/read` with `{}` (no source
+  filter) and parses `{ chats }`.
+- `SpikeViewModel.markAllRead()` updates the inbox rows and durable cache and
+  shows the success/danger receipt notice under the header for four seconds;
+  `dismissMarkAllStatus()` clears it.
+- `InboxScreen` draws RN's inbox speed-dial FAB (`components/fab-menu.tsx`)
+  with the "Mark all as read" pill, the confirm dialog (shared-dialog row 34 is
+  still open, so this uses Material's `AlertDialog` like the view-once confirm)
+  and the dismissible notice under the header (`signal` = accent rule/body ink,
+  `danger` = danger ink). Only the mark-all-read entry is ported; clip pal, new
+  direct and add apps belong to unported rows (15, 3, 9).
+- Unit-tested in `MarkAllReadTest`; row 26 is `ported` again.
 
 ### 2026-12-18 (fifteenth run) — intake, then row 1
 

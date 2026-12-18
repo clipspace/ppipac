@@ -35,7 +35,9 @@ import dev.ppipac.spike.data.UploadAsset
 import dev.ppipac.spike.data.VaultCrypto
 import dev.ppipac.spike.data.VaultException
 import dev.ppipac.spike.data.applyOutcome
+import dev.ppipac.spike.data.applyReadChats
 import dev.ppipac.spike.data.applyPollVote
+import dev.ppipac.spike.data.markAllReadText
 import dev.ppipac.spike.data.decideUnlockKey
 import dev.ppipac.spike.data.isNetworkFailure
 import dev.ppipac.spike.data.kindForMime
@@ -68,6 +70,9 @@ sealed interface Route {
 
 data class StagedMedia(val media: MediaRef, val name: String)
 
+/** The receipt line under the inbox header, from `index.tsx`. */
+data class MarkAllStatus(val text: String, val success: Boolean)
+
 data class UiState(
     val route: Route = Route.Connect,
     val server: String = Api.DEFAULT_SERVER,
@@ -83,6 +88,8 @@ data class UiState(
     val connectivity: ConnectivitySnapshot = ConnectivitySnapshot(),
     val checkingConnection: Boolean = false,
     val chats: List<Chat> = emptyList(),
+    /** The last "Mark all as read" result, auto-dismissed after 4 s. */
+    val markAllStatus: MarkAllStatus? = null,
     val loadingChats: Boolean = false,
     val messages: List<Message> = emptyList(),
     val loadingMessages: Boolean = false,
@@ -143,6 +150,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         CacheFile(File(application.filesDir, "ppipac-query-cache.txt"))
     private var cache: CachedWorkspace? = null
     private var saveJob: Job? = null
+    private var markAllStatusJob: Job? = null
     private var pending = 0
     /** A locally verified DEK waiting for its server unlock confirmation. */
     private var pendingServerDek: ByteArray? = null
@@ -399,6 +407,42 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                     failure = if (isNetworkFailure(error)) null else describe(error),
                 )
             }
+        }
+    }
+
+    /**
+     * Clear unread counters everywhere, like `markAllRead()` in `index.tsx`:
+     * the server answers with the chats it cleared, their rows update in place
+     * (keeping each row's last message), and a receipt line appears under the
+     * header for four seconds. A failure shows the same line in the danger tone.
+     */
+    fun markAllRead() {
+        if (state.demo) return
+        markAllStatusJob?.cancel()
+        state = state.copy(markAllStatus = null)
+        viewModelScope.launch {
+            try {
+                val updated = api.markAllRead()
+                state = state.copy(chats = applyReadChats(state.chats, updated))
+                rememberWorkspace()
+                showMarkAllStatus(MarkAllStatus(markAllReadText(updated.size), success = true))
+            } catch (error: Exception) {
+                showMarkAllStatus(MarkAllStatus(describe(error), success = false))
+            }
+        }
+    }
+
+    fun dismissMarkAllStatus() {
+        markAllStatusJob?.cancel()
+        state = state.copy(markAllStatus = null)
+    }
+
+    private fun showMarkAllStatus(status: MarkAllStatus) {
+        state = state.copy(markAllStatus = status)
+        markAllStatusJob?.cancel()
+        markAllStatusJob = viewModelScope.launch {
+            delay(4_000L)
+            if (state.markAllStatus == status) state = state.copy(markAllStatus = null)
         }
     }
 

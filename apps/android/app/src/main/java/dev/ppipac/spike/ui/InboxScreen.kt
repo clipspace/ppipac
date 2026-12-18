@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,6 +29,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -39,10 +41,13 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -52,6 +57,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,6 +69,7 @@ import dev.ppipac.spike.data.colorForKey
 import dev.ppipac.spike.data.inboxTime
 import dev.ppipac.spike.data.initials
 import dev.ppipac.spike.data.offlineEmptyCopy
+import dev.ppipac.spike.data.planMarkAllRead
 import dev.ppipac.spike.data.rowMarks
 import dev.ppipac.spike.data.rowPreviewText
 import dev.ppipac.spike.data.rowUnread
@@ -75,12 +83,16 @@ fun InboxScreen(
     state: UiState,
     onOpenChat: (Chat) -> Unit,
     onRefresh: () -> Unit,
+    onMarkAllRead: () -> Unit,
+    onDismissMarkAllStatus: () -> Unit,
     onRetryConnection: () -> Unit,
     onToggleHud: () -> Unit,
     showHud: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val insets by rememberInsets()
+    var fabOpen by remember { mutableStateOf(false) }
+    var confirmMarkAll by remember { mutableStateOf(false) }
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = Ppipac.ground,
@@ -128,6 +140,15 @@ fun InboxScreen(
                             .padding(top = 8.dp),
                     )
                 }
+                state.markAllStatus?.let { status ->
+                    InboxStatusNotice(
+                        status = status,
+                        onDismiss = onDismissMarkAllStatus,
+                        modifier = Modifier
+                            .padding(horizontal = 20.dp)
+                            .padding(vertical = 10.dp),
+                    )
+                }
                 Box(Modifier.weight(1f)) {
                     when {
                         state.chats.isNotEmpty() -> {
@@ -158,7 +179,229 @@ fun InboxScreen(
             if (showHud) {
                 InsetsHud(insets, 0.dp, Modifier.align(Alignment.TopEnd))
             }
+            InboxFab(
+                open = fabOpen,
+                onToggle = { fabOpen = !fabOpen },
+                onMarkAllRead = {
+                    fabOpen = false
+                    confirmMarkAll = true
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 18.dp),
+            )
         }
+    }
+    if (confirmMarkAll) {
+        val dialog = remember { planMarkAllRead() }
+        AlertDialog(
+            onDismissRequest = { confirmMarkAll = false },
+            title = { Text(dialog.title) },
+            text = { Text(dialog.message) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    confirmMarkAll = false
+                    onMarkAllRead()
+                }) { Text(dialog.confirm.label) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { confirmMarkAll = false }) {
+                    Text(dialog.cancel.label)
+                }
+            },
+            containerColor = Ppipac.surface,
+            titleContentColor = Ppipac.text,
+            textContentColor = Ppipac.mutedStrong,
+        )
+    }
+}
+
+/**
+ * The inbox receipt line from `index.tsx`: a `signal` notice (accent rule,
+ * body ink) on success and `danger` on failure, with a Dismiss action.
+ * `Notice` in `components/ui/notice.tsx` is the frame.
+ */
+@Composable
+private fun InboxStatusNotice(
+    status: MarkAllStatus,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val rule = if (status.success) Ppipac.accent else Ppipac.danger
+    val ink = if (status.success) Ppipac.text else Ppipac.danger
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .drawBehind { drawRect(color = rule, size = Size(2.dp.toPx(), size.height)) }
+            .padding(start = 12.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = status.text,
+            style = MaterialTheme.typography.bodySmall,
+            color = ink,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .clickable(onClick = onDismiss)
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "Dismiss",
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                color = Ppipac.text,
+            )
+        }
+    }
+}
+
+/**
+ * The inbox speed-dial from `components/fab-menu.tsx`: a 60 dp signal FAB
+ * that unfolds 48 dp action pills upward. Only "Mark all as read" is ported;
+ * the other RN entries belong to unported rows (clip pal, new direct, add apps).
+ */
+@Composable
+private fun InboxFab(
+    open: Boolean,
+    onToggle: () -> Unit,
+    onMarkAllRead: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        if (open) {
+            Surface(
+                onClick = onMarkAllRead,
+                shape = RoundedCornerShape(24.dp),
+                color = Ppipac.ground,
+                border = BorderStroke(0.5.dp, Ppipac.rule),
+                shadowElevation = 3.dp,
+                modifier = Modifier.semantics { contentDescription = "Mark all as read" },
+            ) {
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    FabChecksGlyph()
+                    Text(
+                        text = "Mark all as read",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = Ppipac.text,
+                    )
+                }
+            }
+        }
+        Surface(
+            onClick = onToggle,
+            shape = CircleShape,
+            color = Ppipac.accent,
+            shadowElevation = 6.dp,
+            modifier = Modifier
+                .size(60.dp)
+                .semantics {
+                    contentDescription = if (open) "Close the action menu" else "Open the action menu"
+                },
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                FabGlyph(open = open)
+            }
+        }
+    }
+}
+
+/** The FAB's paperclip and close cross, from `components/ui/icons.tsx`. */
+@Composable
+private fun FabGlyph(open: Boolean) {
+    Canvas(Modifier.size(26.dp)) {
+        val scale = size.width / 24f
+        val stroke = 1.6f * scale
+        // `colors.paper` is the palette ground: dark ink on the accent FAB.
+        val ink = Ppipac.ground
+        if (open) {
+            drawLine(
+                ink,
+                Offset(6f * scale, 6f * scale),
+                Offset(18f * scale, 18f * scale),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                ink,
+                Offset(18f * scale, 6f * scale),
+                Offset(6f * scale, 18f * scale),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+        } else {
+            val clip = Path().apply {
+                moveTo(20f * scale, 11f * scale)
+                lineTo(12.5f * scale, 18.5f * scale)
+                cubicTo(
+                    10.7f * scale, 20.1f * scale,
+                    7.9f * scale, 20.1f * scale,
+                    6.1f * scale, 18.5f * scale,
+                )
+                cubicTo(
+                    4.3f * scale, 16.7f * scale,
+                    4.3f * scale, 13.9f * scale,
+                    6.1f * scale, 12.1f * scale,
+                )
+                lineTo(14f * scale, 4f * scale)
+                cubicTo(
+                    15.1f * scale, 2.9f * scale,
+                    17f * scale, 2.9f * scale,
+                    18.1f * scale, 4f * scale,
+                )
+                cubicTo(
+                    19.2f * scale, 5.1f * scale,
+                    19.2f * scale, 7f * scale,
+                    18.1f * scale, 8.1f * scale,
+                )
+                lineTo(10.1f * scale, 16.1f * scale)
+                cubicTo(
+                    9.4f * scale, 16.8f * scale,
+                    8.3f * scale, 16.8f * scale,
+                    7.6f * scale, 16.1f * scale,
+                )
+                cubicTo(
+                    6.9f * scale, 15.4f * scale,
+                    6.9f * scale, 14.3f * scale,
+                    7.6f * scale, 13.6f * scale,
+                )
+                lineTo(15f * scale, 6.2f * scale)
+            }
+            drawPath(clip, ink, style = Stroke(width = stroke, cap = StrokeCap.Round))
+        }
+    }
+}
+
+/** The double check `checks` icon from `components/ui/icons.tsx`. */
+@Composable
+private fun FabChecksGlyph() {
+    Canvas(Modifier.size(20.dp)) {
+        val scale = size.width / 24f
+        val stroke = 1.6f * scale
+        val first = Path().apply {
+            moveTo(2f * scale, 12f * scale)
+            lineTo(6f * scale, 16f * scale)
+            lineTo(14f * scale, 8f * scale)
+        }
+        val second = Path().apply {
+            moveTo(10f * scale, 15f * scale)
+            lineTo(11f * scale, 16f * scale)
+            lineTo(21f * scale, 6f * scale)
+        }
+        drawPath(first, Ppipac.text, style = Stroke(width = stroke, cap = StrokeCap.Round))
+        drawPath(second, Ppipac.text, style = Stroke(width = stroke, cap = StrokeCap.Round))
     }
 }
 
