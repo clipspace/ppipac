@@ -323,6 +323,7 @@ export const ru: Record<TranslationKey, string> = {
   "prefs.messaging.local_polls": "Создавать локальные опросы",
   "prefs.messaging.scheduler": "Отложенные сообщения",
   "prefs.messaging.rules": "Правила автоматизации",
+  "prefs.messaging.gen_z_mode": "Режим Gen Z",
   "prefs.notifications.mode": "Уровень уведомлений",
   "prefs.notifications.sound": "Звук",
   "prefs.notifications.vibration": "Вибрация",

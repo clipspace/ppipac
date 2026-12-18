@@ -19,6 +19,7 @@ pub const KEY_INCOGNITO: &str = "privacy.incognito";
 pub const KEY_READ_RECEIPTS: &str = "privacy.read_receipts";
 pub const KEY_WHATSAPP_READ_RECEIPTS: &str = "privacy.whatsapp_read_receipts";
 pub const KEY_TYPING: &str = "privacy.typing_indicators";
+pub const KEY_GEN_Z_MODE: &str = "messaging.gen_z_mode";
 
 /// The type of a preference and, implicitly, how it is validated.
 #[derive(Debug, Clone, Copy)]
@@ -108,6 +109,13 @@ pub const PREFERENCES: &[PrefDef] = &[
         key: "messaging.rules",
         kind: PrefKind::Bool,
         default: "true",
+    },
+    // Synced from the phone's Gen Z toggle so the clip pal worker can answer
+    // in a Gen Z voice. Off by default; only changes tone, never behavior.
+    PrefDef {
+        key: KEY_GEN_Z_MODE,
+        kind: PrefKind::Bool,
+        default: "false",
     },
     PrefDef {
         key: "notifications.mode",
@@ -356,6 +364,17 @@ mod tests {
         assert!(updates.contains(&("privacy.read_receipts".to_owned(), "false".to_owned())));
         assert!(updates.contains(&("system.auto_lock_minutes".to_owned(), "0".to_owned())));
         assert!(updates.contains(&("media.auto_download".to_owned(), "always".to_owned())));
+    }
+
+    #[test]
+    fn gen_z_mode_defaults_off_and_accepts_a_patch() {
+        let values = resolve(&[]);
+        assert_eq!(values[KEY_GEN_Z_MODE], json!(false));
+        let patch = json!({ KEY_GEN_Z_MODE: true });
+        let updates = validate_patch(patch.as_object().expect("object")).expect("valid");
+        assert_eq!(updates, vec![(KEY_GEN_Z_MODE.to_owned(), "true".to_owned())]);
+        let stored = resolve(&updates);
+        assert_eq!(stored[KEY_GEN_Z_MODE], json!(true));
     }
 
     #[test]

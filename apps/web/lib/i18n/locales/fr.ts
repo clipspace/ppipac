@@ -302,6 +302,7 @@ export const fr: Record<TranslationKey, string> = {
   "prefs.messaging.local_polls": "Sondages locaux",
   "prefs.messaging.scheduler": "Planification des messages",
   "prefs.messaging.rules": "Règles de messages",
+  "prefs.messaging.gen_z_mode": "Mode Gen Z",
   "prefs.notifications.mode": "Me notifier pour",
   "prefs.notifications.sound": "Son des notifications",
   "prefs.notifications.vibration": "Vibration",

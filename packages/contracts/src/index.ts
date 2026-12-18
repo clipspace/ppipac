@@ -86,6 +86,7 @@ export const PREFERENCE_KEYS = [
   "messaging.local_polls",
   "messaging.scheduler",
   "messaging.rules",
+  "messaging.gen_z_mode",
   "notifications.mode",
   "notifications.sound",
   "notifications.vibration",
@@ -113,6 +114,7 @@ export const PREFERENCE_DEFAULTS: UserPreferences = {
   "messaging.local_polls": true,
   "messaging.scheduler": true,
   "messaging.rules": true,
+  "messaging.gen_z_mode": false,
   "notifications.mode": "all",
   "notifications.sound": true,
   "notifications.vibration": true,
@@ -873,6 +875,8 @@ export interface Message {
   sender_id: string;
   /** Display name the bridge reported for this sender, when it did. */
   sender_name?: string | null;
+  /** Sender profile photo URL reported by the bridge (Instagram, Messenger). */
+  sender_avatar?: string | null;
   direction: Direction;
   kind: MessageKind;
   /** Null when deleted/hidden, or for media-only messages. */

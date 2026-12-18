@@ -309,6 +309,7 @@ export const cs: Record<TranslationKey, string> = {
   "prefs.messaging.local_polls": "Vytvářet místní ankety",
   "prefs.messaging.scheduler": "Naplánované zprávy",
   "prefs.messaging.rules": "Automatizační pravidla",
+  "prefs.messaging.gen_z_mode": "Gen Z režim",
   "prefs.notifications.mode": "Úroveň oznámení",
   "prefs.notifications.sound": "Zvuk",
   "prefs.notifications.vibration": "Vibrace",

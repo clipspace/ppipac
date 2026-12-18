@@ -260,6 +260,7 @@ export async function runCoderJob({
   runner = runOpencodeProcess,
 }) {
   const config = coderConfig(options);
+  const genZ = options.genZ === true;
   const release = acquireLock(config.lockPath);
   if (!release) {
     log(`coder rowid ${message.rowid} (${message.id}): another job is running, will retry`);
@@ -267,7 +268,7 @@ export async function runCoderJob({
   }
   try {
     try {
-      await post(ackText(message.text), `ppipac:coder-ack:${message.id}`);
+      await post(ackText(message.text, { genZ }), `ppipac:coder-ack:${message.id}`);
     } catch (error) {
       log(`coder ack failed for ${message.id}: ${error.message}`);
     }
@@ -276,6 +277,7 @@ export async function runCoderJob({
     const dirtyBefore = new Set(dirtyPaths(root));
     const prompt = buildCoderPrompt(message.text, {
       sender: message.sender_name || "Jachym",
+      genZ,
     });
     const args = opencodeArgs(prompt, {
       title: `clip pal: ${message.id}`,
@@ -309,12 +311,15 @@ export async function runCoderJob({
         `coder rowid ${message.rowid} (${message.id}): timed out after ` +
           `${durationMs} ms; process group stopped`,
       );
-      reply = formatCoderReply({
-        timedOut: true,
-        timeoutMs: config.timeoutMs,
-        commit,
-        leftover,
-      });
+      reply = formatCoderReply(
+        {
+          timedOut: true,
+          timeoutMs: config.timeoutMs,
+          commit,
+          leftover,
+        },
+        { genZ },
+      );
     } else if (result.error || result.code !== 0) {
       const detail =
         lastLine(result.stderr) ||
@@ -325,25 +330,31 @@ export async function runCoderJob({
         `coder rowid ${message.rowid} (${message.id}): failed ` +
           `(code ${result.code ?? "?"}, ${durationMs} ms)`,
       );
-      reply = formatCoderReply({
-        ok: false,
-        error: `opencode selhal: ${detail}`,
-        commit,
-        leftover,
-      });
+      reply = formatCoderReply(
+        {
+          ok: false,
+          error: `opencode selhal: ${detail}`,
+          commit,
+          leftover,
+        },
+        { genZ },
+      );
     } else {
       const summary = result.stdout || result.stderr || "";
       log(
         `coder rowid ${message.rowid} (${message.id}): done ` +
           `(commit ${commit ? commit.slice(0, 12) : "none"}, ${durationMs} ms)`,
       );
-      reply = formatCoderReply({
-        ok: true,
-        summary,
-        commit,
-        head: headAfter,
-        leftover,
-      });
+      reply = formatCoderReply(
+        {
+          ok: true,
+          summary,
+          commit,
+          head: headAfter,
+          leftover,
+        },
+        { genZ },
+      );
     }
 
     const posted = await post(reply, `ppipac:reply:${message.id}`);

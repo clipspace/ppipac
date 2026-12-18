@@ -28,6 +28,27 @@ function notify(): void {
   for (const listener of listeners) listener();
 }
 
+/**
+ * Push the mode to the account preference so the clip pal worker (which
+ * cannot see AsyncStorage) knows which voice to use. The local record stays
+ * the source for the UI; offline or signed-out failures are ignored and the
+ * next toggle or app launch retries.
+ */
+async function syncPreference(enabled: boolean): Promise<void> {
+  try {
+    const [{ api }, { queryClient, queryKeys }] = await Promise.all([
+      import("./api"),
+      import("./query"),
+    ]);
+    const preferences = await api.updatePreferences({
+      "messaging.gen_z_mode": enabled,
+    });
+    queryClient.setQueryData(queryKeys.preferences, preferences);
+  } catch {
+    // No session or no network: local mode still applies.
+  }
+}
+
 async function load(): Promise<void> {
   if (loaded) return;
   loading ??= (async () => {
@@ -39,6 +60,8 @@ async function load(): Promise<void> {
     }
     loaded = true;
     notify();
+    // Existing installs toggled the mode before it was synced; push it once.
+    if (state.enabled && state.asked) void syncPreference(true);
   })();
   await loading;
 }
@@ -81,6 +104,7 @@ async function persist(next: GenZModeState): Promise<void> {
   } catch {
     // In-memory still applies for this run; the next launch falls back.
   }
+  await syncPreference(next.enabled);
 }
 
 /** Settings switch. Keeps `asked` so a toggle never re-arms the prompt. */

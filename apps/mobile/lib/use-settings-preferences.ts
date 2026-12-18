@@ -17,6 +17,7 @@ import {
 } from "@ppipac/contracts";
 
 import { api, isMissingEndpoint } from "./api";
+import { setGenZMode } from "./gen-z";
 import { preferencePatch } from "./preferences";
 import { queryClient, queryKeys } from "./query";
 
@@ -48,6 +49,17 @@ export function useSettingsPreferences(): SettingsPreferences {
       const current =
         queryClient.getQueryData<UserPreferences>(queryKeys.preferences);
       if (!current || current[key] === value) return;
+      // Gen Z mode lives in the local reactive store (reaction palette and
+      // emoji picker) and syncs the same server flag; route it there so both
+      // Settings surfaces stay one toggle.
+      if (key === "messaging.gen_z_mode") {
+        await setGenZMode(value === true);
+        queryClient.setQueryData<UserPreferences>(queryKeys.preferences, {
+          ...current,
+          [key]: value,
+        });
+        return;
+      }
       const previous = current[key];
       const patch: PreferencePatch = preferencePatch(key, value);
 

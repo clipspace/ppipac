@@ -62,7 +62,7 @@ export const OTHER_AGENTS = [
  * Instruction sent to a non-interactive opencode session.
  * Jachym's chat text is the change request; the rest is fixed repo context.
  */
-export function buildCoderPrompt(message, { sender = "user" } = {}) {
+export function buildCoderPrompt(message, { sender = "user", genZ = false } = {}) {
   const request = clip(String(message ?? "").trim(), 4000);
   return [
     `You are working in the ppipac repo (clip pal coder mode), branch beta.`,
@@ -94,6 +94,11 @@ export function buildCoderPrompt(message, { sender = "user" } = {}) {
     `- tests/checks run and their result,`,
     `- exact commit hash,`,
     `- whether an APK/OTA is needed and who ships it.`,
+    ...(genZ
+      ? [
+          `- Gen Z mode is ON: write the summary in short Gen Z Czech slang with at most 1-2 emoji, but keep every file path, commit hash, command name and test name exact.`,
+        ]
+      : []),
   ].join("\n");
 }
 
@@ -115,9 +120,9 @@ export function cleanCoderOutput(text, limit = 1500) {
 }
 
 /** Restated request for the immediate ack in chat. */
-export function ackText(message, limit = 180) {
+export function ackText(message, { genZ = false, limit = 180 } = {}) {
   const value = String(message ?? "").replace(/\s+/g, " ").trim();
-  return `On it: ${clip(value, limit)}`;
+  return `${genZ ? "Jdu na to, brat:" : "On it:"} ${clip(value, limit)}`;
 }
 
 /** Exact CLI flags verified against opencode v2.6.3 `run --help`. */
@@ -138,12 +143,14 @@ export function opencodeArgs(prompt, { title = "clip pal", model } = {}) {
 }
 
 /** Compose the final plain-text chat reply for one finished job. */
-export function formatCoderReply(result) {
+export function formatCoderReply(result, { genZ = false } = {}) {
   const lines = [];
   if (result.timedOut) {
     const minutes = Math.max(1, Math.round((result.timeoutMs || 0) / 60_000));
     lines.push(
-      `Zastavil jsem to: úloha běžela přes ${minutes} min (timeout) a opencode jsem ukončil.`,
+      genZ
+        ? `Zastavil jsem to, fr: úloha běžela přes ${minutes} min (timeout) a opencode jsem ukončil.`
+        : `Zastavil jsem to: úloha běžela přes ${minutes} min (timeout) a opencode jsem ukončil.`,
     );
     if (result.commit) lines.push(`Commit: ${result.commit}`);
     if (result.leftover?.length) {
@@ -154,7 +161,11 @@ export function formatCoderReply(result) {
   }
   if (!result.ok) {
     const detail = clip(cleanCoderOutput(result.error || "neznámá chyba", 300), 300);
-    lines.push(`Nepovedlo se: ${detail || "opencode skončil chybou"}`);
+    lines.push(
+      genZ
+        ? `Nepovedlo se, no cap: ${detail || "opencode skončil chybou"}`
+        : `Nepovedlo se: ${detail || "opencode skončil chybou"}`,
+    );
     if (result.commit) lines.push(`Commit: ${result.commit}`);
     if (result.leftover?.length) {
       lines.push(`V repu zůstaly necommitnuté změny: ${result.leftover.join(", ")}`);
@@ -162,8 +173,8 @@ export function formatCoderReply(result) {
     return cleanCoderOutput(lines.join("\n"));
   }
   const summary = cleanCoderOutput(result.summary || "", 1200);
-  if (summary) lines.push(`Hotovo: ${summary}`);
-  else lines.push("Hotovo.");
+  if (summary) lines.push(`${genZ ? "Hotovo, slay:" : "Hotovo:"} ${summary}`);
+  else lines.push(genZ ? "Hotovo, slay 💅" : "Hotovo.");
   if (result.commit) lines.push(`Commit: ${result.commit}`);
   else lines.push(`Žádný nový commit (HEAD ${result.head?.slice(0, 7) || "?"}).`);
   if (result.leftover?.length) {

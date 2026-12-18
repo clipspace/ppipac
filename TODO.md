@@ -78,6 +78,12 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
   repo on `beta`, commits/pushes, and replies with the summary and commit hash.
   `CLIP_PAL_CODER=0` disables it; `CLIP_PAL_CODER_TIMEOUT_MS` defaults to
   20 min. One job at a time; releases/APK/OTA are never shipped by it.
+- Clip pal Gen Z voice: the mobile Gen Z toggle (`lib/gen-z.ts`) also syncs
+  `messaging.gen_z_mode` to `/api/v1/preferences`; the worker reads the
+  recipient's row from `data/server.db` on every message and appends the Gen Z
+  tone block to the chat system prompt and coder summary when it is `true`.
+  Off (or missing) keeps the normal tone; facts, paths, hashes and errors stay
+  exact.
 
 ## Useful docs
 

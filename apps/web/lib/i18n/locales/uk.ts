@@ -299,6 +299,7 @@ export const uk: Record<TranslationKey, string> = {
   "prefs.messaging.local_polls": "Локальні опитування",
   "prefs.messaging.scheduler": "Планування повідомлень",
   "prefs.messaging.rules": "Правила повідомлень",
+  "prefs.messaging.gen_z_mode": "Режим Gen Z",
   "prefs.notifications.mode": "Сповіщати про",
   "prefs.notifications.sound": "Звук сповіщень",
   "prefs.notifications.vibration": "Вібрація",
