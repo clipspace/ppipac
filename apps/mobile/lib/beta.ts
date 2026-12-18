@@ -515,12 +515,38 @@ export interface AccountLoginFlow {
   error: string | null;
   /** The hCaptcha challenge to render while `phase` is `captcha`. */
   captcha?: AccountLoginCaptcha | null;
+  /** How/where the next code is delivered, when the network says. */
+  method?: AccountLoginMethod | null;
+  /** Masked delivery target (e.g. `j***@gmail.com`), never a full address. */
+  destination?: string | null;
+}
+
+export const ACCOUNT_LOGIN_METHODS = [
+  "email",
+  "sms",
+  "totp",
+  "backup",
+  "webauthn",
+  "unknown",
+] as const;
+
+export type AccountLoginMethod = (typeof ACCOUNT_LOGIN_METHODS)[number];
+
+/** Accept only the known delivery methods from the server/bridge. */
+export function normalizeLoginMethod(raw: unknown): AccountLoginMethod | null {
+  if (typeof raw !== "string") return null;
+  const value = raw.trim().toLowerCase();
+  return (ACCOUNT_LOGIN_METHODS as readonly string[]).includes(value)
+    ? (value as AccountLoginMethod)
+    : null;
 }
 
 export const EMPTY_LOGIN_FLOW: AccountLoginFlow = {
   phase: "start",
   detail: null,
   error: null,
+  method: null,
+  destination: null,
 };
 
 export function loginPhaseFor(state: string): AccountLoginPhase {
@@ -548,9 +574,13 @@ export function applyLoginResult(
     state: string;
     detail?: string | null;
     captcha?: AccountLoginCaptcha | null;
+    method?: string | null;
+    destination?: string | null;
   },
 ): AccountLoginFlow {
   const detail = result.detail?.trim() || null;
+  const method = normalizeLoginMethod(result.method);
+  const destination = result.destination?.trim().slice(0, 120) || null;
   if (result.state === "captcha_required") {
     // A challenge is not a failure: keep the previous one if this answer is
     // missing or malformed, so the sheet can still be opened or retried.
@@ -559,19 +589,38 @@ export function applyLoginResult(
       detail,
       error: null,
       captcha: normalizeCaptchaChallenge(result.captcha) ?? flow.captcha ?? null,
+      method: null,
+      destination: null,
     };
   }
   if (result.state === "code_invalid") {
-    return { phase: "code", detail, error: detail ?? flow.error, captcha: null };
+    // A rejected code keeps the same destination hint on screen.
+    return {
+      phase: "code",
+      detail,
+      error: detail ?? flow.error,
+      captcha: null,
+      method: method ?? flow.method ?? null,
+      destination: destination ?? flow.destination ?? null,
+    };
   }
   if (result.state === "error") {
-    return { phase: "error", detail, error: detail, captcha: null };
+    return {
+      phase: "error",
+      detail,
+      error: detail,
+      captcha: null,
+      method: null,
+      destination: null,
+    };
   }
   return {
     phase: loginPhaseFor(result.state),
     detail,
     error: null,
     captcha: null,
+    method,
+    destination,
   };
 }
 

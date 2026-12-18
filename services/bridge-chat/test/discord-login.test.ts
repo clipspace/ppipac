@@ -186,6 +186,8 @@ describe("DiscordPasswordLoginManager", () => {
     });
     expect(started.state).toBe("code_sent");
     expect(started.detail).toBe("Discord wants your 6-digit 2FA code.");
+    expect(started.method).toBe("totp");
+    expect(started.destination).toBeUndefined();
     expect(started.credentials).toBeUndefined();
 
     const withoutCode = await manager.verify(ACCOUNT_ID, {}, {});
@@ -206,6 +208,72 @@ describe("DiscordPasswordLoginManager", () => {
     // The challenge is single-use: another verify cannot replay the ticket.
     const replay = await manager.verify(ACCOUNT_ID, {}, { code: "123456" });
     expect(replay.state).toBe("error");
+  });
+
+  it("reports the MFA method and masks any destination Discord supplies", async () => {
+    const credentials = {
+      mode: "user",
+      username: "someone@example.com",
+      password: "hunter2",
+    };
+
+    const sms = fakeFetch([
+      {
+        match: "/auth/login",
+        reply: {
+          json: {
+            mfa: true,
+            ticket: "sms-ticket",
+            totp: false,
+            sms: true,
+            phone: "+420123456789",
+          },
+        },
+      },
+    ]);
+    const smsResult = await new DiscordPasswordLoginManager({
+      logger: silentLogger,
+      fetchImpl: sms.fetchImpl,
+    }).start(ACCOUNT_ID, credentials);
+    expect(smsResult.state).toBe("code_sent");
+    expect(smsResult.method).toBe("sms");
+    expect(smsResult.destination).toBe("+42 *** 789");
+    expect(JSON.stringify(smsResult)).not.toContain("+420123456789");
+
+    const email = fakeFetch([
+      {
+        match: "/auth/login",
+        reply: {
+          json: {
+            mfa: true,
+            ticket: "email-ticket",
+            totp: false,
+            sms: false,
+            email: "jiri@gmail.com",
+          },
+        },
+      },
+    ]);
+    const emailResult = await new DiscordPasswordLoginManager({
+      logger: silentLogger,
+      fetchImpl: email.fetchImpl,
+    }).start(ACCOUNT_ID, credentials);
+    expect(emailResult.method).toBe("email");
+    expect(emailResult.destination).toBe("j***@gmail.com");
+    expect(JSON.stringify(emailResult)).not.toContain("jiri@gmail.com");
+
+    const unknown = fakeFetch([
+      {
+        match: "/auth/login",
+        reply: { json: { mfa: true, ticket: "silent-ticket" } },
+      },
+    ]);
+    const unknownResult = await new DiscordPasswordLoginManager({
+      logger: silentLogger,
+      fetchImpl: unknown.fetchImpl,
+    }).start(ACCOUNT_ID, credentials);
+    expect(unknownResult.method).toBe("unknown");
+    expect(unknownResult.destination).toBeUndefined();
   });
 
   it("returns the captcha challenge and retries with the X-Captcha headers", async () => {

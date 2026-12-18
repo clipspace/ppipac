@@ -33,10 +33,25 @@ export interface LoginInput {
   captcha?: string;
 }
 
+export type LoginMethod =
+  | "email"
+  | "sms"
+  | "totp"
+  | "backup"
+  | "webauthn"
+  | "unknown";
+
 export interface LoginResult {
   state: LoginState;
   /** Human-readable hint for the UI. Never contains codes, passwords, or keys. */
   detail: string;
+  /**
+   * Where the next code comes from when the network tells us: an
+   * authenticator app (`totp`), SMS, email, a backup code or a security key.
+   */
+  method?: LoginMethod;
+  /** Masked delivery target (e.g. `j***@gmail.com`), never the full address. */
+  destination?: string;
   /**
    * Full replacement credential blob. Only set when `state` is `connected`;
    * the server encrypts and persists it before starting the account.

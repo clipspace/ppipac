@@ -258,6 +258,99 @@ describe("pinchTarget", () => {
     expect(result.scale).toBe(ZOOM_MIN);
     expect(result.translate).toEqual({ x: 0, y: 0 });
   });
+
+  it("moves both fingers with the photo at a steady zoom", () => {
+    // Pinch settled at 2×, then both fingers slide 60 px right.
+    const moved = pinchTarget(
+      2,
+      1,
+      { x: 0, y: 0 },
+      { x: 260, y: 400 },
+      container,
+      portrait,
+      { x: 200, y: 400 },
+    );
+    expect(moved.scale).toBe(2);
+    expect(moved.translate).toEqual({ x: 60, y: 0 });
+
+    // And left, from an already panned start.
+    const left = pinchTarget(
+      2,
+      1,
+      { x: 80, y: 0 },
+      { x: 120, y: 400 },
+      container,
+      portrait,
+      { x: 200, y: 400 },
+    );
+    expect(left.translate).toEqual({ x: 0, y: 0 });
+  });
+
+  it("moves with the fingers even while the pinch is still zooming", () => {
+    // Spreading to 2× while both fingers drift 30 px right must move the photo
+    // right by 30 px, never invert it (the old formula gave -30 px here).
+    const spread = pinchTarget(
+      1,
+      2,
+      { x: 0, y: 0 },
+      { x: 230, y: 400 },
+      container,
+      portrait,
+      { x: 200, y: 400 },
+    );
+    expect(spread.scale).toBe(2);
+    expect(spread.translate).toEqual({ x: 30, y: 0 });
+
+    // The point that sat under the start focal is under the current focal.
+    const origin = { x: 0, y: 0 };
+    const screen = onScreen(origin, spread.scale, spread.translate);
+    expect(screen.x).toBeCloseTo(230 - 200, 6);
+    expect(screen.y).toBeCloseTo(400 - 400, 6);
+  });
+
+  it("keeps panning 1:1 with the fingers after the pinch, up to the edge", () => {
+    // A post-pinch two-finger drag from a zoomed, panned photo.
+    const afterPinch = pinchTarget(
+      2,
+      1,
+      { x: 50, y: 0 },
+      { x: 200, y: 400 },
+      container,
+      portrait,
+      { x: 180, y: 400 },
+    );
+    expect(afterPinch.translate).toEqual({ x: 70, y: 0 });
+    // Moving further right clamps at the edge instead of leaving a gap.
+    const edge = pinchTarget(
+      2,
+      1,
+      { x: 50, y: 0 },
+      { x: 360, y: 400 },
+      container,
+      portrait,
+      { x: 180, y: 400 },
+    );
+    expect(edge.translate).toEqual({ x: 200, y: 0 });
+  });
+
+  it("keeps the focal point anchored on a moving pinch at 1× too", () => {
+    // Starting from rest, pinch to 1.5× around a moving focal near the centre.
+    const startFocal = { x: 200, y: 400 };
+    const focal = { x: 220, y: 410 };
+    const contentPoint = under(container, startFocal, 1, { x: 0, y: 0 });
+    const result = pinchTarget(
+      1,
+      1.5,
+      { x: 0, y: 0 },
+      focal,
+      container,
+      portrait,
+      startFocal,
+    );
+    const after = under(container, focal, result.scale, result.translate);
+    expect(after.x).toBeCloseTo(contentPoint.x, 6);
+    expect(after.y).toBeCloseTo(contentPoint.y, 6);
+  });
 });
 
 describe("doubleTapTarget", () => {
@@ -322,6 +415,20 @@ describe("panTarget", () => {
     expect(
       panTarget({ x: 0, y: 0 }, { x: 120, y: 120 }, 1, container, portrait),
     ).toEqual({ x: 0, y: 0 });
+  });
+
+  it("follows a post-pinch single-finger drag in the same direction", () => {
+    // Pinch leaves the photo at 2× with translate x = 60; dragging right adds
+    // distance, dragging left subtracts it.
+    expect(
+      panTarget({ x: 60, y: 0 }, { x: 30, y: 0 }, 2, container, portrait),
+    ).toEqual({ x: 90, y: 0 });
+    expect(
+      panTarget({ x: 60, y: 0 }, { x: -130, y: 0 }, 2, container, portrait),
+    ).toEqual({ x: -70, y: 0 });
+    expect(
+      panTarget({ x: 60, y: 0 }, { x: 300, y: 0 }, 2, container, portrait),
+    ).toEqual({ x: 200, y: 0 });
   });
 });
 

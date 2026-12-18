@@ -174,7 +174,21 @@ export function zoomAround(
   };
 }
 
-/** A pinch frame: `gestureScale` is the cumulative scale from the fingers. */
+/**
+ * A pinch frame: `gestureScale` is the cumulative scale from the fingers.
+ *
+ * Both fingers also translate the focal point. Keeping the content point that
+ * was under `startFocal` at the start of the pinch under the *current* `focal`
+ * gives
+ *
+ *   translate' = focal - (scale' / startScale) * (startFocal - startTranslate)
+ *
+ * so moving both fingers right moves the photo right by the same distance at
+ * any zoom level and even while the pinch scale is still changing. (Using the
+ * current focal as the old anchor multiplied that travel by `1 - scale'/scale`
+ * — zero at constant zoom, and the opposite sign while zooming in.) `startFocal`
+ * defaults to `focal` for callers that model a stationary pinch focal point.
+ */
 export function pinchTarget(
   startScale: number,
   gestureScale: number,
@@ -182,17 +196,31 @@ export function pinchTarget(
   focal: Point,
   container: Size,
   content: Size,
+  startFocal?: Point,
 ): { scale: number; translate: Point } {
   "worklet";
-  const next = clampScale(startScale * gestureScale);
-  return zoomAround(
-    startScale,
-    next,
-    startTranslate,
-    focal,
-    container,
-    content,
-  );
+  const from = clampScale(startScale);
+  const to = clampScale(startScale * gestureScale);
+  if (!(from > 0)) {
+    return {
+      scale: to,
+      translate: clampTranslation({ x: 0, y: 0 }, to, container, content),
+    };
+  }
+  const origin = startFocal ?? focal;
+  const ratio = to / from;
+  const focalX = focal.x - container.width / 2;
+  const focalY = focal.y - container.height / 2;
+  const originX = origin.x - container.width / 2;
+  const originY = origin.y - container.height / 2;
+  const moved = {
+    x: focalX - ratio * (originX - startTranslate.x),
+    y: focalY - ratio * (originY - startTranslate.y),
+  };
+  return {
+    scale: to,
+    translate: clampTranslation(moved, to, container, content),
+  };
 }
 
 /**

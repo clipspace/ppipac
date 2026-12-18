@@ -3384,6 +3384,12 @@ struct AccountLoginResponse {
     /// Challenge to render when `state` is `captcha_required`.
     #[serde(skip_serializing_if = "Option::is_none")]
     captcha: Option<AccountLoginCaptcha>,
+    /// How/where the next code is delivered; only set when the bridge knows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    method: Option<String>,
+    /// Masked delivery target (e.g. `j***@gmail.com`), never a full address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    destination: Option<String>,
 }
 
 async fn account_login_start(
@@ -3515,6 +3521,14 @@ async fn run_account_login(
         state: result.state,
         detail: result.detail,
         captcha: result.captcha,
+        method: result
+            .method
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty()),
+        destination: result
+            .destination
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty()),
     }))
 }
 
@@ -10606,11 +10620,10 @@ mod tests {
                             "detail": "Instagram refused the sign-in (HTTP 404)",
                         })),
                         Some("discord") => {
-                            let needs_captcha = body
+                            let username = body
                                 .pointer("/credentials/username")
-                                .and_then(Value::as_str)
-                                == Some("captcha@example.com");
-                            if needs_captcha {
+                                .and_then(Value::as_str);
+                            if username == Some("captcha@example.com") {
                                 Json(json!({
                                     "state": "captcha_required",
                                     "detail": "Discord wants a captcha; solve it to finish signing in.",
@@ -10622,10 +10635,18 @@ mod tests {
                                         "rqtoken": "rq-token",
                                     },
                                 }))
+                            } else if username == Some("sms2fa@example.com") {
+                                Json(json!({
+                                    "state": "code_sent",
+                                    "detail": "Discord wants your 6-digit 2FA code.",
+                                    "method": "sms",
+                                    "destination": "+420 *** 789",
+                                }))
                             } else {
                                 Json(json!({
                                     "state": "code_sent",
                                     "detail": "Discord wants your 6-digit 2FA code.",
+                                    "method": "totp",
                                 }))
                             }
                         }
@@ -15073,6 +15094,8 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["state"], "code_sent", "{body}");
         assert_eq!(body["detail"], "Discord wants your 6-digit 2FA code.");
+        assert_eq!(body["method"], "totp", "{body}");
+        assert!(body.get("destination").is_none(), "{body}");
 
         // A wrong code keeps the interactive step open and stores nothing.
         let (status, body) = server
@@ -15127,6 +15150,47 @@ mod tests {
         let start = captured.start.as_ref().expect("bridge start body");
         assert_eq!(start["credentials"]["mode"], "user");
         assert_eq!(start["credentials"]["user_token"], "discord-user-token");
+    }
+
+    #[tokio::test]
+    async fn discord_login_relays_the_mfa_method_and_masked_destination() {
+        let (bridge_url, _captured) = mock_account_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_chat_url = bridge_url;
+        })
+        .await;
+        let (token, _user) = register_encrypted_unlocked(&server, "otto").await;
+
+        let (status, created) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/accounts",
+                &json!({
+                    "source": "discord",
+                    "credentials": {
+                        "mode": "user",
+                        "username": "sms2fa@example.com",
+                        "password": "hunter2",
+                    },
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let account_id = Uuid::parse_str(created["id"].as_str().expect("id")).expect("uuid");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/accounts/{account_id}/login/start"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "code_sent", "{body}");
+        assert_eq!(body["method"], "sms", "{body}");
+        assert_eq!(body["destination"], "+420 *** 789", "{body}");
     }
 
     #[tokio::test]

@@ -162,6 +162,13 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
     const startScale = useSharedValue(1);
     const startX = useSharedValue(0);
     const startY = useSharedValue(0);
+    // Where the pinch focal point was when the pinch began, and the last one
+    // seen. Two fingers moving together translate the focal point: comparing it
+    // with the start keeps the content under the fingers and moves with them.
+    const startFocalX = useSharedValue(0);
+    const startFocalY = useSharedValue(0);
+    const lastFocalX = useSharedValue(0);
+    const lastFocalY = useSharedValue(0);
     // Layout and motion settings mirrored for the UI-thread worklets, so the
     // gesture objects never have to be rebuilt when React state changes.
     const containerSV = useSharedValue<Size>({ width: 0, height: 0 });
@@ -530,6 +537,10 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
           startScale.value = scale.value;
           startX.value = translateX.value;
           startY.value = translateY.value;
+          startFocalX.value = event.focalX;
+          startFocalY.value = event.focalY;
+          lastFocalX.value = event.focalX;
+          lastFocalY.value = event.focalY;
           if (pointers) pointers.value = Math.max(event.numberOfPointers, 2);
         })
         .onUpdate((event) => {
@@ -540,6 +551,8 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
           // One finger left: RNGH can still deliver frames with a stale origin
           // and a jumping focal point. Keep the last committed transform.
           if (!pinchHasTwoPointers(event.numberOfPointers)) return;
+          lastFocalX.value = event.focalX;
+          lastFocalY.value = event.focalY;
           const target = pinchTarget(
             startScale.value,
             event.scale,
@@ -547,6 +560,7 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
             { x: event.focalX, y: event.focalY },
             containerSV.value,
             contentSV.value,
+            { x: startFocalX.value, y: startFocalY.value },
           );
           scale.value = target.scale;
           translateX.value = target.translate.x;
@@ -564,6 +578,8 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
           startScale.value = scale.value;
           startX.value = translateX.value;
           startY.value = translateY.value;
+          startFocalX.value = lastFocalX.value;
+          startFocalY.value = lastFocalY.value;
           if (pointers) pointers.value = 0;
           // Always deliver the end on JS, but one turn later: the native handler
           // must finish finalizing before a viewer navigates or unmounts it.

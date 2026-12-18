@@ -46,10 +46,11 @@ export function resolveOpenIndex(
  * Where a released drag lands: an index into `heights`, or -1 to dismiss.
  *
  * `velocityY` is positive when the finger moves down. It is projected into a
- * height so a quick flick can skip a snap, the way a finger expects. The sheet
- * only dismisses when the projected height is more than `dismissDistance`
- * below the lowest snap (or it is flung down from that lowest snap), so a drag
- * from a higher snap collapses first and closes on a second pass.
+ * height so a quick flick can skip a snap, the way a finger expects. A
+ * decisive downward fling closes the sheet from any snap; a slower drag only
+ * dismisses when the projected height is more than `dismissDistance` below the
+ * lowest snap. That keeps snapping through intermediate points while still
+ * letting a normal swipe down dismiss the tall sheet.
  */
 export function resolveSnapRelease({
   heights,
@@ -72,7 +73,9 @@ export function resolveSnapRelease({
   // A downward fling shortens the sheet, an upward fling lengthens it.
   const projected = height - velocityY * projection;
   const leaving = projected < lowest - dismissDistance;
-  const flungClosed = velocityY > dismissVelocity && height <= lowest + 1;
+  // A decisive downward swipe closes the sheet from any snap, not only the
+  // lowest one: users expect a swipe down to dismiss, not just collapse.
+  const flungClosed = velocityY > dismissVelocity;
   if (leaving || flungClosed) return -1;
 
   let best = 0;
@@ -86,4 +89,19 @@ export function resolveSnapRelease({
     }
   }
   return best;
+}
+
+/**
+ * Resists movement past a sheet edge, the way a native scroll view rubs
+ * against the end of its content. The result is always smaller than the input
+ * and stays within `dimension`, so an over-drag can never teleport the sheet.
+ */
+export function rubberBand(distance: number, dimension: number): number {
+  "worklet";
+  const sign = distance < 0 ? -1 : 1;
+  const magnitude = Math.abs(distance);
+  const limit = Math.max(1, dimension);
+  const resisted =
+    (1 - 1 / (magnitude * 0.55 / limit + 1)) * limit;
+  return sign * resisted;
 }

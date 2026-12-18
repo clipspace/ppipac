@@ -841,6 +841,30 @@ export default function AccountsScreen() {
   }
 
   /**
+   * Where the next 2FA code comes from, in the user's language. Discord only
+   * reports MFA methods (TOTP/SMS/...), not a masked target, so the generic
+   * authenticator hint is the fallback when no method is supplied.
+   */
+  const loginCodeHint =
+    login.phase === "code"
+      ? login.method === "sms"
+        ? login.destination
+          ? t("connections.login.mfaSmsTo", { destination: login.destination })
+          : t("connections.login.mfaSms")
+        : login.method === "email"
+          ? login.destination
+            ? t("connections.login.mfaEmailTo", { destination: login.destination })
+            : t("connections.login.mfaEmail")
+          : login.method === "backup"
+            ? t("connections.login.mfaBackup")
+            : login.method === "webauthn"
+              ? t("connections.login.mfaSecurityKey")
+              : loginAccount?.source === "discord"
+                ? t("connections.login.mfaApp")
+                : null
+      : null;
+
+  /**
    * The login body: the same panels the inline form used, unchanged. A login
    * that already has an account shows the code/password step; otherwise the
    * credential form (with Discord's QR link).
@@ -871,6 +895,9 @@ export default function AccountsScreen() {
             <AppText variant="meta">
               {t("connections.login.codeHint", { phone: formatPhone(loginPhone) })}
             </AppText>
+          ) : null}
+          {loginCodeHint ? (
+            <AppText variant="micro">{loginCodeHint}</AppText>
           ) : null}
 
           {panel.input ? (

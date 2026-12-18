@@ -64,6 +64,7 @@ import {
   loginErrorText,
   normalizeAccounts,
   normalizeChat,
+  normalizeLoginMethod,
   normalizeMessage,
   normalizePoll,
   normalizeSources,
@@ -304,7 +305,18 @@ function normalizeLoginResult(raw: unknown): AccountLoginResult {
     typeof record?.detail === "string" && record.detail.trim()
       ? record.detail
       : null;
-  return { state, detail, captcha: normalizeCaptchaChallenge(record?.captcha) };
+  const method = normalizeLoginMethod(record?.method ?? record?.two_factor_method);
+  const destination =
+    typeof record?.destination === "string" && record.destination.trim()
+      ? record.destination.trim().slice(0, 120)
+      : null;
+  return {
+    state,
+    detail,
+    captcha: normalizeCaptchaChallenge(record?.captcha),
+    method,
+    destination,
+  };
 }
 
 /**

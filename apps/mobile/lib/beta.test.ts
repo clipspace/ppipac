@@ -34,6 +34,7 @@ import {
   normalizeAccount,
   normalizeChat,
   normalizeCredentialFields,
+  normalizeLoginMethod,
   normalizeMessage,
   normalizePoll,
   normalizeSources,
@@ -842,6 +843,33 @@ describe("interactive login", () => {
     expect(password.phase).toBe("password");
     const done = applyLoginResult(password, { state: "connected", detail: null });
     expect(done.phase).toBe("connected");
+  });
+
+  it("keeps the 2FA method and masked destination through a rejected code", () => {
+    const sent = applyLoginResult(EMPTY_LOGIN_FLOW, {
+      state: "code_sent",
+      detail: "Discord wants your 6-digit 2FA code.",
+      method: "sms",
+      destination: "+420 *** 789",
+    });
+    expect(sent.phase).toBe("code");
+    expect(sent.method).toBe("sms");
+    expect(sent.destination).toBe("+420 *** 789");
+
+    const wrong = applyLoginResult(sent, {
+      state: "code_invalid",
+      detail: "Discord rejected that 2FA code",
+    });
+    expect(wrong.phase).toBe("code");
+    expect(wrong.method).toBe("sms");
+    expect(wrong.destination).toBe("+420 *** 789");
+
+    const done = applyLoginResult(wrong, { state: "connected", detail: null });
+    expect(done.method).toBeNull();
+    expect(done.destination).toBeNull();
+    expect(normalizeLoginMethod("SMS")).toBe("sms");
+    expect(normalizeLoginMethod("telegram")).toBeNull();
+    expect(normalizeLoginMethod(null)).toBeNull();
   });
 
   it("treats a captcha challenge as an answerable step, not a failure", () => {

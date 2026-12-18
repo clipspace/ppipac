@@ -141,6 +141,12 @@ pub struct AccountLoginResult {
     /// Present when `state == "captcha_required"`.
     #[serde(default)]
     pub captcha: Option<AccountLoginCaptcha>,
+    /// How the next code is delivered, when the network tells us.
+    #[serde(default)]
+    pub method: Option<String>,
+    /// Masked delivery target (e.g. `j***@gmail.com`), never a full address.
+    #[serde(default)]
+    pub destination: Option<String>,
 }
 
 /// `POST /accounts/{id}/login/qr` body. The bridge only mints a code for the
