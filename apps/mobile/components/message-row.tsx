@@ -108,6 +108,8 @@ interface MessageRowProps {
   /** Tapping the quoted block jumps to the message it replies to. */
   onQuotePress?: (messageId: string) => void;
   onActions: (message: BetaMessage) => void;
+  /** True only for the newest outgoing message with receipts in the thread. */
+  showSeenBy?: boolean;
   /** Tapping the ticks or the "Seen by" line opens the reader list. */
   onOpenSeenBy?: (message: BetaMessage) => void;
   /** Tapping a group sender's avatar opens that person's profile. */
@@ -294,6 +296,7 @@ export const MessageRow = memo(function MessageRow({
   pollBusy = false,
   highlighted = false,
   quoteHighlighted = false,
+  showSeenBy = false,
   onReply,
   onQuotePress,
   onActions,
@@ -506,6 +509,11 @@ export const MessageRow = memo(function MessageRow({
   const unavailableMedia = missingMedia
     ? mediaUnavailableText(message.kind, message.raw_metadata)
     : null;
+  // Must run unconditionally: a system/placeholder row below returns early, and
+  // FlashList recycles the same MessageRow instance into a normal bubble.
+  const rowStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: replyOffset.value }],
+  }));
 
   if (message.kind === "system") {
     // Old bridge builds stored encrypted add-ons as empty system rows, and
@@ -568,6 +576,9 @@ export const MessageRow = memo(function MessageRow({
   // an incoming bubble has nobody we could list. With no readers the whole
   // line disappears rather than claiming "Seen by 0".
   const seenBy = outgoing && !direct ? seenBySummary(message.reads) : null;
+  // The line itself belongs only to the latest own message with receipts;
+  // every bubble keeps its ticks, and the ticks still open the reader list.
+  const seenByLine = showSeenBy ? seenBy : null;
   const openSeenBy =
     seenBy !== null && onOpenSeenBy !== undefined
       ? () => onOpenSeenBy?.(message)
@@ -580,7 +591,7 @@ export const MessageRow = memo(function MessageRow({
       (message.media || message.poll ? messageSnippet(message) : "Message deleted"),
     message.edited_at ? "edited" : "",
     deliveryLabel(message.status),
-    seenBy ?? "",
+    seenByLine ?? "",
   ]
     .filter(Boolean)
     .join(". ");
@@ -612,8 +623,7 @@ export const MessageRow = memo(function MessageRow({
     !message.deleted &&
     message.status !== "failed" &&
     !threadLink &&
-    !ephemeral &&
-    supports(capabilities, "reactions");
+    !ephemeral;
 
   const timePlacement: TimePlacement = timePlacementFor({
     metaInline: variant["meta.inline"],
@@ -1017,12 +1027,6 @@ export const MessageRow = memo(function MessageRow({
             />
           ) : null}
 
-          {!supports(capabilities, "reactions") ? (
-            <AppText variant="micro" color={colors.muted}>
-              Reactions are not available on this server.
-            </AppText>
-          ) : null}
-
           {threadLink ? (
             <TextButton
               onPress={() => onOpenThread?.(message)}
@@ -1051,13 +1055,13 @@ export const MessageRow = memo(function MessageRow({
         </View>
         </Pressable>
 
-        {seenBy ? (
+        {seenByLine ? (
           <Pressable
             onPress={openSeenBy}
             disabled={openSeenBy === undefined}
             hitSlop={6}
             accessibilityRole={openSeenBy ? "button" : "text"}
-            accessibilityLabel={seenBy}
+            accessibilityLabel={seenByLine}
             accessibilityHint={
               openSeenBy
                 ? "Opens the list of people who read this message"
@@ -1070,7 +1074,7 @@ export const MessageRow = memo(function MessageRow({
               color={colors.mutedStrong}
               numberOfLines={1}
             >
-              {seenBy}
+              {seenByLine}
             </AppText>
           </Pressable>
         ) : null}
@@ -1181,10 +1185,6 @@ export const MessageRow = memo(function MessageRow({
       // Clear the arm latch so the next gesture can buzz again.
       armedBuzzed.value = false;
     });
-
-  const rowStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: replyOffset.value }],
-  }));
 
   return (
     <Animated.View

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { readerLabel, seenBySummary, UNKNOWN_READER } from "./seen-by";
+import {
+  latestSeenByMessageId,
+  readerLabel,
+  seenBySummary,
+  UNKNOWN_READER,
+} from "./seen-by";
 
 function reader(name: string | null, remote_id = "111@s.whatsapp.net") {
   return { name, remote_id };
@@ -59,5 +64,65 @@ describe("readerLabel", () => {
     const label = readerLabel(reader(null, "28183659290703@lid"));
     expect(label).toBe(UNKNOWN_READER);
     expect(label).not.toContain("28183659290703");
+  });
+});
+
+
+describe("latestSeenByMessageId", () => {
+  const message = (
+    id: string,
+    direction: "incoming" | "outgoing",
+    readers?: ReturnType<typeof reader>[],
+  ) => ({ id, direction, reads: readers });
+
+  it("returns null for an empty thread", () => {
+    expect(latestSeenByMessageId([])).toBeNull();
+  });
+
+  it("returns null when the chat has only incoming messages", () => {
+    expect(
+      latestSeenByMessageId([
+        message("in-2", "incoming", [reader("Ina")]),
+        message("in-1", "incoming"),
+      ]),
+    ).toBeNull();
+  });
+
+  it("picks the newest own message with receipts", () => {
+    expect(
+      latestSeenByMessageId([
+        message("out-3", "outgoing", [reader("Ina")]),
+        message("out-2", "outgoing", [reader("Ina"), reader("Adam")]),
+        message("out-1", "outgoing", [reader("Ina")]),
+      ]),
+    ).toBe("out-3");
+  });
+
+  it("skips newer own messages without readers", () => {
+    expect(
+      latestSeenByMessageId([
+        message("out-3", "outgoing", []),
+        message("out-2", "outgoing", [reader("Ina"), reader("Adam")]),
+        message("out-1", "outgoing", [reader("Ina")]),
+      ]),
+    ).toBe("out-2");
+  });
+
+  it("still picks an earlier own message when the last message is incoming", () => {
+    expect(
+      latestSeenByMessageId([
+        message("in-3", "incoming"),
+        message("out-2", "outgoing", [reader("Ina")]),
+        message("in-1", "incoming"),
+      ]),
+    ).toBe("out-2");
+  });
+
+  it("never shows receipts in a direct chat", () => {
+    expect(
+      latestSeenByMessageId([message("out-1", "outgoing", [reader("Ina")])], {
+        direct: true,
+      }),
+    ).toBeNull();
   });
 });

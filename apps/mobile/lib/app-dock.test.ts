@@ -217,7 +217,7 @@ describe("splitAlpha", () => {
 describe("dockUnreadCount", () => {
   const nowMs = Date.parse("2026-06-01T12:00:00.000Z");
 
-  it("sums the positive unread counters", () => {
+  it("counts chats with a positive unread counter", () => {
     expect(
       dockUnreadCount(
         [
@@ -227,7 +227,7 @@ describe("dockUnreadCount", () => {
         ],
         { nowMs },
       ),
-    ).toBe(5);
+    ).toBe(2);
   });
 
   it("skips archived chats", () => {
@@ -240,7 +240,7 @@ describe("dockUnreadCount", () => {
         ],
         { nowMs },
       ),
-    ).toBe(5);
+    ).toBe(2);
   });
 
   it("skips muted chats even while they have unread messages", () => {
@@ -253,7 +253,7 @@ describe("dockUnreadCount", () => {
         ],
         { nowMs },
       ),
-    ).toBe(5);
+    ).toBe(2);
   });
 
   it("skips a running snooze and counts the chat once it runs out", () => {
@@ -261,17 +261,17 @@ describe("dockUnreadCount", () => {
       { chat: { unread_count: 4, snoozed_until: "2026-06-01T13:00:00.000Z" } },
       { chat: { unread_count: 2, snoozed_until: "2026-06-01T11:00:00.000Z" } },
     ];
-    expect(dockUnreadCount(rows, { nowMs })).toBe(2);
+    expect(dockUnreadCount(rows, { nowMs })).toBe(1);
     expect(
       dockUnreadCount(rows, { nowMs: Date.parse("2026-06-01T14:00:00.000Z") }),
-    ).toBe(6);
+    ).toBe(2);
   });
 
   it("hides the badge while Messages is the active item", () => {
     const rows = [{ chat: { unread_count: 3 } }];
     expect(dockUnreadCount(rows, { nowMs, activeItem: "messages" })).toBe(0);
-    expect(dockUnreadCount(rows, { nowMs, activeItem: "settings" })).toBe(3);
-    expect(dockUnreadCount(rows, { nowMs, activeItem: null })).toBe(3);
+    expect(dockUnreadCount(rows, { nowMs, activeItem: "settings" })).toBe(1);
+    expect(dockUnreadCount(rows, { nowMs, activeItem: null })).toBe(1);
   });
 
   it("treats a missing counter or a missing cache as zero", () => {

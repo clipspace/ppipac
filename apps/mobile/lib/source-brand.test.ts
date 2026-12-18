@@ -1,0 +1,29 @@
+import { describe, expect, it } from "vitest";
+
+import { sourceBrandName, sourceMonogram } from "./source-brand";
+
+describe("source brand icons", () => {
+  it("gives Instagram its real brand mark instead of the IG monogram", () => {
+    expect(sourceBrandName("instagram")).toBe("instagram");
+    expect(sourceMonogram("instagram")).toBe("IG");
+  });
+
+  it("maps every network source to a real mark", () => {
+    for (const source of [
+      "whatsapp",
+      "telegram",
+      "discord",
+      "slack",
+      "matrix",
+      "instagram",
+      "facebook",
+    ] as const) {
+      expect(sourceBrandName(source)).toBe(source);
+    }
+  });
+
+  it("keeps local rooms as the ppipac monogram", () => {
+    expect(sourceBrandName("local")).toBeNull();
+    expect(sourceMonogram("local")).toBe("PP");
+  });
+});

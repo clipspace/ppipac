@@ -152,7 +152,7 @@ export function PollCard({
               accessibilityRole={poll.multiple ? "checkbox" : "radio"}
               accessibilityState={{ checked, disabled: !acceptingVotes || submitting }}
               accessibilityLabel={`${option.text}. ${
-                tally.known ? `${count} ${count === 1 ? "vote" : "votes"}` : "votes hidden"
+                tally.known ? `${count} ${count === 1 ? "vote" : "votes"}` : "no votes seen on this device"
               }.${
                 checked
                   ? acceptingVotes
@@ -240,7 +240,7 @@ export function PollCard({
       <View style={styles.footer}>
         <AppText variant="micro" color={colors.muted}>
           {pollFooter(poll, tally)}
-          {poll.anonymous && tally.known ? " · Votes are hidden" : ""}
+          {poll.anonymous && tally.known ? " · voter names hidden" : ""}
         </AppText>
         {submitting ? (
           <AppText variant="micro" color={colors.muted}>

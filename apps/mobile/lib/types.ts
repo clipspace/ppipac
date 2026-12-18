@@ -152,7 +152,7 @@ export interface Poll {
    * gone). Absent or false means the totals are complete.
    *
    * With every count at zero this flag means the tally is *unknown*, not "no
-   * votes": render a dash / "Votes hidden" rather than a number.
+   * votes": render a dash / "No votes seen on this device" rather than a number.
    */
   counts_partial?: boolean;
   votes: PollVote[];

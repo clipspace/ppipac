@@ -13,11 +13,13 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
@@ -68,8 +70,9 @@ private const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
 private const val ACTION_REPLY = "ppipac-reply"
 private const val ACTION_MARK_READ = "ppipac-mark-read"
 private const val ACTION_MUTE = "ppipac-mute"
-/** Vector drawable bundled by `plugins/with-message-notifications.js`. */
+/** Vector drawables bundled by `plugins/with-message-notifications.js`. */
 private const val OPEN_ICON = "ic_notification_open"
+private const val INSTAGRAM_ICON = "ic_notification_instagram"
 
 private const val ACTION_MARK_ALL_READ = "ppipac-mark-all-read"
 
@@ -131,6 +134,45 @@ private data class Thread(
   val isGroup: Boolean,
   val unread: Int,
 )
+
+/**
+ * The conversation icon URL. A group keeps its own photo; a direct chat
+ * prefers the sender, whose photo is the chat, and falls back to the chat
+ * photo when the payload has no separate sender photo.
+ */
+internal fun conversationAvatarUrl(
+  isGroup: Boolean,
+  chatAvatar: String?,
+  senderAvatar: String?,
+): String? {
+  val chat = chatAvatar?.trim().orEmpty()
+  if (isGroup) return chat.ifEmpty { null }
+  return senderAvatar?.trim().orEmpty().ifEmpty { chat }.ifEmpty { null }
+}
+
+/**
+ * The face on one MessagingStyle sender row, shared by 1:1 and group banners.
+ *
+ * A group row uses only that sender's own face (never the group icon). A 1:1
+ * row is the contact itself, so when the payload has no separate sender photo
+ * (a ppipac-to-ppipac room, or a non-WhatsApp network whose avatar route is
+ * WhatsApp-only) the chat photo gives the row the same face instead of an
+ * empty slot.
+ */
+internal fun senderRowAvatar(
+  isGroup: Boolean,
+  senderAvatar: String?,
+  chatAvatar: String?,
+): String {
+  val sender = senderAvatar?.trim().orEmpty()
+  if (sender.isNotEmpty()) return sender
+  if (isGroup) return ""
+  return chatAvatar?.trim().orEmpty()
+}
+
+/** The sender name printed above one message row. */
+internal fun senderRowName(senderName: String?, conversationTitle: String): String =
+  senderName?.trim().orEmpty().ifEmpty { conversationTitle }
 
 /**
  * Builds message banners in the shade.
@@ -195,22 +237,24 @@ class MessageNotificationService : FirebaseMessagingService() {
 
     // A group's conversation icon is the group's own photo, never one
     // member's face; a 1:1 prefers the sender, whose photo is the chat.
-    val conversationUrl = if (isGroup) chatAvatar else senderAvatar ?: chatAvatar
+    val conversationUrl = conversationAvatarUrl(isGroup, chatAvatar, senderAvatar)
     val photo = face(conversationUrl)
       ?: if (isGroup) groupGlyph() else null
-    val conversationIcon = photo?.let { conversationAvatar(it, source) }
+    val conversationIcon = photo?.let { conversationAvatar(this, it, source) }
     val picture = data["picture"]?.let(::fetchBitmap)
 
     val expo = expoNotification(message, chatId)
     val conversationTitle = title.ifEmpty { senderName.ifEmpty { "ppipac" } }
+    val rowName = senderRowName(senderName, conversationTitle)
+    val rowAvatar = senderRowAvatar(isGroup, senderAvatar, chatAvatar)
     val thread = chatId?.let {
       appendThreadLine(
         this,
         it,
         conversationTitle,
-        senderName.ifEmpty { conversationTitle },
+        rowName,
         senderId,
-        senderAvatar.orEmpty(),
+        rowAvatar,
         text,
         timestamp,
         isGroup,
@@ -239,25 +283,34 @@ class MessageNotificationService : FirebaseMessagingService() {
       // the dynamic shortcut with the same id; without it Samsung shows the
       // app icon next to "ppipac" instead of the group/chat photo.
       if (photo != null) {
-        val shortcutIcon = IconCompat.createWithAdaptiveBitmap(shortcutBitmap(photo, source))
+        val shortcutIcon = IconCompat.createWithAdaptiveBitmap(shortcutBitmap(this, photo, source))
         publishConversationShortcut(this, chatId, conversationTitle, shortcutIcon)
       }
       builder.setShortcutId(chatId)
     }
 
     if (thread != null) {
+      // One shared shape for 1:1 and groups, like Beeper's group card: the
+      // conversation title above one sender row per message (face, bold name,
+      // text). AndroidX leaves isGroupConversation null -> false on modern
+      // targets, which makes MIUI render the compact 1:1 layout (no sender
+      // row); forcing true matches Beeper's android.isGroupConversation=true
+      // so direct chats get the same rows as groups.
       val style = NotificationCompat.MessagingStyle(
         Person.Builder().setName("You").setKey("me").build(),
-      ).setConversationTitle(conversationTitle)
+      )
+        .setConversationTitle(conversationTitle)
+        .setGroupConversation(true)
       if (thread.unread > 0) builder.setNumber(thread.unread)
       for (line in thread.lines) {
         val person = Person.Builder()
           .setName(line.sender)
           .setKey(line.senderId.ifEmpty { line.sender })
           .apply {
-            // Group rows show each sender's own circular face, like Beeper;
-            // the conversation icon is still the group photo.
-            val icon = face(line.avatar)
+            // Every sender row (1:1 or group) shows a circular face. Old
+            // stored 1:1 lines may predate the avatar fallback, so resolve it
+            // again against the current conversation photo.
+            val icon = face(senderRowAvatar(thread.isGroup, line.avatar, chatAvatar))
             if (icon != null) setIcon(IconCompat.createWithBitmap(circleBitmap(icon)))
           }
           .build()
@@ -501,7 +554,7 @@ private fun circleBitmap(src: Bitmap, size: Int = 160): Bitmap {
 }
 
 /** The conversation's large icon: rectangular crop masked into a circle. */
-private fun conversationAvatar(src: Bitmap, source: String): Bitmap {
+private fun conversationAvatar(context: Context, src: Bitmap, source: String): Bitmap {
   val size = 256
   val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
   val canvas = Canvas(out)
@@ -510,7 +563,7 @@ private fun conversationAvatar(src: Bitmap, source: String): Bitmap {
   canvas.save()
   canvas.clipPath(clip)
   drawCenterCrop(canvas, src, 0f, 0f, size.toFloat())
-  drawSourceBadge(canvas, radius + radius * 0.472f, radius + radius * 0.472f, radius * 0.306f, source)
+  drawSourceBadge(context, canvas, radius + radius * 0.472f, radius + radius * 0.472f, radius * 0.306f, source)
   canvas.restore()
   return out
 }
@@ -520,7 +573,7 @@ private fun conversationAvatar(src: Bitmap, source: String): Bitmap {
  * masked viewport is the middle 72 of the 108dp canvas, so the source badge
  * sits in the bottom-right of that circle.
  */
-private fun shortcutBitmap(src: Bitmap, source: String): Bitmap {
+private fun shortcutBitmap(context: Context, src: Bitmap, source: String): Bitmap {
   val size = 432
   val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
   val canvas = Canvas(out)
@@ -528,6 +581,7 @@ private fun shortcutBitmap(src: Bitmap, source: String): Bitmap {
   val visibleRadius = size / 3f
   val center = size / 2f
   drawSourceBadge(
+    context,
     canvas,
     center + visibleRadius * 0.472f,
     center + visibleRadius * 0.472f,
@@ -538,24 +592,84 @@ private fun shortcutBitmap(src: Bitmap, source: String): Bitmap {
 }
 
 /** Small source badge (WhatsApp green glyph, ...) on the avatar's corner. */
-private fun drawSourceBadge(canvas: Canvas, cx: Float, cy: Float, radius: Float, source: String) {
+private fun drawSourceBadge(
+  context: Context,
+  canvas: Canvas,
+  cx: Float,
+  cy: Float,
+  radius: Float,
+  source: String,
+) {
   val color = sourceBadgeColor(source) ?: return
   val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
   paint.color = Color.WHITE
   canvas.drawCircle(cx, cy, radius, paint)
   val inner = radius * 0.86f
-  paint.color = color
-  canvas.drawCircle(cx, cy, inner, paint)
-  if (source == "whatsapp") {
-    drawPhoneGlyph(canvas, cx, cy, inner)
+  if (source == "instagram") {
+    paint.shader = LinearGradient(
+      cx - inner,
+      cy + inner,
+      cx + inner,
+      cy - inner,
+      intArrayOf(
+        0xFFFEDA75.toInt(),
+        0xFFFA7E1E.toInt(),
+        0xFFD62976.toInt(),
+        0xFF962FBF.toInt(),
+        0xFF4F5BD5.toInt(),
+      ),
+      null,
+      Shader.TileMode.CLAMP,
+    )
   } else {
-    val label = source.take(1).uppercase()
-    paint.color = Color.WHITE
-    paint.textSize = inner * 1.12f
-    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    paint.textAlign = Paint.Align.CENTER
-    val baseline = cy - (paint.descent() + paint.ascent()) / 2f
-    canvas.drawText(label, cx, baseline, paint)
+    paint.color = color
+  }
+  canvas.drawCircle(cx, cy, inner, paint)
+  paint.shader = null
+  when {
+    source == "whatsapp" -> drawPhoneGlyph(canvas, cx, cy, inner)
+    source == "instagram" && drawInstagramGlyph(context, canvas, cx, cy, inner) -> Unit
+    else -> {
+      val label = source.take(1).uppercase()
+      paint.color = Color.WHITE
+      paint.textSize = inner * 1.12f
+      paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+      paint.textAlign = Paint.Align.CENTER
+      val baseline = cy - (paint.descent() + paint.ascent()) / 2f
+      canvas.drawText(label, cx, baseline, paint)
+    }
+  }
+}
+
+/** The Instagram camera mark as a white vector drawable on the gradient dot. */
+private fun drawInstagramGlyph(
+  context: Context,
+  canvas: Canvas,
+  cx: Float,
+  cy: Float,
+  radius: Float,
+): Boolean {
+  val resource = context.resources.getIdentifier(
+    INSTAGRAM_ICON,
+    "drawable",
+    context.packageName,
+  )
+  if (resource == 0) return false
+  return try {
+    val drawable = context.getDrawable(resource)?.mutate() ?: return false
+    val half = radius * 0.67f
+    drawable.setBounds(
+      (cx - half).toInt(),
+      (cy - half).toInt(),
+      (cx + half).toInt(),
+      (cy + half).toInt(),
+    )
+    drawable.setTint(Color.WHITE)
+    drawable.draw(canvas)
+    true
+  } catch (error: Throwable) {
+    Log.w(TAG, "could not draw the Instagram badge", error)
+    false
   }
 }
 
@@ -778,8 +892,8 @@ private fun appendThreadLine(
 ): Thread {
   synchronized(STORE_LOCK) {
     val existing = readThreads(context)[chatId]
-    // Group rows keep each sender's photo too: the expanded notification
-    // shows one face per message, like Beeper.
+    // Every message row keeps its sender's photo: the expanded notification
+    // shows one face per message for 1:1 chats and groups alike, like Beeper.
     val previous = existing?.lines ?: emptyList()
     val lines = (previous + ThreadLine(at, sender, senderId, avatar, text))
       .takeLast(MAX_HISTORY)

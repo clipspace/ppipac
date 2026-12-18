@@ -84,7 +84,7 @@ describe("poll copy", () => {
     const unknown = poll({ native: true, counts_partial: true });
     const hidden = pollTally(unknown);
     expect(hidden.known).toBe(false);
-    expect(pollFooter(unknown, hidden)).toBe("Votes hidden");
+    expect(pollFooter(unknown, hidden)).toBe("No votes seen on this device");
     expect(pollCountLabel(0, hidden)).toBe("–");
     expect(pollFooter(unknown, hidden)).not.toContain("0");
 
@@ -120,6 +120,19 @@ describe("poll copy", () => {
     expect(pollTally(empty).known).toBe(true);
     expect(pollFooter(empty, pollTally(empty))).toBe("0 votes");
     expect(pollCountLabel(0, pollTally(empty))).toBe("0");
+  });
+
+  it("never calls an unknown tally hidden, whether or not voter names are hidden", () => {
+    for (const anonymous of [false, true]) {
+      const unknown = poll({ native: true, counts_partial: true, anonymous });
+      const tally = pollTally(unknown);
+      expect(pollFooter(unknown, tally)).toBe("No votes seen on this device");
+      expect(pollFooter(unknown, tally)).not.toMatch(/hidden/i);
+      // The anonymity flag stays a separate fact on the prompt line.
+      expect(pollPrompt(unknown)).toBe(
+        anonymous ? "Select one option · anonymous" : "Select one option",
+      );
+    }
   });
 
   it("treats a local zero as a real count", () => {
@@ -175,7 +188,7 @@ describe("poll copy", () => {
     });
     const tally = pollTally(blind);
     expect(tally.known).toBe(false);
-    expect(pollFooter(blind, tally)).toBe("Votes hidden");
+    expect(pollFooter(blind, tally)).toBe("No votes seen on this device");
     expect(pollCountLabel(tally.counts[0]?.count ?? 0, tally)).toBe("–");
   });
 

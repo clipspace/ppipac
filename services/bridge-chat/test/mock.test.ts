@@ -346,6 +346,7 @@ describe.each(SOURCES)("mock %s adapter through the full HTTP surface", (source)
       ["react", { remote_id: `mock-${source}-chat`, message_remote_id: messageId, emoji: "👍" }],
       ["typing", { remote_id: `mock-${source}-chat`, is_typing: true }],
       ["read", { remote_id: `mock-${source}-chat`, message_remote_ids: [messageId] }],
+      ["leave", { remote_id: `mock-${source}-chat` }],
     ];
     for (const [route, payload] of routes) {
       const response = await app.inject({

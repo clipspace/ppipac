@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ActivityIndicator,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -39,10 +40,20 @@ import { api, describeError } from "@/lib/api";
 import { openAssistantChat } from "@/lib/assistant";
 import { normalizeChat } from "@/lib/beta";
 import { useChatPrefs, useDrafts } from "@/lib/local-prefs";
+import { applyChatLeft, canLeaveGroup, planLeaveGroup } from "@/lib/leave-group";
 import { applyReadChats, planMarkAllRead } from "@/lib/mark-all-read";
-import { compareChatRows, normalizeChatRows } from "@/lib/message-cache";
+import {
+  compareChatRows,
+  normalizeChatRows,
+  upsertChatRow,
+} from "@/lib/message-cache";
 import { offlineCopy, offlineEmptyCopy } from "@/lib/offline";
-import { queryClient, queryKeys, useCachedData } from "@/lib/query";
+import {
+  queryClient,
+  queryKeys,
+  scheduleQueryCacheSave,
+  useCachedData,
+} from "@/lib/query";
 import { useRealtime } from "@/lib/realtime";
 import { updateChat } from "@/lib/sync";
 import { useAccounts, useSources } from "@/lib/use-beta";
@@ -139,6 +150,7 @@ export default function ChatListScreen() {
   const [actionRow, setActionRow] = useState<ChatRow | null>(null);
   const [snoozeRow, setSnoozeRow] = useState<ChatRow | null>(null);
   const [snoozeBusy, setSnoozeBusy] = useState(false);
+  const [leaveBusy, setLeaveBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [addAppsOpen, setAddAppsOpen] = useState(false);
   const [directOpen, setDirectOpen] = useState(false);
@@ -226,8 +238,10 @@ export default function ChatListScreen() {
       () =>
         (rows ?? []).reduce(
           (sum, row) =>
-            !row.chat.muted && !isSnoozed(row.chat, nowMs)
-              ? sum + row.chat.unread_count
+            !row.chat.muted &&
+            !isSnoozed(row.chat, nowMs) &&
+            row.chat.unread_count > 0
+              ? sum + 1
               : sum,
           0,
         ),
@@ -429,6 +443,47 @@ export default function ChatListScreen() {
       setSnoozeBusy(false);
     }
   }, []);
+
+  /**
+   * Leave a group: remove the row optimistically, ask the server (which asks
+   * the bridge first), and put the row back with the bridge's reason if the
+   * network refuses.
+   */
+  const leaveGroup = useCallback(async (row: ChatRow) => {
+    const id = row.chat.id;
+    setLeaveBusy(true);
+    setActionError(null);
+    queryClient.setQueryData<ChatRow[]>(queryKeys.chats, (current) =>
+      applyChatLeft(current ?? [], id),
+    );
+    scheduleQueryCacheSave();
+    try {
+      await api.leaveGroup(id);
+      queryClient.removeQueries({ queryKey: queryKeys.messages(id) });
+      queryClient.removeQueries({ queryKey: queryKeys.chat(id) });
+      setActionRow(null);
+    } catch (cause) {
+      queryClient.setQueryData<ChatRow[]>(queryKeys.chats, (current) =>
+        upsertChatRow(current ?? [], row.chat, row.last_message ?? null),
+      );
+      scheduleQueryCacheSave();
+      setActionError(describeError(cause));
+      setActionRow(row);
+    } finally {
+      setLeaveBusy(false);
+    }
+  }, []);
+
+  const confirmLeave = useCallback(
+    (row: ChatRow) => {
+      dialog.show(
+        planLeaveGroup(row.chat, () => {
+          void leaveGroup(row);
+        }),
+      );
+    },
+    [dialog, leaveGroup],
+  );
 
   /**
    * Clear unread counters everywhere. The server sends no read receipt to any
@@ -981,6 +1036,33 @@ export default function ChatListScreen() {
               <Icon name="bell" size={18} color={colors.ink} />
               <AppText variant="body">Reminders</AppText>
             </Pressable>
+            {canLeaveGroup(actionRow.chat) ? (
+              <>
+                <Rule />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={leaveBusy ? "Leaving group" : "Leave group"}
+                  accessibilityState={{ disabled: leaveBusy, busy: leaveBusy }}
+                  disabled={leaveBusy}
+                  onPress={() => {
+                    if (!leaveBusy) confirmLeave(actionRow);
+                  }}
+                  style={({ pressed }) => [
+                    styles.actionRow,
+                    pressed && !leaveBusy ? { opacity: 0.7 } : null,
+                  ]}
+                >
+                  {leaveBusy ? (
+                    <ActivityIndicator size="small" color={colors.danger} />
+                  ) : (
+                    <Icon name="logout" size={18} color={colors.danger} />
+                  )}
+                  <AppText variant="body" color={colors.danger}>
+                    {leaveBusy ? "Leaving…" : "Leave group"}
+                  </AppText>
+                </Pressable>
+              </>
+            ) : null}
             <Rule />
           </>
         ) : null}

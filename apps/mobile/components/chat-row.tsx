@@ -6,7 +6,8 @@ import Animated, {
 } from "react-native-reanimated";
 import Svg, { Path } from "react-native-svg";
 
-import type { ChatRow, ChatSource } from "@/lib/types";
+import type { ChatRow } from "@/lib/types";
+import { sourceBrandName, sourceMonogram } from "@/lib/source-brand";
 import { previewSemantics } from "@/lib/chat-preview";
 import { chatPreview, formatRelativeTime, truncate } from "@/lib/format";
 import { senderLabel, UNKNOWN_MEMBER } from "@/lib/sender-label";
@@ -14,6 +15,7 @@ import { formatDueTime, isSnoozed } from "@/lib/scheduling";
 import { appearanceMode, chromeTokens, colors, fonts, radius, scheme, variant } from "@/lib/theme";
 import { modeChromeOverrides, rowFrame, showsSourceBadge, tickInk, WHATSAPP_GREEN } from "@/lib/variant-style";
 import { AppText } from "./ui/app-text";
+import { BrandMark } from "./brand-icons";
 import { ChatAvatar } from "./chat-avatar";
 import { Icon } from "./ui/icons";
 import { PressableScale } from "./ui/pressable-scale";
@@ -37,21 +39,6 @@ interface ChatRowItemProps {
   entrance?: SharedValue<number>;
   entranceIndex?: number;
 }
-
-/**
- * Two letters stand in for a network logo where no brand mark ships. WhatsApp
- * is the one source with a real mark in the app; the rest stay monograms.
- */
-const SOURCE_TAG: Record<ChatSource, string> = {
-  whatsapp: "WA",
-  telegram: "TG",
-  discord: "DC",
-  slack: "SL",
-  matrix: "MX",
-  instagram: "IG",
-  facebook: "FB",
-  local: "PP",
-};
 
 /** The WhatsApp mark reads better than a "WA" monogram at badge size. */
 const WHATSAPP_GLYPH =
@@ -77,9 +64,8 @@ export const ChatRowItem = memo(function ChatRowItem({
   const unread = !muted && chat.unread_count > 0;
   const whatsapp = appearanceMode.id === "whatsapp";
   const unreadPlacement = variant["row.unreadPlacement"];
-  const badgeOnPreview = unread && unreadPlacement === "preview";
-  const badgeUnderTime = unread && unreadPlacement === "under-time";
-  const unreadDot = unread && unreadPlacement === "dot";
+  const dotUnderTime = unread && unreadPlacement === "under-time";
+  const unreadDot = unread && !dotUnderTime;
   const entranceEnabled = Boolean(entrance) && variant["row.entrance"];
   const entranceStyle = useAnimatedStyle(() => {
     if (!entrance || !entranceEnabled) return {};
@@ -154,7 +140,7 @@ export const ChatRowItem = memo(function ChatRowItem({
                 draft ? ` ${preview}.` : ""
               }${time ? ` ${time}.` : ""}${starred ? " Starred." : ""}`
             : `${chat.title}.${context ? ` ${context}.` : ""} ${preview}.${time ? ` ${time}.` : ""}${
-                unread ? ` ${chat.unread_count} unread.` : ""
+                unread ? " Unread." : ""
               }${starred ? " Starred." : ""}`
         }
         accessibilityHint={onLongPress ? "Opens this conversation. Long press for actions." : "Opens this conversation"}
@@ -186,9 +172,11 @@ export const ChatRowItem = memo(function ChatRowItem({
                 <Svg width={12} height={12} viewBox="0 0 24 24">
                   <Path d={WHATSAPP_GLYPH} fill="#FFFFFF" />
                 </Svg>
+              ) : sourceBrandName(chat.source) ? (
+                <BrandMark name={sourceBrandName(chat.source)!} size={12} />
               ) : (
                 <AppText style={styles.sourceTagText}>
-                  {SOURCE_TAG[chat.source]}
+                  {sourceMonogram(chat.source)}
                 </AppText>
               )}
             </View>
@@ -207,7 +195,7 @@ export const ChatRowItem = memo(function ChatRowItem({
             {pinned ? <Icon name="pin" size={12} color={colors.muted} /> : null}
             {snoozed ? <Icon name="clock" size={12} color={colors.accent} /> : null}
             {starred ? <Icon name="star" size={12} color={colors.accent} /> : null}
-            {time || badgeUnderTime ? (
+            {time || dotUnderTime ? (
               <View style={styles.topTrailing}>
                 {time ? (
                   <AppText
@@ -223,24 +211,23 @@ export const ChatRowItem = memo(function ChatRowItem({
                     {time}
                   </AppText>
                 ) : null}
-                {badgeUnderTime ? (
+                {dotUnderTime ? (
                   <View
                     style={[
-                      styles.unread,
+                      styles.unreadDot,
                       styles.unreadUnderTime,
                       {
                         top:
                           (time ? frame.timeLineHeight : frame.nameLineHeight) +
                           2,
+                        width: dotSize,
+                        height: dotSize,
+                        borderRadius: dotSize / 2,
                       },
                     ]}
                     accessibilityElementsHidden
                     importantForAccessibility="no"
-                  >
-                    <AppText style={styles.unreadText}>
-                      {chat.unread_count > 99 ? "99+" : chat.unread_count}
-                    </AppText>
-                  </View>
+                  />
                 ) : null}
               </View>
             ) : null}
@@ -249,7 +236,7 @@ export const ChatRowItem = memo(function ChatRowItem({
           <View
             style={[
               styles.bottom,
-              badgeUnderTime ? styles.bottomUnderTime : null,
+              dotUnderTime ? styles.bottomUnderTime : null,
             ]}
           >
             {/* WhatsApp order: tick, prefix, glyph, text. Other modes keep
@@ -309,25 +296,14 @@ export const ChatRowItem = memo(function ChatRowItem({
                 style={[
                   styles.unreadDot,
                   {
-                    width: frame.badge,
-                    height: frame.badge,
-                    borderRadius: frame.badge / 2,
+                    width: dotSize,
+                    height: dotSize,
+                    borderRadius: dotSize / 2,
                   },
                 ]}
                 accessibilityElementsHidden
                 importantForAccessibility="no"
               />
-            ) : null}
-            {badgeOnPreview ? (
-              <View
-                style={styles.unread}
-                accessibilityElementsHidden
-                importantForAccessibility="no"
-              >
-                <AppText style={styles.unreadText}>
-                  {chat.unread_count > 99 ? "99+" : chat.unread_count}
-                </AppText>
-              </View>
             ) : null}
           </View>
         </View>
@@ -337,10 +313,11 @@ export const ChatRowItem = memo(function ChatRowItem({
 });
 
 const frame = rowFrame(variant);
+/** Unread marker size: a clear dot that never grows into a badge. */
+const dotSize = Math.min(frame.badge, 10);
 /** Mode chrome on top of the measured tokens; empty for every other mode. */
 const chrome = modeChromeOverrides(appearanceMode.id, scheme);
 const badgeColor = chrome.unreadBadge ?? chromeTokens.unreadBadge;
-const badgeInk = chrome.unreadBadgeInk ?? chromeTokens.unreadBadgeText;
 
 const styles = StyleSheet.create({
   rowWrap: { alignSelf: "stretch" },
@@ -406,8 +383,8 @@ const styles = StyleSheet.create({
   /** WhatsApp paints the time with the brand green while the row is unread. */
   timeUnread: { color: badgeColor },
   bottom: { flexDirection: "row", alignItems: "center", gap: 6 },
-  /** Room for the under-time badge overhanging from the row above. */
-  bottomUnderTime: { paddingRight: frame.badge + 12 },
+  /** Room for the under-time dot overhanging from the row above. */
+  bottomUnderTime: { paddingRight: dotSize + 12 },
   preview: {
     flex: 1,
     minWidth: 0,
@@ -428,19 +405,4 @@ const styles = StyleSheet.create({
   label: { flexShrink: 0, fontSize: 10.5, lineHeight: 14 },
   unreadDot: { backgroundColor: badgeColor, flexShrink: 0 },
   unreadUnderTime: { position: "absolute", right: 0 },
-  unread: {
-    minWidth: frame.badge,
-    height: frame.badge,
-    paddingHorizontal: 6,
-    backgroundColor: badgeColor,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: frame.badge / 2,
-  },
-  unreadText: {
-    fontFamily: fonts.uiSemibold,
-    fontSize: 11,
-    lineHeight: 15,
-    color: badgeInk,
-  },
 });

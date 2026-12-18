@@ -88,7 +88,7 @@ export function pollCountLabel(count: number, tally: PollTally): string {
   return tally.known ? String(count) : "–";
 }
 
-/** `7 votes`, the hidden tally, plus the closed/expiry state. */
+/** `7 votes`, the unknown tally, plus the closed/expiry state. */
 export function pollFooter(
   poll: Poll,
   tally: PollTally,
@@ -98,7 +98,7 @@ export function pollFooter(
     ? `${tally.total} ${tally.total === 1 ? "vote" : "votes"}${
         tally.partial ? " · partial" : ""
       }`
-    : "Votes hidden";
+    : "No votes seen on this device";
   const expiry = poll.closed || poll.expires_at ? pollExpiryLabel(poll, now) : "";
   return expiry ? `${votes} · ${expiry}` : votes;
 }

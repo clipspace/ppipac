@@ -978,7 +978,28 @@ class BaileysSession implements WhatsAppSession {
   }
 
   async leaveGroup(request: GroupLeaveRequest): Promise<void> {
-    await this.requireSocket().groupLeave(request.group_id);
+    const jid = request.group_id.trim();
+    if (!isGroupJid(jid)) {
+      throw new BadRequestError("This chat is not a WhatsApp group.");
+    }
+    try {
+      await this.requireSocket().groupLeave(jid);
+    } catch (error) {
+      const detail = groupLeaveErrorText(error).toLowerCase();
+      if (
+        /not[-\s]?(a[-\s])?(participant|member)|not[-\s]?authorized|forbidden|403/.test(
+          detail,
+        )
+      ) {
+        throw new BadRequestError(
+          "You are not a participant in this group.",
+        );
+      }
+      if (/not[-\s]?(a[-\s])?group|item[-\s]?not[-\s]?found|404/.test(detail)) {
+        throw new BadRequestError("This chat is not a WhatsApp group.");
+      }
+      throw new BadRequestError("WhatsApp refused to leave the group.");
+    }
   }
 
   /** Fetch metadata and shape it like the group events the server stores. */
@@ -3779,6 +3800,31 @@ function isDeviceRemoved(error: unknown): boolean {
 /** Status code of an IQ/Boom failure, e.g. 400 or 429 from pairing. */
 function errorStatusCode(error: unknown): number | undefined {
   return disconnectStatusCode(error);
+}
+
+/** Text from a Baileys/Boom error, for mapping honest group-leave failures. */
+function groupLeaveErrorText(error: unknown): string {
+  const parts: string[] = [];
+  if (error instanceof Error && error.message !== "") parts.push(error.message);
+  if (isRecord(error)) {
+    if (typeof error["message"] === "string") parts.push(error["message"]);
+    const output = isRecord(error["output"]) ? error["output"] : null;
+    if (output !== null) {
+      if (typeof output["statusCode"] === "number") {
+        parts.push(String(output["statusCode"]));
+      }
+      for (const key of ["payload", "data"]) {
+        const nested = isRecord(output[key]) ? output[key] : null;
+        if (nested === null) continue;
+        if (typeof nested["message"] === "string") parts.push(nested["message"]);
+        const attrs = isRecord(nested["attrs"]) ? nested["attrs"] : null;
+        if (attrs !== null && typeof attrs["error"] === "string") {
+          parts.push(attrs["error"]);
+        }
+      }
+    }
+  }
+  return parts.join(" ");
 }
 
 /**

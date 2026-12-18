@@ -7,6 +7,7 @@ import {
 import type {
   DeleteRequest,
   EditRequest,
+  LeaveRequest,
   MetaSource,
   PollCloseRequest,
   PollInput,
@@ -271,6 +272,13 @@ export function parseDeleteRequest(body: unknown): DeleteRequest {
     remote_id: requireString(record, "remote_id", 256),
     message_remote_id: requireString(record, "message_remote_id", 256),
     for_everyone: requireBoolean(record, "for_everyone"),
+  };
+}
+
+export function parseLeaveRequest(body: unknown): LeaveRequest {
+  const record = requireRecord(body);
+  return {
+    remote_id: requireString(record, "remote_id", 256),
   };
 }
 

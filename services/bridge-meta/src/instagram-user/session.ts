@@ -1,8 +1,12 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
+import { randomUUID } from "node:crypto";
+
 import {
+  IgActionSpamError,
   IgCheckpointError,
   IgLoginRequiredError,
   IgLoginTwoFactorRequiredError,
+  IgResponseError,
 } from "instagram-private-api";
 
 import type { MetaConfig } from "../config.js";
@@ -30,6 +34,7 @@ import type {
   ChatKind,
   DeleteRequest,
   EditRequest,
+  LeaveRequest,
   MediaKind,
   MetaCredentials,
   MetaSource,
@@ -53,6 +58,48 @@ import {
 import { webSessionAuthorization } from "./web-session.js";
 
 type Json = Record<string, unknown>;
+
+interface InstagramReactionFields {
+  /**
+   * Instagram's private endpoint always uses `like` as the reaction type; the
+   * emoji itself arrives in `emoji`. Live-verified on 2026-12-18: sending
+   * `reaction_type: "emoji"`/`"unlike"` is rejected with HTTP 400.
+   */
+  reaction_type: "like";
+  reaction_status: "created" | "deleted";
+  emoji: string;
+  reaction_action_source: "double_tap" | "emoji_picker";
+}
+
+/**
+ * Instagram encodes the heart quick-reaction as `like` and everything else
+ * as an `emoji` reaction. Stripping the variation selector matters: the app
+ * expects `❤` (U+2764) rather than the keyboard's `❤️` (U+2764 U+FE0F).
+ *
+ * Live add/remove is controlled by `reaction_status` (`created`/`deleted`),
+ * not by a different `reaction_type`; see instagrapi's
+ * `_direct_message_reaction`.
+ */
+export function instagramReactionFields(
+  emoji: string,
+  remove: boolean,
+): InstagramReactionFields | null {
+  const normalized = emoji.trim().replace(/\uFE0F/gu, "");
+  const resolved = normalized === "" && remove ? "❤" : normalized;
+  if (resolved === "") return null;
+  const heart = resolved === "❤" || resolved === "♥";
+  return {
+    reaction_type: "like",
+    reaction_status: remove ? "deleted" : "created",
+    emoji: heart ? "❤" : resolved,
+    reaction_action_source: heart ? "double_tap" : "emoji_picker",
+  };
+}
+
+/** Navigation chain the real Android app sends on reaction broadcasts. */
+const REACTION_NAV_CHAIN =
+  "1qT:feed_timeline:1,1qT:feed_timeline:2,1qT:feed_timeline:3," +
+  "7Az:direct_inbox:4,7Az:direct_inbox:5,5rG:direct_thread:7";
 
 /** Delay so the send response stores the remote id before its ack arrives. */
 const SENT_RECEIPT_DELAY_MS = 1_500;
@@ -189,6 +236,140 @@ function mediaCandidate(
   return null;
 }
 
+interface XmaShare {
+  text: string;
+  previewUrl: string | null;
+  previewWidth: number | null;
+  previewHeight: number | null;
+}
+
+const XMA_SHARE_LABELS: Record<string, string> = {
+  xma_clip: "Shared a reel",
+  xma_media_share: "Shared a post",
+  xma_reel_share: "Shared a story",
+  xma_story_share: "Shared a story",
+  xma_reel_mention: "Mentioned in a story",
+  xma_profile: "Shared a profile",
+  xma_link: "Shared a link",
+};
+
+function joinText(parts: Array<string | null | undefined>, separator = " — "): string | null {
+  const kept = parts
+    .filter((part): part is string => typeof part === "string")
+    .map((part) => part.trim())
+    .filter((part) => part !== "");
+  return kept.length === 0 ? null : kept.join(separator);
+}
+
+/** Clean tracking wrappers and long query strings from share targets. */
+function normalizeShareUrl(raw: string | null): string | null {
+  if (raw === null) return null;
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  if (url.hostname === "l.instagram.com") {
+    const unwrapped = url.searchParams.get("u");
+    if (unwrapped !== null && /^https?:\/\//i.test(unwrapped)) {
+      return normalizeShareUrl(unwrapped);
+    }
+  }
+  const host = url.hostname.toLowerCase();
+  if (host === "instagram.com" || host === "www.instagram.com" || host === "m.instagram.com") {
+    const parts = url.pathname.split("/").filter(Boolean);
+    const kind = parts[0] === "reels" ? "reel" : parts[0];
+    if (
+      (kind === "reel" || kind === "p" || kind === "tv") &&
+      parts[1] !== undefined
+    ) {
+      return `https://www.instagram.com/${kind}/${parts[1]}/`;
+    }
+    if (parts[0] === "stories" && parts[1] !== undefined && parts[2] !== undefined) {
+      return `https://www.instagram.com/stories/${parts[1]}/${parts[2]}/`;
+    }
+  }
+  return url.toString();
+}
+
+/**
+ * Instagram puts XMA shares in an array named after the item type
+ * (`xma_clip`, `xma_media_share`, …). The `mauigpapi` layout is shared by
+ * all of them: target_url, preview_url, title/caption and header account.
+ */
+function xmaShare(item: Json, type: string): XmaShare {
+  const container = item[type];
+  const entry =
+    (Array.isArray(container) ? asRecord(container[0]) : asRecord(container)) ?? {};
+  const serialized = asString(entry["serialized_content_ref"]);
+  let refTarget: string | null = null;
+  if (serialized !== null) {
+    try {
+      const ref = asRecord(JSON.parse(serialized));
+      refTarget = asString(ref?.["target_url"]);
+    } catch {
+      // A malformed ref only loses the fallback target.
+    }
+  }
+  const url = normalizeShareUrl(asString(entry["target_url"]) ?? refTarget);
+  const previewInfo = asRecord(entry["preview_url_info"]);
+  const previewRaw = asString(entry["preview_url"]) ?? asString(previewInfo?.["url"]);
+  const previewUrl =
+    previewRaw !== null && previewRaw.startsWith("https://") ? previewRaw : null;
+  const previewWidth = asNumber(entry["preview_width"]) ?? asNumber(previewInfo?.["width"]);
+  const previewHeight = asNumber(entry["preview_height"]) ?? asNumber(previewInfo?.["height"]);
+  const topText = asString(item["text"]);
+  const title = asString(entry["title_text"]);
+  const subtitle = asString(entry["subtitle_text"]);
+  const headerTitle = asString(entry["header_title_text"]);
+  const headerSubtitle = asString(entry["header_subtitle_text"]);
+  const caption = asString(entry["caption_body_text"]);
+  const music = asRecord(item["music_sticker"]);
+  const loggingType = asString(entry["logging_generic_xma_content_type"]);
+
+  let label = XMA_SHARE_LABELS[type] ?? "Shared an attachment";
+  if (type === "generic_xma") {
+    label =
+      music !== null || (loggingType !== null && loggingType.toUpperCase().includes("MUSIC"))
+        ? "Shared music"
+        : url !== null || previewUrl !== null
+          ? "Shared a link"
+          : "Shared an attachment";
+  }
+
+  let details: string | null;
+  if (type === "xma_clip" || type === "xma_media_share") {
+    details =
+      title ??
+      subtitle ??
+      (headerTitle !== null ? `by ${headerTitle}` : caption);
+  } else if (type === "xma_profile") {
+    details = joinText([headerTitle, headerSubtitle], " — ");
+  } else if (type === "xma_link" || type === "generic_xma") {
+    details = topText ?? joinText([title, subtitle], " — ") ?? caption;
+  } else if (type === "xma_story_share") {
+    details = topText ?? caption;
+  } else {
+    details = topText ?? title ?? caption ?? headerTitle;
+  }
+
+  const lines = [label];
+  if (details !== null && details.trim() !== "") lines.push(details.trim());
+  if (url !== null && (details === null || !details.includes(url))) {
+    lines.push(url);
+  }
+  return {
+    text: lines.join("\n"),
+    previewUrl,
+    previewWidth,
+    previewHeight,
+  };
+}
+
 /**
  * Instagram DM session for a person's own account, backed by the private
  * mobile API. Incoming messages are fetched from the direct inbox on a short
@@ -217,7 +398,15 @@ export class InstagramUserSession implements MetaSession {
   private statusValue: MetaStatus;
 
   private readonly threads = new Map<string, ThreadInfo>();
+  private readonly leftThreads = new Set<string>();
   private readonly seen = new Set<string>();
+  /** Item types for the private API reaction target hint. */
+  private readonly itemTypes = new Map<string, string>();
+  /** Reaction keys already emitted per item, so poll updates emit only deltas. */
+  private readonly emittedReactions = new Map<
+    string,
+    Map<string, { emoji: string; senderId: string; timestamp: string }>
+  >();
   private readonly outgoingItems = new Map<string, SeenItem>();
   private readonly lastSeenByUser = new Map<string, string>();
   private failures = 0;
@@ -357,6 +546,10 @@ export class InstagramUserSession implements MetaSession {
     const timestamp = nowIso();
     if (itemId !== null) {
       this.seen.add(itemId);
+      this.itemTypes.set(
+        itemId,
+        media !== null && media !== undefined ? "media" : "text",
+      );
       this.outgoingItems.set(itemId, {
         threadId: request.remote_id,
         timestamp: Date.parse(timestamp),
@@ -400,6 +593,52 @@ export class InstagramUserSession implements MetaSession {
       .deleteItem(request.message_remote_id);
   }
 
+  async leave(request: LeaveRequest): Promise<void> {
+    const ig = this.requireReady();
+    const existing = this.threads.get(request.remote_id);
+    // Instagram's private API has a leave endpoint only for group threads;
+    // a 1:1 thread cannot be left, only deleted/hidden on the server.
+    if (existing?.kind === "direct") {
+      throw new BadRequestError("cannot leave a 1:1 chat");
+    }
+    if (existing !== undefined && existing.kind !== "group") {
+      throw new BadRequestError(
+        "This Instagram conversation is not a group chat.",
+      );
+    }
+    try {
+      // Uses the same authenticated private-API request stack as sending:
+      // POST /api/v1/direct_v2/threads/<thread_id>/leave/.
+      await ig.entity.directThread(request.remote_id).leave();
+    } catch (error) {
+      if (error instanceof IgResponseError) {
+        const status = error.response?.statusCode;
+        if (status === 401) {
+          throw new BadRequestError(
+            "Instagram signed this session out. Sign in again to reconnect.",
+          );
+        }
+        if (status === 429) {
+          throw new BadRequestError(
+            "Instagram is rate limiting requests; try again shortly.",
+          );
+        }
+        if (status === 400 || status === 403 || status === 404) {
+          throw new BadRequestError(
+            existing === undefined
+              ? "Instagram refused to leave this chat; 1:1 chats cannot be left."
+              : "Instagram refused to leave this group chat.",
+          );
+        }
+      }
+      throw error;
+    }
+    // Keep the thread out of the poll cache so the next inbox refresh cannot
+    // re-emit a stale snapshot or resurrect its messages.
+    this.threads.delete(request.remote_id);
+    this.leftThreads.add(request.remote_id);
+  }
+
   async read(request: ReadRequest): Promise<void> {
     const ig = this.requireReady();
     const ids = request.message_remote_ids ?? [];
@@ -422,10 +661,69 @@ export class InstagramUserSession implements MetaSession {
     );
   }
 
-  async react(_request: ReactRequest): Promise<void> {
-    throw new UnsupportedCapabilityError(
-      "Instagram DM reactions are not available through the private API",
-    );
+  async react(request: ReactRequest): Promise<void> {
+    const ig = this.requireReady();
+    const fields = instagramReactionFields(request.emoji, request.remove);
+    if (fields === null) {
+      throw new BadRequestError("reaction emoji is empty");
+    }
+    // Live-verified against Instagram's private API (the same form instagrapi
+    // broadcasts): the endpoint requires reaction_status created/deleted,
+    // item_type/node_type and the standard send fields alongside item_id,
+    // thread_ids and emoji. The response is `{status:"ok", action:"item_ack"}`.
+    const mutationToken = randomUUID();
+    try {
+      await ig.request.send({
+        url: "/api/v1/direct_v2/threads/broadcast/reaction/",
+        method: "POST",
+        form: {
+          action: "send_item",
+          is_x_transport_forward: "false",
+          send_silently: "false",
+          is_shh_mode: "0",
+          send_attribution: "message_reaction",
+          client_context: mutationToken,
+          device_id: ig.state.deviceId,
+          mutation_token: mutationToken,
+          _uuid: ig.state.uuid,
+          _csrftoken: ig.state.cookieCsrfToken,
+          btt_dual_send: "false",
+          nav_chain: REACTION_NAV_CHAIN,
+          is_ae_dual_send: "false",
+          offline_threading_id: mutationToken,
+          thread_ids: JSON.stringify([request.remote_id]),
+          item_type: "reaction",
+          node_type: "item",
+          item_id: request.message_remote_id,
+          target_item_type:
+            this.itemTypes.get(request.message_remote_id) ?? "text",
+          ...fields,
+        },
+      });
+    } catch (error) {
+      this.logger.warn(
+        {
+          accountId: this.accountId,
+          error: safeErrorMessage(error),
+          statusCode:
+            asRecord(asRecord(error)?.["response"])?.["statusCode"] ?? null,
+        },
+        "Instagram reaction failed",
+      );
+      if (error instanceof IgActionSpamError) {
+        throw new BridgeUnavailableError(
+          "Instagram rate-limited the reaction; try again later.",
+        );
+      }
+      if (error instanceof IgLoginRequiredError) {
+        throw new BridgeUnavailableError(
+          "Instagram session expired; sign in again.",
+        );
+      }
+      throw new BridgeUnavailableError(
+        "Instagram did not accept the reaction.",
+      );
+    }
   }
 
   async vote(_request: VoteRequest): Promise<PollActionResult> {
@@ -569,6 +867,7 @@ export class InstagramUserSession implements MetaSession {
     if (raw === null) return;
     const id = asId(raw["thread_id"]);
     if (id === null) return;
+    if (this.leftThreads.has(id)) return;
 
     const users = new Map<string, ThreadUser>();
     for (const entry of asArray(raw["users"])) {
@@ -626,7 +925,23 @@ export class InstagramUserSession implements MetaSession {
   private async ingestItem(thread: ThreadInfo, item: Json): Promise<void> {
     const itemId = asId(item["item_id"]);
     if (itemId === null) return;
-    if (this.seen.has(itemId)) return;
+    if (this.seen.has(itemId)) {
+      // Instagram attaches reactions to the target item and updates it in
+      // place, so an already-ingested message can still gain or lose chips.
+      if (
+        asRecord(item["reactions"]) !== null ||
+        this.emittedReactions.has(itemId)
+      ) {
+        this.emitItemReactions(
+          thread,
+          item,
+          itemId,
+          isoFromIgTimestamp(item["timestamp"]),
+          true,
+        );
+      }
+      return;
+    }
     this.seen.add(itemId);
     if (this.seen.size > 5_000) {
       const drop = [...this.seen].slice(0, 1_000);
@@ -652,6 +967,12 @@ export class InstagramUserSession implements MetaSession {
       }
       return;
     }
+    this.itemTypes.set(itemId, type);
+    if (this.itemTypes.size > 5_000) {
+      for (const id of [...this.itemTypes.keys()].slice(0, 1_000)) {
+        this.itemTypes.delete(id);
+      }
+    }
 
     const base = {
       sender_remote_id: senderId,
@@ -672,6 +993,7 @@ export class InstagramUserSession implements MetaSession {
       const text = asString(item["text"]);
       if (text !== null) {
         this.emitMessage(thread, { ...base, remote_id: itemId, kind: "text", text }, metadata, timestamp);
+        this.emitItemReactions(thread, item, itemId, timestamp);
       }
       return;
     }
@@ -683,10 +1005,12 @@ export class InstagramUserSession implements MetaSession {
         metadata,
         timestamp,
       );
+      this.emitItemReactions(thread, item, itemId, timestamp);
       return;
     }
     if (type === "media" || type === "raven_media") {
       await this.emitMedia(thread, item, itemId, type, base, metadata, timestamp);
+      this.emitItemReactions(thread, item, itemId, timestamp);
       return;
     }
     if (type === "voice_media") {
@@ -714,6 +1038,7 @@ export class InstagramUserSession implements MetaSession {
           timestamp,
         );
       }
+      this.emitItemReactions(thread, item, itemId, timestamp);
       return;
     }
     if (type === "animated_media") {
@@ -730,6 +1055,7 @@ export class InstagramUserSession implements MetaSession {
           false,
           null,
         );
+        this.emitItemReactions(thread, item, itemId, timestamp);
       }
       return;
     }
@@ -745,6 +1071,22 @@ export class InstagramUserSession implements MetaSession {
         metadata,
         timestamp,
       );
+      this.emitItemReactions(thread, item, itemId, timestamp);
+      return;
+    }
+    if (type === "expired_placeholder") {
+      this.emitMessage(
+        thread,
+        {
+          ...base,
+          remote_id: itemId,
+          kind: "text",
+          text: "This message is no longer available.",
+        },
+        metadata,
+        timestamp,
+      );
+      this.emitItemReactions(thread, item, itemId, timestamp);
       return;
     }
     if (type === "action_log") {
@@ -755,6 +1097,7 @@ export class InstagramUserSession implements MetaSession {
         metadata,
         timestamp,
       );
+      this.emitItemReactions(thread, item, itemId, timestamp);
       return;
     }
     if (type === "reel_share" || type === "story_share") {
@@ -765,6 +1108,7 @@ export class InstagramUserSession implements MetaSession {
         metadata,
         timestamp,
       );
+      this.emitItemReactions(thread, item, itemId, timestamp);
       return;
     }
     if (type === "profile") {
@@ -774,6 +1118,7 @@ export class InstagramUserSession implements MetaSession {
         metadata,
         timestamp,
       );
+      this.emitItemReactions(thread, item, itemId, timestamp);
       return;
     }
     if (type === "location") {
@@ -783,16 +1128,66 @@ export class InstagramUserSession implements MetaSession {
         metadata,
         timestamp,
       );
+      this.emitItemReactions(thread, item, itemId, timestamp);
       return;
     }
+    if (type.startsWith("xma_") || type === "generic_xma") {
+      await this.emitXmaShare(thread, item, type, itemId, base, metadata, timestamp);
+      this.emitItemReactions(thread, item, itemId, timestamp);
+      return;
+    }
+    this.logger.debug(
+      { accountId: this.accountId, itemType: type },
+      "unhandled Instagram item type",
+    );
     this.emitMessage(
       thread,
       {
         ...base,
         remote_id: itemId,
-        kind: "system",
-        text: `[${type} message]`,
+        kind: "text",
+        text: "Sent an attachment",
       },
+      metadata,
+      timestamp,
+    );
+    this.emitItemReactions(thread, item, itemId, timestamp);
+  }
+
+  private async emitXmaShare(
+    thread: ThreadInfo,
+    item: Json,
+    type: string,
+    itemId: string,
+    base: Omit<BridgeMessage, "remote_id" | "kind">,
+    metadata: Json,
+    timestamp: string,
+  ): Promise<void> {
+    const share = xmaShare(item, type);
+    if (share.previewUrl !== null) {
+      await this.emitDownloadedMedia(
+        thread,
+        {
+          url: share.previewUrl,
+          type: "image",
+          kind: "image",
+          width: share.previewWidth,
+          height: share.previewHeight,
+        },
+        itemId,
+        base,
+        metadata,
+        timestamp,
+        false,
+        null,
+        share.text,
+        share.text,
+      );
+      return;
+    }
+    this.emitMessage(
+      thread,
+      { ...base, remote_id: itemId, kind: "text", text: share.text },
       metadata,
       timestamp,
     );
@@ -851,6 +1246,8 @@ export class InstagramUserSession implements MetaSession {
     timestamp: string,
     viewOnce: boolean,
     durationMs: number | null,
+    fallbackText: string | null = null,
+    caption: string | null = null,
   ): Promise<void> {
     try {
       const downloaded = await downloadIncomingAttachment(
@@ -888,6 +1285,7 @@ export class InstagramUserSession implements MetaSession {
           kind: media.kind,
           media,
           view_once: viewOnce,
+          ...(caption === null ? {} : { text: caption }),
         },
         metadata,
         timestamp,
@@ -901,6 +1299,15 @@ export class InstagramUserSession implements MetaSession {
         },
         "failed to archive an Instagram attachment",
       );
+      if (fallbackText !== null) {
+        this.emitMessage(
+          thread,
+          { ...base, remote_id: itemId, kind: "text", text: fallbackText },
+          metadata,
+          timestamp,
+        );
+        return;
+      }
       this.emitMessage(
         thread,
         {
@@ -937,6 +1344,111 @@ export class InstagramUserSession implements MetaSession {
     );
   }
 
+  /**
+   * Emit reactions attached to an item (`item.reactions`). On first ingest
+   * every reaction is emitted (seeding history); on later polls only added
+   * and removed chips are emitted, so a live reaction on an old message lands
+   * without re-sending unchanged ones.
+   */
+  private emitItemReactions(
+    thread: ThreadInfo,
+    item: Json,
+    itemId: string,
+    fallbackTimestamp: string,
+    incremental = false,
+  ): void {
+    const reactions = asRecord(item["reactions"]);
+    const current = new Map<
+      string,
+      { emoji: string; senderId: string; timestamp: string }
+    >();
+    const add = (senderId: string | null, emoji: string | null, timestamp: string) => {
+      if (senderId === null || emoji === null) return;
+      current.set(`${senderId}:${emoji}`, { emoji, senderId, timestamp });
+    };
+    if (reactions !== null) {
+      for (const raw of asArray(reactions["emojis"])) {
+        const entry = asRecord(raw);
+        if (entry === null) continue;
+        const timestamp =
+          entry["timestamp"] === undefined || entry["timestamp"] === null
+            ? fallbackTimestamp
+            : isoFromIgTimestamp(entry["timestamp"]);
+        add(
+          asId(entry["sender_id"]) ?? asId(entry["user_id"]),
+          asString(entry["emoji"]),
+          timestamp,
+        );
+      }
+      for (const raw of asArray(reactions["likes"])) {
+        const entry = asRecord(raw);
+        const senderId =
+          (entry === null
+            ? null
+            : (asId(entry["sender_id"]) ?? asId(entry["user_id"]) ?? asId(entry["pk"]))) ??
+          asId(raw);
+        const rawTimestamp = entry?.["timestamp"];
+        const timestamp =
+          rawTimestamp === undefined || rawTimestamp === null
+            ? fallbackTimestamp
+            : isoFromIgTimestamp(rawTimestamp);
+        add(senderId, "❤", timestamp);
+      }
+    }
+
+    const previous = this.emittedReactions.get(itemId);
+    if (incremental && previous !== undefined) {
+      // Removals first so a switched emoji replaces cleanly on the server.
+      for (const [key, old] of previous) {
+        if (current.has(key)) continue;
+        this.emitReaction(
+          thread.id,
+          itemId,
+          old.emoji,
+          old.senderId,
+          old.timestamp,
+          old.senderId === this.selfId,
+          true,
+        );
+      }
+      for (const [key, next] of current) {
+        if (previous.has(key)) continue;
+        this.emitReaction(
+          thread.id,
+          itemId,
+          next.emoji,
+          next.senderId,
+          next.timestamp,
+          next.senderId === this.selfId,
+          false,
+        );
+      }
+    } else {
+      for (const entry of current.values()) {
+        this.emitReaction(
+          thread.id,
+          itemId,
+          entry.emoji,
+          entry.senderId,
+          entry.timestamp,
+          entry.senderId === this.selfId,
+          false,
+        );
+      }
+    }
+
+    if (current.size === 0) {
+      this.emittedReactions.delete(itemId);
+    } else {
+      this.emittedReactions.set(itemId, current);
+      if (this.emittedReactions.size > 5_000) {
+        for (const id of [...this.emittedReactions.keys()].slice(0, 1_000)) {
+          this.emittedReactions.delete(id);
+        }
+      }
+    }
+  }
+
   private emitReaction(
     threadId: string,
     messageId: string,
@@ -944,6 +1456,7 @@ export class InstagramUserSession implements MetaSession {
     senderId: string,
     timestamp: string,
     fromMe: boolean,
+    remove = false,
   ): void {
     this.emit(
       "reaction",
@@ -953,12 +1466,13 @@ export class InstagramUserSession implements MetaSession {
         emoji,
         sender_remote_id: senderId,
         timestamp,
+        ...(remove ? { remove: true } : {}),
         ...(fromMe ? { from_me: true } : {}),
       },
       makeEventId(
         this.accountId,
         "reaction",
-        `${threadId}:${messageId}:${senderId}:${emoji}`,
+        `${threadId}:${messageId}:${senderId}:${emoji}:${remove ? "remove" : "add"}:${timestamp}`,
       ),
       timestamp,
     );

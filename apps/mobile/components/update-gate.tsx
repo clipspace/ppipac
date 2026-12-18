@@ -16,7 +16,13 @@ import {
 } from "@/lib/app-update";
 import { getConnectivity, subscribeConnectivity } from "@/lib/api";
 import { kv } from "@/lib/kv";
-import { applyJsUpdate, downloadJsUpdate, recordOtaFailure } from "@/lib/ota";
+import {
+  applyJsUpdate,
+  dismissJsUpdate,
+  downloadJsUpdate,
+  readDismissedJsUpdateId,
+  recordOtaFailure,
+} from "@/lib/ota";
 import { notifyUpdate } from "@/lib/push";
 import { getCachedServerUrl, loadServerUrl } from "@/lib/settings";
 import { updateNoticeId } from "@/lib/update-notice";
@@ -44,6 +50,8 @@ const STALL_MS = 45_000;
 const STALL_CHECK_MS = 5_000;
 /** How often a long-running session asks for a JavaScript update. */
 const JS_UPDATE_POLL_MS = 60 * 60 * 1000;
+/** A frozen download percentage is shown as an indeterminate spinner after this. */
+const JS_PROGRESS_STALL_MS = 5_000;
 
 const SNOOZE_KEY = "ppipac.update.later";
 
@@ -127,7 +135,21 @@ export function UpdateGate() {
   const [jsReady, setJsReady] = useState(false);
   /** True while a JavaScript bundle is actually being fetched. */
   const [jsDownloading, setJsDownloading] = useState(false);
-  const jsDismissedRef = useRef(false);
+  /** The manifest id of the JS bundle currently being checked/downloaded. */
+  const [jsCheckedId, setJsCheckedId] = useState<string | null>(null);
+  /** Persisted dismissal (per update id), loaded once from the KV store. */
+  const [dismissedJsId, setDismissedJsId] = useState<string | null>(null);
+  const [dismissedJsLoaded, setDismissedJsLoaded] = useState(false);
+  /** Fallback when an update id could not be determined. */
+  const [jsDismissedLocal, setJsDismissedLocal] = useState(false);
+  /** At most one JS check/fetch in flight at a time. */
+  const jsPullRef = useRef(false);
+  /** True when `downloadProgress` has not moved for JS_PROGRESS_STALL_MS. */
+  const [jsProgressStalled, setJsProgressStalled] = useState(false);
+  const jsProgressRef = useRef<{ value: number | undefined; since: number }>({
+    value: undefined,
+    since: 0,
+  });
   const mountedRef = useRef(true);
 
   const downloadRef = useRef<UpdateDownload | null>(null);
@@ -326,6 +348,10 @@ export function UpdateGate() {
   }, [start]);
 
   const pullJsUpdate = useCallback(async () => {
+    // Foreground, network and hourly triggers all call this. A check or fetch
+    // that is already in flight must not be restarted or duplicated.
+    if (jsPullRef.current) return;
+    jsPullRef.current = true;
     // Only surface the ring if the fetch is not instant. A bundle that is
     // already on disk resolves in a frame, and a modal that flashes for one
     // frame is worse than none.
@@ -333,18 +359,22 @@ export function UpdateGate() {
     try {
       const result = await downloadJsUpdate({
         isUpdatePending: nativePendingRef.current,
+        onUpdateId: (id) => {
+          if (mountedRef.current) setJsCheckedId(id);
+        },
         onDownloadStart: () => {
           timer = setTimeout(() => {
             if (mountedRef.current) setJsDownloading(true);
           }, 400);
         },
       });
-      if (result === "downloaded" && !jsDismissedRef.current) setJsReady(true);
+      if (result === "downloaded" && mountedRef.current) setJsReady(true);
     } catch (cause) {
       // Surface the reason in logcat (and in Settings on a manual check)
       // instead of pretending the app is up to date.
       console.warn("ppipac: JavaScript update failed", cause);
     } finally {
+      jsPullRef.current = false;
       if (timer !== null) clearTimeout(timer);
       if (mountedRef.current) setJsDownloading(false);
     }
@@ -358,8 +388,27 @@ export function UpdateGate() {
   }, []);
 
   useEffect(() => {
+    let alive = true;
+    void readDismissedJsUpdateId().then((id) => {
+      if (!alive) return;
+      setDismissedJsId(id);
+      setDismissedJsLoaded(true);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
     stateRef.current = { phase, update, reason: pauseReason };
   }, [phase, update, pauseReason]);
+
+  const jsUpdateId = native.downloadedUpdate?.updateId ?? jsCheckedId ?? null;
+  const jsDismissed =
+    dismissedJsLoaded &&
+    (jsUpdateId !== null
+      ? jsUpdateId === dismissedJsId
+      : jsDismissedLocal);
 
   /**
    * A bundle can already be on disk when this screen mounts (the launch check
@@ -368,8 +417,45 @@ export function UpdateGate() {
    * waiting for Android to eventually kill the process.
    */
   useEffect(() => {
-    if (native.isUpdatePending && !jsDismissedRef.current) setJsReady(true);
-  }, [native.isUpdatePending]);
+    if (!native.isUpdatePending) return;
+    const id = native.downloadedUpdate?.updateId ?? jsCheckedId;
+    if (dismissedJsLoaded && id !== null && id === dismissedJsId) return;
+    setJsReady(true);
+  }, [
+    native.isUpdatePending,
+    native.downloadedUpdate?.updateId,
+    dismissedJsId,
+    dismissedJsLoaded,
+    jsCheckedId,
+  ]);
+
+  /**
+   * A frozen percentage (the old 98 % bug, or an older server that strips
+   * Content-Length) must not look like a stuck download. After 5 s with no
+   * change the ring spins until the number moves again.
+   */
+  useEffect(() => {
+    if (!native.isDownloading) {
+      jsProgressRef.current = { value: undefined, since: 0 };
+      setJsProgressStalled(false);
+      return;
+    }
+    const value = native.downloadProgress;
+    const now = Date.now();
+    if (jsProgressRef.current.value !== value || jsProgressRef.current.since === 0) {
+      jsProgressRef.current = { value, since: now };
+      setJsProgressStalled(false);
+    }
+    const timer = setInterval(() => {
+      if (
+        jsProgressRef.current.since > 0 &&
+        Date.now() - jsProgressRef.current.since > JS_PROGRESS_STALL_MS
+      ) {
+        setJsProgressStalled(true);
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [native.isDownloading, native.downloadProgress]);
 
   /**
    * A JavaScript bundle that finished downloading is "ready to install": the
@@ -464,24 +550,38 @@ export function UpdateGate() {
     return () => clearInterval(timer);
   }, [phase]);
 
-  if (jsDownloading && native.isDownloading && !update) {
+  if (
+    dismissedJsLoaded &&
+    jsDownloading &&
+    native.isDownloading &&
+    !update &&
+    !jsDismissed
+  ) {
     const later = () => {
-      jsDismissedRef.current = true;
+      if (jsUpdateId) {
+        setDismissedJsId(jsUpdateId);
+        void dismissJsUpdate(jsUpdateId);
+      } else {
+        setJsDismissedLocal(true);
+      }
+      // The native download keeps running in the background; only the modal
+      // is hidden. Settings shows a small progress indicator.
       setJsDownloading(false);
     };
     // expo-updates reports a 0..1 fraction while fetching; before the first
     // byte it is 0 and the ring must spin rather than pretend to be at 0 %.
     const fraction = Math.min(1, Math.max(0, native.downloadProgress ?? 0));
+    const indeterminate = fraction <= 0 || jsProgressStalled;
     return (
       <UpdateScreen
         phase="downloading"
         version={currentAppVersion()}
         subtitle="ppipac · JavaScript update"
-        big={fraction > 0 ? `${Math.round(fraction * 100)}%` : undefined}
+        big={indeterminate ? undefined : `${Math.round(fraction * 100)}%`}
         small="Downloading"
         message="A small update is arriving. When it finishes you can restart into it, or it starts the next time ppipac opens."
         progress={fraction}
-        indeterminate={fraction <= 0}
+        indeterminate={indeterminate}
         closeLabel="Later"
         onClose={later}
         onDismiss={later}
@@ -489,9 +589,14 @@ export function UpdateGate() {
     );
   }
 
-  if (jsReady && !update) {
+  if (dismissedJsLoaded && jsReady && !update && !jsDismissed) {
     const later = () => {
-      jsDismissedRef.current = true;
+      if (jsUpdateId) {
+        setDismissedJsId(jsUpdateId);
+        void dismissJsUpdate(jsUpdateId);
+      } else {
+        setJsDismissedLocal(true);
+      }
       setJsReady(false);
     };
     return (

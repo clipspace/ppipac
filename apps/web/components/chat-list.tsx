@@ -96,7 +96,8 @@ export function ChatList({
   }
 
   const unreadTotal = chats.reduce(
-    (sum, chat) => sum + (isSnoozed(chat, nowMs) ? 0 : chat.unread_count),
+    (sum, chat) =>
+      sum + (!isSnoozed(chat, nowMs) && chat.unread_count > 0 ? 1 : 0),
     0,
   );
   const archivedTotal = chats.filter(

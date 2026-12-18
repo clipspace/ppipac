@@ -992,8 +992,8 @@ export const api = {
   leaveGroup: (chatId: string): Promise<void> =>
     guarded(() =>
       requireClient()
-        .post<{ ok: boolean }>(
-          `${API}/chats/${encodeURIComponent(chatId)}/group/leave`,
+        .post<{ ok: boolean; chat_id: string }>(
+          `${API}/chats/${encodeURIComponent(chatId)}/leave`,
         )
         .then(() => undefined),
     ),

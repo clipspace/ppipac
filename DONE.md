@@ -6,6 +6,28 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.23: clipboard image paste module, 1:1 group-layout notifications, Instagram xma/reactions/backfill, video player, leave group, APK 52 (2026-12-18)
+
+Mobile **1302 across 96 files**, `tsc --noEmit` clean, server **329 passed + 1 ignored**, chat bridge **118 across 10**, Meta bridge **87 across 8**, WhatsApp bridge **182 across 19** on `beta` at the release commit. `runtimeVersion` stays `0.6.0`; `versionCode` is `52` because the Kotlin clipboard-paste module, notification service and Instagram notification drawable changed (native). The runtime 0.6.0 OTA manifest is `333acfb0-666a-5844-a5fe-8da7d6fd0de3` (49 files, `expoClient.version` 0.6.23; all 49 verified locally and over HTTPS). APK 52: 42,422,362 bytes, sha256 `e6f41683a129edc2bc93abe2922f6081a2fda9708a776416f93e6147272fbf1c`, signer SHA-256 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`.
+
+- **Clipboard image paste on Android 10+.** New local Expo module `modules/clipboard-paste` (`ClipboardPasteModule.kt`) inspects every ClipData shape (image URI, text/uri-list, intent URI) and copies the image into the cache while the transient read grant is alive; older APKs and iOS keep the `expo-clipboard` path (`cfb4614`). Native change → install APK 52.
+- **Notifications match the group card in 1:1 chats.** `MessageNotificationService.kt` uses `setGroupConversation(true)` with Person rows and an avatar fallback, and the Instagram source ships its own `ic_notification_instagram` vector (`4061e5c`, `45088b7`).
+- **Instagram xma rendering, reactions and legacy placeholder backfill.** The Meta bridge renders `xma_clip` and other xma attachments, sends reactions in Instagram's `reaction_status`/`node_type` wire format, and the mobile source icons use the real brand glyphs (`5e5ff4c`, `4061e5c`). The server runs a one-time `migration_legacy_placeholders_v1` backfill (162 rows rewritten in the main user's DB, remaining `[xma_* message]` rows 0).
+- **Leave group, Seen by, video player, swipe-to-close and unread/contacts.** The conversation sheet can leave WhatsApp/Discord/Instagram groups (contracts, server, all three bridges, mobile; `c336eb0`), "Seen by" only appears on the latest own message (`f2fc10e`), video uses a custom `expo-video` player (`e01bb51`), swipe down closes photos (`04dd62a`), unread chat counts and device-contact `@` mentions ship with the OTA fixes (`c73c878`). The release commit corrects `c73c878`'s version bump back to 0.6.23 / runtimeVersion 0.6.0.
+- **Deploy.** Server (leave endpoints + backfill migration), Meta bridge, WhatsApp bridge and chat bridge were rebuilt from the beta source and the stack restarted via `ppipac-stack.service`; health 200 on local/public, bridges 18091/18101/18102, web 18092, logo animation 200. Public release files: APK, `.sha256`, `latest.json` (0.6.23 / versionCode 52 / required false) and OTA manifest 49 files.
+
+Honest limits:
+
+- **Native flows need a phone.** Clipboard paste, 1:1 notification layout, Instagram notification icon, device-contact mention permission, leave group and the custom video player are build- and unit-tested only; nobody has run them on a device yet.
+- **Concurrent 0.7.0 tag.** Another session had already published a `mobile-v0.7.0-beta` tag/artifact with app.json 0.7.0/runtime 0.7.0 while this 0.6.23 release was in progress; the 0.6.23 release commit (`cef5f2c`) supersedes it with version 0.6.23 and runtimeVersion 0.6.0, and `latest.json` points at 0.6.23.
+- **Restarting the server locks the vault.** The new server binary is live only after the deploy restart, and the vault must be unlocked again from the phone.
+
+### 0.6.22 hotfix: MessageRow hooks order, OTA `4c403175` (2026-12-18)
+
+Mobile **1257 across 93 files**, `tsc --noEmit` clean. JS-only OTA for runtime `0.6.0`, no APK or version bump; `expoClient.version` stays `0.6.22`. The runtime 0.6.0 OTA manifest is `4c403175-b8b9-5e80-a4cb-ff47af7ad08e` (49 files; bundle + 48 assets verified locally and over HTTPS), and the phone is running it.
+
+- **MessageRow no longer violates hook order.** `useAnimatedStyle` (`rowStyle`) is now called before the early returns for system notices and WhatsApp placeholders, so a FlashList-recycled row cannot go from fewer to more hooks (`apps/mobile/components/message-row.tsx`, `b33c088`). The hook was introduced by `1fdc613` and only surfaced when recycling mixed such a row with a normal bubble.
+
 ### 0.6.22: MIUI contextual notification Open action, worklet pinch/swipe crash fix, smooth tab swipe, public poll default, gallery share race fix, APK 51 (2026-12-18)
 
 Mobile **1257 across 93 files**, server **320 passed + 1 ignored**, chat bridge **117 across 10**, Meta bridge **77 across 8**, WhatsApp bridge **181 across 19** on `beta`; web and desktop were not re-run because no code there changed. `runtimeVersion` stays `0.6.0`; `versionCode` is `51` because the notification service and its drawable changed (native). The runtime 0.6.0 OTA manifest is `df2543e2-2c01-5dcb-a657-ff670c3368fb` (49 files, `expoClient.version` 0.6.22).

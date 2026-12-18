@@ -74,6 +74,31 @@ export type ClipboardPaste =
   | ({ kind: "stage" } & ClipboardImage)
   | { kind: "refuse"; reason: ClipboardRefusal; message: string };
 
+/**
+ * What the Android native reader hands back. The native half (APK 52+) does
+ * the URI discovery, ContentResolver read and cache copy, because only native
+ * code can inspect every ClipData item and read the transient `content://`
+ * grant before it disappears.
+ */
+export type ClipboardNativeResult =
+  | {
+      state: "image";
+      uri?: string | null;
+      name?: string | null;
+      mimeType?: string | null;
+      size?: number | null;
+    }
+  | { state: "text"; text?: string | null }
+  | { state: "uri"; uri?: string | null }
+  | { state: "too-large"; size?: number | null }
+  | { state: "none" }
+  | { state: "denied" }
+  | { state: "error" };
+
+export type ClipboardNativeAsset =
+  | { kind: "asset"; asset: UploadAsset }
+  | { kind: "refuse"; reason: ClipboardRefusal; message: string };
+
 /** The cheap probe: only ever a MIME check, no bytes are read. */
 export type ClipboardProbe =
   | { state: "image" }
@@ -115,8 +140,20 @@ function sniffMime(base64: string): string {
   return "image/jpeg";
 }
 
+/** File extension for a clipboard image MIME; JPEG when the type is unknown. */
+export function clipboardExtensionForMime(mimeType: string | null | undefined): string {
+  const mime = (mimeType ?? "").toLowerCase().split(";")[0]?.trim() ?? "";
+  if (mime === "image/png") return "png";
+  if (mime === "image/webp") return "webp";
+  if (mime === "image/gif") return "gif";
+  if (mime === "image/heic" || mime === "image/heif") return "heic";
+  if (mime === "image/avif") return "avif";
+  if (mime === "image/bmp") return "bmp";
+  return "jpeg";
+}
+
 function extensionFor(mimeType: string): string {
-  return mimeType === "image/png" ? "png" : "jpeg";
+  return clipboardExtensionForMime(mimeType);
 }
 
 /**
@@ -173,6 +210,13 @@ export function clipboardPaste(
   }
 
   if (payload.state === "text") {
+    if (payload.text.trim().length === 0) {
+      return {
+        kind: "refuse",
+        reason: "empty",
+        message: "The clipboard has no image.",
+      };
+    }
     const uri = clipboardUriFromText(payload.text);
     if (uri) {
       return {
@@ -244,6 +288,108 @@ export function clipboardPaste(
 }
 
 /**
+ * Native clipboard result → an `UploadAsset` pointing at the cache copy, or a
+ * refusal with its line. Pure, so the payload-kind and MIME decisions are
+ * pinned by the unit tests without an Android device.
+ */
+export function clipboardNativeResult(
+  result: ClipboardNativeResult,
+  options: { maxBytes?: number } = {},
+): ClipboardNativeAsset {
+  const maxBytes = options.maxBytes ?? MAX_CLIPBOARD_IMAGE_BYTES;
+
+  if (result.state === "image") {
+    const uri = (result.uri ?? "").trim();
+    if (!URI_LIKE.test(uri)) {
+      return {
+        kind: "refuse",
+        reason: "unreadable",
+        message:
+          "That clipboard image cannot be read (its app took it back, or the format is unsupported). Attach it from the gallery instead.",
+      };
+    }
+    const size = typeof result.size === "number" && Number.isFinite(result.size) ? result.size : 0;
+    if (size > maxBytes) {
+      return {
+        kind: "refuse",
+        reason: "too-large",
+        message: `That clipboard image is ${megabytes(size)}; ppipac pastes up to ${megabytes(maxBytes)}. Use Photo instead.`,
+      };
+    }
+    const declared = (result.mimeType ?? "").toLowerCase();
+    const mimeType = /^image\//.test(declared) ? declared : "image/jpeg";
+    const name = (result.name ?? "").trim() || `clipboard.${clipboardExtensionForMime(mimeType)}`;
+    return {
+      kind: "asset",
+      asset: {
+        uri,
+        name,
+        type: mimeType,
+        ...(size > 0 ? { size } : {}),
+      },
+    };
+  }
+
+  if (result.state === "text") {
+    const text = result.text ?? "";
+    if (text.trim().length === 0) {
+      return { kind: "refuse", reason: "empty", message: "The clipboard has no image." };
+    }
+    if (clipboardUriFromText(text)) {
+      return {
+        kind: "refuse",
+        reason: "uri",
+        message:
+          "Android put a file link on the clipboard, not an image ppipac can read. Attach it with File instead.",
+      };
+    }
+    return {
+      kind: "refuse",
+      reason: "empty",
+      message: "The clipboard has no image — only text.",
+    };
+  }
+
+  if (result.state === "uri") {
+    return {
+      kind: "refuse",
+      reason: "uri",
+      message:
+        "Android put a file link on the clipboard, not an image ppipac can read. Attach it with File instead.",
+    };
+  }
+
+  if (result.state === "too-large") {
+    const size = typeof result.size === "number" && result.size > 0 ? result.size : maxBytes + 1;
+    return {
+      kind: "refuse",
+      reason: "too-large",
+      message: `That clipboard image is ${megabytes(size)}; ppipac pastes up to ${megabytes(maxBytes)}. Use Photo instead.`,
+    };
+  }
+
+  if (result.state === "denied") {
+    return {
+      kind: "refuse",
+      reason: "denied",
+      message:
+        "Android did not let ppipac read the clipboard. Try again, or attach the photo from the gallery.",
+    };
+  }
+
+  if (result.state === "error") {
+    return {
+      kind: "refuse",
+      reason: "unreadable",
+      message:
+        "That clipboard image cannot be read (its app took it back, or the format is unsupported). Attach it from the gallery instead.",
+    };
+  }
+
+  return { kind: "refuse", reason: "empty", message: "The clipboard has no image." };
+}
+
+/**
  * The chip / sheet-row predicate.
  *
  * The chip only ever appears for a real `image/*` clipboard. The sheet row is
@@ -276,11 +422,46 @@ function isPermissionFailure(error: unknown): boolean {
  * `UploadAsset` the gallery picker would have produced. The caller feeds it to
  * the existing upload loop, so preview, progress, cancel and send are the same
  * code path — there is no second upload route.
+ *
+ * On Android 10+ APK 52+ the local native module reads every ClipData shape
+ * (image URI, text/uri-list, intent URI) and copies the bytes into the cache
+ * while the clipboard's transient read grant is alive. Older APKs and iOS keep
+ * the `expo-clipboard` path below; the JS ships independently over OTA, so it
+ * must never assume the native module exists.
  */
 export async function pasteClipboardPhoto(): Promise<
   { kind: "asset"; asset: UploadAsset } | { kind: "refuse"; message: string }
 > {
   let payload: ClipboardPayload;
+  const { Platform } = await import("react-native");
+
+  if (Platform.OS === "android") {
+    let native: { pasteImageAsync?: () => Promise<unknown> } | null = null;
+    try {
+      const { requireOptionalNativeModule } = await import("expo");
+      native = requireOptionalNativeModule("ClipboardPaste") as {
+        pasteImageAsync?: () => Promise<unknown>;
+      } | null;
+    } catch {
+      native = null;
+    }
+    if (native && typeof native.pasteImageAsync === "function") {
+      try {
+        const raw = await native.pasteImageAsync();
+        const decision = clipboardNativeResult((raw ?? { state: "error" }) as ClipboardNativeResult);
+        return decision.kind === "asset"
+          ? { kind: "asset", asset: decision.asset }
+          : { kind: "refuse", message: decision.message };
+      } catch (cause) {
+        return {
+          kind: "refuse",
+          message: isPermissionFailure(cause)
+            ? "Android did not let ppipac read the clipboard. Try again, or attach the photo from the gallery."
+            : "That clipboard image cannot be read (its app took it back, or the format is unsupported). Attach it from the gallery instead.",
+        };
+      }
+    }
+  }
 
   try {
     const Clipboard = await import("expo-clipboard");
@@ -295,7 +476,6 @@ export async function pasteClipboardPhoto(): Promise<
       // No image: read the text only on Android, where a file manager leaves a
       // `content://` link and the line can say so. On iOS the same read would
       // raise the system paste banner for nothing.
-      const { Platform } = await import("react-native");
       payload =
         Platform.OS === "android"
           ? { state: "text", text: await Clipboard.getStringAsync() }
@@ -314,11 +494,13 @@ export async function pasteClipboardPhoto(): Promise<
     const FileSystem = await import("expo-file-system/legacy");
     const directory = FileSystem.cacheDirectory;
     if (!directory) throw new Error("This device has no cache directory.");
-    const ext = paste.fileName.split(".").pop() ?? "jpg";
-    const uri = `${directory}clipboard-${Date.now()}.${ext}`;
+    const ext = paste.fileName.split(".").pop() ?? "jpeg";
+    const name = `clipboard-${Date.now()}.${ext}`;
+    const uri = `${directory}${name}`;
     // `EncodingType.Base64` is the string "base64"; naming it avoids importing
     // the enum into the pure half.
     await FileSystem.writeAsStringAsync(uri, paste.base64, { encoding: "base64" });
+    await pruneClipboardCache(FileSystem, directory, name);
     return {
       kind: "asset",
       asset: {
@@ -333,5 +515,36 @@ export async function pasteClipboardPhoto(): Promise<
       kind: "refuse",
       message: "The clipboard image could not be saved for upload. Try again.",
     };
+  }
+}
+
+/** Keep at most four `clipboard-*` cache files; best effort, never fatal. */
+async function pruneClipboardCache(
+  FileSystem: {
+    readDirectoryAsync: (uri: string) => Promise<string[]>;
+    getInfoAsync: (uri: string) => Promise<{ exists: boolean; modificationTime?: number }>;
+    deleteAsync: (uri: string, options?: { idempotent?: boolean }) => Promise<void>;
+  },
+  directory: string,
+  keepName: string,
+): Promise<void> {
+  try {
+    const names = await FileSystem.readDirectoryAsync(directory);
+    const others = names.filter((name) => /^clipboard-/.test(name) && name !== keepName);
+    const entries = await Promise.all(
+      others.map(async (name) => {
+        const info = await FileSystem.getInfoAsync(`${directory}${name}`);
+        return {
+          name,
+          time: info.exists && typeof info.modificationTime === "number" ? info.modificationTime : 0,
+        };
+      }),
+    );
+    entries.sort((a, b) => b.time - a.time);
+    for (const entry of entries.slice(3)) {
+      await FileSystem.deleteAsync(`${directory}${entry.name}`, { idempotent: true });
+    }
+  } catch {
+    // Cache pruning is housekeeping; a failed listing must not fail the paste.
   }
 }

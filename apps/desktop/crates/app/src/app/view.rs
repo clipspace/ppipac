@@ -827,8 +827,8 @@ impl App {
                             .get(&entry.chat.id)
                             .is_some_and(|meta| meta.archived)
                     })
-                    .map(|entry| entry.chat.unread_count)
-                    .sum(),
+                    .filter(|entry| entry.chat.unread_count > 0)
+                    .count() as u32,
                 false,
                 Message::SetSourceFilter(None),
             ),
@@ -849,8 +849,8 @@ impl App {
                         .get(&entry.chat.id)
                         .is_some_and(|meta| meta.archived)
                 })
-                .map(|entry| entry.chat.unread_count)
-                .sum();
+                .filter(|entry| entry.chat.unread_count > 0)
+                .count() as u32;
             let connected = self
                 .accounts
                 .iter()
@@ -884,7 +884,11 @@ impl App {
             rows = rows.push(self.chat_row(entry, selected));
         }
 
-        let unread_total: u32 = self.chats.iter().map(|entry| entry.chat.unread_count).sum();
+        let unread_total: u32 = self
+            .chats
+            .iter()
+            .filter(|entry| entry.chat.unread_count > 0)
+            .count() as u32;
 
         let header = column![
             row![

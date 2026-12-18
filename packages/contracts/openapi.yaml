@@ -1308,6 +1308,44 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/chats/{id}/leave:
+    post:
+      tags: [chats]
+      operationId: leaveChat
+      summary: Leave a group chat
+      description: |
+        Asks the source network to leave a group (WhatsApp `groupLeave`,
+        Instagram thread leave, Discord group-DM delete), then tombstones the
+        chat locally. Local rooms are only hidden. A refused network call
+        leaves the chat in place and returns the bridge's reason. A tombstoned
+        chat never returns to `/chats`, `/bootstrap` or `/sync`, and a later
+        bridge event for the same remote id cannot resurrect it.
+      parameters:
+        - $ref: "#/components/parameters/ChatId"
+      responses:
+        "200":
+          description: The chat was left and hidden locally
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LeaveChatResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "502":
+          description: The source bridge was unreachable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
   /api/v1/messages/starred:
     get:
       tags: [chats]
@@ -3209,6 +3247,13 @@ components:
             When set and in the future, the chat is hidden from the default
             inbox (`GET /chats`). `include_snoozed=1` and `/bootstrap` still
             return it.
+        left_at:
+          type: [string, "null"]
+          format: date-time
+          description: |
+            When set, the user left the group (or hid a local room). Left chats
+            are omitted from `/chats`, `/bootstrap` and `/sync`; a later bridge
+            event for the same remote id cannot resurrect one.
         source:
           $ref: "#/components/schemas/ChatSource"
         native_polls:
@@ -3233,6 +3278,17 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Chat"
+
+    LeaveChatResponse:
+      type: object
+      required: [ok, chat_id]
+      properties:
+        ok:
+          type: boolean
+          enum: [true]
+        chat_id:
+          type: string
+          format: uuid
 
     MarkAllReadRequest:
       type: object

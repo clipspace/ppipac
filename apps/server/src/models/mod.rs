@@ -285,6 +285,10 @@ pub struct Chat {
     pub draft: Option<String>,
     /// When set and in the future, the chat is hidden from the default inbox.
     pub snoozed_until: Option<DateTime<Utc>>,
+    /// Tombstone set when the user leaves a group (or hides a local room).
+    /// Left chats stay out of the inbox, bootstrap and `/sync`, and bridge
+    /// events cannot clear it.
+    pub left_at: Option<DateTime<Utc>>,
     /// Internal sync cursor column. Never serialized; `/sync` uses it to find
     /// chats changed since a client cursor.
     #[serde(skip)]
@@ -642,9 +646,10 @@ impl Capabilities {
         mentions: false,
     };
 
-    /// A 1:1 ppipac room. Text, read receipts, edits, deletes and reactions
-    /// fan out to the other account by updating its own copy, so none of them
-    /// is a network claim. Media, replies and polls stay text-only.
+    /// A 1:1 ppipac room. Text, read receipts, edits, deletes, reactions and
+    /// mentions stay inside the two accounts (mentions are just `@username` in
+    /// the copied text), so none of them is a network claim. Media, replies and
+    /// polls stay text-only.
     #[must_use]
     pub fn local_dm() -> Self {
         let mut capabilities = Self::TEXT_ONLY;
@@ -652,6 +657,7 @@ impl Capabilities {
         capabilities.edits = true;
         capabilities.deletes = true;
         capabilities.reactions = true;
+        capabilities.mentions = true;
         capabilities
     }
 

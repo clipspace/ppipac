@@ -649,11 +649,23 @@ export interface Chat {
    */
   snoozed_until?: string | null;
   /**
+   * When set, the user left this group (or hid a local room). The server omits
+   * left chats from the inbox, bootstrap and `/sync`, and a later bridge event
+   * cannot resurrect one. Older servers omit the field.
+   */
+  left_at?: string | null;
+  /**
    * Short preview of the newest message. Deleted messages render as
    * `Message deleted`; media without a caption renders as `Photo`, `Video`,
    * `Audio`, `Document`, or `Sticker`.
    */
   last_message_preview: string | null;
+}
+
+/** Result of leaving a group chat; the chat is tombstoned locally. */
+export interface LeaveChatResponse {
+  ok: true;
+  chat_id: string;
 }
 
 /**
@@ -935,7 +947,7 @@ export interface Poll {
    *
    * A partial tally with every count at zero is *unknown*, not "no votes": the
    * network's own tally may be anything. Clients must render a dash or
-   * "Votes hidden" for it and never claim `0 votes`.
+   * "No votes seen on this device" for it and never claim `0 votes`.
    */
   counts_partial?: boolean;
 }

@@ -31,6 +31,7 @@ import {
   parseDeleteRequest,
   parseEditRequest,
   parseLoginBody,
+  parseLeaveRequest,
   parsePollCloseRequest,
   parseReactRequest,
   parseReadRequest,
@@ -355,6 +356,16 @@ export function buildServer(
       const accountId = requireUuid(request.params.accountId, "accountId");
       const body = parseDeleteRequest(request.body);
       await manager.delete(accountId, body);
+      await reply.send({ status: "ok" });
+    },
+  );
+
+  app.post<{ Params: AccountParams }>(
+    "/accounts/:accountId/leave",
+    async (request, reply) => {
+      const accountId = requireUuid(request.params.accountId, "accountId");
+      const body = parseLeaveRequest(request.body);
+      await manager.leave(accountId, body);
       await reply.send({ status: "ok" });
     },
   );

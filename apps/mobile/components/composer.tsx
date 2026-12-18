@@ -45,8 +45,21 @@ import {
   insertMentionText,
   sendText,
 } from "@/lib/composer-draft";
+import {
+  cachedDeviceContacts,
+  loadDeviceContacts,
+  phoneDigits,
+  savedNameForPhone,
+  type DeviceContact,
+} from "@/lib/device-contacts";
 import { pasteClipboardPhoto } from "@/lib/clipboard-image";
-import { formatBytes, formatDuration, messageSnippet } from "@/lib/format";
+import {
+  colorForKey,
+  formatBytes,
+  formatDuration,
+  initials,
+  messageSnippet,
+} from "@/lib/format";
 import { tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
@@ -113,6 +126,15 @@ interface ComposerProps {
   onTextChange?: (text: string) => void;
   /** Files handed over by the share sheet (or a parent), uploaded on mount. */
   initialAssets?: UploadAsset[];
+}
+
+interface MentionSuggestion {
+  participant: ChatParticipant & { name: string };
+  /** The saved device name when there is a phone match, else participant name. */
+  primary: string;
+  /** Canonical `@handle` shown dim under a saved device name. */
+  secondary: string | null;
+  phoneDigits: string;
 }
 
 interface Staged {
@@ -255,6 +277,9 @@ export const Composer = memo(function Composer({
   const [recording, setRecording] = useState(false);
   const [mentions, setMentions] = useState<string[]>([]);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [deviceContacts, setDeviceContacts] = useState<DeviceContact[]>(() =>
+    cachedDeviceContacts(),
+  );
   /** Local keys for staged uploads; the server id is not known until they land. */
   const uploadSeq = useRef(0);
 
@@ -374,13 +399,58 @@ export const Composer = memo(function Composer({
     (participant): participant is ChatParticipant & { name: string } =>
       Boolean(participant.name && participant.name.trim()),
   );
-  const mentionSuggestions =
+
+  // The address book is read (and its permission requested) only when the
+  // picker actually opens, never on mount.
+  const mentionOpen = canMention && mentionQuery !== null;
+  useEffect(() => {
+    if (!mentionOpen) return;
+    let cancelled = false;
+    setDeviceContacts(cachedDeviceContacts());
+    void loadDeviceContacts().then((contacts) => {
+      if (!cancelled) setDeviceContacts(contacts);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [mentionOpen]);
+
+  const mentionSuggestions: MentionSuggestion[] =
     canMention && mentionQuery !== null
-      ? namedParticipants
-          .filter((participant) =>
-            participant.name.toLowerCase().includes(mentionQuery.toLowerCase()),
-          )
-          .slice(0, 6)
+      ? (() => {
+          const needle = mentionQuery.trim().toLowerCase();
+          const needleDigits = phoneDigits(mentionQuery);
+          const rows: MentionSuggestion[] = [];
+          for (const participant of namedParticipants) {
+            const participantName = participant.name.trim();
+            const participantPhone = participant.phone_number ?? "";
+            const fallbackId = participant.id.split("@")[0] ?? "";
+            const fallbackDigits =
+              !participant.phone_number && /^\d{6,}$/.test(fallbackId)
+                ? fallbackId
+                : "";
+            const contactDigits = participant.phone_number
+              ? phoneDigits(participant.phone_number)
+              : fallbackDigits;
+            const savedName = savedNameForPhone(deviceContacts, contactDigits);
+            const matchesName =
+              participantName.toLowerCase().includes(needle) ||
+              (savedName ? savedName.toLowerCase().includes(needle) : false);
+            const matchesPhone =
+              needleDigits.length > 0 &&
+              (contactDigits.includes(needleDigits) ||
+                phoneDigits(participantPhone).includes(needleDigits));
+            if (!matchesName && !matchesPhone) continue;
+            rows.push({
+              participant,
+              primary: savedName || participantName,
+              secondary: savedName ? `@${participantName}` : null,
+              phoneDigits: contactDigits,
+            });
+          }
+          rows.sort((left, right) => left.primary.localeCompare(right.primary));
+          return rows.slice(0, 6);
+        })()
       : [];
 
   /** Open the list only for an `@` that starts a word and has no space after it. */
@@ -1104,25 +1174,59 @@ export const Composer = memo(function Composer({
 
       {mentionSuggestions.length > 0 ? (
         <View style={styles.mentions}>
-          {mentionSuggestions.map((participant) => (
-            <Pressable
-              key={participant.id}
-              onPress={() => {
-                tapLight();
-                insertMention(participant);
-              }}
-              accessibilityRole="button"
-              accessibilityLabel={`Mention ${participant.name}`}
-              style={({ pressed }) => [
-                styles.mentionChip,
-                pressed ? { opacity: 0.7 } : null,
-              ]}
-            >
-              <AppText variant="micro" color={colors.text}>
-                {participant.name}
-              </AppText>
-            </Pressable>
-          ))}
+          <ScrollView
+            style={styles.mentionScroll}
+            contentContainerStyle={styles.mentionList}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+          >
+            {mentionSuggestions.map((suggestion, index) => (
+              <Pressable
+                key={suggestion.participant.id}
+                onPress={() => {
+                  tapLight();
+                  insertMention(suggestion.participant);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={`Mention ${suggestion.primary}`}
+                style={({ pressed }) => [
+                  styles.mentionRow,
+                  index === 0 ? styles.mentionRowActive : null,
+                  pressed ? styles.mentionRowPressed : null,
+                ]}
+              >
+                <View
+                  style={[
+                    styles.mentionAvatar,
+                    { backgroundColor: colorForKey(suggestion.participant.id) },
+                  ]}
+                >
+                  <AppText style={styles.mentionAvatarText}>
+                    {initials(suggestion.primary)}
+                  </AppText>
+                </View>
+                <View style={styles.mentionText}>
+                  <AppText
+                    variant="body"
+                    style={styles.mentionName}
+                    numberOfLines={1}
+                  >
+                    {suggestion.primary}
+                  </AppText>
+                  {suggestion.secondary ? (
+                    <AppText
+                      variant="micro"
+                      color={colors.muted}
+                      style={styles.mentionSecondary}
+                      numberOfLines={1}
+                    >
+                      {suggestion.secondary}
+                    </AppText>
+                  ) : null}
+                </View>
+              </Pressable>
+            ))}
+          </ScrollView>
         </View>
       ) : null}
 
@@ -1438,20 +1542,57 @@ const styles = StyleSheet.create({
   },
   attachTileLabel: { color: colors.moss, textAlign: "center" },
   mentions: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 6,
-    paddingHorizontal: 16,
-    paddingTop: 6,
-  },
-  mentionChip: {
-    minHeight: 30,
-    paddingHorizontal: 10,
-    borderRadius: 15,
-    justifyContent: "center",
-    backgroundColor: colors.raised,
+    marginHorizontal: 12,
+    marginTop: 6,
+    marginBottom: 2,
+    borderRadius: radius.control,
+    backgroundColor: colors.surface,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.ruleStrong,
+    overflow: "hidden",
+  },
+  mentionScroll: { maxHeight: 320 },
+  mentionList: { padding: 4, gap: 2 },
+  mentionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    minHeight: 58,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: radius.compact,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "transparent",
+  },
+  mentionRowActive: {
+    backgroundColor: colors.highlight,
+    borderColor: colors.ruleStrong,
+  },
+  mentionRowPressed: { backgroundColor: colors.wash },
+  mentionAvatar: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  mentionAvatarText: {
+    fontFamily: fonts.uiMedium,
+    fontSize: 15,
+    lineHeight: 19,
+    color: colors.ground,
+  },
+  mentionText: { flex: 1, minWidth: 0, gap: 1 },
+  mentionName: {
+    fontFamily: fonts.uiSemibold,
+    fontSize: 15,
+    lineHeight: 20,
+    color: colors.text,
+  },
+  mentionSecondary: {
+    fontSize: 12,
+    lineHeight: 16,
+    color: colors.muted,
   },
   inputRow: {
     flexDirection: "row",

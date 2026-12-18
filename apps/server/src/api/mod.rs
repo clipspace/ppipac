@@ -163,6 +163,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(update_chat_group_settings),
         )
         .route("/chats/{id}/group/leave", post(leave_chat_group))
+        .route("/chats/{id}/leave", post(leave_chat))
         .route("/chats/{id}/export", get(export_chat))
         .route("/export", get(export_account))
         .route(
@@ -407,6 +408,90 @@ async fn load_chat(storage: &UserStorage, id: Uuid) -> Result<Chat, AppError> {
         .get_chat(id)
         .await?
         .ok_or_else(|| AppError::not_found("chat not found"))
+}
+
+/// Members of a chat, including the two sides of a direct chat.
+///
+/// Group and channel member lists come from the bridge's `chat_participants`
+/// table. Direct chats never populate that table: a local 1:1 room carries the
+/// two account UUIDs in its `ppipac:dm:` remote id, while a bridged direct chat
+/// carries the peer's network id. Both sides are returned in the same
+/// [`ChatParticipant`] shape so `@` mentions work in 1:1 chats too. The order
+/// is deterministic, and nobody is an admin in a direct chat.
+async fn chat_participants_for(
+    state: &Arc<AppState>,
+    viewer: &User,
+    storage: &UserStorage,
+    chat: &Chat,
+) -> Result<Vec<ChatParticipant>, AppError> {
+    if chat.kind != ChatKind::Direct {
+        return storage.list_chat_participants(chat.id).await;
+    }
+    if let Some((first, second)) = chat
+        .remote_id
+        .as_deref()
+        .and_then(crate::local::dm_participants)
+    {
+        let mut participants = Vec::with_capacity(2);
+        for id in [first, second] {
+            let user = if id == viewer.id {
+                Some(viewer.clone())
+            } else {
+                state.db.find_user_by_id(id).await?
+            };
+            let Some(user) = user else {
+                continue;
+            };
+            let (contact_name, phone_number) = storage
+                .direct_participant_identity(chat.id, &user.id.to_string(), chat.account_id)
+                .await?;
+            let name = if user.id == viewer.id {
+                Some(user.username.clone())
+            } else {
+                contact_name.or(Some(user.username))
+            };
+            participants.push(ChatParticipant {
+                id: user.id.to_string(),
+                name,
+                phone_number,
+                admin: None,
+            });
+        }
+        participants.sort_by(|left, right| left.id.cmp(&right.id));
+        return Ok(participants);
+    }
+    let Some(remote_id) = chat.remote_id.as_deref() else {
+        // A legacy direct row without a remote id has no counterpart to name.
+        return storage.list_chat_participants(chat.id).await;
+    };
+    let (contact_name, phone_number) = storage
+        .direct_participant_identity(chat.id, remote_id, chat.account_id)
+        .await?;
+    let peer_name = contact_name
+        .or_else(|| {
+            let title = chat.title.trim();
+            (!title.is_empty() && title != remote_id).then(|| title.to_owned())
+        })
+        .or_else(|| {
+            let user = remote_id.split(['@', ':']).next().unwrap_or("").trim();
+            (!user.is_empty()).then(|| user.to_owned())
+        });
+    let mut participants = vec![
+        ChatParticipant {
+            id: viewer.id.to_string(),
+            name: Some(viewer.username.clone()),
+            phone_number: None,
+            admin: None,
+        },
+        ChatParticipant {
+            id: remote_id.to_owned(),
+            name: peer_name,
+            phone_number,
+            admin: None,
+        },
+    ];
+    participants.sort_by(|left, right| left.id.cmp(&right.id));
+    Ok(participants)
 }
 
 async fn load_message(storage: &UserStorage, id: Uuid) -> Result<Message, AppError> {
@@ -2375,7 +2460,7 @@ async fn send_message(
     let participants = if input.mentions.is_empty() {
         Vec::new()
     } else {
-        storage.list_chat_participants(chat.id).await?
+        chat_participants_for(&state, &session.user, &storage, &chat).await?
     };
     let (outbound_text, mention_jids) =
         apply_mentions(text.as_deref(), &participants, &input.mentions);
@@ -4126,7 +4211,7 @@ async fn list_chat_participants(
 ) -> Result<Json<Value>, AppError> {
     let storage = state.storage_for(&session.user).await?;
     let chat = load_chat(&storage, id).await?;
-    let participants = storage.list_chat_participants(chat.id).await?;
+    let participants = chat_participants_for(&state, &session.user, &storage, &chat).await?;
     Ok(Json(json!({ "participants": participants })))
 }
 
@@ -4458,6 +4543,56 @@ async fn leave_chat_group(
         .bridge
         .leave_group(session.user.id, &remote_id)
         .await?;
+    Ok(Json(json!({ "ok": true, "chat_id": chat.id })))
+}
+
+/// Leave a group from the conversation sheet. Unlike the legacy admin route
+/// above, any member may leave. The network call runs first; only after the
+/// bridge accepts does the chat get tombstoned locally, broadcast as deleted,
+/// and hidden from `/chats`, `/bootstrap` and `/sync`.
+async fn leave_chat(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    let chat = load_chat(&storage, id).await?;
+    // Idempotent: a retried request on an already-left chat stays successful.
+    if chat.left_at.is_some() {
+        return Ok(Json(json!({ "ok": true, "chat_id": chat.id })));
+    }
+    if chat.kind != ChatKind::Group {
+        return Err(AppError::bad_request("this chat is not a group"));
+    }
+    let local = crate::local::is_local_chat(&chat);
+    if !local {
+        let remote_id = chat.remote_id.as_deref().ok_or_else(|| {
+            AppError::unsupported_capability("this group has no network id")
+        })?;
+        let (source, account, _capabilities) =
+            chat_capabilities(&state, session.user.id, &chat).await?;
+        if source == Source::Whatsapp {
+            // WhatsApp's legacy session owns the group admin/leave route.
+            state
+                .bridge
+                .leave_group(session.user.id, remote_id)
+                .await?;
+        } else if let Some(account) = account {
+            state
+                .bridge_for(source)
+                .leave_account(account.id, remote_id)
+                .await?;
+        } else {
+            return Err(AppError::unsupported_capability(
+                "this group has no connected account to leave on the network",
+            ));
+        }
+    }
+    let chat = storage.mark_chat_left(chat.id).await?;
+    state.ws.broadcast(
+        session.user.id,
+        json!({"type": "chat.deleted", "data": {"chat_id": chat.id}}),
+    );
     Ok(Json(json!({ "ok": true, "chat_id": chat.id })))
 }
 
@@ -5530,21 +5665,8 @@ async fn react_message(
         .is_some_and(|reaction| reaction.emoji == emoji);
     let remove = input.remove.unwrap_or(already_reacted);
 
-    let mut reactions = message.reactions;
-    reactions.retain(|reaction| reaction.sender_id != user_id);
-    if !remove {
-        reactions.push(crate::models::Reaction {
-            emoji: emoji.to_owned(),
-            sender_id: user_id,
-            timestamp: now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        });
-    }
-    let value = serde_json::to_value(&reactions)
-        .map_err(|error| AppError::internal(format_args!("invalid reactions: {error}")))?;
-    storage.set_reactions(message.id, &value).await?;
-
-    // The local state is authoritative for this client; a bridge failure is
-    // logged rather than turning a successful local reaction into an error.
+    // The network has to accept the reaction before the local row changes: a
+    // failed bridge send must roll the UI back, not masquerade as success.
     let local = crate::local::is_local_chat(&chat);
     if !local {
         if let Some(remote_id) = chat.remote_id.as_deref() {
@@ -5581,10 +5703,7 @@ async fn react_message(
                                 )
                                 .await
                         };
-                        if let Err(error) = result {
-                            let error: AppError = error.into();
-                            tracing::debug!(code = error.code(), "bridge reaction removal failed");
-                        }
+                        result.map_err(AppError::from)?;
                     }
                 }
                 let result = if let Some(account) = account.as_ref() {
@@ -5604,13 +5723,23 @@ async fn react_message(
                         )
                         .await
                 };
-                if let Err(error) = result {
-                    let error: AppError = error.into();
-                    tracing::debug!(code = error.code(), "bridge reaction failed");
-                }
+                result.map_err(AppError::from)?;
             }
         }
     }
+
+    let mut reactions = message.reactions;
+    reactions.retain(|reaction| reaction.sender_id != user_id);
+    if !remove {
+        reactions.push(crate::models::Reaction {
+            emoji: emoji.to_owned(),
+            sender_id: user_id,
+            timestamp: now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        });
+    }
+    let value = serde_json::to_value(&reactions)
+        .map_err(|error| AppError::internal(format_args!("invalid reactions: {error}")))?;
+    storage.set_reactions(message.id, &value).await?;
 
     let message = load_message(&storage, message.id).await?;
     broadcast_message(&state, session.user.id, "message.updated", &message);
@@ -7508,7 +7637,11 @@ async fn bridge_events(
                     .mark_read_if_unread(chat.id, i64::from(chat.unread_count))
                     .await?;
             }
-            broadcast_chat(&state, &storage, user_id, chat).await?;
+            // A left group is tombstoned: a reconnect snapshot or stale sync
+            // must not re-insert it into any client's inbox.
+            if chat.left_at.is_none() {
+                broadcast_chat(&state, &storage, user_id, chat).await?;
+            }
         }
         "message" => {
             let data = parse_event_data::<MessageEvent>(envelope.data, "message")?;
@@ -7720,6 +7853,11 @@ async fn handle_bridge_message(
 ) -> Result<(), AppError> {
     let user_id = user.id;
     let chat = upsert_chat_event(storage, &event.chat, context).await?;
+    // A left group is tombstoned: backlog/replay events must neither store new
+    // messages nor wake clients, or a reconnect would resurrect the chat.
+    if chat.left_at.is_some() {
+        return Ok(());
+    }
 
     if let Some(existing) = storage
         .find_message_by_remote_id(chat.id, &event.message.remote_id)
@@ -9730,6 +9868,11 @@ mod tests {
                 post(|| async { StatusCode::OK }),
             )
             .route("/sessions/{user}/typing", post(|| async { StatusCode::OK }))
+            .route(
+                "/sessions/{user}/messages/react",
+                post(|| async { StatusCode::OK }),
+            )
+            .route("/accounts/{account}/react", post(|| async { StatusCode::OK }))
             .route("/sessions/{user}/logout", post(|| async { StatusCode::OK }));
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -9740,6 +9883,34 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
         format!("http://{addr}")
+    }
+
+    /// Bridge stub that records outgoing text sends, so direct-chat mention
+    /// tests can assert on the rewritten text and the mention ids sent over.
+    async fn mock_bridge_capturing_send() -> (String, Arc<std::sync::Mutex<Vec<Value>>>) {
+        let captured: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(Default::default());
+        let sink = Arc::clone(&captured);
+        let app = Router::new().route(
+            "/sessions/{user}/send",
+            post(move |Json(body): Json<Value>| {
+                let sink = Arc::clone(&sink);
+                async move {
+                    sink.lock().expect("capture lock").push(body);
+                    Json(json!({
+                        "remote_message_id": "",
+                        "timestamp": "2026-12-02T18:00:00Z",
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), captured)
     }
 
     /// Bridge stub that records every read-receipt call, so tests can prove
@@ -9880,6 +10051,44 @@ mod tests {
                 }),
             );
         }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), captured)
+    }
+
+    /// Fake account bridge for leaving a group. Records the request path/body
+    /// and can answer with a structured rejection to prove failures keep the
+    /// chat in place.
+    async fn mock_account_leave_bridge(
+        rejection: Option<(StatusCode, String)>,
+    ) -> (String, Arc<std::sync::Mutex<Vec<(String, Value)>>>) {
+        let captured: Arc<std::sync::Mutex<Vec<(String, Value)>>> = Arc::new(Default::default());
+        let sink = Arc::clone(&captured);
+        let app = Router::new().route(
+            "/accounts/{account}/leave",
+            post(move |Path(account): Path<String>, Json(body): Json<Value>| {
+                let sink = Arc::clone(&sink);
+                let rejection = rejection.clone();
+                async move {
+                    sink.lock()
+                        .expect("capture lock")
+                        .push((format!("/accounts/{account}/leave"), body));
+                    match rejection {
+                        Some((status, message)) => (
+                            status,
+                            Json(json!({"error": {"code": "bad_request", "message": message}})),
+                        )
+                            .into_response(),
+                        None => (StatusCode::OK, Json(json!({"status": "ok"}))).into_response(),
+                    }
+                }
+            }),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -13744,6 +13953,190 @@ mod tests {
         );
         assert_eq!(text.as_deref(), Some("hi @420 and @4201"));
         assert_eq!(mentioned, vec!["420@s.whatsapp.net".to_owned()]);
+
+        // A non-member is never turned into a mention, even with a matching @name.
+        let (text, mentioned) = apply_mentions(
+            Some("hi @Anna"),
+            &participants,
+            &["999@s.whatsapp.net".to_owned()],
+        );
+        assert_eq!(text.as_deref(), Some("hi @Anna"));
+        assert!(mentioned.is_empty());
+    }
+
+    #[tokio::test]
+    async fn direct_room_participants_list_both_accounts_and_accept_mentions() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (alice_token, alice) = register_plain(&server, "alice").await;
+        let (bob_token, bob) = register_plain(&server, "bob").await;
+        let (_carol_token, _carol) = register_plain(&server, "carol").await;
+
+        let (status, chat) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct",
+                &json!({"username": "bob"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{chat}");
+        let chat_id = chat["id"].as_str().expect("chat id").to_owned();
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/participants"),
+                &alice_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let participants = body["participants"].as_array().expect("participants");
+        assert_eq!(participants.len(), 2, "{body}");
+        let mut expected_ids = [alice.id.to_string(), bob.id.to_string()];
+        expected_ids.sort();
+        let ids: Vec<&str> = participants
+            .iter()
+            .map(|entry| entry["id"].as_str().expect("id"))
+            .collect();
+        assert_eq!(
+            ids,
+            expected_ids.iter().map(String::as_str).collect::<Vec<_>>(),
+            "{body}"
+        );
+        let names: Vec<&str> = participants
+            .iter()
+            .map(|entry| entry["name"].as_str().expect("name"))
+            .collect();
+        assert!(names.contains(&"alice") && names.contains(&"bob"), "{body}");
+        assert!(participants
+            .iter()
+            .all(|entry| entry["phone_number"].is_null() && entry["admin"].is_null()));
+
+        // A valid 1:1 mention passes validation and the message is delivered.
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "@bob hello", "mentions": [bob.id.to_string()]}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        assert_eq!(sent["text"], "@bob hello");
+
+        let (status, bob_chats) = server.json(get_request("/api/v1/chats", &bob_token)).await;
+        assert_eq!(status, StatusCode::OK, "{bob_chats}");
+        let bob_chat_id = bob_chats["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|entry| entry["kind"] == "direct")
+            .and_then(|entry| entry["id"].as_str())
+            .expect("bob direct chat")
+            .to_owned();
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{bob_chat_id}/messages"),
+                &bob_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["messages"][0]["text"], "@bob hello", "{page}");
+    }
+
+    #[tokio::test]
+    async fn direct_chat_participants_use_contact_and_mentions_reach_bridge() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "mira").await;
+        let peer = "420123456@s.whatsapp.net";
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "contacts",
+                user.id,
+                "evt-direct-contact",
+                json!({"contacts": [{
+                    "remote_id": peer,
+                    "name": "Anna",
+                    "phone_number": "+420123456"
+                }]}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-direct-chat",
+                json!({"remote_id": peer, "title": "420123456", "kind": "direct"}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .get_chat_by_remote_id_scoped(peer, None)
+            .await
+            .expect("chat lookup")
+            .expect("chat");
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/participants", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let participants = body["participants"].as_array().expect("participants");
+        assert_eq!(participants.len(), 2, "{body}");
+        let self_entry = participants
+            .iter()
+            .find(|entry| entry["id"] == user.id.to_string())
+            .expect("self participant");
+        assert_eq!(self_entry["name"], "mira");
+        assert_eq!(self_entry["admin"], Value::Null);
+        let peer_entry = participants
+            .iter()
+            .find(|entry| entry["id"] == peer)
+            .expect("peer participant");
+        assert_eq!(peer_entry["name"], "Anna");
+        assert_eq!(peer_entry["phone_number"], "+420123456");
+        assert_eq!(peer_entry["admin"], Value::Null);
+
+        // Mentioning the peer rewrites the text to the network token and sends
+        // the peer id to the bridge.
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &json!({"text": "hi @Anna", "mentions": [peer]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert_eq!(sends[0]["text"], "hi @420123456");
+        assert_eq!(sends[0]["mentions"], json!([peer]));
+
+        // A mention of someone outside this direct chat is ignored.
+        let (status, _sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &json!({"text": "hi @Anna", "mentions": ["999@s.whatsapp.net"]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 2, "{sends:?}");
+        assert_eq!(sends[1]["text"], "hi @Anna");
+        assert!(sends[1].get("mentions").is_none(), "{sends:?}");
     }
 
     #[tokio::test]
@@ -18272,6 +18665,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn react_bridge_failure_is_surfaced_and_local_state_unchanged() {
+        let server = TestServer::with_config(|config| {
+            config.bridge_chat_url = "http://127.0.0.1:1".to_owned();
+        })
+        .await;
+        let (token, user) = register_plain(&server, "frank").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("remote-chat".to_owned()),
+                title: "Reactions".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Discord,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let message = seed_message(&storage, chat.id, "remote-1", "hi").await;
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/react", message.id),
+                &json!({"emoji": "👍"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            body["messages"][0]["reactions"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "a failed bridge reaction must not be stored locally: {body}"
+        );
+    }
+
+    #[tokio::test]
     async fn reacting_to_deleted_message_is_400() {
         let server = TestServer::new().await;
         let (token, user) = register_plain(&server, "dan").await;
@@ -18638,7 +19079,11 @@ mod tests {
 
     #[tokio::test]
     async fn reaction_event_from_me_dedupes_with_local_reaction() {
-        let server = TestServer::new().await;
+        let bridge_url = mock_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
         let (token, user) = register_plain(&server, "kay").await;
         let storage = server.state.storage_for(&user).await.expect("storage");
         let chat = storage
@@ -18713,7 +19158,11 @@ mod tests {
 
     #[tokio::test]
     async fn reaction_event_from_own_account_dedupes_without_from_me_flag() {
-        let server = TestServer::new().await;
+        let bridge_url = mock_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_chat_url = bridge_url;
+        })
+        .await;
         let (token, user) = register_plain(&server, "liam").await;
 
         // Account-based bridge (Discord) with a known remote account id.
@@ -20280,6 +20729,252 @@ mod tests {
         let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["chats"].as_array().expect("chats").len(), 1);
+    }
+
+    /// Leaving an Instagram-style group calls the account bridge, tombstones
+    /// the chat locally, and no reconnect event or delta sync can resurrect it.
+    #[tokio::test]
+    async fn leaving_a_group_hides_it_and_sync_does_not_resurrect_it() {
+        let (bridge_url, captured) = mock_account_leave_bridge(None).await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "leaver").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("thread-fgb".to_owned()),
+                title: "Federal Goon Bureau(FGB)".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Instagram,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/leave", chat.id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["chat_id"], chat.id.to_string());
+        let sent = captured.lock().expect("capture lock").clone();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].0, format!("/accounts/{}/leave", account.id));
+        assert_eq!(sent[0].1["remote_id"], "thread-fgb");
+
+        // The tombstone is readable on the chat row but absent everywhere in
+        // the inbox, bootstrap and delta sync.
+        let (status, body) = server
+            .json(get_request(&format!("/api/v1/chats/{}", chat.id), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["left_at"].is_string(), "{body}");
+        assert_eq!(body["archived"], true);
+        assert_eq!(body["unread_count"], 0);
+
+        let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["chats"].as_array().expect("chats").len(), 0);
+        let (status, body) = server.json(get_request("/api/v1/bootstrap", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["chats"].as_array().expect("chats").len(), 0);
+        let (status, body) = server
+            .json(get_request("/api/v1/sync?since=1970-01-01T00:00:00Z", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["chats"].as_array().expect("chats").len(), 0);
+
+        // Even a reconnect snapshot and a backlog message for the same remote
+        // id must not resurrect the row for clients or in the next sync.
+        let meta_token = server.state.config.bridge_token_meta.clone();
+        let (status, body) = server
+            .json(account_event_request(
+                "chat",
+                user.id,
+                account.id,
+                Source::Instagram,
+                "evt-leave-chat",
+                json!({
+                    "remote_id": "thread-fgb",
+                    "title": "Federal Goon Bureau(FGB)",
+                    "kind": "group"
+                }),
+                &meta_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(account_event_request(
+                "message",
+                user.id,
+                account.id,
+                Source::Instagram,
+                "evt-leave-message",
+                json!({
+                    "chat": {
+                        "remote_id": "thread-fgb",
+                        "title": "Federal Goon Bureau(FGB)",
+                        "kind": "group"
+                    },
+                    "message": {
+                        "remote_id": "ig-backlog-1",
+                        "sender_remote_id": "99",
+                        "sender_name": "Ghost",
+                        "timestamp": "2026-12-02T18:00:00Z",
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "hello again",
+                        "view_once": false
+                    }
+                }),
+                &meta_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(get_request("/api/v1/sync?since=1970-01-01T00:00:00Z", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["chats"].as_array().expect("chats").len(), 0);
+        assert_eq!(body["messages"].as_array().expect("messages").len(), 0);
+        let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["chats"].as_array().expect("chats").len(), 0);
+    }
+
+    /// A bridge refusal (for example leaving an Instagram 1:1 or a Discord
+    /// server) reaches the client and leaves the chat untouched.
+    #[tokio::test]
+    async fn a_refusing_bridge_keeps_the_group_in_place() {
+        let (bridge_url, captured) = mock_account_leave_bridge(Some((
+            StatusCode::BAD_REQUEST,
+            "cannot leave a 1:1 chat".to_owned(),
+        )))
+        .await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "refused").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("thread-direct".to_owned()),
+                title: "Friend".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Instagram,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/leave", chat.id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], "bad_request");
+        assert_eq!(body["error"]["message"], "cannot leave a 1:1 chat");
+        assert_eq!(captured.lock().expect("capture lock").len(), 1);
+        let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["chats"].as_array().expect("chats").len(), 1);
+    }
+
+    /// Local rooms have no network, so leaving only hides them locally; a 1:1
+    /// or channel is refused before any bridge is touched.
+    #[tokio::test]
+    async fn leaving_a_local_group_hides_it_and_non_groups_are_refused() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "localleaver").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let local = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("ppipac:lobby".to_owned()),
+                title: "Lobby".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Local,
+                account_id: None,
+            })
+            .await
+            .expect("local chat");
+        let direct = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("ppipac:dm:test".to_owned()),
+                title: "clip pal".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Local,
+                account_id: None,
+            })
+            .await
+            .expect("direct chat");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/leave", local.id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["ok"], true);
+        let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let ids: Vec<&str> = body["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .map(|chat| chat["id"].as_str().expect("id"))
+            .collect();
+        let local_id = local.id.to_string();
+        let direct_id = direct.id.to_string();
+        assert!(!ids.contains(&local_id.as_str()));
+        assert!(ids.contains(&direct_id.as_str()));
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/leave", direct.id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["message"], "this chat is not a group");
     }
 
     #[tokio::test]

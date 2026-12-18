@@ -20,10 +20,53 @@ export interface SharedPayloadLike {
   mimeType?: string;
 }
 
+/**
+ * The structured payload from ppipac's `ShareIntent` native module. Files use
+ * the same entry shape as the expo-sharing fallback; text is already combined
+ * from EXTRA_TEXT, EXTRA_SUBJECT (as a fallback), and ClipData text items.
+ */
+export interface SharedNativePayload {
+  files?: readonly SharedPayloadLike[] | null;
+  text?: string | null;
+}
+
+/** The trimmed message body, or null when there is only whitespace. */
+export function normalizeSharedText(
+  text: string | null | undefined,
+): string | null {
+  if (typeof text !== "string") return null;
+  const trimmed = text.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 /** A file waiting for the chat that will upload it. */
 export interface SharedStash {
   chatId: string;
   assets: UploadAsset[];
+}
+
+/** What the share screen is about to send once a chat is picked. */
+export interface SharedSendPlan {
+  text: string | null;
+  assets: UploadAsset[];
+  hasContent: boolean;
+}
+
+/**
+ * Decide what a share carries: trimmed text, files, or both. Whitespace-only
+ * text counts as no text; long text and URLs are kept intact for sending.
+ */
+export function planSharedSend(input: {
+  text?: string | null;
+  assets?: readonly UploadAsset[] | null;
+}): SharedSendPlan {
+  const text = normalizeSharedText(input.text);
+  const assets = [...(input.assets ?? [])];
+  return {
+    text,
+    assets,
+    hasContent: text !== null || assets.length > 0,
+  };
 }
 
 /**
@@ -79,7 +122,7 @@ function fileNameFromSharedUri(
  * The native receiver reports files by `content://` (or `file://`) URI plus a
  * MIME type; the name is reconstructed from the URI when it carries one, and
  * otherwise gets an extension matching the type. Text payloads are kept as
- * text so the share screen can explain that text is not sent yet.
+ * text so the share screen can send them as a normal message.
  */
 export function shareIntentFromPayloads(
   payloads: readonly SharedPayloadLike[] | null | undefined,
@@ -105,7 +148,7 @@ export function shareIntentFromPayloads(
       duration: null,
     });
   }
-  const text = texts.length > 0 ? texts.join("\n") : null;
+  const text = normalizeSharedText(texts.join("\n"));
   const isMedia =
     files.length > 0 &&
     files.every(
@@ -119,6 +162,39 @@ export function shareIntentFromPayloads(
     webUrl: null,
     type:
       files.length > 0
+        ? isMedia
+          ? "media"
+          : "file"
+        : text
+          ? "text"
+          : null,
+  };
+}
+
+/**
+ * Normalize the structured payload from ppipac's `ShareIntent` module: files
+ * and text together, so a text+file share is not reduced to one of them.
+ */
+export function shareIntentFromSharedPayload(
+  payload: SharedNativePayload | null | undefined,
+): ShareIntent {
+  const fromFiles = shareIntentFromPayloads(payload?.files ?? []);
+  const text = normalizeSharedText(payload?.text) ?? fromFiles.text;
+  const files = fromFiles.files;
+  const isMedia =
+    files !== null &&
+    files.length > 0 &&
+    files.every(
+      (file) =>
+        file.mimeType.startsWith("image/") ||
+        file.mimeType.startsWith("video/"),
+    );
+  return {
+    files,
+    text,
+    webUrl: null,
+    type:
+      files !== null && files.length > 0
         ? isMedia
           ? "media"
           : "file"

@@ -4,9 +4,12 @@ import type { ShareIntentFile } from "expo-share-intent";
 import {
   clearSharedAssets,
   initialUploadQueue,
+  normalizeSharedText,
   peekSharedAssets,
+  planSharedSend,
   shareIntentEnabled,
   shareIntentFromPayloads,
+  shareIntentFromSharedPayload,
   shareIntentHasContent,
   sharedAssetsFromFiles,
   stagedGlyph,
@@ -169,6 +172,96 @@ describe("shareIntentFromPayloads", () => {
         { value: "", shareType: "image", mimeType: "image/png" },
       ]).files,
     ).toBeNull();
+  });
+});
+
+describe("shareIntentFromSharedPayload", () => {
+  it("keeps text and files together from a structured native payload", () => {
+    const intent = shareIntentFromSharedPayload({
+      files: [
+        {
+          value: "content://media/external/images/media/9",
+          shareType: "image",
+          mimeType: "image/jpeg",
+        },
+      ],
+      text: "https://example.com/post",
+    });
+    expect(intent.type).toBe("media");
+    expect(intent.text).toBe("https://example.com/post");
+    expect(intent.files?.map((item) => item.path)).toEqual([
+      "content://media/external/images/media/9",
+    ]);
+    expect(shareIntentHasContent(intent)).toBe(true);
+  });
+
+  it("keeps a file-only payload on the existing path", () => {
+    const intent = shareIntentFromSharedPayload({
+      files: [
+        {
+          value: "content://downloads/report.pdf",
+          shareType: "file",
+          mimeType: "application/pdf",
+        },
+      ],
+      text: null,
+    });
+    expect(intent.type).toBe("file");
+    expect(intent.text).toBeNull();
+    expect(intent.files).toHaveLength(1);
+  });
+
+  it("treats whitespace-only text as empty and URL text as-is", () => {
+    expect(
+      shareIntentFromSharedPayload({ files: [], text: "   \n\t" }).text,
+    ).toBeNull();
+    expect(
+      shareIntentFromSharedPayload({
+        files: [],
+        text: "https://example.com/a?b=1",
+      }).text,
+    ).toBe("https://example.com/a?b=1");
+  });
+});
+
+describe("shared payload send planning", () => {
+  const asset = {
+    uri: "file:///a.png",
+    name: "a.png",
+    type: "image/png",
+  };
+
+  it("plans text-only, files-only, both and empty payloads", () => {
+    expect(planSharedSend({ text: "hello", assets: [] })).toEqual({
+      text: "hello",
+      assets: [],
+      hasContent: true,
+    });
+    expect(planSharedSend({ text: null, assets: [asset] })).toEqual({
+      text: null,
+      assets: [asset],
+      hasContent: true,
+    });
+    expect(planSharedSend({ text: "hi", assets: [asset] })).toEqual({
+      text: "hi",
+      assets: [asset],
+      hasContent: true,
+    });
+    expect(planSharedSend({ text: "   ", assets: [] })).toEqual({
+      text: null,
+      assets: [],
+      hasContent: false,
+    });
+  });
+
+  it("keeps long text and URLs intact while trimming outer whitespace", () => {
+    const long = `${"line of shared text ".repeat(100)}end`;
+    const planned = planSharedSend({ text: `  ${long}\n`, assets: [] });
+    expect(planned.text).toBe(long);
+    expect(planned.hasContent).toBe(true);
+    expect(normalizeSharedText("  https://example.com/x  ")).toBe(
+      "https://example.com/x",
+    );
   });
 });
 

@@ -58,6 +58,22 @@ function item(id: string, text: string, at = "1700000000000000"): Json {
   };
 }
 
+function xmaItem(
+  id: string,
+  type: string,
+  payload: Json,
+  extra: Json = {},
+): Json {
+  return {
+    item_id: id,
+    user_id: 7,
+    timestamp: "1700000000000000",
+    item_type: type,
+    [type]: [payload],
+    ...extra,
+  };
+}
+
 function thread(items: Json[]): Json {
   return {
     thread_id: "t1",
@@ -88,14 +104,39 @@ class FakeInstagram {
   readonly broadcasts: Array<{ threadId: string; text: string }> = [];
   readonly seen: string[] = [];
   readonly deleted: string[] = [];
+  readonly leaves: string[] = [];
   readonly uploads: Array<{ kind: string; bytes: number }> = [];
   readonly cookies: string[] = [];
+  readonly reactionRequests: Array<{
+    url?: string;
+    method?: string;
+    form?: Record<string, unknown>;
+  }> = [];
   cookieValues: Record<string, string> = { ds_user_id: "42", sessionid: "sid" };
   pages: Json[][] = [];
   failInbox: Error | null = null;
+  leaveError: Error | null = null;
+  failReaction: Error | null = null;
+
+  readonly request = {
+    send: vi.fn(
+      async (options: {
+        url?: string;
+        method?: string;
+        form?: Record<string, unknown>;
+      }) => {
+        this.reactionRequests.push(options);
+        if (this.failReaction !== null) throw this.failReaction;
+        return { statusCode: 200, body: { status: "ok" } };
+      },
+    ),
+  };
 
   readonly state = {
     authorization: undefined as string | undefined,
+    cookieCsrfToken: "csrf-token",
+    deviceId: "android-test",
+    uuid: "uuid-test",
     generateDevice: vi.fn(),
     deserialize: vi.fn(async () => undefined),
     serialize: vi.fn(async () => ({ cookies: ["sessionid=abc"] })),
@@ -157,6 +198,11 @@ class FakeInstagram {
       },
       deleteItem: async (id: string) => {
         this.deleted.push(id);
+        return { status: "ok" };
+      },
+      leave: async () => {
+        if (this.leaveError !== null) throw this.leaveError;
+        this.leaves.push(threadId);
         return { status: "ok" };
       },
     }),
@@ -765,6 +811,53 @@ describe("InstagramUserSession", () => {
     await session.stop();
   });
 
+  it("leaves a group thread and refuses to leave a 1:1 chat", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    const direct = thread([item("m1", "hello")]);
+    const group = {
+      ...thread([item("m2", "hey", "1700000001000000")]),
+      thread_id: "g1",
+      is_group: true,
+      thread_title: "Federal Goon Bureau(FGB)",
+      users: [
+        { pk: 7, username: "friend", full_name: "Friend" },
+        { pk: 8, username: "other", full_name: "Other" },
+        { pk: 42, username: "me", full_name: "Me" },
+      ],
+    };
+    client.pages = [[direct, group]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+
+    await expect(session.leave({ remote_id: "t1" })).rejects.toThrow(
+      "cannot leave a 1:1 chat",
+    );
+    expect(client.leaves).toEqual([]);
+
+    client.leaveError = new IgResponseError(
+      fakeResponse(
+        { message: "refused", status: "fail" },
+        { statusCode: 400, statusMessage: "Bad Request" },
+      ),
+    );
+    await expect(session.leave({ remote_id: "g1" })).rejects.toThrow(
+      "Instagram refused to leave this group chat.",
+    );
+    client.leaveError = null;
+
+    await session.leave({ remote_id: "g1" });
+    expect(client.leaves).toEqual(["g1"]);
+
+    // The next inbox poll may still carry the left group; it must not re-emit
+    // its messages or re-create the chat.
+    events = [];
+    client.pages = [[group]];
+    await (session as unknown as { syncInbox(): Promise<void> }).syncInbox();
+    expect(events.filter((event) => event.type === "message")).toEqual([]);
+    await session.stop();
+  });
+
   it("deduplicates items across polls and emits only new messages", async () => {
     events = [];
     const client = new FakeInstagram();
@@ -860,15 +953,518 @@ describe("InstagramUserSession", () => {
     const session = new InstagramUserSession(context({}), () => client.asClient());
     await session.start();
     await expect(
+      session.typing({ remote_id: "t1", is_typing: true }),
+    ).rejects.toThrow(/typing/i);
+    await session.stop();
+  });
+
+  it("sends and removes Instagram reactions through the private broadcast endpoint", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([item("m1", "hello")])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    expect(session.status().capabilities?.reactions).toBe(true);
+
+    await session.react({
+      remote_id: "t1",
+      message_remote_id: "m1",
+      emoji: "❤️",
+      remove: false,
+    });
+    expect(client.reactionRequests[0]).toMatchObject({
+      url: "/api/v1/direct_v2/threads/broadcast/reaction/",
+      method: "POST",
+      form: expect.objectContaining({
+        action: "send_item",
+        is_x_transport_forward: "false",
+        send_silently: "false",
+        is_shh_mode: "0",
+        send_attribution: "message_reaction",
+        btt_dual_send: "false",
+        is_ae_dual_send: "false",
+        nav_chain: expect.stringContaining("5rG:direct_thread:7"),
+        thread_ids: JSON.stringify(["t1"]),
+        item_id: "m1",
+        item_type: "reaction",
+        node_type: "item",
+        target_item_type: "text",
+        reaction_type: "like",
+        reaction_status: "created",
+        reaction_action_source: "double_tap",
+        emoji: "❤",
+        _csrftoken: "csrf-token",
+        device_id: "android-test",
+        _uuid: "uuid-test",
+      }),
+    });
+    const first = client.reactionRequests[0]?.form;
+    expect(first?.["mutation_token"]).toBe(first?.["client_context"]);
+    expect(first?.["mutation_token"]).toBe(first?.["offline_threading_id"]);
+
+    await session.react({
+      remote_id: "t1",
+      message_remote_id: "m1",
+      emoji: "😂",
+      remove: false,
+    });
+    expect(client.reactionRequests[1]?.form).toMatchObject({
+      reaction_type: "like",
+      reaction_status: "created",
+      reaction_action_source: "emoji_picker",
+      emoji: "😂",
+    });
+
+    await session.react({
+      remote_id: "t1",
+      message_remote_id: "m1",
+      emoji: "❤️",
+      remove: true,
+    });
+    expect(client.reactionRequests[2]?.form).toMatchObject({
+      reaction_type: "like",
+      reaction_status: "deleted",
+      reaction_action_source: "double_tap",
+      emoji: "❤",
+    });
+    await session.stop();
+  });
+
+  it("emits live reaction changes on an already-seen item and removes them again", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    const message = item("m1", "hello");
+    client.pages = [[thread([message])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    expect(events.filter((event) => event.type === "reaction")).toEqual([]);
+
+    // Someone reacts to the existing message: the next poll sees it in place.
+    message["reactions"] = {
+      likes: [],
+      likes_count: 0,
+      emojis: [
+        {
+          timestamp: "1700000000002000",
+          client_context: "1",
+          sender_id: 7,
+          emoji: "😂",
+          super_react_type: "none",
+        },
+      ],
+    };
+    client.pages = [[thread([message])]];
+    const sync = () => (session as unknown as { syncInbox(): Promise<void> }).syncInbox();
+    await sync();
+    const afterAdd = events.filter((event) => event.type === "reaction").map((e) => e.data);
+    expect(afterAdd).toEqual([
+      expect.objectContaining({
+        chat_remote_id: "t1",
+        message_remote_id: "m1",
+        sender_remote_id: "7",
+        emoji: "😂",
+      }),
+    ]);
+
+    // An unchanged poll does not re-send the same reaction.
+    client.pages = [[thread([message])]];
+    await sync();
+    expect(events.filter((event) => event.type === "reaction")).toHaveLength(1);
+
+    // Switching emoji removes the old chip and adds the new one.
+    message["reactions"] = {
+      likes: [],
+      likes_count: 0,
+      emojis: [
+        {
+          timestamp: "1700000000003000",
+          client_context: "2",
+          sender_id: 7,
+          emoji: "❤",
+          super_react_type: "none",
+        },
+      ],
+    };
+    client.pages = [[thread([message])]];
+    await sync();
+    const afterSwitch = events
+      .filter((event) => event.type === "reaction")
+      .slice(1)
+      .map((e) => e.data);
+    expect(afterSwitch).toEqual([
+      expect.objectContaining({ emoji: "😂", remove: true }),
+      expect.objectContaining({ emoji: "❤" }),
+    ]);
+
+    // Removing the reaction emits a remove event.
+    message["reactions"] = { likes: [], likes_count: 0, emojis: [] };
+    client.pages = [[thread([message])]];
+    await sync();
+    const afterRemove = events
+      .filter((event) => event.type === "reaction")
+      .slice(3)
+      .map((event) => event.data);
+    expect(afterRemove).toEqual([
+      expect.objectContaining({
+        message_remote_id: "m1",
+        sender_remote_id: "7",
+        emoji: "❤",
+        remove: true,
+      }),
+    ]);
+    await session.stop();
+  });
+
+  it("parses standalone reaction items into reaction events", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [
+      [
+        thread([
+          item("m1", "hello"),
+          {
+            item_id: "r1",
+            user_id: 7,
+            timestamp: "1700000000005000",
+            item_type: "reaction",
+            reaction: { item_id: "m1", emoji: "👍" },
+          },
+        ]),
+      ],
+    ];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    expect(
+      events
+        .filter((event) => event.type === "reaction")
+        .map((event) => event.data),
+    ).toEqual([
+      expect.objectContaining({
+        chat_remote_id: "t1",
+        message_remote_id: "m1",
+        sender_remote_id: "7",
+        emoji: "👍",
+      }),
+    ]);
+    await session.stop();
+  });
+
+  it("returns an honest error when Instagram rejects a reaction", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([item("m1", "hello")])]];
+    client.failReaction = new IgResponseError(
+      fakeResponse({ message: "Something broke" }, { statusCode: 500 }),
+    );
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    await expect(
       session.react({
         remote_id: "t1",
         message_remote_id: "m1",
-        emoji: "❤",
+        emoji: "❤️",
+        remove: false,
       }),
-    ).rejects.toThrow(/reaction/i);
+    ).rejects.toThrow(/did not accept the reaction/i);
     await expect(
-      session.typing({ remote_id: "t1", is_typing: true }),
-    ).rejects.toThrow(/typing/i);
+      session.react({
+        remote_id: "t1",
+        message_remote_id: "m1",
+        emoji: "  ",
+        remove: false,
+      }),
+    ).rejects.toThrow(/empty/i);
+    await session.stop();
+  });
+
+  it("renders xma_clip as a reel message with a preview image", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [
+      [
+        thread([
+          xmaItem("clip1", "xma_clip", {
+            target_url:
+              "https://www.instagram.com/reel/DhDxPLFNzUY/?id=4054300636533437720&is_sponsored=false",
+            preview_url: "https://instagram.fprg1-1.fna.fbcdn.net/clip.jpg",
+            preview_width: 480,
+            preview_height: 853,
+            header_title_text: "thecropdust",
+          }),
+        ]),
+      ],
+    ];
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(new Uint8Array([1, 2, 3]), {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const session = new InstagramUserSession(context({}), () => client.asClient());
+      await session.start();
+      const messages = events
+        .filter((event) => event.type === "message")
+        .map((event) => event.data as {
+          message: { kind: string; text?: string; media?: { id: string } };
+          raw_metadata?: Json;
+        });
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.message).toMatchObject({
+        remote_id: "clip1",
+        kind: "image",
+        media: expect.objectContaining({ id: "media-1" }),
+      });
+      expect(messages[0]?.message.text).toContain("Shared a reel");
+      expect(messages[0]?.message.text).toContain("by thecropdust");
+      expect(messages[0]?.message.text).toContain(
+        "https://www.instagram.com/reel/DhDxPLFNzUY/",
+      );
+      expect(messages[0]?.message.text).not.toContain("xma_clip");
+      expect(messages[0]?.raw_metadata).toMatchObject({ item_type: "xma_clip" });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+        "https://instagram.fprg1-1.fna.fbcdn.net/clip.jpg",
+      );
+      await session.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("falls back to the reel link when the preview cannot be archived", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [
+      [
+        thread([
+          xmaItem("clip2", "xma_clip", {
+            target_url: "https://www.instagram.com/reel/ABC123/?is_sponsored=false",
+            preview_url: "https://instagram.fprg1-1.fna.fbcdn.net/broken.jpg",
+          }),
+        ]),
+      ],
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("offline");
+      }),
+    );
+    try {
+      const session = new InstagramUserSession(context({}), () => client.asClient());
+      await session.start();
+      const messages = events
+        .filter((event) => event.type === "message")
+        .map((event) => (event.data as { message: { kind: string; text?: string } }).message);
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatchObject({ kind: "text" });
+      expect(messages[0]?.text).toContain("Shared a reel");
+      expect(messages[0]?.text).toContain("https://www.instagram.com/reel/ABC123/");
+      expect(messages[0]?.text).not.toContain("Attachment could not be archived");
+      await session.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("renders the other xma shares with honest labels and links", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [
+      [
+        thread([
+          xmaItem("post1", "xma_media_share", {
+            target_url:
+              "https://www.instagram.com/p/DhBKNQwoHbH/?is_sponsored=false",
+            header_title_text: "cinema.shitposting",
+          }),
+          xmaItem(
+            "story1",
+            "xma_reel_share",
+            {
+              target_url:
+                "https://www.instagram.com/stories/jachymsolta/4051148695836559309?reel_id=archiveDay:1",
+            },
+            { text: "Plzen lepsi bro", auxiliary_text: "Replied to your story" },
+          ),
+          xmaItem("profile1", "xma_profile", {
+            target_url: "https://www.instagram.com/medina_instaholka",
+            header_title_text: "medina_instaholka",
+            header_subtitle_text: "Medina",
+          }),
+          xmaItem(
+            "link1",
+            "xma_link",
+            {
+              target_url:
+                "https://l.instagram.com/?u=https%3A%2F%2Fmapy.com%2Fs%2Fmolagenara&e=abc",
+              title_text: "Position on the map • Mapy.com",
+              subtitle_text: "49.9911869N, 14.6672247E",
+            },
+            { text: "kdyžtak bydlí tady https://mapy.com/s/molagenara" },
+          ),
+          xmaItem("story2", "xma_story_share", {
+            caption_body_text: "Story unavailable",
+            target_url: null,
+          }),
+          xmaItem(
+            "music1",
+            "generic_xma",
+            {
+              target_url:
+                "https://www.instagram.com/_n/reels_audio_page?audio_id=631333930633727",
+              title_text: "I Saw Mommy Kissing Santa Claus",
+              subtitle_text: "Jackson 5",
+            },
+            { music_sticker: { artist_name: "The Jackson 5" } },
+          ),
+          xmaItem("mention1", "xma_reel_mention", {
+            target_url:
+              "https://www.instagram.com/stories/jachymsolta/4049126945225487144?reel_id=1",
+          }),
+        ]),
+      ],
+    ];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    const messages = events
+      .filter((event) => event.type === "message")
+      .map((event) => (event.data as { message: { remote_id: string; text?: string } }).message);
+    const byId = Object.fromEntries(messages.map((message) => [message.remote_id, message.text]));
+    expect(byId["post1"]).toContain("Shared a post");
+    expect(byId["post1"]).toContain("by cinema.shitposting");
+    expect(byId["post1"]).toContain("https://www.instagram.com/p/DhBKNQwoHbH/");
+    expect(byId["story1"]).toContain("Shared a story");
+    expect(byId["story1"]).toContain("Plzen lepsi bro");
+    expect(byId["story1"]).toContain(
+      "https://www.instagram.com/stories/jachymsolta/4051148695836559309/",
+    );
+    expect(byId["profile1"]).toContain("Shared a profile");
+    expect(byId["profile1"]).toContain("medina_instaholka — Medina");
+    expect(byId["profile1"]).toContain("https://www.instagram.com/medina_instaholka");
+    expect(byId["link1"]).toContain("Shared a link");
+    expect(byId["link1"]).toContain("kdyžtak bydlí tady");
+    expect(byId["link1"]).not.toContain("l.instagram.com");
+    expect(byId["story2"]).toContain("Shared a story");
+    expect(byId["story2"]).toContain("Story unavailable");
+    expect(byId["music1"]).toContain("Shared music");
+    expect(byId["music1"]).toContain("I Saw Mommy Kissing Santa Claus — Jackson 5");
+    expect(byId["mention1"]).toContain("Mentioned in a story");
+    expect(byId["mention1"]).toContain(
+      "https://www.instagram.com/stories/jachymsolta/4049126945225487144/",
+    );
+    for (const message of messages) {
+      expect(message.text).not.toMatch(/^\[.* message\]$/);
+    }
+    await session.stop();
+  });
+
+  it("never shows the raw placeholder for unknown item types", async () => {
+    events = [];
+    const debug = vi.spyOn(logger, "debug");
+    const client = new FakeInstagram();
+    client.pages = [
+      [
+        thread([
+          {
+            item_id: "u1",
+            user_id: 7,
+            timestamp: "1700000000000000",
+            item_type: "brand_new_attachment",
+          },
+          {
+            item_id: "e1",
+            user_id: 7,
+            timestamp: "1700000001000000",
+            item_type: "expired_placeholder",
+            text: "",
+          },
+        ]),
+      ],
+    ];
+    try {
+      const session = new InstagramUserSession(context({}), () => client.asClient());
+      await session.start();
+      const messages = events
+        .filter((event) => event.type === "message")
+        .map((event) => (event.data as { message: { remote_id: string; kind: string; text?: string } }).message);
+      expect(messages[0]).toMatchObject({
+        remote_id: "u1",
+        kind: "text",
+        text: "Sent an attachment",
+      });
+      expect(messages[0]?.text).not.toContain("brand_new_attachment");
+      expect(messages[1]).toMatchObject({
+        remote_id: "e1",
+        kind: "text",
+        text: "This message is no longer available.",
+      });
+      expect(debug).toHaveBeenCalledWith(
+        expect.objectContaining({ itemType: "brand_new_attachment" }),
+        "unhandled Instagram item type",
+      );
+      await session.stop();
+    } finally {
+      debug.mockRestore();
+    }
+  });
+
+  it("seeds existing item reactions during ingest", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    const message = item("m1", "hello");
+    message["reactions"] = {
+      likes: [{ sender_id: 7, timestamp: "1700000000001000" }],
+      likes_count: 1,
+      emojis: [
+        {
+          timestamp: "1700000000002000",
+          client_context: "1",
+          sender_id: 7,
+          emoji: "😂",
+          super_react_type: "none",
+        },
+        {
+          timestamp: "1700000000003000",
+          client_context: "2",
+          sender_id: 42,
+          emoji: "❤",
+          super_react_type: "none",
+        },
+      ],
+    };
+    client.pages = [[thread([message])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    const reactions = events
+      .filter((event) => event.type === "reaction")
+      .map((event) => event.data);
+    expect(reactions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          chat_remote_id: "t1",
+          message_remote_id: "m1",
+          sender_remote_id: "7",
+          emoji: "😂",
+        }),
+        expect.objectContaining({
+          chat_remote_id: "t1",
+          message_remote_id: "m1",
+          sender_remote_id: "7",
+          emoji: "❤",
+        }),
+        expect.objectContaining({
+          chat_remote_id: "t1",
+          message_remote_id: "m1",
+          sender_remote_id: "42",
+          emoji: "❤",
+          from_me: true,
+        }),
+      ]),
+    );
     await session.stop();
   });
 });

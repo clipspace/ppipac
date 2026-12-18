@@ -31,6 +31,9 @@ export type IconName =
   | "mic"
   | "document"
   | "play"
+  | "pause"
+  | "volume"
+  | "volumeOff"
   | "download"
   | "share"
   | "settings"
@@ -217,6 +220,28 @@ export function Icon({
         </>
       ) : null}
       {name === "play" ? <Path d="m8 5 11 7-11 7Z" {...stroke} /> : null}
+      {name === "pause" ? (
+        <>
+          <Rect x={7} y={5} width={3.5} height={14} rx={1} {...stroke} />
+          <Rect x={13.5} y={5} width={3.5} height={14} rx={1} {...stroke} />
+        </>
+      ) : null}
+      {name === "volume" || name === "volumeOff" ? (
+        <>
+          <Path d="M4 9.5h3L12 5v14l-5-4.5H4Z" {...stroke} />
+          {name === "volume" ? (
+            <>
+              <Path d="M15.5 9a4 4 0 0 1 0 6" {...stroke} />
+              <Path d="M18 6.5a8 8 0 0 1 0 11" {...stroke} />
+            </>
+          ) : (
+            <>
+              <Line x1={16} y1={9} x2={21} y2={15} {...stroke} />
+              <Line x1={21} y1={9} x2={16} y2={15} {...stroke} />
+            </>
+          )}
+        </>
+      ) : null}
       {name === "download" ? (
         <>
           <Path d="M12 3v12m0 0 5-5m-5 5-5-5" {...stroke} />

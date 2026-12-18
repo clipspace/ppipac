@@ -284,6 +284,7 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 | GET | `/api/v1/search?q=…` | yes | Search the authenticated user's messages |
 | POST | `/api/v1/chats/{id}/snooze` | yes | Hide a chat until a time `{until}` |
 | DELETE | `/api/v1/chats/{id}/snooze` | yes | Return a snoozed chat to the inbox |
+| POST | `/api/v1/chats/{id}/leave` | yes | Leave a group on the source network and tombstone it locally |
 | GET | `/api/v1/scheduled?status=` | yes | List queued messages (owner, decrypted) |
 | POST | `/api/v1/scheduled` | yes | Queue a message for later delivery |
 | PATCH | `/api/v1/scheduled/{id}` | yes | Move a pending message to another time |
@@ -336,6 +337,12 @@ Snooze is local chat state: `POST /chats/{id}/snooze` `{"until"}` sets
 `snoozed_until` and the chat leaves the default inbox until that time;
 `DELETE /chats/{id}/snooze` returns it immediately. `/bootstrap` always includes
 snoozed chats so a reload does not lose them.
+
+`POST /chats/{id}/leave` leaves a group on the source network (WhatsApp
+`groupLeave`, Instagram thread leave, Discord group-DM delete; local rooms are
+only hidden) and records `left_at` on the chat. A refused bridge call leaves the
+chat in place and returns its reason; after success the chat is omitted from
+`/chats`, `/bootstrap` and `/sync`, and a reconnect event cannot resurrect it.
 
 Scheduled messages are queued server-side. `POST /scheduled`
 `{chat_id,text?,media_ids?,reply_to?,thread_id?,send_at,idempotency_key?}`

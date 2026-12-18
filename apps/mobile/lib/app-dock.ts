@@ -248,9 +248,9 @@ export interface DockUnreadOptions {
 }
 
 /**
- * Total unread messages the inbox would show: archived, muted and snoozed
- * chats are skipped, and the active destination reports 0 because it is
- * already on screen. A missing cache is 0, not a crash.
+ * Number of chats with unread messages in the inbox: archived, muted and
+ * snoozed chats are skipped, and the active destination reports 0 because it
+ * is already on screen. A missing cache is 0, not a crash.
  */
 export function dockUnreadCount(
   rows: readonly DockUnreadRow[] | undefined,
@@ -264,7 +264,7 @@ export function dockUnreadCount(
     if (row.chat.muted) continue;
     if (isSnoozed(row.chat, nowMs)) continue;
     const count = row.chat.unread_count ?? 0;
-    if (count > 0) total += count;
+    if (count > 0) total += 1;
   }
   return total;
 }

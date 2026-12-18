@@ -213,4 +213,26 @@ describe("bridge-meta HTTP surface", () => {
     expect(response.statusCode).toBe(409);
     expect(response.json().error.code).toBe("unsupported_capability");
   });
+
+  it("returns unsupported_capability for leaving a Page thread", async () => {
+    const response = await app.inject({
+      method: "POST",
+      url: `/accounts/${FACEBOOK_ACCOUNT_ID}/leave`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: { remote_id: "thread-1" },
+    });
+    expect(response.statusCode).toBe(409);
+    expect(response.json().error.code).toBe("unsupported_capability");
+  });
+
+  it("rejects a malformed leave body", async () => {
+    const response = await app.inject({
+      method: "POST",
+      url: `/accounts/${FACEBOOK_ACCOUNT_ID}/leave`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: {},
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.json().error.code).toBe("bad_request");
+  });
 });

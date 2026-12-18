@@ -268,6 +268,13 @@ struct MuteRequest<'a> {
     seconds: Option<u64>,
 }
 
+/// Leave a group on an account-backed bridge. `remote_id` is the network
+/// thread/channel id; the bridge decides whether that source can leave it.
+#[derive(Debug, Serialize)]
+struct AccountLeaveRequest<'a> {
+    remote_id: &'a str,
+}
+
 /// One member as the bridge reports it. Mirrors the `group` event payload, so
 /// the server stores route answers through the same code path as events.
 #[derive(Debug, Clone, Deserialize)]
@@ -744,6 +751,20 @@ impl BridgeClient {
                 remote_id,
                 is_typing,
             },
+        )
+        .await
+    }
+
+    /// Account-scoped leave for a group (Instagram thread, Discord group DM).
+    /// Sources that cannot leave return a structured rejection.
+    pub async fn leave_account(
+        &self,
+        account_id: Uuid,
+        remote_id: &str,
+    ) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.account_path(account_id, "leave"),
+            &AccountLeaveRequest { remote_id },
         )
         .await
     }
