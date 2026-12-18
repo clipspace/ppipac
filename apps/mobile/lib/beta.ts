@@ -1188,6 +1188,7 @@ export function capabilitiesForChat(
       edits: true,
       deletes: true,
       reactions: true,
+      mentions: true,
     };
   }
   const info =

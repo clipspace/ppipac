@@ -3359,6 +3359,70 @@ impl UserStorage {
             .collect())
     }
 
+    /// Contact identity for a direct chat's peer.
+    ///
+    /// Direct chats have no member table, so the member list is derived from
+    /// the two sides of the conversation. The contact sync is where the peer's
+    /// saved name and number live; a stray participant row is used only to fill
+    /// a missing field. `remote_id` is matched directly and through its LID
+    /// alias.
+    pub async fn direct_participant_identity(
+        &self,
+        chat_id: Uuid,
+        remote_id: &str,
+        account_id: Option<Uuid>,
+    ) -> Result<(Option<String>, Option<String>), AppError> {
+        let canonical = self.canonical_remote_id(remote_id, account_id).await?;
+        let canonical = canonical.as_deref().unwrap_or(remote_id);
+        let contact = sqlx::query(
+            "SELECT name, phone_number FROM contacts \
+             WHERE remote_id = ? OR remote_id = ? \
+             ORDER BY CASE WHEN remote_id = ? THEN 0 ELSE 1 END, updated_at DESC \
+             LIMIT 1",
+        )
+        .bind(remote_id)
+        .bind(canonical)
+        .bind(remote_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let mut name: Option<String> = contact
+            .as_ref()
+            .and_then(|row| row.get::<Option<String>, _>("name"))
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let mut phone_number: Option<String> = contact
+            .as_ref()
+            .and_then(|row| row.get::<Option<String>, _>("phone_number"))
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        if name.is_none() || phone_number.is_none() {
+            let participant = sqlx::query(
+                "SELECT name, phone_number FROM chat_participants \
+                 WHERE chat_id = ? AND (remote_id = ? OR remote_id = ?) LIMIT 1",
+            )
+            .bind(chat_id.to_string())
+            .bind(remote_id)
+            .bind(canonical)
+            .fetch_optional(&self.pool)
+            .await?;
+            if let Some(row) = participant {
+                if name.is_none() {
+                    name = row
+                        .get::<Option<String>, _>("name")
+                        .map(|value| value.trim().to_owned())
+                        .filter(|value| !value.is_empty());
+                }
+                if phone_number.is_none() {
+                    phone_number = row
+                        .get::<Option<String>, _>("phone_number")
+                        .map(|value| value.trim().to_owned())
+                        .filter(|value| !value.is_empty());
+                }
+            }
+        }
+        Ok((name, phone_number))
+    }
+
     /// The saved contact name for a sender, preferred by notification banners
     /// over the WhatsApp push name stored on the message.
     ///

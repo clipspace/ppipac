@@ -410,6 +410,90 @@ async fn load_chat(storage: &UserStorage, id: Uuid) -> Result<Chat, AppError> {
         .ok_or_else(|| AppError::not_found("chat not found"))
 }
 
+/// Members of a chat, including the two sides of a direct chat.
+///
+/// Group and channel member lists come from the bridge's `chat_participants`
+/// table. Direct chats never populate that table: a local 1:1 room carries the
+/// two account UUIDs in its `ppipac:dm:` remote id, while a bridged direct chat
+/// carries the peer's network id. Both sides are returned in the same
+/// [`ChatParticipant`] shape so `@` mentions work in 1:1 chats too. The order
+/// is deterministic, and nobody is an admin in a direct chat.
+async fn chat_participants_for(
+    state: &Arc<AppState>,
+    viewer: &User,
+    storage: &UserStorage,
+    chat: &Chat,
+) -> Result<Vec<ChatParticipant>, AppError> {
+    if chat.kind != ChatKind::Direct {
+        return storage.list_chat_participants(chat.id).await;
+    }
+    if let Some((first, second)) = chat
+        .remote_id
+        .as_deref()
+        .and_then(crate::local::dm_participants)
+    {
+        let mut participants = Vec::with_capacity(2);
+        for id in [first, second] {
+            let user = if id == viewer.id {
+                Some(viewer.clone())
+            } else {
+                state.db.find_user_by_id(id).await?
+            };
+            let Some(user) = user else {
+                continue;
+            };
+            let (contact_name, phone_number) = storage
+                .direct_participant_identity(chat.id, &user.id.to_string(), chat.account_id)
+                .await?;
+            let name = if user.id == viewer.id {
+                Some(user.username.clone())
+            } else {
+                contact_name.or(Some(user.username))
+            };
+            participants.push(ChatParticipant {
+                id: user.id.to_string(),
+                name,
+                phone_number,
+                admin: None,
+            });
+        }
+        participants.sort_by(|left, right| left.id.cmp(&right.id));
+        return Ok(participants);
+    }
+    let Some(remote_id) = chat.remote_id.as_deref() else {
+        // A legacy direct row without a remote id has no counterpart to name.
+        return storage.list_chat_participants(chat.id).await;
+    };
+    let (contact_name, phone_number) = storage
+        .direct_participant_identity(chat.id, remote_id, chat.account_id)
+        .await?;
+    let peer_name = contact_name
+        .or_else(|| {
+            let title = chat.title.trim();
+            (!title.is_empty() && title != remote_id).then(|| title.to_owned())
+        })
+        .or_else(|| {
+            let user = remote_id.split(['@', ':']).next().unwrap_or("").trim();
+            (!user.is_empty()).then(|| user.to_owned())
+        });
+    let mut participants = vec![
+        ChatParticipant {
+            id: viewer.id.to_string(),
+            name: Some(viewer.username.clone()),
+            phone_number: None,
+            admin: None,
+        },
+        ChatParticipant {
+            id: remote_id.to_owned(),
+            name: peer_name,
+            phone_number,
+            admin: None,
+        },
+    ];
+    participants.sort_by(|left, right| left.id.cmp(&right.id));
+    Ok(participants)
+}
+
 async fn load_message(storage: &UserStorage, id: Uuid) -> Result<Message, AppError> {
     storage
         .get_message(id)
@@ -2376,7 +2460,7 @@ async fn send_message(
     let participants = if input.mentions.is_empty() {
         Vec::new()
     } else {
-        storage.list_chat_participants(chat.id).await?
+        chat_participants_for(&state, &session.user, &storage, &chat).await?
     };
     let (outbound_text, mention_jids) =
         apply_mentions(text.as_deref(), &participants, &input.mentions);
@@ -4127,7 +4211,7 @@ async fn list_chat_participants(
 ) -> Result<Json<Value>, AppError> {
     let storage = state.storage_for(&session.user).await?;
     let chat = load_chat(&storage, id).await?;
-    let participants = storage.list_chat_participants(chat.id).await?;
+    let participants = chat_participants_for(&state, &session.user, &storage, &chat).await?;
     Ok(Json(json!({ "participants": participants })))
 }
 
@@ -9801,6 +9885,34 @@ mod tests {
         format!("http://{addr}")
     }
 
+    /// Bridge stub that records outgoing text sends, so direct-chat mention
+    /// tests can assert on the rewritten text and the mention ids sent over.
+    async fn mock_bridge_capturing_send() -> (String, Arc<std::sync::Mutex<Vec<Value>>>) {
+        let captured: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(Default::default());
+        let sink = Arc::clone(&captured);
+        let app = Router::new().route(
+            "/sessions/{user}/send",
+            post(move |Json(body): Json<Value>| {
+                let sink = Arc::clone(&sink);
+                async move {
+                    sink.lock().expect("capture lock").push(body);
+                    Json(json!({
+                        "remote_message_id": "",
+                        "timestamp": "2026-12-02T18:00:00Z",
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), captured)
+    }
+
     /// Bridge stub that records every read-receipt call, so tests can prove
     /// that reading in ppipac does (or does not) acknowledge anything on the
     /// network. Both the legacy session path and the account path are covered.
@@ -13841,6 +13953,190 @@ mod tests {
         );
         assert_eq!(text.as_deref(), Some("hi @420 and @4201"));
         assert_eq!(mentioned, vec!["420@s.whatsapp.net".to_owned()]);
+
+        // A non-member is never turned into a mention, even with a matching @name.
+        let (text, mentioned) = apply_mentions(
+            Some("hi @Anna"),
+            &participants,
+            &["999@s.whatsapp.net".to_owned()],
+        );
+        assert_eq!(text.as_deref(), Some("hi @Anna"));
+        assert!(mentioned.is_empty());
+    }
+
+    #[tokio::test]
+    async fn direct_room_participants_list_both_accounts_and_accept_mentions() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (alice_token, alice) = register_plain(&server, "alice").await;
+        let (bob_token, bob) = register_plain(&server, "bob").await;
+        let (_carol_token, _carol) = register_plain(&server, "carol").await;
+
+        let (status, chat) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct",
+                &json!({"username": "bob"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{chat}");
+        let chat_id = chat["id"].as_str().expect("chat id").to_owned();
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/participants"),
+                &alice_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let participants = body["participants"].as_array().expect("participants");
+        assert_eq!(participants.len(), 2, "{body}");
+        let mut expected_ids = [alice.id.to_string(), bob.id.to_string()];
+        expected_ids.sort();
+        let ids: Vec<&str> = participants
+            .iter()
+            .map(|entry| entry["id"].as_str().expect("id"))
+            .collect();
+        assert_eq!(
+            ids,
+            expected_ids.iter().map(String::as_str).collect::<Vec<_>>(),
+            "{body}"
+        );
+        let names: Vec<&str> = participants
+            .iter()
+            .map(|entry| entry["name"].as_str().expect("name"))
+            .collect();
+        assert!(names.contains(&"alice") && names.contains(&"bob"), "{body}");
+        assert!(participants
+            .iter()
+            .all(|entry| entry["phone_number"].is_null() && entry["admin"].is_null()));
+
+        // A valid 1:1 mention passes validation and the message is delivered.
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "@bob hello", "mentions": [bob.id.to_string()]}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        assert_eq!(sent["text"], "@bob hello");
+
+        let (status, bob_chats) = server.json(get_request("/api/v1/chats", &bob_token)).await;
+        assert_eq!(status, StatusCode::OK, "{bob_chats}");
+        let bob_chat_id = bob_chats["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|entry| entry["kind"] == "direct")
+            .and_then(|entry| entry["id"].as_str())
+            .expect("bob direct chat")
+            .to_owned();
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{bob_chat_id}/messages"),
+                &bob_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["messages"][0]["text"], "@bob hello", "{page}");
+    }
+
+    #[tokio::test]
+    async fn direct_chat_participants_use_contact_and_mentions_reach_bridge() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "mira").await;
+        let peer = "420123456@s.whatsapp.net";
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "contacts",
+                user.id,
+                "evt-direct-contact",
+                json!({"contacts": [{
+                    "remote_id": peer,
+                    "name": "Anna",
+                    "phone_number": "+420123456"
+                }]}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "chat",
+                user.id,
+                "evt-direct-chat",
+                json!({"remote_id": peer, "title": "420123456", "kind": "direct"}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .get_chat_by_remote_id_scoped(peer, None)
+            .await
+            .expect("chat lookup")
+            .expect("chat");
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/participants", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let participants = body["participants"].as_array().expect("participants");
+        assert_eq!(participants.len(), 2, "{body}");
+        let self_entry = participants
+            .iter()
+            .find(|entry| entry["id"] == user.id.to_string())
+            .expect("self participant");
+        assert_eq!(self_entry["name"], "mira");
+        assert_eq!(self_entry["admin"], Value::Null);
+        let peer_entry = participants
+            .iter()
+            .find(|entry| entry["id"] == peer)
+            .expect("peer participant");
+        assert_eq!(peer_entry["name"], "Anna");
+        assert_eq!(peer_entry["phone_number"], "+420123456");
+        assert_eq!(peer_entry["admin"], Value::Null);
+
+        // Mentioning the peer rewrites the text to the network token and sends
+        // the peer id to the bridge.
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &json!({"text": "hi @Anna", "mentions": [peer]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert_eq!(sends[0]["text"], "hi @420123456");
+        assert_eq!(sends[0]["mentions"], json!([peer]));
+
+        // A mention of someone outside this direct chat is ignored.
+        let (status, _sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &json!({"text": "hi @Anna", "mentions": ["999@s.whatsapp.net"]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 2, "{sends:?}");
+        assert_eq!(sends[1]["text"], "hi @Anna");
+        assert!(sends[1].get("mentions").is_none(), "{sends:?}");
     }
 
     #[tokio::test]

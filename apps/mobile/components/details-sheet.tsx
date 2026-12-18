@@ -842,7 +842,9 @@ export function DetailsSheet({
               </InfoLine>
               <InfoLine>
                 {chat && chat.unread_count > 0
-                  ? `${chat.unread_count} unread`
+                  ? `${chat.unread_count} unread ${
+                      chat.unread_count === 1 ? "message" : "messages"
+                    }`
                   : "No unread messages"}
                 {chat?.muted ? " · muted" : ""}
                 {chat?.archived ? " · archived" : ""}

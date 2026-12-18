@@ -479,6 +479,15 @@ export function DeviceSection() {
 
       <View style={styles.preferenceGroup}>
         <AppText variant="label">Updates</AppText>
+        {updateState.isDownloading ? (
+          <AppText variant="meta" color={colors.ink}>
+            ● Downloading JavaScript update in the background
+            {typeof updateState.downloadProgress === "number" &&
+            updateState.downloadProgress > 0
+              ? ` · ${Math.round(updateState.downloadProgress * 100)}%`
+              : ""}
+          </AppText>
+        ) : null}
         <AppText variant="meta">{UPDATE_WIFI_ONLY_COPY}</AppText>
         <RowList>
           <SettingsRow

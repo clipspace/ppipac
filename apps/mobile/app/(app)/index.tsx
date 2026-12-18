@@ -238,8 +238,10 @@ export default function ChatListScreen() {
       () =>
         (rows ?? []).reduce(
           (sum, row) =>
-            !row.chat.muted && !isSnoozed(row.chat, nowMs)
-              ? sum + row.chat.unread_count
+            !row.chat.muted &&
+            !isSnoozed(row.chat, nowMs) &&
+            row.chat.unread_count > 0
+              ? sum + 1
               : sum,
           0,
         ),

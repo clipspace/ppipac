@@ -47,6 +47,29 @@ export type JsUpdateResult =
 /** Persisted so the next screenshot can say when the last check ran. */
 const HISTORY_KEY = "ppipac.ota.history";
 
+/**
+ * The id of the JavaScript update the person pressed "Later" on. It lives in
+ * the KV store so the modal stays hidden across restarts for that same update;
+ * a newer manifest id does not match and may prompt again.
+ */
+const DISMISSED_KEY = "ppipac.ota.dismissed";
+
+export async function readDismissedJsUpdateId(): Promise<string | null> {
+  try {
+    return await kv.getItem(DISMISSED_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export async function dismissJsUpdate(updateId: string): Promise<void> {
+  try {
+    await kv.setItem(DISMISSED_KEY, updateId);
+  } catch {
+    // Storage is best effort; a repeated prompt is not worth an error.
+  }
+}
+
 /** Whether this build can take JavaScript updates at all. */
 export function hasJsUpdates(): boolean {
   if (Platform.OS !== "android") return false;
@@ -139,6 +162,12 @@ export async function downloadJsUpdate(
      */
     isUpdatePending?: boolean;
     /**
+     * The manifest id of the update that is about to be fetched. The gate
+     * persists it when the person presses "Later" so the same update stays
+     * dismissed after a restart, while a newer id can prompt again.
+     */
+    onUpdateId?: (updateId: string) => void;
+    /**
      * The person confirmed a manual check on mobile data. Automatic checks
      * leave this false and stay quiet on a non-Wi-Fi connection.
      */
@@ -167,6 +196,8 @@ export async function downloadJsUpdate(
       await rememberCheck(check.reason ?? null, null);
       return "none";
     }
+    const updateId = check.manifest?.id;
+    if (updateId) options.onUpdateId?.(updateId);
     // expo-updates reports no byte progress, so callers only learn that work
     // starts when a fetch is really needed.
     options.onDownloadStart?.();
