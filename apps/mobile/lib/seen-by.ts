@@ -49,3 +49,29 @@ export function seenBySummary(
       : `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}`;
   return `Seen by ${joined}`;
 }
+
+
+interface ReceiptMessage {
+  id: string;
+  direction: "incoming" | "outgoing";
+  reads?: readonly ReaderLike[] | null;
+}
+
+/**
+ * The id of the newest outgoing message that carries a reader list. The
+ * thread is newest-first, so the first match wins. Beeper semantics: the
+ * `Seen by` line belongs to the latest own message with receipts, not to
+ * every bubble above it. Direct chats never show the line.
+ */
+export function latestSeenByMessageId(
+  messages: readonly ReceiptMessage[],
+  { direct = false }: { direct?: boolean } = {},
+): string | null {
+  if (direct) return null;
+  for (const message of messages) {
+    if (message.direction !== "outgoing") continue;
+    if (!message.reads || message.reads.length === 0) continue;
+    return message.id;
+  }
+  return null;
+}

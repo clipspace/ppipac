@@ -42,6 +42,7 @@ import { AlbumRow, MessageRow } from "@/components/message-row";
 import { PollComposer } from "@/components/poll-composer";
 import { ScheduleSheet } from "@/components/schedule-sheet";
 import { SeenBySheet } from "@/components/seen-by-sheet";
+import { latestSeenByMessageId } from "@/lib/seen-by";
 import { TabSwipe } from "@/components/tab-swipe";
 import { ThreadSheet } from "@/components/thread-sheet";
 import { OfflineBanner } from "@/components/offline-banner";
@@ -500,7 +501,7 @@ export default function ConversationScreen() {
   const participantsQuery = useQuery({
     queryKey: ["chat-participants", chatId],
     queryFn: () => api.chatParticipants(chatId),
-    enabled: Boolean(chatId) && chat?.kind === "group",
+    enabled: Boolean(chatId),
     staleTime: 5 * 60_000,
   });
   // The server resolves native vs local (it can adopt the single connected
@@ -666,6 +667,12 @@ export default function ConversationScreen() {
     );
   }, [mergedMessages, search]);
   const replies = useMemo(() => messageMap(mergedMessages), [mergedMessages]);
+  // Beeper semantics: compute once per thread from the full loaded log, not
+  // from the rendered window, so the line never jumps while scrolling.
+  const latestSeenById = useMemo(
+    () => latestSeenByMessageId(mergedMessages, { direct: directChat }),
+    [directChat, mergedMessages],
+  );
   // WhatsApp writes a raw JID into the text (`@420776…`). Resolve it to a name
   // from the member list, from the names the server stored with each message,
   // and from whoever wrote in this chat, because older group metadata often
@@ -1646,6 +1653,7 @@ export default function ConversationScreen() {
           participantPhones={participantPhoneLabels}
           highlighted={highlightId === item.message.id}
           quoteHighlighted={quoteFlashId === item.message.id}
+          showSeenBy={item.message.id === latestSeenById}
           onQuotePress={onQuotePress}
           replyMessage={
             item.message.reply_to ? (replies.get(item.message.reply_to) ?? null) : null
@@ -1685,6 +1693,7 @@ export default function ConversationScreen() {
       closePoll,
       directChat,
       highlightId,
+      latestSeenById,
       markViewed,
       mentionNames,
       onQuotePress,

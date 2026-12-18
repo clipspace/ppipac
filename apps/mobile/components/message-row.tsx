@@ -108,6 +108,8 @@ interface MessageRowProps {
   /** Tapping the quoted block jumps to the message it replies to. */
   onQuotePress?: (messageId: string) => void;
   onActions: (message: BetaMessage) => void;
+  /** True only for the newest outgoing message with receipts in the thread. */
+  showSeenBy?: boolean;
   /** Tapping the ticks or the "Seen by" line opens the reader list. */
   onOpenSeenBy?: (message: BetaMessage) => void;
   /** Tapping a group sender's avatar opens that person's profile. */
@@ -294,6 +296,7 @@ export const MessageRow = memo(function MessageRow({
   pollBusy = false,
   highlighted = false,
   quoteHighlighted = false,
+  showSeenBy = false,
   onReply,
   onQuotePress,
   onActions,
@@ -573,6 +576,9 @@ export const MessageRow = memo(function MessageRow({
   // an incoming bubble has nobody we could list. With no readers the whole
   // line disappears rather than claiming "Seen by 0".
   const seenBy = outgoing && !direct ? seenBySummary(message.reads) : null;
+  // The line itself belongs only to the latest own message with receipts;
+  // every bubble keeps its ticks, and the ticks still open the reader list.
+  const seenByLine = showSeenBy ? seenBy : null;
   const openSeenBy =
     seenBy !== null && onOpenSeenBy !== undefined
       ? () => onOpenSeenBy?.(message)
@@ -585,7 +591,7 @@ export const MessageRow = memo(function MessageRow({
       (message.media || message.poll ? messageSnippet(message) : "Message deleted"),
     message.edited_at ? "edited" : "",
     deliveryLabel(message.status),
-    seenBy ?? "",
+    seenByLine ?? "",
   ]
     .filter(Boolean)
     .join(". ");
@@ -1056,13 +1062,13 @@ export const MessageRow = memo(function MessageRow({
         </View>
         </Pressable>
 
-        {seenBy ? (
+        {seenByLine ? (
           <Pressable
             onPress={openSeenBy}
             disabled={openSeenBy === undefined}
             hitSlop={6}
             accessibilityRole={openSeenBy ? "button" : "text"}
-            accessibilityLabel={seenBy}
+            accessibilityLabel={seenByLine}
             accessibilityHint={
               openSeenBy
                 ? "Opens the list of people who read this message"
@@ -1075,7 +1081,7 @@ export const MessageRow = memo(function MessageRow({
               color={colors.mutedStrong}
               numberOfLines={1}
             >
-              {seenBy}
+              {seenByLine}
             </AppText>
           </Pressable>
         ) : null}
