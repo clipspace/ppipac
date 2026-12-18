@@ -11,8 +11,15 @@ import type { DockItemId } from "./app-dock";
 /** Which neighbour a horizontal swipe moves to. */
 export type TabDirection = "previous" | "next";
 
-/** px of horizontal travel before the content pan activates (vertical stays with the list). */
-export const SWIPE_SLOP = 12;
+/**
+ * px of horizontal travel before the content pan activates. Matches yotim's
+ * in-page swipe (`CalendarScreen.tsx`: activeOffsetX ±10) and its dock
+ * (`TabBar.tsx`: activeOffsetX ±10); the native pager uses a 16dp touch slop.
+ */
+export const SWIPE_SLOP = 10;
+
+/** px of vertical travel that hands the gesture back to the list (yotim: ±12). */
+export const SWIPE_FAIL_DISTANCE = 12;
 
 /** px of travel after which a release commits, even without speed. */
 export const SWIPE_COMMIT_DISTANCE = 48;
@@ -23,10 +30,10 @@ export const SWIPE_COMMIT_VELOCITY = 500;
 /** A flick still needs this much horizontal travel so a tap-like micro-move cannot page. */
 export const SWIPE_FLICK_MIN_DISTANCE = SWIPE_SLOP;
 
-/** Horizontal follow while dragging; unbounded only by a rubber-band limit. */
-export const SWIPE_FOLLOW = 0.35;
-/** How far a drag with a neighbour in that direction may pull the page. */
-export const SWIPE_FOLLOW_LIMIT = 40;
+/** The page follows the finger 1:1 while dragging (like the native pager). */
+export const SWIPE_FOLLOW = 1;
+/** Rubber-band damping when at the first / last destination (no neighbour). */
+export const SWIPE_RUBBER_DAMP = 0.12;
 /** How far a drag at the first / last destination may pull (rubber band). */
 export const SWIPE_RUBBER_LIMIT = 10;
 
@@ -48,10 +55,14 @@ export interface SwipeMetrics {
 export function swipeDirection(
   translationX: number,
   velocityX: number,
-  distance: number = SWIPE_COMMIT_DISTANCE,
-  velocity: number = SWIPE_COMMIT_VELOCITY,
+  // Literals, not the module constants: worklet parameter defaults run before
+  // the worklets plugin's closure binding, and an unbound module constant
+  // throws on the UI runtime. Keep in sync with SWIPE_COMMIT_* below.
+  distance: number = 48,
+  velocity: number = 500,
 ): TabDirection | null {
   "worklet";
+  const flickMinDistance = 10;
   if (!Number.isFinite(translationX) || !Number.isFinite(velocityX)) {
     return null;
   }
@@ -60,7 +71,7 @@ export function swipeDirection(
   }
   if (
     Math.abs(velocityX) >= velocity &&
-    Math.abs(translationX) >= SWIPE_FLICK_MIN_DISTANCE &&
+    Math.abs(translationX) >= flickMinDistance &&
     Math.sign(velocityX) === Math.sign(translationX)
   ) {
     return translationX < 0 ? "next" : "previous";
@@ -98,16 +109,23 @@ export function swipeTarget(
 }
 
 /**
- * The page offset while the finger drags: follows the finger a little, more
- * when there is a destination to reveal, and only a rubber band at the ends.
+ * The page offset while the finger drags: the page follows the finger 1:1 up
+ * to one page width when there is a destination (like a pager), and only
+ * rubber-bands at the ends where there is no neighbour.
  */
 export function swipeDragOffset(
   translationX: number,
   hasTarget: boolean,
+  // Literal default: a worklet parameter default cannot reference a module
+  // constant (unbound on the UI runtime). Callers pass the measured width.
+  width: number = 100000,
 ): number {
   "worklet";
-  const limit = hasTarget ? SWIPE_FOLLOW_LIMIT : SWIPE_RUBBER_LIMIT;
-  const damp = hasTarget ? SWIPE_FOLLOW : 0.12;
-  const offset = translationX * damp;
-  return Math.max(-limit, Math.min(limit, offset));
+  if (hasTarget) {
+    const limit = width > 0 ? width : 100000;
+    return Math.max(-limit, Math.min(limit, translationX));
+  }
+  // Literals mirror SWIPE_RUBBER_DAMP / SWIPE_RUBBER_LIMIT.
+  const offset = translationX * 0.12;
+  return Math.max(-10, Math.min(10, offset));
 }

@@ -65,6 +65,7 @@ import {
 } from "@/lib/beta";
 import { formatPhone } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
+import { captchaPendingGone, captchaSubmitFeedback } from "@/lib/captcha";
 import {
   instagramAccountCredentials,
   instagramLoginMessage,
@@ -562,6 +563,7 @@ export default function AccountsScreen() {
   async function beginLogin(account: BridgeAccount) {
     setLoginBusy(true);
     setLoginError(null);
+    setCaptchaOpen(false);
     try {
       const result = await api.startAccountLogin(account.id);
       const next = applyLoginResult(EMPTY_LOGIN_FLOW, result);
@@ -649,7 +651,6 @@ export default function AccountsScreen() {
    * continues the same state machine as a code (2FA next, connected, error).
    */
   async function submitCaptcha(token: string) {
-    setCaptchaOpen(false);
     if (!loginAccount || loginBusy) return;
     setLoginBusy(true);
     setLoginError(null);
@@ -660,16 +661,21 @@ export default function AccountsScreen() {
       const next = applyLoginResult(login, result);
       setLogin(next);
       if (next.phase === "connected") {
+        setCaptchaOpen(false);
         finishLogin();
         return;
       }
-      if (result.state === "code_invalid") {
-        setLoginError(result.detail ?? t("connections.login.codeInvalid"));
-        setLoginCode("");
-      } else if (next.phase === "error") {
-        setLoginError(result.detail ?? t("connections.login.failed"));
-      }
+      // Keep the sheet open until the server answers; a rejection or a lost
+      // challenge closes it onto the panel with a visible sentence.
+      const feedback = captchaSubmitFeedback(result, next.phase, {
+        failed: t("connections.login.failed"),
+        codeInvalid: t("connections.login.codeInvalid"),
+      });
+      setCaptchaOpen(false);
+      if (feedback.error) setLoginError(feedback.error);
+      if (feedback.clearCode) setLoginCode("");
     } catch (cause) {
+      setCaptchaOpen(false);
       setLoginError(describeError(cause));
     } finally {
       setLoginBusy(false);
@@ -926,6 +932,16 @@ export default function AccountsScreen() {
             >
               <AppText variant="button" color={colors.accentInk}>
                 Solve captcha
+              </AppText>
+            </Button>
+          ) : login.phase === "error" && captchaPendingGone(loginError) ? (
+            <Button
+              variant="signal"
+              onPress={() => void beginLogin(loginAccount)}
+              loading={loginBusy}
+            >
+              <AppText variant="button" color={colors.accentInk}>
+                Sign in again
               </AppText>
             </Button>
           ) : failureNote && failureNote !== loginError ? (
@@ -1241,8 +1257,11 @@ export default function AccountsScreen() {
 
       <CaptchaSheet
         challenge={captchaOpen ? (login.captcha ?? null) : null}
+        busy={loginBusy}
         onToken={(token) => void submitCaptcha(token)}
-        onCancel={() => setCaptchaOpen(false)}
+        onCancel={() => {
+          if (!loginBusy) setCaptchaOpen(false);
+        }}
       />
 
       <InstagramLoginSheet

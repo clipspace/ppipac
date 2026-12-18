@@ -10,6 +10,7 @@ import {
   normalizePollInput,
   optionHash,
   optionHashBytes,
+  votersFromBallots,
   withCountsPartial,
 } from "../src/polls.js";
 import type { ServerClient } from "../src/server-client.js";
@@ -18,6 +19,7 @@ import type { SessionContext } from "../src/whatsapp/adapter.js";
 import {
   BaileysWhatsAppAdapter,
   POLL_PERSIST_MAX_BYTES,
+  withHiddenPollParticipants,
 } from "../src/whatsapp/baileys.js";
 import {
   POLL_VOTE_IV_BYTES,
@@ -173,6 +175,42 @@ function seedPoll(
   internals.polls.set(POLL_ID, state);
   return { state, sock };
 }
+
+describe("poll creation visibility", () => {
+  it("defaults a poll created here to public votes", () => {
+    const poll = fixturePoll();
+    expect(poll.anonymous).toBe(false);
+    const voter = "15550002222@s.whatsapp.net";
+    expect(
+      votersFromBallots(poll, new Map([[voter, ["opt-1"]]])),
+    ).toEqual([{ id: voter, options: ["opt-1"] }]);
+  });
+
+  it("patches hideParticipantName only for an explicit anonymous poll", () => {
+    const secret = new Uint8Array(32);
+    const content: proto.IMessage = {
+      pollCreationMessageV3: {
+        name: "Lunch?",
+        options: [{ optionName: "Pizza" }, { optionName: "Sushi" }],
+        selectableOptionsCount: 1,
+      },
+      messageContextInfo: { messageSecret: secret },
+    };
+    const hidden = withHiddenPollParticipants(content);
+    expect(hidden.pollCreationMessageV3?.hideParticipantName).toBe(true);
+    // The source message is not mutated.
+    expect(content.pollCreationMessageV3?.hideParticipantName).toBeUndefined();
+
+    const multi = withHiddenPollParticipants({
+      pollCreationMessage: {
+        name: "Pick any",
+        options: [{ optionName: "A" }, { optionName: "B" }],
+        selectableOptionsCount: 0,
+      },
+    });
+    expect(multi.pollCreationMessage?.hideParticipantName).toBe(true);
+  });
+});
 
 describe("poll ballot wire shape", () => {
   it("hashes options with the first 16 bytes of SHA-256", () => {
@@ -545,6 +583,7 @@ describe("native poll voting", () => {
   it("counts a ballot without naming the voter when the poll hides them", async () => {
     const { session, events } = makeSession();
     const { state } = seedPoll(session);
+    state.poll = { ...state.poll, anonymous: true };
     const voter = "15550009999@s.whatsapp.net";
 
     await (session as unknown as SessionInternals).handleMessagesUpsert({

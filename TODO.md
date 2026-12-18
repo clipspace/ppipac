@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-17
-Branch: `beta` (0.6.20: Beeper-style notifications, server unread/source/contact-name payload, APK 49)
+Branch: `beta` (0.6.21: Instagram browser-session IGT:2 import, passkey removal, Discord captcha fix, APK 50)
 
 ## What ppipac is
 
@@ -23,10 +23,9 @@ License: AGPL-3.0. Public repo: <https://github.com/clipspace/ppipac>.
 
 Shipped batches live in [DONE.md](DONE.md). Only real remainders:
 
-1. **Raw Instagram cookie import.** A plain `sessionid` cookie is not
-   supported: the bridge would have to build the cookie jar, device data and
-   the `IGT` authorization header from it. Importing the serialized
-   `instagram-private-api` session already works.
+1. **Raw Instagram cookie import.** A lone pasted `sessionid` cookie is still
+   not supported; the in-app browser sign-in imports the `ds_user_id` +
+   `sessionid` web session and derives the `IGT:2` authorization header from it.
 2. **SMS source.** Blocked on a real number and gateway; reading the SMS OTP
    would additionally need a native module.
 3. **The remaining parity batches** in `docs/PARITY.md` §10 (B1–B15), in rank
@@ -37,10 +36,10 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
    the rest of the list).
 6. **Device-check the native flows.** The notification service (inline
    reply, stacking, group icon, history cleared on mute), the fullscreen
-   Instagram WebView login, gallery pick/save, Wi-Fi-only update downloads,
-   the inline video player, pinch-zoom toggle, passkey sign-in, upload progress
-   ring, group admin sheet and the chat keyboard gap are reviewed and
-   unit-tested only; nobody has run them on a phone yet.
+   Instagram WebView/password login, gallery pick/save, Wi-Fi-only update
+   downloads, the inline video player, pinch-zoom toggle, upload progress
+   ring, group admin sheet, the chat keyboard gap and the Discord captcha flow
+   are reviewed and unit-tested only; nobody has run them on a phone yet.
 7. **Device-check the messaging and offline fixes.** View-once arrival, the
    acknowledged-only tick, offline vault unlock, skipping a repeated
    pending-bundle download, muted chats revealing nothing missed, the chat

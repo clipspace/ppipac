@@ -333,7 +333,7 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
     ],
     docs_url: null,
     limit:
-      "Password sign-in no longer works: Instagram's private API is gone.",
+      "Password sign-in no longer works. Sign in to Instagram in the in-app browser with your password; the session is imported from there.",
     partial: ["reactions", "replies", "edits", "typing", "polls"],
   },
   facebook: {
@@ -598,7 +598,7 @@ export interface LoginPanel {
 }
 
 /**
- * A terminal `error` can never send a code (Instagram's private API answers
+ * A terminal `error` can never send a code (Instagram's password login answers
  * 404), so a retry would repeat the same failure: the failed panel has no
  * input and no resend button.
  */
@@ -629,7 +629,7 @@ export function loginPanelFor(flow: AccountLoginFlow): LoginPanel {
 export function loginFailureNote(source: Source): string | null {
   switch (source) {
     case "instagram":
-      return "Instagram cannot be linked right now: its private API is gone.";
+      return "Instagram needs a fresh sign-in in the in-app browser. Open Instagram, sign in with your password, then try again.";
     case "discord":
       return "Discord wants a captcha from this server. Sign in again with your email and password; QR sign-in is currently refused by Discord.";
     default:

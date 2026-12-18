@@ -13,6 +13,7 @@ import {
 import { parseCredentials } from "../src/credentials.js";
 import { InstagramLoginManager } from "../src/instagram-user/login.js";
 import { InstagramUserSession } from "../src/instagram-user/session.js";
+import { webSessionAuthorization } from "../src/instagram-user/web-session.js";
 import type { InstagramClient } from "../src/instagram-user/client.js";
 import type { AdapterSessionContext } from "../src/meta/session.js";
 import type { ServerClient } from "../src/server-client.js";
@@ -88,13 +89,20 @@ class FakeInstagram {
   readonly deleted: string[] = [];
   readonly uploads: Array<{ kind: string; bytes: number }> = [];
   readonly cookies: string[] = [];
+  cookieValues: Record<string, string> = {};
   pages: Json[][] = [];
   failInbox: Error | null = null;
 
   readonly state = {
+    authorization: undefined as string | undefined,
     generateDevice: vi.fn(),
     deserialize: vi.fn(async () => undefined),
     serialize: vi.fn(async () => ({ cookies: ["sessionid=abc"] })),
+    extractCookieValue: vi.fn((key: string) => {
+      const value = this.cookieValues[key];
+      if (value === undefined) throw new Error(`Cookie "${key}" not found`);
+      return value;
+    }),
     cookieJar: {
       setCookieSync: (cookie: string) => {
         this.cookies.push(cookie);
@@ -270,6 +278,25 @@ describe("Instagram user credentials", () => {
   });
 });
 
+describe("webSessionAuthorization", () => {
+  it("builds the IGT:2 bearer token from ds_user_id and sessionid", () => {
+    const header = webSessionAuthorization({
+      ds_user_id: "42",
+      sessionid: "sid",
+    });
+    expect(header.startsWith("Bearer IGT:2:")).toBe(true);
+    const decoded = JSON.parse(
+      Buffer.from(header.slice("Bearer IGT:2:".length), "base64").toString(
+        "utf8",
+      ),
+    );
+    expect(decoded).toEqual({ ds_user_id: "42", sessionid: "sid" });
+    expect(header).toBe(
+      "Bearer IGT:2:eyJkc191c2VyX2lkIjoiNDIiLCJzZXNzaW9uaWQiOiJzaWQifQ==",
+    );
+  });
+});
+
 describe("InstagramLoginManager", () => {
   const webSession = {
     sessionid: "sid",
@@ -301,6 +328,7 @@ describe("InstagramLoginManager", () => {
       expect.stringContaining("ig_did=did"),
       expect.stringContaining("rur=rur"),
     ]);
+    expect(client.state.authorization).toBe(webSessionAuthorization(webSession));
     expect(client.account.currentUser).toHaveBeenCalled();
     expect(result.credentials).toMatchObject({
       mode: "user",
@@ -312,6 +340,26 @@ describe("InstagramLoginManager", () => {
     expect(result.credentials).not.toHaveProperty("web_session");
     expect(result.credentials).not.toHaveProperty("password");
     expect(String(result.credentials?.["session"])).toContain("sessionid");
+  });
+
+  it("sets the IGT:2 header before asking Instagram who is signed in", async () => {
+    const client = new FakeInstagram();
+    let seen: string | undefined;
+    client.account.currentUser.mockImplementationOnce(async () => {
+      seen = client.state.authorization;
+      return { pk: 42, username: "me", full_name: "Me" };
+    });
+    const manager = new InstagramLoginManager({
+      logger,
+      clientFactory: () => client.asClient(),
+    });
+    const result = await manager.start("acc", {
+      mode: "user",
+      username: "me",
+      web_session: webSession,
+    });
+    expect(result.state).toBe("connected");
+    expect(seen).toBe(webSessionAuthorization(webSession));
   });
 
   it("resolves the username from Instagram when the form sent none", async () => {
@@ -740,6 +788,20 @@ describe("InstagramUserSession", () => {
     await session.start();
     expect(session.status().state).toBe("error");
     expect(session.status().last_error).toMatch(/expired/i);
+    await session.stop();
+  });
+
+  it("rebuilds the IGT:2 header for sessions saved before the fix", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.cookieValues = { ds_user_id: "42", sessionid: "sid" };
+    client.state.authorization = undefined;
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    expect(session.status().state).toBe("connected");
+    expect(client.state.authorization).toBe(
+      webSessionAuthorization({ ds_user_id: "42", sessionid: "sid" }),
+    );
     await session.stop();
   });
 

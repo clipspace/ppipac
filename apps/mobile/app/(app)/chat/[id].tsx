@@ -1888,7 +1888,7 @@ export default function ConversationScreen() {
   );
 
   return (
-    <TabSwipe current={clipPalRoom ? "clipPal" : null} slop={24}>
+    <TabSwipe current={clipPalRoom ? "clipPal" : null}>
     <Screen edges={["top"]}>
       {/* The doodle only exists in WhatsApp mode, but a wallpaper image is a
           user choice and shows in every chat. The component returns null when

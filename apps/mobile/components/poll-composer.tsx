@@ -43,21 +43,21 @@ export function PollComposer({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // The server decides native vs local (including the single-account fallback
+  // for legacy chats); the sheet only mirrors that decision.
+  const view = pollComposerPresentation(nativePolls, source);
+
   useEffect(() => {
     if (!visible) return;
     setQuestion("");
     setOptions(["", ""]);
     setMultiple(false);
-    setAnonymous(false);
+    setAnonymous(view.defaultAnonymous);
     setExpiry("none");
     setFocusOption(null);
     setBusy(false);
     setError(null);
-  }, [visible]);
-
-  // The server decides native vs local (including the single-account fallback
-  // for legacy chats); the sheet only mirrors that decision.
-  const view = pollComposerPresentation(nativePolls, source);
+  }, [visible, view.defaultAnonymous]);
 
   function updateOption(index: number, value: string) {
     setOptions((current) =>
@@ -169,43 +169,84 @@ export function PollComposer({
           onChange={setMultiple}
         />
         {view.showAudienceOptions ? (
-          <>
-            <Toggle
-              label="Anonymous · hide who voted"
-              value={anonymous}
-              onChange={setAnonymous}
-            />
-
-            <View style={styles.expiry}>
-              <AppText variant="label">Closes</AppText>
-              <View style={styles.expiryChoices}>
-                {POLL_EXPIRY_CHOICES.map((choice) => {
-                  const active = expiry === choice.value;
-                  return (
-                    <Pressable
-                      key={choice.value}
-                      onPress={() => setExpiry(choice.value)}
-                      accessibilityRole="radio"
-                      accessibilityState={{ checked: active }}
-                      accessibilityLabel={choice.label}
-                      style={({ pressed }) => [
-                        styles.expiryChip,
-                        active ? styles.expiryChipActive : null,
-                        pressed ? { opacity: 0.7 } : null,
-                      ]}
-                    >
-                      <AppText
-                        variant="micro"
-                        color={active ? colors.paper : colors.ink}
-                      >
-                        {choice.label}
-                      </AppText>
-                    </Pressable>
-                  );
-                })}
-              </View>
+          <View style={styles.audience}>
+            <AppText variant="label">Who can see votes</AppText>
+            <View style={styles.expiryChoices}>
+              <Pressable
+                onPress={() => setAnonymous(false)}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: !anonymous }}
+                accessibilityLabel="Public · everyone sees who voted"
+                style={({ pressed }) => [
+                  styles.expiryChip,
+                  !anonymous ? styles.expiryChipActive : null,
+                  pressed ? { opacity: 0.7 } : null,
+                ]}
+              >
+                <AppText
+                  variant="micro"
+                  color={!anonymous ? colors.paper : colors.ink}
+                >
+                  Visible to everyone
+                </AppText>
+              </Pressable>
+              <Pressable
+                onPress={() => setAnonymous(true)}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: anonymous }}
+                accessibilityLabel="Anonymous · votes hidden from everyone, including you"
+                style={({ pressed }) => [
+                  styles.expiryChip,
+                  anonymous ? styles.expiryChipActive : null,
+                  pressed ? { opacity: 0.7 } : null,
+                ]}
+              >
+                <AppText
+                  variant="micro"
+                  color={anonymous ? colors.paper : colors.ink}
+                >
+                  Anonymous
+                </AppText>
+              </Pressable>
             </View>
-          </>
+            <AppText variant="micro" color={colors.muted}>
+              {anonymous
+                ? "Votes are hidden from everyone, including you."
+                : "Everyone can see who voted for what."}
+            </AppText>
+          </View>
+        ) : null}
+
+        {view.showExpiryOptions ? (
+          <View style={styles.expiry}>
+            <AppText variant="label">Closes</AppText>
+            <View style={styles.expiryChoices}>
+              {POLL_EXPIRY_CHOICES.map((choice) => {
+                const active = expiry === choice.value;
+                return (
+                  <Pressable
+                    key={choice.value}
+                    onPress={() => setExpiry(choice.value)}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: active }}
+                    accessibilityLabel={choice.label}
+                    style={({ pressed }) => [
+                      styles.expiryChip,
+                      active ? styles.expiryChipActive : null,
+                      pressed ? { opacity: 0.7 } : null,
+                    ]}
+                  >
+                    <AppText
+                      variant="micro"
+                      color={active ? colors.paper : colors.ink}
+                    >
+                      {choice.label}
+                    </AppText>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
         ) : null}
 
         <AppText variant="micro" color={colors.moss}>
@@ -336,6 +377,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   checkboxOn: { backgroundColor: colors.ink, borderColor: colors.ink },
+  audience: { gap: 6 },
   expiry: { gap: 6 },
   expiryChoices: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   expiryChip: {

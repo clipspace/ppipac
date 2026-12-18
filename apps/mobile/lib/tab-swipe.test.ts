@@ -4,7 +4,10 @@ import { DOCK_ORDER } from "./app-dock";
 import {
   SWIPE_COMMIT_DISTANCE,
   SWIPE_COMMIT_VELOCITY,
-  SWIPE_FOLLOW_LIMIT,
+  SWIPE_FAIL_DISTANCE,
+  SWIPE_FLICK_MIN_DISTANCE,
+  SWIPE_FOLLOW,
+  SWIPE_RUBBER_DAMP,
   SWIPE_RUBBER_LIMIT,
   SWIPE_SLOP,
   adjacentTab,
@@ -70,11 +73,31 @@ describe("swipeTarget", () => {
 });
 
 describe("swipeDragOffset", () => {
-  it("damps the offset and clamps to the follow or rubber limit", () => {
-    expect(swipeDragOffset(-40, true)).toBeGreaterThan(-SWIPE_FOLLOW_LIMIT);
-    expect(swipeDragOffset(-1000, true)).toBe(-SWIPE_FOLLOW_LIMIT);
-    expect(swipeDragOffset(1000, true)).toBe(SWIPE_FOLLOW_LIMIT);
+  it("follows the finger 1:1 up to one page width", () => {
+    expect(swipeDragOffset(-40, true, 400)).toBe(-40);
+    expect(swipeDragOffset(120, true, 400)).toBe(120);
+    expect(swipeDragOffset(-1000, true, 400)).toBe(-400);
+    expect(swipeDragOffset(1000, true, 400)).toBe(400);
+  });
+
+  it("rubber-bands at the ends where there is no neighbour", () => {
+    expect(swipeDragOffset(-40, false)).toBeGreaterThan(-SWIPE_RUBBER_LIMIT);
     expect(swipeDragOffset(-1000, false)).toBe(-SWIPE_RUBBER_LIMIT);
     expect(swipeDragOffset(1000, false)).toBe(SWIPE_RUBBER_LIMIT);
+  });
+});
+
+describe("worklet constant pins", () => {
+  // The worklets inline these as literals because module constants in worklet
+  // default parameters are unbound on the UI runtime.
+  it("matches the literals compiled into swipeDirection/swipeDragOffset", () => {
+    expect(SWIPE_SLOP).toBe(10);
+    expect(SWIPE_FAIL_DISTANCE).toBe(12);
+    expect(SWIPE_COMMIT_DISTANCE).toBe(48);
+    expect(SWIPE_COMMIT_VELOCITY).toBe(500);
+    expect(SWIPE_FLICK_MIN_DISTANCE).toBe(10);
+    expect(SWIPE_FOLLOW).toBe(1);
+    expect(SWIPE_RUBBER_DAMP).toBe(0.12);
+    expect(SWIPE_RUBBER_LIMIT).toBe(10);
   });
 });

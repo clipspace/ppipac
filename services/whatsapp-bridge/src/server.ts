@@ -516,7 +516,7 @@ function parseSendPoll(value: unknown): SendPollInput | null {
     question,
     options,
     multiple: optionalBoolean(record, "multiple", false),
-    anonymous: optionalBoolean(record, "anonymous", true),
+    anonymous: optionalBoolean(record, "anonymous", false),
     expires_at: expiresAt,
   };
 }

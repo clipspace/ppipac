@@ -42,11 +42,18 @@ export const ZOOM_DOUBLE_TAP = 2;
  */
 export const ZOOM_REST_EPSILON = 0.01;
 
-/** Clamp a scale to the supported range; nonsense becomes the minimum. */
+/**
+ * Clamp a scale to the supported range; nonsense becomes the minimum.
+ *
+ * The worklet defaults are literals, not `ZOOM_MIN`/`ZOOM_MAX`: the worklets
+ * plugin binds closure variables at the top of the function body, after JS has
+ * already evaluated parameter defaults, so a module constant in a default
+ * throws `Property 'ZOOM_MIN' doesn't exist` on the UI runtime.
+ */
 export function clampScale(
   scale: number,
-  min: number = ZOOM_MIN,
-  max: number = ZOOM_MAX,
+  min: number = 1,
+  max: number = 4,
 ): number {
   "worklet";
   const high = max > min ? max : min;
@@ -60,7 +67,8 @@ export function clampScale(
 /** True when the photo is off its resting scale, so pan and taps change job. */
 export function isZoomed(scale: number): boolean {
   "worklet";
-  return Number.isFinite(scale) && scale > ZOOM_MIN + ZOOM_REST_EPSILON;
+  // Literals on purpose: keep in sync with ZOOM_MIN / ZOOM_REST_EPSILON.
+  return Number.isFinite(scale) && scale > 1 + 0.01;
 }
 
 /**
@@ -201,11 +209,11 @@ export function doubleTapTarget(
 ): { scale: number; translate: Point } {
   "worklet";
   if (isZoomed(scale)) {
-    return { scale: ZOOM_MIN, translate: { x: 0, y: 0 } };
+    return { scale: 1, translate: { x: 0, y: 0 } };
   }
   return zoomAround(
     clampScale(scale),
-    ZOOM_DOUBLE_TAP,
+    2,
     translate,
     focal,
     container,

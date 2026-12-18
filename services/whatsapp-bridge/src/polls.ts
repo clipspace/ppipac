@@ -76,7 +76,9 @@ export function normalizePollInput(
     question: input.question,
     options: normalizePollOptions(input.options),
     multiple: input.multiple ?? false,
-    anonymous: input.anonymous ?? true,
+    // WhatsApp's wire default is a public poll (hideParticipantName unset /
+    // false); only an explicit caller request makes it anonymous.
+    anonymous: input.anonymous ?? false,
     expires_at: input.expires_at ?? null,
   };
 }
@@ -211,7 +213,7 @@ export function optionIdsFromHashes(
   return ids;
 }
 
-/** Totals from one ballot per voter (native polls are anonymous). */
+/** Totals from one ballot per voter. */
 export function totalsFromBallots(
   options: PollOption[],
   ballots: Map<string, string[]>,

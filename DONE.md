@@ -6,6 +6,20 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.21: Instagram browser-session import with IGT:2, passkey path removed, Discord captcha fix and token field removed, APK 50 (2026-12-17)
+
+Mobile **1253 across 93 files**, server **319 passed + 1 ignored**, chat bridge **117 across 10**, Meta bridge **77 across 8** on `beta`; web, desktop and the WhatsApp bridge were not re-run because no code there changed. `runtimeVersion` stays `0.6.0`; `versionCode` is `50` because the WebView passkey patch was removed (native change).
+
+- **Instagram imports the browser session with the IGT:2 authorization token.** The web session imported from the in-app browser now carries the `Authorization: Bearer IGT:2:…` header built from `ds_user_id` and `sessionid`, and sessions saved before the fix rebuild the header from their cookies instead of forcing a re-login (`services/bridge-meta/src/instagram-user/login.ts`, `session.ts`, `web-session.ts`, `apps/mobile/lib/beta.ts`). The Meta bridge must be rebuilt/restarted.
+- **The broken WebView passkey path is gone.** The `react-native-webview` patch that opted the WebView into `WEB_AUTHENTICATION_SUPPORT_FOR_APP` is deleted; an injected script removes `PublicKeyCredential` and rejects `navigator.credentials.get/create`, and the login sheet tells the person to sign in with an Instagram password (`patches/`, `apps/mobile/lib/instagram-session.ts`, `components/instagram-login-sheet.tsx`). Native change → install APK 50.
+- **Discord sign-in asks only for email/username and password (or QR).** The legacy account-token field is gone from the sign-in form (`apps/mobile/lib/beta.ts`, `app/(app)/accounts.tsx`); stored tokens still work server-side.
+- **A solved Discord captcha continues the sign-in and failures are shown.** The captcha sheet stays busy until the server answers, a solved captcha continues into 2FA or connected, and a rejected captcha shows its explicit reason with Discord's fresh challenge instead of turning into a terminal error (`apps/mobile/lib/captcha.ts`, `components/captcha-sheet.tsx`, `app/(app)/accounts.tsx`, `apps/server/src/api/mod.rs`, `services/bridge-chat/src/accounts/discord-login.ts`). The server and chat bridge must be rebuilt/restarted.
+
+Honest limits:
+
+- **Instagram password sign-in and the Discord captcha flow need a phone.** Both are unit-tested and build-verified; the real Instagram login page, captcha solve/rejection and account linking still need a device pass.
+- **Restarting the server locks the vault.** The new server build is live only after the deploy restart, and the vault must be unlocked again from the phone.
+
 ### 0.6.20: Beeper-style notifications, server unread/source/contact-name payload, APK 49 (2026-12-17)
 
 Mobile **1246 across 93 files**, server **319 passed + 1 ignored**, chat bridge **116 across 10**, Meta bridge **74 across 8** on `beta`; web, desktop and the WhatsApp bridge were not re-run because no code there changed. `runtimeVersion` stays `0.6.0`; `versionCode` is `49` because the native notification service and its drawable changed.

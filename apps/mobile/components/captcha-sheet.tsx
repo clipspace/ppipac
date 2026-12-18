@@ -49,28 +49,39 @@ export const captchaAvailable = WebView !== null;
  */
 export function CaptchaSheet({
   challenge,
+  busy = false,
   onToken,
   onCancel,
 }: {
   challenge: AccountLoginCaptcha | null;
+  /** The token is on its way to the server; block duplicate answers. */
+  busy?: boolean;
   onToken: (token: string) => void;
   onCancel: () => void;
 }) {
   const [error, setError] = useState<string | null>(null);
+  const [submitted, setSubmitted] = useState(false);
   const html = useMemo(
     () => (challenge ? captchaHtml(challenge) : ""),
     [challenge],
   );
   const supported = captchaWidgetSupported(challenge);
+  const working = busy || submitted;
 
   // A new challenge (or a closed sheet) starts clean; an old error must not
   // sit above the next widget.
-  useEffect(() => setError(null), [challenge]);
+  useEffect(() => {
+    setError(null);
+    setSubmitted(false);
+  }, [challenge]);
 
   function handleMessage(event: WebViewMessageEvent) {
+    if (working) return;
     const message = parseCaptchaMessage(event.nativeEvent.data);
     if (!message) return;
     if (message.kind === "token") {
+      setError(null);
+      setSubmitted(true);
       onToken(message.token);
       return;
     }
@@ -87,13 +98,22 @@ export function CaptchaSheet({
       <SafeAreaView edges={["top", "bottom"]} style={styles.safe}>
         <View style={styles.header}>
           <AppText variant="section">Verify you are human</AppText>
-          <IconButton icon="close" label="Close" onPress={onCancel} />
+          <IconButton
+            icon="close"
+            label="Close"
+            onPress={onCancel}
+            disabled={working}
+          />
         </View>
         <AppText variant="micro" style={styles.hint}>
           hCaptcha is showing this for Discord. It never sees your Discord
           password, and the app shares no cookies with it.
         </AppText>
-        {error ? <Notice tone="danger">{error}</Notice> : null}
+        {working ? (
+          <Notice tone="offline">Checking the captcha…</Notice>
+        ) : error ? (
+          <Notice tone="danger">{error}</Notice>
+        ) : null}
         {!supported ? (
           <Notice tone="warn">
             This server asked for a captcha the app cannot show. Use the QR
@@ -105,8 +125,9 @@ export function CaptchaSheet({
               key={`${challenge?.sitekey ?? ""}:${challenge?.rqdata ?? ""}`}
               style={styles.web}
               originWhitelist={["https://*"]}
-              source={{ html, baseUrl: "https://hcaptcha.com" }}
+              source={{ html, baseUrl: "https://discord.com" }}
               onMessage={handleMessage}
+              pointerEvents={working ? "none" : "auto"}
               onShouldStartLoadWithRequest={(request) =>
                 captchaHostAllowed(request.url)
               }
@@ -132,7 +153,11 @@ export function CaptchaSheet({
             This app build cannot show the captcha yet. Use the QR code instead.
           </Notice>
         )}
-        <TextButton onPress={onCancel} color={colors.moss}>
+        <TextButton
+          onPress={onCancel}
+          disabled={working}
+          color={colors.moss}
+        >
           Cancel
         </TextButton>
       </SafeAreaView>

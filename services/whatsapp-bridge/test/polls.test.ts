@@ -11,6 +11,7 @@ import {
   pollWithBallots,
   pollWithTotals,
   totalsFromBallots,
+  votersFromBallots,
 } from "../src/polls.js";
 import {
   callEvent,
@@ -168,13 +169,34 @@ describe("poll normalization", () => {
     expect(input).toMatchObject({
       id: "fallback-id",
       multiple: true,
-      anonymous: true,
+      // WhatsApp's wire default is public votes.
+      anonymous: false,
       expires_at: null,
       options: [
         { id: "opt-1", text: "Pizza" },
         { id: "custom", text: "Sushi" },
       ],
     });
+  });
+
+  it("keeps voters for a default poll and only hides them when asked", () => {
+    const input = normalizePollInput(
+      { question: "Lunch?", options: ["Pizza", "Sushi"] },
+      "poll-default",
+    );
+    expect(input.anonymous).toBe(false);
+    const poll = emptyPoll(input, { native: true });
+    const ballots = new Map([["voter-a@s.whatsapp.net", ["opt-1"]]]);
+    expect(votersFromBallots(poll, ballots)).toEqual([
+      { id: "voter-a@s.whatsapp.net", options: ["opt-1"] },
+    ]);
+    expect(votersFromBallots({ ...poll, anonymous: true }, ballots)).toEqual([]);
+
+    const hidden = normalizePollInput(
+      { question: "Lunch?", options: ["Pizza", "Sushi"], anonymous: true },
+      "poll-anon",
+    );
+    expect(hidden.anonymous).toBe(true);
   });
 
   it("keeps a counted ballot when a hash resolves to no known option", () => {
@@ -554,7 +576,6 @@ describe("mock poll and reaction routes", () => {
           question: "Lunch?",
           options: ["Pizza", "Sushi"],
           multiple: false,
-          anonymous: false,
         },
       },
     });
@@ -563,7 +584,8 @@ describe("mock poll and reaction routes", () => {
       question: "Lunch?",
       native: true,
       multiple: false,
-      anonymous: true,
+      // Omitting `anonymous` defaults to public votes, like WhatsApp/Beeper.
+      anonymous: false,
       totals: [
         { option_id: "opt-1", count: 0 },
         { option_id: "opt-2", count: 0 },
@@ -595,8 +617,30 @@ describe("mock poll and reaction routes", () => {
       throw new Error("missing poll update");
     }
     expect(pollUpdate.data.poll.votes).toEqual([]);
-    expect(pollUpdate.data.poll.anonymous).toBe(true);
+    expect(pollUpdate.data.poll.anonymous).toBe(false);
     expect(pollUpdate.data.poll.id).toBe(sentPollId);
+
+    // Callers can still explicitly ask for a genuinely anonymous poll.
+    const hidden = await app.inject({
+      method: "POST",
+      url: `/sessions/${USER_ID}/send`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: {
+        remote_id: "15551234567@s.whatsapp.net",
+        text: null,
+        reply_to_remote_id: null,
+        view_once: false,
+        media: null,
+        poll: {
+          question: "Secret lunch?",
+          options: ["Pizza", "Sushi"],
+          multiple: false,
+          anonymous: true,
+        },
+      },
+    });
+    expect(hidden.statusCode).toBe(200);
+    expect(hidden.json().poll.anonymous).toBe(true);
 
     const react = await app.inject({
       method: "POST",

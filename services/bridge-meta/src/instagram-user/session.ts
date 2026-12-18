@@ -46,6 +46,7 @@ import type {
 } from "../types.js";
 import type { InstagramClient, InstagramClientFactory } from "./client.js";
 import { defaultInstagramClientFactory } from "./client.js";
+import { webSessionAuthorization } from "./web-session.js";
 
 type Json = Record<string, unknown>;
 
@@ -422,6 +423,21 @@ export class InstagramUserSession implements MetaSession {
     }
     try {
       await ig.state.deserialize(session);
+      if (
+        ig.state.authorization === undefined ||
+        ig.state.authorization === ""
+      ) {
+        // Sessions saved before the browser sign-in set the IGT:2 header still
+        // carry the cookies; rebuild the header instead of forcing a re-login.
+        try {
+          ig.state.authorization = webSessionAuthorization({
+            ds_user_id: ig.state.extractCookieValue("ds_user_id"),
+            sessionid: ig.state.extractCookieValue("sessionid"),
+          });
+        } catch {
+          // Missing cookies: let currentUser report the expired session below.
+        }
+      }
       await ig.account.currentUser();
       return ig;
     } catch (error) {

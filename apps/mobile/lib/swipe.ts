@@ -23,8 +23,12 @@ export type ReplySwipeDecision =
   /** Wrong side or mostly vertical: no displacement, no cue, no reply. */
   | "ignore";
 
-/** px of horizontal travel before the row starts to move at all. */
-export const REPLY_SWIPE_SLOP = 20;
+/**
+ * px of horizontal travel before the row starts to move at all. Kept below
+ * the tab swipe's 10 px slop so a bubble drag wins before the pager (yotim:
+ * inner gestures beat the pager's paging slop).
+ */
+export const REPLY_SWIPE_SLOP = 8;
 
 /** px the bubble must travel on the reply side before a release replies. */
 export const REPLY_SWIPE_THRESHOLD = 64;
@@ -52,7 +56,10 @@ export function replySide(direction: TextDirection): 1 | -1 {
 export function replySwipeDecision(
   translationX: number,
   translationY: number,
-  threshold: number = REPLY_SWIPE_THRESHOLD,
+  // Literals, not REPLY_SWIPE_THRESHOLD: worklet parameter defaults are
+  // evaluated before the worklets plugin binds closure variables, so a module
+  // constant there throws on the UI thread. Keep in sync with the export.
+  threshold: number = 64,
   direction: TextDirection = "ltr",
 ): ReplySwipeDecision {
   "worklet";
@@ -69,7 +76,7 @@ export function replySwipeDecision(
 export function replySwipeOffset(
   translationX: number,
   translationY: number,
-  threshold: number = REPLY_SWIPE_THRESHOLD,
+  threshold: number = 64,
   direction: TextDirection = "ltr",
 ): number {
   "worklet";
@@ -78,5 +85,6 @@ export function replySwipeOffset(
     "ignore";
   if (ignored) return 0;
   const side = replySide(direction);
-  return side * Math.min(translationX * side, threshold + REPLY_SWIPE_GIVE);
+  // Literal mirrors REPLY_SWIPE_GIVE.
+  return side * Math.min(translationX * side, threshold + 24);
 }

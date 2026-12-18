@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  CAPTCHA_CHALLENGE_MESSAGE,
+  CAPTCHA_INVALID_MESSAGE,
+  CAPTCHA_REJECTED_MESSAGE,
   CAPTCHA_TOKEN_MAX_LENGTH,
   captchaHostAllowed,
   captchaHtml,
+  captchaPendingGone,
+  captchaSubmitFeedback,
   captchaWidgetSupported,
   normalizeCaptchaChallenge,
   parseCaptchaMessage,
@@ -91,9 +96,93 @@ describe("captcha token", () => {
       message: "expired",
     });
     expect(parseCaptchaMessage("not json")).toBeNull();
-    expect(parseCaptchaMessage(JSON.stringify({ token: "" }))).toBeNull();
+    expect(parseCaptchaMessage(JSON.stringify({ token: "" }))).toEqual({
+      kind: "error",
+      message: CAPTCHA_INVALID_MESSAGE,
+    });
+    expect(parseCaptchaMessage(JSON.stringify({ token: "short" }))).toEqual({
+      kind: "error",
+      message: CAPTCHA_INVALID_MESSAGE,
+    });
     expect(parseCaptchaMessage(JSON.stringify({ other: 1 }))).toBeNull();
     expect(parseCaptchaMessage(undefined)).toBeNull();
+  });
+});
+
+describe("captcha submit feedback", () => {
+  const fallback = { failed: "Sign-in failed", codeInvalid: "Bad code" };
+  const emptyResult = { state: "captcha_required", detail: null };
+
+  it("surfaces a rejected captcha and keeps the retry available", () => {
+    expect(
+      captchaSubmitFeedback(
+        {
+          state: "captcha_required",
+          detail: "Discord rejected that captcha; try again",
+        },
+        "captcha",
+        fallback,
+      ),
+    ).toEqual({
+      error: "Discord rejected that captcha; try again",
+      restart: false,
+      clearCode: false,
+    });
+  });
+
+  it("does not swallow a generic captcha-required answer", () => {
+    expect(
+      captchaSubmitFeedback(
+        { state: "captcha_required", detail: CAPTCHA_CHALLENGE_MESSAGE },
+        "captcha",
+        fallback,
+      ).error,
+    ).toBe(CAPTCHA_REJECTED_MESSAGE);
+    expect(captchaSubmitFeedback(emptyResult, "captcha", fallback).error).toBe(
+      CAPTCHA_REJECTED_MESSAGE,
+    );
+  });
+
+  it("offers a restart when the bridge lost the pending challenge", () => {
+    const detail = "no Discord login is in progress; sign in again";
+    expect(
+      captchaSubmitFeedback({ state: "error", detail }, "error", fallback),
+    ).toEqual({ error: detail, restart: true, clearCode: false });
+    expect(captchaPendingGone(detail)).toBe(true);
+    expect(captchaPendingGone("Discord did not answer the sign-in request")).toBe(
+      false,
+    );
+  });
+
+  it("stays quiet when the captcha continues to 2FA or finishes", () => {
+    expect(
+      captchaSubmitFeedback(
+        { state: "code_sent", detail: "Discord wants your 6-digit 2FA code." },
+        "code",
+        fallback,
+      ),
+    ).toEqual({ error: null, restart: false, clearCode: false });
+    expect(
+      captchaSubmitFeedback(
+        { state: "connected", detail: "Signed in to Discord" },
+        "connected",
+        fallback,
+      ),
+    ).toEqual({ error: null, restart: false, clearCode: false });
+  });
+
+  it("clears the code input when a code is rejected", () => {
+    expect(
+      captchaSubmitFeedback(
+        { state: "code_invalid", detail: "Discord rejected that 2FA code" },
+        "code",
+        fallback,
+      ),
+    ).toEqual({
+      error: "Discord rejected that 2FA code",
+      restart: false,
+      clearCode: true,
+    });
   });
 });
 
@@ -104,11 +193,14 @@ describe("captcha page", () => {
     rqdata: "rq-data",
   });
 
-  it("renders hCaptcha with the challenge's sitekey and rqdata", () => {
+  it("renders hCaptcha for discord.com with the challenge's sitekey and rqdata", () => {
     expect(html).toContain("https://js.hcaptcha.com/1/api.js");
+    expect(html).toContain("host=discord.com");
     expect(html).toContain('"site-key"');
     expect(html).toContain('"rq-data"');
     expect(html).toContain("hcaptcha.render");
+    expect(html).toContain("hcaptcha.setData");
+    expect(html).toContain("setData(widgetId, { rqdata: rqdata })");
   });
 
   it("posts the token back and never asks for a password", () => {

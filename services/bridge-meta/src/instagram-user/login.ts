@@ -25,6 +25,7 @@ import {
 import {
   hasWebSession,
   readWebSession,
+  webSessionAuthorization,
   type WebSessionCookies,
 } from "./web-session.js";
 
@@ -387,6 +388,7 @@ export class InstagramLoginManager {
       // available even when the account has no username yet.
       ig.state.generateDevice(cookies.ds_user_id);
       await applyWebCookies(ig, cookies);
+      ig.state.authorization = webSessionAuthorization(cookies);
       const user = await ig.account.currentUser();
       // The browser session is the identity: the handle comes from Instagram
       // itself, falling back to ds_user_id if the payload has no username.
