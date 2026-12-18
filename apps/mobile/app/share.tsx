@@ -24,6 +24,7 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { decideAuthRoute } from "@/lib/auth-route";
 import { formatBytes } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 import { queryClient, queryKeys, useCachedData } from "@/lib/query";
 import { shareIntentAvailable, materializeSharedAssets, useShareIntentValue } from "@/lib/share-intent-native";
 import {
@@ -34,6 +35,9 @@ import {
 } from "@/lib/share-intent";
 import { colors, radius } from "@/lib/theme";
 import type { ChatRow } from "@/lib/types";
+import { useKeyboardInset } from "@/lib/use-keyboard";
+import { filterChatRows } from "@/lib/chat-search";
+import { SearchField } from "@/components/ui/search-field";
 
 /** A file's first glyph: the MIME is all the share sheet gives us. */
 function glyphForMime(mime: string): IconName {
@@ -47,11 +51,20 @@ function glyphForMime(mime: string): IconName {
 export default function ShareScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const keyboardInset = useKeyboardInset();
+  const { t } = useI18n();
   const { status } = useAuth();
   const { shareIntent, resetShareIntent, error } = useShareIntentValue();
   const rows = useCachedData<ChatRow[]>(queryKeys.chats);
+  const [query, setQuery] = useState("");
   const [busyChatId, setBusyChatId] = useState<string | null>(null);
   const [pickError, setPickError] = useState<string | null>(null);
+
+  const needle = query.trim();
+  const visibleRows = useMemo(
+    () => filterChatRows(rows ?? [], query),
+    [rows, query],
+  );
 
   const assets = useMemo(
     () => sharedAssetsFromFiles(shareIntent.files),
@@ -258,20 +271,41 @@ export default function ShareScreen() {
               Loading chats…
             </AppText>
           ) : (
-            <FlashList
-              data={rows}
-              keyExtractor={(row) => row.chat.id}
-              renderItem={renderRow}
-              contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
-              keyboardShouldPersistTaps="handled"
-              showsVerticalScrollIndicator={false}
-              ListEmptyComponent={
-                <EmptyState
-                  title="No chats yet"
-                  body="Connect a source or start a direct chat first."
-                />
-              }
-            />
+            <>
+              <SearchField
+                value={query}
+                onChangeText={setQuery}
+                placeholder={t("chat.searchPlaceholder")}
+                accessibilityLabel={t("chat.searchPlaceholder")}
+                clearLabel={t("chat.clearSearch")}
+                style={styles.searchField}
+              />
+              <FlashList
+                data={visibleRows}
+                keyExtractor={(row) => row.chat.id}
+                renderItem={renderRow}
+                style={styles.list}
+                contentContainerStyle={{
+                  paddingBottom: insets.bottom + keyboardInset + 24,
+                }}
+                keyboardShouldPersistTaps="handled"
+                keyboardDismissMode="on-drag"
+                showsVerticalScrollIndicator={false}
+                ListEmptyComponent={
+                  needle ? (
+                    <EmptyState
+                      title={`No chats match “${needle}”`}
+                      body="Try a different name or clear the search."
+                    />
+                  ) : (
+                    <EmptyState
+                      title="No chats yet"
+                      body="Connect a source or start a direct chat first."
+                    />
+                  )
+                }
+              />
+            </>
           )}
         </View>
       ) : null}
@@ -323,5 +357,7 @@ const styles = StyleSheet.create({
   busy: { paddingHorizontal: 20, paddingBottom: 4 },
   listArea: { flex: 1 },
   section: { paddingHorizontal: 20, paddingTop: 8, paddingBottom: 4 },
+  searchField: { marginHorizontal: 20, marginBottom: 8 },
+  list: { flex: 1 },
   loading: { paddingHorizontal: 20, paddingVertical: 12 },
 });
