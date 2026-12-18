@@ -37,7 +37,7 @@ function valueOf(
 }
 
 describe("settings sections", () => {
-  it("lists the nine destinations in a stable order", () => {
+  it("lists the ten destinations in a stable order", () => {
     expect(sections(state()).map((row) => row.id)).toEqual([
       "account",
       "chats",
@@ -46,6 +46,7 @@ describe("settings sections", () => {
       "preferences",
       "automation",
       "backup",
+      "feedback",
       "device",
       "danger",
     ]);
@@ -123,6 +124,10 @@ describe("settings sections", () => {
 
   it("reports the backup as on demand because there is no schedule", () => {
     expect(valueOf(sections(state()), "backup")).toBe("On demand");
+  });
+
+  it("summarises the feedback destination as emailing the author", () => {
+    expect(valueOf(sections(state()), "feedback")).toBe("Email the author");
   });
 
   it("falls back to a dash while preferences have not arrived", () => {

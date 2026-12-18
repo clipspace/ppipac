@@ -17,20 +17,24 @@ import { Rule } from "./rule";
 export function SettingsRow({
   label,
   value,
+  subtitle,
   onPress,
   danger = false,
   icon,
 }: {
   label: string;
   value?: string;
+  /** A second, muted line under the label (used by Feedback). */
+  subtitle?: string;
   onPress: () => void;
   danger?: boolean;
   icon?: IconName;
 }) {
+  const spoken = [label, subtitle, value].filter(Boolean).join(", ");
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={value ? `${label}, ${value}` : label}
+      accessibilityLabel={spoken}
       onPress={() => {
         tapLight();
         onPress();
@@ -45,9 +49,16 @@ export function SettingsRow({
             color={danger ? colors.danger : colors.moss}
           />
         ) : null}
-        <AppText variant="body" color={danger ? colors.danger : undefined}>
-          {label}
-        </AppText>
+        <View style={styles.rowCopy}>
+          <AppText variant="body" color={danger ? colors.danger : undefined}>
+            {label}
+          </AppText>
+          {subtitle ? (
+            <AppText variant="meta" color={colors.moss}>
+              {subtitle}
+            </AppText>
+          ) : null}
+        </View>
       </View>
       <View style={styles.rowAside}>
         {value ? (

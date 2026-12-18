@@ -10,6 +10,7 @@ import { BackupSection } from "@/components/settings/backup-section";
 import { ChatsSection } from "@/components/settings/chats-section";
 import { DangerSection } from "@/components/settings/danger-section";
 import { DeviceSection } from "@/components/settings/device-section";
+import { FeedbackSection } from "@/components/settings/feedback-section";
 import { NotificationsSection } from "@/components/settings/notifications-section";
 import { PreferencesSection } from "@/components/settings/preferences-section";
 import { AppText } from "@/components/ui/app-text";
@@ -37,6 +38,7 @@ const SECTION_BODIES: Record<SettingsSectionId, ComponentType> = {
   preferences: PreferencesSection,
   automation: AutomationSection,
   backup: BackupSection,
+  feedback: FeedbackSection,
   device: DeviceSection,
   danger: DangerSection,
 };

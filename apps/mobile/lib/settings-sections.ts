@@ -19,6 +19,7 @@ export type SettingsSectionId =
   | "preferences"
   | "automation"
   | "backup"
+  | "feedback"
   | "device"
   | "danger";
 
@@ -68,6 +69,7 @@ export const SETTINGS_SECTION_DEFINITIONS: readonly SettingsSectionDefinition[] 
   },
   { id: "automation", group: "app", title: "Automation" },
   { id: "backup", group: "app", title: "Backup" },
+  { id: "feedback", group: "app", title: "Feedback" },
   { id: "device", group: "advanced", title: "This device" },
   {
     id: "danger",
@@ -199,6 +201,8 @@ function valueFor(
       return automationValue(state);
     case "backup":
       return backupValue();
+    case "feedback":
+      return "Email the author";
     case "device":
       return deviceValue(state);
     case "danger":

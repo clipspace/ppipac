@@ -42,6 +42,7 @@ const SECTION_ICONS: Record<SettingsSectionId, IconName> = {
   preferences: "settings",
   automation: "clock",
   backup: "download",
+  feedback: "send",
   device: "server",
   danger: "alert",
 };
