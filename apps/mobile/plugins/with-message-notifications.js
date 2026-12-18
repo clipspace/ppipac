@@ -31,8 +31,9 @@ const TOOLS_NS = "http://schemas.android.com/tools";
 // compile against; keep the version in step with expo-notifications'
 // android/build.gradle.
 const FIREBASE_MESSAGING = "com.google.firebase:firebase-messaging:25.0.1";
-// Material `open_in_new` for the icon-only Open action at the end of the
-// notification's button row (24dp, tinted by SystemUI).
+// Beeper's icon-only "Open" smart action glyph: a rounded window with an
+// arrow entering it and a dot outside the bottom-right corner (24dp, tinted
+// by SystemUI / MIUI's smart-action row).
 const OPEN_ICON_XML = `<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
@@ -40,8 +41,22 @@ const OPEN_ICON_XML = `<?xml version="1.0" encoding="utf-8"?>
     android:viewportWidth="24"
     android:viewportHeight="24">
     <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M14.5,19H7a2,2 0 0 1 -2,-2V7a2,2 0 0 1 2,-2H17a2,2 0 0 1 2,2v4" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M10.2,10.2L14,14M14,10.8V14H10.8" />
+    <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M19,19H5V5h7V3H5a2,2 0,0 0,-2 2v14a2,2 0,0 0,2 2h14c1.1,0 2,-0.9 2,-2v-7h-2v7zM14,3v2h3.59l-9.83,9.83 1.41,1.41L19,6.41V10h2V3h-7z" />
+        android:pathData="M18.5,16.4a2.2,2.2 0 1 1 0,4.4a2.2,2.2 0 1 1 0,-4.4z" />
 </vector>
 `;
 
