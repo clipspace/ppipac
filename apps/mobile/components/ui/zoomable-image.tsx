@@ -32,6 +32,11 @@ import Animated, {
 import { afterGesture } from "@/lib/close-guard";
 import { motion } from "@/lib/motion";
 import {
+  viewerSwipeDirection,
+  viewerSwipeOffset,
+  type ViewerDirection,
+} from "@/lib/media-viewer-queue";
+import {
   dismissProgressFor,
   panOrDismiss,
   shouldDismissPhoto,
@@ -87,6 +92,17 @@ export interface ZoomableImageProps {
   dismissOffset?: SharedValue<number>;
   /** 0..1 progress for the backdrop fade during a swipe-down dismiss. */
   dismissProgress?: SharedValue<number>;
+  /**
+   * Horizontal pager offset, written on the UI thread while a swipe (at 1×)
+   * drags the viewer strip. Owned by the viewer, shared across its slides.
+   */
+  swipeOffset?: SharedValue<number>;
+  /** Whether horizontal swiping is possible at all (queue registered). */
+  swipeEnabled?: boolean;
+  swipeHasPrevious?: boolean;
+  swipeHasNext?: boolean;
+  /** Fires on JS after a horizontal swipe commits; the viewer changes item. */
+  onSwipe?: (direction: ViewerDirection) => void;
   /** Changing this returns the photo to 1× — pass the media id. */
   resetKey?: string | number;
   /**
@@ -138,6 +154,11 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
       onDismiss,
       dismissOffset,
       dismissProgress,
+      swipeOffset,
+      swipeEnabled = false,
+      swipeHasPrevious = false,
+      swipeHasNext = false,
+      onSwipe,
       resetKey,
       pinchEnabled = true,
       allowDownscaling = true,
@@ -181,6 +202,13 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
     const fallbackProgress = useSharedValue(0);
     const offsetSV = dismissOffset ?? fallbackOffset;
     const progressSV = dismissProgress ?? fallbackProgress;
+    const fallbackSwipe = useSharedValue(0);
+    const swipeXSV = swipeOffset ?? fallbackSwipe;
+    const swipeEnabledSV = useSharedValue(swipeEnabled);
+    const swipePrevSV = useSharedValue(swipeHasPrevious);
+    const swipeNextSV = useSharedValue(swipeHasNext);
+    /** Locked drag axis at 1×: 0 undecided, 1 horizontal (page), 2 vertical. */
+    const dragAxis = useSharedValue(0);
     const lastDismiss = useSharedValue(0);
     const dismissing = useSharedValue(false);
     const dismissEnabledSV = useSharedValue(Boolean(onDismiss));
@@ -198,11 +226,13 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
     const onZoomChangeRef = useRef(onZoomChange);
     const onPinchEndRef = useRef(onPinchEnd);
     const onDismissRef = useRef(onDismiss);
+    const onSwipeRef = useRef(onSwipe);
     onTapRef.current = onTap;
     onZoomedTapRef.current = onZoomedTap;
     onZoomChangeRef.current = onZoomChange;
     onPinchEndRef.current = onPinchEnd;
     onDismissRef.current = onDismiss;
+    onSwipeRef.current = onSwipe;
 
     const aliveRef = useRef(true);
     useEffect(() => {
@@ -217,6 +247,9 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
       contentSV.value = { width: content.width, height: content.height };
       reducedSV.value = reduced;
       dismissEnabledSV.value = Boolean(onDismiss);
+      swipeEnabledSV.value = swipeEnabled;
+      swipePrevSV.value = swipeHasPrevious;
+      swipeNextSV.value = swipeHasNext;
     }, [
       container.width,
       container.height,
@@ -224,10 +257,16 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
       content.height,
       reduced,
       onDismiss,
+      swipeEnabled,
+      swipeHasPrevious,
+      swipeHasNext,
       containerSV,
       contentSV,
       reducedSV,
       dismissEnabledSV,
+      swipeEnabledSV,
+      swipePrevSV,
+      swipeNextSV,
     ]);
 
     const handleLayout = useCallback((event: LayoutChangeEvent) => {
@@ -264,6 +303,12 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
     const notifyDismiss = useCallback(() => {
       afterGesture(() => {
         if (aliveRef.current) onDismissRef.current?.();
+      });
+    }, []);
+
+    const notifySwipe = useCallback((direction: ViewerDirection) => {
+      afterGesture(() => {
+        if (aliveRef.current) onSwipeRef.current?.(direction);
       });
     }, []);
 
@@ -325,12 +370,16 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
       dismissing.value = false;
       offsetSV.value = 0;
       progressSV.value = 0;
+      dragAxis.value = 0;
+      swipeXSV.value = 0;
     }, [
       dismissing,
+      dragAxis,
       lastDismiss,
       offsetSV,
       progressSV,
       resetKey,
+      swipeXSV,
     ]);
 
     // A rotation or a split-screen resize changes the frame: keep whatever is
@@ -440,14 +489,32 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
           startX.value = translateX.value;
           startY.value = translateY.value;
           lastDismiss.value = 0;
+          dragAxis.value = 0;
         })
         .onUpdate((event) => {
           "worklet";
           if (dismissing.value) return;
           if (!isZoomed(scale.value)) {
-            if (!dismissEnabledSV.value) return;
             const dx = event.translationX;
             const dy = event.translationY;
+            if (dragAxis.value === 0) {
+              const ax = Math.abs(dx);
+              const ay = Math.abs(dy);
+              if (ax >= 6 || ay >= 6) dragAxis.value = ax > ay ? 1 : 2;
+            }
+            if (dragAxis.value === 1) {
+              // A horizontal drag at 1× pages between photos; at the ends it
+              // rubber-bands. Zoomed in, the same drag stays with the pan.
+              const hasTarget =
+                dx < 0 ? swipeNextSV.value : dx > 0 ? swipePrevSV.value : false;
+              swipeXSV.value =
+                swipeEnabledSV.value && !reducedSV.value
+                  ? viewerSwipeOffset(dx, hasTarget, containerSV.value.width)
+                  : 0;
+              lastDismiss.value = 0;
+              return;
+            }
+            if (!dismissEnabledSV.value) return;
             let offset = dy > 0 ? dy : 0;
             // A mostly horizontal drag is not a dismiss.
             if (Math.abs(dx) > Math.abs(dy)) offset = 0;
@@ -485,7 +552,49 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
         })
         .onEnd((event) => {
           "worklet";
-          if (dismissing.value || !dismissEnabledSV.value) return;
+          if (dismissing.value) return;
+          if (!isZoomed(scale.value) && dragAxis.value === 1) {
+            lastDismiss.value = 0;
+            const direction = viewerSwipeDirection(
+              event.translationX,
+              event.velocityX,
+            );
+            const hasTarget =
+              direction === "next"
+                ? swipeNextSV.value
+                : direction === "previous"
+                  ? swipePrevSV.value
+                  : false;
+            if (direction && hasTarget && swipeEnabledSV.value) {
+              if (reducedSV.value) {
+                // Reduced motion: no follow, no fly-out; swap in place.
+                swipeXSV.value = 0;
+                runOnJS(notifySwipe)(direction);
+                return;
+              }
+              const width = containerSV.value.width;
+              const exitX = direction === "next" ? -width : width;
+              swipeXSV.value = withTiming(
+                exitX,
+                { duration: 250, easing: motion.easing.out },
+                (finished) => {
+                  "worklet";
+                  if (finished) runOnJS(notifySwipe)(direction);
+                },
+              );
+              return;
+            }
+            if (swipeXSV.value !== 0) {
+              swipeXSV.value = reducedSV.value
+                ? 0
+                : withTiming(0, {
+                    duration: 180,
+                    easing: motion.easing.out,
+                  });
+            }
+            return;
+          }
+          if (!dismissEnabledSV.value) return;
           const offset = lastDismiss.value;
           const dismiss = shouldDismissPhoto(offset, event.velocityY);
           lastDismiss.value = 0;
@@ -519,6 +628,16 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
           "worklet";
           // A cancelled pan never reached onEnd: put the viewer back at rest.
           lastDismiss.value = 0;
+          dragAxis.value = 0;
+          const swipeAtRest = swipeXSV.value === 0;
+          if (!success && !swipeAtRest && !reducedSV.value) {
+            swipeXSV.value = withTiming(0, {
+              duration: 180,
+              easing: motion.easing.out,
+            });
+          } else if (!success && !swipeAtRest) {
+            swipeXSV.value = 0;
+          }
           if (success || dismissing.value || reducedSV.value) return;
           if (offsetSV.value !== 0) {
             offsetSV.value = withSpring(0, {
@@ -607,12 +726,18 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
       lastDismiss,
       dismissing,
       dismissEnabledSV,
+      swipeXSV,
+      swipeEnabledSV,
+      swipePrevSV,
+      swipeNextSV,
+      dragAxis,
       pointers,
       settle,
       reportZoom,
       handleTap,
       notifyPinchEnd,
       notifyDismiss,
+      notifySwipe,
     ]);
 
     return (

@@ -137,6 +137,8 @@ import type {
   PollCreate,
 } from "@/lib/types";
 import { formatFullTimestamp, messageSnippet } from "@/lib/format";
+import { buildViewerQueue } from "@/lib/media-viewer-queue";
+import { MediaViewerQueueProvider } from "@/lib/media-viewer-queue-context";
 import { buildMentionIndex, type MentionSource } from "@/lib/mentions";
 import {
   participantLabels,
@@ -793,6 +795,29 @@ export default function ConversationScreen() {
   const items = useMemo(
     () => buildConversationItems(visibleMessages, authorKey),
     [authorKey, visibleMessages],
+  );
+  /**
+   * The full-screen viewer's swipe order: every viewable photo/clip from the
+   * loaded history, oldest first, album items individually and unopened
+   * view-once media excluded so a swipe can never spend a single view.
+   */
+  const viewerQueue = useMemo(
+    () =>
+      buildViewerQueue(mergedMessages, (message) =>
+        senderLabel(message, {
+          chatTitle,
+          direct: directChat,
+          names: participantNames,
+          phones: participantPhoneLabels,
+        }),
+      ),
+    [
+      mergedMessages,
+      chatTitle,
+      directChat,
+      participantNames,
+      participantPhoneLabels,
+    ],
   );
 
   /**
@@ -2157,6 +2182,7 @@ export default function ConversationScreen() {
          * their parent's padding decides where the input ends up.
          */}
         <View style={styles.flex}>
+          <MediaViewerQueueProvider items={viewerQueue}>
           <VideoVisibilityProvider visibleIds={visibleVideoIds}>
             <FlashList
               ref={listRef}
@@ -2196,6 +2222,7 @@ export default function ConversationScreen() {
             accessibilityLabel={`Messages with ${chatTitle}`}
             />
           </VideoVisibilityProvider>
+          </MediaViewerQueueProvider>
           {showJump ? (
             <Animated.View
               entering={reducedMotion ? undefined : FadeInDown.duration(motion.duration.quick)}

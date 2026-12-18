@@ -38,7 +38,13 @@ import { useEvent, useEventListener } from "expo";
 import { useIsFocused } from "expo-router";
 
 import { afterGesture } from "@/lib/close-guard";
+import { motion } from "@/lib/motion";
 import { colors, fonts } from "@/lib/theme";
+import {
+  viewerSwipeDirection,
+  viewerSwipeOffset,
+  type ViewerDirection,
+} from "@/lib/media-viewer-queue";
 import {
   clampPlaybackTime,
   createPlaybackArbiter,
@@ -101,6 +107,14 @@ export interface FullscreenVideoProps {
   controlsBottom?: number;
   /** Hand the file to the system player instead. */
   onOpenExternal?: () => void;
+  /** Horizontal pager offset shared with the photo viewer. */
+  swipeOffset?: SharedValue<number>;
+  /** Whether horizontal swiping is possible at all (queue registered). */
+  swipeEnabled?: boolean;
+  swipeHasPrevious?: boolean;
+  swipeHasNext?: boolean;
+  /** Fires on JS after a horizontal swipe commits; the viewer changes item. */
+  onSwipe?: (direction: ViewerDirection) => void;
 }
 
 export function FullscreenVideo(props: FullscreenVideoProps) {
@@ -137,6 +151,11 @@ function FullscreenVideoBody({
   dismissProgress,
   controlsBottom = 0,
   onOpenExternal,
+  swipeOffset,
+  swipeEnabled = false,
+  swipeHasPrevious = false,
+  swipeHasNext = false,
+  onSwipe,
 }: FullscreenVideoProps & { module: VideoModule }) {
   const player = module.useVideoPlayer(uri, (instance) => {
     instance.loop = false;
@@ -280,9 +299,29 @@ function FullscreenVideoBody({
   const fallbackProgress = useSharedValue(0);
   const offsetSV = dismissOffset ?? fallbackOffset;
   const progressSV = dismissProgress ?? fallbackProgress;
+  const fallbackSwipe = useSharedValue(0);
+  const swipeXSV = swipeOffset ?? fallbackSwipe;
+  const swipeEnabledSV = useSharedValue(swipeEnabled);
+  const swipePrevSV = useSharedValue(swipeHasPrevious);
+  const swipeNextSV = useSharedValue(swipeHasNext);
+  const dragAxis = useSharedValue(0);
   const lastDismiss = useSharedValue(0);
   const dismissing = useSharedValue(false);
+  const widthSV = useSharedValue(0);
   const heightSV = useSharedValue(0);
+
+  useEffect(() => {
+    swipeEnabledSV.value = swipeEnabled;
+    swipePrevSV.value = swipeHasPrevious;
+    swipeNextSV.value = swipeHasNext;
+  }, [
+    swipeEnabled,
+    swipeHasPrevious,
+    swipeHasNext,
+    swipeEnabledSV,
+    swipePrevSV,
+    swipeNextSV,
+  ]);
 
   const aliveRef = useRef(true);
   useEffect(() => {
@@ -294,9 +333,11 @@ function FullscreenVideoBody({
 
   const onToggleChromeRef = useRef(onToggleChrome);
   const onDismissRef = useRef(onDismiss);
+  const onSwipeRef = useRef(onSwipe);
   const onPauseForDismissRef = useRef<() => void>(() => {});
   onToggleChromeRef.current = onToggleChrome;
   onDismissRef.current = onDismiss;
+  onSwipeRef.current = onSwipe;
   onPauseForDismissRef.current = () => {
     player.pause();
     playback.requestPause(id);
@@ -314,15 +355,23 @@ function FullscreenVideoBody({
     });
   }, []);
 
+  const notifySwipe = useCallback((direction: ViewerDirection) => {
+    afterGesture(() => {
+      if (aliveRef.current) onSwipeRef.current?.(direction);
+    });
+  }, []);
+
   const pauseForDismiss = useCallback(() => {
     onPauseForDismissRef.current?.();
   }, []);
 
   const handleLayout = useCallback(
     (event: LayoutChangeEvent) => {
-      heightSV.value = event.nativeEvent.layout.height;
+      const { width, height } = event.nativeEvent.layout;
+      widthSV.value = width;
+      heightSV.value = height;
     },
-    [heightSV],
+    [heightSV, widthSV],
   );
 
   useResetOpenState(dismissing, lastDismiss, offsetSV, progressSV, active);
@@ -337,17 +386,32 @@ function FullscreenVideoBody({
     const drag = Gesture.Pan()
       .maxPointers(1)
       .minDistance(8)
-      .failOffsetX([-24, 24])
       .onStart(() => {
         "worklet";
         if (dismissing.value) return;
         lastDismiss.value = 0;
+        dragAxis.value = 0;
       })
       .onUpdate((event) => {
         "worklet";
         if (dismissing.value) return;
         const dx = event.translationX;
         const dy = event.translationY;
+        if (dragAxis.value === 0) {
+          const ax = Math.abs(dx);
+          const ay = Math.abs(dy);
+          if (ax >= 8 || ay >= 8) dragAxis.value = ax > ay ? 1 : 2;
+        }
+        if (dragAxis.value === 1) {
+          const hasTarget =
+            dx < 0 ? swipeNextSV.value : dx > 0 ? swipePrevSV.value : false;
+          swipeXSV.value =
+            swipeEnabledSV.value && !reducedSV.value
+              ? viewerSwipeOffset(dx, hasTarget, widthSV.value)
+              : 0;
+          lastDismiss.value = 0;
+          return;
+        }
         let offset = dy > 0 ? dy : 0;
         // A mostly horizontal drag is not a dismiss.
         if (Math.abs(dx) > Math.abs(dy)) offset = 0;
@@ -359,6 +423,43 @@ function FullscreenVideoBody({
       .onEnd((event) => {
         "worklet";
         if (dismissing.value) return;
+        if (dragAxis.value === 1) {
+          lastDismiss.value = 0;
+          const direction = viewerSwipeDirection(
+            event.translationX,
+            event.velocityX,
+          );
+          const hasTarget =
+            direction === "next"
+              ? swipeNextSV.value
+              : direction === "previous"
+                ? swipePrevSV.value
+                : false;
+          if (direction && hasTarget && swipeEnabledSV.value) {
+            if (reducedSV.value) {
+              swipeXSV.value = 0;
+              runOnJS(notifySwipe)(direction);
+              return;
+            }
+            const width = widthSV.value;
+            const exitX = direction === "next" ? -width : width;
+            swipeXSV.value = withTiming(
+              exitX,
+              { duration: 250, easing: motion.easing.out },
+              (finished) => {
+                "worklet";
+                if (finished) runOnJS(notifySwipe)(direction);
+              },
+            );
+            return;
+          }
+          if (swipeXSV.value !== 0) {
+            swipeXSV.value = reducedSV.value
+              ? 0
+              : withTiming(0, { duration: 180, easing: motion.easing.out });
+          }
+          return;
+        }
         const offset = lastDismiss.value;
         const dismiss = shouldDismissPhoto(offset, event.velocityY);
         lastDismiss.value = 0;
@@ -396,6 +497,16 @@ function FullscreenVideoBody({
         "worklet";
         // A cancelled pan never reached onEnd: put the viewer back at rest.
         lastDismiss.value = 0;
+        dragAxis.value = 0;
+        const swipeAtRest = swipeXSV.value === 0;
+        if (!success && !swipeAtRest && !reducedSV.value) {
+          swipeXSV.value = withTiming(0, {
+            duration: 180,
+            easing: motion.easing.out,
+          });
+        } else if (!success && !swipeAtRest) {
+          swipeXSV.value = 0;
+        }
         if (success || dismissing.value || reducedSV.value) return;
         if (offsetSV.value !== 0) {
           offsetSV.value = withSpring(0, {
@@ -411,12 +522,19 @@ function FullscreenVideoBody({
   }, [
     dismissing,
     lastDismiss,
+    dragAxis,
     heightSV,
+    widthSV,
     offsetSV,
     progressSV,
     reducedSV,
+    swipeXSV,
+    swipeEnabledSV,
+    swipePrevSV,
+    swipeNextSV,
     notifyToggleChrome,
     notifyDismiss,
+    notifySwipe,
     pauseForDismiss,
   ]);
 
