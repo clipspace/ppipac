@@ -30,6 +30,7 @@ import dev.ppipac.spike.data.OfflineAction
 import dev.ppipac.spike.data.PlaybackTarget
 import dev.ppipac.spike.data.Poll
 import dev.ppipac.spike.data.Realtime
+import dev.ppipac.spike.data.RealtimeEvents
 import dev.ppipac.spike.data.UnlockKeyDecision
 import dev.ppipac.spike.data.UploadAsset
 import dev.ppipac.spike.data.VaultCrypto
@@ -151,6 +152,8 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     private var cache: CachedWorkspace? = null
     private var saveJob: Job? = null
     private var markAllStatusJob: Job? = null
+    private var catchUpJob: Job? = null
+    private val seenEvents = RealtimeEvents.SeenEvents()
     private var pending = 0
     /** A locally verified DEK waiting for its server unlock confirmation. */
     private var pendingServerDek: ByteArray? = null
@@ -996,15 +999,45 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         when (type) {
             "ready" -> state = state.copy(connection = Realtime.State.Open)
 
-            "message.new", "message.updated" -> {
-                val message = data?.optJSONObject("message")?.let {
-                    try {
-                        it.toMessage()
-                    } catch (_: Exception) {
-                        null
+            "sync" -> {
+                // The server took in a backlog and asks clients to catch up.
+                // Hints arrive per message; collapse the burst into one
+                // revalidation instead of one sync per event.
+                scheduleCatchUp(RealtimeEvents.SYNC_HINT_DELAY_MS)
+            }
+
+            "message.new" -> {
+                val message = parseEventMessage(data) ?: return
+                val key = "new:${message.id}"
+                if (seenEvents.contains(key)) return
+                val loaded = isLogLoaded(message.chatId)
+                val plan = RealtimeEvents.planNewMessage(seenEvents, key, loaded)
+                if (plan.remember) seenEvents.remember(key)
+                if (plan.applyToLog) applyToLoadedLog(message)
+                val rows = state.chats
+                val nextRows = MessageCache.applyMessageToChats(
+                    rows,
+                    message,
+                    (state.route as? Route.Chat)?.id,
+                )
+                if (nextRows != rows) state = state.copy(chats = nextRows)
+                if (plan.catchUp) {
+                    // The event could not be applied to a loaded message log.
+                    // It was not remembered, so a replay can apply later.
+                    if ((state.route as? Route.Chat)?.id == message.chatId) {
+                        refreshOpenChat()
                     }
-                } ?: return
-                ingest(message)
+                    if (rows.none { it.id == message.chatId }) scheduleCatchUp(0L)
+                }
+                if (plan.applyToLog || rows.isNotEmpty()) rememberWorkspace()
+            }
+
+            "message.updated" -> {
+                val message = parseEventMessage(data) ?: return
+                if (isLogLoaded(message.chatId)) {
+                    applyToLoadedLog(message)
+                    rememberWorkspace()
+                }
             }
 
             "receipt" -> {
@@ -1143,6 +1176,75 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 state = UiState(server = state.server, failure = "The vault was locked. Sign in again.")
             }
         }
+    }
+
+    private fun parseEventMessage(data: JSONObject?): Message? {
+        val raw = data?.optJSONObject("message") ?: return null
+        val message = try {
+            raw.toMessage()
+        } catch (_: Exception) {
+            return null
+        }
+        return message.takeIf { it.id.isNotEmpty() }
+    }
+
+    /**
+     * A chat's message log is loaded when the open chat has finished loading
+     * (or was painted from the cache), or when a previously opened chat's
+     * pages are still in the durable workspace. An unknown chat has no log.
+     */
+    private fun isLogLoaded(chatId: String): Boolean {
+        val route = state.route as? Route.Chat
+        if (route?.id == chatId) return !state.loadingMessages
+        return cache?.messages?.containsKey(chatId) == true
+    }
+
+    private fun applyToLoadedLog(message: Message) {
+        val route = state.route as? Route.Chat
+        if (route?.id == message.chatId && !state.loadingMessages) {
+            val existing = state.messages.firstOrNull { it.id == message.id }
+            val applied = if (existing != null) {
+                message.copy(pending = existing.pending)
+            } else {
+                message
+            }
+            state = state.copy(
+                messages = RealtimeEvents.insertLoadedMessage(state.messages, applied),
+            )
+            return
+        }
+        val workspace = cache ?: return
+        val page = workspace.messages[message.chatId] ?: return
+        val existing = page.firstOrNull { it.id == message.id }
+        val applied = if (existing != null) {
+            message.copy(pending = existing.pending)
+        } else {
+            message
+        }
+        val updated = workspace.messages + (
+            message.chatId to RealtimeEvents.insertLoadedMessage(page, applied)
+            )
+        cache = workspace.copy(messages = updated)
+    }
+
+    /** Coalesce catch-up hints; only the first pending job runs. */
+    private fun scheduleCatchUp(delayMs: Long) {
+        if (catchUpJob?.isActive == true) return
+        catchUpJob = viewModelScope.launch {
+            if (delayMs > 0L) delay(delayMs)
+            catchUp()
+        }
+    }
+
+    private suspend fun catchUp() {
+        try {
+            val rows = api.inbox().map { it.first }
+            state = state.copy(chats = rows)
+            rememberWorkspace()
+        } catch (_: Exception) {
+            // The hint is best effort; REST stays the fallback.
+        }
+        refreshOpenChat()
     }
 
     private fun ingest(message: Message) {
