@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-18
-Branch: `beta` (0.6.22: MIUI contextual notification Open action, worklet/gesture fixes, public poll default, APK 51)
+Branch: `beta` (0.6.23: clipboard paste module, 1:1 group notifications, Instagram xma/reactions/backfill, video player, leave group, APK 52)
 
 ## What ppipac is
 
@@ -35,17 +35,19 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
 5. **Review the "fix soon" items** in `docs/REVIEW-3-VERDICT.md` (#2, #4 and
    the rest of the list).
 6. **Device-check the native flows.** The notification service (inline
-   reply, stacking, group icon, history cleared on mute, the MIUI contextual
-   Open action), the fullscreen
+   reply, stacking, 1:1 group layout, Instagram icon, history cleared on mute,
+   the MIUI contextual Open action), the clipboard-paste module, device-contact
+   mentions, the fullscreen
    Instagram WebView/password login, gallery pick/save, Wi-Fi-only update
-   downloads, the inline video player, pinch-zoom toggle, upload progress
-   ring, group admin sheet, the chat keyboard gap and the Discord captcha flow
+   downloads, the inline expo-video player, pinch-zoom/swipe-down closing,
+   upload progress ring, leave group, group admin sheet, the chat keyboard gap
+   and the Discord captcha flow
    are reviewed and unit-tested only; nobody has run them on a phone yet.
 7. **Device-check the messaging and offline fixes.** View-once arrival, the
    acknowledged-only tick, offline vault unlock, skipping a repeated
    pending-bundle download, muted chats revealing nothing missed, the chat
-   wrap/Latest-pill/catch-up fixes and clipboard-only-on-paste are unit- and
-   server-tested; real WhatsApp and notifications need a phone.
+   wrap/Latest-pill/catch-up fixes, clipboard-only-on-paste and Instagram
+   xma/reaction rendering are unit- and server-tested; real WhatsApp and notifications need a phone.
 8. **Direct Discord password re-login.** Re-logging in an existing dead Discord
    account with a password without deleting it first is not wired through the
    API.
