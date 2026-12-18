@@ -947,7 +947,7 @@ export interface Poll {
    *
    * A partial tally with every count at zero is *unknown*, not "no votes": the
    * network's own tally may be anything. Clients must render a dash or
-   * "Votes hidden" for it and never claim `0 votes`.
+   * "No votes seen on this device" for it and never claim `0 votes`.
    */
   counts_partial?: boolean;
 }
