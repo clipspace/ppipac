@@ -74,7 +74,10 @@ vi.mock("baileys", async (importOriginal) => {
   };
 });
 
-function context(events: BridgeEventPayload[]): SessionContext {
+function context(
+  events: BridgeEventPayload[],
+  outgoing?: { buffer: Buffer; contentType: string },
+): SessionContext {
   return {
     userId: "2f1c0000-0000-4000-8000-000000000001",
     internalBaseUrl: "http://127.0.0.1:8080",
@@ -90,7 +93,8 @@ function context(events: BridgeEventPayload[]): SessionContext {
       saveCreds: async () => {},
       deleteCreds: async () => {},
       fetchMedia: async () => {
-        throw new Error("not used");
+        if (outgoing === undefined) throw new Error("not used");
+        return outgoing;
       },
       uploadMedia: async () => {
         throw new Error("not used");
@@ -107,8 +111,11 @@ function context(events: BridgeEventPayload[]): SessionContext {
   };
 }
 
-async function startedSession(events: BridgeEventPayload[]) {
-  const session = new BaileysWhatsAppAdapter().createSession(context(events));
+async function startedSession(
+  events: BridgeEventPayload[],
+  outgoing?: { buffer: Buffer; contentType: string },
+) {
+  const session = new BaileysWhatsAppAdapter().createSession(context(events, outgoing));
   await session.start();
   return session;
 }
@@ -171,6 +178,60 @@ describe("group sends go through Baileys' own sendMessage", () => {
       expect(socket.sendMessage).toHaveBeenCalledWith(
         DIRECT_JID,
         { text: "ahoj" },
+        {},
+      );
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("marks a view-once photo either from the message flag or the media flag", async () => {
+    const events: BridgeEventPayload[] = [];
+    const photo = { buffer: Buffer.from([1, 2, 3, 4]), contentType: "image/jpeg" };
+    const session = await startedSession(events, photo);
+    try {
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket was not created");
+      const media = {
+        id: "2f1c0000-0000-4000-8000-000000000123",
+        kind: "image" as const,
+        mime_type: "image/jpeg",
+        file_name: null,
+        view_once: false,
+        voice_note: false,
+        duration_ms: null,
+      };
+      // The server's message flag is authoritative even when the gallery
+      // photo was uploaded without view_once.
+      await session.send({
+        remote_id: DIRECT_JID,
+        text: null,
+        reply_to_remote_id: null,
+        view_once: true,
+        media,
+        poll: null,
+      });
+      expect(socket.sendMessage).toHaveBeenLastCalledWith(
+        DIRECT_JID,
+        expect.objectContaining({
+          image: photo.buffer,
+          mimetype: "image/jpeg",
+          viewOnce: true,
+        }),
+        {},
+      );
+      // Incoming-style metadata on the media ref works on its own too.
+      await session.send({
+        remote_id: DIRECT_JID,
+        text: null,
+        reply_to_remote_id: null,
+        view_once: false,
+        media: { ...media, view_once: true },
+        poll: null,
+      });
+      expect(socket.sendMessage).toHaveBeenLastCalledWith(
+        DIRECT_JID,
+        expect.objectContaining({ viewOnce: true }),
         {},
       );
     } finally {

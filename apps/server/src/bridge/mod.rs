@@ -179,6 +179,9 @@ pub struct AccountSendRequest {
     pub media: Option<BridgeMedia>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub poll: Option<Poll>,
+    /// Request view-once presentation where the source supports it.
+    #[serde(default)]
+    pub view_once: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

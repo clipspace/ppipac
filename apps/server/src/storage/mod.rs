@@ -3087,15 +3087,43 @@ impl UserStorage {
         Ok(())
     }
 
-    /// Remove the encrypted media file. The metadata row is retained so a
-    /// later purge/audit feature can see that it existed.
+    /// True while the encrypted media file is present on disk.
+    #[must_use]
+    pub fn media_file_exists(&self, id: Uuid) -> bool {
+        self.paths
+            .media_file(&id.to_string())
+            .is_some_and(|path| path.exists())
+    }
+
+    /// Remove the encrypted media file and its generated thumbnail. The
+    /// metadata row is retained so a later purge/audit feature can see that
+    /// it existed.
     pub fn delete_media_file(&self, id: Uuid) -> Result<(), AppError> {
         let path = self.media_path(id)?;
-        match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.into()),
+        let mut targets = vec![path];
+        if let Some(thumbnail) = self.paths.media_thumbnail_file(&id.to_string()) {
+            targets.push(thumbnail);
         }
+        for target in targets {
+            match std::fs::remove_file(&target) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+
+    /// Delete the bytes of a spent view-once item that the account does not
+    /// keep, and clear the thumbnail flag so the media ref stops advertising
+    /// a preview that no longer exists.
+    pub async fn delete_media_content(&self, id: Uuid) -> Result<(), AppError> {
+        self.delete_media_file(id)?;
+        sqlx::query("UPDATE media SET thumbnail_available = 0 WHERE id = ?")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     fn media_path(&self, id: Uuid) -> Result<PathBuf, AppError> {

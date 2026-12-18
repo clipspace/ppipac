@@ -43,11 +43,13 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
    upload progress ring, leave group, group admin sheet, the chat keyboard gap
    and the Discord captcha flow
    are reviewed and unit-tested only; nobody has run them on a phone yet.
-7. **Device-check the messaging and offline fixes.** View-once arrival, the
-   acknowledged-only tick, offline vault unlock, skipping a repeated
-   pending-bundle download, muted chats revealing nothing missed, the chat
-   wrap/Latest-pill/catch-up fixes, clipboard-only-on-paste and Instagram
-   xma/reaction rendering are unit- and server-tested; real WhatsApp and notifications need a phone.
+7. **Device-check the messaging and offline fixes.** View-once send/view (strict
+   no-thumbnail placeholder, single open, Already viewed, delete when
+   `archive.keep_view_once` is off), the acknowledged-only tick, offline vault
+   unlock, skipping a repeated pending-bundle download, muted chats revealing
+   nothing missed, the chat wrap/Latest-pill/catch-up fixes, clipboard-only-on-paste
+   and Instagram xma/reaction rendering are unit- and server-tested; real
+   WhatsApp and notifications need a phone.
 8. **Direct Discord password re-login.** Re-logging in an existing dead Discord
    account with a password without deleting it first is not wired through the
    API.

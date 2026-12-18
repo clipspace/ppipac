@@ -18,23 +18,20 @@ const unopened: MediaPreviewInput = {
 };
 
 describe("mediaPreview", () => {
-  it("blurs an unopened view-once photo that has a thumbnail", () => {
-    expect(mediaPreview(unopened)).toBe("blurred");
-    expect(shouldBlurPreview(unopened)).toBe(true);
-  });
-
-  it("falls back to the plain placeholder when there is no thumbnail", () => {
-    // A sticker, a corrupt poster or a failed generation: better the old card
-    // than an empty blur over nothing.
+  it("keeps an unopened view-once photo as a plain placeholder", () => {
+    // No bytes and no thumbnail are drawn before the tap, even when the server
+    // has a thumbnail available.
+    expect(mediaPreview(unopened)).toBe("placeholder");
     expect(mediaPreview({ ...unopened, thumbnailAvailable: false })).toBe(
       "placeholder",
     );
+    expect(shouldBlurPreview(unopened)).toBe(false);
     expect(
       shouldBlurPreview({ ...unopened, thumbnailAvailable: false }),
     ).toBe(false);
   });
 
-  it("stops blurring once the view is spent but not kept", () => {
+  it("stops showing the placeholder once the view is spent but not kept", () => {
     expect(mediaPreview({ ...unopened, opened: true })).toBe("consumed");
     expect(mediaPreview({ ...unopened, viewed: true })).toBe("consumed");
     expect(
@@ -67,15 +64,16 @@ describe("mediaPreview", () => {
 });
 
 describe("needsReveal", () => {
-  it("asks for the archived copy only after the view or an explicit reveal", () => {
+  it("asks for the archived copy only after the server recorded the view or an explicit reveal", () => {
     expect(needsReveal(unopened)).toBe(false);
     expect(needsReveal({ ...unopened, revealed: true })).toBe(true);
     expect(needsReveal({ ...unopened, viewed: true })).toBe(false);
     expect(needsReveal({ ...unopened, viewed: true, keepViewOnce: true })).toBe(
       true,
     );
+    // Local `opened` alone must never turn the first open into a reveal.
     expect(needsReveal({ ...unopened, opened: true, keepViewOnce: true })).toBe(
-      true,
+      false,
     );
     expect(needsReveal({ ...unopened, viewOnce: false })).toBe(false);
   });

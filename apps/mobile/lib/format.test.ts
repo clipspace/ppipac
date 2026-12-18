@@ -89,6 +89,27 @@ describe("chatPreview", () => {
     expect(chatPreview("❤️", null)).toBe("No messages yet");
     expect(chatPreview("See you at six", null)).toBe("See you at six");
   });
+
+  it("labels a view-once message without exposing its caption", () => {
+    const viewOnce = {
+      id: "v1",
+      chat_id: "c1",
+      sender_id: "bob",
+      timestamp: "2026-12-14T14:10:00.000Z",
+      direction: "incoming",
+      kind: "image",
+      status: "delivered",
+      text: "secret caption",
+      media: { kind: "image" },
+      poll: null,
+      reactions: [],
+      view_once: true,
+    } as unknown as Parameters<typeof messageSnippet>[0];
+    expect(messageSnippet(viewOnce)).toBe("View-once photo");
+    expect(
+      messageSnippet({ ...viewOnce, media: null, text: "still secret" } as unknown as Parameters<typeof messageSnippet>[0]),
+    ).toBe("View-once media");
+  });
 });
 
 describe("WhatsApp placeholders", () => {
