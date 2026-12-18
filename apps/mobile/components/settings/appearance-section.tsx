@@ -8,6 +8,7 @@ import { PaletteStrip } from "@/components/settings/palette-strip";
 import {
   AvatarShapeSetting,
   EmojiBackgroundSetting,
+  GenZModeSetting,
   WallpaperSetting,
 } from "@/components/settings/appearance-options";
 import { RowList, SettingsRow } from "@/components/ui/settings-row";
@@ -30,6 +31,7 @@ import {
   removeWallpaperFiles,
   resetAppearanceExtras,
 } from "@/lib/appearance-extras";
+import { setGenZMode } from "@/lib/gen-z";
 import { clearAllChatWallpapers } from "@/lib/local-prefs";
 import {
   applyPalette,
@@ -96,6 +98,7 @@ export function AppearanceSection() {
     const chatWallpapers = await clearAllChatWallpapers();
     removeWallpaperFiles(chatWallpapers);
     await resetAppearanceExtras();
+    await setGenZMode(false);
     reloadBundle();
   }
 
@@ -103,7 +106,7 @@ export function AppearanceSection() {
     dialog.show({
       title: "Reset appearance?",
       message:
-        "Mode, palette, colour scheme, wallpapers, avatar shape and the emoji background go back to their defaults. The app restarts once.",
+        "Mode, palette, colour scheme, wallpapers, avatar shape, the emoji background and Gen Z mode go back to their defaults. The app restarts once.",
       actions: [
         { label: "Cancel", cancel: true },
         {
@@ -202,6 +205,10 @@ export function AppearanceSection() {
 
       <View style={styles.block}>
         <EmojiBackgroundSetting />
+      </View>
+
+      <View style={styles.block}>
+        <GenZModeSetting />
       </View>
 
       {/*
