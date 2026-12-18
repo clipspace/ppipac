@@ -136,6 +136,45 @@ private data class Thread(
 )
 
 /**
+ * The conversation icon URL. A group keeps its own photo; a direct chat
+ * prefers the sender, whose photo is the chat, and falls back to the chat
+ * photo when the payload has no separate sender photo.
+ */
+internal fun conversationAvatarUrl(
+  isGroup: Boolean,
+  chatAvatar: String?,
+  senderAvatar: String?,
+): String? {
+  val chat = chatAvatar?.trim().orEmpty()
+  if (isGroup) return chat.ifEmpty { null }
+  return senderAvatar?.trim().orEmpty().ifEmpty { chat }.ifEmpty { null }
+}
+
+/**
+ * The face on one MessagingStyle sender row, shared by 1:1 and group banners.
+ *
+ * A group row uses only that sender's own face (never the group icon). A 1:1
+ * row is the contact itself, so when the payload has no separate sender photo
+ * (a ppipac-to-ppipac room, or a non-WhatsApp network whose avatar route is
+ * WhatsApp-only) the chat photo gives the row the same face instead of an
+ * empty slot.
+ */
+internal fun senderRowAvatar(
+  isGroup: Boolean,
+  senderAvatar: String?,
+  chatAvatar: String?,
+): String {
+  val sender = senderAvatar?.trim().orEmpty()
+  if (sender.isNotEmpty()) return sender
+  if (isGroup) return ""
+  return chatAvatar?.trim().orEmpty()
+}
+
+/** The sender name printed above one message row. */
+internal fun senderRowName(senderName: String?, conversationTitle: String): String =
+  senderName?.trim().orEmpty().ifEmpty { conversationTitle }
+
+/**
  * Builds message banners in the shade.
  *
  * The server sends data-only messages, so nothing is drawn by the Firebase SDK
@@ -198,7 +237,7 @@ class MessageNotificationService : FirebaseMessagingService() {
 
     // A group's conversation icon is the group's own photo, never one
     // member's face; a 1:1 prefers the sender, whose photo is the chat.
-    val conversationUrl = if (isGroup) chatAvatar else senderAvatar ?: chatAvatar
+    val conversationUrl = conversationAvatarUrl(isGroup, chatAvatar, senderAvatar)
     val photo = face(conversationUrl)
       ?: if (isGroup) groupGlyph() else null
     val conversationIcon = photo?.let { conversationAvatar(this, it, source) }
@@ -206,14 +245,16 @@ class MessageNotificationService : FirebaseMessagingService() {
 
     val expo = expoNotification(message, chatId)
     val conversationTitle = title.ifEmpty { senderName.ifEmpty { "ppipac" } }
+    val rowName = senderRowName(senderName, conversationTitle)
+    val rowAvatar = senderRowAvatar(isGroup, senderAvatar, chatAvatar)
     val thread = chatId?.let {
       appendThreadLine(
         this,
         it,
         conversationTitle,
-        senderName.ifEmpty { conversationTitle },
+        rowName,
         senderId,
-        senderAvatar.orEmpty(),
+        rowAvatar,
         text,
         timestamp,
         isGroup,
@@ -249,18 +290,27 @@ class MessageNotificationService : FirebaseMessagingService() {
     }
 
     if (thread != null) {
+      // One shared shape for 1:1 and groups, like Beeper's group card: the
+      // conversation title above one sender row per message (face, bold name,
+      // text). AndroidX leaves isGroupConversation null -> false on modern
+      // targets, which makes MIUI render the compact 1:1 layout (no sender
+      // row); forcing true matches Beeper's android.isGroupConversation=true
+      // so direct chats get the same rows as groups.
       val style = NotificationCompat.MessagingStyle(
         Person.Builder().setName("You").setKey("me").build(),
-      ).setConversationTitle(conversationTitle)
+      )
+        .setConversationTitle(conversationTitle)
+        .setGroupConversation(true)
       if (thread.unread > 0) builder.setNumber(thread.unread)
       for (line in thread.lines) {
         val person = Person.Builder()
           .setName(line.sender)
           .setKey(line.senderId.ifEmpty { line.sender })
           .apply {
-            // Group rows show each sender's own circular face, like Beeper;
-            // the conversation icon is still the group photo.
-            val icon = face(line.avatar)
+            // Every sender row (1:1 or group) shows a circular face. Old
+            // stored 1:1 lines may predate the avatar fallback, so resolve it
+            // again against the current conversation photo.
+            val icon = face(senderRowAvatar(thread.isGroup, line.avatar, chatAvatar))
             if (icon != null) setIcon(IconCompat.createWithBitmap(circleBitmap(icon)))
           }
           .build()
@@ -842,8 +892,8 @@ private fun appendThreadLine(
 ): Thread {
   synchronized(STORE_LOCK) {
     val existing = readThreads(context)[chatId]
-    // Group rows keep each sender's photo too: the expanded notification
-    // shows one face per message, like Beeper.
+    // Every message row keeps its sender's photo: the expanded notification
+    // shows one face per message for 1:1 chats and groups alike, like Beeper.
     val previous = existing?.lines ?: emptyList()
     val lines = (previous + ThreadLine(at, sender, senderId, avatar, text))
       .takeLast(MAX_HISTORY)
