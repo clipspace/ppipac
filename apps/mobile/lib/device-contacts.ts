@@ -10,12 +10,18 @@
  * the `@` list, and that is also when the permission is requested. Once denied
  * (or denied before in a previous launch), the module stays quiet and callers
  * fall back to participant names.
+ *
+ * `expo-contacts` is a native module added after the 0.6.0 runtime shipped, so
+ * an older APK on that runtime has no `ExpoContacts`. The module is therefore
+ * loaded with a dynamic `import()` only when the picker opens, never at bundle
+ * evaluation, and a missing native module simply marks contacts unavailable.
  */
 
 import { Platform } from "react-native";
-import * as Contacts from "expo-contacts/legacy";
 
 import { kv } from "./kv";
+
+type ContactsModule = typeof import("expo-contacts/legacy");
 
 export interface DeviceContact {
   /** The name as saved in the phone's address book. */
@@ -42,6 +48,29 @@ let denialRead = false;
 let deniedBefore = false;
 let askedThisSession = false;
 let pending: Promise<DeviceContact[]> | null = null;
+let contactsModule: ContactsModule | null = null;
+let contactsUnavailable = false;
+
+/**
+ * Load `expo-contacts` lazily so a bundle shipped over OTA to an APK built
+ * before the module existed does not evaluate it at startup. The dynamic
+ * import stays a real `import()` (Metro turns it into an async require), never
+ * a top-level require. A rejection marks contacts unavailable for this launch.
+ */
+async function loadContactsModule(): Promise<ContactsModule | null> {
+  if (contactsModule) return contactsModule;
+  if (contactsUnavailable || Platform.OS === "web") return null;
+  try {
+    const imported = (await import("expo-contacts/legacy")) as ContactsModule & {
+      default?: ContactsModule;
+    };
+    contactsModule = imported.default ?? imported;
+    return contactsModule;
+  } catch {
+    contactsUnavailable = true;
+    return null;
+  }
+}
 
 /** The same normalisation contact-profile-sheet.tsx uses for sender matching. */
 export function phoneDigits(value: string | null | undefined): string {
@@ -156,7 +185,9 @@ export function savedNameForPhone(
   return contacts.find((contact) => contact.phoneDigits === target)?.name;
 }
 
-async function readDeviceContacts(): Promise<DeviceContact[]> {
+async function readDeviceContacts(
+  Contacts: ContactsModule,
+): Promise<DeviceContact[]> {
   const collected: DeviceContact[] = [];
   const seen = new Set<string>();
   let offset = 0;
@@ -196,7 +227,9 @@ async function loadFresh(force: boolean): Promise<DeviceContact[]> {
     const cached = await readPersisted();
     if (cached && isFresh(cached)) return cached.contacts;
   }
-  if (Platform.OS === "web") return [];
+  if (Platform.OS === "web" || contactsUnavailable) return [];
+  const Contacts = await loadContactsModule();
+  if (!Contacts) return [];
 
   try {
     const permission = await Contacts.getPermissionsAsync();
@@ -215,14 +248,16 @@ async function loadFresh(force: boolean): Promise<DeviceContact[]> {
       }
     }
 
-    const contacts = await readDeviceContacts();
+    const contacts = await readDeviceContacts(Contacts);
     const entry: CachedContacts = { savedAt: Date.now(), contacts };
     memory = entry;
     await persist(entry);
     return contacts;
   } catch {
     // Missing native module, revoked permission or a provider error: the
-    // picker keeps working with participant names only.
+    // picker keeps working with participant names only. Stop retrying (and
+    // never ask for permission again) for the rest of this launch.
+    contactsUnavailable = true;
     return memory && isFresh(memory) ? memory.contacts : [];
   }
 }
