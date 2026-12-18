@@ -433,6 +433,10 @@ pub struct Message {
     /// Display name the bridge reported for this sender, when it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_name: Option<String>,
+    /// The sender's profile photo URL when the bridge reported one (Instagram,
+    /// Messenger). Used as a refresh fallback behind the server-side proxy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_avatar: Option<String>,
     pub direction: Direction,
     pub kind: MessageKind,
     /// Null when hidden (deleted content without reveal) or media-only.
@@ -1216,6 +1220,7 @@ pub struct NewMessage {
     pub remote_id: Option<String>,
     pub sender_id: Option<String>,
     pub sender_name: Option<String>,
+    pub sender_avatar: Option<String>,
     pub direction: Direction,
     pub kind: MessageKind,
     pub text: Option<String>,
@@ -1430,6 +1435,7 @@ mod tests {
             chat_id: Uuid::new_v4(),
             sender_id: "alice".to_owned(),
             sender_name: Some("Alice".to_owned()),
+            sender_avatar: None,
             direction: Direction::Incoming,
             kind: MessageKind::Text,
             text: None,

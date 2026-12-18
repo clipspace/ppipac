@@ -98,6 +98,8 @@ export interface MetaSession {
   logout(): Promise<void>;
   handleWebhookEntry(entry: NormalizedEntry): Promise<void>;
   credentials(): MetaCredentials;
+  /** Current profile photo URL for a chat or sender, when the source knows one. */
+  profilePicture(remoteId: string): Promise<string | null>;
 }
 
 export interface MetaAdapter {
@@ -227,6 +229,11 @@ export class BaseMetaSession implements MetaSession {
 
   credentials(): MetaCredentials {
     return this.credentialsValue;
+  }
+
+  async profilePicture(remoteId: string): Promise<string | null> {
+    const profile = await this.profileFor(remoteId);
+    return profile?.avatar_url ?? null;
   }
 
   status(): MetaStatus {
@@ -787,6 +794,10 @@ export class BaseMetaSession implements MetaSession {
     const baseMessage = {
       sender_remote_id: event.sender_id,
       sender_name: senderName,
+      ...(senderProfile?.avatar_url === null ||
+      senderProfile?.avatar_url === undefined
+        ? {}
+        : { sender_avatar: senderProfile.avatar_url }),
       timestamp: event.timestamp,
       direction: event.direction,
       view_once: event.view_once,

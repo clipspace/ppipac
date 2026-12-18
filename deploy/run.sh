@@ -41,7 +41,7 @@ rotate_log() {
 source "$HOME/.cargo/env" 2>/dev/null || true
 
 echo "building…"
-cargo build -q
+cargo build --release -q
 npm run build --workspace @ppipac/contracts >/dev/null
 npm run build --workspace @ppipac/client-core >/dev/null
 NEXT_PUBLIC_API_URL="$PUBLIC_URL" npm run build --workspace @ppipac/web >/dev/null
@@ -59,7 +59,7 @@ sleep 1
 
 echo "starting server on 127.0.0.1:$PORT"
 rotate_log .run/server.log
-nohup ./target/debug/ppipac-server > .run/server.log 2>&1 &
+nohup ./target/release/ppipac-server > .run/server.log 2>&1 &
 echo $! > .run/server.pid
 
 echo "starting bridge on 127.0.0.1:$BRIDGE_PORT (MOCK_WHATSAPP=$MOCK_WHATSAPP)"

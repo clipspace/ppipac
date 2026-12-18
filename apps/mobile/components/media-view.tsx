@@ -39,6 +39,11 @@ import {
 import { canSave, canShare } from "@/lib/media-actions";
 import { mediaPreview, needsReveal, previewThumbnailAvailable } from "@/lib/media-preview";
 import {
+  viewerChromeShouldAutoHide,
+  viewerPinchEnabled,
+  viewerSurfaceFor,
+} from "@/lib/media-viewer";
+import {
   formatBytes,
   formatDuration,
   formatFullTimestamp,
@@ -51,13 +56,13 @@ import { motion } from "@/lib/motion";
 import { useDevicePrefs } from "@/lib/local-prefs";
 import { usePreferences } from "@/lib/use-preferences";
 import { AppText } from "./ui/app-text";
-import { IconButton, TextButton } from "./ui/button";
+import { IconButton } from "./ui/button";
 import { useDialog } from "./ui/dialog";
 import { Icon, type IconName } from "./ui/icons";
 import { PhotoAction } from "./ui/photo-action";
 import { ProgressBar } from "./ui/progress-bar";
 import { ZoomableImage } from "./ui/zoomable-image";
-import { InlineVideo, inlineVideoAvailable } from "./video-player";
+import { FullscreenVideo, inlineVideoAvailable } from "./video-player";
 import { VoiceNote } from "./voice-note";
 
 /** How long the photo's chrome stays before the picture is left alone. */
@@ -131,6 +136,7 @@ function MediaViewBody({
   gutter = 0,
 }: MediaViewProps) {
   const media = message.media;
+  const posterIsVideo = media?.kind === "video";
   const { width: screenWidth } = useWindowDimensions();
   const dialog = useDialog();
   const [opened, setOpened] = useState(false);
@@ -142,8 +148,10 @@ function MediaViewBody({
   const [videoHint, setVideoHint] = useState<string | null>(null);
   const [thumbUri, setThumbUri] = useState<string | null>(null);
   const [fullUri, setFullUri] = useState<string | null>(null);
-  /** The downloaded clip, once the inline player can take over from the poster. */
+  /** The downloaded clip, once the full-screen viewer can play it. */
   const [videoUri, setVideoUri] = useState<string | null>(null);
+  /** Whether the full-screen video is playing (paused clips keep chrome up). */
+  const [videoPlaying, setVideoPlaying] = useState(false);
   const [preferFull, setPreferFull] = useState(false);
   const [imageState, setImageState] = useState<
     "loading" | "loading-full" | "loaded" | "error"
@@ -203,12 +211,22 @@ function MediaViewBody({
   }, []);
 
   // Nothing auto-hides under a screen reader: a magnifier user cannot "tap the
-  // photo to bring the buttons back" reliably.
+  // photo to bring the buttons back" reliably. A paused video also keeps its
+  // controls up, the same way a native player does.
   useEffect(() => {
-    if (!fullOpen || screenReader || !chromeVisible) return;
+    if (!fullOpen || !chromeVisible) return;
+    if (
+      !viewerChromeShouldAutoHide({
+        isVideo: posterIsVideo,
+        videoPlaying,
+        screenReader,
+      })
+    ) {
+      return;
+    }
     const timer = setTimeout(() => setChrome(false), CHROME_VISIBLE_MS);
     return () => clearTimeout(timer);
-  }, [chromeVisible, fullOpen, screenReader]);
+  }, [chromeVisible, fullOpen, posterIsVideo, screenReader, videoPlaying]);
 
   useEffect(() => {
     if (!notice) return;
@@ -403,23 +421,24 @@ function MediaViewBody({
   const waitingToOpen = viewOnce && !alreadyViewed && !opened;
 
   // Every open starts with the chrome on and the photo whole; the zoom itself
-  // lives inside `ZoomableImage` and resets with the modal.
+  // lives inside `ZoomableImage` and resets with the modal. A video starts
+  // playing and lets its controls report when playback pauses.
   useEffect(() => {
     if (!fullOpen) return;
     setChrome(true);
     setExportError(null);
     setNotice(null);
+    setVideoPlaying(false);
   }, [fullOpen]);
 
   // The server renders a poster frame for videos, so a video reads inline
-  // exactly like a photo. A tap downloads the file and hands it to the
-  // platform player — the poster alone is never presented as playback.
+  // exactly like a photo. A tap downloads the file and opens the same
+  // full-screen viewer photos use, now playing the clip.
   const thumbSource =
     media &&
     (media.kind === "image" ||
       media.kind === "sticker" ||
       media.kind === "video");
-  const posterIsVideo = media?.kind === "video";
   const isSticker = media?.kind === "sticker";
   const useThumb =
     Boolean(media?.thumbnail_available) &&
@@ -481,6 +500,7 @@ function MediaViewBody({
 
   useEffect(() => {
     if (!fullOpen || Platform.OS !== "web" || !media || !thumbSource) return;
+    if (posterIsVideo) return;
     let active = true;
     let objectUrl: string | null = null;
     void fetchMediaObjectUrl(media.id, {
@@ -504,9 +524,11 @@ function MediaViewBody({
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [commitsView, fullOpen, media, revealArchived, thumbSource]);
+  }, [commitsView, fullOpen, media, posterIsVideo, revealArchived, thumbSource]);
 
   if (!media) return null;
+  const label = mediaKindLabel(media.kind);
+  const kindLower = label.toLowerCase();
 
   // Save and Share are gated by the same rule: nothing is exportable before a
   // view-once view is spent, and nothing after it unless the archived copy is
@@ -599,10 +621,11 @@ function MediaViewBody({
           onProgress: setDownloadProgress,
         });
         recordView();
-        if (media!.kind === "video" && !viewOnce && inlineVideoAvailable) {
-          // The bytes are local and this build has a player: show it in the
-          // bubble instead of handing the file to another app.
+        if (media!.kind === "video" && inlineVideoAvailable) {
+          // The bytes are local and this build has a player: open the same
+          // full-screen viewer the photos use, now playing the video.
           setVideoUri(uri);
+          setFullOpen(true);
           return;
         }
         if (media!.kind === "video") {
@@ -651,6 +674,12 @@ function MediaViewBody({
 
   function openPoster() {
     if (posterIsVideo) {
+      // Already downloaded once: reopen the viewer without touching the disk.
+      if (videoUri) {
+        setError(null);
+        setFullOpen(true);
+        return;
+      }
       void openFile();
       return;
     }
@@ -734,15 +763,15 @@ function MediaViewBody({
       });
       if (action === "save") {
         const outcome = await savePhotoFile(uri, {
-          dialogTitle: "Save photo",
+          dialogTitle: `Save ${kindLower}`,
           mimeType: media!.mime_type,
         });
         if (outcome === "gallery") setNotice("Saved to Photos");
         else if (outcome === "opened")
-          setNotice("The photo opened in a new tab — save it from there.");
+          setNotice(`The ${kindLower} opened in a new tab — save it from there.`);
       } else {
         await shareFile(uri, {
-          dialogTitle: "Share photo",
+          dialogTitle: `Share ${kindLower}`,
           mimeType: media!.mime_type,
         });
       }
@@ -751,15 +780,13 @@ function MediaViewBody({
         cause instanceof Error && cause.message
           ? cause.message
           : action === "save"
-            ? "The photo could not be saved."
-            : "The photo could not be shared.",
+            ? `The ${kindLower} could not be saved.`
+            : `The ${kindLower} could not be shared.`,
       );
     } finally {
       setExporting(null);
     }
   }
-
-  const label = mediaKindLabel(media.kind);
 
   return (
     <>
@@ -846,31 +873,6 @@ function MediaViewBody({
           </AppText>
           <AppText variant="micro">Tap to open</AppText>
         </Pressable>
-      ) : posterIsVideo && videoUri && !viewOnce ? (
-        // The clip is downloaded: the poster becomes a real player in place.
-        <View style={styles.inlineVideo}>
-          <InlineVideo
-            id={message.id}
-            uri={videoUri}
-            width={photo.width}
-            height={photo.height}
-            poster={
-              Platform.OS === "web"
-                ? thumbUri
-                  ? { uri: thumbUri }
-                  : null
-                : imageSource(media.id, {
-                    thumbnail: true,
-                    reveal: revealArchived,
-                  })
-            }
-            label={`${label} from ${senderLabel}`}
-            onOpenExternal={() => void openVideoExternally(videoUri)}
-          />
-          <TextButton onPress={() => void openVideoExternally(videoUri)}>
-            Open in player
-          </TextButton>
-        </View>
       ) : thumbSource && canPreview ? (
         imageState === "error" ? (
           isSticker ? (
@@ -924,7 +926,7 @@ function MediaViewBody({
             accessibilityHint={
               posterIsVideo
                 ? inlineVideoAvailable
-                  ? "Downloads, then plays the video here"
+                  ? "Downloads, then opens the full-screen video player"
                   : Platform.OS === "android"
                     ? "Downloads, then plays the video in your video player"
                     : "Downloads and opens the video"
@@ -1085,7 +1087,7 @@ function MediaViewBody({
         </AppText>
       ) : null}
 
-      {thumbSource && !posterIsVideo ? (
+      {viewerSurfaceFor(media.kind, videoUri) ? (
         <Modal
           visible={viewerMounted}
           transparent
@@ -1107,47 +1109,79 @@ function MediaViewBody({
               <View style={styles.modal}>
                 <Animated.View style={[styles.viewerContent, viewerContentStyle]}>
                   <Animated.View style={[styles.modalImageWrap, dismissPhotoStyle]}>
-                  <ZoomableImage
-                    source={
-                      Platform.OS === "web"
-                        ? fullUri
-                          ? { uri: fullUri }
-                          : undefined
-                        : imageSource(media.id, {
-                            reveal: revealArchived,
-                            open: commitsView,
-                          })
-                    }
-                    imageSize={
-                      media.width && media.height
-                        ? { width: media.width, height: media.height }
-                        : null
-                    }
-                    resetKey={message.id}
-                    accessibilityLabel={`${label} from ${senderLabel}`}
-                    accessibilityHint={
-                      device.pinchZoom
-                        ? "Pinch or double-tap to zoom. Drag with one finger while zoomed. Tap to show the buttons."
-                        : "Double-tap to zoom. Drag with one finger while zoomed. Tap to show the buttons."
-                    }
-                    // Bound the decode: the viewer fills the screen, so decoding
-                    // the camera's full resolution is wasted memory, and zoom
-                    // scales the already-decoded bitmap rather than re-decoding.
-                    allowDownscaling
-                    pinchEnabled={device.pinchZoom}
-                    // An opened view-once image is never persisted to disk.
-                    cachePolicy={viewOnce ? "memory" : "memory-disk"}
-                    pointers={pointers}
-                    onPinchEnd={handlePinchEnd}
-                    onLoad={() => recordView()}
-                    onError={() => setError("The media could not be loaded.")}
-                    onTap={toggleChrome}
-                    onZoomedTap={toggleChrome}
-                    onZoomChange={(next) => setChrome(!next)}
-                    onDismiss={closeViewer}
-                    dismissOffset={dismissY}
-                    dismissProgress={dismissProgress}
-                  />
+                  {posterIsVideo && videoUri ? (
+                    <FullscreenVideo
+                      id={message.id}
+                      uri={videoUri}
+                      poster={
+                        viewOnce
+                          ? null
+                          : Platform.OS === "web"
+                            ? thumbUri
+                              ? { uri: thumbUri }
+                              : null
+                            : imageSource(media.id, {
+                                thumbnail: true,
+                                reveal: revealArchived,
+                              })
+                      }
+                      label={`${label} from ${senderLabel}`}
+                      active={fullOpen}
+                      chromeVisible={chromeVisible}
+                      onToggleChrome={toggleChrome}
+                      onPlayingChange={setVideoPlaying}
+                      onDismiss={closeViewer}
+                      dismissOffset={dismissY}
+                      dismissProgress={dismissProgress}
+                      controlsBottom={insets.bottom + 72}
+                      onOpenExternal={() => void openVideoExternally(videoUri)}
+                    />
+                  ) : (
+                    <ZoomableImage
+                      source={
+                        Platform.OS === "web"
+                          ? fullUri
+                            ? { uri: fullUri }
+                            : undefined
+                          : imageSource(media.id, {
+                              reveal: revealArchived,
+                              open: commitsView,
+                            })
+                      }
+                      imageSize={
+                        media.width && media.height
+                          ? { width: media.width, height: media.height }
+                          : null
+                      }
+                      resetKey={message.id}
+                      accessibilityLabel={`${label} from ${senderLabel}`}
+                      accessibilityHint={
+                        device.pinchZoom
+                          ? "Pinch or double-tap to zoom. Drag with one finger while zoomed. Tap to show the buttons."
+                          : "Double-tap to zoom. Drag with one finger while zoomed. Tap to show the buttons."
+                      }
+                      // Bound the decode: the viewer fills the screen, so decoding
+                      // the camera's full resolution is wasted memory, and zoom
+                      // scales the already-decoded bitmap rather than re-decoding.
+                      allowDownscaling
+                      pinchEnabled={viewerPinchEnabled(
+                        posterIsVideo,
+                        device.pinchZoom,
+                      )}
+                      // An opened view-once image is never persisted to disk.
+                      cachePolicy={viewOnce ? "memory" : "memory-disk"}
+                      pointers={pointers}
+                      onPinchEnd={handlePinchEnd}
+                      onLoad={() => recordView()}
+                      onError={() => setError("The media could not be loaded.")}
+                      onTap={toggleChrome}
+                      onZoomedTap={toggleChrome}
+                      onZoomChange={(next) => setChrome(!next)}
+                      onDismiss={closeViewer}
+                      dismissOffset={dismissY}
+                      dismissProgress={dismissProgress}
+                    />
+                  )}
                 </Animated.View>
 
                 <Animated.View
@@ -1168,7 +1202,7 @@ function MediaViewBody({
                   </View>
                   <IconButton
                     icon="close"
-                    label="Close photo"
+                    label={`Close ${kindLower}`}
                     color={colors.text}
                     onPress={closeViewer}
                   />
@@ -1195,14 +1229,15 @@ function MediaViewBody({
                   {exporting ? (
                     <View style={styles.exportProgress}>
                       <AppText variant="micro" color={colors.text}>
-                        {exporting.action === "save" ? "Saving" : "Preparing"} photo ·{" "}
+                        {exporting.action === "save" ? "Saving" : "Preparing"}{" "}
+                        {kindLower} ·{" "}
                         {Math.round(exporting.progress * 100)}%
                       </AppText>
                       <ProgressBar
                         value={exporting.progress}
                         height={3}
                         live={exporting.progress === 0}
-                        label="Downloading the photo"
+                        label={`Downloading the ${kindLower}`}
                       />
                     </View>
                   ) : null}
@@ -1217,9 +1252,9 @@ function MediaViewBody({
                     {saveAllowed ? (
                       <PhotoAction
                         icon="download"
-                        label="Save photo"
+                        label={`Save ${kindLower}`}
                         text="Save"
-                        hint="Saves the photo to your gallery, or opens the system save sheet when this build has no gallery access."
+                        hint={`Saves the ${kindLower} to your gallery, or opens the system save sheet when this build has no gallery access.`}
                         busy={exporting?.action === "save"}
                         disabled={Boolean(exporting)}
                         onPress={() => void exportPhoto("save")}
@@ -1228,7 +1263,7 @@ function MediaViewBody({
                     {shareAllowed ? (
                       <PhotoAction
                         icon="share"
-                        label="Share photo"
+                        label={`Share ${kindLower}`}
                         text="Share"
                         hint="Opens the system share sheet"
                         busy={exporting?.action === "share"}
@@ -1243,11 +1278,17 @@ function MediaViewBody({
                           ? ` · ${media.width} × ${media.height}`
                           : ""}
                       </AppText>
-                      <AppText variant="micro" numberOfLines={1}>
-                        {device.pinchZoom
-                          ? "Pinch or double-tap to zoom"
-                          : "Double-tap to zoom"}
-                      </AppText>
+                      {posterIsVideo ? (
+                        <AppText variant="micro" numberOfLines={1}>
+                          Tap the video for controls
+                        </AppText>
+                      ) : (
+                        <AppText variant="micro" numberOfLines={1}>
+                          {device.pinchZoom
+                            ? "Pinch or double-tap to zoom"
+                            : "Double-tap to zoom"}
+                        </AppText>
+                      )}
                     </View>
                   </View>
                 </Animated.View>
@@ -1324,7 +1365,6 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(0,0,0,0.48)",
   },
   videoProgressBar: { width: "76%", maxWidth: 180 },
-  inlineVideo: { gap: 4, alignItems: "flex-start" },
   durationPill: {
     position: "absolute",
     right: 8,

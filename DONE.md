@@ -6,6 +6,38 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### Beta batch: settings search, clip pal coder, Gen Z mode/voice, reaction gallery, send animation, Instagram avatars (2026-12-18)
+
+Full matrix on `beta` at `40549f7`: mobile **1359 across 105 files**, `tsc --noEmit` clean; web **214 across 20**, typecheck clean; client-core **35 across 4**; server **331 passed + 1 ignored** (including 8 `prefs` tests, one for `messaging.gen_z_mode`); chat bridge **118 across 10**; Meta bridge **93 across 8**; WhatsApp bridge **182 across 19**; scripts `node --test` **31** (`clip-pal-coder`, `clip-pal-model`, `clip-pal-genz`). All green.
+
+- **Settings search.** Search field filters the Settings sections and highlights matches (`apps/mobile/lib/settings-search.ts`, `app/(app)/settings.tsx`, `383d10c`).
+- **Clip pal coder.** A non-greeting, non-question clip pal DM runs one `opencode run` job in this repo on `beta`, commits/pushes, and replies with the summary and hash (`scripts/clip-pal-agent.mjs`, `scripts/clip-pal-coder.mjs`, `scripts/lib/clip-pal-coder.mjs`, `8ecb71c`).
+- **Gen Z mode.** First-login prompt plus a Settings toggle (`components/gen-z-prompt.tsx`, `lib/gen-z-mode.ts`, `lib/gen-z.ts`, `lib/emoji-palette.ts`, `87a5cb2`).
+- **Reaction gallery.** Emoji gallery for adding reactions, wired to the Gen Z emoji palette when Gen Z mode is on (`components/reaction-gallery.tsx`, `components/message-actions-sheet.tsx`, `lib/reaction-emoji.ts`, `b00a142`, `03a6260`).
+- **Smooth send animation.** New outgoing bubbles animate in and the composer/row layout settles without a jump (`lib/message-entrance.ts`, `components/message-row.tsx`, `components/composer.tsx`, `0e196f6`).
+- **Gen Z clip pal voice.** Gen Z toggle syncs `messaging.gen_z_mode` to preferences; clip pal appends the Gen Z tone block to chat prompts and coder summaries, leaving facts/paths/hashes/errors exact (`lib/gen-z.ts`, `apps/server/src/prefs.rs`, `scripts/lib/clip-pal-prompt.mjs`, `f8ad497`).
+- **Instagram avatars.** Meta bridge fetches profile pictures, stores them via the server (`messages.sender_avatar` migration), and mobile renders them in chat list, header and sender rows and in the signed notification avatar (`services/bridge-meta`, `apps/server`, `apps/mobile/lib/avatars.ts`, `40549f7`).
+- **Deploy runner.** `deploy/run.sh` now builds and launches the release server (`target/release/ppipac-server`), matching `deploy/systemd/ppipac-stack.sh`; before this it built the debug binary while the systemd stack expected release (`e60e6cc`).
+
+Release status: no version bump, APK or OTA was published in this batch; OTA/APK publishing and the stack restart are left to the orchestrator. Server (`messages.sender_avatar` migration) and Meta bridge changes need a rebuild/restart, and restarting the server locks the vault until the phone unlocks it.
+
+Device verification still open: Instagram avatars after restart and unlock; reaction gallery; Gen Z mode prompt, toggle, palette and clip pal voice; smooth send animation; settings search; first real clip pal coder job from a phone DM.
+
+### 0.6.24: shared text into a chat, honest poll tally copy, live-verified Instagram reactions, APK 53 (2026-12-18)
+
+Mobile **1308 across 96 files**, `tsc --noEmit` clean, server **329 passed + 1 ignored**, chat bridge **118 across 10**, Meta bridge **89 across 8**, WhatsApp bridge **182 across 19** on `beta` at the release commit. `runtimeVersion` stays `0.6.0`; `versionCode` is `53` because the Kotlin `share-intent` module is new (native). The runtime 0.6.0 OTA manifest is `4b4f511f-8841-5e4d-aed9-b997a7c63b36` (49 files, `expoClient.version` 0.6.24; all 49 verified locally and over HTTPS). APK 53: 42,448,287 bytes, sha256 `1faf3fdab6d6738a940e755f16fbc840c84f95d6c8499cba44cd234e53b6f3b5`, signer SHA-256 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`.
+
+- **Share text straight into a chat.** New native `modules/share-intent` (`ShareIntentModule.kt`, `ShareIntentPackage.kt`) captures the original `ACTION_SEND` / `ACTION_SEND_MULTIPLE` intent (text along with files, before `expo-sharing` rewrites it) and the share screen picks a conversation and sends it (`60620d3`). Native module change → install APK 53.
+- **Honest poll tally copy.** An unknown tally now says "No votes seen on this device" instead of "Votes hidden"; only an anonymous poll with a known tally says "voter names hidden" (`3a07557`).
+- **Instagram reactions use the live-verified wire format.** The Meta bridge sends `reaction_type: like` with `reaction_status: created/deleted`, `item_type: reaction`, `node_type: item` and the standard send fields, and emits deltas when reactions change on an already-seen item; add, read-back and remove were live-verified in the self thread (`b3d461d`, already deployed to the Meta bridge before this release).
+- **0.7.0 collision cleaned up.** The concurrent `mobile-v0.7.0-beta` release (universal APK 52, runtime 0.7.0) and its tag were verified to contain only work already in `beta` (`c73c878` is an ancestor; `cef5f2c` only reverted its app.json version bump) and deleted; `mobile-v0.6.23-beta` stays. The orphan `ota/0.7.0` directory remains on the host for any device that installed that APK. Added `scripts/preflight-release.mjs` and the AGENTS.md release rule so a version or versionCode collision fails before publishing.
+- **Deploy.** No TS/Rust changed since the last deploy (only app.json/package versions and docs), so nothing was rebuilt or restarted; health 200 local + public, bridges 18091/18101/18102, web 18092 and the logo animation 200, journal clean. Public release files: APK 53, `.sha256`, `latest.json` (0.6.24 / versionCode 53 / required false) and OTA manifest `4b4f511f` 49 files.
+
+Honest limits:
+
+- **The shared-text flow is device-tested only at unit level.** `ShareIntentModule` compiles into the dex and the share screen's parsing/sending is unit-tested; nobody has shared real text from another app into APK 53 on a phone yet.
+- **`ota/0.7.0` is dead but left in place.** No new APK points at runtime 0.7.0; a device still on it will be offered APK 53 through `latest.json`.
+
 ### 0.6.23: clipboard image paste module, 1:1 group-layout notifications, Instagram xma/reactions/backfill, video player, leave group, APK 52 (2026-12-18)
 
 Mobile **1302 across 96 files**, `tsc --noEmit` clean, server **329 passed + 1 ignored**, chat bridge **118 across 10**, Meta bridge **87 across 8**, WhatsApp bridge **182 across 19** on `beta` at the release commit. `runtimeVersion` stays `0.6.0`; `versionCode` is `52` because the Kotlin clipboard-paste module, notification service and Instagram notification drawable changed (native). The runtime 0.6.0 OTA manifest is `333acfb0-666a-5844-a5fe-8da7d6fd0de3` (49 files, `expoClient.version` 0.6.23; all 49 verified locally and over HTTPS). APK 52: 42,422,362 bytes, sha256 `e6f41683a129edc2bc93abe2922f6081a2fda9708a776416f93e6147272fbf1c`, signer SHA-256 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`.

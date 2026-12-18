@@ -341,12 +341,25 @@ export interface AccountLoginCaptcha {
   rqtoken?: string | null;
 }
 
+/** How the network delivers the next sign-in code. */
+export type AccountLoginMethod =
+  | "email"
+  | "sms"
+  | "totp"
+  | "backup"
+  | "webauthn"
+  | "unknown";
+
 /** Interactive login step response from `/accounts/{id}/login/*`. */
 export interface AccountLoginResult {
   state: string;
   detail: string | null;
   /** Present when `state` is `captcha_required` and the challenge is usable. */
   captcha?: AccountLoginCaptcha | null;
+  /** How the next code is delivered, when the network says. */
+  method?: AccountLoginMethod | null;
+  /** Masked delivery target (e.g. `j***@gmail.com`), never a full address. */
+  destination?: string | null;
 }
 
 export interface AccountLoginVerifyRequest {

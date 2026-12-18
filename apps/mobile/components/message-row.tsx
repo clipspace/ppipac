@@ -12,7 +12,7 @@ import {
 } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
-  FadeInUp,
+  Easing,
   runOnJS,
   useAnimatedStyle,
   useReducedMotion,
@@ -28,6 +28,7 @@ import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
 import { emojiOnlyBackground } from "@/lib/appearance-choices";
 import { useChatWallpaper, useEmojiOnlyBackground } from "@/lib/appearance-extras";
 import { ephemeralLabel, groupReactions, mediaUnavailableText, supports } from "@/lib/beta";
+import { sourceHasProfilePhotos } from "@/lib/avatars";
 import {
   createMeasureCache,
   GROUP_GUTTER,
@@ -61,7 +62,7 @@ import {
   messageSnippet,
 } from "@/lib/format";
 import { mentionSnippet } from "@/lib/mentions";
-import { isFresh } from "@/lib/message-fresh";
+import { MESSAGE_ENTRANCE_MS } from "@/lib/message-entrance";
 import { seenBySummary } from "@/lib/seen-by";
 import { hasSenderIdentity, senderLabel, type SenderContext } from "@/lib/sender-label";
 import { tapLight, tapMedium } from "@/lib/haptics";
@@ -104,6 +105,12 @@ interface MessageRowProps {
   highlighted?: boolean;
   /** Quote jump target: a short tint pulse instead of the steady search one. */
   quoteHighlighted?: boolean;
+  /**
+   * True only for an id the chat screen just admitted as genuinely new. A
+   * recycled row never replays its entrance for an old message because the
+   * screen's id plan is empty on scroll renders.
+   */
+  animateEntrance?: boolean;
   onReply: (message: BetaMessage) => void;
   /** Tapping the quoted block jumps to the message it replies to. */
   onQuotePress?: (messageId: string) => void;
@@ -127,9 +134,6 @@ interface MessageRowProps {
 }
 
 const QUICK_REACTION_EMOJI = "❤️";
-
-/** One builder for every fresh bubble: a new one per render is a new prop identity. */
-const FRESH_BUBBLE_ENTRANCE = FadeInUp.duration(motion.duration.base);
 
 /** A reaction chip pops in once when it is added, never on a re-render. */
 const REACTION_POP = ZoomIn.duration(motion.duration.quick);
@@ -279,6 +283,67 @@ function QuoteFlash({ active }: { active: boolean }) {
   );
 }
 
+interface StatusTickProps {
+  messageId: string;
+  /** Which delivery glyph is drawn; the parent already checked `outgoing`. */
+  status: BetaMessage["status"];
+  metaInk: string;
+  readInk: string;
+}
+
+/**
+ * The tick swaps pending → sent → delivered → read with a tiny fade/scale so
+ * the status change lands instead of blinking. Mounting and a recycled row
+ * switching to another message stay still.
+ */
+function StatusTick({ messageId, status, metaInk, readInk }: StatusTickProps) {
+  const reduced = useReducedMotion();
+  const progress = useSharedValue(1);
+  const previousId = useRef(messageId);
+  const previousStatus = useRef(status);
+
+  useEffect(() => {
+    const sameMessage = previousId.current === messageId;
+    const sameStatus = previousStatus.current === status;
+    previousId.current = messageId;
+    previousStatus.current = status;
+    if (!sameMessage) {
+      // FlashList handed this cell another message: land at rest, never pulse.
+      progress.value = 1;
+      return;
+    }
+    if (sameStatus) return;
+    if (reduced) {
+      progress.value = 1;
+      return;
+    }
+    progress.value = 0;
+    progress.value = withTiming(1, {
+      duration: 140,
+      easing: Easing.out(Easing.cubic),
+    });
+  }, [messageId, progress, reduced, status]);
+
+  const style = useAnimatedStyle(() => ({
+    opacity: 0.45 + progress.value * 0.55,
+    transform: [{ scale: 0.9 + progress.value * 0.1 }],
+  }));
+
+  return (
+    <Animated.View style={style}>
+      {status === "read" ? (
+        <Icon name="checks" size={12} color={readInk} />
+      ) : status === "delivered" ? (
+        <Icon name="checks" size={12} color={metaInk} />
+      ) : status === "sent" ? (
+        <Icon name="check" size={12} color={metaInk} />
+      ) : (
+        <Icon name="clock" size={11} color={metaInk} />
+      )}
+    </Animated.View>
+  );
+}
+
 export const MessageRow = memo(function MessageRow({
   message,
   chatTitle,
@@ -296,6 +361,7 @@ export const MessageRow = memo(function MessageRow({
   pollBusy = false,
   highlighted = false,
   quoteHighlighted = false,
+  animateEntrance = false,
   showSeenBy = false,
   onReply,
   onQuotePress,
@@ -473,15 +539,47 @@ export const MessageRow = memo(function MessageRow({
     ),
   );
   /**
-   * Decided once per mount. A virtualised cell is recycled for another
-   * message, and `Date.now()` on every render would restamp an old message as
-   * fresh and replay its entrance.
+   * Bubble entrance: slide up 10 pt, settle from 0.96 → 1 and fade in over
+   * 200 ms on the UI thread. Only an id the screen just marked as new starts
+   * it, and each row instance remembers the ids it already played so FlashList
+   * recycling (a row scrolled away and reused) cannot replay the entrance.
+   * Reduced motion jumps straight to the end state.
    */
-  const freshRef = useRef<boolean | null>(null);
-  if (freshRef.current === null) {
-    freshRef.current = isFresh(message.timestamp, Date.now());
+  const entranceProgress = useSharedValue(
+    animateEntrance && !reduced ? 0 : 1,
+  );
+  const entranceSeen = useRef<Set<string>>(new Set());
+  const entrancePending = useRef<string | null>(null);
+  if (
+    animateEntrance &&
+    !reduced &&
+    !entranceSeen.current.has(message.id)
+  ) {
+    if (entranceSeen.current.size > 64) entranceSeen.current.clear();
+    entranceSeen.current.add(message.id);
+    entrancePending.current = message.id;
+    entranceProgress.value = 0;
   }
-  const fresh = freshRef.current;
+  useEffect(() => {
+    if (entrancePending.current !== message.id) return;
+    entrancePending.current = null;
+    // Duration/easing are set on the JS call; the animated style worklet below
+    // only reads shared values, never a module-scope constant.
+    entranceProgress.value = withTiming(1, {
+      duration: MESSAGE_ENTRANCE_MS,
+      easing: Easing.out(Easing.cubic),
+    });
+  }, [entranceProgress, message.id]);
+  const entranceStyle = useAnimatedStyle(() => {
+    const progress = entranceProgress.value;
+    return {
+      opacity: progress,
+      transform: [
+        { translateY: (1 - progress) * 10 },
+        { scale: 0.96 + progress * 0.04 },
+      ],
+    };
+  });
   const hasMedia = Boolean(message.media);
   // A sticker is not a photo: WhatsApp draws it on the chat background with no
   // bubble, so the row drops the frame entirely.
@@ -657,15 +755,12 @@ export const MessageRow = memo(function MessageRow({
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
     >
-      {message.status === "read" ? (
-        <Icon name="checks" size={12} color={readTick} />
-      ) : message.status === "delivered" ? (
-        <Icon name="checks" size={12} color={metaInk} />
-      ) : message.status === "sent" ? (
-        <Icon name="check" size={12} color={metaInk} />
-      ) : (
-        <Icon name="clock" size={11} color={metaInk} />
-      )}
+      <StatusTick
+        messageId={message.id}
+        status={message.status}
+        metaInk={metaInk}
+        readInk={readTick}
+      />
     </View>
   ) : null;
   // The ticks are the compact entry point to the same reader list; with no
@@ -796,7 +891,7 @@ export const MessageRow = memo(function MessageRow({
                 senderId={message.sender_id}
                 title={senderName}
                 size={28}
-                enabled={source === "whatsapp"}
+                enabled={sourceHasProfilePhotos(source)}
                 onPress={onSenderPress ? () => onSenderPress(message) : undefined}
               />
             ) : null}
@@ -1187,9 +1282,7 @@ export const MessageRow = memo(function MessageRow({
     });
 
   return (
-    <Animated.View
-      entering={fresh && !reduced ? FRESH_BUBBLE_ENTRANCE : undefined}
-    >
+    <Animated.View style={entranceStyle}>
       <GestureDetector gesture={replyGesture} touchAction="pan-y">
         <View
           style={[
@@ -1291,7 +1384,7 @@ export function AlbumRow({
                 senderId={oldest.sender_id}
                 title={senderName}
                 size={28}
-                enabled={source === "whatsapp"}
+                enabled={sourceHasProfilePhotos(source)}
                 onPress={
                   onSenderPress ? () => onSenderPress(oldest) : undefined
                 }

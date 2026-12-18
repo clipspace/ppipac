@@ -4,6 +4,7 @@ import {
   loginErrorResult,
   type LoginCaptchaChallenge,
   type LoginInput,
+  type LoginMethod,
   type LoginResult,
 } from "../login.js";
 import { asRecord, str } from "../util.js";
@@ -37,7 +38,13 @@ export interface DiscordPasswordLoginOptions {
 /** One auth call, normalized so a refusal can never surface as a success. */
 type AuthOutcome =
   | { kind: "token"; token: string }
-  | { kind: "mfa"; ticket: string }
+  | {
+      kind: "mfa";
+      ticket: string;
+      method: LoginMethod;
+      /** Only set when Discord (or the network) supplied a masked target. */
+      destination?: string;
+    }
   | {
       kind: "captcha";
       challenge: LoginCaptchaChallenge;
@@ -98,7 +105,7 @@ export class DiscordPasswordLoginManager {
           { accountId, source: "discord", state: "code_sent" },
           "discord login needs a 2fa code",
         );
-        return { state: "code_sent", detail: TWO_FACTOR_DETAIL };
+        return codeSentResult(outcome);
       case "captcha":
         this.pending.set(accountId, { kind: "captcha", challenge: outcome.challenge });
         this.logger.info(
@@ -209,7 +216,7 @@ export class DiscordPasswordLoginManager {
         return this.connected(accountId, outcome.token);
       case "mfa":
         this.pending.set(accountId, { kind: "mfa", ticket: outcome.ticket });
-        return { state: "code_sent", detail: TWO_FACTOR_DETAIL };
+        return codeSentResult(outcome);
       case "captcha": {
         // Discord wants another captcha after the solved one; the fresh
         // challenge must replace the old rqdata/rqtoken for the next retry.
@@ -321,10 +328,102 @@ export class DiscordPasswordLoginManager {
 
     const ticket = str(record, "ticket")?.trim() ?? "";
     if (response.ok && record !== null && record["mfa"] === true && ticket !== "") {
-      return { kind: "mfa", ticket };
+      const method = discordMfaMethod(record);
+      const destination = discordMfaDestination(record, method);
+      return {
+        kind: "mfa",
+        ticket,
+        method,
+        ...(destination !== undefined ? { destination } : {}),
+      };
     }
     return { kind: "rejected" };
   }
+}
+
+/**
+ * Discord's MFA login response carries booleans (`totp`, `sms`, `backup`) and
+ * sometimes a WebAuthn challenge, but no masked email or phone. The bridge's
+ * verify step posts the entered code to `/auth/mfa/totp`, so TOTP (the
+ * authenticator app) is preferred when both it and SMS are enabled.
+ */
+function discordMfaMethod(record: Record<string, unknown>): LoginMethod {
+  if (record["totp"] === true) return "totp";
+  if (
+    record["email"] === true ||
+    nonEmptyString(record["masked_email"]) !== null ||
+    nonEmptyString(record["email"]) !== null
+  ) {
+    return "email";
+  }
+  if (
+    record["sms"] === true ||
+    nonEmptyString(record["masked_phone"]) !== null ||
+    nonEmptyString(record["phone"]) !== null
+  ) {
+    return "sms";
+  }
+  if (record["backup"] === true) return "backup";
+  if (record["webauthn"] !== undefined && record["webauthn"] !== null) {
+    return "webauthn";
+  }
+  return "unknown";
+}
+
+function discordMfaDestination(
+  record: Record<string, unknown>,
+  method: LoginMethod,
+): string | undefined {
+  if (method === "email") {
+    const value =
+      nonEmptyString(record["masked_email"]) ?? nonEmptyString(record["email"]);
+    return value === null ? undefined : maskEmail(value);
+  }
+  if (method === "sms") {
+    const value =
+      nonEmptyString(record["masked_phone"]) ?? nonEmptyString(record["phone"]);
+    return value === null ? undefined : maskPhone(value);
+  }
+  return undefined;
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+}
+
+/** Mask a full email address before it leaves the bridge; keep a mask intact. */
+function maskEmail(value: string): string | undefined {
+  const trimmed = value.trim().slice(0, 200);
+  if (trimmed === "" || trimmed.includes("*") || trimmed.includes("…")) {
+    return trimmed === "" ? undefined : trimmed;
+  }
+  const at = trimmed.lastIndexOf("@");
+  if (at <= 0 || at === trimmed.length - 1) return undefined;
+  return `${trimmed[0]}***${trimmed.slice(at)}`;
+}
+
+/** Keep only the start and end of a phone number, never the full number. */
+function maskPhone(value: string): string | undefined {
+  const trimmed = value.trim().slice(0, 40);
+  if (trimmed === "" || trimmed.includes("*") || trimmed.includes("…")) {
+    return trimmed === "" ? undefined : trimmed;
+  }
+  if (trimmed.length < 6) return undefined;
+  return `${trimmed.slice(0, 3)} *** ${trimmed.slice(-3)}`;
+}
+
+function codeSentResult(outcome: {
+  method: LoginMethod;
+  destination?: string;
+}): LoginResult {
+  return {
+    state: "code_sent",
+    detail: TWO_FACTOR_DETAIL,
+    method: outcome.method,
+    ...(outcome.destination !== undefined
+      ? { destination: outcome.destination }
+      : {}),
+  };
 }
 
 /**

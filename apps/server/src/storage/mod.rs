@@ -163,6 +163,7 @@ const MESSAGES_SCHEMA: &[&str] = &[
         remote_id TEXT,
         sender_id TEXT,
         sender_name TEXT,
+        sender_avatar TEXT,
         direction TEXT NOT NULL,
         kind TEXT NOT NULL,
         text TEXT,
@@ -293,6 +294,7 @@ const MESSAGES_INDEXES: &[&str] = &[
 ];
 
 const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.sender_id, m.sender_name, \
+    m.sender_avatar, \
     m.direction, m.kind, m.text, m.text_enc, m.mentions, m.mentions_enc, m.timestamp, \
     m.updated_at, m.edited_at, \
     m.deleted_at, m.deleted_reason, m.revealed_at, m.starred, m.view_once, m.viewed_at, \
@@ -1377,17 +1379,19 @@ impl UserStorage {
 
         let result = sqlx::query(
             "INSERT INTO messages \
-             (id, chat_id, remote_id, sender_id, sender_name, direction, kind, text, text_enc, \
-              timestamp, edited_at, deleted_at, deleted_reason, view_once, viewed_at, reply_to, \
-              reactions, status, raw_metadata, raw_metadata_enc, created_at, updated_at, media_id, \
-              poll_json, poll_enc, thread_id, source, account_id, revealed_at, starred) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)",
+             (id, chat_id, remote_id, sender_id, sender_name, sender_avatar, direction, kind, \
+              text, text_enc, timestamp, edited_at, deleted_at, deleted_reason, view_once, \
+              viewed_at, reply_to, reactions, status, raw_metadata, raw_metadata_enc, \
+              created_at, updated_at, media_id, poll_json, poll_enc, thread_id, source, \
+              account_id, revealed_at, starred) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)",
         )
         .bind(id.to_string())
         .bind(new.chat_id.to_string())
         .bind(new.remote_id.as_deref())
         .bind(new.sender_id.as_deref())
         .bind(new.sender_name.as_deref())
+        .bind(new.sender_avatar.as_deref())
         .bind(new.direction.as_str())
         .bind(new.kind.as_str())
         .bind(text.as_deref())
@@ -3117,6 +3121,27 @@ impl UserStorage {
         Ok(atomic_write_private(&path, bytes)?)
     }
 
+    /// The newest sender photo URL stored for a participant, used as a refresh
+    /// fallback when the live bridge lookup cannot answer (expired CDN link or
+    /// a reconnecting session).
+    pub async fn latest_sender_avatar(
+        &self,
+        chat_id: Uuid,
+        sender_id: &str,
+    ) -> Result<Option<String>, AppError> {
+        let value: Option<String> = sqlx::query_scalar(
+            "SELECT sender_avatar FROM messages \
+             WHERE chat_id = ? AND sender_id = ? AND sender_avatar IS NOT NULL \
+               AND TRIM(sender_avatar) <> '' \
+             ORDER BY timestamp DESC LIMIT 1",
+        )
+        .bind(chat_id.to_string())
+        .bind(sender_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(value)
+    }
+
     /// True when the bridge recently reported that this chat has no photo.
     /// The window is short because a failed bridge call (restart, reconnect)
     /// looks the same as "no photo" and an avatar should recover on its own.
@@ -3970,6 +3995,7 @@ impl UserStorage {
 
         let sender_id: Option<String> = row.try_get("sender_id")?;
         let sender_name: Option<String> = row.try_get("sender_name")?;
+        let sender_avatar: Option<String> = row.try_get("sender_avatar")?;
         let direction: String = row.try_get("direction")?;
         let direction = Direction::parse(&direction)
             .ok_or_else(|| AppError::internal("invalid message direction"))?;
@@ -4123,6 +4149,7 @@ impl UserStorage {
             chat_id,
             sender_id: sender_id.unwrap_or_default(),
             sender_name,
+            sender_avatar,
             direction,
             kind,
             text,
@@ -5108,6 +5135,8 @@ async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
         ("mentions_enc", "INTEGER NOT NULL DEFAULT 0"),
         // A tombstone hidden for this user only; see `mark_hidden`.
         ("hidden_at", "INTEGER"),
+        // The sender's profile photo URL when the bridge reported one.
+        ("sender_avatar", "TEXT"),
     ] {
         ensure_column(pool, "messages", name, definition).await?;
     }
@@ -5562,6 +5591,7 @@ mod tests {
             remote_id: Some(format!("remote-{timestamp_ms}")),
             sender_id: Some("alice".to_owned()),
             sender_name: Some("Alice".to_owned()),
+            sender_avatar: None,
             direction: Direction::Incoming,
             kind: MessageKind::Text,
             text: Some(text.to_owned()),

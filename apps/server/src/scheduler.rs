@@ -233,6 +233,7 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
             remote_id: None,
             sender_id: Some(user.id.to_string()),
             sender_name: Some(user.username.clone()),
+            sender_avatar: None,
             direction: Direction::Outgoing,
             kind,
             text: text.clone(),

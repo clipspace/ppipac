@@ -23,6 +23,7 @@ import { ChatRowItem } from "@/components/chat-row";
 import { AddAppsLauncher } from "@/components/add-apps";
 import { DirectSheet } from "@/components/direct-sheet";
 import { FabMenu } from "@/components/fab-menu";
+import { GenZPrompt } from "@/components/gen-z-prompt";
 import { OfflineBanner } from "@/components/offline-banner";
 import { ScheduleSheet } from "@/components/schedule-sheet";
 import { TabSwipe } from "@/components/tab-swipe";
@@ -868,6 +869,7 @@ export default function ChatListScreen() {
   return (
     <TabSwipe current="messages">
     <Screen edges={["top"]} style={styles.inbox}>
+      <GenZPrompt />
       {header}
       {markAllStatus ? (
         <View style={styles.inlineError}>

@@ -1,0 +1,36 @@
+{
+  "thread_id": "t-avatars",
+  "thread_title": "",
+  "is_group": false,
+  "thread_type": "private",
+  "last_activity_at": "1700000000000000",
+  "last_seen_at": {},
+  "users": [
+    {
+      "pk": 7,
+      "username": "friend",
+      "full_name": "Friend",
+      "profile_pic_url": "https://scontent-lhr.cdninstagram.com/v/t51.2885-19/abc_n.jpg?stp=dst-jpg_s150x150_tt6&oh=111&oe=AAAA",
+      "profile_pic_url_info": {
+        "url": "https://scontent-lhr.cdninstagram.com/v/t51.2885-19/abc_n.jpg?stp=dst-jpg_s320x320_tt6&oh=222&oe=BBBB",
+        "width": 320,
+        "height": 320
+      }
+    },
+    {
+      "pk": 42,
+      "username": "me",
+      "full_name": "Me",
+      "profile_pic_url": "https://scontent-lhr.cdninstagram.com/v/t51.2885-19/self_n.jpg?stp=dst-jpg_s150x150_tt6&oh=444&oe=DDDD"
+    }
+  ],
+  "items": [
+    {
+      "item_id": "m-avatar-1",
+      "user_id": "7",
+      "timestamp": "1700000000100000",
+      "item_type": "text",
+      "text": "hello from the other profile"
+    }
+  ]
+}

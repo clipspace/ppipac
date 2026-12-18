@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   resolveOpenIndex,
   resolveSnapRelease,
+  rubberBand,
   snapPixelHeights,
 } from "./sheet-snap";
 
@@ -51,8 +52,33 @@ describe("resolveSnapRelease", () => {
     expect(resolveSnapRelease({ heights, height: 400, velocityY: 1200 })).toBe(-1);
   });
 
+  it("dismisses on a fast downward fling from any snap", () => {
+    expect(resolveSnapRelease({ heights, height: 720, velocityY: 1200 })).toBe(-1);
+    expect(resolveSnapRelease({ heights, height: 800, velocityY: 1200 })).toBe(-1);
+  });
+
   it("dismisses when there is nothing to snap to", () => {
     expect(resolveSnapRelease({ heights: [], height: 0, velocityY: 0 })).toBe(-1);
+  });
+});
+
+describe("rubberBand", () => {
+  it("does not move without distance", () => {
+    expect(rubberBand(0, 800)).toBe(0);
+  });
+
+  it("resists more the farther the finger drags, without reaching the limit", () => {
+    const small = rubberBand(100, 800);
+    const large = rubberBand(400, 800);
+    expect(small).toBeGreaterThan(0);
+    expect(small).toBeLessThan(100);
+    expect(large).toBeGreaterThan(small);
+    expect(large).toBeLessThan(400);
+    expect(rubberBand(1_000_000, 800)).toBeLessThan(800);
+  });
+
+  it("keeps the direction of the drag", () => {
+    expect(rubberBand(-100, 800)).toBe(-rubberBand(100, 800));
   });
 });
 

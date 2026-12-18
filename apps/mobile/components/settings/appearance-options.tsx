@@ -27,6 +27,7 @@ import {
   setEmojiOnlyBackground,
   useAppearanceExtras,
 } from "@/lib/appearance-extras";
+import { setGenZMode, useGenZState } from "@/lib/gen-z";
 import { pickImages } from "@/lib/media";
 import { colors, radius } from "@/lib/theme";
 
@@ -124,6 +125,29 @@ export function AvatarShapeSetting() {
       <AppText variant="micro" color={colors.moss}>
         Every profile photo follows it; circles by default.
       </AppText>
+    </View>
+  );
+}
+
+/** Switches reaction quick-picks and the picker gallery to the Gen Z set. */
+export function GenZModeSetting() {
+  const { state } = useGenZState();
+  return (
+    <View style={styles.row}>
+      <View style={styles.copy}>
+        <AppText variant="body">Gen Z mode</AppText>
+        <AppText variant="micro" color={colors.moss}>
+          💀 😭 🔥 💅 🥀 🤭 for reactions and the emoji picker.
+        </AppText>
+      </View>
+      <Switch
+        accessibilityLabel="Gen Z mode"
+        value={state.enabled}
+        onValueChange={(next) => void setGenZMode(next)}
+        trackColor={{ false: colors.wash, true: colors.signal }}
+        thumbColor={colors.ink}
+        ios_backgroundColor={colors.wash}
+      />
     </View>
   );
 }

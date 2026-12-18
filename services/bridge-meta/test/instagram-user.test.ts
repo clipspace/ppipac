@@ -1,5 +1,6 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import {
   IgActionSpamError,
   IgCheckpointError,
@@ -12,7 +13,7 @@ import {
 
 import { parseCredentials } from "../src/credentials.js";
 import { InstagramLoginManager } from "../src/instagram-user/login.js";
-import { InstagramUserSession } from "../src/instagram-user/session.js";
+import { InstagramUserSession, instagramAvatarUrl } from "../src/instagram-user/session.js";
 import { INSTAGRAM_ANDROID_PROFILE } from "../src/instagram-user/client.js";
 import { webSessionAuthorization } from "../src/instagram-user/web-session.js";
 import type { InstagramClient } from "../src/instagram-user/client.js";
@@ -760,6 +761,92 @@ describe("InstagramLoginManager", () => {
 });
 
 describe("InstagramUserSession", () => {
+  it("picks the largest avatar URL Instagram offers", () => {
+    const fixture = JSON.parse(
+      readFileSync(
+        new URL("./fixtures/instagram-inbox-avatars.json", import.meta.url),
+        "utf8",
+      ),
+    ) as Json;
+    const users = fixture["users"] as Json[];
+    expect(instagramAvatarUrl(users[0]!)).toBe(
+      "https://scontent-lhr.cdninstagram.com/v/t51.2885-19/abc_n.jpg?stp=dst-jpg_s320x320_tt6&oh=222&oe=BBBB",
+    );
+    // No profile_pic_url_info: the s150x150 crop is upgraded to s320x320.
+    expect(instagramAvatarUrl(users[1]!)).toBe(
+      "https://scontent-lhr.cdninstagram.com/v/t51.2885-19/self_n.jpg?stp=dst-jpg_s320x320_tt6&oh=444&oe=DDDD",
+    );
+    expect(instagramAvatarUrl({ profile_pic_url: "not a url" })).toBeNull();
+    expect(instagramAvatarUrl({})).toBeNull();
+  });
+
+  it("emits Instagram chat and sender avatars and answers profile lookups", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    const fixture = JSON.parse(
+      readFileSync(
+        new URL("./fixtures/instagram-inbox-avatars.json", import.meta.url),
+        "utf8",
+      ),
+    ) as Json;
+    client.pages = [[fixture]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    const messages = events
+      .filter((event) => event.type === "message")
+      .map((event) => event.data as {
+        chat: { remote_id: string; avatar_url?: string };
+        message: { sender_remote_id: string; sender_avatar?: string };
+      });
+    expect(messages).toHaveLength(1);
+    expect(messages[0]?.chat.avatar_url).toBe(
+      "https://scontent-lhr.cdninstagram.com/v/t51.2885-19/abc_n.jpg?stp=dst-jpg_s320x320_tt6&oh=222&oe=BBBB",
+    );
+    expect(messages[0]?.message.sender_avatar).toBe(
+      "https://scontent-lhr.cdninstagram.com/v/t51.2885-19/abc_n.jpg?stp=dst-jpg_s320x320_tt6&oh=222&oe=BBBB",
+    );
+    await expect(session.profilePicture("t-avatars")).resolves.toBe(
+      "https://scontent-lhr.cdninstagram.com/v/t51.2885-19/abc_n.jpg?stp=dst-jpg_s320x320_tt6&oh=222&oe=BBBB",
+    );
+    await expect(session.profilePicture("7")).resolves.toBe(
+      "https://scontent-lhr.cdninstagram.com/v/t51.2885-19/abc_n.jpg?stp=dst-jpg_s320x320_tt6&oh=222&oe=BBBB",
+    );
+    await expect(session.profilePicture("unknown")).resolves.toBeNull();
+    await session.stop();
+  });
+
+  it("does not use a member face as a group's conversation avatar", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    const group = {
+      ...thread([item("m-g", "hi")]),
+      thread_id: "g-avatar",
+      is_group: true,
+      thread_title: "Group",
+      users: [
+        {
+          pk: 7,
+          username: "friend",
+          full_name: "Friend",
+          profile_pic_url: "https://scontent.example/friend.jpg?stp=dst-jpg_s150x150",
+        },
+        { pk: 42, username: "me", full_name: "Me" },
+      ],
+    };
+    client.pages = [[group]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    const data = events.find((event) => event.type === "message")?.data as {
+      chat: Record<string, unknown>;
+      message: { sender_avatar?: string };
+    };
+    expect(data.chat["avatar_url"]).toBeUndefined();
+    expect(data.message.sender_avatar).toBe(
+      "https://scontent.example/friend.jpg?stp=dst-jpg_s320x320",
+    );
+    await session.stop();
+  });
+
   it("syncs the inbox and sends text through the private API", async () => {
     events = [];
     const client = new FakeInstagram();

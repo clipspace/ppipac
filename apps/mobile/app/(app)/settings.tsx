@@ -1,4 +1,10 @@
-import { ScrollView, StyleSheet, View } from "react-native";
+import { useState } from "react";
+import {
+  ScrollView,
+  StyleSheet,
+  TextInput,
+  View,
+} from "react-native";
 import { useRouter } from "expo-router";
 import Constants from "expo-constants";
 
@@ -6,7 +12,8 @@ import { Section } from "@/components/settings/section";
 import { TabSwipe } from "@/components/tab-swipe";
 import { AppText } from "@/components/ui/app-text";
 import { IconButton } from "@/components/ui/button";
-import { type IconName } from "@/components/ui/icons";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Icon, type IconName } from "@/components/ui/icons";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { RowList, SettingsRow } from "@/components/ui/settings-row";
@@ -15,13 +22,14 @@ import { currentBuildNumber } from "@/lib/app-update";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
 import { paletteById, readPaletteId } from "@/lib/palettes";
+import { filterSettingsSections } from "@/lib/settings-search";
 import {
   sections,
   SETTINGS_GROUPS,
   type SettingsSectionId,
   type SettingsSectionState,
 } from "@/lib/settings-sections";
-import { colors } from "@/lib/theme";
+import { colors, fonts } from "@/lib/theme";
 import { useAccounts } from "@/lib/use-beta";
 import { useSettingsPreferences } from "@/lib/use-settings-preferences";
 
@@ -49,6 +57,7 @@ export default function SettingsScreen() {
   const { t } = useI18n();
   const router = useRouter();
   const { preferences, unavailable } = useSettingsPreferences();
+  const [query, setQuery] = useState("");
 
   const version = Constants.expoConfig?.version ?? "0.1.0";
   const build = currentBuildNumber();
@@ -81,6 +90,12 @@ export default function SettingsScreen() {
   };
 
   const rows = sections(state, t);
+  const visibleRows = filterSettingsSections(rows, query);
+  const visibleGroups = SETTINGS_GROUPS.map((group) => ({
+    group,
+    rows: visibleRows.filter((row) => row.group === group.id),
+  })).filter((entry) => entry.rows.length > 0);
+  const trimmedQuery = query.trim();
 
   return (
     <TabSwipe current="settings">
@@ -98,18 +113,61 @@ export default function SettingsScreen() {
       </View>
       <Rule />
 
+      <View style={styles.searchRow}>
+        <View style={styles.searchPill}>
+          <View
+            style={styles.searchGlyph}
+            accessibilityElementsHidden
+            importantForAccessibility="no"
+          >
+            <Icon name="search" size={18} color={colors.moss} />
+          </View>
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search settings"
+            placeholderTextColor={colors.moss}
+            accessibilityLabel="Search settings"
+            accessibilityHint="Filters the settings list as you type"
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="search"
+            selectionColor={colors.signal}
+            style={styles.searchInput}
+          />
+          {query.length > 0 ? (
+            <IconButton
+              icon="close"
+              label="Clear settings search"
+              size={16}
+              color={colors.moss}
+              onPress={() => setQuery("")}
+              style={styles.searchButton}
+            />
+          ) : null}
+        </View>
+      </View>
+      <Rule />
+
       <ScrollView
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
       >
-        {SETTINGS_GROUPS.map((group, index) => (
-          <View key={group.id} style={styles.group}>
-            {index > 0 ? <Rule /> : null}
-            <Section title={group.title}>
-              <RowList>
-                {rows
-                  .filter((row) => row.group === group.id)
-                  .map((row) => (
+        {visibleGroups.length === 0 ? (
+          <View accessibilityLiveRegion="polite">
+            <EmptyState
+              title="No settings match"
+              body={`Nothing in Settings matches “${trimmedQuery}”. Try a shorter or different word.`}
+            />
+          </View>
+        ) : (
+          visibleGroups.map(({ group, rows: groupRows }, index) => (
+            <View key={group.id} style={styles.group}>
+              {index > 0 ? <Rule /> : null}
+              <Section title={group.title}>
+                <RowList>
+                  {groupRows.map((row) => (
                     <SettingsRow
                       key={row.id}
                       icon={SECTION_ICONS[row.id]}
@@ -123,10 +181,11 @@ export default function SettingsScreen() {
                       }
                     />
                   ))}
-              </RowList>
-            </Section>
-          </View>
-        ))}
+                </RowList>
+              </Section>
+            </View>
+          ))
+        )}
 
         <View style={styles.footer}>
           <AppText variant="micro" color={colors.moss}>
@@ -147,6 +206,36 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     minHeight: 54,
   },
+  searchRow: {
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+  },
+  searchPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingLeft: 14,
+    paddingRight: 6,
+    minHeight: 48,
+    borderRadius: 24,
+    backgroundColor: colors.paperSunk,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.rule,
+  },
+  searchGlyph: {
+    width: 26,
+    height: 32,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  searchInput: {
+    flex: 1,
+    paddingVertical: 10,
+    color: colors.ink,
+    fontFamily: fonts.ui,
+    fontSize: 15,
+  },
+  searchButton: { width: 36, height: 36 },
   content: {
     paddingHorizontal: 20,
     paddingTop: 22,

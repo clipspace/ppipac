@@ -18,21 +18,20 @@ import { tapLight } from "@/lib/haptics";
 import { queryKeys, useCachedData } from "@/lib/query";
 import {
   adjacentTab,
-  SWIPE_FAIL_DISTANCE,
   SWIPE_SLOP,
+  swipeActivation,
+  swipeCommitMs,
   swipeDragOffset,
   swipeTarget,
 } from "@/lib/tab-swipe";
 import type { ChatRow } from "@/lib/types";
 
 /**
- * Commit timing, matching yotim's pager slide: 250 ms with the CSS
- * ease-in-out curve cubic-bezier(0.42, 0, 0.58, 1)
- * (`patches/react-native-pager-view+8.0.2.patch`: SLIDE_MS/slideEasing,
- * `motion.ts` pageSlide/inOut).
+ * Commit timing: a short decelerating slide sized to the remaining distance
+ * (`swipeCommitMs`), so a flick keeps its speed instead of easing in from a
+ * standstill. Matches the app's out-going easing curve.
  */
-const COMMIT_EASING = Easing.bezier(0.42, 0, 0.58, 1);
-const COMMIT_MS = 250;
+const COMMIT_EASING = Easing.bezier(0.2, 0, 0.2, 1);
 /** Release-back-to-zero timing, matching yotim's 150 ms standard curve. */
 const SETTLE_EASING = Easing.bezier(0.4, 0, 0.2, 1);
 const SETTLE_MS = 150;
@@ -62,10 +61,13 @@ function openDestination(
  *
  * Like the pager, the page follows the finger 1:1 on the UI thread (no JS
  * per frame), the ends rubber-band instead of wrapping, and release animates
- * the page off-screen with a 250 ms ease-in-out timing before the route
- * changes — never a spring and never navigation mid-gesture. The pan activates
- * at yotim's 10 px horizontal slop and fails on 12 px of vertical travel, so
- * vertical scrolling, pull-to-refresh and lists keep their gestures. `current`
+ * the page off-screen with a short decelerating timing (sized to the remaining
+ * travel) before the route changes — never a spring and never navigation
+ * mid-gesture. The pan decides activation manually from the touch delta:
+ * horizontal-dominant travel past the slop (`SWIPE_SLOP`) claims the page and
+ * vertical-dominant travel hands it straight back to the list, so diagonal
+ * swipes no longer lose the native fail-before-activate race and vertical
+ * scrolling, pull-to-refresh and lists keep their gestures. `current`
  * is null on a normal conversation: the wrapper stays in the tree (same
  * layout, no remount) and its worklets ignore touches.
  *
@@ -139,6 +141,13 @@ export function TabSwipe({
   const indexSV = useSharedValue(index);
   const reducedSV = useSharedValue(reduced);
   const clipPalReadySV = useSharedValue(Boolean(clipPalId));
+  // Touch bookkeeping for manual activation (the native offset thresholds had
+  // a same-frame fail-before-activate race) and for making the page start at
+  // zero travel once the gesture activates, on both platforms.
+  const touchStartX = useSharedValue(0);
+  const touchStartY = useSharedValue(0);
+  const panOriginX = useSharedValue(0);
+  const panActive = useSharedValue(false);
 
   useEffect(() => {
     enabledSV.value = current !== null && index >= 0;
@@ -194,8 +203,43 @@ export function TabSwipe({
   const pan = useMemo(
     () =>
       Gesture.Pan()
-        .activeOffsetX([-initialSlop, initialSlop])
-        .failOffsetY([-SWIPE_FAIL_DISTANCE, SWIPE_FAIL_DISTANCE])
+        .manualActivation(true)
+        .onTouchesDown((event) => {
+          "worklet";
+          panActive.value = false;
+          const touch = event.allTouches[0] ?? event.changedTouches[0];
+          if (!touch) return;
+          touchStartX.value = touch.absoluteX;
+          touchStartY.value = touch.absoluteY;
+        })
+        .onTouchesMove((event, manager) => {
+          "worklet";
+          if (panActive.value) return;
+          if (!enabledSV.value) {
+            manager.fail();
+            return;
+          }
+          const touch = event.allTouches[0] ?? event.changedTouches[0];
+          if (!touch) return;
+          const decision = swipeActivation(
+            touch.absoluteX - touchStartX.value,
+            touch.absoluteY - touchStartY.value,
+            initialSlop,
+          );
+          if (decision === "activate") {
+            panActive.value = true;
+            manager.activate();
+          } else if (decision === "fail") {
+            manager.fail();
+          }
+        })
+        .onStart((event) => {
+          "worklet";
+          // Normalise away any travel before activation (iOS includes the
+          // slop in translationX, Android resets it) so the page follows the
+          // finger from zero with no jump.
+          panOriginX.value = event.translationX;
+        })
         .onUpdate((event) => {
           "worklet";
           if (!enabledSV.value) {
@@ -206,23 +250,31 @@ export function TabSwipe({
             dragX.value = 0;
             return;
           }
-          const direction = event.translationX < 0 ? "next" : "previous";
+          const translationX = event.translationX - panOriginX.value;
+          const direction = translationX < 0 ? "next" : "previous";
           const hasTarget =
             adjacentTab(DOCK_ORDER, indexSV.value, direction) !== null;
           dragX.value = swipeDragOffset(
-            event.translationX,
+            translationX,
             hasTarget,
             widthSV.value,
           );
         })
-        .onEnd((event) => {
+        .onEnd((event, success) => {
           "worklet";
+          panActive.value = false;
+          if (!success) {
+            // Cancelled mid-drag (e.g. system gesture): never page on a
+            // cancelled pan; onFinalize settles the page back.
+            return;
+          }
           if (!enabledSV.value) {
             dragX.value = 0;
             return;
           }
+          const translationX = event.translationX - panOriginX.value;
           const target = swipeTarget(DOCK_ORDER, indexSV.value, {
-            translationX: event.translationX,
+            translationX,
             velocityX: event.velocityX,
           });
           if (!target) {
@@ -247,10 +299,11 @@ export function TabSwipe({
             return;
           }
           const width = widthSV.value;
-          const exitX = event.translationX < 0 ? -width : width;
+          const exitX = translationX < 0 ? -width : width;
+          const duration = swipeCommitMs(exitX - dragX.value, width);
           dragX.value = withTiming(
             exitX,
-            { duration: COMMIT_MS, easing: COMMIT_EASING },
+            { duration, easing: COMMIT_EASING },
             (finished) => {
               "worklet";
               // Navigate only once the slide has reached the target, like the
@@ -261,7 +314,8 @@ export function TabSwipe({
         })
         .onFinalize((_event, success) => {
           "worklet";
-          if (!success && !reducedSV.value) {
+          panActive.value = false;
+          if (!success && !reducedSV.value && dragX.value !== 0) {
             dragX.value = withTiming(0, {
               duration: SETTLE_MS,
               easing: SETTLE_EASING,
@@ -275,7 +329,11 @@ export function TabSwipe({
       indexSV,
       initialSlop,
       pageTo,
+      panActive,
+      panOriginX,
       reducedSV,
+      touchStartX,
+      touchStartY,
       widthSV,
     ],
   );

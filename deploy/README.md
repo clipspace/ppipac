@@ -6,7 +6,8 @@ use Docker Compose or a systemd unit.
 
 ## Files
 
-- `run.sh` — builds the server, WhatsApp bridge, chat bridge, Meta bridge and
+- `run.sh` — builds the server (`target/release/ppipac-server`, matching
+  `systemd/ppipac-stack.sh`), WhatsApp bridge, chat bridge, Meta bridge and
   web, then starts them with `nohup`. PIDs and logs live in `../.run/`; data
   lives in `../data/`.
 - `.env.example` — copy to `.env` and set a real `BRIDGE_TOKEN` and your domain.

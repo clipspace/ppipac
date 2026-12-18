@@ -164,6 +164,32 @@ function asString(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
 
+/**
+ * The largest profile photo URL Instagram offered for a thread user.
+ *
+ * `profile_pic_url_info.url` is the 320 px variant; `profile_pic_url` is the
+ * 150 px crop, so upgrade that crop in-place when only the plain field exists.
+ */
+export function instagramAvatarUrl(user: Json): string | null {
+  const info = asRecord(user["profile_pic_url_info"]);
+  const raw = asString(info?.["url"]) ?? asString(user["profile_pic_url"]);
+  if (raw === null) return null;
+  const trimmed = raw.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  return trimmed.replace(/s150x150/g, "s320x320");
+}
+
+/** The conversation photo for a thread: only a 1:1 has one person's face. */
+function threadAvatarUrl(
+  thread: ThreadInfo,
+  selfId: string | null,
+): string | null {
+  if (thread.kind !== "direct") return null;
+  const others = [...thread.users.values()].filter((user) => user.id !== selfId);
+  const target = others[0] ?? thread.users.values().next().value;
+  return target?.avatarUrl ?? null;
+}
+
 function asNumber(value: unknown): number | null {
   const number = typeof value === "number" ? value : Number(value);
   return Number.isFinite(number) ? number : null;
@@ -881,7 +907,7 @@ export class InstagramUserSession implements MetaSession {
         id: userId,
         name: fullName === "" ? username : fullName,
         username,
-        avatarUrl: asString(user["profile_pic_url"]),
+        avatarUrl: instagramAvatarUrl(user),
       });
     }
 
@@ -974,9 +1000,11 @@ export class InstagramUserSession implements MetaSession {
       }
     }
 
+    const senderAvatar = thread.users.get(senderId)?.avatarUrl ?? null;
     const base = {
       sender_remote_id: senderId,
       sender_name: senderName,
+      ...(senderAvatar === null ? {} : { sender_avatar: senderAvatar }),
       timestamp,
       direction: fromMe ? ("outgoing" as const) : ("incoming" as const),
       view_once: type === "raven_media",
@@ -1329,6 +1357,7 @@ export class InstagramUserSession implements MetaSession {
     timestamp: string,
   ): void {
     void timestamp;
+    const avatar = threadAvatarUrl(thread, this.selfId);
     this.emit(
       "message",
       {
@@ -1336,12 +1365,27 @@ export class InstagramUserSession implements MetaSession {
           remote_id: thread.id,
           title: thread.title,
           kind: thread.kind,
+          ...(avatar === null ? {} : { avatar_url: avatar }),
         },
         message,
         raw_metadata: metadata,
       },
       makeEventId(this.accountId, "message", `${thread.id}:${message.remote_id}`),
     );
+  }
+
+  async profilePicture(remoteId: string): Promise<string | null> {
+    const thread = this.threads.get(remoteId);
+    if (thread !== undefined) {
+      return threadAvatarUrl(thread, this.selfId);
+    }
+    for (const candidate of this.threads.values()) {
+      const user = candidate.users.get(remoteId);
+      if (user?.avatarUrl !== null && user?.avatarUrl !== undefined) {
+        return user.avatarUrl;
+      }
+    }
+    return null;
   }
 
   /**

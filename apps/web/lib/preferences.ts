@@ -56,6 +56,7 @@ export const PREFERENCE_GROUPS: readonly PreferenceGroup[] = [
       "messaging.local_polls",
       "messaging.scheduler",
       "messaging.rules",
+      "messaging.gen_z_mode",
     ],
   },
   {

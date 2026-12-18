@@ -335,6 +335,13 @@ export class MetaSessionManager {
     return this.requireEntry(accountId).session.closePoll(request);
   }
 
+  async profilePicture(
+    accountId: string,
+    remoteId: string,
+  ): Promise<string | null> {
+    return this.requireEntry(accountId).session.profilePicture(remoteId);
+  }
+
   /**
    * Interactive sign-in. Instagram user sessions expose a username/password
    * conversation (with 2FA); Graph accounts and Facebook do not.

@@ -15,11 +15,59 @@ export type TabDirection = "previous" | "next";
  * px of horizontal travel before the content pan activates. Matches yotim's
  * in-page swipe (`CalendarScreen.tsx`: activeOffsetX ±10) and its dock
  * (`TabBar.tsx`: activeOffsetX ±10); the native pager uses a 16dp touch slop.
+ * Also must stay above the message reply swipe's 8 px so dragging a bubble in
+ * the clip pal room still replies instead of paging.
  */
 export const SWIPE_SLOP = 10;
 
-/** px of vertical travel that hands the gesture back to the list (yotim: ±12). */
-export const SWIPE_FAIL_DISTANCE = 12;
+/** What the axis test says about the gesture so far. */
+export type SwipeActivation = "wait" | "activate" | "fail";
+
+/**
+ * Decide whether the pager should take the touch, hand it to a vertical list,
+ * or keep waiting.
+ *
+ * Native `activeOffsetX` + `failOffsetY` thresholds fail before they activate
+ * when one move event crosses both (RNGH checks fail first), so a slightly
+ * diagonal swipe died silently. Comparing the axes directly on every move picks
+ * whichever direction dominates as soon as it passes `slop`: horizontal wins
+ * the page, vertical wins the scroll, with no same-frame race. Runs on the UI
+ * thread from `onTouchesMove`.
+ */
+export function swipeActivation(
+  dx: number,
+  dy: number,
+  // Literal default: parameter defaults run before the worklets plugin's
+  // closure binding (see `13cfb5a`); keep in sync with SWIPE_SLOP.
+  slop: number = 10,
+): SwipeActivation {
+  "worklet";
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return "wait";
+  const ax = Math.abs(dx);
+  const ay = Math.abs(dy);
+  // Vertical at least as strong: let the list have it (ties go to scrolling).
+  if (ay >= slop && ay >= ax) return "fail";
+  if (ax >= slop && ax > ay) return "activate";
+  return "wait";
+}
+
+/**
+ * How long the page takes to finish sliding off after release, scaled by the
+ * distance it still has to travel. Short so the switch feels immediate, and a
+ * decelerating curve carries the release velocity instead of easing in from a
+ * standstill.
+ */
+export function swipeCommitMs(remaining: number, width: number): number {
+  "worklet";
+  // Literals mirror SWIPE_COMMIT_MIN_MS / SWIPE_COMMIT_MAX_MS below.
+  const span = width > 0 ? width : 1;
+  const ratio = Math.abs(remaining) / span;
+  const clamped = ratio > 1 ? 1 : ratio < 0 ? 0 : ratio;
+  return Math.round(120 + 100 * clamped);
+}
+
+export const SWIPE_COMMIT_MIN_MS = 120;
+export const SWIPE_COMMIT_MAX_MS = 220;
 
 /** px of travel after which a release commits, even without speed. */
 export const SWIPE_COMMIT_DISTANCE = 48;

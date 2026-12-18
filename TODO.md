@@ -1,7 +1,7 @@
 # ppipac project status
 
 Last updated: 2026-12-18
-Branch: `beta` (0.6.23: clipboard paste module, 1:1 group notifications, Instagram xma/reactions/backfill, video player, leave group, APK 52)
+Branch: `beta` (0.6.24 + unshipped batch: settings search, clip pal coder, Gen Z mode/voice, reaction gallery, send animation, Instagram avatars)
 
 ## What ppipac is
 
@@ -37,7 +37,7 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
 6. **Device-check the native flows.** The notification service (inline
    reply, stacking, 1:1 group layout, Instagram icon, history cleared on mute,
    the MIUI contextual Open action), the clipboard-paste module, device-contact
-   mentions, the fullscreen
+   mentions, the native share-intent text flow, the fullscreen
    Instagram WebView/password login, gallery pick/save, Wi-Fi-only update
    downloads, the inline expo-video player, pinch-zoom/swipe-down closing,
    upload progress ring, leave group, group admin sheet, the chat keyboard gap
@@ -51,6 +51,12 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
 8. **Direct Discord password re-login.** Re-logging in an existing dead Discord
    account with a password without deleting it first is not wired through the
    API.
+9. **Device-check the 0.6.24+ beta batch.** Instagram avatars after the server
+   rebuild/restart and vault unlock (chat list, header, sender rows, signed
+   notification avatar), reaction gallery, Gen Z mode prompt/toggle/palette/
+   clip pal voice, smooth send animation, settings search, and the first real
+   clip pal coder job from a phone DM; these are unit-tested only and the
+   batch has not been published as OTA/APK yet.
 
 ## Deployment notes
 
@@ -71,7 +77,21 @@ Shipped batches live in [DONE.md](DONE.md). Only real remainders:
   GitHub when its binary lives in a writable directory. The desktop app is not
   in the `/downloads` self-update flow. The workflow refuses to publish when
   `apps/desktop/Cargo.toml` does not match the pushed tag.
+- `deploy/run.sh` builds and starts the release server binary
+  (`target/release/ppipac-server`), matching `deploy/systemd/ppipac-stack.sh`.
 - `deploy/.env` is mode `0600`; never commit it.
+- Clip pal coder mode (`scripts/clip-pal-agent.mjs` + `scripts/clip-pal-coder.mjs`):
+  a DM to clip pal that is not a greeting/question runs one non-interactive
+  `opencode run --standalone --agent general --auto --archived` job in this
+  repo on `beta`, commits/pushes, and replies with the summary and commit hash.
+  `CLIP_PAL_CODER=0` disables it; `CLIP_PAL_CODER_TIMEOUT_MS` defaults to
+  20 min. One job at a time; releases/APK/OTA are never shipped by it.
+- Clip pal Gen Z voice: the mobile Gen Z toggle (`lib/gen-z.ts`) also syncs
+  `messaging.gen_z_mode` to `/api/v1/preferences`; the worker reads the
+  recipient's row from `data/server.db` on every message and appends the Gen Z
+  tone block to the chat system prompt and coder summary when it is `true`.
+  Off (or missing) keeps the normal tone; facts, paths, hashes and errors stay
+  exact.
 
 ## Useful docs
 

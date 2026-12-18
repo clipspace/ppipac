@@ -64,6 +64,10 @@ node scripts/agent-notify.mjs "Otázka: ... + doporučená varianta"
   outside `~/ai_slop` gets `#Co-created by ai <model>` / `//Co-created by ai <model>`.
 - Inside `~/ai_slop` — this repo included — new files get no watermark.
 
+## Release rules
+
+Run `node scripts/preflight-release.mjs` before every mobile release; never publish a `versionCode` that already exists. The guard fails when `apps/mobile/app.json`'s version or versionCode is not strictly greater than both local and public `latest.json`, or when a GitHub release or tag already uses that version or versionCode — bump `apps/mobile/app.json` and rerun until it passes.
+
 ## Navigation: use `pp`, never a long `cd`
 
 **This is enforced, not advice.** A plugin (`path-guard`) rejects any shell

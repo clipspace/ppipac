@@ -300,6 +300,7 @@ export const en = {
   "prefs.messaging.local_polls": "Local polls",
   "prefs.messaging.scheduler": "Message scheduler",
   "prefs.messaging.rules": "Message rules",
+  "prefs.messaging.gen_z_mode": "Gen Z mode",
   "prefs.notifications.mode": "Notify me about",
   "prefs.notifications.sound": "Notification sound",
   "prefs.notifications.vibration": "Vibration",
