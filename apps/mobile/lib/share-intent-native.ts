@@ -33,7 +33,9 @@ import { useAuth } from "./auth";
 import {
   shareIntentEnabled,
   shareIntentFromPayloads,
+  shareIntentFromSharedPayload,
   shareIntentHasContent,
+  type SharedNativePayload,
   type SharedPayloadLike,
 } from "./share-intent";
 import type { UploadAsset } from "./types";
@@ -41,6 +43,11 @@ import type { UploadAsset } from "./types";
 interface SharingShareModule {
   getSharedPayloads?: () => SharedPayloadLike[];
   clearSharedPayloads?: () => void;
+}
+
+interface StructuredShareModule {
+  getSharedPayload?: () => SharedNativePayload | null;
+  clearSharedPayload?: () => void;
 }
 
 interface LegacyShareIntentModule {
@@ -55,14 +62,29 @@ const sharingNative =
     ? null
     : (requireOptionalNativeModule("ExpoSharing") as SharingShareModule | null);
 
+const structuredNative =
+  Platform.OS === "web"
+    ? null
+    : (requireOptionalNativeModule("ShareIntent") as StructuredShareModule | null);
+
 const canReadShares =
   typeof sharingNative?.getSharedPayloads === "function" &&
   typeof sharingNative?.clearSharedPayloads === "function";
 
+const canReadStructuredShares =
+  typeof structuredNative?.getSharedPayload === "function" &&
+  typeof structuredNative?.clearSharedPayload === "function";
+
+const hasShareReader = canReadStructuredShares || canReadShares;
+
 /** False on the web and on APKs without the native share receiver. */
 export const shareIntentAvailable = shareIntentEnabled({
   platform: Platform.OS,
-  nativeModule: canReadShares ? sharingNative : null,
+  nativeModule: hasShareReader
+    ? canReadStructuredShares
+      ? structuredNative
+      : sharingNative
+    : null,
 });
 
 export interface ShareIntentContextValue {
@@ -116,10 +138,23 @@ function ShareIntentProvider({ children }: { children: ReactNode }) {
   const mounted = useRef(true);
 
   const refresh = useCallback(() => {
-    if (!sharingNative) return;
-    let payloads: SharedPayloadLike[];
+    if (!hasShareReader) return;
+    let intent: ShareIntent;
+    let nextKey: string;
     try {
-      payloads = sharingNative.getSharedPayloads?.() ?? [];
+      if (canReadStructuredShares) {
+        const payload = structuredNative?.getSharedPayload?.() ?? null;
+        intent = shareIntentFromSharedPayload(payload);
+        nextKey = JSON.stringify([
+          "structured",
+          payload?.text ?? null,
+          payloadKey(payload?.files ?? []),
+        ]);
+      } else {
+        const payloads = sharingNative?.getSharedPayloads?.() ?? [];
+        intent = shareIntentFromPayloads(payloads);
+        nextKey = payloadKey(payloads);
+      }
     } catch (cause) {
       if (!mounted.current) return;
       setIsReady(true);
@@ -132,25 +167,29 @@ function ShareIntentProvider({ children }: { children: ReactNode }) {
     }
     if (!mounted.current) return;
     setIsReady(true);
-    const key = payloadKey(payloads);
-    if (key === seen.current) return;
-    seen.current = key;
-    if (payloads.length === 0) {
+    if (nextKey === seen.current) return;
+    seen.current = nextKey;
+    if (!shareIntentHasContent(intent)) {
       setShareIntent(EMPTY_SHARE_INTENT);
       setError(null);
       return;
     }
-    setShareIntent(shareIntentFromPayloads(payloads));
+    setShareIntent(intent);
     setError(null);
   }, []);
 
   const resetShareIntent = useCallback(() => {
     seen.current = null;
     try {
-      sharingNative?.clearSharedPayloads?.();
+      if (canReadStructuredShares) structuredNative?.clearSharedPayload?.();
     } catch {
       // The JS state is cleared below regardless; the next share replaces the
       // native intent on its own.
+    }
+    try {
+      sharingNative?.clearSharedPayloads?.();
+    } catch {
+      // Same as above: expo-sharing may not be available on old builds.
     }
     setShareIntent(EMPTY_SHARE_INTENT);
     setError(null);

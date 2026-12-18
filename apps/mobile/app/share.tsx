@@ -1,7 +1,8 @@
 /**
- * Where a file shared from another app lands: the file (or files) on top, the
- * chat it should go to below. Picking a chat parks the prepared assets for
- * that chat's composer and opens the conversation; cancelling drops them.
+ * Where text or files shared from another app land: the shared text and the
+ * file (or files) on top, the chat they should go to below. Picking a chat
+ * sends shared text as a normal message, parks any prepared assets for that
+ * chat's composer, and opens the conversation; cancelling drops everything.
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -19,12 +20,18 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Icon, type IconName } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
 import { Screen } from "@/components/ui/screen";
+import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { decideAuthRoute } from "@/lib/auth-route";
 import { formatBytes } from "@/lib/format";
-import { queryKeys, useCachedData } from "@/lib/query";
+import { queryClient, queryKeys, useCachedData } from "@/lib/query";
 import { shareIntentAvailable, materializeSharedAssets, useShareIntentValue } from "@/lib/share-intent-native";
-import { sharedAssetsFromFiles, stashSharedAssets } from "@/lib/share-intent";
+import {
+  clearSharedAssets,
+  planSharedSend,
+  sharedAssetsFromFiles,
+  stashSharedAssets,
+} from "@/lib/share-intent";
 import { colors, radius } from "@/lib/theme";
 import type { ChatRow } from "@/lib/types";
 
@@ -50,16 +57,20 @@ export default function ShareScreen() {
     () => sharedAssetsFromFiles(shareIntent.files),
     [shareIntent.files],
   );
-  const sharedText = shareIntent.text?.trim() ?? "";
+  const plan = useMemo(
+    () => planSharedSend({ text: shareIntent.text, assets }),
+    [shareIntent.text, assets],
+  );
 
   const close = useCallback(() => {
+    clearSharedAssets();
     resetShareIntent();
     if (router.canGoBack()) router.back();
     else router.replace("/(app)");
   }, [resetShareIntent, router]);
 
   // Android's back button gets the same treatment as the close affordance:
-  // drop the shared files instead of leaving an intent that reopens the
+  // drop the shared content instead of leaving an intent that reopens the
   // screen.
   useEffect(() => {
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
@@ -71,12 +82,28 @@ export default function ShareScreen() {
 
   const pick = useCallback(
     async (chatId: string) => {
-      if (busyChatId || assets.length === 0) return;
+      if (busyChatId || !plan.hasContent) return;
       setBusyChatId(chatId);
       setPickError(null);
       try {
-        const prepared = await materializeSharedAssets(assets);
-        stashSharedAssets(chatId, prepared);
+        // Prepare files locally first so a failed copy does not leave the text
+        // sent without the files the person meant to share with it.
+        const prepared =
+          plan.assets.length > 0
+            ? await materializeSharedAssets(plan.assets)
+            : [];
+        if (plan.text !== null) {
+          await api.sendMessage(chatId, { text: plan.text });
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.messages(chatId),
+          });
+          void queryClient.invalidateQueries({ queryKey: queryKeys.chats });
+        }
+        if (prepared.length > 0) {
+          stashSharedAssets(chatId, prepared);
+        } else {
+          clearSharedAssets();
+        }
         resetShareIntent();
         router.replace({
           pathname: "/(app)/chat/[id]",
@@ -86,12 +113,14 @@ export default function ShareScreen() {
         setPickError(
           cause instanceof Error
             ? cause.message
-            : "The shared file could not be prepared.",
+            : plan.text !== null
+              ? "The shared text could not be sent."
+              : "The shared file could not be prepared.",
         );
         setBusyChatId(null);
       }
     },
-    [assets, busyChatId, resetShareIntent, router],
+    [busyChatId, plan, resetShareIntent, router],
   );
 
   const openChat = useCallback(
@@ -112,21 +141,33 @@ export default function ShareScreen() {
   if (decision.kind === "boot") return <BootScreen message="Opening…" />;
   if (decision.kind === "redirect") return <AuthRedirect href={decision.href} />;
 
-  const canSend = assets.length > 0;
+  const canSend = plan.hasContent;
   const busyTitle = busyChatId
     ? (rows ?? []).find((row) => row.chat.id === busyChatId)?.chat.title
     : null;
+  const fileCountLabel = `${plan.assets.length} ${
+    plan.assets.length === 1 ? "file" : "files"
+  }`;
+  const summary = !canSend
+    ? "Nothing to send"
+    : plan.text !== null && plan.assets.length > 0
+      ? `Text + ${fileCountLabel} · pick a chat`
+      : plan.text !== null
+        ? "Text · pick a chat"
+        : `${fileCountLabel} · pick a chat`;
+  const textPreview =
+    plan.text === null
+      ? null
+      : plan.text.length > 240
+        ? `${plan.text.slice(0, 240)}…`
+        : plan.text;
 
   return (
     <Screen edges={["top", "bottom"]} style={styles.screen}>
       <View style={styles.header}>
         <View style={styles.headerText}>
           <AppText variant="title">Share to ppipac</AppText>
-          <AppText variant="micro">
-            {canSend
-              ? `${assets.length === 1 ? "1 file" : `${assets.length} files`} · pick a chat`
-              : "Nothing to send"}
-          </AppText>
+          <AppText variant="micro">{summary}</AppText>
         </View>
         <IconButton icon="close" label="Cancel share" onPress={close} />
       </View>
@@ -144,14 +185,20 @@ export default function ShareScreen() {
         </View>
       ) : null}
 
-      {canSend ? (
+      {textPreview !== null ? (
+        <View style={styles.textPreview}>
+          <Notice tone="plain">{`Shared text: ${textPreview}`}</Notice>
+        </View>
+      ) : null}
+
+      {plan.assets.length > 0 ? (
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.files}
           style={styles.filesScroll}
         >
-          {assets.map((asset, index) => (
+          {plan.assets.map((asset, index) => (
             <View key={`${asset.uri}:${index}`} style={styles.fileChip}>
               <View style={styles.fileGlyph}>
                 <Icon
@@ -173,20 +220,13 @@ export default function ShareScreen() {
             </View>
           ))}
         </ScrollView>
-      ) : (
+      ) : null}
+
+      {!canSend ? (
         <View style={styles.empty}>
-          {sharedText ? (
-            <Notice tone="plain">
-              {`Shared text: ${sharedText.slice(0, 240)}`}
-            </Notice>
-          ) : null}
           <EmptyState
-            title={sharedText ? "Text cannot be sent yet" : "Nothing was shared"}
-            body={
-              sharedText
-                ? "ppipac can send shared files into a chat. Paste the text into the composer instead."
-                : "Open another app, share a file, and choose ppipac."
-            }
+            title="Nothing was shared"
+            body="Open another app, share text or a file, and choose ppipac."
             action={
               <TextButton onPress={close} color={colors.moss}>
                 Back to ppipac
@@ -194,11 +234,17 @@ export default function ShareScreen() {
             }
           />
         </View>
-      )}
+      ) : null}
 
       {busyChatId ? (
         <AppText variant="micro" style={styles.busy}>
-          {busyTitle ? `Preparing for ${busyTitle}…` : "Preparing the file…"}
+          {busyTitle
+            ? plan.text !== null
+              ? `Sending to ${busyTitle}…`
+              : `Preparing for ${busyTitle}…`
+            : plan.text !== null
+              ? "Sending…"
+              : "Preparing the file…"}
         </AppText>
       ) : null}
 
@@ -245,6 +291,7 @@ const styles = StyleSheet.create({
   },
   headerText: { flex: 1, gap: 2 },
   notices: { paddingHorizontal: 20, paddingTop: 8, gap: 8 },
+  textPreview: { paddingHorizontal: 20, paddingTop: 8 },
   filesScroll: { flexGrow: 0 },
   files: {
     flexDirection: "row",
