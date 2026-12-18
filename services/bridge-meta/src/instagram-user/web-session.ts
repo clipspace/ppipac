@@ -33,6 +33,9 @@ export function webSessionAuthorization(
   const payload = JSON.stringify({
     ds_user_id: cookies.ds_user_id,
     sessionid: cookies.sessionid,
+    // Instagram's browser stores this flag in its IGT:2 token; without it the
+    // private API can ignore the header and answer like a logged-out client.
+    should_use_header_over_cookies: true,
   });
   return `Bearer IGT:2:${Buffer.from(payload, "utf8").toString("base64")}`;
 }

@@ -13,6 +13,7 @@ import {
 import { parseCredentials } from "../src/credentials.js";
 import { InstagramLoginManager } from "../src/instagram-user/login.js";
 import { InstagramUserSession } from "../src/instagram-user/session.js";
+import { INSTAGRAM_ANDROID_PROFILE } from "../src/instagram-user/client.js";
 import { webSessionAuthorization } from "../src/instagram-user/web-session.js";
 import type { InstagramClient } from "../src/instagram-user/client.js";
 import type { AdapterSessionContext } from "../src/meta/session.js";
@@ -89,7 +90,7 @@ class FakeInstagram {
   readonly deleted: string[] = [];
   readonly uploads: Array<{ kind: string; bytes: number }> = [];
   readonly cookies: string[] = [];
-  cookieValues: Record<string, string> = {};
+  cookieValues: Record<string, string> = { ds_user_id: "42", sessionid: "sid" };
   pages: Json[][] = [];
   failInbox: Error | null = null;
 
@@ -122,6 +123,14 @@ class FakeInstagram {
       full_name: "Me",
     })),
     logout: vi.fn(async () => ({ status: "ok" })),
+  };
+
+  readonly user = {
+    info: vi.fn(async (_id: string) => ({
+      pk: 42,
+      username: "me",
+      full_name: "Me",
+    })),
   };
 
   readonly feed = {
@@ -290,9 +299,13 @@ describe("webSessionAuthorization", () => {
         "utf8",
       ),
     );
-    expect(decoded).toEqual({ ds_user_id: "42", sessionid: "sid" });
+    expect(decoded).toEqual({
+      ds_user_id: "42",
+      sessionid: "sid",
+      should_use_header_over_cookies: true,
+    });
     expect(header).toBe(
-      "Bearer IGT:2:eyJkc191c2VyX2lkIjoiNDIiLCJzZXNzaW9uaWQiOiJzaWQifQ==",
+      "Bearer IGT:2:eyJkc191c2VyX2lkIjoiNDIiLCJzZXNzaW9uaWQiOiJzaWQiLCJzaG91bGRfdXNlX2hlYWRlcl9vdmVyX2Nvb2tpZXMiOnRydWV9",
     );
   });
 });
@@ -329,7 +342,9 @@ describe("InstagramLoginManager", () => {
       expect.stringContaining("rur=rur"),
     ]);
     expect(client.state.authorization).toBe(webSessionAuthorization(webSession));
-    expect(client.account.currentUser).toHaveBeenCalled();
+    expect(client.user.info).toHaveBeenCalledWith("42");
+    // The library's 2021 app profile is rejected as unsupported_version.
+    expect(client.state.deviceString).toBe(INSTAGRAM_ANDROID_PROFILE.deviceString);
     expect(result.credentials).toMatchObject({
       mode: "user",
       username: "me",
@@ -345,7 +360,7 @@ describe("InstagramLoginManager", () => {
   it("sets the IGT:2 header before asking Instagram who is signed in", async () => {
     const client = new FakeInstagram();
     let seen: string | undefined;
-    client.account.currentUser.mockImplementationOnce(async () => {
+    client.user.info.mockImplementationOnce(async () => {
       seen = client.state.authorization;
       return { pk: 42, username: "me", full_name: "Me" };
     });
@@ -383,7 +398,7 @@ describe("InstagramLoginManager", () => {
 
   it("falls back to ds_user_id when Instagram returns no handle", async () => {
     const client = new FakeInstagram();
-    client.account.currentUser.mockResolvedValueOnce({
+    client.user.info.mockResolvedValueOnce({
       pk: 42,
       username: "",
       full_name: "",
@@ -402,7 +417,7 @@ describe("InstagramLoginManager", () => {
 
   it("explains a logged-out 200 instead of the raw class and status", async () => {
     const client = new FakeInstagram();
-    client.account.currentUser.mockRejectedValueOnce(
+    client.user.info.mockRejectedValueOnce(
       new IgResponseError(
         fakeResponse(
           { message: "checkpoint_required" },
@@ -426,7 +441,7 @@ describe("InstagramLoginManager", () => {
 
   it("explains an expired browser session instead of a generic failure", async () => {
     const client = new FakeInstagram();
-    client.account.currentUser.mockRejectedValueOnce(
+    client.user.info.mockRejectedValueOnce(
       new IgResponseError(
         fakeResponse(
           { message: "login_required" },
@@ -462,7 +477,7 @@ describe("InstagramLoginManager", () => {
     });
     expect(result.state).toBe("error");
     expect(result.detail).toMatch(/web_session/);
-    expect(client.account.currentUser).not.toHaveBeenCalled();
+    expect(client.user.info).not.toHaveBeenCalled();
   });
 
   it("returns the serialized session after a password sign-in", async () => {
@@ -733,6 +748,15 @@ describe("InstagramUserSession", () => {
     });
     expect(client.broadcasts).toEqual([{ threadId: "t1", text: "hi there" }]);
     expect(sent.remote_message_id).toBe("out-1");
+    // The send ack arrives after the HTTP response so its remote id exists.
+    await new Promise((resolve) => setTimeout(resolve, 1_600));
+    expect(events.filter((event) => event.type === "receipt").map((event) => event.data)).toEqual([
+      expect.objectContaining({
+        chat_remote_id: "t1",
+        message_remote_ids: ["out-1"],
+        status: "sent",
+      }),
+    ]);
 
     await session.read({ remote_id: "t1", message_remote_ids: ["m1"] });
     expect(client.seen).toEqual(["m1"]);
@@ -808,7 +832,7 @@ describe("InstagramUserSession", () => {
   it("stays connecting when a live session needs a checkpoint code", async () => {
     events = [];
     const client = new FakeInstagram();
-    client.account.currentUser
+    client.user.info
       .mockImplementationOnce(async () => ({
         pk: 42,
         username: "me",

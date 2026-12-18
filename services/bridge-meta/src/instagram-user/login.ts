@@ -18,7 +18,9 @@ import {
   type LoginResult,
 } from "../login.js";
 import {
+  applyInstagramAndroidProfile,
   defaultInstagramClientFactory,
+  instagramSelfUser,
   type InstagramClient,
   type InstagramClientFactory,
 } from "./client.js";
@@ -387,9 +389,10 @@ export class InstagramLoginManager {
       // The device fingerprint stays stable across restarts; ds_user_id is
       // available even when the account has no username yet.
       ig.state.generateDevice(cookies.ds_user_id);
+      applyInstagramAndroidProfile(ig);
       await applyWebCookies(ig, cookies);
       ig.state.authorization = webSessionAuthorization(cookies);
-      const user = await ig.account.currentUser();
+      const user = await instagramSelfUser(ig, cookies.ds_user_id);
       // The browser session is the identity: the handle comes from Instagram
       // itself, falling back to ds_user_id if the payload has no username.
       const username =
