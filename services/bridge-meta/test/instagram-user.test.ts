@@ -58,6 +58,22 @@ function item(id: string, text: string, at = "1700000000000000"): Json {
   };
 }
 
+function xmaItem(
+  id: string,
+  type: string,
+  payload: Json,
+  extra: Json = {},
+): Json {
+  return {
+    item_id: id,
+    user_id: 7,
+    timestamp: "1700000000000000",
+    item_type: type,
+    [type]: [payload],
+    ...extra,
+  };
+}
+
 function thread(items: Json[]): Json {
   return {
     thread_id: "t1",
@@ -1023,6 +1039,297 @@ describe("InstagramUserSession", () => {
         remove: false,
       }),
     ).rejects.toThrow(/empty/i);
+    await session.stop();
+  });
+
+  it("renders xma_clip as a reel message with a preview image", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [
+      [
+        thread([
+          xmaItem("clip1", "xma_clip", {
+            target_url:
+              "https://www.instagram.com/reel/DhDxPLFNzUY/?id=4054300636533437720&is_sponsored=false",
+            preview_url: "https://instagram.fprg1-1.fna.fbcdn.net/clip.jpg",
+            preview_width: 480,
+            preview_height: 853,
+            header_title_text: "thecropdust",
+          }),
+        ]),
+      ],
+    ];
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(new Uint8Array([1, 2, 3]), {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const session = new InstagramUserSession(context({}), () => client.asClient());
+      await session.start();
+      const messages = events
+        .filter((event) => event.type === "message")
+        .map((event) => event.data as {
+          message: { kind: string; text?: string; media?: { id: string } };
+          raw_metadata?: Json;
+        });
+      expect(messages).toHaveLength(1);
+      expect(messages[0]?.message).toMatchObject({
+        remote_id: "clip1",
+        kind: "image",
+        media: expect.objectContaining({ id: "media-1" }),
+      });
+      expect(messages[0]?.message.text).toContain("Shared a reel");
+      expect(messages[0]?.message.text).toContain("by thecropdust");
+      expect(messages[0]?.message.text).toContain(
+        "https://www.instagram.com/reel/DhDxPLFNzUY/",
+      );
+      expect(messages[0]?.message.text).not.toContain("xma_clip");
+      expect(messages[0]?.raw_metadata).toMatchObject({ item_type: "xma_clip" });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+        "https://instagram.fprg1-1.fna.fbcdn.net/clip.jpg",
+      );
+      await session.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("falls back to the reel link when the preview cannot be archived", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [
+      [
+        thread([
+          xmaItem("clip2", "xma_clip", {
+            target_url: "https://www.instagram.com/reel/ABC123/?is_sponsored=false",
+            preview_url: "https://instagram.fprg1-1.fna.fbcdn.net/broken.jpg",
+          }),
+        ]),
+      ],
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("offline");
+      }),
+    );
+    try {
+      const session = new InstagramUserSession(context({}), () => client.asClient());
+      await session.start();
+      const messages = events
+        .filter((event) => event.type === "message")
+        .map((event) => (event.data as { message: { kind: string; text?: string } }).message);
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatchObject({ kind: "text" });
+      expect(messages[0]?.text).toContain("Shared a reel");
+      expect(messages[0]?.text).toContain("https://www.instagram.com/reel/ABC123/");
+      expect(messages[0]?.text).not.toContain("Attachment could not be archived");
+      await session.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("renders the other xma shares with honest labels and links", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [
+      [
+        thread([
+          xmaItem("post1", "xma_media_share", {
+            target_url:
+              "https://www.instagram.com/p/DhBKNQwoHbH/?is_sponsored=false",
+            header_title_text: "cinema.shitposting",
+          }),
+          xmaItem(
+            "story1",
+            "xma_reel_share",
+            {
+              target_url:
+                "https://www.instagram.com/stories/jachymsolta/4051148695836559309?reel_id=archiveDay:1",
+            },
+            { text: "Plzen lepsi bro", auxiliary_text: "Replied to your story" },
+          ),
+          xmaItem("profile1", "xma_profile", {
+            target_url: "https://www.instagram.com/medina_instaholka",
+            header_title_text: "medina_instaholka",
+            header_subtitle_text: "Medina",
+          }),
+          xmaItem(
+            "link1",
+            "xma_link",
+            {
+              target_url:
+                "https://l.instagram.com/?u=https%3A%2F%2Fmapy.com%2Fs%2Fmolagenara&e=abc",
+              title_text: "Position on the map • Mapy.com",
+              subtitle_text: "49.9911869N, 14.6672247E",
+            },
+            { text: "kdyžtak bydlí tady https://mapy.com/s/molagenara" },
+          ),
+          xmaItem("story2", "xma_story_share", {
+            caption_body_text: "Story unavailable",
+            target_url: null,
+          }),
+          xmaItem(
+            "music1",
+            "generic_xma",
+            {
+              target_url:
+                "https://www.instagram.com/_n/reels_audio_page?audio_id=631333930633727",
+              title_text: "I Saw Mommy Kissing Santa Claus",
+              subtitle_text: "Jackson 5",
+            },
+            { music_sticker: { artist_name: "The Jackson 5" } },
+          ),
+          xmaItem("mention1", "xma_reel_mention", {
+            target_url:
+              "https://www.instagram.com/stories/jachymsolta/4049126945225487144?reel_id=1",
+          }),
+        ]),
+      ],
+    ];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    const messages = events
+      .filter((event) => event.type === "message")
+      .map((event) => (event.data as { message: { remote_id: string; text?: string } }).message);
+    const byId = Object.fromEntries(messages.map((message) => [message.remote_id, message.text]));
+    expect(byId["post1"]).toContain("Shared a post");
+    expect(byId["post1"]).toContain("by cinema.shitposting");
+    expect(byId["post1"]).toContain("https://www.instagram.com/p/DhBKNQwoHbH/");
+    expect(byId["story1"]).toContain("Shared a story");
+    expect(byId["story1"]).toContain("Plzen lepsi bro");
+    expect(byId["story1"]).toContain(
+      "https://www.instagram.com/stories/jachymsolta/4051148695836559309/",
+    );
+    expect(byId["profile1"]).toContain("Shared a profile");
+    expect(byId["profile1"]).toContain("medina_instaholka — Medina");
+    expect(byId["profile1"]).toContain("https://www.instagram.com/medina_instaholka");
+    expect(byId["link1"]).toContain("Shared a link");
+    expect(byId["link1"]).toContain("kdyžtak bydlí tady");
+    expect(byId["link1"]).not.toContain("l.instagram.com");
+    expect(byId["story2"]).toContain("Shared a story");
+    expect(byId["story2"]).toContain("Story unavailable");
+    expect(byId["music1"]).toContain("Shared music");
+    expect(byId["music1"]).toContain("I Saw Mommy Kissing Santa Claus — Jackson 5");
+    expect(byId["mention1"]).toContain("Mentioned in a story");
+    expect(byId["mention1"]).toContain(
+      "https://www.instagram.com/stories/jachymsolta/4049126945225487144/",
+    );
+    for (const message of messages) {
+      expect(message.text).not.toMatch(/^\[.* message\]$/);
+    }
+    await session.stop();
+  });
+
+  it("never shows the raw placeholder for unknown item types", async () => {
+    events = [];
+    const debug = vi.spyOn(logger, "debug");
+    const client = new FakeInstagram();
+    client.pages = [
+      [
+        thread([
+          {
+            item_id: "u1",
+            user_id: 7,
+            timestamp: "1700000000000000",
+            item_type: "brand_new_attachment",
+          },
+          {
+            item_id: "e1",
+            user_id: 7,
+            timestamp: "1700000001000000",
+            item_type: "expired_placeholder",
+            text: "",
+          },
+        ]),
+      ],
+    ];
+    try {
+      const session = new InstagramUserSession(context({}), () => client.asClient());
+      await session.start();
+      const messages = events
+        .filter((event) => event.type === "message")
+        .map((event) => (event.data as { message: { remote_id: string; kind: string; text?: string } }).message);
+      expect(messages[0]).toMatchObject({
+        remote_id: "u1",
+        kind: "text",
+        text: "Sent an attachment",
+      });
+      expect(messages[0]?.text).not.toContain("brand_new_attachment");
+      expect(messages[1]).toMatchObject({
+        remote_id: "e1",
+        kind: "text",
+        text: "This message is no longer available.",
+      });
+      expect(debug).toHaveBeenCalledWith(
+        expect.objectContaining({ itemType: "brand_new_attachment" }),
+        "unhandled Instagram item type",
+      );
+      await session.stop();
+    } finally {
+      debug.mockRestore();
+    }
+  });
+
+  it("seeds existing item reactions during ingest", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    const message = item("m1", "hello");
+    message["reactions"] = {
+      likes: [{ sender_id: 7, timestamp: "1700000000001000" }],
+      likes_count: 1,
+      emojis: [
+        {
+          timestamp: "1700000000002000",
+          client_context: "1",
+          sender_id: 7,
+          emoji: "😂",
+          super_react_type: "none",
+        },
+        {
+          timestamp: "1700000000003000",
+          client_context: "2",
+          sender_id: 42,
+          emoji: "❤",
+          super_react_type: "none",
+        },
+      ],
+    };
+    client.pages = [[thread([message])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+    const reactions = events
+      .filter((event) => event.type === "reaction")
+      .map((event) => event.data);
+    expect(reactions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          chat_remote_id: "t1",
+          message_remote_id: "m1",
+          sender_remote_id: "7",
+          emoji: "😂",
+        }),
+        expect.objectContaining({
+          chat_remote_id: "t1",
+          message_remote_id: "m1",
+          sender_remote_id: "7",
+          emoji: "❤",
+        }),
+        expect.objectContaining({
+          chat_remote_id: "t1",
+          message_remote_id: "m1",
+          sender_remote_id: "42",
+          emoji: "❤",
+          from_me: true,
+        }),
+      ]),
+    );
     await session.stop();
   });
 });
