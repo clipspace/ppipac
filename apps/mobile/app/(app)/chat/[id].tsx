@@ -19,7 +19,11 @@ import {
   useRouter,
 } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { FlashList, type FlashListRef } from "@shopify/flash-list";
+import {
+  FlashList,
+  type FlashListRef,
+  type ViewToken,
+} from "@shopify/flash-list";
 import Animated, {
   FadeIn,
   FadeInDown,
@@ -47,6 +51,7 @@ import { TabSwipe } from "@/components/tab-swipe";
 import { ThreadSheet } from "@/components/thread-sheet";
 import { OfflineBanner } from "@/components/offline-banner";
 import { TypingDots } from "@/components/typing-indicator";
+import { VideoVisibilityProvider } from "@/components/video-visibility";
 import { Icon } from "@/components/ui/icons";
 import { AppText } from "@/components/ui/app-text";
 import { IconButton, TextButton } from "@/components/ui/button";
@@ -263,6 +268,13 @@ const LIST_ANCHOR = { autoscrollToTopThreshold: PIN_SLACK };
 const itemKey = (item: ConversationItem) => item.key;
 const itemType = (item: ConversationItem) => item.kind;
 
+/**
+ * A bubble counts as on screen once a quarter of it is visible, so a clip
+ * pauses when the reader scrolls it out of the viewport instead of playing on
+ * inside FlashList's pre-render window.
+ */
+const VIDEO_VIEWABILITY_CONFIG = { itemVisiblePercentThreshold: 25 };
+
 /** Shared empty member list: `?? []` would hand the composer a new array each render. */
 const NO_PARTICIPANTS: ChatParticipant[] = [];
 
@@ -287,6 +299,10 @@ export default function ConversationScreen() {
   // the reader is up the history and the "back to the newest" pill is useful.
   const [showJump, setShowJump] = useState(false);
   const jumpShown = useRef(false);
+  /** Message ids currently viewable, so inline video can pause off-screen. */
+  const [visibleVideoIds, setVisibleVideoIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   /** Newest incoming message we have reacted to, so older pages/edits don't trigger. */
   const lastIncomingRef = useRef<{ id: string; timestamp: string } | null>(null);
   /**
@@ -1711,6 +1727,30 @@ export default function ConversationScreen() {
     ],
   );
 
+  const onViewableItemsChanged = useCallback(
+    ({ viewableItems }: { viewableItems: ViewToken<ConversationItem>[] }) => {
+      const next = new Set<string>();
+      for (const token of viewableItems) {
+        if (!token.isViewable) continue;
+        const item = token.item;
+        if (item.kind === "message") next.add(item.message.id);
+        else if (item.kind === "album") {
+          for (const message of item.messages) next.add(message.id);
+        }
+      }
+      setVisibleVideoIds((previous) => {
+        if (
+          previous.size === next.size &&
+          [...next].every((id) => previous.has(id))
+        ) {
+          return previous;
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
   const onListScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
       const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
@@ -2037,21 +2077,24 @@ export default function ConversationScreen() {
          * their parent's padding decides where the input ends up.
          */}
         <View style={styles.flex}>
-          <FlashList
-            ref={listRef}
-            data={items}
-            inverted
-            keyExtractor={itemKey}
-            getItemType={itemType}
-            renderItem={renderItem}
-            ListEmptyComponent={empty}
-            ListFooterComponent={footer}
-            onEndReached={loadOlder}
-            onEndReachedThreshold={0.5}
-            onScroll={onListScroll}
-            onScrollBeginDrag={onScrollBeginDrag}
-            onContentSizeChange={onContentGrow}
-            scrollEventThrottle={32}
+          <VideoVisibilityProvider visibleIds={visibleVideoIds}>
+            <FlashList
+              ref={listRef}
+              data={items}
+              inverted
+              keyExtractor={itemKey}
+              getItemType={itemType}
+              renderItem={renderItem}
+              ListEmptyComponent={empty}
+              ListFooterComponent={footer}
+              onEndReached={loadOlder}
+              onEndReachedThreshold={0.5}
+              onScroll={onListScroll}
+              onScrollBeginDrag={onScrollBeginDrag}
+              onContentSizeChange={onContentGrow}
+              scrollEventThrottle={32}
+              onViewableItemsChanged={onViewableItemsChanged}
+              viewabilityConfig={VIDEO_VIEWABILITY_CONFIG}
             // Keep the reader's place while they are up the history; at the
             // tail it is disabled so an insert cannot push the newest bubble
             // under the composer (see `listAnchor` and `LIST_ANCHOR`).
@@ -2071,7 +2114,8 @@ export default function ConversationScreen() {
             // height goes. See `listPadding`.
             contentContainerStyle={listContentStyle}
             accessibilityLabel={`Messages with ${chatTitle}`}
-          />
+            />
+          </VideoVisibilityProvider>
           {showJump ? (
             <Animated.View
               entering={reducedMotion ? undefined : FadeInDown.duration(motion.duration.quick)}

@@ -2,8 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   createPlaybackArbiter,
+  clampPlaybackTime,
+  formatPlaybackClock,
+  playbackProgress,
   playbackToggle,
   reducePlayback,
+  scrubTimeAt,
+  shouldLoopClip,
   videoAspectRatio,
   videoFitRatio,
 } from "./video-playback";
@@ -29,6 +34,64 @@ describe("playback toggle", () => {
   it("starts a stopped clip and stops a playing one", () => {
     expect(playbackToggle(false)).toBe("play");
     expect(playbackToggle(true)).toBe("pause");
+  });
+});
+
+describe("playback clock", () => {
+  it("formats seconds as m:ss and truncates instead of rounding up", () => {
+    expect(formatPlaybackClock(0)).toBe("0:00");
+    expect(formatPlaybackClock(5.9)).toBe("0:05");
+    expect(formatPlaybackClock(65)).toBe("1:05");
+  });
+
+  it("shows hours only once the clip reaches one", () => {
+    expect(formatPlaybackClock(3599.9)).toBe("59:59");
+    expect(formatPlaybackClock(3600)).toBe("1:00:00");
+    expect(formatPlaybackClock(3661)).toBe("1:01:01");
+  });
+
+  it("treats missing or negative times as zero", () => {
+    expect(formatPlaybackClock(-4)).toBe("0:00");
+    expect(formatPlaybackClock(Number.NaN)).toBe("0:00");
+    expect(formatPlaybackClock(Number.POSITIVE_INFINITY)).toBe("0:00");
+  });
+});
+
+describe("clip seek math", () => {
+  it("clamps a position to the clip duration", () => {
+    expect(clampPlaybackTime(5, 10)).toBe(5);
+    expect(clampPlaybackTime(-2, 10)).toBe(0);
+    expect(clampPlaybackTime(12, 10)).toBe(10);
+    expect(clampPlaybackTime(5, 0)).toBe(0);
+    expect(clampPlaybackTime(Number.NaN, 10)).toBe(0);
+  });
+
+  it("reports progress as a bounded fraction", () => {
+    expect(playbackProgress(2.5, 10)).toBe(0.25);
+    expect(playbackProgress(20, 10)).toBe(1);
+    expect(playbackProgress(5, 0)).toBe(0);
+  });
+
+  it("maps a scrub coordinate onto the clip timeline", () => {
+    expect(scrubTimeAt(50, 100, 20)).toBe(10);
+    expect(scrubTimeAt(-10, 100, 20)).toBe(0);
+    expect(scrubTimeAt(200, 100, 20)).toBe(20);
+    expect(scrubTimeAt(50, 0, 20)).toBe(0);
+  });
+});
+
+describe("short clip looping", () => {
+  it("loops clips up to the short threshold", () => {
+    expect(shouldLoopClip(2)).toBe(true);
+    expect(shouldLoopClip(8)).toBe(true);
+    expect(shouldLoopClip(8.01)).toBe(false);
+    expect(shouldLoopClip(60)).toBe(false);
+  });
+
+  it("does not loop when the duration is unknown", () => {
+    expect(shouldLoopClip(0)).toBe(false);
+    expect(shouldLoopClip(-1)).toBe(false);
+    expect(shouldLoopClip(Number.NaN)).toBe(false);
   });
 });
 

@@ -36,6 +36,71 @@ export function playbackToggle(playing: boolean): "play" | "pause" {
   return playing ? "pause" : "play";
 }
 
+/** Clips at or under this length (seconds) replay themselves, like a GIF. */
+export const SHORT_CLIP_MAX_SECONDS = 8;
+
+/** True when the clip is short enough to loop instead of stopping at the end. */
+export function shouldLoopClip(
+  durationSeconds: number,
+  maxSeconds: number = SHORT_CLIP_MAX_SECONDS,
+): boolean {
+  return (
+    Number.isFinite(durationSeconds) &&
+    durationSeconds > 0 &&
+    durationSeconds <= maxSeconds
+  );
+}
+
+/** Seconds clamped to `[0, duration]`; unknown durations clamp to 0. */
+export function clampPlaybackTime(
+  seconds: number,
+  durationSeconds: number,
+): number {
+  if (!Number.isFinite(seconds)) return 0;
+  const max =
+    Number.isFinite(durationSeconds) && durationSeconds > 0
+      ? durationSeconds
+      : 0;
+  return Math.min(max, Math.max(0, seconds));
+}
+
+/** Playback fraction in `[0, 1]`; a missing duration reports no progress. */
+export function playbackProgress(
+  currentSeconds: number,
+  durationSeconds: number,
+): number {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return 0;
+  const current = clampPlaybackTime(currentSeconds, durationSeconds);
+  return Math.min(1, Math.max(0, current / durationSeconds));
+}
+
+/** Where a scrub drag at `x` along a track of `width` lands in the clip. */
+export function scrubTimeAt(
+  x: number,
+  trackWidth: number,
+  durationSeconds: number,
+): number {
+  if (!Number.isFinite(trackWidth) || trackWidth <= 0) return 0;
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return 0;
+  return clampPlaybackTime((x / trackWidth) * durationSeconds, durationSeconds);
+}
+
+/**
+ * Clock text for the player controls (`m:ss`, or `h:mm:ss` past an hour).
+ * Unlike the metadata duration pill this truncates instead of rounding, so a
+ * clip that has not finished yet never appears to be at its own end.
+ */
+export function formatPlaybackClock(seconds: number): string {
+  const total =
+    Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const rest = total % 60;
+  return hours > 0
+    ? `${hours}:${String(minutes).padStart(2, "0")}:${String(rest).padStart(2, "0")}`
+    : `${minutes}:${String(rest).padStart(2, "0")}`;
+}
+
 export interface PlaybackState {
   /** The one clip allowed to play right now. */
   activeId: string | null;
