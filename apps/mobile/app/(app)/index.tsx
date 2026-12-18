@@ -5,7 +5,6 @@ import {
   RefreshControl,
   ScrollView,
   StyleSheet,
-  TextInput,
   View,
 } from "react-native";
 import { useRouter } from "expo-router";
@@ -28,6 +27,7 @@ import { OfflineBanner } from "@/components/offline-banner";
 import { ScheduleSheet } from "@/components/schedule-sheet";
 import { TabSwipe } from "@/components/tab-swipe";
 import { AppText } from "@/components/ui/app-text";
+import { SearchField } from "@/components/ui/search-field";
 import { Button, IconButton, TextButton } from "@/components/ui/button";
 import { useDialog } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -601,48 +601,27 @@ export default function ChatListScreen() {
           </View>
         </View>
       ) : (
-        <View style={styles.searchPill}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("chat.searchAllMessages")}
-            accessibilityHint="Opens full message search"
-            onPress={() => router.push("/(app)/search")}
-            hitSlop={8}
-            style={styles.searchGlyph}
-          >
-            <Icon name="search" size={18} color={colors.moss} />
-          </Pressable>
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            placeholder={t("chat.searchPlaceholder")}
-            placeholderTextColor={colors.moss}
-            accessibilityLabel={t("chat.searchPlaceholder")}
-            autoCapitalize="none"
-            autoCorrect={false}
-            returnKeyType="search"
-            selectionColor={colors.signal}
-            style={styles.searchInput}
-          />
-          {query.length > 0 ? (
+        <SearchField
+          value={query}
+          onChangeText={setQuery}
+          placeholder={t("chat.searchPlaceholder")}
+          accessibilityLabel={t("chat.searchPlaceholder")}
+          clearLabel={t("chat.clearSearch")}
+          onLeadingPress={() => router.push("/(app)/search")}
+          leadingPressLabel={t("chat.searchAllMessages")}
+          leadingPressHint="Opens full message search"
+          trailing={
             <IconButton
-              icon="close"
-              label={t("chat.clearSearch")}
-              size={16}
+              icon="settings"
+              label={t("nav.settings")}
+              size={19}
               color={colors.moss}
-              onPress={() => setQuery("")}
+              onPress={() => router.push("/(app)/settings")}
               style={styles.searchButton}
             />
-          ) : null}
-          <IconButton
-            icon="settings"
-            label={t("nav.settings")}
-            size={19}
-            color={colors.moss}
-            onPress={() => router.push("/(app)/settings")}
-            style={styles.searchButton}
-          />
-        </View>
+          }
+          style={styles.searchPill}
+        />
       )}
 
       {offline ? <OfflineBanner style={styles.offlineBanner} /> : null}
@@ -1193,30 +1172,7 @@ const styles = StyleSheet.create({
   titleActions: { flexDirection: "row", alignItems: "center", gap: 4 },
   titleButton: { width: 44, height: 44 },
   searchPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
     marginHorizontal: variant["row.inset"],
-    paddingLeft: 14,
-    paddingRight: 6,
-    minHeight: 48,
-    borderRadius: 24,
-    backgroundColor: colors.paperSunk,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.rule,
-  },
-  searchGlyph: {
-    width: 26,
-    height: 32,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  searchInput: {
-    flex: 1,
-    paddingVertical: 10,
-    color: colors.ink,
-    fontFamily: fonts.ui,
-    fontSize: 15,
   },
   searchButton: { width: 36, height: 36 },
   bridgeNotice: { paddingHorizontal: 16, paddingTop: 8 },

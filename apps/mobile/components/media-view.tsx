@@ -1,5 +1,5 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -22,6 +22,7 @@ import Animated, {
   withRepeat,
   withSpring,
   withTiming,
+  type SharedValue,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -43,6 +44,14 @@ import {
   viewerPinchEnabled,
   viewerSurfaceFor,
 } from "@/lib/media-viewer";
+import {
+  adjacentViewerIndex,
+  viewerIndexOf,
+  viewerMediaKey,
+  type ViewerDirection,
+  type ViewerMediaItem,
+} from "@/lib/media-viewer-queue";
+import { useMediaViewerQueue } from "@/lib/media-viewer-queue-context";
 import {
   formatBytes,
   formatDuration,
@@ -106,6 +115,314 @@ function MediaLoading({ kind }: { kind: BetaMessage["kind"] }) {
   );
 }
 
+interface ViewerMediaSurfaceProps {
+  item: ViewerMediaItem;
+  /** This surface belongs to the message whose bubble was tapped. */
+  isOriginal: boolean;
+  isCurrent: boolean;
+  /** Viewer is open and this is the current item (gates video playback). */
+  active: boolean;
+  opened: boolean;
+  initialRequest: { reveal: boolean; open: boolean } | null;
+  initialVideoUri: string | null;
+  initialPosterUri: string | null;
+  chromeVisible: boolean;
+  pinchZoomPref: boolean;
+  controlsBottom: number;
+  dismissY: SharedValue<number>;
+  dismissProgress: SharedValue<number>;
+  pointers: SharedValue<number>;
+  swipeX: SharedValue<number>;
+  swipeEnabled: boolean;
+  swipeHasPrevious: boolean;
+  swipeHasNext: boolean;
+  onSwipe: (direction: ViewerDirection) => void;
+  onToggleChrome: () => void;
+  onPlayingChange?: (playing: boolean) => void;
+  onDismiss: () => void;
+  onPinchEnd: () => void;
+  onZoomChange: (zoomed: boolean) => void;
+  onPhotoLoad?: () => void;
+  onOpenExternal: (
+    media: NonNullable<BetaMessage["media"]>,
+    uri: string,
+  ) => void;
+}
+
+/**
+ * One slide of the full-screen viewer: a photo with zoom/pan/dismiss or a
+ * video that downloads on demand. The viewer renders only the current item and
+ * its immediate neighbours, so swiping never mounts the whole chat's media.
+ */
+function ViewerMediaSurface({
+  item,
+  isOriginal,
+  isCurrent,
+  active,
+  opened: openedProp,
+  initialRequest,
+  initialVideoUri,
+  initialPosterUri,
+  chromeVisible,
+  pinchZoomPref,
+  controlsBottom,
+  dismissY,
+  dismissProgress,
+  pointers,
+  swipeX,
+  swipeEnabled,
+  swipeHasPrevious,
+  swipeHasNext,
+  onSwipe,
+  onToggleChrome,
+  onPlayingChange,
+  onDismiss,
+  onPinchEnd,
+  onZoomChange,
+  onPhotoLoad,
+  onOpenExternal,
+}: ViewerMediaSurfaceProps) {
+  const message = item.message;
+  // Queue entries only exist for messages with media; own-fallback too.
+  const media = message.media!;
+  const isVideo = media.kind === "video";
+  const keepViewOnce = usePreferences()["archive.keep_view_once"] !== false;
+
+  const viewOnce = Boolean(message.view_once || media.view_once);
+  const alreadyViewed = Boolean(message.viewed_at || media.viewed_at);
+  const revealed = message.deleted && Boolean(message.text || message.media);
+  const opened = isOriginal ? openedProp : false;
+  const waitingToOpen = viewOnce && !alreadyViewed && !opened;
+  const revealArchived = needsReveal({
+    viewOnce,
+    viewed: alreadyViewed,
+    opened,
+    revealed,
+    keepViewOnce,
+  });
+  const request =
+    isOriginal && initialRequest
+      ? initialRequest
+      : waitingToOpen
+        ? { reveal: false, open: true }
+        : { reveal: revealArchived, open: false };
+
+  const label = mediaKindLabel(media.kind);
+  const [error, setError] = useState<string | null>(null);
+  const [webUri, setWebUri] = useState<string | null>(null);
+  const [videoUri, setVideoUri] = useState<string | null>(() =>
+    isVideo && isOriginal ? initialVideoUri : null,
+  );
+  const [videoProgress, setVideoProgress] = useState<number | null>(null);
+  const onPhotoLoadRef = useRef(onPhotoLoad);
+  onPhotoLoadRef.current = onPhotoLoad;
+
+  // The parent already downloaded the video whose bubble was tapped; a
+  // neighbour video downloads only once it becomes the current slide.
+  useEffect(() => {
+    if (isOriginal && initialVideoUri && !videoUri) {
+      setVideoUri(initialVideoUri);
+    }
+  }, [isOriginal, initialVideoUri, videoUri]);
+
+  useEffect(() => {
+    if (Platform.OS !== "web" || isVideo) return;
+    let alive = true;
+    let objectUrl: string | null = null;
+    setError(null);
+    void fetchMediaObjectUrl(media.id, request)
+      .then((uri) => {
+        objectUrl = uri;
+        if (!alive) {
+          URL.revokeObjectURL(uri);
+          return;
+        }
+        setWebUri(uri);
+        onPhotoLoadRef.current?.();
+      })
+      .catch((cause: unknown) => {
+        if (alive) {
+          setError(
+            cause instanceof Error
+              ? cause.message
+              : "The media could not be loaded.",
+          );
+        }
+      });
+    return () => {
+      alive = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [isVideo, media.id, request.open, request.reveal]);
+
+  useEffect(() => {
+    if (!isVideo || !isCurrent || !active || videoUri) return;
+    let alive = true;
+    setVideoProgress(0);
+    setError(null);
+    void downloadMedia(media, {
+      reveal: revealArchived,
+      onProgress: (fraction) => {
+        if (alive) setVideoProgress(fraction);
+      },
+    })
+      .then((uri) => {
+        if (!alive) return;
+        setVideoUri(uri);
+        setError(null);
+      })
+      .catch((cause: unknown) => {
+        if (alive) {
+          setError(
+            cause instanceof Error
+              ? cause.message
+              : "The video could not be loaded.",
+          );
+        }
+      })
+      .finally(() => {
+        if (alive) setVideoProgress(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [active, isCurrent, isVideo, media, revealArchived, videoUri]);
+
+  const poster = viewOnce
+    ? null
+    : Platform.OS === "web"
+      ? isOriginal && initialPosterUri
+        ? { uri: initialPosterUri }
+        : null
+      : imageSource(media.id, { thumbnail: true, reveal: revealArchived });
+
+  if (isVideo) {
+    if (!isCurrent) {
+      return (
+        <View style={styles.viewerSurface}>
+          {poster ? (
+            <Image
+              source={poster}
+              style={styles.viewerPoster}
+              contentFit="contain"
+              accessibilityIgnoresInvertColors
+            />
+          ) : null}
+        </View>
+      );
+    }
+    if (!videoUri) {
+      return (
+        <View style={styles.viewerSurface}>
+          {poster ? (
+            <Image
+              source={poster}
+              style={styles.viewerPoster}
+              contentFit="contain"
+              accessibilityIgnoresInvertColors
+            />
+          ) : null}
+          <View style={styles.viewerLoading} pointerEvents="none">
+            <ActivityIndicator size="small" color={colors.text} />
+            <AppText variant="micro" color={colors.text}>
+              {videoProgress && videoProgress > 0
+                ? `Loading video · ${Math.round(videoProgress * 100)}%`
+                : "Loading video"}
+            </AppText>
+          </View>
+          {error ? (
+            <View style={styles.viewerError} pointerEvents="none">
+              <AppText variant="micro" color={colors.text}>
+                {error}
+              </AppText>
+            </View>
+          ) : null}
+        </View>
+      );
+    }
+    return (
+      <FullscreenVideo
+        id={item.messageId}
+        uri={videoUri}
+        poster={poster}
+        label={`${label} from ${item.senderLabel}`}
+        active={active && isCurrent}
+        chromeVisible={chromeVisible}
+        onToggleChrome={onToggleChrome}
+        onPlayingChange={isCurrent ? onPlayingChange : undefined}
+        onDismiss={onDismiss}
+        dismissOffset={dismissY}
+        dismissProgress={dismissProgress}
+        controlsBottom={controlsBottom}
+        onOpenExternal={() => onOpenExternal(media, videoUri)}
+        swipeOffset={swipeX}
+        swipeEnabled={isCurrent && swipeEnabled}
+        swipeHasPrevious={swipeHasPrevious}
+        swipeHasNext={swipeHasNext}
+        onSwipe={isCurrent ? onSwipe : undefined}
+      />
+    );
+  }
+
+  const source =
+    Platform.OS === "web"
+      ? webUri
+        ? { uri: webUri }
+        : undefined
+      : imageSource(media.id, request);
+
+  return (
+    <View style={styles.viewerSurface}>
+      <ZoomableImage
+        source={source}
+        imageSize={
+          media.width && media.height
+            ? { width: media.width, height: media.height }
+            : null
+        }
+        resetKey={item.key}
+        accessibilityLabel={`${label} from ${item.senderLabel}`}
+        accessibilityHint={
+          pinchZoomPref
+            ? "Pinch or double-tap to zoom. Drag with one finger while zoomed. Tap to show the buttons."
+            : "Double-tap to zoom. Drag with one finger while zoomed. Tap to show the buttons."
+        }
+        allowDownscaling
+        pinchEnabled={viewerPinchEnabled(false, pinchZoomPref)}
+        cachePolicy={viewOnce ? "memory" : "memory-disk"}
+        pointers={isCurrent ? pointers : undefined}
+        onPinchEnd={isCurrent ? onPinchEnd : undefined}
+        onLoad={isOriginal ? () => onPhotoLoadRef.current?.() : undefined}
+        onError={() =>
+          setError(
+            viewOnce
+              ? "This view-once media could not be opened. It may have already been viewed."
+              : "The media could not be loaded.",
+          )
+        }
+        onTap={isCurrent ? onToggleChrome : undefined}
+        onZoomedTap={isCurrent ? onToggleChrome : undefined}
+        onZoomChange={isCurrent ? onZoomChange : undefined}
+        onDismiss={isCurrent ? onDismiss : undefined}
+        dismissOffset={dismissY}
+        dismissProgress={dismissProgress}
+        swipeOffset={swipeX}
+        swipeEnabled={isCurrent && swipeEnabled}
+        swipeHasPrevious={swipeHasPrevious}
+        swipeHasNext={swipeHasNext}
+        onSwipe={isCurrent ? onSwipe : undefined}
+      />
+      {error ? (
+        <View style={styles.viewerError} pointerEvents="none">
+          <AppText variant="micro" color={colors.text}>
+            {error}
+          </AppText>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 interface MediaViewProps {
   message: BetaMessage;
   senderLabel: string;
@@ -155,7 +472,6 @@ function MediaViewBody({
   /** Shown under the poster when the platform had to fall back to a share sheet. */
   const [videoHint, setVideoHint] = useState<string | null>(null);
   const [thumbUri, setThumbUri] = useState<string | null>(null);
-  const [fullUri, setFullUri] = useState<string | null>(null);
   /** The downloaded clip, once the full-screen viewer can play it. */
   const [videoUri, setVideoUri] = useState<string | null>(null);
   /** Whether the full-screen video is playing (paused clips keep chrome up). */
@@ -184,6 +500,59 @@ function MediaViewBody({
   /** Pending next-turn unmount, cancelled if the viewer reopens. */
   const cancelUnmount = useRef<(() => void) | null>(null);
   const insets = useSafeAreaInsets();
+
+  // The chat registers its ordered photo/clip queue; without a provider (or
+  // for a message not in it, e.g. an unopened view-once photo) the viewer runs
+  // as a single-item singleton and horizontal navigation is disabled.
+  const queue = useMediaViewerQueue();
+  const ownKey = media ? viewerMediaKey(message) : null;
+  const ownItem = useMemo<ViewerMediaItem | null>(
+    () =>
+      media && ownKey
+        ? {
+            key: ownKey,
+            messageId: message.id,
+            mediaId: media.id,
+            message,
+            senderLabel,
+            kind: media.kind === "video" ? "video" : "image",
+          }
+        : null,
+    [media, message, ownKey, senderLabel],
+  );
+  const ownQueueIndex = viewerIndexOf(queue, ownKey);
+  const queueUsable = queue !== null && ownQueueIndex >= 0;
+  const items = useMemo(() => {
+    if (queueUsable && queue) return queue;
+    return ownItem ? [ownItem] : [];
+  }, [queueUsable, queue, ownItem]);
+  const [activeKey, setActiveKey] = useState<string | null>(ownKey);
+  const foundActive = viewerIndexOf(items, activeKey);
+  const activeIndex =
+    foundActive >= 0 ? foundActive : queueUsable ? ownQueueIndex : 0;
+  const activeItem = items[activeIndex] ?? ownItem;
+  const activeMediaKind =
+    (activeItem?.message.media ?? media)?.kind ?? null;
+  const activePosterIsVideo = activeMediaKind === "video";
+  /** Horizontal pager offset for the current ±1 strip. */
+  const swipeX = useSharedValue(0);
+  useLayoutEffect(() => {
+    swipeX.value = 0;
+  }, [activeKey, swipeX]);
+  const handleSwipe = useCallback(
+    (direction: ViewerDirection) => {
+      const nextIndex = adjacentViewerIndex(
+        items.length,
+        activeIndex,
+        direction,
+      );
+      if (nextIndex === null) return;
+      const next = items[nextIndex];
+      if (!next) return;
+      setActiveKey(next.key);
+    },
+    [activeIndex, items],
+  );
 
   /*
    * The viewer's chrome (title, close, save, share) fades out after a few
@@ -225,7 +594,7 @@ function MediaViewBody({
     if (!fullOpen || !chromeVisible) return;
     if (
       !viewerChromeShouldAutoHide({
-        isVideo: posterIsVideo,
+        isVideo: activePosterIsVideo,
         videoPlaying,
         screenReader,
       })
@@ -234,7 +603,14 @@ function MediaViewBody({
     }
     const timer = setTimeout(() => setChrome(false), CHROME_VISIBLE_MS);
     return () => clearTimeout(timer);
-  }, [chromeVisible, fullOpen, posterIsVideo, screenReader, videoPlaying]);
+  }, [
+    activeKey,
+    activePosterIsVideo,
+    chromeVisible,
+    fullOpen,
+    screenReader,
+    videoPlaying,
+  ]);
 
   useEffect(() => {
     if (!notice) return;
@@ -264,8 +640,10 @@ function MediaViewBody({
     pointers.value = 0;
     dismissY.value = 0;
     dismissProgress.value = 0;
+    swipeX.value = 0;
     pendingClose.current = false;
     pendingUnmount.current = false;
+    setActiveKey(ownKey);
     setViewerMounted(true);
     if (reduced) {
       viewer.value = 1;
@@ -277,7 +655,17 @@ function MediaViewBody({
       easing: motion.easing.out,
     });
     viewerScale.value = withSpring(1, motion.spring.snap);
-  }, [dismissProgress, dismissY, fullOpen, pointers, reduced, viewer, viewerScale]);
+  }, [
+    dismissProgress,
+    dismissY,
+    fullOpen,
+    ownKey,
+    pointers,
+    reduced,
+    swipeX,
+    viewer,
+    viewerScale,
+  ]);
 
   /**
    * Unmount one turn after the fade/pinch ends, never inside the native gesture
@@ -363,6 +751,9 @@ function MediaViewBody({
       { scale: 1 - 0.06 * dismissProgress.value },
     ],
   }));
+  const viewerStripStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: swipeX.value }],
+  }));
   const chromeFadeStyle = useAnimatedStyle(() => ({
     opacity: chromeOpacity.value * (1 - dismissProgress.value),
   }));
@@ -436,6 +827,16 @@ function MediaViewBody({
     setVideoPlaying(false);
   }, [fullOpen]);
 
+  // Moving to another item keeps the header/actions in sync with it; clear
+  // any transient notice and let a video report its own playback state.
+  useEffect(() => {
+    setVideoPlaying(false);
+    setExportError(null);
+    setNotice(null);
+    setExporting(null);
+    setChrome(true);
+  }, [activeKey]);
+
   // The server renders a poster frame for videos, so a video reads inline
   // exactly like a photo. A tap downloads the file and opens the same
   // full-screen viewer photos use, now playing the clip.
@@ -500,46 +901,44 @@ function MediaViewBody({
     thumbSource,
   ]);
 
-  useEffect(() => {
-    if (!fullOpen || Platform.OS !== "web" || !media || !thumbSource) return;
-    if (posterIsVideo) return;
-    let active = true;
-    let objectUrl: string | null = null;
-    void fetchMediaObjectUrl(media.id, viewerRequest)
-      .then((uri) => {
-        objectUrl = uri;
-        if (active) {
-          setFullUri(uri);
-          // The bytes are here: the one view is spent.
-          recordView();
-        }
-      })
-      .catch((cause: unknown) => {
-        if (active) {
-          setError(cause instanceof Error ? cause.message : "The media could not be loaded.");
-        }
-      });
-    return () => {
-      active = false;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [fullOpen, media, posterIsVideo, thumbSource, viewerRequest]);
-
   if (!media) return null;
   const label = mediaKindLabel(media.kind);
-  const kindLower = label.toLowerCase();
+
+  // The active queue entry drives the modal's header, actions and surface.
+  const activeMessage = activeItem?.message ?? message;
+  const activeMedia = activeMessage.media ?? media;
+  const activeIsOriginal = activeItem?.key === ownKey;
+  const activeOpened = activeIsOriginal ? opened : false;
+  const activeViewOnce = Boolean(
+    activeMessage.view_once || activeMedia.view_once,
+  );
+  const activeAlreadyViewed = Boolean(
+    activeMessage.viewed_at || activeMedia.viewed_at,
+  );
+  const activeRevealed =
+    activeMessage.deleted && Boolean(activeMessage.text || activeMessage.media);
+  const activeRevealArchived = needsReveal({
+    viewOnce: activeViewOnce,
+    viewed: activeAlreadyViewed,
+    opened: activeOpened,
+    revealed: activeRevealed,
+    keepViewOnce,
+  });
+  const activeLabel = mediaKindLabel(activeMedia.kind);
+  const activeKindLower = activeLabel.toLowerCase();
+  const activeSenderLabel = activeItem?.senderLabel ?? senderLabel;
 
   // Save and Share are gated by the same rule: nothing is exportable before a
   // view-once view is spent, and nothing after it unless the archived copy is
   // kept. `hasMedia` is true because of the guard above.
   const exportInput = {
     hasMedia: true,
-    kind: media.kind,
-    viewOnce,
-    viewed: alreadyViewed,
-    opened,
-    revealed,
-    deleted: message.deleted,
+    kind: activeMedia.kind,
+    viewOnce: activeViewOnce,
+    viewed: activeAlreadyViewed,
+    opened: activeOpened,
+    revealed: activeRevealed,
+    deleted: activeMessage.deleted,
     keepViewOnce,
   };
   const saveAllowed = canSave(exportInput);
@@ -600,6 +999,7 @@ function MediaViewBody({
   function openImage() {
     setError(null);
     setViewerRequest(requestForOpen());
+    setActiveKey(ownKey);
     setFullOpen(true);
   }
 
@@ -621,6 +1021,7 @@ function MediaViewBody({
           // The bytes are local and this build has a player: open the same
           // full-screen viewer the photos use, now playing the video.
           setVideoUri(uri);
+          setActiveKey(ownKey);
           setFullOpen(true);
           return;
         }
@@ -678,6 +1079,7 @@ function MediaViewBody({
       // Already downloaded once: reopen the viewer without touching the disk.
       if (videoUri) {
         setError(null);
+        setActiveKey(ownKey);
         setFullOpen(true);
         return;
       }
@@ -688,12 +1090,15 @@ function MediaViewBody({
   }
 
   /** The system-player path is kept reachable from the inline player. */
-  async function openVideoExternally(uri: string) {
+  async function openVideoExternally(
+    targetMedia: NonNullable<BetaMessage["media"]>,
+    uri: string,
+  ) {
     setError(null);
     setVideoHint(null);
     try {
       const target = await playMediaFile(uri, {
-        mimeType: media!.mime_type,
+        mimeType: targetMedia.mime_type,
         dialogTitle: "Play video",
       });
       if (target === "sheet") {
@@ -751,12 +1156,15 @@ function MediaViewBody({
    */
   async function exportPhoto(action: "save" | "share") {
     if (exporting) return;
+    const targetMedia = activeMedia;
+    const reveal = activeRevealArchived;
+    const kind = activeKindLower;
     setExportError(null);
     setNotice(null);
     setExporting({ action, progress: 0 });
     try {
-      const uri = await downloadMedia(media!, {
-        reveal: revealArchived,
+      const uri = await downloadMedia(targetMedia, {
+        reveal,
         onProgress: (fraction) =>
           setExporting((current) =>
             current ? { ...current, progress: fraction } : current,
@@ -764,16 +1172,16 @@ function MediaViewBody({
       });
       if (action === "save") {
         const outcome = await savePhotoFile(uri, {
-          dialogTitle: `Save ${kindLower}`,
-          mimeType: media!.mime_type,
+          dialogTitle: `Save ${kind}`,
+          mimeType: targetMedia.mime_type,
         });
         if (outcome === "gallery") setNotice("Saved to Photos");
         else if (outcome === "opened")
-          setNotice(`The ${kindLower} opened in a new tab — save it from there.`);
+          setNotice(`The ${kind} opened in a new tab — save it from there.`);
       } else {
         await shareFile(uri, {
-          dialogTitle: `Share ${kindLower}`,
-          mimeType: media!.mime_type,
+          dialogTitle: `Share ${kind}`,
+          mimeType: targetMedia.mime_type,
         });
       }
     } catch (cause) {
@@ -781,12 +1189,21 @@ function MediaViewBody({
         cause instanceof Error && cause.message
           ? cause.message
           : action === "save"
-            ? `The ${kindLower} could not be saved.`
-            : `The ${kindLower} could not be shared.`,
+            ? `The ${kind} could not be saved.`
+            : `The ${kind} could not be shared.`,
       );
     } finally {
       setExporting(null);
     }
+  }
+
+  const slideIndices: number[] = [];
+  for (
+    let index = Math.max(0, activeIndex - 1);
+    index <= Math.min(items.length - 1, activeIndex + 1);
+    index += 1
+  ) {
+    slideIndices.push(index);
   }
 
   return (
@@ -1053,83 +1470,72 @@ function MediaViewBody({
               <View style={styles.modal}>
                 <Animated.View style={[styles.viewerContent, viewerContentStyle]}>
                   <Animated.View style={[styles.modalImageWrap, dismissPhotoStyle]}>
-                  {posterIsVideo && videoUri ? (
-                    <FullscreenVideo
-                      id={message.id}
-                      uri={videoUri}
-                      poster={
-                        viewOnce
-                          ? null
-                          : Platform.OS === "web"
-                            ? thumbUri
-                              ? { uri: thumbUri }
-                              : null
-                            : imageSource(media.id, {
-                                thumbnail: true,
-                                reveal: revealArchived,
-                              })
-                      }
-                      label={`${label} from ${senderLabel}`}
-                      active={fullOpen}
-                      chromeVisible={chromeVisible}
-                      onToggleChrome={toggleChrome}
-                      onPlayingChange={setVideoPlaying}
-                      onDismiss={closeViewer}
-                      dismissOffset={dismissY}
-                      dismissProgress={dismissProgress}
-                      controlsBottom={insets.bottom + 72}
-                      onOpenExternal={() => void openVideoExternally(videoUri)}
-                    />
-                  ) : (
-                    <ZoomableImage
-                      source={
-                        Platform.OS === "web"
-                          ? fullUri
-                            ? { uri: fullUri }
-                            : undefined
-                          : imageSource(media.id, viewerRequest)
-                      }
-                      imageSize={
-                        media.width && media.height
-                          ? { width: media.width, height: media.height }
-                          : null
-                      }
-                      resetKey={message.id}
-                      accessibilityLabel={`${label} from ${senderLabel}`}
-                      accessibilityHint={
-                        device.pinchZoom
-                          ? "Pinch or double-tap to zoom. Drag with one finger while zoomed. Tap to show the buttons."
-                          : "Double-tap to zoom. Drag with one finger while zoomed. Tap to show the buttons."
-                      }
-                      // Bound the decode: the viewer fills the screen, so decoding
-                      // the camera's full resolution is wasted memory, and zoom
-                      // scales the already-decoded bitmap rather than re-decoding.
-                      allowDownscaling
-                      pinchEnabled={viewerPinchEnabled(
-                        posterIsVideo,
-                        device.pinchZoom,
-                      )}
-                      // An opened view-once image is never persisted to disk.
-                      cachePolicy={viewOnce ? "memory" : "memory-disk"}
-                      pointers={pointers}
-                      onPinchEnd={handlePinchEnd}
-                      onLoad={() => recordView()}
-                      onError={() =>
-                        setError(
-                          viewOnce
-                            ? "This view-once media could not be opened. It may have already been viewed."
-                            : "The media could not be loaded.",
-                        )
-                      }
-                      onTap={toggleChrome}
-                      onZoomedTap={toggleChrome}
-                      onZoomChange={(next) => setChrome(!next)}
-                      onDismiss={closeViewer}
-                      dismissOffset={dismissY}
-                      dismissProgress={dismissProgress}
-                    />
-                  )}
-                </Animated.View>
+                    <Animated.View style={[styles.viewerStrip, viewerStripStyle]}>
+                      {slideIndices.map((index) => {
+                        const slide = items[index];
+                        if (!slide) return null;
+                        const isCurrent = index === activeIndex;
+                        const offset = index - activeIndex;
+                        return (
+                          <View
+                            key={slide.key}
+                            style={[
+                              styles.viewerSlide,
+                              {
+                                left: offset * screenWidth,
+                                width: screenWidth,
+                              },
+                            ]}
+                          >
+                            <ViewerMediaSurface
+                              item={slide}
+                              isOriginal={slide.key === ownKey}
+                              isCurrent={isCurrent}
+                              active={fullOpen && isCurrent}
+                              opened={slide.key === ownKey ? opened : false}
+                              initialRequest={
+                                slide.key === ownKey ? viewerRequest : null
+                              }
+                              initialVideoUri={
+                                slide.key === ownKey ? videoUri : null
+                              }
+                              initialPosterUri={
+                                slide.key === ownKey && Platform.OS === "web"
+                                  ? thumbUri
+                                  : null
+                              }
+                              chromeVisible={chromeVisible}
+                              pinchZoomPref={device.pinchZoom}
+                              controlsBottom={insets.bottom + 72}
+                              dismissY={dismissY}
+                              dismissProgress={dismissProgress}
+                              pointers={pointers}
+                              swipeX={swipeX}
+                              swipeEnabled={
+                                items.length > 1 && !exporting
+                              }
+                              swipeHasPrevious={activeIndex > 0}
+                              swipeHasNext={activeIndex < items.length - 1}
+                              onSwipe={handleSwipe}
+                              onToggleChrome={toggleChrome}
+                              onPlayingChange={
+                                isCurrent ? setVideoPlaying : undefined
+                              }
+                              onDismiss={closeViewer}
+                              onPinchEnd={handlePinchEnd}
+                              onZoomChange={(next) => setChrome(!next)}
+                              onPhotoLoad={
+                                slide.key === ownKey ? recordView : undefined
+                              }
+                              onOpenExternal={(target, uri) =>
+                                void openVideoExternally(target, uri)
+                              }
+                            />
+                          </View>
+                        );
+                      })}
+                    </Animated.View>
+                  </Animated.View>
 
                 <Animated.View
                   style={[styles.modalBar, chromeFadeStyle]}
@@ -1141,15 +1547,16 @@ function MediaViewBody({
                 >
                   <View style={styles.modalTitle}>
                     <AppText variant="body" color={colors.text}>
-                      {label}
+                      {activeLabel}
                     </AppText>
                     <AppText variant="micro" numberOfLines={1}>
-                      {senderLabel} · {formatFullTimestamp(message.timestamp)}
+                      {activeSenderLabel} ·{" "}
+                      {formatFullTimestamp(activeMessage.timestamp)}
                     </AppText>
                   </View>
                   <IconButton
                     icon="close"
-                    label={`Close ${kindLower}`}
+                    label={`Close ${activeKindLower}`}
                     color={colors.text}
                     onPress={closeViewer}
                   />
@@ -1177,14 +1584,14 @@ function MediaViewBody({
                     <View style={styles.exportProgress}>
                       <AppText variant="micro" color={colors.text}>
                         {exporting.action === "save" ? "Saving" : "Preparing"}{" "}
-                        {kindLower} ·{" "}
+                        {activeKindLower} ·{" "}
                         {Math.round(exporting.progress * 100)}%
                       </AppText>
                       <ProgressBar
                         value={exporting.progress}
                         height={3}
                         live={exporting.progress === 0}
-                        label={`Downloading the ${kindLower}`}
+                        label={`Downloading the ${activeKindLower}`}
                       />
                     </View>
                   ) : null}
@@ -1199,9 +1606,9 @@ function MediaViewBody({
                     {saveAllowed ? (
                       <PhotoAction
                         icon="download"
-                        label={`Save ${kindLower}`}
+                        label={`Save ${activeKindLower}`}
                         text="Save"
-                        hint={`Saves the ${kindLower} to your gallery, or opens the system save sheet when this build has no gallery access.`}
+                        hint={`Saves the ${activeKindLower} to your gallery, or opens the system save sheet when this build has no gallery access.`}
                         busy={exporting?.action === "save"}
                         disabled={Boolean(exporting)}
                         onPress={() => void exportPhoto("save")}
@@ -1210,7 +1617,7 @@ function MediaViewBody({
                     {shareAllowed ? (
                       <PhotoAction
                         icon="share"
-                        label={`Share ${kindLower}`}
+                        label={`Share ${activeKindLower}`}
                         text="Share"
                         hint="Opens the system share sheet"
                         busy={exporting?.action === "share"}
@@ -1220,12 +1627,12 @@ function MediaViewBody({
                     ) : null}
                     <View style={styles.actionMeta}>
                       <AppText variant="micro" numberOfLines={1}>
-                        {formatBytes(media.size_bytes)}
-                        {media.width && media.height
-                          ? ` · ${media.width} × ${media.height}`
+                        {formatBytes(activeMedia.size_bytes)}
+                        {activeMedia.width && activeMedia.height
+                          ? ` · ${activeMedia.width} × ${activeMedia.height}`
                           : ""}
                       </AppText>
-                      {posterIsVideo ? (
+                      {activePosterIsVideo ? (
                         <AppText variant="micro" numberOfLines={1}>
                           Tap the video for controls
                         </AppText>
@@ -1421,8 +1828,42 @@ const styles = StyleSheet.create({
   modalTitle: { flex: 1, gap: 2 },
   modalImageWrap: {
     flex: 1,
+    alignItems: "stretch",
+    justifyContent: "center",
+  },
+  viewerStrip: {
+    flex: 1,
+    alignSelf: "stretch",
+  },
+  viewerSlide: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+  },
+  viewerSurface: {
+    flex: 1,
+    alignSelf: "stretch",
+  },
+  viewerPoster: {
+    width: "100%",
+    height: "100%",
+  },
+  viewerLoading: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     alignItems: "center",
     justifyContent: "center",
+    gap: 8,
+  },
+  viewerError: {
+    position: "absolute",
+    left: 24,
+    right: 24,
+    bottom: 120,
+    alignItems: "center",
   },
   actionBar: {
     position: "absolute",
