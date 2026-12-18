@@ -282,6 +282,9 @@ export const Composer = memo(function Composer({
   );
   /** Local keys for staged uploads; the server id is not known until they land. */
   const uploadSeq = useRef(0);
+  /** True while a send batch is on the wire, so the round button cannot double-fire. */
+  const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
 
   // expo-audio records to the platform default container (m4a on Android and
   // iOS). The server accepts audio/mp4 for exactly this path.
@@ -342,6 +345,7 @@ export const Composer = memo(function Composer({
     !recording &&
     (text.trim().length > 0 || stagedReady.length > 0) &&
     !editing?.deleted;
+  const sendDisabled = !canSend || sending;
   const canPhoto = supports(capabilities, "media");
   const canFile = supports(capabilities, "attachments");
   const canVoice = supports(capabilities, "voice") && voiceNotesAllowed;
@@ -846,7 +850,7 @@ export const Composer = memo(function Composer({
   }
 
   async function submit() {
-    if (!canSend) return;
+    if (!canSend || sendingRef.current) return;
     /*
      * Keeping the draft is the point: nothing is cleared and nothing is queued
      * for later. A queued send would need conflict handling (the message may
@@ -882,9 +886,16 @@ export const Composer = memo(function Composer({
     ) {
       onCancelReply();
     }
-    for (const body of bodies) {
-      // Await each send so a batch keeps the order it was picked in.
-      await onSend(body);
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      for (const body of bodies) {
+        // Await each send so a batch keeps the order it was picked in.
+        await onSend(body);
+      }
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
     }
   }
 
@@ -1356,23 +1367,23 @@ export const Composer = memo(function Composer({
           >
             <PressableScale
               onPress={submit}
-              disabled={!canSend}
+              disabled={sendDisabled}
               accessibilityRole="button"
               accessibilityLabel={
                 editing ? t("composer.saveEdit") : t("composer.sendMessage")
               }
-              accessibilityState={{ disabled: !canSend }}
+              accessibilityState={{ disabled: sendDisabled, busy: sending }}
               hitSlop={4}
-              pressedScale={0.88}
+              pressedScale={0.9}
               style={[
                 styles.action,
-                canSend ? styles.actionLive : styles.actionIdle,
+                !sendDisabled ? styles.actionLive : styles.actionIdle,
               ]}
             >
               <Icon
                 name={editing ? "check" : "arrowUp"}
                 size={19}
-                color={canSend ? sendInk : colors.muted}
+                color={!sendDisabled ? sendInk : colors.muted}
               />
             </PressableScale>
           </Animated.View>

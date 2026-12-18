@@ -109,6 +109,12 @@ import {
   queryKeys,
   useCachedData,
 } from "@/lib/query";
+import {
+  createEntranceState,
+  MESSAGE_ENTRANCE_CLEAR_MS,
+  planMessageEntrance,
+  type MessageEntranceState,
+} from "@/lib/message-entrance";
 import { setActiveChatForNotifications } from "@/lib/push";
 import { useAccounts, useSources } from "@/lib/use-beta";
 import { useOffline } from "@/lib/use-offline";
@@ -277,6 +283,18 @@ const VIDEO_VIEWABILITY_CONFIG = { itemVisiblePercentThreshold: 25 };
 
 /** Shared empty member list: `?? []` would hand the composer a new array each render. */
 const NO_PARTICIPANTS: ChatParticipant[] = [];
+
+/** Shared empty entrance plan: never allocate a fresh Set for a quiet render. */
+const EMPTY_ENTRANCE_IDS: ReadonlySet<string> = new Set();
+
+interface EntrancePlanState {
+  chatId: string;
+  state: MessageEntranceState;
+  /** The exact mergedMessages snapshot this plan was computed from. */
+  source: BetaMessage[] | null;
+  ids: ReadonlySet<string>;
+  revision: number;
+}
 
 export default function ConversationScreen() {
   const { id, message: jumpId } = useLocalSearchParams<{
@@ -683,6 +701,65 @@ export default function ConversationScreen() {
     );
   }, [mergedMessages, search]);
   const replies = useMemo(() => messageMap(mergedMessages), [mergedMessages]);
+  /**
+   * Which genuinely new message ids should play the bubble entrance. The plan
+   * lives at list level so FlashList recycling and scroll mounts never replay
+   * it; the ids are cleared once the short entrance has finished.
+   */
+  const [entrance, setEntrance] = useState<EntrancePlanState>(() => {
+    const plan = planMessageEntrance(
+      createEntranceState(),
+      mergedMessages,
+      Date.now(),
+    );
+    return {
+      chatId,
+      state: plan.state,
+      source: mergedMessages,
+      ids: EMPTY_ENTRANCE_IDS,
+      revision: 0,
+    };
+  });
+  if (entrance.chatId !== chatId) {
+    const plan = planMessageEntrance(
+      createEntranceState(),
+      mergedMessages,
+      Date.now(),
+    );
+    setEntrance({
+      chatId,
+      state: plan.state,
+      source: mergedMessages,
+      ids: EMPTY_ENTRANCE_IDS,
+      revision: entrance.revision + 1,
+    });
+  } else if (entrance.source !== mergedMessages) {
+    const plan = planMessageEntrance(
+      entrance.state,
+      mergedMessages,
+      Date.now(),
+    );
+    setEntrance({
+      chatId,
+      state: plan.state,
+      source: mergedMessages,
+      ids: plan.animate,
+      revision: entrance.revision + 1,
+    });
+  }
+  const entranceIds = entrance.ids;
+  const entranceRevision = entrance.revision;
+  useEffect(() => {
+    if (entranceIds.size === 0) return;
+    const handle = setTimeout(() => {
+      setEntrance((current) =>
+        current.ids.size === 0
+          ? current
+          : { ...current, ids: EMPTY_ENTRANCE_IDS },
+      );
+    }, MESSAGE_ENTRANCE_CLEAR_MS);
+    return () => clearTimeout(handle);
+  }, [entranceIds, entranceRevision]);
   // Beeper semantics: compute once per thread from the full loaded log, not
   // from the rendered window, so the line never jumps while scrolling.
   const latestSeenById = useMemo(
@@ -1669,6 +1746,7 @@ export default function ConversationScreen() {
           participantPhones={participantPhoneLabels}
           highlighted={highlightId === item.message.id}
           quoteHighlighted={quoteFlashId === item.message.id}
+          animateEntrance={entranceIds.has(item.message.id)}
           showSeenBy={item.message.id === latestSeenById}
           onQuotePress={onQuotePress}
           replyMessage={
@@ -1708,6 +1786,7 @@ export default function ConversationScreen() {
       chatTitle,
       closePoll,
       directChat,
+      entranceIds,
       highlightId,
       latestSeenById,
       markViewed,
