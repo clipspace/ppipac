@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -1458,24 +1459,59 @@ private fun RowTokens(message: Message, seenBy: String? = null, onOpen: (() -> U
         else -> null
     }
     val tint = if (message.status == "read") Ppipac.accent else Ppipac.muted
-    val ticks: @Composable () -> Unit = {
-        if (icon == null) {
-            Box(Modifier.size(8.dp).background(Ppipac.mutedStrong.copy(alpha = 0.6f), RoundedCornerShape(50)))
-        } else if (icon == Tick.Double) {
-            // material-icons-core has no DoneAll; two ticks read the same.
-            Row {
-                Icon(Icons.Filled.Done, contentDescription = null, tint = tint, modifier = Modifier.size(11.dp))
-                Icon(
-                    Icons.Filled.Done,
-                    contentDescription = null,
-                    tint = tint,
-                    modifier = Modifier
-                        .size(11.dp)
-                        .offset(x = (-2).dp),
-                )
-            }
+    // `StatusTick` in message-row.tsx: a status change on the same message
+    // fades and scales the glyph in; mounting or a new id lands at rest.
+    val progress = remember { Animatable(1f) }
+    var previousId by remember { mutableStateOf(message.id) }
+    var previousStatus by remember { mutableStateOf(message.status) }
+    LaunchedEffect(message.id, message.status) {
+        val animate = tickTransitionAnimates(
+            previousId = previousId,
+            previousStatus = previousStatus,
+            messageId = message.id,
+            status = message.status,
+        )
+        previousId = message.id
+        previousStatus = message.status
+        if (animate) {
+            progress.snapTo(0f)
+            progress.animateTo(
+                1f,
+                tween(
+                    TICK_TRANSITION_MS,
+                    easing = CubicBezierEasing(0.215f, 0.61f, 0.355f, 1f),
+                ),
+            )
         } else {
-            Icon(Icons.Filled.Done, contentDescription = null, tint = tint, modifier = Modifier.size(12.dp))
+            progress.snapTo(1f)
+        }
+    }
+    val ticks: @Composable () -> Unit = {
+        Box(
+            Modifier.graphicsLayer {
+                alpha = tickOpacity(progress.value)
+                scaleX = tickScale(progress.value)
+                scaleY = tickScale(progress.value)
+            },
+        ) {
+            if (icon == null) {
+                Box(Modifier.size(8.dp).background(Ppipac.mutedStrong.copy(alpha = 0.6f), RoundedCornerShape(50)))
+            } else if (icon == Tick.Double) {
+                // material-icons-core has no DoneAll; two ticks read the same.
+                Row {
+                    Icon(Icons.Filled.Done, contentDescription = null, tint = tint, modifier = Modifier.size(11.dp))
+                    Icon(
+                        Icons.Filled.Done,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier
+                            .size(11.dp)
+                            .offset(x = (-2).dp),
+                    )
+                }
+            } else {
+                Icon(Icons.Filled.Done, contentDescription = null, tint = tint, modifier = Modifier.size(12.dp))
+            }
         }
     }
     if (onOpen != null) {
