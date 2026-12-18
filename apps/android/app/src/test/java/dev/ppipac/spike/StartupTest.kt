@@ -2,12 +2,14 @@ package dev.ppipac.spike
 
 import dev.ppipac.spike.ui.AuthStatus
 import dev.ppipac.spike.ui.BOOT_DEADLINE_MS
+import dev.ppipac.spike.ui.BOOT_FALLBACK_TEXT
 import dev.ppipac.spike.ui.BootSignals
 import dev.ppipac.spike.ui.RESTORE_DEADLINE_MS
 import dev.ppipac.spike.ui.SettleResult
 import dev.ppipac.spike.ui.advanceEpoch
 import dev.ppipac.spike.ui.epochIsCurrent
 import dev.ppipac.spike.ui.resolveBoot
+import dev.ppipac.spike.ui.resolveBootSurface
 import dev.ppipac.spike.ui.settleWithin
 import dev.ppipac.spike.ui.shouldRetryRestoreOnActive
 import kotlinx.coroutines.CompletableDeferred
@@ -52,6 +54,18 @@ class StartupTest {
     @Test
     fun `the deadline renders even when nothing settled`() {
         assertTrue(resolveBoot(signals(timedOut = true)).ready)
+    }
+
+    @Test
+    fun `boot surface paints the fallback copy until ready`() {
+        assertEquals("Opening the workspace…", BOOT_FALLBACK_TEXT)
+        val pending = resolveBootSurface(signals())
+        assertFalse(pending.ready)
+        assertEquals(BOOT_FALLBACK_TEXT, pending.fallback)
+
+        val ready = resolveBootSurface(signals(cacheReady = true, fontsLoaded = true))
+        assertTrue(ready.ready)
+        assertEquals(null, ready.fallback)
     }
 
     @Test

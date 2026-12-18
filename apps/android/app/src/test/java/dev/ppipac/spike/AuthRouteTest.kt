@@ -4,8 +4,11 @@ import dev.ppipac.spike.ui.AuthDecision
 import dev.ppipac.spike.ui.AuthStatus
 import dev.ppipac.spike.ui.AuthSurface
 import dev.ppipac.spike.ui.decideAuthRoute
+import dev.ppipac.spike.ui.redirectAlreadyAt
 import dev.ppipac.spike.ui.redirectMessage
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** The route table and its redirect copy from `apps/mobile/lib/auth-route.ts`. */
@@ -92,5 +95,27 @@ class AuthRouteTest {
         assertEquals("Choosing a server…", redirectMessage("/setup"))
         assertEquals("Opening the workspace…", redirectMessage("/(app)"))
         assertEquals("Opening the workspace…", redirectMessage("/"))
+    }
+
+    @Test
+    fun `redirectAlreadyAt ignores route groups, query and hash`() {
+        assertTrue(redirectAlreadyAt("/(auth)/login", "/(auth)/login"))
+        assertTrue(redirectAlreadyAt("/login", "/(auth)/login"))
+        assertTrue(redirectAlreadyAt("/(auth)/login?next=1#top", "/(auth)/login"))
+        assertTrue(redirectAlreadyAt("/(app)/settings", "/settings"))
+    }
+
+    @Test
+    fun `redirectAlreadyAt rejects a different destination or an empty path`() {
+        assertFalse(redirectAlreadyAt("", "/(auth)/login"))
+        assertFalse(redirectAlreadyAt("/login", "/(auth)/unlock"))
+        assertFalse(redirectAlreadyAt("/(auth)/unlock", "/(auth)/login"))
+    }
+
+    @Test
+    fun `a root target is never already reached`() {
+        assertFalse(redirectAlreadyAt("/", "/"))
+        assertFalse(redirectAlreadyAt("/(app)", "/"))
+        assertFalse(redirectAlreadyAt("/", "/(app)"))
     }
 }

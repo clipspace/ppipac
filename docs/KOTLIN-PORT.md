@@ -17,8 +17,8 @@ it, one slice at a time.
 ## Sync state
 
 ```yaml
-last_synced_beta: a2eff48af08dc0e9740f7ad5affa391ab78a3408
-synced_at: 2026-12-17T19:13:08+01:00
+last_synced_beta: 603edcbfe514b9d20e6c223d197ea8f7fe7b01ce
+synced_at: 2026-12-18T01:10:05+01:00
 branch_synced: origin/beta
 ```
 
@@ -30,11 +30,11 @@ git -C /home/jachym/ai_slop/ppipac-kotlin rev-parse origin/beta
 ```
 
 At the time of writing `origin/beta` was
-`a2eff48af08dc0e9740f7ad5affa391ab78a3408` — *fix(discord): drop the account
-token field from the sign-in form*. The 0.6.20 batch before it added the YORD
-look, tab/dock swipe navigation, stabilized pinch and tab gestures, Beeper-style
-notification cards, a working gallery share intake, and an Instagram passkey
-block plus login-sheet back/fullscreen controls. The scheduled worker merges
+`603edcbfe514b9d20e6c223d197ea8f7fe7b01ce` — *fix(mobile): smooth tab swipe —
+finger-tracking page, 250ms settle before navigate* (0.6.21). The batch also
+restored the WhatsApp poll audience toggle with public votes as the default,
+inlined the zoom/dock worklet constants, and fixed Discord captcha continuation
+and Instagram's IGT:2 browser-session import. The scheduled worker merges
 `origin/beta` into `kotlin` at the start of each run (see below), so the RN spec
 is readable in this worktree.
 
@@ -59,7 +59,7 @@ marking, unread badges), the realtime socket, and vault unlock.
 
 | # | Screen | Status | Evidence / notes |
 | --- | --- | --- | --- |
-| 1 | Connect / login | `stale` · 873294a | `ConnectScreen.kt`, `Api.login()`; `GET /health`, `POST /auth/login`. Flipped by beta cc1442f/e356fe9: new `lib/sign-in.ts` carries the sign-in step labels/progress and the vault/server failure copy with a Details line, `lib/auth.tsx` attaches the login token before `POST /auth/unlock` (a fresh sign-in used to call it unauthorized) and keeps a server-unlock failure on a locked session, and `login.tsx` draws the step label with a thin 3 dp progress bar plus an expandable Details. The port already sets the token in `Api.login()` before `api.unlock()`, so the authorization bug never existed here; the step progress, the Details line and the new vault/server error mapping are the re-sync. Re-synced in this commit: `SignIn.kt` carries `lib/sign-in.ts` (the three step labels and their 0..1 progress, the vault/server failure copy, the `Details` line with a UTC stamp, RN's 401/409 login mapping), `ConnectScreen.kt` draws the step label and a 3 dp progress rule below the busy button and folds a new failure's Details closed, and the port's `wrong_secret` is the password equivalent of RN's `wrong_pin`. The token was already attached before `api.unlock()`, so the authorization fix had nothing to port. Beta 45bb72d rewrites session restore: `lib/startup.ts` gives the restore a deadline (a slow vault read no longer holds the launch forever), `lib/auth-route.ts` is one route-decision table shared by the entry, auth and workspace layouts, and `auth.tsx` stops re-restoring on every foreground and retries a failed restore. The port keeps no session on disk yet, so only the route/error copy is re-syncable. Beta 04b9787 adds `lib/auth-route.ts` boot states and an `error-boundary.tsx` so the app never sits on an empty green window; the route/error copy is still the re-syncable part. Re-synced in this commit: `AuthRoute.kt` carries `auth-route.ts` (the six statuses, the three surfaces, the decision table and the redirect copy) and `Startup.kt` carries `startup.ts` (the 4 s boot and 10 s restore deadlines, `resolveBoot`, a non-cancelling `settleWithin` over a `Job`, the epoch guard and the resume-retry rule), both unit-tested. The port keeps no session on disk, so there is no restore to time out and no locked/restore-failed surface to route yet; Compose has no error-boundary equivalent, so the boundary copy is not drawn. Flipped to `stale` by beta e74ee04: `lib/auth.tsx`'s `signIn` now decides whether the locally verified vault key survives a failed `POST /auth/unlock` (`decideUnlockKey`: network failure keeps the DEK and the session unlocked with a pending server check that `confirmPendingServerUnlock` retries on reconnect; any server answer zeroizes it and reports the server failure), `api.unlock` is wrapped in `guarded`, and the unlock 401 is suppressed from the global sign-out. The port has no stored session or locked screen, so the pending-check/lock half is re-synced with row 2; the sign-in failure copy itself is unchanged. Beta 80ac3e4 adds `redirectAlreadyAt` to `lib/auth-route.ts` (route-group-aware destination check) and `resolveBootSurface`/`BOOT_FALLBACK_TEXT` to `lib/startup.ts`, so the root window paints "Opening the workspace…" instead of null while boot is pending; row 1 stays `stale`. |
+| 1 | Connect / login | `ported` · 873294a, this commit | `ConnectScreen.kt`, `Api.login()`; `GET /health`, `POST /auth/login`. Flipped by beta cc1442f/e356fe9: new `lib/sign-in.ts` carries the sign-in step labels/progress and the vault/server failure copy with a Details line, `lib/auth.tsx` attaches the login token before `POST /auth/unlock` (a fresh sign-in used to call it unauthorized) and keeps a server-unlock failure on a locked session, and `login.tsx` draws the step label with a thin 3 dp progress bar plus an expandable Details. The port already sets the token in `Api.login()` before `api.unlock()`, so the authorization bug never existed here; the step progress, the Details line and the new vault/server error mapping are the re-sync. Re-synced in this commit: `SignIn.kt` carries `lib/sign-in.ts` (the three step labels and their 0..1 progress, the vault/server failure copy, the `Details` line with a UTC stamp, RN's 401/409 login mapping), `ConnectScreen.kt` draws the step label and a 3 dp progress rule below the busy button and folds a new failure's Details closed, and the port's `wrong_secret` is the password equivalent of RN's `wrong_pin`. The token was already attached before `api.unlock()`, so the authorization fix had nothing to port. Beta 45bb72d rewrites session restore: `lib/startup.ts` gives the restore a deadline (a slow vault read no longer holds the launch forever), `lib/auth-route.ts` is one route-decision table shared by the entry, auth and workspace layouts, and `auth.tsx` stops re-restoring on every foreground and retries a failed restore. The port keeps no session on disk yet, so only the route/error copy is re-syncable. Beta 04b9787 adds `lib/auth-route.ts` boot states and an `error-boundary.tsx` so the app never sits on an empty green window; the route/error copy is still the re-syncable part. Re-synced in this commit: `AuthRoute.kt` carries `auth-route.ts` (the six statuses, the three surfaces, the decision table and the redirect copy) and `Startup.kt` carries `startup.ts` (the 4 s boot and 10 s restore deadlines, `resolveBoot`, a non-cancelling `settleWithin` over a `Job`, the epoch guard and the resume-retry rule), both unit-tested. The port keeps no session on disk, so there is no restore to time out and no locked/restore-failed surface to route yet; Compose has no error-boundary equivalent, so the boundary copy is not drawn. Flipped to `stale` by beta e74ee04: `lib/auth.tsx`'s `signIn` now decides whether the locally verified vault key survives a failed `POST /auth/unlock` (`decideUnlockKey`: network failure keeps the DEK and the session unlocked with a pending server check that `confirmPendingServerUnlock` retries on reconnect; any server answer zeroizes it and reports the server failure), `api.unlock` is wrapped in `guarded`, and the unlock 401 is suppressed from the global sign-out. The port has no stored session or locked screen, so the pending-check/lock half is re-synced with row 2; the sign-in failure copy itself is unchanged. Beta 80ac3e4 adds `redirectAlreadyAt` to `lib/auth-route.ts` (route-group-aware destination check) and `resolveBootSurface`/`BOOT_FALLBACK_TEXT` to `lib/startup.ts`, so the root window paints "Opening the workspace…" instead of null while boot is pending. Re-synced in this commit and `ported` again: `AuthRoute.kt` carries `redirectAlreadyAt` (route groups, query and hash stripped; the shared `/` target never counts as already there) and `Startup.kt` carries `BOOT_FALLBACK_TEXT` and `resolveBootSurface`, both unit-tested. The port keeps no session on disk and draws no Compose boot fallback surface; the biometric prompt timeout and `resultWithin`/`quick-unlock.ts` changes stay with row 44. |
 | 2 | Unlock (vault) | `ported` · 873294a, this commit | `VaultCrypto.kt`, `POST /auth/unlock`; Argon2id → XChaCha20-Poly1305, tested against client-core vectors. Beta cc1442f moves the unlock-failure message and its Details into `lib/sign-in.ts` (row 1's re-sync) and keeps a failed server unlock on a locked session; the KDF, the endpoint and the vault payload are unchanged, and the port has no stored session to keep, so this row stays `ported`. Flipped to `stale` by beta e74ee04 and re-synced in this commit: `Offline.kt` carries `decideUnlockKey` (`Unlock`/`Keep`/`Zeroize`, from `lib/offline.ts`), the password sign-in path keeps the locally verified DEK when `/auth/unlock` is unreachable (`serverCheckPending` on `UiState`, the DEK zeroized on success, on a server rejection, on sign-out and on `vault.locked`) and continues into the app, `confirmPendingServerUnlock` retries the unlock on the next contact and locks (clears session and message bodies, returns to Connect) if the server then rejects the key, and a non-network unlock failure still zeroizes the key and shows the server failure. The unlock 401 is already not routed to a global sign-out in the port. The port has no stored session, separate unlock screen, PIN/quick-unlock mode or device key, so `unlock.tsx`'s offline-disabled button/auto-bio guard and the quick-PIN/quick-device `decideUnlockKey` callers are not drawn; those remain with row 44 (auto-lock / quick unlock). `api.unlock` already reports outcomes through `request()` as `guarded` does. Beta 80ac3e4 touches the quick-unlock/biometric path (`isCancel` recognizes Android `ERROR_CANCELED` code 5, `resultWithin` bounds the biometric prompt with `BIO_PROMPT_TIMEOUT_MS` = 20 s, `unlock.tsx` starts in quick mode without auto-prompting); the port has no quick-unlock/PIN/biometric path, so the vault KDF and server unlock are unchanged and this row stays `ported`. |
 | 3 | Register | `not started` | `app/(auth)/register.tsx`; server `/auth/register` flow not wired. |
 | 4 | Inbox | `stale` · 873294a, 351a4df, this commit | `InboxScreen.kt`, `GET /bootstrap`; chat rows, unread badges, muted chip. Filters/accounts/search are separate rows. Re-synced to beta ab1dc9d: `previewOf()` is `messageSnippet()` (deleted copy, system rows, the WhatsApp placeholder as "Message hasn't arrived", `Poll: …`, `View-once …`, `Photo: caption`, `Message` fallback), `chatPreview()` prefers the message snippet over the server's stored preview and rejects an old reaction-only preview, and `Mentions.kt` carries the preview half of `lib/mentions.ts` (persisted `mentions` resolve to names, a multi-word `@Jakub Sixta` stays one run, an unknown numeric token is shortened). The `chat-row.tsx` group sender prefix is `row.senderPrefix`-gated, which is `false` in ppipac dark. Flipped by beta 44f99eb: the new `lib/chat-preview.ts` adds a preview glyph (image/video/audio/document/sticker/poll) and a sent/read receipt before the preview, `chat-row.tsx` moved the unread badge (placement variants, 6 dp radius, `raised` fill) and dropped the WhatsApp source glyph, and the row pitch is 72 dp. Beta 4d0da30 gates the row entrance on `row.entrance` (on in ppipac), adds a WhatsApp-only "You:" prefix and FAB/chrome overrides, and routes the source tag through `showsSourceBadge`. Re-synced to beta 1ba8ffd: the frame is `rowFrame` (72 dp row, 48 dp avatar, 16 dp inset, 12 dp padding, 16/13.5/11 sp), the preview draws `previewSemantics` (glyph then receipt in the non-WhatsApp order), the entrance is the shared 260 ms stagger (index capped at 8, 10 dp rise), the divider is inset 71 dp on the left only, the time is `formatRelativeTime`, and the avatar is `initials` on `colorForKey(chatId)`. Still with other rows: drafts (18), pin/star/snooze marks (28), the source tag (43), profile photos (38), the WhatsApp-only chrome and "You:" prefix (34). Beta c139c30 gates the source tag with `showsSourceTag` and gives WhatsApp its brand mark on a green pill; that tag belongs to row 43, so this row stays `ported`. Beta cc1442f takes the avatar shape from the appearance extras (circle by default, so ppipac's drawn result is unchanged); the shape setting is row 34 and the viewer radius is row 46. Beta 5f11826 adds mark-all-read from the inbox header (`lib/mark-all-read.ts`), sender-coloured names (`lib/sender-color.ts`), the in-app notice (row 55) and a forward-only receipt patch for the row's preview (`applyReceiptToChats` in `lib/message-cache.ts`) so the inbox tick no longer waits for a refetch. Beta e0cc470 removes the mute bell from the chat row (a muted chat keeps only its "Muted" accessibility label); re-synced in this commit: `InboxScreen.kt` no longer draws a bell beside the title, and the `MutedBell` composable is gone. Beta 2d28ffc/2af68a8/56b4174 add the bottom dock (`app-dock.tsx`, `lib/app-dock.ts`) to the inbox layout, beta a3bdb7e gives clip pal its own avatar there, beta 5f11826 adds "Mark all as read" to the compose menu (row 26) and sender-coloured group names (row 5), and beta fdab978 makes a tapped quote jump to its message (row 23). The dock is its own row (56); this row's open items are unchanged. Beta 3c378f8 makes a muted chat reveal nothing missed: `chat-row.tsx` draws the quiet "Muted" preview, drops the unread badge/styling, sender prefix and preview semantics, and `index.tsx` leaves muted chats out of the unread total and unread filter and blanks their search haystack. The quiet preview, dropped marks and unread gate were shipped with row 31; the inbox total/filter/search half and sender prefix stay here. Beta 9fe2edc's `applyMessageToChats` replay guard is row 17. |
@@ -240,6 +240,7 @@ got (or `—`). Build result is `unit+apk green` / `failed: <task>`.
 
 | Date | Beta sha | Slice | Commit | Build | Blocker |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-18 | 603edcb | intake: 603edcb mapped (6 client commits; notes on Instagram IGT:2 import, Discord captcha, poll audience toggle, worklet constants, tab swipe; no new stale flip); login: redirectAlreadyAt + boot fallback surface (row 1) | this commit | unit+apk green | — |
 | 2026-12-17 | a2eff48 | intake: a2eff48 mapped (10 client commits; new row 58 tab swipe; notes on YORD, unlock/biometric, notifications, share, Instagram/Discord; no new stale flip); unread badges: muted rows hide badge/marks and read quiet Muted (row 31) | this commit | unit+apk green | — |
 | 2026-12-17 | aa5383f | intake: aa5383f mapped (10 client commits; rows 16/17/31 flip stale; notes on dock, muted, OTA, Wi-Fi updates, Instagram login); cache: muted chats reveal nothing + replay guard (row 17) | this commit | unit+apk green | — |
 | 2026-12-17 | 6fe8e20 | intake: 6fe8e20 mapped (6 commits; rows 9/19/45/48 notes, no stale flip); chat: sender-name colours (row 5, partial) | this commit | unit+apk green | — |
@@ -270,6 +271,67 @@ got (or `—`). Build result is `unit+apk green` / `failed: <task>`.
 | 2026-12-14 | 5186234 | chat: follow rules re-synced (row 5) | 62eada8 | unit+apk green | — |
 | 2026-12-14 | 5186234 | intake only: 651bc87, 5186234 mapped | — | — | — |
 | — | — | — | — | — | — |
+
+### 2026-12-18 (fifteenth run) — intake, then row 1
+
+`origin/beta` moved from `a2eff48af08dc0e9740f7ad5affa391ab78a3408` to
+`603edcbfe514b9d20e6c223d197ea8f7fe7b01ce` (*fix(mobile): smooth tab swipe —
+finger-tracking page, 250ms settle before navigate*), 6 client commits, merged
+into `kotlin` with no conflicts. Intake:
+
+- 14c9b45 (*fix(instagram): import the browser session with the IGT:2
+  authorization token*): `lib/beta.ts` copy for the in-app-browser sign-in and
+  Instagram's session import, `services/bridge-meta` accepts the IGT:2 token.
+  Row 9 note; no contract file changed.
+- e6cb5da (*fix(discord): a solved captcha continues the sign-in and failures
+  are shown*): `lib/captcha.ts` adds `CAPTCHA_REJECTED_MESSAGE`,
+  `CAPTCHA_CHALLENGE_MESSAGE`, `CAPTCHA_INVALID_MESSAGE`,
+  `captchaSubmitFeedback` and `captchaPendingGone`; `accounts.tsx` keeps the
+  captcha sheet open until the server answers, shows the rejection and offers
+  "Sign in again" when the bridge dropped the challenge; `captcha-sheet.tsx`
+  takes `busy`; the server keeps a rejected captcha answerable with a fresh
+  challenge. Row 9 note; no contract file changed.
+- 960c9e3 (*release(mobile): 0.6.21*, versionCode 50): release chore.
+- 13cfb5a (*fix(mobile): inline zoom/dock constants into worklets*):
+  `lib/zoom.ts`, `lib/swipe.ts` and `lib/tab-swipe.ts` replace module constants
+  in worklet parameter defaults with literals (an RN UI-runtime crash fix;
+  the exported values are unchanged). Rows 46, 47 and 58 notes; nothing to port
+  in Kotlin, which has no worklet runtime.
+- dd5d4ae (*fix(polls): default WhatsApp polls to public votes, restore audience
+  toggle*): `lib/poll-composer.ts` makes the audience choice visible for every
+  source, adds `showExpiryOptions` (hidden only for native WhatsApp) and
+  `defaultAnonymous = false`; `poll-composer.tsx` restores the Public/Anonymous
+  chips and hint copy; the server defaults an omitted `anonymous` to false and
+  the bridge sends public polls unless asked otherwise. Row 21 (in progress)
+  note; no contract file changed.
+- 603edcb (*fix(mobile): smooth tab swipe*): `lib/tab-swipe.ts` sets
+  `SWIPE_SLOP` 10, adds `SWIPE_FAIL_DISTANCE` 12, follows the finger 1:1 with
+  `SWIPE_FOLLOW` 1 and a measured-width `swipeDragOffset`, and keeps the 10 px
+  rubber band at the ends; `lib/swipe.ts` lowers `REPLY_SWIPE_SLOP` to 8 so the
+  bubble beats the pager; `_layout.tsx` suppresses the stack animation for a
+  `tabSwipe=1` navigation; `chat/[id].tsx` drops the old 24 slop override (only
+  the tab-swipe wrapper). Rows 58 and 47 notes; no chat behaviour change, so row
+  5 stays stale for its existing open items.
+
+No `packages/contracts`, `packages/client-core` or `docs/BETA-CONTRACT.md`
+change in the range, so no contract shape the Kotlin client speaks moved. No
+ported row flipped to `stale`. `last_synced_beta` moves to 603edcb in this doc
+and in `port-status.json`.
+
+Slice: row 1, connect/login, re-synced to beta 80ac3e4:
+
+- `AuthRoute.kt` carries `redirectAlreadyAt(pathname, href)` from
+  `lib/auth-route.ts`: empty pathname is false, route groups `(name)` and any
+  query/hash are stripped before comparing, and a target whose clean path is
+  `/` is never treated as already reached (the entry and app-group indices share
+  `/`).
+- `Startup.kt` carries `BOOT_FALLBACK_TEXT` ("Opening the workspace…") and
+  `resolveBootSurface(signals)` from `lib/startup.ts`: a pending boot returns
+  `ready = false` with the fallback copy, a ready boot returns `fallback = null`.
+- Unit-tested in `AuthRouteTest` and `StartupTest`; row 1 is `ported` again.
+  The port still stores no session on disk and has no Compose boot fallback
+  surface, and the biometric timeout (`BIO_PROMPT_TIMEOUT_MS`/`resultWithin`)
+  stays with row 44.
 
 ### 2026-12-17 (fourteenth run) — intake, then row 31
 

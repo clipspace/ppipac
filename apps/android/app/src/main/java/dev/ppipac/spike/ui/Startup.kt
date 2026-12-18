@@ -18,6 +18,9 @@ const val BOOT_DEADLINE_MS: Long = 4_000
 /** How long restore may sit on the server or the device keystore. */
 const val RESTORE_DEADLINE_MS: Long = 10_000
 
+/** Copy painted by the root window while boot is still pending. */
+const val BOOT_FALLBACK_TEXT = "Opening the workspace…"
+
 data class BootSignals(
     val cacheReady: Boolean,
     val fontsLoaded: Boolean,
@@ -29,6 +32,12 @@ data class BootSignals(
 data class BootDecision(
     /** Render the app tree. */
     val ready: Boolean,
+)
+
+data class BootSurface(
+    val ready: Boolean,
+    /** What the root layout paints while [ready] is false; never empty. */
+    val fallback: String?,
 )
 
 /**
@@ -44,6 +53,21 @@ fun resolveBoot(signals: BootSignals): BootDecision {
     // unloaded fonts fall back instead of taking the whole window down.
     if (signals.timedOut) return BootDecision(ready = true)
     return BootDecision(ready = false)
+}
+
+/**
+ * Boot decision plus the fallback copy for the native window. The root layout
+ * used to return null while boot was pending; on an Activity re-creation the
+ * one-shot splash was already spent, so null left a bare window until fonts
+ * and cache settled.
+ */
+fun resolveBootSurface(signals: BootSignals): BootSurface {
+    val decision = resolveBoot(signals)
+    return if (decision.ready) {
+        BootSurface(ready = true, fallback = null)
+    } else {
+        BootSurface(ready = false, fallback = BOOT_FALLBACK_TEXT)
+    }
 }
 
 enum class SettleResult { Done, Timeout }

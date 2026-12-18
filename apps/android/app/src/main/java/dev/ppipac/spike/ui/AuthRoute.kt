@@ -85,3 +85,26 @@ fun redirectMessage(href: String): String = when {
     href.contains(SETUP_PATH) -> "Choosing a server…"
     else -> "Opening the workspace…"
 }
+
+private val GROUP_SEGMENT = Regex("^\\([^)]+\\)$")
+
+/** Path without route-group segments, query or hash, for destination checks. */
+private fun routeKey(value: String): String {
+    val clean = value.substringBefore("?").substringBefore("#")
+    val parts = clean.split("/").filter { it.isNotEmpty() && !GROUP_SEGMENT.matches(it) }
+    return "/" + parts.joinToString("/")
+}
+
+/**
+ * Whether [pathname] is already the redirect target.
+ *
+ * The entry screen (`/`) and the app group index (`/(app)`) share `/` once
+ * group segments are stripped, so they are never treated as a match; skipping
+ * the replace there would strand `app/index.tsx` on its redirect fallback.
+ */
+fun redirectAlreadyAt(pathname: String, href: String): Boolean {
+    if (pathname.isEmpty()) return false
+    val target = routeKey(href)
+    if (target == "/") return false
+    return routeKey(pathname) == target
+}
