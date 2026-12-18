@@ -6,6 +6,12 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.6.22 hotfix: MessageRow hooks order, OTA `4c403175` (2026-12-18)
+
+Mobile **1257 across 93 files**, `tsc --noEmit` clean. JS-only OTA for runtime `0.6.0`, no APK or version bump; `expoClient.version` stays `0.6.22`. The runtime 0.6.0 OTA manifest is `4c403175-b8b9-5e80-a4cb-ff47af7ad08e` (49 files; bundle + 48 assets verified locally and over HTTPS), and the phone is running it.
+
+- **MessageRow no longer violates hook order.** `useAnimatedStyle` (`rowStyle`) is now called before the early returns for system notices and WhatsApp placeholders, so a FlashList-recycled row cannot go from fewer to more hooks (`apps/mobile/components/message-row.tsx`, `b33c088`). The hook was introduced by `1fdc613` and only surfaced when recycling mixed such a row with a normal bubble.
+
 ### 0.6.22: MIUI contextual notification Open action, worklet pinch/swipe crash fix, smooth tab swipe, public poll default, gallery share race fix, APK 51 (2026-12-18)
 
 Mobile **1257 across 93 files**, server **320 passed + 1 ignored**, chat bridge **117 across 10**, Meta bridge **77 across 8**, WhatsApp bridge **181 across 19** on `beta`; web and desktop were not re-run because no code there changed. `runtimeVersion` stays `0.6.0`; `versionCode` is `51` because the notification service and its drawable changed (native). The runtime 0.6.0 OTA manifest is `df2543e2-2c01-5dcb-a657-ff670c3368fb` (49 files, `expoClient.version` 0.6.22).
