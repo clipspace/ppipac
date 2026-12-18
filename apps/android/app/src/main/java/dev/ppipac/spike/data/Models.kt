@@ -436,10 +436,10 @@ internal fun inboxTime(raw: String?, now: Instant = Instant.now()): String {
     return if (date.year == today.year) dayFormat.format(at) else dayYearFormat.format(at)
 }
 
-/** The unread pill's cap, as `chat-row.tsx`: the count up to 99, then `99+`. */
-internal fun unreadBadgeLabel(count: Int): String = if (count > 99) "99+" else count.toString()
+/** `chat-row.tsx`: the unread marker is a dot, `min(frame.badge, 10)` dp across. */
+internal fun unreadDotSize(badge: Int): Int = minOf(badge, 10)
 
-/** `chat-row.tsx`: a muted chat reveals nothing missed, so no unread styling or badge. */
+/** `chat-row.tsx`: a muted chat reveals nothing missed, so no unread styling or dot. */
 internal fun rowUnread(muted: Boolean, unreadCount: Int): Boolean = !muted && unreadCount > 0
 
 internal fun messageTime(raw: String): String {

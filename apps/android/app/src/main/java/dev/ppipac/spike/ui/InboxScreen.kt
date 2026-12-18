@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -74,7 +73,7 @@ import dev.ppipac.spike.data.rowMarks
 import dev.ppipac.spike.data.rowPreviewText
 import dev.ppipac.spike.data.rowUnread
 import dev.ppipac.spike.data.truncate
-import dev.ppipac.spike.data.unreadBadgeLabel
+import dev.ppipac.spike.data.unreadDotSize
 
 /** Screen 2: the inbox, one row per chat, newest activity first. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -505,7 +504,7 @@ private fun ChatRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (unread) UnreadBadge(chat.unreadCount)
+                    if (unread) UnreadDot()
                 }
             }
         }
@@ -668,27 +667,17 @@ private fun DrawScope.drawCheck(ink: Color, stroke: Float, shift: Float) {
 }
 
 @Composable
-private fun UnreadBadge(count: Int) {
-    // `chat-row.tsx`: min 21 dp square-ish pill, 6 dp side padding, radius half
-    // its height, accent fill and accent ink, 11 sp semibold.
-    Surface(shape = RoundedCornerShape(10.5.dp), color = Ppipac.accent) {
-        Box(
-            Modifier
-                .height(21.dp)
-                .widthIn(min = 21.dp)
-                .padding(horizontal = 6.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = unreadBadgeLabel(count),
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.sp,
-                ),
-                color = Ppipac.accentInk,
-            )
-        }
-    }
+private fun UnreadDot() {
+    // `chat-row.tsx` in ppipac dark: a 10 dp dot (`min(frame.badge, 10)`) in
+    // `chromeTokens.unreadBadge` (the accent), in the preview row. RN hides the
+    // dot from its own semantics and carries "Unread." in the row label with no
+    // count.
+    Box(
+        Modifier
+            .size(unreadDotSize(21).dp)
+            .background(Ppipac.accent, CircleShape)
+            .semantics { contentDescription = "Unread." },
+    )
 }
 
 @Composable
