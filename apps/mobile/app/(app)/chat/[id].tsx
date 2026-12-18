@@ -2207,6 +2207,8 @@ export default function ConversationScreen() {
       <MessageActionsSheet
         message={actionMessage}
         capabilities={capabilities}
+        source={chat?.source ?? "local"}
+        userId={auth.user?.id}
         onClose={() => setActionMessage(null)}
         onReply={setReplyTo}
         onEdit={setEditing}

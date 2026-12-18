@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import {
   Pressable,
   StyleSheet,
-  TextInput,
   View,
 } from "react-native";
 import * as Clipboard from "expo-clipboard";
@@ -11,23 +10,26 @@ import Animated, {
   useReducedMotion,
   ZoomIn,
 } from "react-native-reanimated";
-import type { BetaMessage, Capabilities } from "@/lib/types";
+import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
 import { supports } from "@/lib/beta";
+import {
+  canReactToMessage,
+  quickReactionsFor,
+  reactionChoice,
+} from "@/lib/reaction-emoji";
 
 import { motion } from "@/lib/motion";
-import { colors, fonts, radius } from "@/lib/theme";
+import { colors, radius } from "@/lib/theme";
 import { tapLight } from "@/lib/haptics";
 import { messageSnippet } from "@/lib/format";
 import { isOfflineNotice } from "@/lib/offline";
 import { AppText } from "./ui/app-text";
-import { TextButton } from "./ui/button";
 import { useDialog } from "./ui/dialog";
 import { Icon, type IconName } from "./ui/icons";
 import { Notice } from "./ui/notice";
 import { Rule } from "./ui/rule";
 import { Sheet } from "./ui/sheet";
-
-const QUICK_REACTIONS = ["👍", "❤️", "😂", "🎉", "👀", "🙏"];
+import { ReactionGallery } from "./reaction-gallery";
 
 /** Rows arrive in reading order, 20 ms apart, and the stagger stops at six. */
 const ROW_STAGGER_MS = 20;
@@ -91,6 +93,8 @@ function ActionRow({
 export function MessageActionsSheet({
   message,
   capabilities,
+  source,
+  userId,
   onClose,
   onReply,
   onEdit,
@@ -103,6 +107,10 @@ export function MessageActionsSheet({
 }: {
   message: BetaMessage | null;
   capabilities: Capabilities;
+  /** Source of the chat; Messenger gets its smaller reaction set. */
+  source?: ChatSource | null;
+  /** Current user id, used to highlight and remove their own reaction. */
+  userId?: string | null;
   onClose: () => void;
   onReply: (message: BetaMessage) => void;
   onEdit: (message: BetaMessage) => void;
@@ -121,14 +129,12 @@ export function MessageActionsSheet({
   const reduced = useReducedMotion();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [customOpen, setCustomOpen] = useState(false);
-  const [customEmoji, setCustomEmoji] = useState("");
+  const [galleryOpen, setGalleryOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
 
   // A different message should not inherit the previous sheet state.
   useEffect(() => {
-    setCustomOpen(false);
-    setCustomEmoji("");
+    setGalleryOpen(false);
     setMoreOpen(false);
   }, [message?.id]);
 
@@ -146,7 +152,11 @@ export function MessageActionsSheet({
   // A tombstone can still be hidden for me; deleting it for everyone again
   // would re-delete something the network already buried.
   const canDeleteForEveryone = canDelete && !active.deleted;
-  const canReact = supports(capabilities, "reactions") && Boolean(onReact) && !active.deleted;
+  const canReact = canReactToMessage(capabilities, {
+    deleted: active.deleted,
+    hasHandler: Boolean(onReact),
+  });
+  const quickReactions = quickReactionsFor(source);
   const canThread = supports(capabilities, "threads") && Boolean(onThread) && Boolean(active.thread_id);
   const canMore =
     canThread || canEdit || canReveal || (Boolean(onRemind) && !active.deleted);
@@ -241,14 +251,6 @@ export function MessageActionsSheet({
     }
   }
 
-  function sendCustom() {
-    const emoji = customEmoji.trim();
-    if (!emoji || busy) return;
-    setCustomEmoji("");
-    setCustomOpen(false);
-    void react(emoji);
-  }
-
   return (
     <Sheet visible={Boolean(message)} onClose={onClose}>
       <View style={styles.content}>
@@ -266,62 +268,59 @@ export function MessageActionsSheet({
               style={styles.reactionRow}
               accessibilityLabel="Quick reactions"
             >
-              {QUICK_REACTIONS.map((emoji) => (
-                <Pressable
-                  key={emoji}
-                  onPress={() => void react(emoji)}
-                  disabled={busy}
-                  accessibilityRole="button"
-                  accessibilityLabel={`React with ${emoji}`}
-                  style={({ pressed }) => [
-                    styles.reactionButton,
-                    pressed ? { backgroundColor: colors.wash } : null,
-                  ]}
-                >
-                  <AppText style={styles.reactionEmoji}>{emoji}</AppText>
-                </Pressable>
-              ))}
+              {quickReactions.map((emoji) => {
+                const choice = reactionChoice(active.reactions, userId, emoji);
+                return (
+                  <Pressable
+                    key={emoji}
+                    onPress={() => void react(emoji)}
+                    disabled={busy}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: choice.selected }}
+                    accessibilityLabel={
+                      choice.selected
+                        ? `Remove reaction ${emoji}`
+                        : `React with ${emoji}`
+                    }
+                    style={({ pressed }) => [
+                      styles.reactionButton,
+                      choice.selected ? styles.reactionSelected : null,
+                      pressed ? { backgroundColor: colors.wash } : null,
+                    ]}
+                  >
+                    <AppText style={styles.reactionEmoji}>{emoji}</AppText>
+                  </Pressable>
+                );
+              })}
               <Pressable
-                onPress={() => setCustomOpen((open) => !open)}
+                onPress={() => setGalleryOpen((open) => !open)}
                 disabled={busy}
                 accessibilityRole="button"
                 accessibilityLabel={
-                  customOpen ? "Close the emoji input" : "Choose another emoji"
+                  galleryOpen
+                    ? "Close emoji gallery"
+                    : "Choose another emoji"
                 }
+                accessibilityState={{ expanded: galleryOpen }}
                 style={({ pressed }) => [
                   styles.reactionButton,
+                  galleryOpen ? styles.reactionSelected : null,
                   pressed ? { backgroundColor: colors.wash } : null,
                 ]}
               >
                 <AppText style={styles.reactionEmoji}>
-                  {customOpen ? "×" : "＋"}
+                  {galleryOpen ? "×" : "＋"}
                 </AppText>
               </Pressable>
             </Animated.View>
-            {customOpen ? (
-              <View style={styles.customRow}>
-                <TextInput
-                  value={customEmoji}
-                  onChangeText={setCustomEmoji}
-                  placeholder="Type or paste any emoji"
-                  placeholderTextColor={colors.moss}
-                  autoFocus
-                  maxLength={24}
-                  autoCorrect={false}
-                  returnKeyType="send"
-                  onSubmitEditing={sendCustom}
-                  selectionColor={colors.signal}
-                  accessibilityLabel="Custom emoji"
-                  style={styles.customInput}
-                />
-                <TextButton
-                  onPress={sendCustom}
-                  disabled={!customEmoji.trim() || busy}
-                  color={colors.signal}
-                >
-                  React
-                </TextButton>
-              </View>
+            {galleryOpen ? (
+              <ReactionGallery
+                reactions={active.reactions}
+                userId={userId}
+                source={source}
+                busy={busy}
+                onPick={(emoji) => void react(emoji)}
+              />
             ) : null}
           </>
         ) : null}
@@ -449,23 +448,14 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     borderRadius: radius.control,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "transparent",
+  },
+  reactionSelected: {
+    backgroundColor: colors.wash,
+    borderColor: colors.accent,
   },
   reactionEmoji: { fontSize: 21, lineHeight: 28 },
-  customRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-    paddingBottom: 10,
-  },
-  customInput: {
-    flex: 1,
-    color: colors.ink,
-    fontFamily: fonts.ui,
-    fontSize: 20,
-    paddingVertical: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.edge,
-  },
   action: {
     flexDirection: "row",
     alignItems: "center",
