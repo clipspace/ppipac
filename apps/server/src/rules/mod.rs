@@ -857,6 +857,7 @@ mod tests {
             labels: vec![],
             draft: None,
             snoozed_until: None,
+            left_at: None,
             updated_at: Utc::now(),
         }
     }

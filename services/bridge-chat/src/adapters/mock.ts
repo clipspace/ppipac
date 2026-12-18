@@ -152,6 +152,10 @@ export class MockSession extends BaseChatSession {
     });
   }
 
+  override async leave(_request: { remote_id: string }): Promise<void> {
+    // The mock has no remote server to leave; the server hides the chat.
+  }
+
   override async read(request: {
     remote_id: string;
     message_remote_ids?: string[];

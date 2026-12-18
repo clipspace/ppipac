@@ -151,6 +151,10 @@ export interface ReadRequest {
   message_remote_ids: string[];
 }
 
+export interface LeaveRequest {
+  remote_id: string;
+}
+
 export interface TypingRequest {
   remote_id: string;
   is_typing: boolean;

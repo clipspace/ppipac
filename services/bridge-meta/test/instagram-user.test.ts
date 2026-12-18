@@ -88,11 +88,13 @@ class FakeInstagram {
   readonly broadcasts: Array<{ threadId: string; text: string }> = [];
   readonly seen: string[] = [];
   readonly deleted: string[] = [];
+  readonly leaves: string[] = [];
   readonly uploads: Array<{ kind: string; bytes: number }> = [];
   readonly cookies: string[] = [];
   cookieValues: Record<string, string> = { ds_user_id: "42", sessionid: "sid" };
   pages: Json[][] = [];
   failInbox: Error | null = null;
+  leaveError: Error | null = null;
 
   readonly state = {
     authorization: undefined as string | undefined,
@@ -157,6 +159,11 @@ class FakeInstagram {
       },
       deleteItem: async (id: string) => {
         this.deleted.push(id);
+        return { status: "ok" };
+      },
+      leave: async () => {
+        if (this.leaveError !== null) throw this.leaveError;
+        this.leaves.push(threadId);
         return { status: "ok" };
       },
     }),
@@ -762,6 +769,53 @@ describe("InstagramUserSession", () => {
     expect(client.seen).toEqual(["m1"]);
     await session.delete({ remote_id: "t1", message_remote_id: "m1", for_everyone: true });
     expect(client.deleted).toEqual(["m1"]);
+    await session.stop();
+  });
+
+  it("leaves a group thread and refuses to leave a 1:1 chat", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    const direct = thread([item("m1", "hello")]);
+    const group = {
+      ...thread([item("m2", "hey", "1700000001000000")]),
+      thread_id: "g1",
+      is_group: true,
+      thread_title: "Federal Goon Bureau(FGB)",
+      users: [
+        { pk: 7, username: "friend", full_name: "Friend" },
+        { pk: 8, username: "other", full_name: "Other" },
+        { pk: 42, username: "me", full_name: "Me" },
+      ],
+    };
+    client.pages = [[direct, group]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await session.start();
+
+    await expect(session.leave({ remote_id: "t1" })).rejects.toThrow(
+      "cannot leave a 1:1 chat",
+    );
+    expect(client.leaves).toEqual([]);
+
+    client.leaveError = new IgResponseError(
+      fakeResponse(
+        { message: "refused", status: "fail" },
+        { statusCode: 400, statusMessage: "Bad Request" },
+      ),
+    );
+    await expect(session.leave({ remote_id: "g1" })).rejects.toThrow(
+      "Instagram refused to leave this group chat.",
+    );
+    client.leaveError = null;
+
+    await session.leave({ remote_id: "g1" });
+    expect(client.leaves).toEqual(["g1"]);
+
+    // The next inbox poll may still carry the left group; it must not re-emit
+    // its messages or re-create the chat.
+    events = [];
+    client.pages = [[group]];
+    await (session as unknown as { syncInbox(): Promise<void> }).syncInbox();
+    expect(events.filter((event) => event.type === "message")).toEqual([]);
     await session.stop();
   });
 

@@ -21,6 +21,7 @@ import {
 import {
   parseDeleteRequest,
   parseEditRequest,
+  parseLeaveRequest,
   parseLoginQrStartRequest,
   parseLoginStartRequest,
   parseLoginVerifyRequest,
@@ -226,6 +227,12 @@ export function buildServer(
   app.post<{ Params: AccountParams }>("/accounts/:accountId/delete", async (request, reply) => {
     const accountId = requireUuid(request.params.accountId, "accountId");
     await manager.delete(accountId, parseDeleteRequest(request.body));
+    await reply.send({ status: "ok" });
+  });
+
+  app.post<{ Params: AccountParams }>("/accounts/:accountId/leave", async (request, reply) => {
+    const accountId = requireUuid(request.params.accountId, "accountId");
+    await manager.leave(accountId, parseLeaveRequest(request.body));
     await reply.send({ status: "ok" });
   });
 

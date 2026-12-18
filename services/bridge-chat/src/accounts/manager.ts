@@ -16,6 +16,7 @@ import type {
   Capabilities,
   DeleteRequest,
   EditRequest,
+  LeaveRequest,
   PollCloseRequest,
   ReactRequest,
   ReadRequest,
@@ -365,6 +366,10 @@ export class AccountManager {
 
   async delete(accountId: string, request: DeleteRequest): Promise<void> {
     await this.requireActive(accountId).session.delete(request);
+  }
+
+  async leave(accountId: string, request: LeaveRequest): Promise<void> {
+    await this.requireActive(accountId).session.leave(request);
   }
 
   async read(accountId: string, request: ReadRequest): Promise<void> {

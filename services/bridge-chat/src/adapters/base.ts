@@ -8,6 +8,7 @@ import type {
   ConnectionState,
   DeleteRequest,
   EditRequest,
+  LeaveRequest,
   MediaKind,
   MediaRef,
   PollCloseRequest,
@@ -51,6 +52,7 @@ export interface ChatSession {
   send(request: SendRequest): Promise<SendResult>;
   edit(request: EditRequest): Promise<void>;
   delete(request: DeleteRequest): Promise<void>;
+  leave(request: LeaveRequest): Promise<void>;
   read(request: ReadRequest): Promise<void>;
   typing(request: TypingRequest): Promise<void>;
   react(request: ReactRequest): Promise<void>;
@@ -108,6 +110,10 @@ export abstract class BaseChatSession implements ChatSession {
 
   async delete(_request: DeleteRequest): Promise<void> {
     throw new UnsupportedCapabilityError(`${this.context.source} cannot delete messages`);
+  }
+
+  async leave(_request: LeaveRequest): Promise<void> {
+    throw new UnsupportedCapabilityError(`${this.context.source} cannot leave conversations`);
   }
 
   async read(_request: ReadRequest): Promise<void> {

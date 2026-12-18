@@ -3,6 +3,7 @@ import {
   IgCheckpointError,
   IgLoginRequiredError,
   IgLoginTwoFactorRequiredError,
+  IgResponseError,
 } from "instagram-private-api";
 
 import type { MetaConfig } from "../config.js";
@@ -30,6 +31,7 @@ import type {
   ChatKind,
   DeleteRequest,
   EditRequest,
+  LeaveRequest,
   MediaKind,
   MetaCredentials,
   MetaSource,
@@ -217,6 +219,7 @@ export class InstagramUserSession implements MetaSession {
   private statusValue: MetaStatus;
 
   private readonly threads = new Map<string, ThreadInfo>();
+  private readonly leftThreads = new Set<string>();
   private readonly seen = new Set<string>();
   private readonly outgoingItems = new Map<string, SeenItem>();
   private readonly lastSeenByUser = new Map<string, string>();
@@ -400,6 +403,52 @@ export class InstagramUserSession implements MetaSession {
       .deleteItem(request.message_remote_id);
   }
 
+  async leave(request: LeaveRequest): Promise<void> {
+    const ig = this.requireReady();
+    const existing = this.threads.get(request.remote_id);
+    // Instagram's private API has a leave endpoint only for group threads;
+    // a 1:1 thread cannot be left, only deleted/hidden on the server.
+    if (existing?.kind === "direct") {
+      throw new BadRequestError("cannot leave a 1:1 chat");
+    }
+    if (existing !== undefined && existing.kind !== "group") {
+      throw new BadRequestError(
+        "This Instagram conversation is not a group chat.",
+      );
+    }
+    try {
+      // Uses the same authenticated private-API request stack as sending:
+      // POST /api/v1/direct_v2/threads/<thread_id>/leave/.
+      await ig.entity.directThread(request.remote_id).leave();
+    } catch (error) {
+      if (error instanceof IgResponseError) {
+        const status = error.response?.statusCode;
+        if (status === 401) {
+          throw new BadRequestError(
+            "Instagram signed this session out. Sign in again to reconnect.",
+          );
+        }
+        if (status === 429) {
+          throw new BadRequestError(
+            "Instagram is rate limiting requests; try again shortly.",
+          );
+        }
+        if (status === 400 || status === 403 || status === 404) {
+          throw new BadRequestError(
+            existing === undefined
+              ? "Instagram refused to leave this chat; 1:1 chats cannot be left."
+              : "Instagram refused to leave this group chat.",
+          );
+        }
+      }
+      throw error;
+    }
+    // Keep the thread out of the poll cache so the next inbox refresh cannot
+    // re-emit a stale snapshot or resurrect its messages.
+    this.threads.delete(request.remote_id);
+    this.leftThreads.add(request.remote_id);
+  }
+
   async read(request: ReadRequest): Promise<void> {
     const ig = this.requireReady();
     const ids = request.message_remote_ids ?? [];
@@ -569,6 +618,7 @@ export class InstagramUserSession implements MetaSession {
     if (raw === null) return;
     const id = asId(raw["thread_id"]);
     if (id === null) return;
+    if (this.leftThreads.has(id)) return;
 
     const users = new Map<string, ThreadUser>();
     for (const entry of asArray(raw["users"])) {

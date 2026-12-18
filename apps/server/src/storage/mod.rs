@@ -130,6 +130,7 @@ const MESSAGES_SCHEMA: &[&str] = &[
         labels TEXT NOT NULL DEFAULT '[]',
         draft TEXT,
         snoozed_until INTEGER,
+        left_at INTEGER,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
     )",
@@ -317,7 +318,7 @@ const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.sender_id, m.sender_name
 
 const CHAT_COLUMNS: &str = "id, remote_id, title, kind, avatar_url, last_message_at, \
     unread_count, archived, muted, muted_until, source, account_id, pinned, labels, draft, \
-    snoozed_until, updated_at";
+    snoozed_until, left_at, updated_at";
 
 /// Longest thumbnail edge in pixels.
 const THUMBNAIL_MAX_EDGE: u32 = 512;
@@ -1060,7 +1061,10 @@ impl UserStorage {
         account_id: Option<Uuid>,
         include_snoozed: bool,
     ) -> Result<Vec<ChatWithLastMessage>, AppError> {
-        let mut sql = format!("SELECT {CHAT_COLUMNS} FROM chats WHERE 1 = 1");
+        // Left groups (and hidden local rooms) are tombstoned and never come
+        // back through a list, bootstrap or reconnect.
+        let mut sql =
+            format!("SELECT {CHAT_COLUMNS} FROM chats WHERE left_at IS NULL");
         if source.is_some() {
             sql.push_str(" AND source = ?");
         }
@@ -1099,7 +1103,7 @@ impl UserStorage {
     pub async fn chats_since(&self, since_ms: i64, limit: u32) -> Result<Vec<Chat>, AppError> {
         let limit = i64::from(limit.clamp(1, 500));
         let query = format!(
-            "SELECT {CHAT_COLUMNS} FROM chats WHERE updated_at >= ? \
+            "SELECT {CHAT_COLUMNS} FROM chats WHERE updated_at >= ? AND left_at IS NULL \
              ORDER BY updated_at ASC, id ASC LIMIT ?"
         );
         let rows = sqlx::query(&query)
@@ -1283,6 +1287,27 @@ impl UserStorage {
         self.get_chat(chat_id)
             .await?
             .ok_or_else(|| AppError::internal("chat disappeared after snooze"))
+    }
+
+    /// Tombstone a left group (or hidden local room). The row and its messages
+    /// stay for export/reveal, but every list, bootstrap and `/sync` query
+    /// skips it and a later bridge event cannot clear `left_at`.
+    pub async fn mark_chat_left(&self, chat_id: Uuid) -> Result<Chat, AppError> {
+        let result = sqlx::query(
+            "UPDATE chats SET left_at = ?, archived = 1, unread_count = 0, pinned = 0, \
+             updated_at = ? WHERE id = ?",
+        )
+        .bind(now_ms())
+        .bind(now_ms())
+        .bind(chat_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("chat not found"));
+        }
+        self.get_chat(chat_id)
+            .await?
+            .ok_or_else(|| AppError::internal("chat disappeared after leave"))
     }
 
     /// Write the network's mute deadline. Only bridge metadata and an explicit
@@ -4190,6 +4215,7 @@ impl UserStorage {
         let labels = merge_labels(&canon.labels, &alias.labels)?;
         let muted_until = max_optional(canon.muted_until, alias.muted_until);
         let snoozed_until = max_optional(canon.snoozed_until, alias.snoozed_until);
+        let left_at = max_optional(canon.left_at, alias.left_at);
         let last_message_at = max_optional(canon.last_message_at, alias.last_message_at);
         let avatar_url = canon
             .avatar_url
@@ -4200,8 +4226,8 @@ impl UserStorage {
 
         sqlx::query(
             "UPDATE chats SET unread_count = ?, archived = ?, muted = ?, muted_until = ?, \
-             pinned = ?, snoozed_until = ?, last_message_at = ?, avatar_url = ?, draft = ?, \
-             labels = ?, title = ?, updated_at = ? WHERE id = ?",
+             pinned = ?, snoozed_until = ?, left_at = ?, last_message_at = ?, avatar_url = ?, \
+             draft = ?, labels = ?, title = ?, updated_at = ? WHERE id = ?",
         )
         .bind(unread)
         .bind(canon.archived.max(alias.archived))
@@ -4209,6 +4235,7 @@ impl UserStorage {
         .bind(muted_until)
         .bind(canon.pinned.max(alias.pinned))
         .bind(snoozed_until)
+        .bind(left_at)
         .bind(last_message_at)
         .bind(avatar_url.as_deref())
         .bind(draft.as_deref())
@@ -4485,6 +4512,7 @@ struct MergeChat {
     labels: String,
     draft: Option<String>,
     snoozed_until: Option<i64>,
+    left_at: Option<i64>,
 }
 
 impl MergeChat {
@@ -4507,6 +4535,7 @@ impl MergeChat {
             labels: row.try_get("labels")?,
             draft: row.try_get("draft")?,
             snoozed_until: row.try_get("snoozed_until")?,
+            left_at: row.try_get("left_at")?,
         })
     }
 }
@@ -4552,7 +4581,7 @@ async fn load_merge_chat(
 ) -> Result<Option<MergeChat>, AppError> {
     let row = sqlx::query(
         "SELECT id, remote_id, title, kind, avatar_url, last_message_at, unread_count, \
-         archived, muted, muted_until, pinned, labels, draft, snoozed_until \
+         archived, muted, muted_until, pinned, labels, draft, snoozed_until, left_at \
          FROM chats WHERE remote_id = ? AND COALESCE(account_id, '') = COALESCE(?, '')",
     )
     .bind(remote_id)
@@ -4655,6 +4684,7 @@ fn chat_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Chat, AppError> {
     let labels: String = row.try_get("labels")?;
     let labels: Vec<String> = serde_json::from_str(&labels).unwrap_or_default();
     let snoozed_until: Option<i64> = row.try_get("snoozed_until")?;
+    let left_at: Option<i64> = row.try_get("left_at")?;
     let updated_at: i64 = row.try_get("updated_at")?;
     Ok(Chat {
         id,
@@ -4671,6 +4701,7 @@ fn chat_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Chat, AppError> {
         labels,
         draft: row.try_get("draft")?,
         snoozed_until: snoozed_until.map(from_ms),
+        left_at: left_at.map(from_ms),
         source,
         account_id,
         updated_at: from_ms(updated_at),
@@ -4884,6 +4915,8 @@ async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
         // The network's mute deadline. `muted` stays the ppipac-side flag so a
         // sync from the phone can never overwrite a mute set here.
         ("muted_until", "INTEGER"),
+        // Left group tombstone; hidden from every list and `/sync`.
+        ("left_at", "INTEGER"),
     ] {
         ensure_column(pool, "chats", name, definition).await?;
     }
@@ -4968,6 +5001,7 @@ async fn migrate_chats_uniqueness(pool: &SqlitePool) -> Result<(), AppError> {
             labels TEXT NOT NULL DEFAULT '[]',
             draft TEXT,
             snoozed_until INTEGER,
+            left_at INTEGER,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         )",
@@ -4978,10 +5012,10 @@ async fn migrate_chats_uniqueness(pool: &SqlitePool) -> Result<(), AppError> {
         "INSERT INTO chats_scoped \
          (id, remote_id, title, kind, avatar_url, last_message_at, unread_count, archived, \
           muted, muted_until, source, account_id, pinned, labels, draft, snoozed_until, \
-          created_at, updated_at) \
+          left_at, created_at, updated_at) \
          SELECT id, remote_id, title, kind, avatar_url, last_message_at, unread_count, archived, \
           muted, muted_until, source, account_id, pinned, labels, draft, snoozed_until, \
-          created_at, updated_at \
+          left_at, created_at, updated_at \
          FROM chats",
     )
     .execute(&mut *conn)

@@ -256,7 +256,7 @@ All use the same authenticated protocol (`x-bridge-token`):
 - `GET /accounts/:accountId/status`
 - `POST /accounts/:accountId/send` `{ remote_id, kind, text?, media?, poll?,
   reply_to?, thread_id? }`
-- `POST /accounts/:accountId/edit|delete|read|typing|react|vote|poll/close`
+- `POST /accounts/:accountId/edit|delete|leave|read|typing|react|vote|poll/close`
 - `POST /accounts/:accountId/logout`
 
 Bridge → server events:

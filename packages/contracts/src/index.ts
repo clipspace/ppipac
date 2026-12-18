@@ -649,11 +649,23 @@ export interface Chat {
    */
   snoozed_until?: string | null;
   /**
+   * When set, the user left this group (or hid a local room). The server omits
+   * left chats from the inbox, bootstrap and `/sync`, and a later bridge event
+   * cannot resurrect one. Older servers omit the field.
+   */
+  left_at?: string | null;
+  /**
    * Short preview of the newest message. Deleted messages render as
    * `Message deleted`; media without a caption renders as `Photo`, `Video`,
    * `Audio`, `Document`, or `Sticker`.
    */
   last_message_preview: string | null;
+}
+
+/** Result of leaving a group chat; the chat is tombstoned locally. */
+export interface LeaveChatResponse {
+  ok: true;
+  chat_id: string;
 }
 
 /**

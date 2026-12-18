@@ -285,6 +285,10 @@ pub struct Chat {
     pub draft: Option<String>,
     /// When set and in the future, the chat is hidden from the default inbox.
     pub snoozed_until: Option<DateTime<Utc>>,
+    /// Tombstone set when the user leaves a group (or hides a local room).
+    /// Left chats stay out of the inbox, bootstrap and `/sync`, and bridge
+    /// events cannot clear it.
+    pub left_at: Option<DateTime<Utc>>,
     /// Internal sync cursor column. Never serialized; `/sync` uses it to find
     /// chats changed since a client cursor.
     #[serde(skip)]

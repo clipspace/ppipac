@@ -14,6 +14,7 @@ import type {
   Capabilities,
   DeleteRequest,
   EditRequest,
+  LeaveRequest,
   MetaCredentials,
   MetaSource,
   MetaStatus,
@@ -302,6 +303,10 @@ export class MetaSessionManager {
 
   async delete(accountId: string, request: DeleteRequest): Promise<void> {
     await this.requireEntry(accountId).session.delete(request);
+  }
+
+  async leave(accountId: string, request: LeaveRequest): Promise<void> {
+    await this.requireEntry(accountId).session.leave(request);
   }
 
   async read(accountId: string, request: ReadRequest): Promise<void> {

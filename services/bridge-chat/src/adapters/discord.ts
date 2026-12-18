@@ -1,6 +1,6 @@
 import WebSocket, { type RawData } from "ws";
 
-import { UpstreamError } from "../errors.js";
+import { BadRequestError, UpstreamError } from "../errors.js";
 import type {
   BridgeMessage,
   ChatKind,
@@ -60,8 +60,11 @@ export interface NormalizedDiscordMessage {
 export function discordChatKind(type: number | null): ChatKind {
   switch (type) {
     case 1:
-    case 3:
       return "direct";
+    case 3:
+      // A Discord group DM is a group conversation; leaving it deletes the
+      // channel, which is different from leaving a guild.
+      return "group";
     case 10:
     case 11:
     case 12:
@@ -573,6 +576,9 @@ export class DiscordSession extends BaseChatSession {
         for (const guild of asArray(asRecord(data)?.["guilds"])) {
           this.cacheGuildChannels(guild);
         }
+        for (const channel of asArray(asRecord(data)?.["private_channels"])) {
+          this.cacheChannel(channel);
+        }
         return;
       }
       case "RESUMED":
@@ -880,6 +886,18 @@ export class DiscordSession extends BaseChatSession {
       "DELETE",
       `/channels/${request.remote_id}/messages/${request.message_remote_id}`,
     );
+  }
+
+  override async leave(request: { remote_id: string }): Promise<void> {
+    const info = await this.channelInfo(request.remote_id);
+    // Discord group DMs (type 3) are left by deleting the channel. A guild
+    // channel or server is a different action; do not pretend to leave one.
+    if (info.type !== 3) {
+      throw new BadRequestError(
+        "Discord can only leave a group DM; leaving a server is not supported here.",
+      );
+    }
+    await this.api.call("DELETE", `/channels/${request.remote_id}`);
   }
 
   override async read(request: {

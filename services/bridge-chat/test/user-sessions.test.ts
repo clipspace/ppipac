@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AdapterContext } from "../src/adapters/base.js";
-import { DiscordSession } from "../src/adapters/discord.js";
+import { DiscordSession, discordChatKind } from "../src/adapters/discord.js";
 import { MatrixSession } from "../src/adapters/matrix.js";
 import { SlackSession } from "../src/adapters/slack.js";
 import type { LoggerLike } from "../src/events.js";
@@ -348,6 +348,56 @@ describe("discord user sessions", () => {
     const post = calls.find((call) => call.url.endsWith("/channels/C1/messages"));
     expect(post?.headers.authorization).toBe("Bot discord-bot-token");
     expect(post?.headers["user-agent"]).toBe("ppipac-bridge-chat/0.1");
+  });
+
+  it("leaves a group DM by deleting its channel and refuses a guild channel", async () => {
+    const calls = installFetch((url) => {
+      if (url.endsWith("/channels/GDM1")) {
+        return {
+          json: {
+            id: "GDM1",
+            type: 3,
+            name: null,
+            recipients: [{ id: "1", username: "a" }, { id: "2", username: "b" }],
+          },
+        };
+      }
+      if (url.endsWith("/channels/GUILD1")) {
+        return { json: { id: "GUILD1", type: 0, name: "general" } };
+      }
+      if (url.endsWith("/channels/DM1")) {
+        return { json: { id: "DM1", type: 1, name: null } };
+      }
+      return undefined;
+    });
+    const { context } = makeContext("discord", {
+      mode: "user",
+      user_token: "discord-user-token",
+    });
+    const session = new DiscordSession(context);
+
+    expect(discordChatKind(3)).toBe("group");
+    expect(discordChatKind(1)).toBe("direct");
+
+    await session.leave({ remote_id: "GDM1" });
+    const deleteCall = calls.find(
+      (call) => call.method === "DELETE" && call.url.endsWith("/channels/GDM1"),
+    );
+    expect(deleteCall).toBeDefined();
+
+    await expect(session.leave({ remote_id: "GUILD1" })).rejects.toThrow(
+      "Discord can only leave a group DM; leaving a server is not supported here.",
+    );
+    await expect(session.leave({ remote_id: "DM1" })).rejects.toThrow(
+      /group DM/,
+    );
+    expect(
+      calls.some(
+        (call) =>
+          call.method === "DELETE" &&
+          (call.url.endsWith("/channels/GUILD1") || call.url.endsWith("/channels/DM1")),
+      ),
+    ).toBe(false);
   });
 });
 

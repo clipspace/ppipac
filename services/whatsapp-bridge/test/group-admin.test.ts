@@ -251,4 +251,39 @@ describe("baileys group admin mapping", () => {
       await session.stop();
     }
   });
+
+  it("maps not-a-group and not-a-participant leave errors honestly", async () => {
+    const events: BridgeEventPayload[] = [];
+    const session = new BaileysWhatsAppAdapter().createSession(context(events));
+    await session.start();
+    try {
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket was not created");
+
+      // A personal JID is not a group; no socket call should be attempted.
+      await expect(
+        session.leaveGroup({ group_id: "15550000000@s.whatsapp.net" }),
+      ).rejects.toThrow("This chat is not a WhatsApp group.");
+      expect(socket.groupLeave).not.toHaveBeenCalledWith(
+        "15550000000@s.whatsapp.net",
+      );
+
+      socket.groupLeave.mockRejectedValueOnce(new Error("not-authorized"));
+      await expect(
+        session.leaveGroup({ group_id: GROUP_JID }),
+      ).rejects.toThrow("You are not a participant in this group.");
+
+      socket.groupLeave.mockRejectedValueOnce(new Error("item-not-found"));
+      await expect(
+        session.leaveGroup({ group_id: GROUP_JID }),
+      ).rejects.toThrow("This chat is not a WhatsApp group.");
+
+      socket.groupLeave.mockRejectedValueOnce(new Error("unexpected boom"));
+      await expect(
+        session.leaveGroup({ group_id: GROUP_JID }),
+      ).rejects.toThrow("WhatsApp refused to leave the group.");
+    } finally {
+      await session.stop();
+    }
+  });
 });

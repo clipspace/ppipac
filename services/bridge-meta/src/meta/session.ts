@@ -23,6 +23,7 @@ import type {
   ConnectionState,
   DeleteRequest,
   EditRequest,
+  LeaveRequest,
   MediaKind,
   MessageChatRef,
   MessageEventData,
@@ -88,6 +89,7 @@ export interface MetaSession {
   send(request: SendRequest): Promise<SendResult>;
   edit(request: EditRequest): Promise<void>;
   delete(request: DeleteRequest): Promise<void>;
+  leave(request: LeaveRequest): Promise<void>;
   read(request: ReadRequest): Promise<void>;
   typing(request: TypingRequest): Promise<void>;
   react(request: ReactRequest): Promise<void>;
@@ -475,6 +477,12 @@ export class BaseMetaSession implements MetaSession {
       }
       throw error;
     }
+  }
+
+  async leave(_request: LeaveRequest): Promise<void> {
+    throw new UnsupportedCapabilityError(
+      "Meta Messenger/Instagram accounts cannot leave conversations through the Graph API",
+    );
   }
 
   async read(request: ReadRequest): Promise<void> {

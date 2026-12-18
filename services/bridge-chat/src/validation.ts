@@ -2,6 +2,7 @@ import { BadRequestError } from "./errors.js";
 import type {
   DeleteRequest,
   EditRequest,
+  LeaveRequest,
   MediaKind,
   MessageKind,
   PollCloseRequest,
@@ -363,6 +364,13 @@ export function parseDeleteRequest(body: unknown): DeleteRequest {
     remote_id: requireString(record, "remote_id", 512),
     message_remote_id: requireString(record, "message_remote_id", 512),
     for_everyone: optionalBoolean(record, "for_everyone", true),
+  };
+}
+
+export function parseLeaveRequest(body: unknown): LeaveRequest {
+  const record = requireRecord(body);
+  return {
+    remote_id: requireString(record, "remote_id", 512),
   };
 }
 

@@ -228,6 +228,10 @@ export interface ReadRequest {
   timestamp?: string | null;
 }
 
+export interface LeaveRequest {
+  remote_id: string;
+}
+
 export interface TypingRequest {
   remote_id: string;
   is_typing: boolean;
