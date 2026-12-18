@@ -1,20 +1,20 @@
 /**
- * Inline video playback built on `expo-video`.
+ * Full-screen video playback built on `expo-video`.
+ *
+ * The photo viewer's modal owns the dark backdrop, chrome and swipe-down
+ * dismiss; this component is the video that lives inside it. It autoplays with
+ * sound, draws ppipac's own controls (play/pause, scrub bar, elapsed/total,
+ * mute), fits the clip without cropping, loops short clips, and reuses the
+ * same swipe-down threshold and close guards as the photo viewer.
  *
  * `expo-video` is a native module: an APK built before it was added has no
  * `ExpoVideo` and `require("expo-video")` throws at import time. The module is
  * loaded defensively so that build keeps working through the system-player
- * fallback in `media-view.tsx`, and this component simply renders nothing.
- *
- * On top of the native ExoPlayer / AVPlayer surface we draw ppipac's own
- * controls instead of the platform chrome: tap to play or pause, a scrub bar
- * with elapsed/total time, a mute toggle, a poster until the first frame, and
- * automatic looping for short clips. Playback stops when another clip starts,
- * when the row scrolls out of the list, when the screen loses focus, or when
- * the app goes to the background.
+ * fallback in `media-view.tsx`, and this component simply renders nothing
+ * playable.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   AppState,
@@ -22,11 +22,22 @@ import {
   Pressable,
   StyleSheet,
   View,
+  type LayoutChangeEvent,
 } from "react-native";
 import { Image } from "expo-image";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import {
+  runOnJS,
+  useReducedMotion,
+  useSharedValue,
+  withSpring,
+  withTiming,
+  type SharedValue,
+} from "react-native-reanimated";
 import { useEvent, useEventListener } from "expo";
 import { useIsFocused } from "expo-router";
 
+import { afterGesture } from "@/lib/close-guard";
 import { colors, fonts } from "@/lib/theme";
 import {
   clampPlaybackTime,
@@ -37,10 +48,10 @@ import {
   scrubTimeAt,
   shouldLoopClip,
 } from "@/lib/video-playback";
+import { dismissProgressFor, shouldDismissPhoto } from "@/lib/swipe-dismiss";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
 import { Icon } from "./ui/icons";
-import { useVideoInViewport } from "./video-visibility";
 
 type VideoModule = typeof import("expo-video");
 
@@ -57,44 +68,76 @@ const videoModule = loadVideoModule();
 /** `false` on a build without the native module: keep the system player. */
 export const inlineVideoAvailable = videoModule !== null;
 
-/** Shared across the thread, so only one clip plays at a time. */
+/** Shared across the app, so only one clip plays at a time. */
 const playback = createPlaybackArbiter();
 
-/** How long the bottom controls stay up while a clip is playing. */
-const CONTROLS_HIDE_MS = 2600;
 /** Keyboard/accessibility seek step on the scrub bar. */
 const ACCESSIBILITY_SEEK_SECONDS = 5;
 
-export interface InlineVideoProps {
+export interface FullscreenVideoProps {
   /** Stable key for playback arbitration (the message id). */
   id: string;
   /** A local file URI or blob URL: the bytes are already downloaded. */
   uri: string;
-  width: number;
-  height: number;
   /** The poster frame drawn until the first video frame is ready. */
   poster?: { uri: string; headers?: Record<string, string> } | null;
   /** Player label for screen readers. */
   label: string;
+  /** The viewer is open; false pauses immediately while the close fade runs. */
+  active: boolean;
+  /** Whether the viewer's chrome (title, close, actions) is shown. */
+  chromeVisible: boolean;
+  /** A tap on the video toggles the viewer's chrome. */
+  onToggleChrome: () => void;
+  /** Fires when playback starts or stops, so the parent can keep paused chrome up. */
+  onPlayingChange?: (playing: boolean) => void;
+  /** Close the viewer (Android back, close button, or a finished swipe). */
+  onDismiss: () => void;
+  /** Viewer frame offset in px while a swipe-down dismiss runs (0 at rest). */
+  dismissOffset?: SharedValue<number>;
+  /** 0..1 backdrop fade progress during a swipe-down dismiss. */
+  dismissProgress?: SharedValue<number>;
+  /** Space kept clear at the bottom for the viewer's action bar. */
+  controlsBottom?: number;
   /** Hand the file to the system player instead. */
   onOpenExternal?: () => void;
 }
 
-export function InlineVideo({ poster, ...props }: InlineVideoProps) {
-  if (!videoModule) return null;
-  return <InlineVideoBody module={videoModule} poster={poster} {...props} />;
+export function FullscreenVideo(props: FullscreenVideoProps) {
+  if (!videoModule) {
+    return (
+      <View style={styles.fallback}>
+        <Icon name="video" size={24} color={colors.text} />
+        <AppText variant="body" color={colors.text}>
+          This build has no video player.
+        </AppText>
+        {props.onOpenExternal ? (
+          <TextButton color={colors.text} onPress={props.onOpenExternal}>
+            Open in player
+          </TextButton>
+        ) : null}
+      </View>
+    );
+  }
+  return <FullscreenVideoBody module={videoModule} {...props} />;
 }
 
-function InlineVideoBody({
+function FullscreenVideoBody({
   module,
   id,
   uri,
-  width,
-  height,
   poster,
   label,
+  active,
+  chromeVisible,
+  onToggleChrome,
+  onPlayingChange,
+  onDismiss,
+  dismissOffset,
+  dismissProgress,
+  controlsBottom = 0,
   onOpenExternal,
-}: InlineVideoProps & { module: VideoModule }) {
+}: FullscreenVideoProps & { module: VideoModule }) {
   const player = module.useVideoPlayer(uri, (instance) => {
     instance.loop = false;
     instance.muted = false;
@@ -115,13 +158,11 @@ function InlineVideoBody({
   const [currentTime, setCurrentTime] = useState(0);
   const [scrubSeconds, setScrubSeconds] = useState<number | null>(null);
   const scrubbingRef = useRef(false);
-  const [controlsVisible, setControlsVisible] = useState(true);
-  const [controlsTick, setControlsTick] = useState(0);
 
-  // Pause when the row leaves the list, the screen loses focus, or the app
-  // goes to the background. Resuming is always an explicit tap.
+  // Pause when the viewer closes, the screen loses focus, or the app goes to
+  // the background. Resuming is always an explicit tap; closing never resumes
+  // the inline preview either.
   const isFocused = useIsFocused();
-  const inViewport = useVideoInViewport(id);
   const [appActive, setAppActive] = useState(
     () => AppState.currentState === "active" || AppState.currentState === null,
   );
@@ -131,10 +172,9 @@ function InlineVideoBody({
     });
     return () => subscription.remove();
   }, []);
-  const active = isFocused && inViewport && appActive;
+  const enabled = active && isFocused && appActive;
 
-  // Register with the single-player arbiter and give the slot back on unmount:
-  // a recycled row must not leave a clip running behind the list.
+  // Register with the single-player arbiter and give the slot back on unmount.
   useEffect(() => {
     playback.register(id, () => player.pause());
     return () => {
@@ -144,17 +184,33 @@ function InlineVideoBody({
   }, [id, player]);
 
   useEffect(() => {
-    if (active) return;
+    if (enabled) return;
     player.pause();
     playback.requestPause(id);
-  }, [active, id, player]);
+  }, [enabled, id, player]);
 
-  // Native side can start or stop the clip without going through the badge;
+  // Autoplay once when the viewer opens (with sound). The arbiter claims the
+  // slot first so nothing else can talk over it.
+  const autoStarted = useRef(false);
+  useEffect(() => {
+    if (!enabled || autoStarted.current) return;
+    autoStarted.current = true;
+    playback.requestPlay(id);
+    player.play();
+  }, [enabled, id, player]);
+
+  // Native side can start or stop the clip without going through a button;
   // keep the arbiter in step so only one clip ever plays.
   useEventListener(player, "playingChange", ({ isPlaying: nowPlaying }) => {
     if (nowPlaying) playback.requestPlay(id);
     else playback.requestPause(id);
   });
+
+  const onPlayingChangeRef = useRef(onPlayingChange);
+  onPlayingChangeRef.current = onPlayingChange;
+  useEffect(() => {
+    onPlayingChangeRef.current?.(isPlaying);
+  }, [isPlaying]);
 
   // Loop short clips once the clock is known; long clips stop at the end.
   useEventListener(player, "sourceLoad", ({ duration: loaded }) => {
@@ -176,21 +232,8 @@ function InlineVideoBody({
     setCurrentTime(clampPlaybackTime(next, player.duration || duration));
   });
 
-  // Controls fade out while playing and return on any interaction.
-  useEffect(() => {
-    if (!isPlaying || !controlsVisible) return;
-    const timer = setTimeout(() => setControlsVisible(false), CONTROLS_HIDE_MS);
-    return () => clearTimeout(timer);
-  }, [controlsTick, controlsVisible, isPlaying]);
-
-  function touchControls() {
-    setControlsVisible(true);
-    setControlsTick((tick) => tick + 1);
-  }
-
   function togglePlayback() {
-    if (failed) return;
-    touchControls();
+    if (status === "error") return;
     if (playbackToggle(isPlaying) === "pause") {
       player.pause();
       playback.requestPause(id);
@@ -201,18 +244,15 @@ function InlineVideoBody({
       player.currentTime = 0;
       setCurrentTime(0);
     }
-    // Claim the slot first: another video's pause runs before this play.
     playback.requestPlay(id);
     player.play();
   }
 
   function toggleMute() {
-    touchControls();
     player.muted = !muted;
   }
 
   function beginScrub() {
-    touchControls();
     scrubbingRef.current = true;
   }
 
@@ -224,106 +264,214 @@ function InlineVideoBody({
     player.currentTime = next;
   }
 
+  /*
+   * Swipe-down-to-dismiss uses the photo viewer's own threshold/backdrop math
+   * (`lib/swipe-dismiss.ts`) and writes the same shared values the parent's
+   * backdrop, frame and chrome animations follow. All worklet constants stay
+   * literals so nothing module-scoped is captured on the UI runtime.
+   */
+  const reduced = useReducedMotion();
+  const reducedSV = useSharedValue(reduced);
+  useEffect(() => {
+    reducedSV.value = reduced;
+  }, [reduced, reducedSV]);
+
+  const fallbackOffset = useSharedValue(0);
+  const fallbackProgress = useSharedValue(0);
+  const offsetSV = dismissOffset ?? fallbackOffset;
+  const progressSV = dismissProgress ?? fallbackProgress;
+  const lastDismiss = useSharedValue(0);
+  const dismissing = useSharedValue(false);
+  const heightSV = useSharedValue(0);
+
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  const onToggleChromeRef = useRef(onToggleChrome);
+  const onDismissRef = useRef(onDismiss);
+  const onPauseForDismissRef = useRef<() => void>(() => {});
+  onToggleChromeRef.current = onToggleChrome;
+  onDismissRef.current = onDismiss;
+  onPauseForDismissRef.current = () => {
+    player.pause();
+    playback.requestPause(id);
+  };
+
+  const notifyToggleChrome = useCallback(() => {
+    afterGesture(() => {
+      if (aliveRef.current) onToggleChromeRef.current?.();
+    });
+  }, []);
+
+  const notifyDismiss = useCallback(() => {
+    afterGesture(() => {
+      if (aliveRef.current) onDismissRef.current?.();
+    });
+  }, []);
+
+  const pauseForDismiss = useCallback(() => {
+    onPauseForDismissRef.current?.();
+  }, []);
+
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      heightSV.value = event.nativeEvent.layout.height;
+    },
+    [heightSV],
+  );
+
+  useResetOpenState(dismissing, lastDismiss, offsetSV, progressSV, active);
+
+  const gesture = useMemo(() => {
+    const tap = Gesture.Tap().onEnd((_event, success) => {
+      "worklet";
+      if (!success) return;
+      runOnJS(notifyToggleChrome)();
+    });
+
+    const drag = Gesture.Pan()
+      .maxPointers(1)
+      .minDistance(8)
+      .failOffsetX([-24, 24])
+      .onStart(() => {
+        "worklet";
+        if (dismissing.value) return;
+        lastDismiss.value = 0;
+      })
+      .onUpdate((event) => {
+        "worklet";
+        if (dismissing.value) return;
+        const dx = event.translationX;
+        const dy = event.translationY;
+        let offset = dy > 0 ? dy : 0;
+        // A mostly horizontal drag is not a dismiss.
+        if (Math.abs(dx) > Math.abs(dy)) offset = 0;
+        lastDismiss.value = offset;
+        if (reducedSV.value) return;
+        offsetSV.value = offset;
+        progressSV.value = dismissProgressFor(offset);
+      })
+      .onEnd((event) => {
+        "worklet";
+        if (dismissing.value) return;
+        const offset = lastDismiss.value;
+        const dismiss = shouldDismissPhoto(offset, event.velocityY);
+        lastDismiss.value = 0;
+        if (reducedSV.value) {
+          // Reduced motion: no follow, no fly-out; dismiss in place.
+          if (dismiss) {
+            runOnJS(pauseForDismiss)();
+            runOnJS(notifyDismiss)();
+          }
+          return;
+        }
+        if (dismiss) {
+          dismissing.value = true;
+          runOnJS(pauseForDismiss)();
+          const height = heightSV.value;
+          // Far enough that even the smaller frame is fully off screen.
+          const exit = height > 0 ? height * 2.5 : 900;
+          offsetSV.value = withTiming(exit, { duration: 200 }, (finished) => {
+            "worklet";
+            if (finished) runOnJS(notifyDismiss)();
+          });
+          progressSV.value = withTiming(1, { duration: 200 });
+          return;
+        }
+        if (offset > 0) {
+          offsetSV.value = withSpring(0, {
+            damping: 22,
+            stiffness: 300,
+            mass: 0.8,
+          });
+          progressSV.value = withTiming(0, { duration: 160 });
+        }
+      })
+      .onFinalize((_event, success) => {
+        "worklet";
+        // A cancelled pan never reached onEnd: put the viewer back at rest.
+        lastDismiss.value = 0;
+        if (success || dismissing.value || reducedSV.value) return;
+        if (offsetSV.value !== 0) {
+          offsetSV.value = withSpring(0, {
+            damping: 22,
+            stiffness: 300,
+            mass: 0.8,
+          });
+          progressSV.value = withTiming(0, { duration: 160 });
+        }
+      });
+
+    return Gesture.Simultaneous(drag, tap);
+  }, [
+    dismissing,
+    lastDismiss,
+    heightSV,
+    offsetSV,
+    progressSV,
+    reducedSV,
+    notifyToggleChrome,
+    notifyDismiss,
+    pauseForDismiss,
+  ]);
+
   const failed = status === "error";
   const loading =
     !failed && (status === "loading" || (isPlaying && !firstFrame));
   const shownTime = scrubSeconds ?? currentTime;
-  const controlsShown = !failed && (controlsVisible || !isPlaying);
+  const controlsShown = !failed && (chromeVisible || !isPlaying);
 
   return (
-    <View style={[styles.frame, { width, height }]}>
-      {poster && (!firstFrame || failed) ? (
-        <Image
-          source={poster}
-          style={StyleSheet.absoluteFill}
-          contentFit="cover"
-          transition={120}
-          accessibilityIgnoresInvertColors
-        />
-      ) : null}
-
-      {failed ? null : (
-        <>
-          <module.VideoView
-            player={player}
-            style={StyleSheet.absoluteFill}
-            nativeControls={false}
-            // The box already has the clip's ratio; contain can only letterbox,
-            // never stretch.
-            contentFit="contain"
-            onFirstFrameRender={() => setFirstFrame(true)}
-            accessibilityLabel={label}
-          />
-
-          <Pressable
-            onPress={togglePlayback}
-            accessibilityRole="button"
-            accessibilityLabel={
-              isPlaying
-                ? `Pause ${label}`
-                : `Play ${label}`
-            }
-            style={StyleSheet.absoluteFill}
-          />
-
-          {!isPlaying ? (
-            <View style={styles.playOverlay} pointerEvents="none">
-              <View style={styles.playBadge}>
-                <Icon name="play" size={20} color={colors.ground} />
-              </View>
-            </View>
-          ) : null}
-
-          {controlsShown ? (
-            <View style={styles.controls}>
-              <Pressable
-                onPress={togglePlayback}
-                accessibilityRole="button"
-                accessibilityLabel={isPlaying ? "Pause video" : "Play video"}
-                hitSlop={6}
-                style={styles.controlButton}
-              >
-                <Icon
-                  name={isPlaying ? "pause" : "play"}
-                  size={16}
-                  color={colors.text}
-                />
-              </Pressable>
-
-              <AppText
-                variant="micro"
-                color={colors.text}
-                numberOfLines={1}
-                style={styles.timeText}
-              >
-                {formatPlaybackClock(shownTime)} / {formatPlaybackClock(duration)}
-              </AppText>
-
-              <VideoScrubber
-                position={shownTime}
-                duration={duration}
-                label={`Seek ${label}`}
-                onScrubStart={beginScrub}
-                onScrubChange={setScrubSeconds}
-                onSeek={seekTo}
+    <View style={styles.root}>
+      {!failed ? (
+        <GestureDetector gesture={gesture}>
+          <View style={styles.fill} onLayout={handleLayout}>
+            {poster && !firstFrame ? (
+              <Image
+                source={poster}
+                style={StyleSheet.absoluteFill}
+                contentFit="contain"
+                transition={120}
+                accessibilityIgnoresInvertColors
               />
-
-              <Pressable
-                onPress={toggleMute}
-                accessibilityRole="button"
-                accessibilityLabel={muted ? "Unmute video" : "Mute video"}
-                hitSlop={6}
-                style={styles.controlButton}
-              >
-                <Icon
-                  name={muted ? "volumeOff" : "volume"}
-                  size={16}
-                  color={colors.text}
-                />
-              </Pressable>
-            </View>
+            ) : null}
+            <module.VideoView
+              player={player}
+              style={StyleSheet.absoluteFill}
+              nativeControls={false}
+              contentFit="contain"
+              onFirstFrameRender={() => setFirstFrame(true)}
+              accessibilityLabel={label}
+            />
+            {/* Let touches land on the RN view so the tap/swipe gesture always
+                sees them, rather than being swallowed by the native surface. */}
+            <View style={StyleSheet.absoluteFill} />
+            {!isPlaying ? (
+              <View style={styles.playOverlay} pointerEvents="none">
+                <View style={styles.playBadge}>
+                  <Icon name="play" size={24} color={colors.ground} />
+                </View>
+              </View>
+            ) : null}
+          </View>
+        </GestureDetector>
+      ) : (
+        <View style={styles.fill} onLayout={handleLayout}>
+          {poster ? (
+            <Image
+              source={poster}
+              style={StyleSheet.absoluteFill}
+              contentFit="contain"
+              transition={120}
+              accessibilityIgnoresInvertColors
+            />
           ) : null}
-        </>
+        </View>
       )}
 
       {loading ? (
@@ -334,8 +482,8 @@ function InlineVideoBody({
 
       {failed ? (
         <View style={styles.failure}>
-          <Icon name="video" size={20} color={colors.text} />
-          <AppText variant="micro" color={colors.text} numberOfLines={2}>
+          <Icon name="video" size={24} color={colors.text} />
+          <AppText variant="micro" color={colors.text} numberOfLines={3}>
             {error?.message ?? "This video could not be played."}
           </AppText>
           {onOpenExternal ? (
@@ -345,8 +493,81 @@ function InlineVideoBody({
           ) : null}
         </View>
       ) : null}
+
+      {controlsShown ? (
+        <View
+          style={[styles.controls, { bottom: controlsBottom }]}
+          accessibilityLabel="Video controls"
+        >
+          <Pressable
+            onPress={togglePlayback}
+            accessibilityRole="button"
+            accessibilityLabel={isPlaying ? "Pause video" : "Play video"}
+            hitSlop={8}
+            style={styles.controlButton}
+          >
+            <Icon
+              name={isPlaying ? "pause" : "play"}
+              size={20}
+              color={colors.text}
+            />
+          </Pressable>
+
+          <AppText
+            variant="micro"
+            color={colors.text}
+            numberOfLines={1}
+            style={styles.timeText}
+          >
+            {formatPlaybackClock(shownTime)} / {formatPlaybackClock(duration)}
+          </AppText>
+
+          <VideoScrubber
+            position={shownTime}
+            duration={duration}
+            label={`Seek ${label}`}
+            onScrubStart={beginScrub}
+            onScrubChange={setScrubSeconds}
+            onSeek={seekTo}
+          />
+
+          <Pressable
+            onPress={toggleMute}
+            accessibilityRole="button"
+            accessibilityLabel={muted ? "Unmute video" : "Mute video"}
+            hitSlop={8}
+            style={styles.controlButton}
+          >
+            <Icon
+              name={muted ? "volumeOff" : "volume"}
+              size={20}
+              color={colors.text}
+            />
+          </Pressable>
+        </View>
+      ) : null}
     </View>
   );
+}
+
+/**
+ * A new open starts at rest, even if the previous viewer closed mid-swipe.
+ * Kept as a tiny hook so the reset rules stay in one place.
+ */
+function useResetOpenState(
+  dismissing: SharedValue<boolean>,
+  lastDismiss: SharedValue<number>,
+  offset: SharedValue<number>,
+  progress: SharedValue<number>,
+  active: boolean,
+) {
+  useEffect(() => {
+    if (!active) return;
+    dismissing.value = false;
+    lastDismiss.value = 0;
+    offset.value = 0;
+    progress.value = 0;
+  }, [active, dismissing, lastDismiss, offset, progress]);
 }
 
 function VideoScrubber({
@@ -424,7 +645,7 @@ function VideoScrubber({
       onLayout={(event) => {
         widthRef.current = event.nativeEvent.layout.width;
       }}
-      hitSlop={{ top: 12, bottom: 12, left: 4, right: 4 }}
+      hitSlop={{ top: 14, bottom: 14, left: 4, right: 4 }}
       style={styles.scrubber}
       accessibilityRole="adjustable"
       accessibilityLabel={label}
@@ -455,10 +676,14 @@ function VideoScrubber({
 }
 
 const styles = StyleSheet.create({
-  frame: {
-    borderRadius: 14,
-    overflow: "hidden",
-    backgroundColor: colors.sunk,
+  root: { flex: 1, alignSelf: "stretch", backgroundColor: colors.sunk },
+  fill: { flex: 1 },
+  fallback: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 10,
+    paddingHorizontal: 24,
   },
   loading: {
     position: "absolute",
@@ -477,8 +702,8 @@ const styles = StyleSheet.create({
     left: 0,
     alignItems: "center",
     justifyContent: "center",
-    gap: 6,
-    paddingHorizontal: 16,
+    gap: 8,
+    paddingHorizontal: 24,
     backgroundColor: "rgba(0,0,0,0.48)",
   },
   playOverlay: {
@@ -491,40 +716,40 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   playBadge: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
     backgroundColor: colors.tintSolid,
     alignItems: "center",
     justifyContent: "center",
   },
   controls: {
     position: "absolute",
-    left: 0,
-    right: 0,
-    bottom: 0,
+    left: 16,
+    right: 16,
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    backgroundColor: "rgba(0,0,0,0.52)",
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: "rgba(0,0,0,0.6)",
   },
   controlButton: {
-    width: 22,
-    height: 22,
+    width: 32,
+    height: 32,
     alignItems: "center",
     justifyContent: "center",
   },
   timeText: {
     fontFamily: fonts.uiMedium,
     fontVariant: ["tabular-nums"],
-    fontSize: 10,
+    fontSize: 12,
   },
   scrubber: {
     flex: 1,
-    minWidth: 36,
-    height: 22,
+    minWidth: 48,
+    height: 28,
     justifyContent: "center",
   },
   scrubberTrack: {
@@ -539,11 +764,11 @@ const styles = StyleSheet.create({
   },
   scrubberThumb: {
     position: "absolute",
-    top: -3.5,
-    width: 10,
-    height: 10,
-    marginLeft: -5,
-    borderRadius: 5,
+    top: -4.5,
+    width: 12,
+    height: 12,
+    marginLeft: -6,
+    borderRadius: 6,
     backgroundColor: colors.text,
   },
 });
