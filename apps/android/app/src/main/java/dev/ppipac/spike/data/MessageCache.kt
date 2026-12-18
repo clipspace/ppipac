@@ -258,6 +258,18 @@ object MessageCache {
         return if (changed) next else messages
     }
 
+    /**
+     * The receipt handler's reader rule in `apps/mobile/lib/realtime.tsx`:
+     * only a real `read` receipt merges its `reads` into the loaded log; a
+     * `sent`, `delivered` or `failed` ack never turns into a `Seen by` row.
+     */
+    fun applyReceiptEventReaders(
+        messages: List<Message>,
+        status: String,
+        readers: List<MessageReadNotice>,
+    ): List<Message> =
+        if (status == "read") applyReceiptReaders(messages, readers) else messages
+
     /** `null` for a missing, too old, wrong-version or corrupt cache. */
     fun decode(raw: String?, now: Long): CachedWorkspace? {
         if (raw.isNullOrEmpty()) return null

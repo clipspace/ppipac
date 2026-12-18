@@ -1116,10 +1116,11 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 // A group receipt also names who read what (MessageReadNotice);
-                // merge those readers like applyReceiptReaders.
+                // merge those readers like applyReceiptReaders, but only on a
+                // real read: a delivered/played ack never becomes "Seen by".
                 val reads = event.optJSONArray("reads")?.toMessageReadNotices() ?: emptyList()
                 state = state.copy(
-                    messages = MessageCache.applyReceiptReaders(withStatus, reads),
+                    messages = MessageCache.applyReceiptEventReaders(withStatus, status, reads),
                     // The inbox row draws its own tick, so patch the preview
                     // too (applyReceiptToChats) or it stays stale until a
                     // refetch.

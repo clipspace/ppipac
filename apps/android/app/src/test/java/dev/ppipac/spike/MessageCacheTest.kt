@@ -185,6 +185,19 @@ class MessageCacheTest {
     }
 
     @Test
+    fun readerNoticesMergeOnlyOnAReadReceipt() {
+        val notices = listOf(
+            MessageReadNotice("m-1", MessageRead("a@s.whatsapp.net", "Ada", "2026-12-14T09:05:00Z")),
+        )
+        val messages = listOf(message())
+        assertSame(messages, MessageCache.applyReceiptEventReaders(messages, "delivered", notices))
+        assertSame(messages, MessageCache.applyReceiptEventReaders(messages, "sent", notices))
+        assertSame(messages, MessageCache.applyReceiptEventReaders(messages, "failed", notices))
+        val read = MessageCache.applyReceiptEventReaders(messages, "read", notices).single()
+        assertEquals(listOf("a@s.whatsapp.net"), read.reads.map { it.remoteId })
+    }
+
+    @Test
     fun readersAreCappedAtAHundred() {
         val notices = (0 until 120).map {
             MessageReadNotice("m-1", MessageRead("u$it@s.whatsapp.net", null, "2026-12-14T09:00:00Z"))
