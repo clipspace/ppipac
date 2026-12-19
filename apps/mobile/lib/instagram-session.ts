@@ -35,11 +35,15 @@ export const INSTAGRAM_PASSKEY_BLOCKED_TYPE = "ppipac-instagram-passkey-blocked"
 
 /** Shown in the sheet before the person signs in. */
 export const INSTAGRAM_PASSWORD_ONLY_HINT =
-  "Passkeys cannot work in ppipac's browser. Sign in with your Instagram password; if Instagram offers a passkey, choose 'Try another way' or 'Use password'.";
+  "Passkeys aren't available in ppipac's browser. Sign in with your Instagram password and finish Instagram's 2FA step if it asks; if Instagram offers a passkey, choose 'Try another way' or 'Use password'.";
 
 /** Shown when Instagram's page still tried to start a passkey flow. */
 export const INSTAGRAM_PASSKEY_BLOCKED_HINT =
-  "Passkeys cannot work in ppipac. Go back and choose 'Try another way' or sign in with your password.";
+  "Passkeys aren't available in ppipac. Go back, choose 'Try another way', and sign in with your Instagram password and 2FA.";
+
+/** Shown if Android or iOS kills the WebView renderer mid-sign-in. */
+export const INSTAGRAM_BROWSER_STOPPED_HINT =
+  "Instagram's page stopped unexpectedly. Tap Reload and sign in again.";
 
 /** What Jáchym is told while the cookies exist but the page is not signed in. */
 export const INSTAGRAM_FINISH_SIGN_IN_HINT =
@@ -263,6 +267,29 @@ export const INSTAGRAM_PASSKEY_BLOCKED_SCRIPT = `(function () {
         });
       } catch (e) {}
     }
+    // Instagram can still render a "Use passkey" button before it notices the
+    // browser has no WebAuthn. Hide that dead control so the page points at
+    // the password + 2FA path instead.
+    var hidePasskeyButtons = function () {
+      try {
+        var nodes = document.querySelectorAll('button, a, [role="button"]');
+        for (var i = 0; i < nodes.length; i++) {
+          var label = nodes[i].textContent || "";
+          if (/passkey/i.test(label) && label.length < 120) {
+            nodes[i].style.display = "none";
+          }
+        }
+      } catch (e) {}
+    };
+    try {
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", hidePasskeyButtons);
+      }
+      hidePasskeyButtons();
+      setTimeout(hidePasskeyButtons, 400);
+      setTimeout(hidePasskeyButtons, 1200);
+      setTimeout(hidePasskeyButtons, 2500);
+    } catch (e) {}
   } catch (e) {}
 })();
 true;`;
@@ -475,6 +502,48 @@ export type InstagramLoginPhase = "signingIn" | "signedIn";
  */
 export function instagramLoginChromeVisible(chromeHidden: boolean): boolean {
   return !chromeHidden;
+}
+
+/**
+ * The floating back arrow stays over the fullscreen Instagram page after the
+ * header X collapses it. It is only for the signing-in phase; the confirmation
+ * panel already has its own Cancel button.
+ */
+export function instagramFloatingBackVisible(
+  chromeHidden: boolean,
+  phase: InstagramLoginPhase,
+): boolean {
+  return chromeHidden && phase === "signingIn";
+}
+
+/**
+ * A single log-safe line for a handled sign-in error. It keeps the stage and
+ * the error name/message but drops URLs, cookies and anything that looks like
+ * a session token so logcat never carries credentials.
+ */
+export function instagramIssueLine(stage: string, error: unknown): string {
+  let name = "Error";
+  let message = "";
+  if (error instanceof Error) {
+    name = error.name || "Error";
+    message = error.message || "";
+  } else if (typeof error === "string") {
+    message = error;
+  } else if (error && typeof error === "object") {
+    const record = error as { name?: unknown; message?: unknown };
+    if (typeof record.name === "string" && record.name) name = record.name;
+    if (typeof record.message === "string") message = record.message;
+  }
+  const cleaned = message
+    .replace(/https?:\/\/\S+/gi, "[url]")
+    .replace(
+      /\b(sessionid|csrftoken|ds_user_id|password|passwd|token|secret|code)=([^&\s;]+)/gi,
+      "$1=[redacted]",
+    )
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 180);
+  return `ppipac instagram-login ${stage}: ${name}${cleaned ? `: ${cleaned}` : ""}`;
 }
 
 export function instagramLoginPhase(

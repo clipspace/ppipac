@@ -1,0 +1,41 @@
+diff --git a/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt b/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
+index f83033b..70ca463 100644
+--- a/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
++++ b/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
+@@ -83,6 +83,19 @@ class RNCWebViewManagerImpl(private val newArch: Boolean = false) {
+         settings.allowUniversalAccessFromFileURLs = false
+         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+ 
++        // Autofill / Credential Manager over a WebView can crash the whole app
++        // on some Android builds when a third-party password manager opens its
++        // popup (the platform Autofill session throws on the main thread).
++        // No ppipac WebView needs native autofill: the Instagram page stays
++        // usable by typing or pasting the password, and 2FA runs in the page.
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++            try {
++                webView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
++            } catch (e: Exception) {
++                Log.w(TAG, "Unable to disable autofill for this WebView", e)
++            }
++        }
++
+         // Fixes broken full-screen modals/galleries due to body height being 0.
+         webView.layoutParams = ViewGroup.LayoutParams(
+             ViewGroup.LayoutParams.MATCH_PARENT,
+@@ -135,7 +148,15 @@ class RNCWebViewManagerImpl(private val newArch: Boolean = false) {
+                 )
+             }
+         })
+-        return RNCWebViewWrapper(context, webView)
++        val wrapper = RNCWebViewWrapper(context, webView)
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++            try {
++                wrapper.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
++            } catch (e: Exception) {
++                Log.w(TAG, "Unable to disable autofill for this WebView wrapper", e)
++            }
++        }
++        return wrapper
+     }
+ 
+     private fun setupWebChromeClient(

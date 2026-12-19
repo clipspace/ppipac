@@ -29,6 +29,7 @@ import { Button, IconButton, TextButton } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
 import {
+  INSTAGRAM_BROWSER_STOPPED_HINT,
   INSTAGRAM_FINISH_SIGN_IN_HINT,
   INSTAGRAM_LOGIN_CLICK_SCRIPT,
   INSTAGRAM_LOGIN_URL,
@@ -40,7 +41,9 @@ import {
   INSTAGRAM_PASSKEY_BLOCKED_SCRIPT,
   INSTAGRAM_PASSWORD_ONLY_HINT,
   INSTAGRAM_WEB_ORIGIN,
+  instagramFloatingBackVisible,
   instagramHostAllowed,
+  instagramIssueLine,
   instagramLoginChromeVisible,
   instagramLoginClickNeeded,
   instagramLoginDetection,
@@ -144,9 +147,27 @@ export const instagramBrowserAvailable =
  */
 function clearBrowserData() {
   if (!CookieManager) return;
-  void CookieManager.clearAll(true)
-    .catch(() => {})
-    .then(() => CookieManager?.flush?.().catch(() => {}));
+  void (async () => {
+    try {
+      await CookieManager.clearAll(true);
+    } catch {
+      // A cookie store that cannot be cleared must not crash the sheet.
+    }
+    try {
+      await CookieManager.flush?.();
+    } catch {
+      // Flushing is best effort; the in-memory jar was still cleared.
+    }
+  })();
+}
+
+/** Log only the stage and a scrubbed error line; never page content or cookies. */
+function noteIssue(stage: string, cause: unknown) {
+  try {
+    console.warn(instagramIssueLine(stage, cause));
+  } catch {
+    // Logging must never become a new crash path.
+  }
 }
 
 /**
@@ -180,6 +201,11 @@ export function InstagramLoginSheet({
   const [readiness, setReadiness] =
     useState<InstagramSignInReadiness>(NO_READINESS);
   const [passkeyBlocked, setPasskeyBlocked] = useState(false);
+  // A new WebView instance is created only when the person taps Reload after
+  // Android/iOS kills the renderer. Recoverable JS errors keep the page (and
+  // whatever is already typed into it) mounted.
+  const [browserKey, setBrowserKey] = useState(0);
+  const [browserStopped, setBrowserStopped] = useState(false);
   const checking = useRef(false);
   const checkTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const webRef = useRef<WebViewHandle | null>(null);
@@ -200,6 +226,7 @@ export function InstagramLoginSheet({
       setReadiness(NO_READINESS);
       setPasskeyBlocked(false);
       setChromeHidden(false);
+      setBrowserStopped(false);
       compact.value = 0;
       return;
     }
@@ -209,6 +236,7 @@ export function InstagramLoginSheet({
     setReadiness(NO_READINESS);
     setPasskeyBlocked(false);
     setChromeHidden(false);
+    setBrowserStopped(false);
     compact.value = 0;
     currentUrl.current = INSTAGRAM_LOGIN_URL;
     pageRef.current = null;
@@ -300,6 +328,15 @@ export function InstagramLoginSheet({
    * both the one-time login click on the landing page and the Done-button
    * readiness, so stale cookies alone never enable finish.
    */
+  /** Injecting into a WebView that is tearing down must not crash the sheet. */
+  function injectScript(stage: string, script: string) {
+    try {
+      webRef.current?.injectJavaScript(script);
+    } catch (cause) {
+      noteIssue(stage, cause);
+    }
+  }
+
   function handlePageProbe(raw: string) {
     let parsed: unknown;
     try {
@@ -330,16 +367,52 @@ export function InstagramLoginSheet({
     }
     if (instagramLoginClickNeeded(page, loginClickTried.current)) {
       loginClickTried.current = true;
-      webRef.current?.injectJavaScript(INSTAGRAM_LOGIN_CLICK_SCRIPT);
+      injectScript("login-click", INSTAGRAM_LOGIN_CLICK_SCRIPT);
     }
   }
 
   function handleMessage(event: WebViewMessageEvent) {
-    if (isInstagramPasskeyBlockedMessage(event.nativeEvent.data)) {
-      setPasskeyBlocked(true);
-      return;
+    try {
+      const data = event?.nativeEvent?.data;
+      if (typeof data !== "string") return;
+      if (isInstagramPasskeyBlockedMessage(data)) {
+        setPasskeyBlocked(true);
+        return;
+      }
+      handlePageProbe(data);
+    } catch (cause) {
+      // A malformed native message must not take down the accounts screen.
+      noteIssue("message", cause);
     }
-    handlePageProbe(event.nativeEvent.data);
+  }
+
+  /**
+   * Android can kill the WebView renderer (the library reports it instead of
+   * letting the process die). Keep the sheet open and offer an explicit reload
+   * rather than silently throwing away the page or auto-reloading under the
+   * person's fingers.
+   */
+  function handleBrowserStopped(cause?: unknown) {
+    try {
+      if (cause !== undefined) noteIssue("render-process", cause);
+      setLoading(false);
+      setBrowserStopped(true);
+    } catch (logCause) {
+      noteIssue("render-process-handler", logCause);
+    }
+  }
+
+  function reloadBrowser() {
+    setBrowserStopped(false);
+    setError(null);
+    setLoading(true);
+    setPasskeyBlocked(false);
+    setDetection(NO_DETECTION);
+    setReadiness(NO_READINESS);
+    pageRef.current = null;
+    lastCookiesRef.current = null;
+    currentUrl.current = INSTAGRAM_LOGIN_URL;
+    setBrowserKey((key) => key + 1);
   }
 
   function cancel() {
@@ -393,6 +466,10 @@ export function InstagramLoginSheet({
   const Browser = instagramBrowserAvailable ? WebView : null;
 
   const hideChrome = !instagramLoginChromeVisible(chromeHidden);
+  const showFloatingBack = instagramFloatingBackVisible(chromeHidden, phase);
+  const collapsedIssue = browserStopped
+    ? INSTAGRAM_BROWSER_STOPPED_HINT
+    : error;
 
   return (
     <Modal
@@ -451,6 +528,16 @@ export function InstagramLoginSheet({
                 {readiness.needsPageSignIn ? (
                   <Notice tone="warn">{INSTAGRAM_FINISH_SIGN_IN_HINT}</Notice>
                 ) : null}
+                {browserStopped ? (
+                  <Notice
+                    tone="warn"
+                    action={
+                      <TextButton onPress={reloadBrowser}>Reload</TextButton>
+                    }
+                  >
+                    {INSTAGRAM_BROWSER_STOPPED_HINT}
+                  </Notice>
+                ) : null}
                 {error ? <Notice tone="danger">{error}</Notice> : null}
               </View>
             </>
@@ -465,6 +552,7 @@ export function InstagramLoginSheet({
           ) : (
             <View style={styles.webWrap}>
               <Browser
+                key={`instagram-browser-${browserKey}`}
                 ref={webRef}
                 style={styles.web}
                 source={{ uri: INSTAGRAM_LOGIN_URL }}
@@ -474,38 +562,73 @@ export function InstagramLoginSheet({
                 }
                 injectedJavaScriptBeforeContentLoadedForMainFrameOnly
                 originWhitelist={ORIGIN_WHITELIST}
-                onShouldStartLoadWithRequest={(request) =>
-                  instagramHostAllowed(request.url)
-                }
+                onShouldStartLoadWithRequest={(request) => {
+                  try {
+                    return instagramHostAllowed(request?.url ?? "");
+                  } catch (cause) {
+                    noteIssue("navigation", cause);
+                    return false;
+                  }
+                }}
                 onLoadStart={() => {
-                  setLoading(true);
-                  // A new document invalidates the previous page probe; wait
-                  // for the new probe before trusting cookies again.
-                  pageRef.current = null;
-                  lastCookiesRef.current = null;
-                  setDetection(NO_DETECTION);
-                  setReadiness(NO_READINESS);
-                  setPasskeyBlocked(false);
+                  try {
+                    setLoading(true);
+                    setBrowserStopped(false);
+                    // A new document invalidates the previous page probe; wait
+                    // for the new probe before trusting cookies again.
+                    pageRef.current = null;
+                    lastCookiesRef.current = null;
+                    setDetection(NO_DETECTION);
+                    setReadiness(NO_READINESS);
+                    setPasskeyBlocked(false);
+                  } catch (cause) {
+                    noteIssue("load-start", cause);
+                  }
                 }}
                 onLoadEnd={(event) => {
-                  setLoading(false);
-                  currentUrl.current = event.nativeEvent.url || currentUrl.current;
-                  scheduleSessionCheck();
-                  webRef.current?.injectJavaScript(INSTAGRAM_PAGE_PROBE_SCRIPT);
+                  try {
+                    setLoading(false);
+                    currentUrl.current =
+                      event?.nativeEvent?.url || currentUrl.current;
+                    scheduleSessionCheck();
+                    injectScript("page-probe", INSTAGRAM_PAGE_PROBE_SCRIPT);
+                  } catch (cause) {
+                    noteIssue("load-end", cause);
+                  }
                 }}
                 onNavigationStateChange={(state) => {
-                  currentUrl.current = state.url;
-                  scheduleSessionCheck();
+                  try {
+                    if (typeof state?.url === "string" && state.url) {
+                      currentUrl.current = state.url;
+                    }
+                    scheduleSessionCheck();
+                  } catch (cause) {
+                    noteIssue("navigation-state", cause);
+                  }
                 }}
                 onMessage={handleMessage}
+                onRenderProcessGone={(event) => {
+                  handleBrowserStopped(event?.nativeEvent?.didCrash ?? true);
+                }}
+                onContentProcessDidTerminate={() => {
+                  handleBrowserStopped();
+                }}
                 onError={() => {
-                  setLoading(false);
-                  setError(
-                    "The Instagram page could not load. Check the connection and try again.",
-                  );
+                  try {
+                    setLoading(false);
+                    setError(
+                      "The Instagram page could not load. Check the connection and try again.",
+                    );
+                  } catch (cause) {
+                    noteIssue("load-error", cause);
+                  }
                 }}
                 onHttpError={() => {
-                  setLoading(false);
+                  try {
+                    setLoading(false);
+                  } catch (cause) {
+                    noteIssue("http-error", cause);
+                  }
                 }}
                 javaScriptEnabled
                 domStorageEnabled
@@ -525,6 +648,29 @@ export function InstagramLoginSheet({
             </View>
           )}
         </Animated.View>
+
+        {showFloatingBack ? (
+          <View style={[styles.floatingBack, { top: insets.top + 8 }]}>
+            <View style={styles.floatingBackSurface}>
+              <IconButton icon="back" label="Back" onPress={cancel} />
+            </View>
+          </View>
+        ) : null}
+
+        {hideChrome && collapsedIssue ? (
+          <View style={[styles.floatingNotice, { top: insets.top + 60 }]}>
+            <View style={styles.floatingNoticeSurface}>
+              <Notice
+                tone={browserStopped ? "warn" : "danger"}
+                action={
+                  <TextButton onPress={reloadBrowser}>Reload</TextButton>
+                }
+              >
+                {collapsedIssue}
+              </Notice>
+            </View>
+          </View>
+        ) : null}
 
         <Animated.View
           style={[styles.confirmRoot, confirmationStyle]}
@@ -608,6 +754,43 @@ const styles = StyleSheet.create({
     backgroundColor: colors.paper,
   },
   web: { flex: 1, backgroundColor: colors.paper },
+  floatingBack: {
+    position: "absolute",
+    left: 12,
+    zIndex: 10,
+    elevation: 10,
+  },
+  floatingBackSurface: {
+    backgroundColor: colors.paperRaised,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.edge,
+    shadowColor: colors.ink,
+    shadowOpacity: 0.18,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 6,
+  },
+  floatingNotice: {
+    position: "absolute",
+    left: 64,
+    right: 12,
+    zIndex: 9,
+    elevation: 9,
+  },
+  floatingNoticeSurface: {
+    backgroundColor: colors.paperRaised,
+    borderRadius: radius.control,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.edge,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    shadowColor: colors.ink,
+    shadowOpacity: 0.14,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 5,
+  },
   spinner: {
     position: "absolute",
     top: 0,

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  INSTAGRAM_BROWSER_STOPPED_HINT,
   INSTAGRAM_FINISH_SIGN_IN_HINT,
   INSTAGRAM_LOGIN_CLICK_SCRIPT,
   INSTAGRAM_LOGIN_URL,
@@ -14,8 +15,10 @@ import {
   INSTAGRAM_SESSION_REJECTED,
   instagramAccountCredentials,
   instagramAuthRoute,
+  instagramFloatingBackVisible,
   instagramHostAllowed,
   instagramIsLoginUrl,
+  instagramIssueLine,
   instagramLoginChromeVisible,
   instagramLoginClickNeeded,
   instagramLoginDetection,
@@ -407,9 +410,19 @@ describe("Instagram login page direct entry", () => {
     expect(isInstagramPasskeyBlockedMessage("null")).toBe(false);
 
     expect(INSTAGRAM_PASSWORD_ONLY_HINT).toMatch(/password/i);
+    expect(INSTAGRAM_PASSWORD_ONLY_HINT).toMatch(/2FA/i);
+    expect(INSTAGRAM_PASSWORD_ONLY_HINT).toMatch(/aren't available/i);
     expect(INSTAGRAM_PASSWORD_ONLY_HINT).toMatch(/Try another way/i);
     expect(INSTAGRAM_PASSKEY_BLOCKED_HINT).toMatch(/password/i);
+    expect(INSTAGRAM_PASSKEY_BLOCKED_HINT).toMatch(/2FA/i);
     expect(INSTAGRAM_PASSKEY_BLOCKED_HINT).toMatch(/Try another way/i);
+
+    // The dead passkey control is hidden, not offered as a working button.
+    expect(INSTAGRAM_PASSKEY_BLOCKED_SCRIPT).toContain("hidePasskeyButtons");
+    expect(INSTAGRAM_PASSKEY_BLOCKED_SCRIPT).toMatch(/querySelectorAll/);
+    expect(INSTAGRAM_PASSKEY_BLOCKED_SCRIPT).toMatch(/\/passkey\/i/);
+    expect(INSTAGRAM_PASSKEY_BLOCKED_SCRIPT).toContain('style.display = "none"');
+    expect(INSTAGRAM_BROWSER_STOPPED_HINT).toMatch(/Reload/);
   });
 });
 
@@ -519,6 +532,62 @@ describe("Instagram sign-in readiness", () => {
   it("shows the header and hints until the X collapses them", () => {
     expect(instagramLoginChromeVisible(false)).toBe(true);
     expect(instagramLoginChromeVisible(true)).toBe(false);
+  });
+
+  it("keeps a floating back arrow after the header collapses", () => {
+    expect(instagramFloatingBackVisible(false, "signingIn")).toBe(false);
+    expect(instagramFloatingBackVisible(true, "signingIn")).toBe(true);
+    // The confirmation panel has its own Cancel button.
+    expect(instagramFloatingBackVisible(true, "signedIn")).toBe(false);
+    expect(instagramFloatingBackVisible(false, "signedIn")).toBe(false);
+  });
+});
+
+describe("Instagram login issue logging", () => {
+  it("names the stage and keeps errors useful", () => {
+    expect(
+      instagramIssueLine("message", new TypeError("Cannot read null")),
+    ).toBe(
+      "ppipac instagram-login message: TypeError: Cannot read null",
+    );
+    expect(instagramIssueLine("inject", "injectJavaScript failed")).toBe(
+      "ppipac instagram-login inject: Error: injectJavaScript failed",
+    );
+    expect(instagramIssueLine("message", { name: "RangeError", message: "bad" })).toBe(
+      "ppipac instagram-login message: RangeError: bad",
+    );
+  });
+
+  it("never logs URLs, cookies or typed secrets", () => {
+    const line = instagramIssueLine(
+      "navigation",
+      new Error(
+        "failed https://www.instagram.com/accounts/login/?sessionid=SECRET&next=/x password=hunter2 csrftoken=abc123",
+      ),
+    );
+    expect(line).toContain("ppipac instagram-login navigation: Error:");
+    expect(line).toContain("[url]");
+    expect(line).toContain("password=[redacted]");
+    expect(line).not.toContain("SECRET");
+    expect(line).not.toContain("hunter2");
+    expect(line).not.toContain("abc123");
+    expect(line).not.toContain("instagram.com");
+  });
+
+  it("survives odd error values and bounded length", () => {
+    const throwing = {
+      toString() {
+        throw new Error("nope");
+      },
+    };
+    expect(instagramIssueLine("message", throwing)).toBe(
+      "ppipac instagram-login message: Error",
+    );
+    expect(instagramIssueLine("message", null)).toBe(
+      "ppipac instagram-login message: Error",
+    );
+    const long = instagramIssueLine("message", new Error("x".repeat(500)));
+    expect(long.length).toBeLessThan(230);
   });
 });
 
