@@ -29,6 +29,7 @@ export const CAPABILITY_KEYS: CapabilityKey[] = [
   "voice",
   "stickers",
   "mentions",
+  "private_reply",
 ];
 
 export const CAPABILITY_LABELS: Record<CapabilityKey, string> = {
@@ -48,6 +49,7 @@ export const CAPABILITY_LABELS: Record<CapabilityKey, string> = {
   voice: "Voice notes",
   stickers: "Stickers",
   mentions: "Mentions",
+  private_reply: "Private replies",
 };
 
 const ALL: Capabilities = {
@@ -67,6 +69,7 @@ const ALL: Capabilities = {
   voice: true,
   stickers: true,
   mentions: true,
+  private_reply: true,
 };
 
 function capabilities(
@@ -82,16 +85,23 @@ export const FALLBACK_CAPABILITIES: Record<SourceId, Capabilities> = {
     native_polls: true,
     read_receipts: false,
     presence: false,
+    private_reply: false,
   }),
-  discord: capabilities({}),
-  slack: capabilities({ native_polls: false, stickers: false, typing: false }),
-  matrix: capabilities({}),
+  discord: capabilities({ private_reply: false }),
+  slack: capabilities({
+    native_polls: false,
+    stickers: false,
+    typing: false,
+    private_reply: false,
+  }),
+  matrix: capabilities({ private_reply: false }),
   instagram: capabilities({
     threads: false,
     edits: false,
     native_polls: false,
     presence: false,
     stickers: false,
+    private_reply: false,
   }),
   facebook: capabilities({
     threads: false,
@@ -99,6 +109,7 @@ export const FALLBACK_CAPABILITIES: Record<SourceId, Capabilities> = {
     native_polls: false,
     presence: false,
     stickers: false,
+    private_reply: false,
   }),
 };
 

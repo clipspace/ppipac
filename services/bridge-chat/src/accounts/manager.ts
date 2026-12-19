@@ -86,6 +86,7 @@ const EMPTY_CAPABILITIES: Capabilities = {
   voice: false,
   stickers: false,
   mentions: false,
+  private_reply: false,
 };
 
 export function disconnectedStatus(accountId: string): AccountStatus {

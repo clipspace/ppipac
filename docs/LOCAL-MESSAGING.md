@@ -126,6 +126,8 @@ still refuses everything below.
   `attachments: false`.
 - **Replies and threads.** Rejected server-side. `replies` and `threads` are
   `false`; replies are not copied as quoted text.
+- **Private replies.** `private_reply` is `false`: a local room has no network
+  peer identity to resolve into a direct chat.
 - **Local polls.** Rejected server-side: the fan-out copy would have no usable
   poll, so `local_polls` is `false`.
 - **Reactions.** In a 1:1 room a reaction is written into the other account's

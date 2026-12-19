@@ -295,6 +295,7 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 | POST | `/api/v1/messages/{id}/poll/close` | yes | Close a poll on a message |
 | GET | `/api/v1/messages/starred` | yes | List saved (starred) messages |
 | GET | `/api/v1/messages/{id}/context?before=25&after=25` | yes | Load a message with older/newer neighbours for jump-to-message |
+| POST | `/api/v1/chats/direct/from-message` | yes | Open or reuse a 1:1 direct chat with a group message's sender `{message_id}` |
 | POST | `/api/v1/messages/{id}/star` | yes | Save/unsave a message; omit `starred` to toggle |
 | GET | `/api/v1/search?q=…` | yes | Search the authenticated user's messages |
 | POST | `/api/v1/chats/{id}/snooze` | yes | Hide a chat until a time `{until}` |
@@ -345,6 +346,27 @@ header; retry the same request after that delay.
 `GET /messages/{id}/context` returns `{message, before, after,
 has_more_before, has_more_after}`. Neighbours are oldest-first and hide deleted
 content; `before` and `after` are capped at 200.
+
+### Private replies
+
+`POST /api/v1/chats/direct/from-message` `{message_id}` opens or reuses a 1:1
+direct chat with the sender of an incoming group message. It requires the source
+to advertise `private_reply` (currently only WhatsApp), loads the message and
+chat from the caller's own vault, and rejects other users' messages (404),
+deleted or outgoing messages, direct/channel chats (400), unresolvable senders
+(`400 cannot_open_direct`) and sources/accounts without the capability
+(`409 unsupported_capability`). The sender JID is normalized (device suffix
+dropped, legacy `@c.us` mapped to `@s.whatsapp.net`) and matched against
+existing direct chats through LID/PN aliases in both directions; when none
+exists a direct chat is created with the contact/participant name, push name or
+phone fallback as its title, and `chat.updated` is broadcast. Repeated calls
+return the same chat. The response is the chat DTO.
+
+Cross-chat quoting is not reliable on WhatsApp: a DM cannot quote a group
+message by id, so sending into the opened chat must use plain text (optionally
+with a textual quote prefix), not `reply_to` pointing at the group message.
+`POST /chats/{id}/messages` rejects `reply_to` from another chat with `400
+reply_to must belong to the same chat`.
 
 ### Snooze, send later, reminders
 

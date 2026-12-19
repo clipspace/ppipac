@@ -1831,7 +1831,20 @@ fn bridge_account_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<BridgeAccoun
     let status = AccountStatus::parse(&status)
         .ok_or_else(|| AppError::internal("invalid account status"))?;
     let capabilities: String = row.try_get("capabilities")?;
-    let capabilities: Capabilities = serde_json::from_str(&capabilities)
+    let mut raw_capabilities: serde_json::Value = serde_json::from_str(&capabilities)
+        .map_err(|error| AppError::internal(format_args!("invalid capabilities: {error}")))?;
+    // Older rows predate newly added capability fields. Fill only the missing
+    // keys from the source matrix so an explicit `false` reported by a bridge
+    // is never overwritten, while old WhatsApp accounts gain `private_reply`.
+    if let (Some(object), Ok(serde_json::Value::Object(defaults))) = (
+        raw_capabilities.as_object_mut(),
+        serde_json::to_value(source.capabilities()),
+    ) {
+        for (key, value) in defaults {
+            object.entry(key).or_insert(value);
+        }
+    }
+    let capabilities: Capabilities = serde_json::from_value(raw_capabilities)
         .map_err(|error| AppError::internal(format_args!("invalid capabilities: {error}")))?;
     let created_at: i64 = row.try_get("created_at")?;
     let updated_at: i64 = row.try_get("updated_at")?;

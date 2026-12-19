@@ -994,6 +994,49 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /api/v1/chats/direct/from-message:
+    post:
+      tags: [chats]
+      operationId: openDirectChatFromMessage
+      summary: Open or reuse a direct chat with a group message's sender
+      description: |
+        Starts a private reply from an incoming group message. The server loads
+        the message and its chat from the caller's own vault, verifies the chat
+        is a group and the source advertises `private_reply` (currently
+        WhatsApp), then resolves the sender JID to a direct chat. Existing
+        direct chats are reused, including through LID/PN aliases in either
+        direction; otherwise a direct chat row is created and broadcast as
+        `chat.updated`. Idempotent: repeated calls return the same chat.
+        Deleted messages, outgoing messages, direct/channel chats, other
+        users' messages and unresolvable senders are rejected. Cross-chat
+        quoting is not supported by the bridge, so a send to the new chat must
+        not use the group message as `reply_to`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OpenDirectChatFromMessageRequest"
+      responses:
+        "200":
+          description: The existing or newly created direct chat
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Chat"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/v1/assistant/chat:
     post:
       tags: [chats]
@@ -2827,6 +2870,13 @@ components:
           type: boolean
         mentions:
           type: boolean
+        private_reply:
+          type: boolean
+          description: |
+            Open or reuse a 1:1 direct chat with a group message's sender via
+            `POST /chats/direct/from-message`. Only WhatsApp advertises this;
+            other sources and local rooms report false and clients hide the
+            action.
 
     CredentialField:
       type: object
@@ -3524,6 +3574,18 @@ components:
       properties:
         source:
           $ref: "#/components/schemas/Source"
+
+    OpenDirectChatFromMessageRequest:
+      type: object
+      description: Body for `POST /chats/direct/from-message`.
+      required: [message_id]
+      properties:
+        message_id:
+          type: string
+          format: uuid
+          description: |
+            Incoming message from another member of a group chat in the caller's
+            own vault.
 
     ChatParticipant:
       type: object

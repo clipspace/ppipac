@@ -5041,6 +5041,7 @@ fn capability_summary(caps: &Capabilities) -> String {
         (Capability::Media, "media"),
         (Capability::Reactions, "reactions"),
         (Capability::Replies, "replies"),
+        (Capability::PrivateReply, "private replies"),
         (Capability::Threads, "threads"),
         (Capability::Edits, "edits"),
         (Capability::Deletes, "deletes"),

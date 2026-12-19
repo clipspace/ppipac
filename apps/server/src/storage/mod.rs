@@ -1099,6 +1099,29 @@ impl UserStorage {
         row.as_ref().map(chat_from_row).transpose()
     }
 
+    /// Find an existing direct chat for one network peer under its source and
+    /// account. Used by private replies so repeated requests reuse the row.
+    pub async fn find_direct_chat_by_remote_id_scoped(
+        &self,
+        remote_id: &str,
+        source: Source,
+        account_id: Option<Uuid>,
+    ) -> Result<Option<Chat>, AppError> {
+        let query = format!(
+            "SELECT {CHAT_COLUMNS} FROM chats WHERE remote_id = ? AND source = ? \
+             AND kind = 'direct' AND left_at IS NULL \
+             AND COALESCE(account_id, '') = COALESCE(?, '') \
+             ORDER BY created_at ASC, id ASC LIMIT 1"
+        );
+        let row = sqlx::query(&query)
+            .bind(remote_id)
+            .bind(source.as_str())
+            .bind(account_id.map(|id| id.to_string()))
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref().map(chat_from_row).transpose()
+    }
+
     pub async fn list_chats_with_last_message(&self) -> Result<Vec<ChatWithLastMessage>, AppError> {
         self.list_chats_with_last_message_filtered(None, None, true)
             .await
@@ -4617,6 +4640,32 @@ impl UserStorage {
         row.map(|row| row.try_get("canonical_remote_id"))
             .transpose()
             .map_err(Into::into)
+    }
+
+    /// Every LID spelling recorded as pointing at `canonical_remote_id`.
+    ///
+    /// Reverse lookups keep a private reply from creating a phone-JID duplicate
+    /// when the only existing direct chat row is still keyed by its LID.
+    pub async fn aliased_remote_ids_for_canonical(
+        &self,
+        canonical_remote_id: &str,
+        account_id: Option<Uuid>,
+    ) -> Result<Vec<String>, AppError> {
+        let rows = sqlx::query(
+            "SELECT remote_id FROM chat_aliases \
+             WHERE COALESCE(account_id, '') = COALESCE(?, '') \
+               AND canonical_remote_id = ? \
+             ORDER BY created_at ASC, remote_id ASC",
+        )
+        .bind(account_id.map(|id| id.to_string()))
+        .bind(canonical_remote_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut ids = Vec::with_capacity(rows.len());
+        for row in rows {
+            ids.push(row.try_get::<String, _>("remote_id")?);
+        }
+        Ok(ids)
     }
 
     /// Remember that `remote_id` is a LID spelling of `canonical_remote_id`.

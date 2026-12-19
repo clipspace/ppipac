@@ -42,6 +42,7 @@ network supports everything. The UI shows only actions a source advertises.
 | voice notes | yes | yes | partial | partial | yes | partial | partial |
 | stickers | yes | yes | yes | no | yes | no | no |
 | mentions | yes | yes | yes | yes | yes | partial | partial |
+| private reply | yes | no | no | no | no | no | no |
 
 `local polls` are ppipac-owned polls rendered as a normal message on networks
 without a poll API; votes are stored in ppipac and the bridge posts a readable
@@ -50,7 +51,12 @@ network where the API allows it. A bot usually cannot vote as a human; the UI
 must not imply otherwise. Native WhatsApp polls set `counts_partial: true` when
 the totals only cover votes this device has seen (votes cast while the bridge
 was offline are unrecoverable); `false` or absent means the tally is complete,
-and local polls always compute it from stored votes.
+and local polls always compute it from stored votes. `private reply` opens or
+reuses a 1:1 direct chat with a group message's sender via
+`POST /api/v1/chats/direct/from-message`; only WhatsApp can address a peer JID
+directly today. Other bridges need a provider-specific "open DM" call (for
+example a Discord DM channel or Matrix room) before they can advertise it, so
+they report `private_reply: false`.
 
 ## Data model
 
@@ -71,7 +77,7 @@ BridgeAccount {
 Capabilities {
   text, media, attachments, reactions, replies, threads, edits, deletes,
   native_polls, local_polls, read_receipts, typing, presence, voice, stickers,
-  mentions: boolean
+  mentions, private_reply: boolean
 }
 
 Poll {

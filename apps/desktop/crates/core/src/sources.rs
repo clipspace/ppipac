@@ -42,6 +42,7 @@ pub struct Capabilities {
     pub voice: bool,
     pub stickers: bool,
     pub mentions: bool,
+    pub private_reply: bool,
 }
 
 /// A single capability, used for gating individual controls.
@@ -63,6 +64,7 @@ pub enum Capability {
     Voice,
     Stickers,
     Mentions,
+    PrivateReply,
 }
 
 impl Capabilities {
@@ -89,6 +91,7 @@ impl Capabilities {
                 caps.voice = true;
                 caps.stickers = true;
                 caps.mentions = true;
+                caps.private_reply = true;
             }
             "telegram" => {
                 caps.text = true;
@@ -213,6 +216,7 @@ impl Capabilities {
             Capability::Voice => self.voice,
             Capability::Stickers => self.stickers,
             Capability::Mentions => self.mentions,
+            Capability::PrivateReply => self.private_reply,
         }
     }
 
@@ -832,6 +836,10 @@ mod tests {
         assert!(slack.allows(Capability::Threads));
         assert!(!slack.allows(Capability::NativePolls));
         assert!(slack.allows(Capability::LocalPolls));
+        assert!(!slack.allows(Capability::PrivateReply));
+        assert!(Capabilities::for_source("whatsapp").allows(Capability::PrivateReply));
+        assert!(!Capabilities::for_source("telegram").allows(Capability::PrivateReply));
+        assert!(!Capabilities::for_source("facebook").allows(Capability::PrivateReply));
 
         let facebook = Capabilities::for_source("facebook");
         assert!(!facebook.allows(Capability::Threads));
